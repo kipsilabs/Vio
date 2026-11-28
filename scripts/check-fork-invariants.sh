@@ -120,7 +120,7 @@ else
 fi
 
 grep -q 'frontend-dist-' .github/workflows/docker.yml \
-  && grep -Eq 'actions/download-artifact@v[0-9]+' .github/workflows/docker.yml \
+  && grep -Eq 'actions/download-artifact@([0-9a-f]{40}|v[0-9]+)' .github/workflows/docker.yml \
   && pass "docker workflow deduplicated manual frontend builds" \
   || reject "docker workflow missing deduplicated manual frontend build artifact handoff"
 
