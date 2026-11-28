@@ -74,6 +74,17 @@ that before it ships.
   `prepare_progress.go`) and its tests are the ones to keep on a merge:
   upstream's rework there changes when a transcode is declared ready and how a
   hardware start falls back, and the fork's tests pin the older contract.
+- The direct-connections UDP path (#5469) is deferred as a whole. Its client
+  surface is `/api/v2` operations and a `web/` settings section, and its
+  playback changes land in `internal/playback` and `internal/proxy`, all
+  deferred. The pieces outside those packages (`internal/directconn`,
+  `internal/streamtelemetry`, `internal/streamtoken`, `cmd/silo/main.go`,
+  `go.mod`'s QUIC dependency) exist only to serve that surface, so taking them
+  alone would add dormant code and dependencies without a working path.
+- The TrueHD progressive-MP4 remux fix (#5502) is deferred with the playback
+  planner. It corrects `candidate_video_v3.go`/`plan_v3.go` in upstream's
+  planner shape, which the fork does not carry; revisit it when the fork adopts
+  that planner.
 
 ### Known gaps
 
