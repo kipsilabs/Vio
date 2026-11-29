@@ -219,6 +219,11 @@ func NewRouter(deps Dependencies) chi.Router {
 	playbackHandler.PlaySync = deps.SubtitlePlaySync
 	if deps.KeptSubtitles != nil {
 		playbackHandler.SubtitleCache.SetEmbeddedSource(deps.KeptSubtitles)
+	} else {
+		source := playback.NewIndexedSubtitleSource(func() string {
+			return playbackHandler.FFmpegPath
+		})
+		playbackHandler.SubtitleCache.SetEmbeddedSource(source)
 	}
 	if subtitleRepo != nil {
 		playbackHandler.SubtitleRepo = subtitleRepo

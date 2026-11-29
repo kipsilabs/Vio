@@ -28,6 +28,14 @@ type EmbeddedSubtitleRef struct {
 	// when the scanner recorded none.
 	ContainerTrackID string
 	Codec            string
+	// Ordinal is the track's position among the file's subtitle tracks, the
+	// same 0:s:N ordinal the stream handler and the plan use. It resolves the
+	// container track through the source index when the catalog row predates
+	// ContainerTrackID (virtual releases probed without it).
+	Ordinal int
+	// Language is the catalog row's language for the track, used only to
+	// corroborate an ordinal match against the index.
+	Language string
 	// IndexOnly is models.SubtitleTrack.IndexOnly: the track can't be
 	// demuxed from the source, so a failed index read is the answer.
 	IndexOnly bool
@@ -49,6 +57,8 @@ func EmbeddedSubtitleRefFor(file *models.MediaFile, ordinal int) *EmbeddedSubtit
 		StreamIndex:      track.Index,
 		ContainerTrackID: track.ContainerTrackID,
 		Codec:            track.Codec,
+		Ordinal:          ordinal,
+		Language:         track.Language,
 		IndexOnly:        track.IndexOnly,
 	}
 }
@@ -243,7 +253,7 @@ func secondsDuration(s float64) time.Duration {
 // serveWindowFromSource answers a window request from the cache's
 // EmbeddedSubtitleSource. It reports false, having written nothing, when
 // the caller should demux the source instead.
-func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, opts StreamExtractOpts, extract SUPExtractFunc) (bool, error) {
+func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, opts StreamExtractOpts, extract SUPExtractFunc, windowKey string) (bool, error) {
 	if h, ok := w.(interface{ Header() http.Header }); ok {
 		h.Header().Set("Cache-Control", "no-store")
 	}
@@ -251,11 +261,22 @@ func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, 
 	if in == nil {
 		return false, nil
 	}
-	wrote, err := convertPackets(ctx, w, opts, in, extract)
+	target := w
+	var capture *subtitleWindowCapture
+	if windowKey != "" {
+		capture = &subtitleWindowCapture{dst: w, remaining: subtitleWindowResultMaxEntryBytes}
+		target = capture
+	}
+	wrote, err := convertPackets(ctx, target, opts, in, extract)
 	if err != nil && !wrote && ctx.Err() == nil {
 		slog.WarnContext(ctx, "converting a subtitle window failed; demuxing the source", "component", "playback",
 			"file_id", opts.Embedded.MediaFileID, "stream_index", opts.Embedded.StreamIndex, "error", err)
 		return false, nil
+	}
+	if err == nil && capture != nil {
+		// A repeated window (a seek back inside it, or a duplicate request)
+		// then answers from memory instead of reading the index again.
+		c.storeCompletedWindow(ctx, windowKey, opts, subtitleCacheFormat(opts.SourceCodec, opts.TargetFormat), capture)
 	}
 	recordSubtitleServeSourceFor(subtitleServeSourceExtract, IsPGS(opts.SourceCodec))
 	return true, err
@@ -268,6 +289,13 @@ func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, 
 func convertPackets(ctx context.Context, w io.Writer, opts StreamExtractOpts, in *SubtitlePacketInput, extract SUPExtractFunc) (wrote bool, err error) {
 	sw := &spillWriter{w: w, limit: subtitleSpillBytes}
 	opts.Packets = in
+	// The packets are the input. StreamExtractSubtitle only switches to the
+	// stdin pipe when InputPath is empty, so leaving the source path here made
+	// every kept/index conversion demux the whole media span instead of the
+	// packets it had just read.
+	opts.InputPath = packetStreamInputPath
+	opts.InputIsExtractedSup = false
+	opts.InputIsExtractedText = ""
 	opts.Writer = sw
 	opts.KeepPath, opts.KeepFormat, opts.KeepOffset = "", "", 0
 	if err := extract(ctx, opts); err != nil {
