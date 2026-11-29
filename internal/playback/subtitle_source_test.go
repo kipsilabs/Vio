@@ -342,15 +342,18 @@ func TestServeExtractWindowsFromTheSource(t *testing.T) {
 		name   string
 		opts   StreamExtractOpts
 		window error
-		sup    bool
-		from   time.Duration
-		to     time.Duration
-		want   string
+		// failPackets fails the conversion of the window's packets.
+		failPackets bool
+		sup         bool
+		from        time.Duration
+		to          time.Duration
+		want        string
 	}{
 		{name: "text window", opts: StreamExtractOpts{SourceCodec: "subrip", SeekSeconds: 600, DurationSeconds: 600}, from: 600 * time.Second, to: 1200 * time.Second, want: "converted:window"},
 		{name: "text window to the end", opts: StreamExtractOpts{SourceCodec: "subrip", SeekSeconds: 90.5}, from: 90500 * time.Millisecond, to: embeddedsub.WholeTo, want: "converted:window"},
 		{name: "PGS window", sup: true, opts: StreamExtractOpts{SourceCodec: "hdmv_pgs_subtitle", AllowWindow: true, DurationSeconds: 30}, from: embeddedsub.WholeFrom, to: 30 * time.Second, want: "converted:window"},
 		{name: "a window the source can't read is demuxed", opts: StreamExtractOpts{SourceCodec: "subrip", SeekSeconds: 10, DurationSeconds: 5}, window: errors.New("no cues"), from: 10 * time.Second, to: 15 * time.Second, want: "demuxed"},
+		{name: "a window whose conversion fails is demuxed", opts: StreamExtractOpts{SourceCodec: "subrip", SeekSeconds: 10, DurationSeconds: 5}, failPackets: true, from: 10 * time.Second, to: 15 * time.Second, want: "demuxed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, source := newTestCache(t)
@@ -360,7 +363,7 @@ func TestServeExtractWindowsFromTheSource(t *testing.T) {
 			var calls []StreamExtractOpts
 			opts := tc.opts
 			opts.InputPath, opts.Embedded = source, testEmbeddedRef
-			rec := serveText(t, c, opts, fakeConvert(&calls, &mu, false))
+			rec := serveText(t, c, opts, fakeConvert(&calls, &mu, tc.failPackets))
 			if rec.Body.String() != tc.want {
 				t.Fatalf("body = %q, want %q", rec.Body.String(), tc.want)
 			}

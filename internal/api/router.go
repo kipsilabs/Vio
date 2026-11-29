@@ -2661,6 +2661,18 @@ func newChiRouter(deps Dependencies) chi.Router {
 			return deps.CurrentConfig().Playback.TranscodeDir
 		})
 		streamHandler.SubtitleCache = subtitleCache
+		// Read embedded text windows through the source's index instead of
+		// demuxing the window's whole media span with FFmpeg. A kept-track
+		// store is better where it is configured: its local copies survive the
+		// subtitle cache. Without one, the index still turns a 120 s window of
+		// a high-bitrate release from hundreds of megabytes into kilobytes.
+		if deps.KeptSubtitles != nil {
+			subtitleCache.SetEmbeddedSource(deps.KeptSubtitles)
+		} else {
+			subtitleCache.SetEmbeddedSource(playback.NewIndexedSubtitleSource(func() string {
+				return deps.CurrentConfig().Playback.FFmpegPath
+			}))
+		}
 		// Share the serve-path cache with the playback handler so a plan
 		// can pre-warm virtual subtitle extracts before the first fetch.
 		if playbackHandler != nil {

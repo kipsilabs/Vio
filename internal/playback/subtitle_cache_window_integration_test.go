@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -135,6 +136,63 @@ func testSupPresentationTimes(data []byte) []float64 {
 		offset += 13 + size
 	}
 	return times
+}
+
+// Every track of a release converts through the index's packet pipe, not just
+// the first. The pipe holds the one track the index selected, so a window of
+// either ordinal must convert with the pipe's sole stream mapped, on the
+// playback timeline.
+func TestStreamExtractSubtitle_PacketWindowConvertsEveryTrackRealFFmpeg(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real FFmpeg integration test")
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	indexedStarts.Lock()
+	indexedStarts.values = map[indexedStartKey]time.Duration{}
+	indexedStarts.Unlock()
+	source := NewIndexedSubtitleSource(nil)
+	for _, tc := range []struct {
+		ordinal int
+		codec   string
+		cue     string
+		// at is the cue's first timing line on the playback timeline.
+		at string
+	}{
+		{ordinal: 0, codec: "subrip", cue: "Hello", at: "00:00.007 -->"},
+		{ordinal: 1, codec: "ass", cue: "Dialogue:", at: "0:00:00.01,"}, //nolint:misspell // the ASS event keyword
+	} {
+		t.Run(tc.codec, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			in, err := source.Window(ctx, scannedFixture, EmbeddedSubtitleRef{
+				MediaFileID: 1, Ordinal: tc.ordinal, Codec: tc.codec,
+			}, 0, time.Second)
+			if err != nil {
+				t.Fatalf("window: %v", err)
+			}
+			var out bytes.Buffer
+			if err := StreamExtractSubtitle(ctx, StreamExtractOpts{
+				Packets:         in,
+				TrackIndex:      tc.ordinal,
+				SourceCodec:     tc.codec,
+				DurationSeconds: 1,
+				WindowRequested: true,
+				FFmpegPath:      ffmpeg,
+				Writer:          &out,
+			}); err != nil {
+				t.Fatalf("convert track %d: %v", tc.ordinal, err)
+			}
+			if !strings.Contains(out.String(), tc.cue) {
+				t.Fatalf("track %d converted no cue: %q", tc.ordinal, out.String())
+			}
+			if !strings.Contains(out.String(), tc.at) {
+				t.Fatalf("track %d cue is not on the playback timeline (%q): %q", tc.ordinal, tc.at, out.String())
+			}
+		})
+	}
 }
 
 // A cache made from a Blu-ray transport stream keeps each segment's own

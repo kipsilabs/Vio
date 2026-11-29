@@ -695,25 +695,26 @@ func (c *SubtitleCache) ServeExtractWithResult(w http.ResponseWriter, r *http.Re
 			}
 		}
 		if !result.ServedCommittedArtifact {
-			if served, sourceErr := c.serveWindowFromSource(r.Context(), w, opts, extract); served {
-				return result, sourceErr
-			}
-		}
-		// The exact window cache is keyed on the source identity computed
-		// before the committed-artifact rewrite, so it also covers windows
-		// extracted from that artifact.
-		if windowKey != "" {
-			served, serveErr := c.serveWindowResult(w, r, opts, format, windowKey)
-			if serveErr != nil {
-				// The 200 and part of the slice are already on the wire;
-				// serving or extracting again would corrupt the response.
-				return result, serveErr
-			}
-			if served {
-				if !result.ServedCommittedArtifact && !opts.DisableBackgroundWarm {
-					c.WarmTrackInBackground(opts, extract, subtitleTraceRequestID(r.Context()))
+			// A last-good slice of this exact window (or one covering it) is
+			// the cheapest answer: it was produced from this source identity
+			// and format. Check it before the index/kept source, so a repeated
+			// window or a seek back inside it does not read the index again.
+			if windowKey != "" {
+				served, serveErr := c.serveWindowResult(w, r, opts, format, windowKey)
+				if serveErr != nil {
+					// The 200 and part of the slice are already on the wire;
+					// serving or extracting again would corrupt the response.
+					return result, serveErr
 				}
-				return result, nil
+				if served {
+					if !opts.DisableBackgroundWarm {
+						c.WarmTrackInBackground(opts, extract, subtitleTraceRequestID(r.Context()))
+					}
+					return result, nil
+				}
+			}
+			if served, sourceErr := c.serveWindowFromSource(r.Context(), w, opts, extract, windowKey); served {
+				return result, sourceErr
 			}
 		}
 		// An in-progress full-track ASS warm may already have produced this
@@ -2143,7 +2144,7 @@ func (c *SubtitleCache) serveWindowedSUP(w http.ResponseWriter, r *http.Request,
 	// Cached open-ended windows intentionally fall through to the artifact path
 	// above.
 	if opts.DurationSeconds > 0 || (opts.DurationSeconds <= 0 && opts.InputPath == sourceOpts.InputPath) {
-		if served, sourceErr := c.serveWindowFromSource(r.Context(), w, opts, extract); served {
+		if served, sourceErr := c.serveWindowFromSource(r.Context(), w, opts, extract, ""); served {
 			if sourceErr == nil && !sourceOpts.DisableBackgroundWarm {
 				c.WarmTrackInBackground(sourceOpts, c.sourced(extract), subtitleTraceRequestID(r.Context()))
 			}

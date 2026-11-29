@@ -25,7 +25,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/embeddedsub"
-	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
@@ -96,8 +95,6 @@ const (
 
 var (
 	errNotServable      = errors.New("keptsub: track codec isn't read through the index")
-	errNoTrackID        = errors.New("keptsub: track has no container track ID")
-	errCodecMismatch    = errors.New("keptsub: container track doesn't match the catalog's codec")
 	errNoPackets        = errors.New("keptsub: track has no packets")
 	errClaimedElsewhere = errors.New("keptsub: another server is reading the track")
 	errSourceChanged    = errors.New("keptsub: source changed since the demux began")
@@ -303,7 +300,7 @@ func (s *Store) Window(ctx context.Context, path string, ref playback.EmbeddedSu
 	if !servable(ref.Codec) {
 		return nil, errNotServable
 	}
-	info, err := fspath.StatContext(ctx, path)
+	info, err := embeddedsub.StatSource(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -338,14 +335,11 @@ func (s *Store) Window(ctx context.Context, path string, ref playback.EmbeddedSu
 
 // sourceWindow reads a window through the source's index.
 func (s *Store) sourceWindow(ctx context.Context, path string, ref playback.EmbeddedSubtitleRef, v sourceVersion, from, to time.Duration) (*playback.SubtitlePacketInput, error) {
-	number, err := trackNumber(ref)
+	idx, track, err := s.sourceTrack(ctx, path, ref)
 	if err != nil {
 		return nil, err
 	}
-	idx, track, err := s.sourceTrack(ctx, path, ref, number)
-	if err != nil {
-		return nil, err
-	}
+	number := track.Number
 	start, err := s.startTime(ctx, path, v)
 	if err != nil {
 		return nil, err
@@ -412,7 +406,7 @@ func (s *Store) ensure(ctx context.Context, path string, ref playback.EmbeddedSu
 		// Kept tracks are served from their local copies.
 		return nil, errNoMirrorDir
 	}
-	info, err := fspath.StatContext(ctx, path)
+	info, err := embeddedsub.StatSource(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -424,18 +418,13 @@ func (s *Store) ensure(ctx context.Context, path string, ref playback.EmbeddedSu
 	if t.matches(v, ref) {
 		return t, nil
 	}
-	// A demux keeps a track the index can't address; reading needs the ID.
-	number, err := trackNumber(ref)
-	if err != nil {
-		return nil, err
-	}
 	key := flightKey{fileID: ref.MediaFileID, stream: ref.StreamIndex, version: v}
 	wait := s.foregroundWait
 	if background {
 		wait = 0
 	}
 	read := func(ctx context.Context, f *flight) (*Track, error) {
-		return s.readWhole(ctx, f, path, ref, number, v)
+		return s.readWhole(ctx, f, path, ref, v)
 	}
 	t, err = s.shared(ctx, key, background, wait, read)
 	if !background && errors.Is(err, errClaimedElsewhere) {
@@ -449,7 +438,7 @@ func (s *Store) ensure(ctx context.Context, path string, ref playback.EmbeddedSu
 // readWhole reads a track whole through the source's index and keeps it.
 // Waiting on another server's read and the read itself are bounded
 // separately, each by wholeReadTimeout.
-func (s *Store) readWhole(ctx context.Context, f *flight, path string, ref playback.EmbeddedSubtitleRef, number uint64, v sourceVersion) (*Track, error) {
+func (s *Store) readWhole(ctx context.Context, f *flight, path string, ref playback.EmbeddedSubtitleRef, v sourceVersion) (*Track, error) {
 	// Another caller may have kept it since this one looked.
 	if t, err := s.repo.Track(ctx, ref.MediaFileID, ref.StreamIndex); err == nil && t.matches(v, ref) {
 		return t, nil
@@ -485,7 +474,7 @@ func (s *Store) readWhole(ctx context.Context, f *flight, path string, ref playb
 
 	readCtx, cancel := context.WithTimeout(ctx, wholeReadTimeout)
 	defer cancel()
-	t, stats, release, err := s.readAndCopy(readCtx, f, path, ref, number, v)
+	t, stats, release, err := s.readAndCopy(readCtx, f, path, ref, v)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +505,7 @@ func keptBound(t *embeddedsub.Track, packets []embeddedsub.Packet) int64 {
 // readAndCopy reads the track's packets, in one of the node's whole-read
 // slots, and writes them as a kept stream to the local copies, returning
 // the track to record.
-func (s *Store) readAndCopy(ctx context.Context, f *flight, path string, ref playback.EmbeddedSubtitleRef, number uint64, v sourceVersion) (*Track, embeddedsub.ReadStats, func(), error) {
+func (s *Store) readAndCopy(ctx context.Context, f *flight, path string, ref playback.EmbeddedSubtitleRef, v sourceVersion) (*Track, embeddedsub.ReadStats, func(), error) {
 	select {
 	case s.reads <- struct{}{}:
 		defer func() { <-s.reads }()
@@ -526,7 +515,7 @@ func (s *Store) readAndCopy(ctx context.Context, f *flight, path string, ref pla
 	if err := s.start(ctx, f); err != nil {
 		return nil, embeddedsub.ReadStats{}, nil, err
 	}
-	idx, track, err := s.sourceTrack(ctx, path, ref, number)
+	idx, track, err := s.sourceTrack(ctx, path, ref)
 	if err != nil {
 		return nil, embeddedsub.ReadStats{}, nil, err
 	}
@@ -534,7 +523,7 @@ func (s *Store) readAndCopy(ctx context.Context, f *flight, path string, ref pla
 	if err != nil {
 		return nil, embeddedsub.ReadStats{}, nil, err
 	}
-	res, err := embeddedsub.ReadPackets(ctx, path, idx, number, embeddedsub.WholeFrom, embeddedsub.WholeTo,
+	res, err := embeddedsub.ReadPackets(ctx, path, idx, track.Number, embeddedsub.WholeFrom, embeddedsub.WholeTo,
 		embeddedsub.ReadOptions{Background: f.prio, MaxBytes: s.trackMaxBytes(ref.Codec), SlowRead: wholeSlowRead(ref)})
 	if err != nil {
 		return nil, embeddedsub.ReadStats{}, nil, err
@@ -594,18 +583,17 @@ func (s *Store) waitForOther(ctx context.Context, ref playback.EmbeddedSubtitleR
 	return nil, false, nil
 }
 
-// sourceTrack returns the source's index and ref's track in it.
-func (s *Store) sourceTrack(ctx context.Context, path string, ref playback.EmbeddedSubtitleRef, number uint64) (*embeddedsub.Index, *embeddedsub.Track, error) {
+// sourceTrack returns the source's index and ref's track in it. The virtual
+// catalog rows usually have no container track ID, so the ordinal and
+// language resolve the track through the index's subtitle-track order.
+func (s *Store) sourceTrack(ctx context.Context, path string, ref playback.EmbeddedSubtitleRef) (*embeddedsub.Index, *embeddedsub.Track, error) {
 	idx, err := s.indexes.Index(ctx, path)
 	if err != nil {
 		return nil, nil, err
 	}
-	track, ok := idx.Track(number)
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: %d", embeddedsub.ErrTrackNotFound, number)
-	}
-	if codecFamily(track.FFmpegCodec()) != codecFamily(ref.Codec) {
-		return nil, nil, fmt.Errorf("%w: %s is %s", errCodecMismatch, ref.Codec, track.CodecID)
+	track, err := playback.IndexedSubtitleTrack(idx, ref)
+	if err != nil {
+		return nil, nil, err
 	}
 	return idx, track, nil
 }
@@ -641,7 +629,7 @@ func (s *Store) DemuxCopy(ctx context.Context, path string, ref playback.Embedde
 	if s.mirrorDir() == "" {
 		return playback.DemuxCopy{}, errNoMirrorDir
 	}
-	info, err := fspath.StatContext(ctx, path)
+	info, err := embeddedsub.StatSource(ctx, path)
 	if err != nil {
 		return playback.DemuxCopy{}, err
 	}
@@ -692,7 +680,7 @@ func (s *Store) KeepDemuxed(ctx context.Context, path string, ref playback.Embed
 	if packets <= 0 {
 		return errNoPackets
 	}
-	if info, err := fspath.StatContext(ctx, path); err != nil || info.Size() != srcSize || !info.ModTime().Equal(srcModTime) {
+	if info, err := embeddedsub.StatSource(ctx, path); err != nil || info.Size() != srcSize || !info.ModTime().Equal(srcModTime) {
 		return errSourceChanged
 	}
 	local, sum, release, err := s.adoptMirror(s.mirrorDir(), streamExt(demuxCopy.Format), copyFile, info.Size())
@@ -847,15 +835,6 @@ func streamExt(format string) string {
 		return ".mp4"
 	}
 	return ".mks"
-}
-
-// trackNumber parses the container track ID the index addresses a track by.
-func trackNumber(ref playback.EmbeddedSubtitleRef) (uint64, error) {
-	n, err := strconv.ParseUint(ref.ContainerTrackID, 10, 64)
-	if err != nil || n == 0 {
-		return 0, errNoTrackID
-	}
-	return n, nil
 }
 
 // Codec families, as playback.SubtitleCodecFamilyV3 names them, that the

@@ -387,7 +387,13 @@ func streamExtractArgs(opts StreamExtractOpts) []string {
 	// emitted, so native clients that fetch .ass once are unaffected.
 	windowable := opts.windowable()
 	seekApplied := opts.windowSeekApplied()
-	if seekApplied {
+	// A packet stream on stdin already holds the selected track's packets for
+	// the requested range, on the source's timeline (SubtitlePacketInput's
+	// inputArgs). There is no source stream to select and no source prefix to
+	// seek past: the range is in the packets, so the conversion maps the
+	// pipe's sole stream and keeps the packets' own bounds.
+	pipeInput := opts.Packets != nil
+	if seekApplied && !pipeInput {
 		seek := opts.SeekSeconds
 		if opts.InputIsExtractedSup {
 			seek = max(0, seek-cachedSupSeekSlack)
@@ -407,21 +413,32 @@ func streamExtractArgs(opts StreamExtractOpts) []string {
 	// and remap to its single stream. ffmpeg's WebVTT demuxer is registered
 	// as "webvtt" (the cache key spells it "vtt", the muxer name), and the
 	// ass demuxer accepts the artifact directly.
+	//
+	// A packet stream is the same shape again: the track was selected when
+	// its packets were read, so the source's ordinal names nothing in the
+	// pipe and mapping `0:s:<ordinal>` would fail for every track but the
+	// first. Map its sole stream, and take the source's start time off its
+	// timestamps as a demux of the source does, so cues stay on the playback
+	// timeline.
 	trackIndex := opts.TrackIndex
 	switch {
+	case pipeInput:
+		args = append(args, opts.Packets.inputArgs()...)
+		trackIndex = 0
 	case opts.InputIsExtractedSup:
-		args = append(args, "-f", "sup")
+		args = append(args, "-f", "sup", "-i", opts.InputPath)
 		trackIndex = 0
 	case opts.InputIsExtractedText != "":
 		inputFormat := opts.InputIsExtractedText
 		if inputFormat == SubtitleFormatVTTV3 {
 			inputFormat = subtitleMuxerWebVTT
 		}
-		args = append(args, "-f", inputFormat)
+		args = append(args, "-f", inputFormat, "-i", opts.InputPath)
 		trackIndex = 0
+	default:
+		args = append(args, "-i", opts.InputPath)
 	}
 	args = append(args,
-		"-i", opts.InputPath,
 		"-map", fmt.Sprintf("0:s:%d", trackIndex),
 		"-c:s", outCodec,
 	)
@@ -442,6 +459,11 @@ func streamExtractArgs(opts StreamExtractOpts) []string {
 	// timestamps as they are, seeked or not; rebasing it would pull every
 	// cue early by the first cue's time.
 	switch {
+	case pipeInput:
+		// inputArgs already kept the packets' timestamps and took the
+		// source's start time off them. Rebasing onto the first packet
+		// (-start_at_zero) would move every cue to the window's start.
+		args = append(args, "-avoid_negative_ts", "disabled")
 	case opts.InputIsExtractedSup:
 		args = append(args, "-copyts", "-avoid_negative_ts", "disabled")
 	case seekApplied:
@@ -449,9 +471,10 @@ func streamExtractArgs(opts StreamExtractOpts) []string {
 	}
 	// Input -t does not bound subtitle-only output: ffmpeg keeps demuxing
 	// and emitting cues to EOF. Limit the output instead, using the window's
-	// end on the playback timeline, which -copyts keeps after a seek.
-	// Using only the duration here would end resumed windows too early (or
-	// emit no cues when the seek already exceeds that duration).
+	// end on the playback timeline, which -copyts keeps after a seek. With a
+	// packet stream it also trims a packet that shows on into the next
+	// window. Using only the duration here would end resumed windows too
+	// early (or emit no cues when the seek already exceeds that duration).
 	if opts.DurationSeconds > 0 && windowable {
 		end := opts.DurationSeconds
 		if seekApplied {
