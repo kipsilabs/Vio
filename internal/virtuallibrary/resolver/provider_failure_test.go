@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -27,6 +28,9 @@ func TestGetCandidatesFreshProviderHTTPError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "500") {
 		t.Fatalf("error = %v, want it to name the provider status", err)
+	}
+	if !errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("error = %v, want the retryable ErrProviderUnavailable classification", err)
 	}
 }
 
@@ -55,7 +59,11 @@ func TestGetCandidatesFreshTimeout(t *testing.T) {
 	p := newCountingProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	})
-	r := New(testConfig(p))
+	cfg := testConfig(p)
+	// Bound the detached shared fetch as well as the caller's wait, so the
+	// stalled request does not outlive this test.
+	cfg.HTTPTimeout = 250 * time.Millisecond
+	r := New(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
 	defer cancel()
@@ -70,6 +78,12 @@ func TestGetCandidatesFreshTimeout(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("GetCandidatesFresh = nil error, want a deadline error")
+		}
+		if !errors.Is(err, ErrProviderUnavailable) {
+			t.Fatalf("timeout error = %v, want the retryable ErrProviderUnavailable classification", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout error = %v, want the deadline cause preserved", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("GetCandidatesFresh ignored the context deadline")
@@ -91,5 +105,29 @@ func TestGetCandidatesFreshEmptyListIsEmptySuccess(t *testing.T) {
 	}
 	if len(candidates) != 0 {
 		t.Fatalf("candidates = %+v, want an empty list", candidates)
+	}
+	if errors.Is(err, ErrProviderUnavailable) {
+		t.Fatal("an answered empty listing must not be classified as a provider outage")
+	}
+}
+
+// TestGetCandidatesFreshSuccessIsNotUnavailable is the control: a provider
+// that answers with a candidate is an ordinary successful listing, not the
+// retryable unavailable condition.
+func TestGetCandidatesFreshSuccessIsNotUnavailable(t *testing.T) {
+	p := newCountingProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		writeStreams(w, []StreamCandidate{{URL: "https://cdn.example/one.mkv", Name: "One.Release.1080p"}})
+	})
+	r := New(testConfig(p))
+
+	candidates, _, _, err := r.GetCandidatesFresh(context.Background(), "virtual://movie/tt1")
+	if err != nil {
+		t.Fatalf("GetCandidatesFresh = %v, want nil for a successful listing", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %+v, want the listed release", candidates)
+	}
+	if errors.Is(err, ErrProviderUnavailable) {
+		t.Fatal("a successful listing must not be classified as a provider outage")
 	}
 }

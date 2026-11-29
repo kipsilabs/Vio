@@ -1419,8 +1419,9 @@ func resolveBoundLogAttrs(remaining time.Duration) []any {
 // does not mistake a stale positive entry the failed flight never replaced for
 // a successful result. It reports ok=false with a nil error when a successful
 // flight left no usable entry, so the caller can run its own fetch; a canceled
-// wait returns the context error so callers keep the bare cancellation they
-// saw before. It does not hold cacheMu across the wait.
+// wait returns the bare context cancellation, while a wait whose deadline
+// expired is reported as the retryable provider-unavailable condition
+// (the listing was never answered). It does not hold cacheMu across the wait.
 func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cacheKey string) ([]StreamCandidate, bool, error) {
 	started := time.Now()
 	r.mu.RLock()
@@ -1441,6 +1442,14 @@ func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cac
 	select {
 	case <-flight.done:
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A listing wait that ran out of budget is a listing the provider
+			// never answered, not a client cancellation and not an empty
+			// answer: report it as the retryable provider-unavailable
+			// condition while keeping the deadline cause for budget
+			// classification upstream.
+			return nil, false, fmt.Errorf("%w: provider listing wait exceeded its budget: %w", ErrProviderUnavailable, ctx.Err())
+		}
 		return nil, false, ctx.Err()
 	}
 	if waitLogger != nil {

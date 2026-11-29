@@ -400,7 +400,13 @@ func virtualStartUnresolvedTerminalV3(resolveErr error) playback.DecisionRespons
 		// that version: a fresh start can resolve it again, and the viewer is
 		// never told a different file's fate.
 		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The selected version could not be prepared from its own release. Try again, or choose another version.", true)
-	case errors.Is(resolveErr, resolver.ErrProviderUnavailable):
+	case errors.Is(resolveErr, resolver.ErrProviderUnavailable), errors.Is(resolveErr, context.DeadlineExceeded):
+		// A listing that never answered — the provider request failed/5xx, the
+		// client's wait expired, or the listing stage ran out of budget — is
+		// the retryable provider dependency failure, not a verdict that the
+		// title has no streams. The start's own request-level budget expiry is
+		// intercepted earlier (startBudgetExhaustedOperationErrorV3); any
+		// deadline reaching here is a resolve stage whose listing was cut off.
 		return playback.NewTerminalResponseV3(providerUnavailableReasonV3, "The virtual source provider is temporarily unavailable.", true)
 	case strings.Contains(strings.ToLower(fmt.Sprint(resolveErr)), "no streams available"):
 		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The provider listed no streams for this title.", true)

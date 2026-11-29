@@ -246,14 +246,36 @@ func TestResolveVirtualStartWithVersionFallbackReturnsHonestEmptyListing(t *test
 }
 
 // TestVirtualStartUnresolvedTerminalHonestCause pins the exhaustion
-// classification: an edge provider failure is the retryable
-// provider_unavailable dependency condition, an empty listing names the empty
-// answer, and every other cause keeps the generic resolve message instead of a
-// fabricated verdict.
+// classification: an edge provider failure and a listing timeout are the
+// retryable provider_unavailable dependency condition, an empty listing names
+// the empty answer, and every other cause keeps the generic resolve message
+// instead of a fabricated verdict.
 func TestVirtualStartUnresolvedTerminalHonestCause(t *testing.T) {
 	edge := virtualStartUnresolvedTerminalV3(fmt.Errorf("resolve virtual input: %w: provider listing failed recently", resolver.ErrProviderUnavailable))
 	if edge.Terminal == nil || edge.Terminal.Reason != providerUnavailableReasonV3 || !edge.Terminal.Retryable {
 		t.Fatalf("edge failure terminal = %#v, want retryable %s", edge.Terminal, providerUnavailableReasonV3)
+	}
+	// A listing that timed out (transport failure or the client's own wait)
+	// carries the same retryable classification, with the deadline kept as the
+	// cause for budget diagnostics.
+	timeout := virtualStartUnresolvedTerminalV3(fmt.Errorf(
+		"resolve virtual input: %w: provider listing wait exceeded its budget: %w",
+		resolver.ErrProviderUnavailable, context.DeadlineExceeded))
+	if timeout.Terminal == nil || timeout.Terminal.Reason != providerUnavailableReasonV3 || !timeout.Terminal.Retryable {
+		t.Fatalf("timeout terminal = %#v, want retryable %s", timeout.Terminal, providerUnavailableReasonV3)
+	}
+	// A bare stage deadline (the listing was cut off before the provider
+	// answered) is the same dependency condition, not an empty answer.
+	bareTimeout := virtualStartUnresolvedTerminalV3(fmt.Errorf("resolve virtual input: %w", context.DeadlineExceeded))
+	if bareTimeout.Terminal == nil || bareTimeout.Terminal.Reason != providerUnavailableReasonV3 || !bareTimeout.Terminal.Retryable {
+		t.Fatalf("bare timeout terminal = %#v, want retryable %s", bareTimeout.Terminal, providerUnavailableReasonV3)
+	}
+	// A start whose slot wait at the listing bound never finished is the same
+	// dependency condition: the provider listing was not produced.
+	saturated := virtualStartUnresolvedTerminalV3(fmt.Errorf(
+		"%w: provider listing capacity wait did not finish: %w", resolver.ErrProviderUnavailable, context.DeadlineExceeded))
+	if saturated.Terminal == nil || saturated.Terminal.Reason != providerUnavailableReasonV3 || !saturated.Terminal.Retryable {
+		t.Fatalf("saturated terminal = %#v, want retryable %s", saturated.Terminal, providerUnavailableReasonV3)
 	}
 	empty := virtualStartUnresolvedTerminalV3(errors.New("no streams available from provider"))
 	if empty.Terminal == nil || empty.Terminal.Reason != virtualSourceUnavailableReasonV3 || !strings.Contains(empty.Terminal.Message, "no streams") {
