@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -471,6 +472,44 @@ func TestStreamExtractArgs_ExtractedSupInputFromStart(t *testing.T) {
 	}
 	if !strings.Contains(joined, "-to 600.000") {
 		t.Fatalf("the window still ends at its duration: %s", joined)
+	}
+}
+
+// A packet stream on stdin carries the one track the index selected, in the
+// source's container format. The source's ordinal names no stream there, so a
+// conversion of any track maps the pipe's sole stream, keeps the packets'
+// timestamps and subtracts the source's start time; it must not seek a pipe
+// that already holds the window.
+func TestStreamExtractArgs_PacketStreamMapsItsOnlyStream(t *testing.T) {
+	args := streamExtractArgs(StreamExtractOpts{
+		InputPath: packetStreamInputPath,
+		Packets: &SubtitlePacketInput{
+			StreamFormat:    "matroska",
+			Stream:          func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil },
+			SourceStartTime: 1500 * time.Millisecond,
+		},
+		TrackIndex:      2,
+		SourceCodec:     "subrip",
+		SeekSeconds:     3120,
+		DurationSeconds: 120,
+		WindowRequested: true,
+	})
+
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-map 0:s:0") {
+		t.Fatalf("a packet stream holds exactly one subtitle stream; must map 0:s:0: %s", joined)
+	}
+	if strings.Contains(joined, "0:s:2") {
+		t.Fatalf("the source track ordinal must not leak into the pipe mapping: %s", joined)
+	}
+	if !strings.Contains(joined, "-copyts -itsoffset -1.500000 -f matroska -i pipe:0") {
+		t.Fatalf("the pipe must be read as its format on the playback timeline: %s", joined)
+	}
+	if slices.Contains(args, "-ss") || slices.Contains(args, "-start_at_zero") {
+		t.Fatalf("a pipe that already holds the window must not be seeked or rebased: %s", joined)
+	}
+	if !strings.Contains(joined, "-to 3240.000") {
+		t.Fatalf("the window still ends on the playback timeline: %s", joined)
 	}
 }
 
