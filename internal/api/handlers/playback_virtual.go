@@ -2562,6 +2562,9 @@ func (h *PlaybackHandler) resolveRehydratedVirtualSourceWithAttemptV3(
 	opts virtualResolveOptionsV3,
 	record *playback.AttemptRecordV3,
 ) (resolvedVirtualPlaybackSource, error) {
+	// A replan/rehydration resolve is resuming a viewer's playback, so its
+	// listing is start-path work and keeps the reserved provider capacity.
+	r = r.WithContext(resolver.WithStartPathListing(r.Context()))
 	// The session anchor file is the row the plan was built against, but the
 	// session can bind a concrete ?result= candidate whose own catalog row is
 	// the one carrying the durable identity. Capture that identity up front so

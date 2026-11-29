@@ -171,6 +171,11 @@ type Config struct {
 	TMDBBaseURL string
 	// Quality is stored for forward compatibility with the quality port.
 	Quality QualityConfig
+	// MaxConcurrentListings bounds provider stream listings in flight at
+	// once (default 4, clamped to 16). Callers outside a start context are
+	// capped below it so a playback start always has a slot. Zero selects the
+	// default; it exists for tests and future operator tuning.
+	MaxConcurrentListings int
 }
 
 // CandidateClassifier marks provider candidates with the authoritative
@@ -204,6 +209,9 @@ func DefaultEnricher(c *StreamCandidate) {
 // parent virtuallibrary reader via SetRequestIDReader before first use.
 type Resolver struct {
 	client *http.Client
+	// listings bounds concurrent provider stream listings and keeps a
+	// playback start ahead of discovery/background sweeps.
+	listings *providerListingLimiter
 
 	mu          sync.RWMutex
 	config      Config
@@ -281,8 +289,9 @@ func NewWithClient(cfg Config, client *http.Client) *Resolver {
 		client = newRestrictedRedirectHTTPClient(timeout)
 	}
 	return &Resolver{
-		client: client,
-		config: cfg,
+		client:   client,
+		listings: newProviderListingLimiter(cfg.MaxConcurrentListings),
+		config:   cfg,
 	}
 }
 
@@ -1273,9 +1282,12 @@ func (r *Resolver) getCandidatesRaw(ctx context.Context, virtualPath string, for
 			r.cache[cacheKey] = entry
 			started := r.startRefreshLocked(cacheKey, generation, config, mediaType, mediaID)
 			r.cacheMu.Unlock()
-			if started {
+			switch started {
+			case "":
 				r.debugLog("stale candidates served; background refresh started", cacheKey, len(candidates))
-			} else {
+			case "saturated":
+				r.debugLog("stale candidates served; background refresh shed at the listing bound", cacheKey, len(candidates))
+			default:
 				r.debugLog("stale candidates served; refresh already running", cacheKey, len(candidates))
 			}
 			return candidates, mediaType, mediaID, nil
@@ -1331,7 +1343,12 @@ func (r *Resolver) getCandidatesRaw(ctx context.Context, virtualPath string, for
 		// absent); fall through to our own attempt.
 	}
 
+	permit, acquireErr := r.acquireListing(ctx, IsStartPathListing(ctx))
+	if acquireErr != nil {
+		return nil, mediaType, mediaID, acquireErr
+	}
 	candidates, err := r.fetchProviderCandidates(ctx, config, generation, cacheKey, mediaType, mediaID, fetchReason)
+	permit.release()
 	if err != nil {
 		if ctx.Err() == nil {
 			// A caller-canceled request is not the provider's state; recording
@@ -1481,8 +1498,21 @@ func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cac
 // carrying its own timeout, so a canceled caller does not kill the shared
 // fetch its waiters still need. Callers must NOT hold cacheMu.
 func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Config, generation uint64, mediaType, mediaID string, reason FetchReason) *candidateFlight {
+	start := IsStartPathListing(ctx)
+	// A registered flight already holds its listing slot: the creator acquires
+	// before registering, so waiting on it can never queue this caller behind a
+	// sweep that has not started yet.
+	if flight := r.inflightFlight(cacheKey); flight != nil {
+		return flight
+	}
+	// Take the slot before registering. A start that arrives while a sweep is
+	// waiting for capacity registers its own flight with a reserved slot and
+	// fetches immediately; the sweep later joins it and releases its permit.
+	permit, err := r.acquireListing(ctx, start)
+	if err != nil {
+		return failedCandidateFlight(err)
+	}
 	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
 	if r.refreshes == nil {
 		r.refreshes = make(map[string]chan struct{})
 	}
@@ -1490,17 +1520,16 @@ func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Confi
 		r.syncFlights = make(map[string]*candidateFlight)
 	}
 	if _, inflight := r.refreshes[cacheKey]; inflight {
-		flight, exists := r.syncFlights[cacheKey]
-		if !exists {
-			flight = &candidateFlight{done: make(chan struct{})}
-			r.syncFlights[cacheKey] = flight
-		}
+		flight := r.flightLocked(cacheKey)
+		r.cacheMu.Unlock()
+		permit.release()
 		return flight
 	}
 	flight := &candidateFlight{done: make(chan struct{})}
 	r.refreshes[cacheKey] = flight.done
 	r.syncFlights[cacheKey] = flight
 	go func() {
+		defer permit.release()
 		defer func() {
 			r.cacheMu.Lock()
 			delete(r.refreshes, cacheKey)
@@ -1519,15 +1548,59 @@ func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Confi
 		}
 		r.debugLog("synchronous candidate fetch complete", cacheKey, 0)
 	}()
+	r.cacheMu.Unlock()
 	return flight
 }
 
-// startRefreshLocked launches exactly one background provider fetch per
-// cache key. Callers must hold cacheMu; the spawned goroutine replaces the
-// cache entry through the normal generation-checked path.
-func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config Config, mediaType, mediaID string) bool {
+// inflightFlight returns the flight currently registered for cacheKey, or nil.
+// It never creates one. Callers must not hold cacheMu.
+func (r *Resolver) inflightFlight(cacheKey string) *candidateFlight {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if _, inflight := r.refreshes[cacheKey]; !inflight {
+		return nil
+	}
+	return r.flightLocked(cacheKey)
+}
+
+// flightLocked returns the flight registered for cacheKey, creating its
+// signaling struct when the refresh entry exists without one. Callers hold
+// cacheMu.
+func (r *Resolver) flightLocked(cacheKey string) *candidateFlight {
+	flight, exists := r.syncFlights[cacheKey]
+	if !exists {
+		flight = &candidateFlight{done: make(chan struct{})}
+		r.syncFlights[cacheKey] = flight
+	}
+	return flight
+}
+
+// failedCandidateFlight is a completed flight that reports err to its waiters.
+// It lets a slot-wait that ended without capacity surface through the same
+// path a provider fetch failure uses.
+func failedCandidateFlight(err error) *candidateFlight {
+	done := make(chan struct{})
+	close(done)
+	return &candidateFlight{done: done, err: err}
+}
+
+// startRefreshLocked launches at most one background provider fetch per cache
+// key. Callers must hold cacheMu; the spawned goroutine replaces the cache
+// entry through the normal generation-checked path.
+//
+// The refresh takes a sweep slot without waiting: when discovery already holds
+// the sweep budget it is shed rather than queued, because the caller is still
+// being served stale candidates and a queued refresh would only add another
+// provider request to a saturated backend. The returned reason is "" when a
+// refresh started, "in_flight" when one already is, and "saturated" when it was
+// shed.
+func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config Config, mediaType, mediaID string) string {
 	if _, inflight := r.refreshes[cacheKey]; inflight {
-		return false
+		return "in_flight"
+	}
+	permit, ok := r.listings.tryAcquire(false)
+	if !ok {
+		return "saturated"
 	}
 	if r.refreshes == nil {
 		r.refreshes = make(map[string]chan struct{})
@@ -1539,6 +1612,7 @@ func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config
 	r.refreshes[cacheKey] = flight.done
 	r.syncFlights[cacheKey] = flight
 	go func() {
+		defer permit.release()
 		defer func() {
 			r.cacheMu.Lock()
 			delete(r.refreshes, cacheKey)
@@ -1557,7 +1631,7 @@ func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config
 		}
 		r.debugLog("background candidate refresh complete", cacheKey, 0)
 	}()
-	return true
+	return ""
 }
 
 // fetchProviderCandidates performs a synchronous streaming-provider lookup

@@ -234,6 +234,10 @@ const virtualServeResolveRetryAfterSeconds = 5
 // keeps the existing classification so a viewer who left is still recorded as
 // a client cancellation.
 func (h *StreamHandler) resolveVirtualInputForServe(ctx context.Context, file *models.MediaFile, userID int, profileID string) (ResolvedVirtualMedia, func(), error) {
+	// The byte serve is on the player's clock: its listing is start-path work
+	// and must use the provider client's reserved capacity rather than queue
+	// behind a discovery sweep.
+	ctx = resolver.WithStartPathListing(ctx)
 	serveCtx, cancel := context.WithTimeout(ctx, virtualServeResolveBudget)
 	defer cancel()
 	resolved, cleanup, err := h.resolveVirtualInputURI(serveCtx, file, userID, profileID, false)
