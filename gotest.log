@@ -1,0 +1,1791 @@
+﻿2026-11-30T17:09:04.0417601Z Current runner version: '2.338.2'
+2026-11-30T17:09:04.0443077Z ##[group]Runner Image Provisioner
+2026-11-30T17:09:04.0444119Z Hosted Compute Agent
+2026-11-30T17:09:04.0444729Z Version: 20261111.635
+2026-11-30T17:09:04.0445323Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-30T17:09:04.0446015Z Build Date: 2026-11-11T01:49:01Z
+2026-11-30T17:09:04.0446644Z Worker ID: {4a1678ff-eaba-4ac2-8660-7587bbd28acb}
+2026-11-30T17:09:04.0447319Z Region: eastus3
+2026-11-30T17:09:04.0447847Z Cloud: Azure
+2026-11-30T17:09:04.0448392Z ##[endgroup]
+2026-11-30T17:09:04.0449932Z ##[group]Operating System
+2026-11-30T17:09:04.0450525Z Ubuntu
+2026-11-30T17:09:04.0451031Z 24.04.5
+2026-11-30T17:09:04.0451525Z LTS
+2026-11-30T17:09:04.0451984Z ##[endgroup]
+2026-11-30T17:09:04.0452522Z ##[group]Runner Image
+2026-11-30T17:09:04.0453078Z Image: ubuntu-24.04
+2026-11-30T17:09:04.0453593Z Version: 20261122.23.1
+2026-11-30T17:09:04.0454788Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261122.23/images/ubuntu/Ubuntu2404-Readme.md
+2026-11-30T17:09:04.0456210Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23
+2026-11-30T17:09:04.0457081Z ##[endgroup]
+2026-11-30T17:09:04.0458144Z ##[group]GITHUB_TOKEN Permissions
+2026-11-30T17:09:04.0460527Z Contents: read
+2026-11-30T17:09:04.0461090Z Metadata: read
+2026-11-30T17:09:04.0461617Z ##[endgroup]
+2026-11-30T17:09:04.0463578Z Secret source: Actions
+2026-11-30T17:09:04.0464466Z Cache mode: write
+2026-11-30T17:09:04.0465091Z Prepare workflow directory
+2026-11-30T17:09:04.0837151Z Prepare all required actions
+2026-11-30T17:09:04.0884416Z Getting action download info
+2026-11-30T17:09:04.3298943Z Download action repository 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' (SHA:55cc8345863c7cc4c66a329aec7e433d2d1c52a9)
+2026-11-30T17:09:04.5731746Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-11-30T17:09:04.7047672Z Uses: Silo-Server/silo-server/.github/workflows/trusted-linux-ci.yml@refs/heads/main (2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e)
+2026-11-30T17:09:04.7053155Z ##[group] Inputs
+2026-11-30T17:09:04.7054117Z   self_hosted: false
+2026-11-30T17:09:04.7054631Z ##[endgroup]
+2026-11-30T17:09:04.7055161Z Complete job name: ci / Go test
+2026-11-30T17:09:04.7760636Z ##[group]Run echo "key=libvips-dev-${ImageOS:?}-${ImageVersion:?}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+2026-11-30T17:09:04.7761955Z [36;1mecho "key=libvips-dev-${ImageOS:?}-${ImageVersion:?}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"[0m
+2026-11-30T17:09:04.7795344Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:04.7796301Z env:
+2026-11-30T17:09:04.7797094Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:04.7797739Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:04.7798342Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:04.7798938Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:04.7799505Z ##[endgroup]
+2026-11-30T17:09:04.8171745Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-11-30T17:09:04.8172666Z with:
+2026-11-30T17:09:04.8173196Z   path: /home/runner/work/_temp/libvips-debs/*.deb
+2026-11-30T17:09:04.8173986Z   key: libvips-dev-ubuntu24-20261122.23.1-X64
+2026-11-30T17:09:04.8174618Z   enableCrossOsArchive: false
+2026-11-30T17:09:04.8175149Z   fail-on-cache-miss: false
+2026-11-30T17:09:04.8175703Z   lookup-only: false
+2026-11-30T17:09:04.8176177Z env:
+2026-11-30T17:09:04.8176677Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:04.8177327Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:04.8177916Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:04.8178508Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:04.8179032Z ##[endgroup]
+2026-11-30T17:09:05.2696011Z Cache hit for: libvips-dev-ubuntu24-20261122.23.1-X64
+2026-11-30T17:09:05.8109563Z Received 46486560 of 46486560 (100.0%), 102.4 MBs/sec
+2026-11-30T17:09:05.8112237Z Cache Size: ~44 MB (46486560 B)
+2026-11-30T17:09:05.8137764Z [command]/usr/bin/tar -xf /home/runner/work/_temp/ac13adc2-2852-46ff-9d81-538566c60688/cache.tzst -P -C /home/runner/work/Vio/Vio --use-compress-program unzstd
+2026-11-30T17:09:05.8673601Z Cache restored successfully
+2026-11-30T17:09:05.8853918Z Cache restored from key: libvips-dev-ubuntu24-20261122.23.1-X64
+2026-11-30T17:09:05.9044446Z ##[group]Run : > "$RUNNER_TEMP/libvips.log"
+2026-11-30T17:09:05.9046314Z [36;1m: > "$RUNNER_TEMP/libvips.log"[0m
+2026-11-30T17:09:05.9048512Z [36;1m# The disposable private runner image already includes these headers.[0m
+2026-11-30T17:09:05.9050778Z [36;1mif pkg-config --exists vips; then[0m
+2026-11-30T17:09:05.9052463Z [36;1m  echo 0 > "$RUNNER_TEMP/libvips.status"[0m
+2026-11-30T17:09:05.9054004Z [36;1m  exit 0[0m
+2026-11-30T17:09:05.9055126Z [36;1mfi[0m
+2026-11-30T17:09:05.9056766Z [36;1m# Each log line carries its epoch time, so the log shows which part of[0m
+2026-11-30T17:09:05.9059127Z [36;1m# the install takes the time. The status is written only after the[0m
+2026-11-30T17:09:05.9061624Z [36;1m# last line is in the log. Nothing reaches the step's own output: the[0m
+2026-11-30T17:09:05.9063973Z [36;1m# runner holds a step open for 5 s while a background process can[0m
+2026-11-30T17:09:05.9065803Z [36;1m# still write to it.[0m
+2026-11-30T17:09:05.9067130Z [36;1m([0m
+2026-11-30T17:09:05.9068188Z [36;1m  set +e[0m
+2026-11-30T17:09:05.9069247Z [36;1m  ([0m
+2026-11-30T17:09:05.9070624Z [36;1m    set -e[0m
+2026-11-30T17:09:05.9072312Z [36;1m    # libvips and its dependencies use the runner's official Ubuntu sources.[0m
+2026-11-30T17:09:05.9074401Z [36;1m    test -f /etc/apt/sources.list.d/ubuntu.sources[0m
+2026-11-30T17:09:05.9076037Z [36;1m    apt_options=([0m
+2026-11-30T17:09:05.9077696Z [36;1m      -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources[0m
+2026-11-30T17:09:05.9079563Z [36;1m      -o Dir::Etc::sourceparts=-[0m
+2026-11-30T17:09:05.9081114Z [36;1m    )[0m
+2026-11-30T17:09:05.9082504Z [36;1m    if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then[0m
+2026-11-30T17:09:05.9084368Z [36;1m      mkdir -p "$RUNNER_TEMP/libvips-debs"[0m
+2026-11-30T17:09:05.9086336Z [36;1m      apt_options+=(-o "Dir::Cache::archives=$RUNNER_TEMP/libvips-debs")[0m
+2026-11-30T17:09:05.9088621Z [36;1m      # The restore has no fallback keys, so packages are present only[0m
+2026-11-30T17:09:05.9090957Z [36;1m      # when they were saved on this runner image. apt then installs[0m
+2026-11-30T17:09:05.9093656Z [36;1m      # them as local files without updating its package lists; if it[0m
+2026-11-30T17:09:05.9095926Z [36;1m      # cannot, the update and install below run as usual.[0m
+2026-11-30T17:09:05.9097818Z [36;1m      debs=("$RUNNER_TEMP"/libvips-debs/*.deb)[0m
+2026-11-30T17:09:05.9099406Z [36;1m      if [ -e "${debs[0]}" ]; then[0m
+2026-11-30T17:09:05.9101029Z [36;1m        echo "apt-get install cached"[0m
+2026-11-30T17:09:05.9103414Z [36;1m        if sudo apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${debs[@]}"; then[0m
+2026-11-30T17:09:05.9105707Z [36;1m          exit 0[0m
+2026-11-30T17:09:05.9106905Z [36;1m        fi[0m
+2026-11-30T17:09:05.9108014Z [36;1m      fi[0m
+2026-11-30T17:09:05.9109331Z [36;1m    fi[0m
+2026-11-30T17:09:05.9110820Z [36;1m    echo "apt-get update"[0m
+2026-11-30T17:09:05.9112337Z [36;1m    sudo apt-get "${apt_options[@]}" update[0m
+2026-11-30T17:09:05.9113919Z [36;1m    echo "apt-get install"[0m
+2026-11-30T17:09:05.9115849Z [36;1m    sudo apt-get "${apt_options[@]}" install -y --no-install-recommends libvips-dev[0m
+2026-11-30T17:09:05.9118665Z [36;1m  ) 2>&1 | while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done > "$RUNNER_TEMP/libvips.log"[0m
+2026-11-30T17:09:05.9121437Z [36;1m  echo "${PIPESTATUS[0]}" > "$RUNNER_TEMP/libvips.status"[0m
+2026-11-30T17:09:05.9123144Z [36;1m) > /dev/null 2>&1 &[0m
+2026-11-30T17:09:05.9154393Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:05.9156011Z env:
+2026-11-30T17:09:05.9157490Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:05.9159085Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:05.9160690Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:05.9162071Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:05.9163332Z ##[endgroup]
+2026-11-30T17:09:05.9662644Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-11-30T17:09:05.9664328Z with:
+2026-11-30T17:09:05.9665292Z   filter: blob:limit=1m
+2026-11-30T17:09:05.9666431Z   sparse-checkout: /*
+!/web/src/locales/
+
+2026-11-30T17:09:05.9667837Z   sparse-checkout-cone-mode: false
+2026-11-30T17:09:05.9669111Z   persist-credentials: false
+2026-11-30T17:09:05.9670643Z   repository: kipsilabs/Vio
+2026-11-30T17:09:05.9679456Z   token: ***
+2026-11-30T17:09:05.9680683Z   ssh-strict: true
+2026-11-30T17:09:05.9681659Z   ssh-user: git
+2026-11-30T17:09:05.9682649Z   clean: true
+2026-11-30T17:09:05.9683628Z   fetch-depth: 1
+2026-11-30T17:09:05.9684604Z   fetch-tags: false
+2026-11-30T17:09:05.9685665Z   show-progress: true
+2026-11-30T17:09:05.9686709Z   lfs: false
+2026-11-30T17:09:05.9687651Z   submodules: false
+2026-11-30T17:09:05.9688707Z   set-safe-directory: true
+2026-11-30T17:09:05.9689919Z   allow-unsafe-pr-checkout: false
+2026-11-30T17:09:05.9691176Z env:
+2026-11-30T17:09:05.9692675Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:05.9694104Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:05.9695371Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:05.9696615Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:05.9697794Z ##[endgroup]
+2026-11-30T17:09:06.0767135Z Syncing repository: kipsilabs/Vio
+2026-11-30T17:09:06.0773158Z ##[group]Getting Git version info
+2026-11-30T17:09:06.0775451Z Working directory is '/home/runner/work/Vio/Vio'
+2026-11-30T17:09:06.0790919Z [command]/usr/bin/git version
+2026-11-30T17:09:06.0943421Z git version 2.56.1
+2026-11-30T17:09:06.0966528Z ##[endgroup]
+2026-11-30T17:09:06.0975287Z Temporarily overriding HOME='/home/runner/work/_temp/08fd62d5-7bb4-4ce6-aaf9-a4d0dec41f06' before making global git config changes
+2026-11-30T17:09:06.0982136Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T17:09:06.0986402Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Vio/Vio
+2026-11-30T17:09:06.1042865Z Deleting the contents of '/home/runner/work/Vio/Vio'
+2026-11-30T17:09:06.1052798Z ##[group]Determining repository object format
+2026-11-30T17:09:06.1056666Z ##[endgroup]
+2026-11-30T17:09:06.1059339Z ##[group]Initializing the repository
+2026-11-30T17:09:06.1062056Z [command]/usr/bin/git init /home/runner/work/Vio/Vio
+2026-11-30T17:09:06.1199991Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-30T17:09:06.1204962Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-30T17:09:06.1208362Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-30T17:09:06.1211211Z hint: call:
+2026-11-30T17:09:06.1212699Z hint:
+2026-11-30T17:09:06.1214633Z hint: 	git config --global init.defaultBranch <name>
+2026-11-30T17:09:06.1217801Z hint:
+2026-11-30T17:09:06.1220122Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-30T17:09:06.1223461Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-30T17:09:06.1226933Z hint:
+2026-11-30T17:09:06.1228553Z hint: 	git branch -m <name>
+2026-11-30T17:09:06.1230426Z hint:
+2026-11-30T17:09:06.1232739Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-30T17:09:06.1237066Z Initialized empty Git repository in /home/runner/work/Vio/Vio/.git/
+2026-11-30T17:09:06.1243282Z [command]/usr/bin/git remote add origin https://github.com/kipsilabs/Vio
+2026-11-30T17:09:06.1303025Z ##[endgroup]
+2026-11-30T17:09:06.1305987Z ##[group]Disabling automatic garbage collection
+2026-11-30T17:09:06.1308330Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-30T17:09:06.1384110Z ##[endgroup]
+2026-11-30T17:09:06.1387324Z ##[group]Setting up auth
+2026-11-30T17:09:06.1389578Z Removing SSH command configuration
+2026-11-30T17:09:06.1392814Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:09:06.1425116Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:09:06.1889810Z Removing HTTP extra header
+2026-11-30T17:09:06.1913083Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:09:06.1934091Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:09:06.2138237Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:09:06.2143859Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:09:06.2176859Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:09:06.2377591Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-30T17:09:06.2418400Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Vio/Vio/.git.path /home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:06.2453683Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Vio/Vio/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:06.2489007Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:06.2527699Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:06.2560234Z ##[endgroup]
+2026-11-30T17:09:06.2561948Z ##[group]Fetching the repository
+2026-11-30T17:09:06.2568463Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:limit=1m --depth=1 origin +1646f10ecf9b388ed12d7149e3f4a17a75a11fca:refs/remotes/pull/502/merge
+2026-11-30T17:09:12.7157275Z From https://github.com/kipsilabs/Vio
+2026-11-30T17:09:12.7158506Z  * [new ref]         1646f10ecf9b388ed12d7149e3f4a17a75a11fca -> pull/502/merge
+2026-11-30T17:09:12.7161798Z ##[endgroup]
+2026-11-30T17:09:12.7162851Z ##[group]Determining the checkout info
+2026-11-30T17:09:12.7163902Z ##[endgroup]
+2026-11-30T17:09:12.7164935Z ##[group]Setting up sparse checkout
+2026-11-30T17:09:12.7168817Z [command]/usr/bin/git config core.sparseCheckout true
+2026-11-30T17:09:12.7208401Z [command]/usr/bin/git rev-parse --git-path info/sparse-checkout
+2026-11-30T17:09:12.7233746Z .git/info/sparse-checkout
+2026-11-30T17:09:12.7242761Z ##[endgroup]
+2026-11-30T17:09:12.7244349Z ##[group]Checking out the ref
+2026-11-30T17:09:12.7247667Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/502/merge
+2026-11-30T17:09:17.7285069Z Updating files:   0% (1/11326)
+2026-11-30T17:09:17.7313650Z Updating files:   1% (114/11326)
+2026-11-30T17:09:17.7339091Z Updating files:   2% (227/11326)
+2026-11-30T17:09:17.7370585Z Updating files:   3% (340/11326)
+2026-11-30T17:09:17.7399450Z Updating files:   4% (454/11326)
+2026-11-30T17:09:17.7437818Z Updating files:   5% (567/11326)
+2026-11-30T17:09:17.7464906Z Updating files:   6% (680/11326)
+2026-11-30T17:09:17.7479301Z Updating files:   6% (734/11326)
+2026-11-30T17:09:17.7502258Z Updating files:   7% (793/11326)
+2026-11-30T17:09:17.7924795Z Updating files:   8% (907/11326)
+2026-11-30T17:09:17.8061958Z Updating files:   9% (1020/11326)
+2026-11-30T17:09:17.8161869Z Updating files:  10% (1133/11326)
+2026-11-30T17:09:17.8232779Z Updating files:  11% (1246/11326)
+2026-11-30T17:09:17.8293677Z Updating files:  12% (1360/11326)
+2026-11-30T17:09:17.8357833Z Updating files:  13% (1473/11326)
+2026-11-30T17:09:17.8442662Z Updating files:  14% (1586/11326)
+2026-11-30T17:09:17.8546537Z Updating files:  15% (1699/11326)
+2026-11-30T17:09:17.8733547Z Updating files:  16% (1813/11326)
+2026-11-30T17:09:17.8836342Z Updating files:  17% (1926/11326)
+2026-11-30T17:09:17.8944082Z Updating files:  18% (2039/11326)
+2026-11-30T17:09:17.9015463Z Updating files:  19% (2152/11326)
+2026-11-30T17:09:17.9100678Z Updating files:  20% (2266/11326)
+2026-11-30T17:09:17.9168343Z Updating files:  21% (2379/11326)
+2026-11-30T17:09:17.9245365Z Updating files:  22% (2492/11326)
+2026-11-30T17:09:17.9321811Z Updating files:  23% (2605/11326)
+2026-11-30T17:09:17.9496074Z Updating files:  24% (2719/11326)
+2026-11-30T17:09:17.9584076Z Updating files:  25% (2832/11326)
+2026-11-30T17:09:17.9654611Z Updating files:  26% (2945/11326)
+2026-11-30T17:09:17.9736812Z Updating files:  27% (3059/11326)
+2026-11-30T17:09:17.9826756Z Updating files:  28% (3172/11326)
+2026-11-30T17:09:17.9922798Z Updating files:  29% (3285/11326)
+2026-11-30T17:09:17.9997167Z Updating files:  30% (3398/11326)
+2026-11-30T17:09:18.0070830Z Updating files:  31% (3512/11326)
+2026-11-30T17:09:18.0156710Z Updating files:  32% (3625/11326)
+2026-11-30T17:09:18.0241136Z Updating files:  33% (3738/11326)
+2026-11-30T17:09:18.0332879Z Updating files:  34% (3851/11326)
+2026-11-30T17:09:18.0403644Z Updating files:  35% (3965/11326)
+2026-11-30T17:09:18.0533454Z Updating files:  36% (4078/11326)
+2026-11-30T17:09:18.0604619Z Updating files:  37% (4191/11326)
+2026-11-30T17:09:18.0687643Z Updating files:  38% (4304/11326)
+2026-11-30T17:09:18.0784874Z Updating files:  39% (4418/11326)
+2026-11-30T17:09:18.0882024Z Updating files:  40% (4531/11326)
+2026-11-30T17:09:18.0977473Z Updating files:  41% (4644/11326)
+2026-11-30T17:09:18.1077372Z Updating files:  42% (4757/11326)
+2026-11-30T17:09:18.1174496Z Updating files:  43% (4871/11326)
+2026-11-30T17:09:18.1276044Z Updating files:  44% (4984/11326)
+2026-11-30T17:09:18.1338035Z Updating files:  45% (5097/11326)
+2026-11-30T17:09:18.1419536Z Updating files:  46% (5210/11326)
+2026-11-30T17:09:18.1510178Z Updating files:  47% (5324/11326)
+2026-11-30T17:09:18.1595453Z Updating files:  48% (5437/11326)
+2026-11-30T17:09:18.1686482Z Updating files:  49% (5550/11326)
+2026-11-30T17:09:18.1823374Z Updating files:  50% (5663/11326)
+2026-11-30T17:09:18.1897913Z Updating files:  51% (5777/11326)
+2026-11-30T17:09:18.1960789Z Updating files:  52% (5890/11326)
+2026-11-30T17:09:18.2017755Z Updating files:  53% (6003/11326)
+2026-11-30T17:09:18.2118023Z Updating files:  54% (6117/11326)
+2026-11-30T17:09:18.2215862Z Updating files:  55% (6230/11326)
+2026-11-30T17:09:18.2325673Z Updating files:  56% (6343/11326)
+2026-11-30T17:09:18.2407617Z Updating files:  57% (6456/11326)
+2026-11-30T17:09:18.2465479Z Updating files:  58% (6570/11326)
+2026-11-30T17:09:18.2523016Z Updating files:  59% (6683/11326)
+2026-11-30T17:09:18.2602238Z Updating files:  60% (6796/11326)
+2026-11-30T17:09:18.2681548Z Updating files:  61% (6909/11326)
+2026-11-30T17:09:18.2727828Z Updating files:  62% (7023/11326)
+2026-11-30T17:09:18.2811089Z Updating files:  63% (7136/11326)
+2026-11-30T17:09:18.2860797Z Updating files:  64% (7249/11326)
+2026-11-30T17:09:18.2916052Z Updating files:  65% (7362/11326)
+2026-11-30T17:09:18.3016699Z Updating files:  66% (7476/11326)
+2026-11-30T17:09:18.3115355Z Updating files:  67% (7589/11326)
+2026-11-30T17:09:18.3175872Z Updating files:  68% (7702/11326)
+2026-11-30T17:09:18.3212878Z Updating files:  69% (7815/11326)
+2026-11-30T17:09:18.3254067Z Updating files:  70% (7929/11326)
+2026-11-30T17:09:18.3297343Z Updating files:  71% (8042/11326)
+2026-11-30T17:09:18.3341698Z Updating files:  72% (8155/11326)
+2026-11-30T17:09:18.3393369Z Updating files:  73% (8268/11326)
+2026-11-30T17:09:18.3445451Z Updating files:  74% (8382/11326)
+2026-11-30T17:09:18.3495166Z Updating files:  75% (8495/11326)
+2026-11-30T17:09:18.5328578Z Updating files:  76% (8608/11326)
+2026-11-30T17:09:18.7480063Z Updating files:  77% (8722/11326)
+2026-11-30T17:09:18.9289555Z Updating files:  77% (8787/11326)
+2026-11-30T17:09:19.0198913Z Updating files:  78% (8835/11326)
+2026-11-30T17:09:19.0244179Z Updating files:  79% (8948/11326)
+2026-11-30T17:09:19.0571637Z Updating files:  80% (9061/11326)
+2026-11-30T17:09:19.0730980Z Updating files:  81% (9175/11326)
+2026-11-30T17:09:19.0826106Z Updating files:  82% (9288/11326)
+2026-11-30T17:09:19.0945947Z Updating files:  83% (9401/11326)
+2026-11-30T17:09:19.1011596Z Updating files:  84% (9514/11326)
+2026-11-30T17:09:19.1076985Z Updating files:  85% (9628/11326)
+2026-11-30T17:09:19.1125478Z Updating files:  86% (9741/11326)
+2026-11-30T17:09:19.1176732Z Updating files:  87% (9854/11326)
+2026-11-30T17:09:19.1249366Z Updating files:  88% (9967/11326)
+2026-11-30T17:09:19.1320429Z Updating files:  89% (10081/11326)
+2026-11-30T17:09:19.1371171Z Updating files:  90% (10194/11326)
+2026-11-30T17:09:19.1449957Z Updating files:  91% (10307/11326)
+2026-11-30T17:09:19.1533547Z Updating files:  92% (10420/11326)
+2026-11-30T17:09:19.1637729Z Updating files:  93% (10534/11326)
+2026-11-30T17:09:19.1722867Z Updating files:  94% (10647/11326)
+2026-11-30T17:09:19.1806336Z Updating files:  95% (10760/11326)
+2026-11-30T17:09:19.1869040Z Updating files:  96% (10873/11326)
+2026-11-30T17:09:19.2033215Z Updating files:  97% (10987/11326)
+2026-11-30T17:09:19.2132260Z Updating files:  98% (11100/11326)
+2026-11-30T17:09:19.2202860Z Updating files:  99% (11213/11326)
+2026-11-30T17:09:19.2203682Z Updating files: 100% (11326/11326)
+2026-11-30T17:09:19.2204486Z Updating files: 100% (11326/11326), done.
+2026-11-30T17:09:19.2319046Z Note: switching to 'refs/remotes/pull/502/merge'.
+2026-11-30T17:09:19.2319503Z 
+2026-11-30T17:09:19.2321734Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-11-30T17:09:19.2322866Z changes and commit them, and you can discard any commits you make in this
+2026-11-30T17:09:19.2323958Z state without impacting any branches by switching back to a branch.
+2026-11-30T17:09:19.2324587Z 
+2026-11-30T17:09:19.2325313Z If you want to create a new branch to retain commits you create, you may
+2026-11-30T17:09:19.2326456Z do so (now or later) by using -c with the switch command. Example:
+2026-11-30T17:09:19.2326868Z 
+2026-11-30T17:09:19.2327095Z   git switch -c <new-branch-name>
+2026-11-30T17:09:19.2327516Z 
+2026-11-30T17:09:19.2327691Z Or undo this operation with:
+2026-11-30T17:09:19.2328022Z 
+2026-11-30T17:09:19.2328197Z   git switch -
+2026-11-30T17:09:19.2328473Z 
+2026-11-30T17:09:19.2328888Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-11-30T17:09:19.2329319Z 
+2026-11-30T17:09:19.2330028Z HEAD is now at 1646f10 Merge b436bda6cde6b24fa619b7eee6f53ac094ffca18 into 29a61306834a153e43ed06310c850309b569cd31
+2026-11-30T17:09:19.2370577Z ##[endgroup]
+2026-11-30T17:09:19.2418775Z [command]/usr/bin/git log -1 --format=%H
+2026-11-30T17:09:19.2447016Z 1646f10ecf9b388ed12d7149e3f4a17a75a11fca
+2026-11-30T17:09:19.2455145Z ##[group]Removing auth
+2026-11-30T17:09:19.2455735Z Removing SSH command configuration
+2026-11-30T17:09:19.2459861Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:09:19.2491552Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:09:19.2716974Z Removing HTTP extra header
+2026-11-30T17:09:19.2721677Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:09:19.2754236Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:09:19.2964696Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:09:19.2968750Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:09:19.2997892Z includeif.gitdir:/home/runner/work/Vio/Vio/.git.path
+2026-11-30T17:09:19.2999057Z includeif.gitdir:/home/runner/work/Vio/Vio/.git/worktrees/*.path
+2026-11-30T17:09:19.3000323Z includeif.gitdir:/github/workspace/.git.path
+2026-11-30T17:09:19.3001218Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T17:09:19.3015352Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Vio/Vio/.git.path
+2026-11-30T17:09:19.3041157Z /home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:19.3051171Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Vio/Vio/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-c9ca94ac\-bcae\-4a04\-8f89\-b2460f05d0e6\.config
+2026-11-30T17:09:19.3089889Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Vio/Vio/.git/worktrees/*.path
+2026-11-30T17:09:19.3113299Z /home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:19.3128847Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Vio/Vio/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-c9ca94ac\-bcae\-4a04\-8f89\-b2460f05d0e6\.config
+2026-11-30T17:09:19.3171183Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-11-30T17:09:19.3205269Z /github/runner_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:19.3210226Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-c9ca94ac\-bcae\-4a04\-8f89\-b2460f05d0e6\.config
+2026-11-30T17:09:19.3246764Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T17:09:19.3270221Z /github/runner_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config
+2026-11-30T17:09:19.3278111Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-c9ca94ac\-bcae\-4a04\-8f89\-b2460f05d0e6\.config
+2026-11-30T17:09:19.3313398Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:09:19.3537140Z Removing credentials config '/home/runner/work/_temp/git-credentials-c9ca94ac-bcae-4a04-8f89-b2460f05d0e6.config'
+2026-11-30T17:09:19.3547822Z ##[endgroup]
+2026-11-30T17:09:19.3804156Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-11-30T17:09:19.3804583Z with:
+2026-11-30T17:09:19.3804928Z   repository: Silo-Server/silo-server
+2026-11-30T17:09:19.3805347Z   ref: 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e
+2026-11-30T17:09:19.3805719Z   path: .ci-tools
+2026-11-30T17:09:19.3806050Z   fetch-depth: 1
+2026-11-30T17:09:19.3806516Z   sparse-checkout: /.github/actions/ci-tools/
+/scripts/ci/content_mtimes.py
+/scripts/lint-changed.sh
+
+2026-11-30T17:09:19.3807289Z   sparse-checkout-cone-mode: false
+2026-11-30T17:09:19.3807763Z   persist-credentials: false
+2026-11-30T17:09:19.3811767Z   token: ***
+2026-11-30T17:09:19.3812180Z   ssh-strict: true
+2026-11-30T17:09:19.3812594Z   ssh-user: git
+2026-11-30T17:09:19.3813003Z   clean: true
+2026-11-30T17:09:19.3813392Z   fetch-tags: false
+2026-11-30T17:09:19.3813917Z   show-progress: true
+2026-11-30T17:09:19.3814336Z   lfs: false
+2026-11-30T17:09:19.3814725Z   submodules: false
+2026-11-30T17:09:19.3815228Z   set-safe-directory: true
+2026-11-30T17:09:19.3815567Z   allow-unsafe-pr-checkout: false
+2026-11-30T17:09:19.3815992Z env:
+2026-11-30T17:09:19.3816311Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:19.3816723Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:19.3817082Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:19.3817812Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:19.3818141Z ##[endgroup]
+2026-11-30T17:09:19.4729480Z Syncing repository: Silo-Server/silo-server
+2026-11-30T17:09:19.4731540Z ##[group]Getting Git version info
+2026-11-30T17:09:19.4732422Z Working directory is '/home/runner/work/Vio/Vio/.ci-tools'
+2026-11-30T17:09:19.4768581Z [command]/usr/bin/git version
+2026-11-30T17:09:19.4823866Z git version 2.56.1
+2026-11-30T17:09:19.4842603Z ##[endgroup]
+2026-11-30T17:09:19.4865614Z Temporarily overriding HOME='/home/runner/work/_temp/7cf6cc4f-47b9-40e1-9edb-b215a7eb7c5b' before making global git config changes
+2026-11-30T17:09:19.4866904Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T17:09:19.4867961Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Vio/Vio/.ci-tools
+2026-11-30T17:09:19.4895286Z ##[group]Determining repository object format
+2026-11-30T17:09:19.4908673Z ##[endgroup]
+2026-11-30T17:09:19.4910483Z ##[group]Initializing the repository
+2026-11-30T17:09:19.4911330Z [command]/usr/bin/git init /home/runner/work/Vio/Vio/.ci-tools
+2026-11-30T17:09:19.4945162Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-30T17:09:19.4959233Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-30T17:09:19.4960682Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-30T17:09:19.4961500Z hint: call:
+2026-11-30T17:09:19.4962027Z hint:
+2026-11-30T17:09:19.4962639Z hint: 	git config --global init.defaultBranch <name>
+2026-11-30T17:09:19.4963394Z hint:
+2026-11-30T17:09:19.4964161Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-30T17:09:19.4968509Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-30T17:09:19.4969387Z hint:
+2026-11-30T17:09:19.4970182Z hint: 	git branch -m <name>
+2026-11-30T17:09:19.4970782Z hint:
+2026-11-30T17:09:19.4971512Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-30T17:09:19.4972604Z Initialized empty Git repository in /home/runner/work/Vio/Vio/.ci-tools/.git/
+2026-11-30T17:09:19.4974596Z [command]/usr/bin/git remote add origin https://github.com/Silo-Server/silo-server
+2026-11-30T17:09:19.4992708Z ##[endgroup]
+2026-11-30T17:09:19.4993699Z ##[group]Disabling automatic garbage collection
+2026-11-30T17:09:19.4995935Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-30T17:09:19.5028453Z ##[endgroup]
+2026-11-30T17:09:19.5029244Z ##[group]Setting up auth
+2026-11-30T17:09:19.5030317Z Removing SSH command configuration
+2026-11-30T17:09:19.5040397Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:09:19.5095618Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:09:19.5370384Z Removing HTTP extra header
+2026-11-30T17:09:19.5372522Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:09:19.5434211Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:09:19.5746397Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:09:19.5747222Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:09:19.5821491Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:09:19.6033317Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-30T17:09:19.6071501Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git.path /home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:19.6105950Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:19.6138582Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.ci-tools/.git.path /github/runner_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:19.6225830Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.ci-tools/.git/worktrees/*.path /github/runner_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:19.6291487Z ##[endgroup]
+2026-11-30T17:09:19.6292651Z ##[group]Fetching the repository
+2026-11-30T17:09:19.6299434Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e
+2026-11-30T17:09:20.0505924Z From https://github.com/Silo-Server/silo-server
+2026-11-30T17:09:20.0506984Z  * branch            2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e -> FETCH_HEAD
+2026-11-30T17:09:20.0518436Z [command]/usr/bin/git rev-parse --verify --quiet 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e^{object}
+2026-11-30T17:09:20.0548348Z 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e
+2026-11-30T17:09:20.0554372Z ##[endgroup]
+2026-11-30T17:09:20.0555314Z ##[group]Determining the checkout info
+2026-11-30T17:09:20.0556405Z ##[endgroup]
+2026-11-30T17:09:20.0557636Z ##[group]Setting up sparse checkout
+2026-11-30T17:09:20.0561632Z [command]/usr/bin/git config core.sparseCheckout true
+2026-11-30T17:09:20.0602963Z [command]/usr/bin/git rev-parse --git-path info/sparse-checkout
+2026-11-30T17:09:20.0647031Z .git/info/sparse-checkout
+2026-11-30T17:09:20.0651747Z ##[endgroup]
+2026-11-30T17:09:20.0652790Z ##[group]Checking out the ref
+2026-11-30T17:09:20.0659086Z [command]/usr/bin/git checkout --progress --force 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e
+2026-11-30T17:09:20.3578909Z Note: switching to '2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e'.
+2026-11-30T17:09:20.3579911Z 
+2026-11-30T17:09:20.3580537Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-11-30T17:09:20.3581525Z changes and commit them, and you can discard any commits you make in this
+2026-11-30T17:09:20.3582536Z state without impacting any branches by switching back to a branch.
+2026-11-30T17:09:20.3583161Z 
+2026-11-30T17:09:20.3583698Z If you want to create a new branch to retain commits you create, you may
+2026-11-30T17:09:20.3584820Z do so (now or later) by using -c with the switch command. Example:
+2026-11-30T17:09:20.3585446Z 
+2026-11-30T17:09:20.3585821Z   git switch -c <new-branch-name>
+2026-11-30T17:09:20.3586270Z 
+2026-11-30T17:09:20.3586621Z Or undo this operation with:
+2026-11-30T17:09:20.3587048Z 
+2026-11-30T17:09:20.3587324Z   git switch -
+2026-11-30T17:09:20.3587780Z 
+2026-11-30T17:09:20.3588150Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-11-30T17:09:20.3588513Z 
+2026-11-30T17:09:20.3588983Z HEAD is now at 2df1b4b fix(metadata): match episodes a day apart when providers' dates disagree (#5632)
+2026-11-30T17:09:20.3591593Z ##[endgroup]
+2026-11-30T17:09:20.3630742Z [command]/usr/bin/git log -1 --format=%H
+2026-11-30T17:09:20.3657901Z 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e
+2026-11-30T17:09:20.3671932Z ##[group]Removing auth
+2026-11-30T17:09:20.3672482Z Removing SSH command configuration
+2026-11-30T17:09:20.3673307Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:09:20.3706109Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:09:20.3932018Z Removing HTTP extra header
+2026-11-30T17:09:20.3936752Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:09:20.3973080Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:09:20.4185974Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:09:20.4189286Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:09:20.4220880Z includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git.path
+2026-11-30T17:09:20.4222761Z includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git/worktrees/*.path
+2026-11-30T17:09:20.4223951Z includeif.gitdir:/github/workspace/.ci-tools/.git.path
+2026-11-30T17:09:20.4224952Z includeif.gitdir:/github/workspace/.ci-tools/.git/worktrees/*.path
+2026-11-30T17:09:20.4227453Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git.path
+2026-11-30T17:09:20.4258866Z /home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:20.4269350Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-b7405f75\-024d\-40eb\-9e3e\-6ff79c13ea7b\.config
+2026-11-30T17:09:20.4306275Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git/worktrees/*.path
+2026-11-30T17:09:20.4330410Z /home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:20.4340232Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Vio/Vio/.ci-tools/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-b7405f75\-024d\-40eb\-9e3e\-6ff79c13ea7b\.config
+2026-11-30T17:09:20.4378573Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.ci-tools/.git.path
+2026-11-30T17:09:20.4404454Z /github/runner_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:20.4413511Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.ci-tools/.git.path \/github\/runner_temp\/git\-credentials\-b7405f75\-024d\-40eb\-9e3e\-6ff79c13ea7b\.config
+2026-11-30T17:09:20.4448995Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.ci-tools/.git/worktrees/*.path
+2026-11-30T17:09:20.4471155Z /github/runner_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config
+2026-11-30T17:09:20.4485947Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.ci-tools/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-b7405f75\-024d\-40eb\-9e3e\-6ff79c13ea7b\.config
+2026-11-30T17:09:20.4514897Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:09:20.4726213Z Removing credentials config '/home/runner/work/_temp/git-credentials-b7405f75-024d-40eb-9e3e-6ff79c13ea7b.config'
+2026-11-30T17:09:20.4745560Z ##[endgroup]
+2026-11-30T17:09:20.5003474Z Prepare all required actions
+2026-11-30T17:09:20.5004241Z Getting action download info
+2026-11-30T17:09:20.6141291Z Download action repository 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' (SHA:b7ad1dad31e06c5925ef5d2fc7ad053ef454303e)
+2026-11-30T17:09:20.9583067Z ##[group]Run ./.github/actions/setup-go
+2026-11-30T17:09:20.9583424Z with:
+2026-11-30T17:09:20.9583745Z   cache-name: test
+2026-11-30T17:09:20.9584049Z env:
+2026-11-30T17:09:20.9584370Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:20.9584807Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:20.9585162Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:20.9585544Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:20.9585913Z ##[endgroup]
+2026-11-30T17:09:20.9651986Z ##[start-action display=Set up Go;id=setup-go.__actions_setup-go]
+2026-11-30T17:09:20.9708748Z ##[group]Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+2026-11-30T17:09:20.9709314Z with:
+2026-11-30T17:09:20.9709934Z   go-version: >=1.27 <1.28
+2026-11-30T17:09:20.9710308Z   check-latest: true
+2026-11-30T17:09:20.9710584Z   cache: false
+2026-11-30T17:09:20.9712812Z   token: ***
+2026-11-30T17:09:20.9713105Z env:
+2026-11-30T17:09:20.9713428Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:20.9713801Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:20.9714204Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:20.9714562Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:20.9714905Z ##[endgroup]
+2026-11-30T17:09:21.1152786Z Setup go version spec >=1.27 <1.28
+2026-11-30T17:09:21.1153800Z Attempting to resolve the latest version from the manifest...
+2026-11-30T17:09:21.8269149Z matching >=1.27 <1.28...
+2026-11-30T17:09:21.8330669Z Resolved as '1.27.4'
+2026-11-30T17:09:21.8345023Z Found in cache @ /opt/hostedtoolcache/go/1.27.4/x64
+2026-11-30T17:09:21.8346045Z Added go to the path
+2026-11-30T17:09:21.8349756Z Successfully set up Go version >=1.27 <1.28
+2026-11-30T17:09:21.9012612Z go version go1.27.4 linux/amd64
+2026-11-30T17:09:21.9012882Z 
+2026-11-30T17:09:21.9013252Z ##[group]go env
+2026-11-30T17:09:22.0371625Z AR='ar'
+2026-11-30T17:09:22.0371924Z CC='gcc'
+2026-11-30T17:09:22.0372170Z CGO_CFLAGS='-O2 -g'
+2026-11-30T17:09:22.0372486Z CGO_CPPFLAGS=''
+2026-11-30T17:09:22.0372716Z CGO_CXXFLAGS='-O2 -g'
+2026-11-30T17:09:22.0372946Z CGO_ENABLED='1'
+2026-11-30T17:09:22.0373163Z CGO_FFLAGS='-O2 -g'
+2026-11-30T17:09:22.0373396Z CGO_LDFLAGS='-O2 -g'
+2026-11-30T17:09:22.0373621Z CXX='g++'
+2026-11-30T17:09:22.0373844Z GCCGO='gccgo'
+2026-11-30T17:09:22.0374057Z GO111MODULE=''
+2026-11-30T17:09:22.0374269Z GOAMD64='v1'
+2026-11-30T17:09:22.0374471Z GOARCH='amd64'
+2026-11-30T17:09:22.0374668Z GOAUTH='netrc'
+2026-11-30T17:09:22.0374882Z GOBIN='/home/runner/go/bin'
+2026-11-30T17:09:22.0375154Z GOCACHE='/home/runner/.cache/go-build'
+2026-11-30T17:09:22.0375434Z GOCACHEPROG=''
+2026-11-30T17:09:22.0375870Z GODEBUG=''
+2026-11-30T17:09:22.0376256Z GOENV='/home/runner/.config/go/env'
+2026-11-30T17:09:22.0376770Z GOEXE=''
+2026-11-30T17:09:22.0377253Z GOEXPERIMENT=''
+2026-11-30T17:09:22.0377715Z GOFIPS140='off'
+2026-11-30T17:09:22.0378063Z GOFLAGS=''
+2026-11-30T17:09:22.0379078Z GOGCCFLAGS='-fPIC -m64 -pthread -Wl,--no-gc-sections -fmessage-length=0 -ffile-prefix-map=/tmp/go-build3535523869=/tmp/go-build -gno-record-gcc-switches'
+2026-11-30T17:09:22.0380094Z GOHOSTARCH='amd64'
+2026-11-30T17:09:22.0380510Z GOHOSTOS='linux'
+2026-11-30T17:09:22.0380864Z GOINSECURE=''
+2026-11-30T17:09:22.0381191Z GOMOD='/home/runner/work/Vio/Vio/go.mod'
+2026-11-30T17:09:22.0383889Z GOMODCACHE='/home/runner/go/pkg/mod'
+2026-11-30T17:09:22.0384762Z GONOPROXY='github.com/Silo-Server/*'
+2026-11-30T17:09:22.0385142Z GONOSUMDB='github.com/Silo-Server/*'
+2026-11-30T17:09:22.0385473Z GOOS='linux'
+2026-11-30T17:09:22.0385763Z GOPACKAGESDRIVER=''
+2026-11-30T17:09:22.0386067Z GOPATH='/home/runner/go'
+2026-11-30T17:09:22.0386474Z GOPRIVATE='github.com/Silo-Server/*'
+2026-11-30T17:09:22.0386991Z GOPROXY='https://proxy.golang.org,direct'
+2026-11-30T17:09:22.0387601Z GOROOT='/opt/hostedtoolcache/go/1.27.4/x64'
+2026-11-30T17:09:22.0387970Z GOSUMDB='sum.golang.org'
+2026-11-30T17:09:22.0388346Z GOTELEMETRY='local'
+2026-11-30T17:09:22.0388702Z GOTELEMETRYDIR='/home/runner/.config/go/telemetry'
+2026-11-30T17:09:22.0389198Z GOTMPDIR=''
+2026-11-30T17:09:22.0389557Z GOTOOLCHAIN='local'
+2026-11-30T17:09:22.0390700Z GOTOOLDIR='/opt/hostedtoolcache/go/1.27.4/x64/pkg/tool/linux_amd64'
+2026-11-30T17:09:22.0391368Z GOVCS=''
+2026-11-30T17:09:22.0391625Z GOVERSION='go1.27.4'
+2026-11-30T17:09:22.0391888Z GOWORK=''
+2026-11-30T17:09:22.0392141Z PKG_CONFIG='pkg-config'
+2026-11-30T17:09:22.0392351Z 
+2026-11-30T17:09:22.0392855Z ##[endgroup]
+2026-11-30T17:09:22.0503597Z ##[end-action id=setup-go.__actions_setup-go;outcome=success;conclusion=success;duration_ms=1085]
+2026-11-30T17:09:22.0506327Z ##[start-action display=Read the Go version;id=setup-go.go]
+2026-11-30T17:09:22.0528180Z ##[group]Run echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+2026-11-30T17:09:22.0528744Z [36;1mecho "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"[0m
+2026-11-30T17:09:22.0559126Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:22.0559460Z env:
+2026-11-30T17:09:22.0559853Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:22.0560165Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:22.0560445Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:22.0560706Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:22.0560947Z   GOTOOLCHAIN: local
+2026-11-30T17:09:22.0561154Z ##[endgroup]
+2026-11-30T17:09:22.0653451Z ##[end-action id=setup-go.go;outcome=success;conclusion=success;duration_ms=14]
+2026-11-30T17:09:22.0655918Z ##[start-action display=Restore the shared Go module cache;id=setup-go.modules]
+2026-11-30T17:09:23.4227123Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-11-30T17:09:23.4227672Z with:
+2026-11-30T17:09:23.4227962Z   path: ~/go/pkg/mod
+2026-11-30T17:09:23.4228946Z   key: go-mod-Linux-go1.27.4-3806a566774a2837884597fc85777a1237fa274eb9d739187f19636c95f671c1-b519cf92ca72f78a97fdaed2c952fcccb6cce9185392eb6095441dbe30e31b7f
+2026-11-30T17:09:23.4230285Z   restore-keys: go-mod-Linux-go1.27.4-
+
+2026-11-30T17:09:23.4230721Z   enableCrossOsArchive: false
+2026-11-30T17:09:23.4231100Z   fail-on-cache-miss: false
+2026-11-30T17:09:23.4231438Z   lookup-only: false
+2026-11-30T17:09:23.4231719Z env:
+2026-11-30T17:09:23.4232048Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:23.4232495Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:23.4232906Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:23.4233295Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:23.4233664Z   GOTOOLCHAIN: local
+2026-11-30T17:09:23.4233972Z ##[endgroup]
+2026-11-30T17:09:23.6712060Z Cache hit for restore-key: go-mod-Linux-go1.27.4-28ef4ed11854fbc27aeeb4c501ef285b219cfa38f0e7f1c2a74831bb16e37014-3fad0e99d7a64c96d0a4d7f4bbe0999516689bb6befcd0551e0950acbe5c4562
+2026-11-30T17:09:24.8018763Z Received 184549376 of 226985946 (81.3%), 176.0 MBs/sec
+2026-11-30T17:09:24.9922429Z Received 226985946 of 226985946 (100.0%), 181.9 MBs/sec
+2026-11-30T17:09:24.9926682Z Cache Size: ~216 MB (226985946 B)
+2026-11-30T17:09:25.0067138Z [command]/usr/bin/tar -xf /home/runner/work/_temp/9b7fd996-0269-4f26-b386-e4d08329b913/cache.tzst -P -C /home/runner/work/Vio/Vio --use-compress-program unzstd
+2026-11-30T17:09:27.5110469Z Cache restored successfully
+2026-11-30T17:09:27.5263690Z Cache restored from key: go-mod-Linux-go1.27.4-28ef4ed11854fbc27aeeb4c501ef285b219cfa38f0e7f1c2a74831bb16e37014-3fad0e99d7a64c96d0a4d7f4bbe0999516689bb6befcd0551e0950acbe5c4562
+2026-11-30T17:09:27.5337507Z ##[end-action id=setup-go.modules;outcome=success;conclusion=success;duration_ms=5468]
+2026-11-30T17:09:27.5340879Z ##[start-action display=Keep the Go build cache in memory;id=setup-go.__run]
+2026-11-30T17:09:27.5430611Z ##[group]Run mkdir -p ~/.cache/go-build
+2026-11-30T17:09:27.5430971Z [36;1mmkdir -p ~/.cache/go-build[0m
+2026-11-30T17:09:27.5431560Z [36;1msudo mount -t tmpfs -o "uid=$(id -u),gid=$(id -g),mode=0755" tmpfs ~/.cache/go-build[0m
+2026-11-30T17:09:27.5460143Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:27.5460476Z env:
+2026-11-30T17:09:27.5460736Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:27.5461038Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:27.5461321Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:27.5461581Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:27.5461836Z   GOTOOLCHAIN: local
+2026-11-30T17:09:27.5462051Z ##[endgroup]
+2026-11-30T17:09:27.5672498Z ##[end-action id=setup-go.__run;outcome=success;conclusion=success;duration_ms=33]
+2026-11-30T17:09:27.5674985Z ##[start-action display=Restore the Go build cache;id=setup-go.cache]
+2026-11-30T17:09:27.6804541Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-11-30T17:09:27.6804914Z with:
+2026-11-30T17:09:27.6805121Z   path: ~/.cache/go-build
+2026-11-30T17:09:27.6805853Z   key: go-test-Linux-go1.27.4-3c17d51e25b80aca7b045ec6b99fc5c8c3002d7a5cbaf31e8fd566c7a539d6cf-1646f10ecf9b388ed12d7149e3f4a17a75a11fca
+2026-11-30T17:09:27.6806743Z   restore-keys: go-test-Linux-go1.27.4-3c17d51e25b80aca7b045ec6b99fc5c8c3002d7a5cbaf31e8fd566c7a539d6cf-
+go-test-Linux-go1.27.4-
+
+2026-11-30T17:09:27.6807326Z   enableCrossOsArchive: false
+2026-11-30T17:09:27.6807577Z   fail-on-cache-miss: false
+2026-11-30T17:09:27.6807813Z   lookup-only: false
+2026-11-30T17:09:27.6808025Z env:
+2026-11-30T17:09:27.6808260Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:27.6808563Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:27.6808833Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:27.6809090Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:27.6809340Z   GOTOOLCHAIN: local
+2026-11-30T17:09:27.6809551Z ##[endgroup]
+2026-11-30T17:09:27.8999564Z Cache hit for restore-key: go-test-Linux-go1.27.4-14c8062b732dd6b3e7ccc8c920775bb97b3dab6daf946151853967e3ad80be9b-29a61306834a153e43ed06310c850309b569cd31
+2026-11-30T17:09:29.0171222Z Received 113246208 of 791084446 (14.3%), 107.9 MBs/sec
+2026-11-30T17:09:30.0130660Z Received 285212672 of 791084446 (36.1%), 135.9 MBs/sec
+2026-11-30T17:09:31.0127613Z Received 482344960 of 791084446 (61.0%), 153.2 MBs/sec
+2026-11-30T17:09:32.0161511Z Received 641728512 of 791084446 (81.1%), 152.9 MBs/sec
+2026-11-30T17:09:32.9814227Z Received 791084446 of 791084446 (100.0%), 151.8 MBs/sec
+2026-11-30T17:09:32.9815970Z Cache Size: ~754 MB (791084446 B)
+2026-11-30T17:09:32.9889013Z [command]/usr/bin/tar -xf /home/runner/work/_temp/f9bfba86-ae5a-4bc6-8c7d-20347ef34f4e/cache.tzst -P -C /home/runner/work/Vio/Vio --use-compress-program unzstd
+2026-11-30T17:09:37.6262322Z Cache restored successfully
+2026-11-30T17:09:37.6587574Z Cache restored from key: go-test-Linux-go1.27.4-14c8062b732dd6b3e7ccc8c920775bb97b3dab6daf946151853967e3ad80be9b-29a61306834a153e43ed06310c850309b569cd31
+2026-11-30T17:09:37.6716636Z ##[end-action id=setup-go.cache;outcome=success;conclusion=success;duration_ms=10104]
+2026-11-30T17:09:37.6721298Z ##[start-action display=Mark restored Go cache entries unused;id=setup-go.__run_2]
+2026-11-30T17:09:37.6742482Z ##[group]Run cache_dir="$(go env GOCACHE)"
+2026-11-30T17:09:37.6742844Z [36;1mcache_dir="$(go env GOCACHE)"[0m
+2026-11-30T17:09:37.6743129Z [36;1mmkdir -p "$cache_dir"[0m
+2026-11-30T17:09:37.6743578Z [36;1m# A fresh trim stamp stops Go's daily trim from deleting restored entries before the job uses them.[0m
+2026-11-30T17:09:37.6744033Z [36;1mdate +%s > "$cache_dir/trim.txt"[0m
+2026-11-30T17:09:37.6744518Z [36;1m# Only default-branch pushes prune and save GOCACHE; PRs and schedules skip touching every cache file.[0m
+2026-11-30T17:09:37.6745222Z [36;1mif [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" && "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_EVENT_NAME" != schedule ]]; then[0m
+2026-11-30T17:09:37.6745940Z [36;1m  # Go marks use at most hourly; epoch mtimes force used entries to advance and leave unused entries at epoch.[0m
+2026-11-30T17:09:37.6746747Z [36;1m  find "$cache_dir" -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) -exec touch -d '@0' {} +[0m
+2026-11-30T17:09:37.6747177Z [36;1mfi[0m
+2026-11-30T17:09:37.6774330Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:37.6774679Z env:
+2026-11-30T17:09:37.6774934Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:37.6775253Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:37.6775536Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:37.6775811Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:37.6776066Z   GOTOOLCHAIN: local
+2026-11-30T17:09:37.6776296Z   DEFAULT_BRANCH: main
+2026-11-30T17:09:37.6776515Z ##[endgroup]
+2026-11-30T17:09:37.6889458Z ##[end-action id=setup-go.__run_2;outcome=success;conclusion=success;duration_ms=16]
+2026-11-30T17:09:37.6892238Z ##[start-action display=Stub the embedded frontend bundle;id=setup-go.__run_3]
+2026-11-30T17:09:37.6911076Z ##[group]Run make embed-stub
+2026-11-30T17:09:37.6911522Z [36;1mmake embed-stub[0m
+2026-11-30T17:09:37.6936274Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:37.6936625Z env:
+2026-11-30T17:09:37.6936882Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:37.6937203Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:37.6937489Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:37.6937768Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:37.6938019Z   GOTOOLCHAIN: local
+2026-11-30T17:09:37.6938249Z ##[endgroup]
+2026-11-30T17:09:37.8421164Z ##[end-action id=setup-go.__run_3;outcome=success;conclusion=success;duration_ms=152]
+2026-11-30T17:09:37.8424490Z ##[start-action display=Wait for libvips;id=setup-go.__run_4]
+2026-11-30T17:09:37.8451661Z ##[group]Run timeout 900 sh -c 'until [ -s "$RUNNER_TEMP/libvips.status" ]; do sleep 1; done' || {
+2026-11-30T17:09:37.8452633Z [36;1mtimeout 900 sh -c 'until [ -s "$RUNNER_TEMP/libvips.status" ]; do sleep 1; done' || {[0m
+2026-11-30T17:09:37.8453571Z [36;1m  echo "::error::The libvips install did not finish within 15 minutes."[0m
+2026-11-30T17:09:37.8454201Z [36;1m  cat "$RUNNER_TEMP/libvips.log"[0m
+2026-11-30T17:09:37.8454613Z [36;1m  exit 1[0m
+2026-11-30T17:09:37.8454937Z [36;1m}[0m
+2026-11-30T17:09:37.8455269Z [36;1mcat "$RUNNER_TEMP/libvips.log"[0m
+2026-11-30T17:09:37.8455757Z [36;1mexit "$(cat "$RUNNER_TEMP/libvips.status")"[0m
+2026-11-30T17:09:37.8484485Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:37.8484826Z env:
+2026-11-30T17:09:37.8485092Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:37.8485402Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:37.8485687Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:37.8485954Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:37.8486215Z   GOTOOLCHAIN: local
+2026-11-30T17:09:37.8486430Z ##[endgroup]
+2026-11-30T17:09:37.8569992Z 1796058545.940169 apt-get install cached
+2026-11-30T17:09:37.8570467Z 1796058546.930302 Reading package lists...
+2026-11-30T17:09:37.8570877Z 1796058547.117087 Building dependency tree...
+2026-11-30T17:09:37.8571411Z 1796058547.118299 Reading state information...
+2026-11-30T17:09:37.8571892Z 1796058547.305943 Suggested packages:
+2026-11-30T17:09:37.8572610Z 1796058547.306040   doc-base autopoint gettext-doc libasprintf-dev libgettextpo-dev
+2026-11-30T17:09:37.8573506Z 1796058547.306086   libcairo2-doc libcurl4-doc libidn-dev libkrb5-dev libldap2-dev librtmp-dev
+2026-11-30T17:09:37.8574548Z 1796058547.306162   libssh2-1-dev libdatrie-doc libfftw3-doc freetype2-doc libglib2.0-doc
+2026-11-30T17:09:37.8575439Z 1796058547.306200   libxml2-utils libgraphite2-utils libhdf5-doc libheif-plugin-libde265
+2026-11-30T17:09:37.8576314Z 1796058547.306237   libheif-plugin-x265 libheif-plugin-ffmpegdec libheif-plugin-jpegdec
+2026-11-30T17:09:37.8577185Z 1796058547.306274   libheif-plugin-jpegenc libheif-plugin-j2kdec libheif-plugin-j2kenc
+2026-11-30T17:09:37.8578047Z 1796058547.306310   libheif-plugin-rav1e libheif-plugin-svtenc libice-doc libtool-doc
+2026-11-30T17:09:37.8579242Z 1796058547.306347   liblzma-doc inkscape libmatio-doc libpango1.0-doc libpoppler-glib-doc
+2026-11-30T17:09:37.8580282Z 1796058547.306384   librsvg2-bin librsvg2-doc libsm-doc libthai-doc nip2 libwmf-0.2-7-gtk
+2026-11-30T17:09:37.8581180Z 1796058547.306419   libwmf-doc libx11-doc libx265-doc libxcb-doc libxext-doc libxt-doc
+2026-11-30T17:09:37.8581826Z 1796058547.306437   graphicsmagick
+2026-11-30T17:09:37.8582238Z 1796058547.306455 Recommended packages:
+2026-11-30T17:09:37.8582921Z 1796058547.306492   bzip2-doc libcfitsio-doc libexif-doc libheif-plugin-aomenc libjxr-tools
+2026-11-30T17:09:37.8583625Z 1796058547.306527   libpng-tools poppler-data libspng-doc libvips-doc libvips-tools
+2026-11-30T17:09:37.8584038Z 1796058547.306545   fonts-urw-base35
+2026-11-30T17:09:37.8584384Z 1796058547.392198 The following NEW packages will be installed:
+2026-11-30T17:09:37.8585105Z 1796058547.392276   comerr-dev gettext gir1.2-freedesktop gir1.2-freedesktop-dev
+2026-11-30T17:09:37.8586016Z 1796058547.392309   gir1.2-gdkpixbuf-2.0 gir1.2-glib-2.0-dev gir1.2-harfbuzz-0.0
+2026-11-30T17:09:37.8586765Z 1796058547.392392   gir1.2-pango-1.0 gir1.2-poppler-0.18 gir1.2-rsvg-2.0 gir1.2-vips-8.0
+2026-11-30T17:09:37.8587312Z 1796058547.392479   hdf5-helpers libacl1-dev libaec-dev libaec0 libaom-dev libarchive-dev
+2026-11-30T17:09:37.8587815Z 1796058547.392501   libattr1-dev libblkid-dev libbrotli-dev libbz2-dev
+2026-11-30T17:09:37.8588344Z 1796058547.392528   libcairo-script-interpreter2 libcairo2-dev libcfitsio-dev libcfitsio10t64
+2026-11-30T17:09:37.8589271Z 1796058547.392553   libcgif-dev libcgif0 libcurl4-openssl-dev libdatrie-dev libdav1d-dev
+2026-11-30T17:09:37.8590099Z 1796058547.392577   libdav1d7 libde265-0 libde265-dev libdeflate-dev libdjvulibre-dev
+2026-11-30T17:09:37.8590656Z 1796058547.392601   libdjvulibre-text libdjvulibre21 libexif-dev libexif12 libext2fs-dev
+2026-11-30T17:09:37.8591229Z 1796058547.392627   libfftw3-bin libfftw3-dev libfftw3-long3 libfftw3-quad3 libfftw3-single3
+2026-11-30T17:09:37.8591825Z 1796058547.392653   libfontconfig-dev libfreetype-dev libfribidi-dev libgdk-pixbuf-2.0-dev
+2026-11-30T17:09:37.8592429Z 1796058547.392707   libgdk-pixbuf2.0-bin libgirepository-2.0-0 libglib2.0-dev libglib2.0-dev-bin
+2026-11-30T17:09:37.8593014Z 1796058547.392733   libgraphite2-dev libharfbuzz-cairo0 libharfbuzz-dev libharfbuzz-gobject0
+2026-11-30T17:09:37.8593597Z 1796058547.392759   libharfbuzz-icu0 libharfbuzz-subset0 libhdf5-103-1t64 libhdf5-cpp-103-1t64
+2026-11-30T17:09:37.8594180Z 1796058547.392786   libhdf5-dev libhdf5-fortran-102t64 libhdf5-hl-100t64 libhdf5-hl-cpp-100t64
+2026-11-30T17:09:37.8594758Z 1796058547.392811   libhdf5-hl-fortran-100t64 libheif-dev libhwy-dev libhwy1t64 libice-dev
+2026-11-30T17:09:37.8595336Z 1796058547.392837   libimagequant-dev libimagequant0 libimath-3-1-29t64 libimath-dev libjbig-dev
+2026-11-30T17:09:37.8595885Z 1796058547.392860   libjpeg-dev libjpeg-turbo8-dev libjpeg8-dev libjxl-dev libjxl0.7
+2026-11-30T17:09:37.8596399Z 1796058547.392883   liblcms2-dev liblerc-dev liblqr-1-0-dev libltdl-dev liblzma-dev
+2026-11-30T17:09:37.8596892Z 1796058547.392904   libmagickcore-6-arch-config libmagickcore-6-headers
+2026-11-30T17:09:37.8597406Z 1796058547.392929   libmagickcore-6.q16-7-extra libmagickcore-6.q16-dev libmagickcore-dev
+2026-11-30T17:09:37.8597947Z 1796058547.392952   libmagickwand-6-headers libmagickwand-6.q16-dev libmagickwand-dev
+2026-11-30T17:09:37.8598491Z 1796058547.393005   libmatio-dev libmatio11 libmount-dev libopenexr-3-1-30 libopenexr-dev
+2026-11-30T17:09:37.8599019Z 1796058547.393030   libopenjp2-7-dev libopenslide-dev libopenslide0 libpango1.0-dev
+2026-11-30T17:09:37.8599539Z 1796058547.393052   libpangoxft-1.0-0 libpixman-1-dev libpng-dev libpoppler-dev
+2026-11-30T17:09:37.8600238Z 1796058547.393078   libpoppler-glib-dev libpoppler-glib8t64 libpoppler134 libpthread-stubs0-dev
+2026-11-30T17:09:37.8600822Z 1796058547.393346   librsvg2-2 librsvg2-common librsvg2-dev libselinux1-dev libsepol-dev
+2026-11-30T17:09:37.8601501Z 1796058547.393396   libsharpyuv-dev libsm-dev libspng-dev libspng0 libsz2 libthai-dev
+2026-11-30T17:09:37.8602069Z 1796058547.393423   libtiff-dev libtiffxx6 libvips-dev libvips42t64 libwebp-dev libwebpdecoder3
+2026-11-30T17:09:37.8602813Z 1796058547.393449   libwmf-0.2-7 libwmf-dev libwmflite-0.2-7 libx11-dev libx265-199 libx265-dev
+2026-11-30T17:09:37.8603376Z 1796058547.393487   libxau-dev libxcb-render0-dev libxcb-shm0-dev libxcb1-dev libxdmcp-dev
+2026-11-30T17:09:37.8603950Z 1796058547.393798   libxext-dev libxft-dev libxrender-dev libxt-dev nettle-dev pango1.0-tools
+2026-11-30T17:09:37.8604515Z 1796058547.393823   uuid-dev x11proto-core-dev x11proto-dev xorg-sgml-doctools xtrans-dev
+2026-11-30T17:09:37.8604980Z 1796058547.394430 The following packages will be upgraded:
+2026-11-30T17:09:37.8605399Z 1796058547.395018   libheif-plugin-aomdec libheif1 libtiff6 libxrender1
+2026-11-30T17:09:37.8605870Z 1796058549.624692 4 upgraded, 149 newly installed, 0 to remove and 1 not upgraded.
+2026-11-30T17:09:37.8606382Z 1796058549.624744 After this operation, 224 MB of additional disk space will be used.
+2026-11-30T17:09:37.8606973Z 1796058549.657275 Selecting previously unselected package libmagickcore-6-headers.
+2026-11-30T17:09:37.8607376Z 1796058550.765861 (Reading database ... 
+2026-11-30T17:09:37.8607654Z (Reading database ... 5%
+2026-11-30T17:09:37.8607909Z (Reading database ... 10%
+2026-11-30T17:09:37.8608151Z (Reading database ... 15%
+2026-11-30T17:09:37.8608403Z (Reading database ... 20%
+2026-11-30T17:09:37.8608635Z (Reading database ... 25%
+2026-11-30T17:09:37.8608872Z (Reading database ... 30%
+2026-11-30T17:09:37.8609099Z (Reading database ... 35%
+2026-11-30T17:09:37.8609332Z (Reading database ... 40%
+2026-11-30T17:09:37.8609557Z (Reading database ... 45%
+2026-11-30T17:09:37.8609928Z (Reading database ... 50%
+2026-11-30T17:09:37.8610162Z (Reading database ... 55%
+2026-11-30T17:09:37.8610399Z (Reading database ... 60%
+2026-11-30T17:09:37.8610635Z (Reading database ... 65%
+2026-11-30T17:09:37.8610861Z (Reading database ... 70%
+2026-11-30T17:09:37.8611100Z (Reading database ... 75%
+2026-11-30T17:09:37.8611335Z (Reading database ... 80%
+2026-11-30T17:09:37.8611572Z (Reading database ... 85%
+2026-11-30T17:09:37.8611801Z (Reading database ... 90%
+2026-11-30T17:09:37.8612034Z (Reading database ... 95%
+2026-11-30T17:09:37.8612266Z (Reading database ... 100%
+2026-11-30T17:09:37.8612618Z (Reading database ... 217196 files and directories currently installed.)
+2026-11-30T17:09:37.8613203Z 1796058550.770936 Preparing to unpack .../000-libmagickcore-6-headers_8%3a6.9.12.98+dfsg1-5.2build2_all.deb ...
+2026-11-30T17:09:37.8613816Z 1796058550.774176 Unpacking libmagickcore-6-headers (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8614371Z 1796058550.804356 Selecting previously unselected package libmagickcore-6-arch-config:amd64.
+2026-11-30T17:09:37.8615028Z 1796058550.818072 Preparing to unpack .../001-libmagickcore-6-arch-config_8%3a6.9.12.98+dfsg1-5.2build2_amd64.deb ...
+2026-11-30T17:09:37.8615688Z 1796058550.819242 Unpacking libmagickcore-6-arch-config:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8616242Z 1796058550.839718 Selecting previously unselected package libdjvulibre-text.
+2026-11-30T17:09:37.8616796Z 1796058550.853004 Preparing to unpack .../002-libdjvulibre-text_3.5.28-2ubuntu0.24.04.2_all.deb ...
+2026-11-30T17:09:37.8617338Z 1796058550.854304 Unpacking libdjvulibre-text (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8617836Z 1796058550.878308 Selecting previously unselected package libdjvulibre21:amd64.
+2026-11-30T17:09:37.8618377Z 1796058550.893576 Preparing to unpack .../003-libdjvulibre21_3.5.28-2ubuntu0.24.04.2_amd64.deb ...
+2026-11-30T17:09:37.8618914Z 1796058550.896176 Unpacking libdjvulibre21:amd64 (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8619414Z 1796058550.925937 Selecting previously unselected package libimath-3-1-29t64:amd64.
+2026-11-30T17:09:37.8620103Z 1796058550.940945 Preparing to unpack .../004-libimath-3-1-29t64_3.1.9-3.1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8620611Z 1796058550.942309 Unpacking libimath-3-1-29t64:amd64 (3.1.9-3.1ubuntu2) ...
+2026-11-30T17:09:37.8621203Z 1796058550.965490 Selecting previously unselected package libopenexr-3-1-30:amd64.
+2026-11-30T17:09:37.8621748Z 1796058550.979604 Preparing to unpack .../005-libopenexr-3-1-30_3.1.5-5.1build3_amd64.deb ...
+2026-11-30T17:09:37.8622252Z 1796058550.981001 Unpacking libopenexr-3-1-30:amd64 (3.1.5-5.1build3) ...
+2026-11-30T17:09:37.8622773Z 1796058551.034759 Selecting previously unselected package libwmflite-0.2-7:amd64.
+2026-11-30T17:09:37.8623307Z 1796058551.049737 Preparing to unpack .../006-libwmflite-0.2-7_0.2.13-1.1build3_amd64.deb ...
+2026-11-30T17:09:37.8623818Z 1796058551.051056 Unpacking libwmflite-0.2-7:amd64 (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8624326Z 1796058551.070935 Selecting previously unselected package libmagickcore-6.q16-7-extra:amd64.
+2026-11-30T17:09:37.8624974Z 1796058551.084638 Preparing to unpack .../007-libmagickcore-6.q16-7-extra_8%3a6.9.12.98+dfsg1-5.2build2_amd64.deb ...
+2026-11-30T17:09:37.8625702Z 1796058551.085736 Unpacking libmagickcore-6.q16-7-extra:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8626229Z 1796058551.107210 Selecting previously unselected package libbz2-dev:amd64.
+2026-11-30T17:09:37.8626741Z 1796058551.120741 Preparing to unpack .../008-libbz2-dev_1.0.8-5.1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8627224Z 1796058551.122018 Unpacking libbz2-dev:amd64 (1.0.8-5.1ubuntu0.1) ...
+2026-11-30T17:09:37.8627705Z 1796058551.141454 Selecting previously unselected package libjpeg-turbo8-dev:amd64.
+2026-11-30T17:09:37.8628240Z 1796058551.155165 Preparing to unpack .../009-libjpeg-turbo8-dev_2.1.5-2ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8628743Z 1796058551.156439 Unpacking libjpeg-turbo8-dev:amd64 (2.1.5-2ubuntu2) ...
+2026-11-30T17:09:37.8629210Z 1796058551.180846 Selecting previously unselected package libjpeg8-dev:amd64.
+2026-11-30T17:09:37.8630061Z 1796058551.194318 Preparing to unpack .../010-libjpeg8-dev_8c-2ubuntu11_amd64.deb ...
+2026-11-30T17:09:37.8630624Z 1796058551.195671 Unpacking libjpeg8-dev:amd64 (8c-2ubuntu11) ...
+2026-11-30T17:09:37.8631085Z 1796058551.213669 Selecting previously unselected package libjpeg-dev:amd64.
+2026-11-30T17:09:37.8631585Z 1796058551.227030 Preparing to unpack .../011-libjpeg-dev_8c-2ubuntu11_amd64.deb ...
+2026-11-30T17:09:37.8632054Z 1796058551.228115 Unpacking libjpeg-dev:amd64 (8c-2ubuntu11) ...
+2026-11-30T17:09:37.8632522Z 1796058551.245984 Selecting previously unselected package libdjvulibre-dev:amd64.
+2026-11-30T17:09:37.8633094Z 1796058551.260718 Preparing to unpack .../012-libdjvulibre-dev_3.5.28-2ubuntu0.24.04.2_amd64.deb ...
+2026-11-30T17:09:37.8633641Z 1796058551.261992 Unpacking libdjvulibre-dev:amd64 (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8634129Z 1796058551.324311 Selecting previously unselected package libexif12:amd64.
+2026-11-30T17:09:37.8634640Z 1796058551.337975 Preparing to unpack .../013-libexif12_0.6.24-1ubuntu0.24.04.1_amd64.deb ...
+2026-11-30T17:09:37.8635145Z 1796058551.339383 Unpacking libexif12:amd64 (0.6.24-1ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8635622Z 1796058551.358314 Selecting previously unselected package libexif-dev:amd64.
+2026-11-30T17:09:37.8636143Z 1796058551.371643 Preparing to unpack .../014-libexif-dev_0.6.24-1ubuntu0.24.04.1_amd64.deb ...
+2026-11-30T17:09:37.8636659Z 1796058551.373008 Unpacking libexif-dev:amd64 (0.6.24-1ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8637138Z 1796058551.396163 Selecting previously unselected package libbrotli-dev:amd64.
+2026-11-30T17:09:37.8637660Z 1796058551.411952 Preparing to unpack .../015-libbrotli-dev_1.1.0-2ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8638148Z 1796058551.413112 Unpacking libbrotli-dev:amd64 (1.1.0-2ubuntu0.1) ...
+2026-11-30T17:09:37.8638611Z 1796058551.437171 Selecting previously unselected package libpng-dev:amd64.
+2026-11-30T17:09:37.8639103Z 1796058551.450638 Preparing to unpack .../016-libpng-dev_1.6.43-5ubuntu0.7_amd64.deb ...
+2026-11-30T17:09:37.8639586Z 1796058551.451802 Unpacking libpng-dev:amd64 (1.6.43-5ubuntu0.7) ...
+2026-11-30T17:09:37.8640304Z 1796058551.483014 Selecting previously unselected package libfreetype-dev:amd64.
+2026-11-30T17:09:37.8640863Z 1796058551.496450 Preparing to unpack .../017-libfreetype-dev_2.13.2+dfsg-1ubuntu0.2_amd64.deb ...
+2026-11-30T17:09:37.8641406Z 1796058551.497665 Unpacking libfreetype-dev:amd64 (2.13.2+dfsg-1ubuntu0.2) ...
+2026-11-30T17:09:37.8641910Z 1796058551.528222 Selecting previously unselected package libopenjp2-7-dev:amd64.
+2026-11-30T17:09:37.8642448Z 1796058551.542009 Preparing to unpack .../018-libopenjp2-7-dev_2.5.0-2ubuntu0.5_amd64.deb ...
+2026-11-30T17:09:37.8642944Z 1796058551.543441 Unpacking libopenjp2-7-dev:amd64 (2.5.0-2ubuntu0.5) ...
+2026-11-30T17:09:37.8643430Z 1796058551.567110 Selecting previously unselected package liblcms2-dev:amd64.
+2026-11-30T17:09:37.8643939Z 1796058551.582217 Preparing to unpack .../019-liblcms2-dev_2.14-2ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8644420Z 1796058551.583816 Unpacking liblcms2-dev:amd64 (2.14-2ubuntu0.1) ...
+2026-11-30T17:09:37.8644973Z 1796058551.611542 Selecting previously unselected package liblqr-1-0-dev:amd64.
+2026-11-30T17:09:37.8645490Z 1796058551.626351 Preparing to unpack .../020-liblqr-1-0-dev_0.4.2-2.1build2_amd64.deb ...
+2026-11-30T17:09:37.8645980Z 1796058551.627733 Unpacking liblqr-1-0-dev:amd64 (0.4.2-2.1build2) ...
+2026-11-30T17:09:37.8646433Z 1796058551.665148 Selecting previously unselected package libltdl-dev:amd64.
+2026-11-30T17:09:37.8646928Z 1796058551.679219 Preparing to unpack .../021-libltdl-dev_2.4.7-7build1_amd64.deb ...
+2026-11-30T17:09:37.8647392Z 1796058551.680478 Unpacking libltdl-dev:amd64 (2.4.7-7build1) ...
+2026-11-30T17:09:37.8647847Z 1796058551.719100 Selecting previously unselected package libimath-dev:amd64.
+2026-11-30T17:09:37.8648347Z 1796058551.734133 Preparing to unpack .../022-libimath-dev_3.1.9-3.1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8648832Z 1796058551.735169 Unpacking libimath-dev:amd64 (3.1.9-3.1ubuntu2) ...
+2026-11-30T17:09:37.8649268Z 1796058551.763137 Selecting previously unselected package libopenexr-dev.
+2026-11-30T17:09:37.8649959Z 1796058551.776918 Preparing to unpack .../023-libopenexr-dev_3.1.5-5.1build3_amd64.deb ...
+2026-11-30T17:09:37.8650447Z 1796058551.779028 Unpacking libopenexr-dev (3.1.5-5.1build3) ...
+2026-11-30T17:09:37.8650910Z 1796058551.810513 Selecting previously unselected package gir1.2-freedesktop:amd64.
+2026-11-30T17:09:37.8651435Z 1796058551.824330 Preparing to unpack .../024-gir1.2-freedesktop_1.80.1-1_amd64.deb ...
+2026-11-30T17:09:37.8651904Z 1796058551.825334 Unpacking gir1.2-freedesktop:amd64 (1.80.1-1) ...
+2026-11-30T17:09:37.8652383Z 1796058551.846456 Selecting previously unselected package gir1.2-gdkpixbuf-2.0:amd64.
+2026-11-30T17:09:37.8652954Z 1796058551.865982 Preparing to unpack .../025-gir1.2-gdkpixbuf-2.0_2.42.10+dfsg-3ubuntu3.3_amd64.deb ...
+2026-11-30T17:09:37.8653521Z 1796058551.867075 Unpacking gir1.2-gdkpixbuf-2.0:amd64 (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8654012Z 1796058551.888990 Selecting previously unselected package librsvg2-2:amd64.
+2026-11-30T17:09:37.8654540Z 1796058551.905475 Preparing to unpack .../026-librsvg2-2_2.58.0+dfsg-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8655052Z 1796058551.906591 Unpacking librsvg2-2:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8655527Z 1796058551.990233 Selecting previously unselected package gir1.2-rsvg-2.0:amd64.
+2026-11-30T17:09:37.8656069Z 1796058552.004067 Preparing to unpack .../027-gir1.2-rsvg-2.0_2.58.0+dfsg-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8656593Z 1796058552.005261 Unpacking gir1.2-rsvg-2.0:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8657131Z 1796058552.026230 Selecting previously unselected package libcairo-script-interpreter2:amd64.
+2026-11-30T17:09:37.8657738Z 1796058552.039926 Preparing to unpack .../028-libcairo-script-interpreter2_1.18.0-3build1_amd64.deb ...
+2026-11-30T17:09:37.8658319Z 1796058552.041235 Unpacking libcairo-script-interpreter2:amd64 (1.18.0-3build1) ...
+2026-11-30T17:09:37.8658799Z 1796058552.059839 Selecting previously unselected package uuid-dev:amd64.
+2026-11-30T17:09:37.8659370Z 1796058552.073298 Preparing to unpack .../029-uuid-dev_2.39.3-9ubuntu6.6_amd64.deb ...
+2026-11-30T17:09:37.8659944Z 1796058552.074661 Unpacking uuid-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8660417Z 1796058552.097582 Selecting previously unselected package libfontconfig-dev:amd64.
+2026-11-30T17:09:37.8660975Z 1796058552.110951 Preparing to unpack .../030-libfontconfig-dev_2.15.0-1.1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8661491Z 1796058552.112247 Unpacking libfontconfig-dev:amd64 (2.15.0-1.1ubuntu2) ...
+2026-11-30T17:09:37.8661973Z 1796058552.134330 Selecting previously unselected package libglib2.0-dev-bin.
+2026-11-30T17:09:37.8662509Z 1796058552.147761 Preparing to unpack .../031-libglib2.0-dev-bin_2.80.0-6ubuntu3.10_amd64.deb ...
+2026-11-30T17:09:37.8663027Z 1796058552.148899 Unpacking libglib2.0-dev-bin (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8663489Z 1796058552.178327 Selecting previously unselected package libblkid-dev:amd64.
+2026-11-30T17:09:37.8664076Z 1796058552.191855 Preparing to unpack .../032-libblkid-dev_2.39.3-9ubuntu6.6_amd64.deb ...
+2026-11-30T17:09:37.8664559Z 1796058552.193090 Unpacking libblkid-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8665009Z 1796058552.216409 Selecting previously unselected package libsepol-dev:amd64.
+2026-11-30T17:09:37.8665505Z 1796058552.230876 Preparing to unpack .../033-libsepol-dev_3.5-2build1_amd64.deb ...
+2026-11-30T17:09:37.8665961Z 1796058552.232192 Unpacking libsepol-dev:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8666423Z 1796058552.260998 Selecting previously unselected package libselinux1-dev:amd64.
+2026-11-30T17:09:37.8666941Z 1796058552.277746 Preparing to unpack .../034-libselinux1-dev_3.5-2ubuntu2.1_amd64.deb ...
+2026-11-30T17:09:37.8667486Z 1796058552.278824 Unpacking libselinux1-dev:amd64 (3.5-2ubuntu2.1) ...
+2026-11-30T17:09:37.8667944Z 1796058552.713158 Selecting previously unselected package libmount-dev:amd64.
+2026-11-30T17:09:37.8668461Z 1796058552.727665 Preparing to unpack .../035-libmount-dev_2.39.3-9ubuntu6.6_amd64.deb ...
+2026-11-30T17:09:37.8668953Z 1796058552.731048 Unpacking libmount-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8669434Z 1796058552.750932 Selecting previously unselected package libgirepository-2.0-0:amd64.
+2026-11-30T17:09:37.8670202Z 1796058552.764865 Preparing to unpack .../036-libgirepository-2.0-0_2.80.0-6ubuntu3.10_amd64.deb ...
+2026-11-30T17:09:37.8670754Z 1796058552.765928 Unpacking libgirepository-2.0-0:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8671267Z 1796058552.784413 Selecting previously unselected package libglib2.0-dev:amd64.
+2026-11-30T17:09:37.8671792Z 1796058552.797547 Preparing to unpack .../037-libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb ...
+2026-11-30T17:09:37.8672297Z 1796058552.798646 Unpacking libglib2.0-dev:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8672774Z 1796058552.906301 Selecting previously unselected package libpixman-1-dev:amd64.
+2026-11-30T17:09:37.8673309Z 1796058552.920509 Preparing to unpack .../038-libpixman-1-dev_0.42.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8673802Z 1796058552.921714 Unpacking libpixman-1-dev:amd64 (0.42.2-1build1) ...
+2026-11-30T17:09:37.8674268Z 1796058552.945889 Selecting previously unselected package xorg-sgml-doctools.
+2026-11-30T17:09:37.8674789Z 1796058552.959139 Preparing to unpack .../039-xorg-sgml-doctools_1%3a1.11-1.1_all.deb ...
+2026-11-30T17:09:37.8675263Z 1796058552.960180 Unpacking xorg-sgml-doctools (1:1.11-1.1) ...
+2026-11-30T17:09:37.8675704Z 1796058552.981149 Selecting previously unselected package x11proto-dev.
+2026-11-30T17:09:37.8676174Z 1796058552.994242 Preparing to unpack .../040-x11proto-dev_2023.2-1_all.deb ...
+2026-11-30T17:09:37.8676603Z 1796058552.995256 Unpacking x11proto-dev (2023.2-1) ...
+2026-11-30T17:09:37.8677018Z 1796058553.036507 Selecting previously unselected package x11proto-core-dev.
+2026-11-30T17:09:37.8677519Z 1796058553.049558 Preparing to unpack .../041-x11proto-core-dev_2023.2-1_all.deb ...
+2026-11-30T17:09:37.8678048Z 1796058553.050555 Unpacking x11proto-core-dev (2023.2-1) ...
+2026-11-30T17:09:37.8678489Z 1796058553.067318 Selecting previously unselected package libice-dev:amd64.
+2026-11-30T17:09:37.8678996Z 1796058553.080395 Preparing to unpack .../042-libice-dev_2%3a1.0.10-1build3_amd64.deb ...
+2026-11-30T17:09:37.8679466Z 1796058553.081498 Unpacking libice-dev:amd64 (2:1.0.10-1build3) ...
+2026-11-30T17:09:37.8680022Z 1796058553.100144 Selecting previously unselected package libsm-dev:amd64.
+2026-11-30T17:09:37.8680527Z 1796058553.113330 Preparing to unpack .../043-libsm-dev_2%3a1.2.3-1build3_amd64.deb ...
+2026-11-30T17:09:37.8681009Z 1796058553.114570 Unpacking libsm-dev:amd64 (2:1.2.3-1build3) ...
+2026-11-30T17:09:37.8681455Z 1796058553.132608 Selecting previously unselected package libxau-dev:amd64.
+2026-11-30T17:09:37.8681955Z 1796058553.145804 Preparing to unpack .../044-libxau-dev_1%3a1.0.9-1build6_amd64.deb ...
+2026-11-30T17:09:37.8682426Z 1796058553.147076 Unpacking libxau-dev:amd64 (1:1.0.9-1build6) ...
+2026-11-30T17:09:37.8682963Z 1796058553.164735 Selecting previously unselected package libxdmcp-dev:amd64.
+2026-11-30T17:09:37.8683488Z 1796058553.177804 Preparing to unpack .../045-libxdmcp-dev_1%3a1.1.3-0ubuntu6_amd64.deb ...
+2026-11-30T17:09:37.8683979Z 1796058553.178858 Unpacking libxdmcp-dev:amd64 (1:1.1.3-0ubuntu6) ...
+2026-11-30T17:09:37.8684418Z 1796058553.197169 Selecting previously unselected package xtrans-dev.
+2026-11-30T17:09:37.8684874Z 1796058553.210158 Preparing to unpack .../046-xtrans-dev_1.4.0-1_all.deb ...
+2026-11-30T17:09:37.8685280Z 1796058553.211226 Unpacking xtrans-dev (1.4.0-1) ...
+2026-11-30T17:09:37.8685721Z 1796058553.232949 Selecting previously unselected package libpthread-stubs0-dev:amd64.
+2026-11-30T17:09:37.8686283Z 1796058553.246110 Preparing to unpack .../047-libpthread-stubs0-dev_0.4-1build3_amd64.deb ...
+2026-11-30T17:09:37.8686786Z 1796058553.247426 Unpacking libpthread-stubs0-dev:amd64 (0.4-1build3) ...
+2026-11-30T17:09:37.8687265Z 1796058553.264159 Selecting previously unselected package libxcb1-dev:amd64.
+2026-11-30T17:09:37.8687757Z 1796058553.277089 Preparing to unpack .../048-libxcb1-dev_1.15-1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8688230Z 1796058553.278140 Unpacking libxcb1-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8688684Z 1796058553.297857 Selecting previously unselected package libx11-dev:amd64.
+2026-11-30T17:09:37.8689334Z 1796058553.311360 Preparing to unpack .../049-libx11-dev_2%3a1.8.7-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8689922Z 1796058553.312419 Unpacking libx11-dev:amd64 (2:1.8.7-1ubuntu0.1) ...
+2026-11-30T17:09:37.8690393Z 1796058553.345863 Selecting previously unselected package libxcb-render0-dev:amd64.
+2026-11-30T17:09:37.8690936Z 1796058553.358813 Preparing to unpack .../050-libxcb-render0-dev_1.15-1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8691436Z 1796058553.359861 Unpacking libxcb-render0-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8691923Z 1796058553.377532 Selecting previously unselected package libxcb-shm0-dev:amd64.
+2026-11-30T17:09:37.8692453Z 1796058553.390608 Preparing to unpack .../051-libxcb-shm0-dev_1.15-1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8692945Z 1796058553.391702 Unpacking libxcb-shm0-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8693397Z 1796058553.408917 Selecting previously unselected package libxext-dev:amd64.
+2026-11-30T17:09:37.8693891Z 1796058553.421953 Preparing to unpack .../052-libxext-dev_2%3a1.3.4-1build2_amd64.deb ...
+2026-11-30T17:09:37.8694366Z 1796058553.423059 Unpacking libxext-dev:amd64 (2:1.3.4-1build2) ...
+2026-11-30T17:09:37.8694853Z 1796058553.459201 Preparing to unpack .../053-libxrender1_1%3a0.9.10-1.1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8695434Z 1796058553.462588 Unpacking libxrender1:amd64 (1:0.9.10-1.1ubuntu0.1) over (1:0.9.10-1.1build1) ...
+2026-11-30T17:09:37.8695999Z 1796058553.482265 Selecting previously unselected package libxrender-dev:amd64.
+2026-11-30T17:09:37.8696539Z 1796058553.495557 Preparing to unpack .../054-libxrender-dev_1%3a0.9.10-1.1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8697137Z 1796058553.496888 Unpacking libxrender-dev:amd64 (1:0.9.10-1.1ubuntu0.1) ...
+2026-11-30T17:09:37.8697632Z 1796058553.514409 Selecting previously unselected package libcairo2-dev:amd64.
+2026-11-30T17:09:37.8698149Z 1796058553.527632 Preparing to unpack .../055-libcairo2-dev_1.18.0-3build1_amd64.deb ...
+2026-11-30T17:09:37.8698628Z 1796058553.528913 Unpacking libcairo2-dev:amd64 (1.18.0-3build1) ...
+2026-11-30T17:09:37.8699098Z 1796058553.548406 Selecting previously unselected package libgdk-pixbuf2.0-bin.
+2026-11-30T17:09:37.8699827Z 1796058553.561599 Preparing to unpack .../056-libgdk-pixbuf2.0-bin_2.42.10+dfsg-3ubuntu3.3_amd64.deb ...
+2026-11-30T17:09:37.8700400Z 1796058553.562640 Unpacking libgdk-pixbuf2.0-bin (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8700881Z 1796058553.580673 Selecting previously unselected package libjbig-dev:amd64.
+2026-11-30T17:09:37.8701384Z 1796058553.593922 Preparing to unpack .../057-libjbig-dev_2.1-6.1ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8701929Z 1796058553.595136 Unpacking libjbig-dev:amd64 (2.1-6.1ubuntu2) ...
+2026-11-30T17:09:37.8702382Z 1796058553.612820 Selecting previously unselected package liblzma-dev:amd64.
+2026-11-30T17:09:37.8702925Z 1796058553.626048 Preparing to unpack .../058-liblzma-dev_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb ...
+2026-11-30T17:09:37.8703473Z 1796058553.627106 Unpacking liblzma-dev:amd64 (5.6.1+really5.4.5-1ubuntu0.4) ...
+2026-11-30T17:09:37.8703969Z 1796058553.649313 Selecting previously unselected package libwebpdecoder3:amd64.
+2026-11-30T17:09:37.8704493Z 1796058553.662517 Preparing to unpack .../059-libwebpdecoder3_1.3.2-0.4build3_amd64.deb ...
+2026-11-30T17:09:37.8704998Z 1796058553.663597 Unpacking libwebpdecoder3:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8705466Z 1796058553.682368 Selecting previously unselected package libsharpyuv-dev:amd64.
+2026-11-30T17:09:37.8705993Z 1796058553.695462 Preparing to unpack .../060-libsharpyuv-dev_1.3.2-0.4build3_amd64.deb ...
+2026-11-30T17:09:37.8706488Z 1796058553.696466 Unpacking libsharpyuv-dev:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8706961Z 1796058553.713973 Selecting previously unselected package libwebp-dev:amd64.
+2026-11-30T17:09:37.8707467Z 1796058553.727226 Preparing to unpack .../061-libwebp-dev_1.3.2-0.4build3_amd64.deb ...
+2026-11-30T17:09:37.8707941Z 1796058553.728395 Unpacking libwebp-dev:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8708437Z 1796058553.770215 Preparing to unpack .../062-libtiff6_4.5.1+git230720-4ubuntu2.6_amd64.deb ...
+2026-11-30T17:09:37.8709051Z 1796058553.773663 Unpacking libtiff6:amd64 (4.5.1+git230720-4ubuntu2.6) over (4.5.1+git230720-4ubuntu2.5) ...
+2026-11-30T17:09:37.8709754Z 1796058553.797744 Selecting previously unselected package libtiffxx6:amd64.
+2026-11-30T17:09:37.8710318Z 1796058553.811124 Preparing to unpack .../063-libtiffxx6_4.5.1+git230720-4ubuntu2.6_amd64.deb ...
+2026-11-30T17:09:37.8710850Z 1796058553.812352 Unpacking libtiffxx6:amd64 (4.5.1+git230720-4ubuntu2.6) ...
+2026-11-30T17:09:37.8711342Z 1796058553.829291 Selecting previously unselected package libdeflate-dev:amd64.
+2026-11-30T17:09:37.8711869Z 1796058553.842538 Preparing to unpack .../064-libdeflate-dev_1.19-1build1.1_amd64.deb ...
+2026-11-30T17:09:37.8712362Z 1796058553.843576 Unpacking libdeflate-dev:amd64 (1.19-1build1.1) ...
+2026-11-30T17:09:37.8712813Z 1796058553.861803 Selecting previously unselected package liblerc-dev:amd64.
+2026-11-30T17:09:37.8713322Z 1796058553.875104 Preparing to unpack .../065-liblerc-dev_4.0.0+ds-4ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8713803Z 1796058553.876334 Unpacking liblerc-dev:amd64 (4.0.0+ds-4ubuntu2) ...
+2026-11-30T17:09:37.8714259Z 1796058553.898501 Selecting previously unselected package libtiff-dev:amd64.
+2026-11-30T17:09:37.8714784Z 1796058553.912199 Preparing to unpack .../066-libtiff-dev_4.5.1+git230720-4ubuntu2.6_amd64.deb ...
+2026-11-30T17:09:37.8715321Z 1796058553.913510 Unpacking libtiff-dev:amd64 (4.5.1+git230720-4ubuntu2.6) ...
+2026-11-30T17:09:37.8715824Z 1796058553.940623 Selecting previously unselected package gir1.2-glib-2.0-dev:amd64.
+2026-11-30T17:09:37.8716471Z 1796058553.955010 Preparing to unpack .../067-gir1.2-glib-2.0-dev_2.80.0-6ubuntu3.10_amd64.deb ...
+2026-11-30T17:09:37.8717009Z 1796058553.956116 Unpacking gir1.2-glib-2.0-dev:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8717515Z 1796058554.050059 Selecting previously unselected package libgdk-pixbuf-2.0-dev:amd64.
+2026-11-30T17:09:37.8718111Z 1796058554.065680 Preparing to unpack .../068-libgdk-pixbuf-2.0-dev_2.42.10+dfsg-3ubuntu3.3_amd64.deb ...
+2026-11-30T17:09:37.8718685Z 1796058554.066816 Unpacking libgdk-pixbuf-2.0-dev:amd64 (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8719200Z 1796058554.090258 Selecting previously unselected package librsvg2-common:amd64.
+2026-11-30T17:09:37.8719945Z 1796058554.106814 Preparing to unpack .../069-librsvg2-common_2.58.0+dfsg-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8720489Z 1796058554.108081 Unpacking librsvg2-common:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8721143Z 1796058554.133236 Selecting previously unselected package gir1.2-freedesktop-dev:amd64.
+2026-11-30T17:09:37.8721699Z 1796058554.147247 Preparing to unpack .../070-gir1.2-freedesktop-dev_1.80.1-1_amd64.deb ...
+2026-11-30T17:09:37.8722197Z 1796058554.148496 Unpacking gir1.2-freedesktop-dev:amd64 (1.80.1-1) ...
+2026-11-30T17:09:37.8722665Z 1796058554.167501 Selecting previously unselected package librsvg2-dev:amd64.
+2026-11-30T17:09:37.8723203Z 1796058554.180805 Preparing to unpack .../071-librsvg2-dev_2.58.0+dfsg-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8723716Z 1796058554.182081 Unpacking librsvg2-dev:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8724197Z 1796058554.203590 Selecting previously unselected package libwmf-0.2-7:amd64.
+2026-11-30T17:09:37.8724688Z 1796058554.220026 Preparing to unpack .../072-libwmf-0.2-7_0.2.13-1.1build3_amd64.deb ...
+2026-11-30T17:09:37.8725165Z 1796058554.221166 Unpacking libwmf-0.2-7:amd64 (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8725586Z 1796058554.241947 Selecting previously unselected package libwmf-dev.
+2026-11-30T17:09:37.8726073Z 1796058554.258480 Preparing to unpack .../073-libwmf-dev_0.2.13-1.1build3_amd64.deb ...
+2026-11-30T17:09:37.8726532Z 1796058554.262060 Unpacking libwmf-dev (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8726958Z 1796058554.292457 Selecting previously unselected package libxt-dev:amd64.
+2026-11-30T17:09:37.8727463Z 1796058554.307880 Preparing to unpack .../074-libxt-dev_1%3a1.2.1-1.2build1_amd64.deb ...
+2026-11-30T17:09:37.8727940Z 1796058554.309290 Unpacking libxt-dev:amd64 (1:1.2.1-1.2build1) ...
+2026-11-30T17:09:37.8728428Z 1796058554.349212 Selecting previously unselected package libmagickcore-6.q16-dev:amd64.
+2026-11-30T17:09:37.8729048Z 1796058554.363648 Preparing to unpack .../075-libmagickcore-6.q16-dev_8%3a6.9.12.98+dfsg1-5.2build2_amd64.deb ...
+2026-11-30T17:09:37.8729762Z 1796058554.365018 Unpacking libmagickcore-6.q16-dev:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8730304Z 1796058554.448614 Selecting previously unselected package libmagickcore-dev.
+2026-11-30T17:09:37.8730870Z 1796058554.462728 Preparing to unpack .../076-libmagickcore-dev_8%3a6.9.12.98+dfsg1-5.2build2_all.deb ...
+2026-11-30T17:09:37.8731426Z 1796058554.463871 Unpacking libmagickcore-dev (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8731928Z 1796058554.482439 Selecting previously unselected package libmagickwand-6-headers.
+2026-11-30T17:09:37.8732526Z 1796058554.498602 Preparing to unpack .../077-libmagickwand-6-headers_8%3a6.9.12.98+dfsg1-5.2build2_all.deb ...
+2026-11-30T17:09:37.8733119Z 1796058554.499675 Unpacking libmagickwand-6-headers (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8733663Z 1796058554.520892 Selecting previously unselected package libmagickwand-6.q16-dev:amd64.
+2026-11-30T17:09:37.8734279Z 1796058554.534695 Preparing to unpack .../078-libmagickwand-6.q16-dev_8%3a6.9.12.98+dfsg1-5.2build2_amd64.deb ...
+2026-11-30T17:09:37.8734904Z 1796058554.536129 Unpacking libmagickwand-6.q16-dev:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8735499Z 1796058554.567327 Selecting previously unselected package libmagickwand-dev.
+2026-11-30T17:09:37.8736069Z 1796058554.589026 Preparing to unpack .../079-libmagickwand-dev_8%3a6.9.12.98+dfsg1-5.2build2_all.deb ...
+2026-11-30T17:09:37.8736634Z 1796058554.647799 Unpacking libmagickwand-dev (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8737090Z 1796058554.678291 Selecting previously unselected package gettext.
+2026-11-30T17:09:37.8737555Z 1796058554.695158 Preparing to unpack .../080-gettext_0.21-14ubuntu2_amd64.deb ...
+2026-11-30T17:09:37.8737985Z 1796058554.696338 Unpacking gettext (0.21-14ubuntu2) ...
+2026-11-30T17:09:37.8738437Z 1796058554.740741 Selecting previously unselected package libharfbuzz-gobject0:amd64.
+2026-11-30T17:09:37.8738988Z 1796058554.758402 Preparing to unpack .../081-libharfbuzz-gobject0_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8739512Z 1796058554.759624 Unpacking libharfbuzz-gobject0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8740160Z 1796058554.782725 Selecting previously unselected package gir1.2-harfbuzz-0.0:amd64.
+2026-11-30T17:09:37.8740707Z 1796058554.796506 Preparing to unpack .../082-gir1.2-harfbuzz-0.0_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8741214Z 1796058554.797686 Unpacking gir1.2-harfbuzz-0.0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8741696Z 1796058554.818779 Selecting previously unselected package libpangoxft-1.0-0:amd64.
+2026-11-30T17:09:37.8742239Z 1796058554.832401 Preparing to unpack .../083-libpangoxft-1.0-0_1.52.1+ds-1build1_amd64.deb ...
+2026-11-30T17:09:37.8742755Z 1796058554.833577 Unpacking libpangoxft-1.0-0:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8743248Z 1796058554.852098 Selecting previously unselected package gir1.2-pango-1.0:amd64.
+2026-11-30T17:09:37.8743772Z 1796058554.868764 Preparing to unpack .../084-gir1.2-pango-1.0_1.52.1+ds-1build1_amd64.deb ...
+2026-11-30T17:09:37.8744277Z 1796058554.869879 Unpacking gir1.2-pango-1.0:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8744759Z 1796058554.890539 Selecting previously unselected package libpoppler134:amd64.
+2026-11-30T17:09:37.8745288Z 1796058554.903875 Preparing to unpack .../085-libpoppler134_24.02.0-1ubuntu9.11_amd64.deb ...
+2026-11-30T17:09:37.8745789Z 1796058554.904860 Unpacking libpoppler134:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8746273Z 1796058554.950450 Selecting previously unselected package libpoppler-glib8t64:amd64.
+2026-11-30T17:09:37.8746838Z 1796058554.964021 Preparing to unpack .../086-libpoppler-glib8t64_24.02.0-1ubuntu9.11_amd64.deb ...
+2026-11-30T17:09:37.8747378Z 1796058554.965004 Unpacking libpoppler-glib8t64:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8747888Z 1796058554.986079 Selecting previously unselected package gir1.2-poppler-0.18:amd64.
+2026-11-30T17:09:37.8748447Z 1796058555.002601 Preparing to unpack .../087-gir1.2-poppler-0.18_24.02.0-1ubuntu9.11_amd64.deb ...
+2026-11-30T17:09:37.8748996Z 1796058555.003644 Unpacking gir1.2-poppler-0.18:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8749493Z 1796058555.023914 Selecting previously unselected package libcfitsio10t64:amd64.
+2026-11-30T17:09:37.8750245Z 1796058555.037799 Preparing to unpack .../088-libcfitsio10t64_4.3.1-1.1build2_amd64.deb ...
+2026-11-30T17:09:37.8750752Z 1796058555.038931 Unpacking libcfitsio10t64:amd64 (4.3.1-1.1build2) ...
+2026-11-30T17:09:37.8751205Z 1796058555.066995 Selecting previously unselected package libcgif0:amd64.
+2026-11-30T17:09:37.8751687Z 1796058555.082779 Preparing to unpack .../089-libcgif0_0.3.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8752132Z 1796058555.084014 Unpacking libcgif0:amd64 (0.3.2-1build1) ...
+2026-11-30T17:09:37.8752592Z 1796058555.126132 Preparing to unpack .../090-libheif1_1.17.6-1ubuntu4.10_amd64.deb ...
+2026-11-30T17:09:37.8753131Z 1796058555.129217 Unpacking libheif1:amd64 (1.17.6-1ubuntu4.10) over (1.17.6-1ubuntu4.9) ...
+2026-11-30T17:09:37.8753733Z 1796058555.169925 Preparing to unpack .../091-libheif-plugin-aomdec_1.17.6-1ubuntu4.10_amd64.deb ...
+2026-11-30T17:09:37.8754436Z 1796058555.172523 Unpacking libheif-plugin-aomdec:amd64 (1.17.6-1ubuntu4.10) over (1.17.6-1ubuntu4.9) ...
+2026-11-30T17:09:37.8755020Z 1796058555.197851 Selecting previously unselected package libhwy1t64:amd64.
+2026-11-30T17:09:37.8755512Z 1796058555.212030 Preparing to unpack .../092-libhwy1t64_1.0.7-8.1build1_amd64.deb ...
+2026-11-30T17:09:37.8755974Z 1796058555.212988 Unpacking libhwy1t64:amd64 (1.0.7-8.1build1) ...
+2026-11-30T17:09:37.8756432Z 1796058555.257326 Selecting previously unselected package libimagequant0:amd64.
+2026-11-30T17:09:37.8756944Z 1796058555.273865 Preparing to unpack .../093-libimagequant0_2.18.0-1build1_amd64.deb ...
+2026-11-30T17:09:37.8757431Z 1796058555.274779 Unpacking libimagequant0:amd64 (2.18.0-1build1) ...
+2026-11-30T17:09:37.8757872Z 1796058555.296618 Selecting previously unselected package libjxl0.7:amd64.
+2026-11-30T17:09:37.8758363Z 1796058555.310865 Preparing to unpack .../094-libjxl0.7_0.7.0-10.2ubuntu6.1_amd64.deb ...
+2026-11-30T17:09:37.8758831Z 1796058555.311886 Unpacking libjxl0.7:amd64 (0.7.0-10.2ubuntu6.1) ...
+2026-11-30T17:09:37.8759350Z 1796058555.362195 Selecting previously unselected package libaec0:amd64.
+2026-11-30T17:09:37.8759958Z 1796058555.378419 Preparing to unpack .../095-libaec0_1.1.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8760397Z 1796058555.379484 Unpacking libaec0:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8760821Z 1796058555.406870 Selecting previously unselected package libsz2:amd64.
+2026-11-30T17:09:37.8761285Z 1796058555.420683 Preparing to unpack .../096-libsz2_1.1.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8761728Z 1796058555.421715 Unpacking libsz2:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8762258Z 1796058555.443361 Selecting previously unselected package libhdf5-103-1t64:amd64.
+2026-11-30T17:09:37.8762826Z 1796058555.458752 Preparing to unpack .../097-libhdf5-103-1t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8763383Z 1796058555.459750 Unpacking libhdf5-103-1t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8763891Z 1796058555.510849 Selecting previously unselected package libmatio11:amd64.
+2026-11-30T17:09:37.8764392Z 1796058555.526847 Preparing to unpack .../098-libmatio11_1.5.26-1build3_amd64.deb ...
+2026-11-30T17:09:37.8764859Z 1796058555.527777 Unpacking libmatio11:amd64 (1.5.26-1build3) ...
+2026-11-30T17:09:37.8765298Z 1796058555.552769 Selecting previously unselected package libopenslide0.
+2026-11-30T17:09:37.8765806Z 1796058555.566648 Preparing to unpack .../099-libopenslide0_3.4.1+dfsg-7build2_amd64.deb ...
+2026-11-30T17:09:37.8766306Z 1796058555.567548 Unpacking libopenslide0 (3.4.1+dfsg-7build2) ...
+2026-11-30T17:09:37.8766779Z 1796058555.592511 Selecting previously unselected package libspng0:amd64.
+2026-11-30T17:09:37.8767278Z 1796058555.609420 Preparing to unpack .../100-libspng0_0.7.4-1build1_amd64.deb ...
+2026-11-30T17:09:37.8767720Z 1796058555.610460 Unpacking libspng0:amd64 (0.7.4-1build1) ...
+2026-11-30T17:09:37.8768170Z 1796058555.631425 Selecting previously unselected package libvips42t64:amd64.
+2026-11-30T17:09:37.8768686Z 1796058555.645423 Preparing to unpack .../101-libvips42t64_8.15.1-1.1build4_amd64.deb ...
+2026-11-30T17:09:37.8769174Z 1796058555.646662 Unpacking libvips42t64:amd64 (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8769716Z 1796058555.686723 Selecting previously unselected package gir1.2-vips-8.0.
+2026-11-30T17:09:37.8770235Z 1796058555.702757 Preparing to unpack .../102-gir1.2-vips-8.0_8.15.1-1.1build4_amd64.deb ...
+2026-11-30T17:09:37.8770734Z 1796058555.704333 Unpacking gir1.2-vips-8.0 (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8771163Z 1796058555.724257 Selecting previously unselected package hdf5-helpers.
+2026-11-30T17:09:37.8771680Z 1796058555.738266 Preparing to unpack .../103-hdf5-helpers_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8772195Z 1796058555.739121 Unpacking hdf5-helpers (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8772667Z 1796058555.763622 Selecting previously unselected package libaom-dev:amd64.
+2026-11-30T17:09:37.8773235Z 1796058555.780310 Preparing to unpack .../104-libaom-dev_3.8.2-2ubuntu0.2_amd64.deb ...
+2026-11-30T17:09:37.8773727Z 1796058555.781472 Unpacking libaom-dev:amd64 (3.8.2-2ubuntu0.2) ...
+2026-11-30T17:09:37.8774187Z 1796058555.885937 Selecting previously unselected package libattr1-dev:amd64.
+2026-11-30T17:09:37.8774711Z 1796058555.902006 Preparing to unpack .../105-libattr1-dev_1%3a2.5.2-1ubuntu0.1_amd64.deb ...
+2026-11-30T17:09:37.8775215Z 1796058555.903050 Unpacking libattr1-dev:amd64 (1:2.5.2-1ubuntu0.1) ...
+2026-11-30T17:09:37.8775679Z 1796058555.925494 Selecting previously unselected package libacl1-dev:amd64.
+2026-11-30T17:09:37.8776189Z 1796058555.945994 Preparing to unpack .../106-libacl1-dev_2.3.2-1build1.1_amd64.deb ...
+2026-11-30T17:09:37.8776652Z 1796058555.947158 Unpacking libacl1-dev:amd64 (2.3.2-1build1.1) ...
+2026-11-30T17:09:37.8777098Z 1796058555.974169 Selecting previously unselected package comerr-dev:amd64.
+2026-11-30T17:09:37.8777625Z 1796058555.991030 Preparing to unpack .../107-comerr-dev_2.1-1.47.0-2.4~exp1ubuntu4.1_amd64.deb ...
+2026-11-30T17:09:37.8778240Z 1796058555.995043 Unpacking comerr-dev:amd64 (2.1-1.47.0-2.4~exp1ubuntu4.1) ...
+2026-11-30T17:09:37.8778714Z 1796058556.016924 Selecting previously unselected package libext2fs-dev.
+2026-11-30T17:09:37.8779230Z 1796058556.033719 Preparing to unpack .../108-libext2fs-dev_1.47.0-2.4~exp1ubuntu4.1_amd64.deb ...
+2026-11-30T17:09:37.8779894Z 1796058556.034624 Unpacking libext2fs-dev (1.47.0-2.4~exp1ubuntu4.1) ...
+2026-11-30T17:09:37.8780364Z 1796058556.062203 Selecting previously unselected package nettle-dev:amd64.
+2026-11-30T17:09:37.8780867Z 1796058556.076382 Preparing to unpack .../109-nettle-dev_3.9.1-2.2build1.1_amd64.deb ...
+2026-11-30T17:09:37.8781341Z 1796058556.077916 Unpacking nettle-dev:amd64 (3.9.1-2.2build1.1) ...
+2026-11-30T17:09:37.8781808Z 1796058556.113691 Selecting previously unselected package libarchive-dev:amd64.
+2026-11-30T17:09:37.8782331Z 1796058556.130289 Preparing to unpack .../110-libarchive-dev_3.7.2-2ubuntu0.9_amd64.deb ...
+2026-11-30T17:09:37.8782839Z 1796058556.131570 Unpacking libarchive-dev:amd64 (3.7.2-2ubuntu0.9) ...
+2026-11-30T17:09:37.8783300Z 1796058556.167571 Selecting previously unselected package libcfitsio-dev:amd64.
+2026-11-30T17:09:37.8783818Z 1796058556.187058 Preparing to unpack .../111-libcfitsio-dev_4.3.1-1.1build2_amd64.deb ...
+2026-11-30T17:09:37.8784307Z 1796058556.187995 Unpacking libcfitsio-dev:amd64 (4.3.1-1.1build2) ...
+2026-11-30T17:09:37.8784759Z 1796058556.222281 Selecting previously unselected package libcgif-dev:amd64.
+2026-11-30T17:09:37.8785255Z 1796058556.236417 Preparing to unpack .../112-libcgif-dev_0.3.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8785710Z 1796058556.237920 Unpacking libcgif-dev:amd64 (0.3.2-1build1) ...
+2026-11-30T17:09:37.8786190Z 1796058556.257176 Selecting previously unselected package libcurl4-openssl-dev:amd64.
+2026-11-30T17:09:37.8786753Z 1796058556.274051 Preparing to unpack .../113-libcurl4-openssl-dev_8.5.0-2ubuntu10.16_amd64.deb ...
+2026-11-30T17:09:37.8787295Z 1796058556.274948 Unpacking libcurl4-openssl-dev:amd64 (8.5.0-2ubuntu10.16) ...
+2026-11-30T17:09:37.8787776Z 1796058556.306074 Selecting previously unselected package libdatrie-dev:amd64.
+2026-11-30T17:09:37.8788280Z 1796058556.321558 Preparing to unpack .../114-libdatrie-dev_0.2.13-3build1_amd64.deb ...
+2026-11-30T17:09:37.8788765Z 1796058556.322772 Unpacking libdatrie-dev:amd64 (0.2.13-3build1) ...
+2026-11-30T17:09:37.8789203Z 1796058556.344850 Selecting previously unselected package libdav1d7:amd64.
+2026-11-30T17:09:37.8789776Z 1796058556.358495 Preparing to unpack .../115-libdav1d7_1.4.1-1build1_amd64.deb ...
+2026-11-30T17:09:37.8790235Z 1796058556.359344 Unpacking libdav1d7:amd64 (1.4.1-1build1) ...
+2026-11-30T17:09:37.8790687Z 1796058556.386207 Selecting previously unselected package libdav1d-dev:amd64.
+2026-11-30T17:09:37.8791179Z 1796058556.399825 Preparing to unpack .../116-libdav1d-dev_1.4.1-1build1_amd64.deb ...
+2026-11-30T17:09:37.8791651Z 1796058556.400662 Unpacking libdav1d-dev:amd64 (1.4.1-1build1) ...
+2026-11-30T17:09:37.8792178Z 1796058556.421206 Selecting previously unselected package libde265-0:amd64.
+2026-11-30T17:09:37.8792674Z 1796058556.435830 Preparing to unpack .../117-libde265-0_1.0.15-1ubuntu0.2_amd64.deb ...
+2026-11-30T17:09:37.8793145Z 1796058556.436767 Unpacking libde265-0:amd64 (1.0.15-1ubuntu0.2) ...
+2026-11-30T17:09:37.8793589Z 1796058556.496549 Selecting previously unselected package libde265-dev:amd64.
+2026-11-30T17:09:37.8794097Z 1796058556.510298 Preparing to unpack .../118-libde265-dev_1.0.15-1ubuntu0.2_amd64.deb ...
+2026-11-30T17:09:37.8794573Z 1796058556.966186 Unpacking libde265-dev:amd64 (1.0.15-1ubuntu0.2) ...
+2026-11-30T17:09:37.8795037Z 1796058557.729360 Selecting previously unselected package libfftw3-long3:amd64.
+2026-11-30T17:09:37.8795547Z 1796058557.743379 Preparing to unpack .../119-libfftw3-long3_3.3.10-1ubuntu3_amd64.deb ...
+2026-11-30T17:09:37.8796029Z 1796058557.745440 Unpacking libfftw3-long3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8796483Z 1796058557.771390 Selecting previously unselected package libfftw3-quad3:amd64.
+2026-11-30T17:09:37.8797066Z 1796058557.788523 Preparing to unpack .../120-libfftw3-quad3_3.3.10-1ubuntu3_amd64.deb ...
+2026-11-30T17:09:37.8797544Z 1796058557.790258 Unpacking libfftw3-quad3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8798021Z 1796058557.821701 Selecting previously unselected package libfftw3-single3:amd64.
+2026-11-30T17:09:37.8798550Z 1796058557.835133 Preparing to unpack .../121-libfftw3-single3_3.3.10-1ubuntu3_amd64.deb ...
+2026-11-30T17:09:37.8799041Z 1796058557.836363 Unpacking libfftw3-single3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8799494Z 1796058557.869989 Selecting previously unselected package libfftw3-bin.
+2026-11-30T17:09:37.8800065Z 1796058557.883305 Preparing to unpack .../122-libfftw3-bin_3.3.10-1ubuntu3_amd64.deb ...
+2026-11-30T17:09:37.8800541Z 1796058557.884254 Unpacking libfftw3-bin (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8800976Z 1796058557.903237 Selecting previously unselected package libfftw3-dev:amd64.
+2026-11-30T17:09:37.8801489Z 1796058557.920360 Preparing to unpack .../123-libfftw3-dev_3.3.10-1ubuntu3_amd64.deb ...
+2026-11-30T17:09:37.8801959Z 1796058557.921564 Unpacking libfftw3-dev:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8802422Z 1796058558.045135 Selecting previously unselected package libfribidi-dev:amd64.
+2026-11-30T17:09:37.8802944Z 1796058558.058544 Preparing to unpack .../124-libfribidi-dev_1.0.13-3build1_amd64.deb ...
+2026-11-30T17:09:37.8803428Z 1796058558.059697 Unpacking libfribidi-dev:amd64 (1.0.13-3build1) ...
+2026-11-30T17:09:37.8803900Z 1796058558.083684 Selecting previously unselected package libgraphite2-dev:amd64.
+2026-11-30T17:09:37.8804452Z 1796058558.100773 Preparing to unpack .../125-libgraphite2-dev_1.3.14-2ubuntu0.24.04.1_amd64.deb ...
+2026-11-30T17:09:37.8805001Z 1796058558.102237 Unpacking libgraphite2-dev:amd64 (1.3.14-2ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8805507Z 1796058558.122131 Selecting previously unselected package libharfbuzz-cairo0:amd64.
+2026-11-30T17:09:37.8806046Z 1796058558.135461 Preparing to unpack .../126-libharfbuzz-cairo0_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8806546Z 1796058558.136490 Unpacking libharfbuzz-cairo0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8807027Z 1796058558.155512 Selecting previously unselected package libharfbuzz-icu0:amd64.
+2026-11-30T17:09:37.8807550Z 1796058558.168924 Preparing to unpack .../127-libharfbuzz-icu0_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8808028Z 1796058558.170000 Unpacking libharfbuzz-icu0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8808515Z 1796058558.188122 Selecting previously unselected package libharfbuzz-subset0:amd64.
+2026-11-30T17:09:37.8809056Z 1796058558.201488 Preparing to unpack .../128-libharfbuzz-subset0_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8809568Z 1796058558.202608 Unpacking libharfbuzz-subset0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8810127Z 1796058558.229704 Selecting previously unselected package libharfbuzz-dev:amd64.
+2026-11-30T17:09:37.8810742Z 1796058558.247015 Preparing to unpack .../129-libharfbuzz-dev_8.3.0-2build2_amd64.deb ...
+2026-11-30T17:09:37.8811226Z 1796058558.248476 Unpacking libharfbuzz-dev:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8811712Z 1796058558.277915 Selecting previously unselected package libhdf5-cpp-103-1t64:amd64.
+2026-11-30T17:09:37.8812305Z 1796058558.291786 Preparing to unpack .../130-libhdf5-cpp-103-1t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8812881Z 1796058558.292563 Unpacking libhdf5-cpp-103-1t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8813419Z 1796058558.316948 Selecting previously unselected package libhdf5-fortran-102t64:amd64.
+2026-11-30T17:09:37.8814017Z 1796058558.334215 Preparing to unpack .../131-libhdf5-fortran-102t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8814611Z 1796058558.335336 Unpacking libhdf5-fortran-102t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8815134Z 1796058558.359571 Selecting previously unselected package libhdf5-hl-100t64:amd64.
+2026-11-30T17:09:37.8815766Z 1796058558.376731 Preparing to unpack .../132-libhdf5-hl-100t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8816318Z 1796058558.377601 Unpacking libhdf5-hl-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8816855Z 1796058558.400306 Selecting previously unselected package libhdf5-hl-fortran-100t64:amd64.
+2026-11-30T17:09:37.8817475Z 1796058558.413939 Preparing to unpack .../133-libhdf5-hl-fortran-100t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8818082Z 1796058558.415511 Unpacking libhdf5-hl-fortran-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8818637Z 1796058558.435826 Selecting previously unselected package libhdf5-hl-cpp-100t64:amd64.
+2026-11-30T17:09:37.8819233Z 1796058558.450929 Preparing to unpack .../134-libhdf5-hl-cpp-100t64_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8819898Z 1796058558.451973 Unpacking libhdf5-hl-cpp-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8820418Z 1796058558.472793 Selecting previously unselected package libaec-dev:amd64.
+2026-11-30T17:09:37.8820911Z 1796058558.489530 Preparing to unpack .../135-libaec-dev_1.1.2-1build1_amd64.deb ...
+2026-11-30T17:09:37.8821373Z 1796058558.490479 Unpacking libaec-dev:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8821795Z 1796058558.510056 Selecting previously unselected package libhdf5-dev.
+2026-11-30T17:09:37.8822310Z 1796058558.523514 Preparing to unpack .../136-libhdf5-dev_1.10.10+repack-3.1ubuntu4_amd64.deb ...
+2026-11-30T17:09:37.8822822Z 1796058558.524638 Unpacking libhdf5-dev (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8823285Z 1796058558.634747 Selecting previously unselected package libx265-199:amd64.
+2026-11-30T17:09:37.8823765Z 1796058558.652945 Preparing to unpack .../137-libx265-199_3.5-2build1_amd64.deb ...
+2026-11-30T17:09:37.8824212Z 1796058558.654436 Unpacking libx265-199:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8824642Z 1796058558.802150 Selecting previously unselected package libx265-dev:amd64.
+2026-11-30T17:09:37.8825139Z 1796058558.815951 Preparing to unpack .../138-libx265-dev_3.5-2build1_amd64.deb ...
+2026-11-30T17:09:37.8825576Z 1796058558.817202 Unpacking libx265-dev:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8826017Z 1796058559.016616 Selecting previously unselected package libheif-dev:amd64.
+2026-11-30T17:09:37.8826528Z 1796058559.030376 Preparing to unpack .../139-libheif-dev_1.17.6-1ubuntu4.10_amd64.deb ...
+2026-11-30T17:09:37.8827007Z 1796058559.031516 Unpacking libheif-dev:amd64 (1.17.6-1ubuntu4.10) ...
+2026-11-30T17:09:37.8827469Z 1796058559.051146 Selecting previously unselected package libhwy-dev:amd64.
+2026-11-30T17:09:37.8827954Z 1796058559.068148 Preparing to unpack .../140-libhwy-dev_1.0.7-8.1build1_amd64.deb ...
+2026-11-30T17:09:37.8828425Z 1796058559.069792 Unpacking libhwy-dev:amd64 (1.0.7-8.1build1) ...
+2026-11-30T17:09:37.8828893Z 1796058559.106167 Selecting previously unselected package libimagequant-dev:amd64.
+2026-11-30T17:09:37.8829518Z 1796058559.119853 Preparing to unpack .../141-libimagequant-dev_2.18.0-1build1_amd64.deb ...
+2026-11-30T17:09:37.8830180Z 1796058559.121199 Unpacking libimagequant-dev:amd64 (2.18.0-1build1) ...
+2026-11-30T17:09:37.8830655Z 1796058559.140298 Selecting previously unselected package libjxl-dev:amd64.
+2026-11-30T17:09:37.8831161Z 1796058559.153794 Preparing to unpack .../142-libjxl-dev_0.7.0-10.2ubuntu6.1_amd64.deb ...
+2026-11-30T17:09:37.8831641Z 1796058559.154763 Unpacking libjxl-dev:amd64 (0.7.0-10.2ubuntu6.1) ...
+2026-11-30T17:09:37.8832102Z 1796058559.175958 Selecting previously unselected package libmatio-dev:amd64.
+2026-11-30T17:09:37.8832604Z 1796058559.189489 Preparing to unpack .../143-libmatio-dev_1.5.26-1build3_amd64.deb ...
+2026-11-30T17:09:37.8833084Z 1796058559.190603 Unpacking libmatio-dev:amd64 (1.5.26-1build3) ...
+2026-11-30T17:09:37.8833531Z 1796058559.212401 Selecting previously unselected package libopenslide-dev.
+2026-11-30T17:09:37.8834060Z 1796058559.225819 Preparing to unpack .../144-libopenslide-dev_3.4.1+dfsg-7build2_amd64.deb ...
+2026-11-30T17:09:37.8834634Z 1796058559.227160 Unpacking libopenslide-dev (3.4.1+dfsg-7build2) ...
+2026-11-30T17:09:37.8835095Z 1796058559.246782 Selecting previously unselected package libthai-dev:amd64.
+2026-11-30T17:09:37.8835590Z 1796058559.261276 Preparing to unpack .../145-libthai-dev_0.1.29-2build1_amd64.deb ...
+2026-11-30T17:09:37.8836054Z 1796058559.262906 Unpacking libthai-dev:amd64 (0.1.29-2build1) ...
+2026-11-30T17:09:37.8836500Z 1796058559.283502 Selecting previously unselected package libxft-dev:amd64.
+2026-11-30T17:09:37.8836986Z 1796058559.297847 Preparing to unpack .../146-libxft-dev_2.3.6-1build1_amd64.deb ...
+2026-11-30T17:09:37.8837446Z 1796058559.298784 Unpacking libxft-dev:amd64 (2.3.6-1build1) ...
+2026-11-30T17:09:37.8837875Z 1796058559.326247 Selecting previously unselected package pango1.0-tools.
+2026-11-30T17:09:37.8838393Z 1796058559.340576 Preparing to unpack .../147-pango1.0-tools_1.52.1+ds-1build1_amd64.deb ...
+2026-11-30T17:09:37.8838885Z 1796058559.341652 Unpacking pango1.0-tools (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8839349Z 1796058559.360884 Selecting previously unselected package libpango1.0-dev:amd64.
+2026-11-30T17:09:37.8839970Z 1796058559.377083 Preparing to unpack .../148-libpango1.0-dev_1.52.1+ds-1build1_amd64.deb ...
+2026-11-30T17:09:37.8840480Z 1796058559.378511 Unpacking libpango1.0-dev:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8840958Z 1796058559.407031 Selecting previously unselected package libpoppler-dev:amd64.
+2026-11-30T17:09:37.8841481Z 1796058559.420510 Preparing to unpack .../149-libpoppler-dev_24.02.0-1ubuntu9.11_amd64.deb ...
+2026-11-30T17:09:37.8841989Z 1796058559.421594 Unpacking libpoppler-dev:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8842465Z 1796058559.440233 Selecting previously unselected package libpoppler-glib-dev.
+2026-11-30T17:09:37.8843011Z 1796058559.454183 Preparing to unpack .../150-libpoppler-glib-dev_24.02.0-1ubuntu9.11_amd64.deb ...
+2026-11-30T17:09:37.8843542Z 1796058559.455591 Unpacking libpoppler-glib-dev (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8844019Z 1796058559.483700 Selecting previously unselected package libspng-dev:amd64.
+2026-11-30T17:09:37.8844510Z 1796058559.501699 Preparing to unpack .../151-libspng-dev_0.7.4-1build1_amd64.deb ...
+2026-11-30T17:09:37.8844976Z 1796058559.504626 Unpacking libspng-dev:amd64 (0.7.4-1build1) ...
+2026-11-30T17:09:37.8845412Z 1796058559.529088 Selecting previously unselected package libvips-dev.
+2026-11-30T17:09:37.8845893Z 1796058559.544784 Preparing to unpack .../152-libvips-dev_8.15.1-1.1build4_amd64.deb ...
+2026-11-30T17:09:37.8846362Z 1796058559.546550 Unpacking libvips-dev (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8846767Z 1796058559.653868 Setting up libhwy1t64:amd64 (1.0.7-8.1build1) ...
+2026-11-30T17:09:37.8847239Z 1796058559.657492 Setting up libcairo-script-interpreter2:amd64 (1.18.0-3build1) ...
+2026-11-30T17:09:37.8847719Z 1796058559.663357 Setting up libglib2.0-dev-bin (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8848259Z 1796058559.806907 Setting up libjpeg-turbo8-dev:amd64 (2.1.5-2ubuntu2) ...
+2026-11-30T17:09:37.8848676Z 1796058559.810451 Setting up gettext (0.21-14ubuntu2) ...
+2026-11-30T17:09:37.8849076Z 1796058559.812827 Setting up gir1.2-freedesktop:amd64 (1.80.1-1) ...
+2026-11-30T17:09:37.8849503Z 1796058559.814756 Setting up libharfbuzz-icu0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8850013Z 1796058559.817101 Setting up libcgif0:amd64 (0.3.2-1build1) ...
+2026-11-30T17:09:37.8850444Z 1796058559.818984 Setting up libfftw3-single3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8850889Z 1796058559.820867 Setting up libpixman-1-dev:amd64 (0.42.2-1build1) ...
+2026-11-30T17:09:37.8851338Z 1796058559.822984 Setting up hdf5-helpers (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8851787Z 1796058559.825366 Setting up libwmflite-0.2-7:amd64 (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8852238Z 1796058559.827481 Setting up libattr1-dev:amd64 (1:2.5.2-1ubuntu0.1) ...
+2026-11-30T17:09:37.8852661Z 1796058559.829399 Setting up nettle-dev:amd64 (3.9.1-2.2build1.1) ...
+2026-11-30T17:09:37.8853177Z 1796058559.831563 Setting up libxrender1:amd64 (1:0.9.10-1.1ubuntu0.1) ...
+2026-11-30T17:09:37.8853660Z 1796058559.833732 Setting up gir1.2-gdkpixbuf-2.0:amd64 (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8854179Z 1796058559.835805 Setting up libgirepository-2.0-0:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8854650Z 1796058559.837740 Setting up libfribidi-dev:amd64 (1.0.13-3build1) ...
+2026-11-30T17:09:37.8855079Z 1796058559.840303 Setting up libpng-dev:amd64 (1.6.43-5ubuntu0.7) ...
+2026-11-30T17:09:37.8855510Z 1796058559.842160 Setting up libjbig-dev:amd64 (2.1-6.1ubuntu2) ...
+2026-11-30T17:09:37.8855938Z 1796058559.844353 Setting up libwebpdecoder3:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8856382Z 1796058559.846349 Setting up libfftw3-long3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8856807Z 1796058559.848284 Setting up liblqr-1-0-dev:amd64 (0.4.2-2.1build2) ...
+2026-11-30T17:09:37.8857263Z 1796058559.850954 Setting up libharfbuzz-gobject0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8857727Z 1796058559.853546 Setting up gir1.2-harfbuzz-0.0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8858183Z 1796058559.855466 Setting up libpthread-stubs0-dev:amd64 (0.4-1build3) ...
+2026-11-30T17:09:37.8858607Z 1796058559.857873 Setting up libaec0:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8859018Z 1796058559.860334 Setting up libaom-dev:amd64 (3.8.2-2ubuntu0.2) ...
+2026-11-30T17:09:37.8859449Z 1796058559.862867 Setting up librsvg2-2:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8859968Z 1796058559.864787 Setting up libltdl-dev:amd64 (2.4.7-7build1) ...
+2026-11-30T17:09:37.8860385Z 1796058559.867406 Setting up libcgif-dev:amd64 (0.3.2-1build1) ...
+2026-11-30T17:09:37.8860760Z 1796058559.869341 Setting up xtrans-dev (1.4.0-1) ...
+2026-11-30T17:09:37.8861178Z 1796058559.871338 Setting up libgraphite2-dev:amd64 (1.3.14-2ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8861641Z 1796058559.873927 Setting up libcfitsio10t64:amd64 (4.3.1-1.1build2) ...
+2026-11-30T17:09:37.8862095Z 1796058559.876280 Setting up libharfbuzz-cairo0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8862529Z 1796058559.878628 Setting up libwmf-0.2-7:amd64 (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8862969Z 1796058559.880848 Setting up libopenjp2-7-dev:amd64 (2.5.0-2ubuntu0.5) ...
+2026-11-30T17:09:37.8863434Z 1796058559.882745 Setting up libcurl4-openssl-dev:amd64 (8.5.0-2ubuntu10.16) ...
+2026-11-30T17:09:37.8863889Z 1796058559.885087 Setting up uuid-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8864311Z 1796058559.887098 Setting up libfftw3-quad3:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8865091Z 1796058559.889166 Setting up libexif12:amd64 (0.6.24-1ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8865650Z 1796058559.891620 Setting up libimagequant0:amd64 (2.18.0-1build1) ...
+2026-11-30T17:09:37.8866110Z 1796058559.894409 Setting up comerr-dev:amd64 (2.1-1.47.0-2.4~exp1ubuntu4.1) ...
+2026-11-30T17:09:37.8866640Z 1796058559.897621 Setting up libimath-3-1-29t64:amd64 (3.1.9-3.1ubuntu2) ...
+2026-11-30T17:09:37.8867179Z 1796058559.900097 Setting up libsepol-dev:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8867611Z 1796058559.902349 Setting up liblerc-dev:amd64 (4.0.0+ds-4ubuntu2) ...
+2026-11-30T17:09:37.8868034Z 1796058559.904276 Setting up libjxl0.7:amd64 (0.7.0-10.2ubuntu6.1) ...
+2026-11-30T17:09:37.8868493Z 1796058559.906917 Setting up librsvg2-common:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8868937Z 1796058559.919201 Setting up libx265-199:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8869355Z 1796058559.921812 Setting up liblcms2-dev:amd64 (2.14-2ubuntu0.1) ...
+2026-11-30T17:09:37.8869914Z 1796058559.923864 Setting up liblzma-dev:amd64 (5.6.1+really5.4.5-1ubuntu0.4) ...
+2026-11-30T17:09:37.8870377Z 1796058559.926206 Setting up libhwy-dev:amd64 (1.0.7-8.1build1) ...
+2026-11-30T17:09:37.8870790Z 1796058559.928528 Setting up libdav1d7:amd64 (1.4.1-1build1) ...
+2026-11-30T17:09:37.8871206Z 1796058559.930614 Setting up libdatrie-dev:amd64 (0.2.13-3build1) ...
+2026-11-30T17:09:37.8871749Z 1796058559.932898 Setting up gir1.2-glib-2.0-dev:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8872235Z 1796058559.935776 Setting up libgdk-pixbuf2.0-bin (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8872712Z 1796058559.937833 Setting up libtiff6:amd64 (4.5.1+git230720-4ubuntu2.6) ...
+2026-11-30T17:09:37.8873168Z 1796058559.940734 Setting up libharfbuzz-subset0:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8873600Z 1796058559.943136 Setting up libspng0:amd64 (0.7.4-1build1) ...
+2026-11-30T17:09:37.8873999Z 1796058559.945263 Setting up xorg-sgml-doctools (1:1.11-1.1) ...
+2026-11-30T17:09:37.8874464Z 1796058559.947928 Setting up libmagickcore-6-headers (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8874963Z 1796058559.949812 Setting up libdjvulibre-text (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8875400Z 1796058559.952150 Setting up libjpeg8-dev:amd64 (8c-2ubuntu11) ...
+2026-11-30T17:09:37.8875813Z 1796058559.954274 Setting up libopenslide0 (3.4.1+dfsg-7build2) ...
+2026-11-30T17:09:37.8876258Z 1796058559.956263 Setting up gir1.2-rsvg-2.0:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8876714Z 1796058559.959031 Setting up libde265-0:amd64 (1.0.15-1ubuntu0.2) ...
+2026-11-30T17:09:37.8877138Z 1796058559.961113 Setting up libsharpyuv-dev:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8877587Z 1796058559.963419 Setting up libext2fs-dev (1.47.0-2.4~exp1ubuntu4.1) ...
+2026-11-30T17:09:37.8878044Z 1796058559.965403 Setting up libtiffxx6:amd64 (4.5.1+git230720-4ubuntu2.6) ...
+2026-11-30T17:09:37.8878501Z 1796058559.967412 Setting up libdeflate-dev:amd64 (1.19-1build1.1) ...
+2026-11-30T17:09:37.8878931Z 1796058559.970421 Setting up libbrotli-dev:amd64 (1.1.0-2ubuntu0.1) ...
+2026-11-30T17:09:37.8879344Z 1796058559.972736 Setting up libsz2:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8879827Z 1796058559.975640 Setting up libacl1-dev:amd64 (2.3.2-1build1.1) ...
+2026-11-30T17:09:37.8880258Z 1796058559.977872 Setting up libbz2-dev:amd64 (1.0.8-5.1ubuntu0.1) ...
+2026-11-30T17:09:37.8880697Z 1796058559.980608 Setting up libblkid-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8881115Z 1796058559.982846 Setting up libimath-dev:amd64 (3.1.9-3.1ubuntu2) ...
+2026-11-30T17:09:37.8881628Z 1796058559.985113 Setting up libmagickcore-6-arch-config:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8882148Z 1796058559.987093 Setting up libexif-dev:amd64 (0.6.24-1ubuntu0.24.04.1) ...
+2026-11-30T17:09:37.8882599Z 1796058559.989901 Setting up libcfitsio-dev:amd64 (4.3.1-1.1build2) ...
+2026-11-30T17:09:37.8883013Z 1796058559.992586 Setting up libspng-dev:amd64 (0.7.4-1build1) ...
+2026-11-30T17:09:37.8883453Z 1796058559.994958 Setting up libpangoxft-1.0-0:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8883916Z 1796058559.997106 Setting up libimagequant-dev:amd64 (2.18.0-1build1) ...
+2026-11-30T17:09:37.8884360Z 1796058560.000151 Setting up libpoppler134:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8884789Z 1796058560.003319 Setting up libfftw3-bin (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8885282Z 1796058560.062256 Setting up libselinux1-dev:amd64 (3.5-2ubuntu2.1) ...
+2026-11-30T17:09:37.8885773Z 1796058560.065219 Setting up libmagickwand-6-headers (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8886248Z 1796058560.068677 Setting up pango1.0-tools (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8886666Z 1796058560.071292 Setting up libaec-dev:amd64 (1.1.2-1build1) ...
+2026-11-30T17:09:37.8887107Z 1796058560.074568 Setting up libdjvulibre21:amd64 (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8887565Z 1796058560.077813 Setting up libjpeg-dev:amd64 (8c-2ubuntu11) ...
+2026-11-30T17:09:37.8888020Z 1796058560.082474 Setting up libdjvulibre-dev:amd64 (3.5.28-2ubuntu0.24.04.2) ...
+2026-11-30T17:09:37.8888519Z 1796058560.084908 Setting up libfreetype-dev:amd64 (2.13.2+dfsg-1ubuntu0.2) ...
+2026-11-30T17:09:37.8889018Z 1796058560.087618 Setting up libpoppler-glib8t64:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8889483Z 1796058560.091306 Setting up libopenslide-dev (3.4.1+dfsg-7build2) ...
+2026-11-30T17:09:37.8890101Z 1796058560.096015 Setting up gir1.2-pango-1.0:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8890547Z 1796058560.099086 Setting up libwebp-dev:amd64 (1.3.2-0.4build3) ...
+2026-11-30T17:09:37.8890995Z 1796058560.102339 Setting up libtiff-dev:amd64 (4.5.1+git230720-4ubuntu2.6) ...
+2026-11-30T17:09:37.8891451Z 1796058560.105488 Setting up libde265-dev:amd64 (1.0.15-1ubuntu0.2) ...
+2026-11-30T17:09:37.8891877Z 1796058560.108696 Setting up libdav1d-dev:amd64 (1.4.1-1build1) ...
+2026-11-30T17:09:37.8892304Z 1796058560.111584 Setting up libopenexr-3-1-30:amd64 (3.1.5-5.1build3) ...
+2026-11-30T17:09:37.8892755Z 1796058560.114164 Setting up gir1.2-freedesktop-dev:amd64 (1.80.1-1) ...
+2026-11-30T17:09:37.8893176Z 1796058560.116783 Setting up libx265-dev:amd64 (3.5-2build1) ...
+2026-11-30T17:09:37.8893599Z 1796058560.119998 Setting up libjxl-dev:amd64 (0.7.0-10.2ubuntu6.1) ...
+2026-11-30T17:09:37.8894029Z 1796058560.122627 Setting up libthai-dev:amd64 (0.1.29-2build1) ...
+2026-11-30T17:09:37.8894454Z 1796058560.125001 Setting up libarchive-dev:amd64 (3.7.2-2ubuntu0.9) ...
+2026-11-30T17:09:37.8894974Z 1796058560.127805 Setting up libmagickcore-6.q16-7-extra:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8895514Z 1796058560.130458 Setting up gir1.2-poppler-0.18:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8896018Z 1796058560.133193 Setting up libhdf5-103-1t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8896481Z 1796058560.135891 Setting up libfftw3-dev:amd64 (3.3.10-1ubuntu3) ...
+2026-11-30T17:09:37.8896910Z 1796058560.138976 Setting up libmount-dev:amd64 (2.39.3-9ubuntu6.6) ...
+2026-11-30T17:09:37.8897359Z 1796058560.141987 Setting up libpoppler-dev:amd64 (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8897855Z 1796058560.144188 Setting up libhdf5-hl-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8898343Z 1796058560.147781 Setting up libfontconfig-dev:amd64 (2.15.0-1.1ubuntu2) ...
+2026-11-30T17:09:37.8898836Z 1796058560.150653 Setting up libhdf5-cpp-103-1t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8899373Z 1796058560.153680 Setting up libhdf5-fortran-102t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8899943Z 1796058560.157266 Setting up libopenexr-dev (3.1.5-5.1build3) ...
+2026-11-30T17:09:37.8900379Z 1796058560.159700 Setting up libglib2.0-dev:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8900806Z 1796058560.163222 Setting up libmatio11:amd64 (1.5.26-1build3) ...
+2026-11-30T17:09:37.8901405Z 1796058560.166577 Setting up libhdf5-hl-cpp-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8901962Z 1796058560.169609 Setting up libhdf5-hl-fortran-100t64:amd64 (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8902473Z 1796058560.172632 Setting up libhdf5-dev (1.10.10+repack-3.1ubuntu4) ...
+2026-11-30T17:09:37.8903264Z 1796058560.180067 update-alternatives: using /usr/lib/x86_64-linux-gnu/pkgconfig/hdf5-serial.pc to provide /usr/lib/x86_64-linux-gnu/pkgconfig/hdf5.pc (hdf5.pc) in auto mode
+2026-11-30T17:09:37.8904087Z 1796058560.183908 Setting up libmatio-dev:amd64 (1.5.26-1build3) ...
+2026-11-30T17:09:37.8904554Z 1796058560.193907 Setting up libheif-plugin-aomdec:amd64 (1.17.6-1ubuntu4.10) ...
+2026-11-30T17:09:37.8905008Z 1796058560.200287 Setting up libheif1:amd64 (1.17.6-1ubuntu4.10) ...
+2026-11-30T17:09:37.8905439Z 1796058560.203839 Setting up libheif-dev:amd64 (1.17.6-1ubuntu4.10) ...
+2026-11-30T17:09:37.8905866Z 1796058560.214757 Setting up libvips42t64:amd64 (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8906288Z 1796058560.225356 Setting up gir1.2-vips-8.0 (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8906789Z 1796058560.257141 Processing triggers for libgdk-pixbuf-2.0-0:amd64 (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8907305Z 1796058560.307956 Processing triggers for sgml-base (1.31) ...
+2026-11-30T17:09:37.8907728Z 1796058560.320610 Processing triggers for install-info (7.1-3build2) ...
+2026-11-30T17:09:37.8908144Z 1796058560.458775 Setting up x11proto-dev (2023.2-1) ...
+2026-11-30T17:09:37.8908610Z 1796058560.464759 Setting up libxau-dev:amd64 (1:1.0.9-1build6) ...
+2026-11-30T17:09:37.8909016Z 1796058560.468474 Setting up libice-dev:amd64 (2:1.0.10-1build3) ...
+2026-11-30T17:09:37.8909429Z 1796058560.472129 Setting up libsm-dev:amd64 (2:1.2.3-1build3) ...
+2026-11-30T17:09:37.8909956Z 1796058560.476594 Processing triggers for libc-bin (2.39-0ubuntu8.12) ...
+2026-11-30T17:09:37.8910409Z 1796058560.513450 Processing triggers for man-db (2.12.0-4build2) ...
+2026-11-30T17:09:37.8910843Z 1796058560.515719 Not building database; man-db/auto-update is not 'true'.
+2026-11-30T17:09:37.8911298Z 1796058560.518572 Setting up libxdmcp-dev:amd64 (1:1.1.3-0ubuntu6) ...
+2026-11-30T17:09:37.8911779Z 1796058560.521330 Processing triggers for libglib2.0-0t64:amd64 (2.80.0-6ubuntu3.10) ...
+2026-11-30T17:09:37.8912261Z 1796058560.530566 Setting up x11proto-core-dev (2023.2-1) ...
+2026-11-30T17:09:37.8912714Z 1796058560.540480 Setting up libgdk-pixbuf-2.0-dev:amd64 (2.42.10+dfsg-3ubuntu3.3) ...
+2026-11-30T17:09:37.8913200Z 1796058560.544025 Setting up libharfbuzz-dev:amd64 (8.3.0-2build2) ...
+2026-11-30T17:09:37.8913618Z 1796058560.547980 Setting up libxcb1-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8914027Z 1796058560.551415 Setting up libx11-dev:amd64 (2:1.8.7-1ubuntu0.1) ...
+2026-11-30T17:09:37.8914450Z 1796058560.555970 Setting up libxcb-shm0-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8914851Z 1796058560.558328 Setting up libwmf-dev (0.2.13-1.1build3) ...
+2026-11-30T17:09:37.8915256Z 1796058560.560787 Setting up libxt-dev:amd64 (1:1.2.1-1.2build1) ...
+2026-11-30T17:09:37.8915681Z 1796058560.563692 Setting up libxcb-render0-dev:amd64 (1.15-1ubuntu2) ...
+2026-11-30T17:09:37.8916115Z 1796058560.567720 Setting up libxext-dev:amd64 (2:1.3.4-1build2) ...
+2026-11-30T17:09:37.8916552Z 1796058560.573096 Setting up libxrender-dev:amd64 (1:0.9.10-1.1ubuntu0.1) ...
+2026-11-30T17:09:37.8916987Z 1796058560.575847 Setting up libxft-dev:amd64 (2.3.6-1build1) ...
+2026-11-30T17:09:37.8917399Z 1796058560.586382 Setting up libcairo2-dev:amd64 (1.18.0-3build1) ...
+2026-11-30T17:09:37.8917835Z 1796058560.591078 Setting up libpoppler-glib-dev (24.02.0-1ubuntu9.11) ...
+2026-11-30T17:09:37.8918289Z 1796058560.596912 Setting up libpango1.0-dev:amd64 (1.52.1+ds-1build1) ...
+2026-11-30T17:09:37.8918747Z 1796058560.602595 Setting up librsvg2-dev:amd64 (2.58.0+dfsg-1ubuntu0.1) ...
+2026-11-30T17:09:37.8919263Z 1796058560.608236 Setting up libmagickcore-6.q16-dev:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8919900Z 1796058560.615003 Setting up libmagickwand-6.q16-dev:amd64 (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8920439Z 1796058560.619606 Setting up libmagickcore-dev (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8920876Z 1796058560.624312 Setting up libvips-dev (8.15.1-1.1build4) ...
+2026-11-30T17:09:37.8921322Z 1796058560.628302 Setting up libmagickwand-dev (8:6.9.12.98+dfsg1-5.2build2) ...
+2026-11-30T17:09:37.8921679Z 1796058562.431666 
+2026-11-30T17:09:37.8921971Z 1796058562.431729 Running kernel seems to be up-to-date.
+2026-11-30T17:09:37.8922358Z 1796058562.431745 
+2026-11-30T17:09:37.8922603Z 1796058562.431763 Restarting services...
+2026-11-30T17:09:37.8922930Z 1796058562.438834  systemctl restart php8.3-fpm.service
+2026-11-30T17:09:37.8923220Z 1796058562.564582 
+2026-11-30T17:09:37.8923483Z 1796058562.564736 No containers need to be restarted.
+2026-11-30T17:09:37.8923765Z 1796058562.564751 
+2026-11-30T17:09:37.8924057Z 1796058562.564778 No user sessions are running outdated binaries.
+2026-11-30T17:09:37.8924382Z 1796058562.564788 
+2026-11-30T17:09:37.8924747Z 1796058562.564823 No VM guests are running outdated hypervisor (qemu) binaries on this host.
+2026-11-30T17:09:37.8930377Z ##[end-action id=setup-go.__run_4;outcome=success;conclusion=success;duration_ms=50]
+2026-11-30T17:09:37.8996583Z ##[group]Run python3 .ci-tools/scripts/ci/content_mtimes.py
+2026-11-30T17:09:37.8997026Z [36;1mpython3 .ci-tools/scripts/ci/content_mtimes.py[0m
+2026-11-30T17:09:37.9023363Z shell: /usr/bin/bash -e {0}
+2026-11-30T17:09:37.9023795Z env:
+2026-11-30T17:09:37.9024061Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:37.9024390Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:37.9024681Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:37.9024962Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:37.9025219Z   GOTOOLCHAIN: local
+2026-11-30T17:09:37.9025445Z ##[endgroup]
+2026-11-30T17:09:40.5298910Z ##[group]Run if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+2026-11-30T17:09:40.5299338Z [36;1mif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then[0m
+2026-11-30T17:09:40.5300039Z [36;1m  echo "Shuffle: count=2 packages=./... toolchain=$(go env GOVERSION) runner=$RUNNER_OS/$RUNNER_ARCH"[0m
+2026-11-30T17:09:40.5300607Z [36;1m  # go test prints each seed; -v keeps it in the run log for replay.[0m
+2026-11-30T17:09:40.5300953Z [36;1mfi[0m
+2026-11-30T17:09:40.5301255Z [36;1mmake -f .ci-tools/.github/actions/ci-tools/go-checks.mk tests[0m
+2026-11-30T17:09:40.5328354Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T17:09:40.5328698Z env:
+2026-11-30T17:09:40.5328964Z   GOPROXY: https://proxy.golang.org,direct
+2026-11-30T17:09:40.5329273Z   GOPRIVATE: github.com/Silo-Server/*
+2026-11-30T17:09:40.5329565Z   GONOSUMDB: github.com/Silo-Server/*
+2026-11-30T17:09:40.5330008Z   GOLANGCI_LINT_VERSION: v2.15.0
+2026-11-30T17:09:40.5330279Z   GOTOOLCHAIN: local
+2026-11-30T17:09:40.5330575Z   TEST_GOFLAGS: 
+2026-11-30T17:09:40.5330785Z ##[endgroup]
+2026-11-30T17:09:40.5838617Z go: downloading github.com/Silo-Server/silo-plugin-sdk v0.38.0
+2026-11-30T17:09:42.0592173Z make -f Makefile embed-stub
+2026-11-30T17:09:42.0601722Z make[1]: Entering directory '/home/runner/work/Vio/Vio'
+2026-11-30T17:09:42.0869843Z make[1]: Leaving directory '/home/runner/work/Vio/Vio'
+2026-11-30T17:09:42.8944136Z make[1]: Entering directory '/home/runner/work/Vio/Vio'
+2026-11-30T17:09:42.9260960Z go test github.com/Silo-Server/silo-server/cmd/apibench github.com/Silo-Server/silo-server/cmd/apiv2-contract-diff github.com/Silo-Server/silo-server/cmd/apiv2-openapi github.com/Silo-Server/silo-server/cmd/playbackfixtures github.com/Silo-Server/silo-server/cmd/route-inventory github.com/Silo-Server/silo-server/cmd/settingsgen github.com/Silo-Server/silo-server/cmd/sqlite-bridge-preflight github.com/Silo-Server/silo-server/contracts/api/v2 github.com/Silo-Server/silo-server/contracts/api/v2/scenarios github.com/Silo-Server/silo-server/contracts/plugins/provisioning/v1 github.com/Silo-Server/silo-server/contracts/settings/v1 github.com/Silo-Server/silo-server/internal/access github.com/Silo-Server/silo-server/internal/activitylog github.com/Silo-Server/silo-server/internal/adminjob github.com/Silo-Server/silo-server/internal/ai/chatgpt github.com/Silo-Server/silo-server/internal/ai/jobrunner github.com/Silo-Server/silo-server/internal/ai/llm github.com/Silo-Server/silo-server/internal/ai/reasoning github.com/Silo-Server/silo-server/internal/ai/translate github.com/Silo-Server/silo-server/internal/animeids github.com/Silo-Server/silo-server/internal/api github.com/Silo-Server/silo-server/internal/api/handlers github.com/Silo-Server/silo-server/internal/api/middleware github.com/Silo-Server/silo-server/internal/apibench github.com/Silo-Server/silo-server/internal/apiusage github.com/Silo-Server/silo-server/internal/apiv2 github.com/Silo-Server/silo-server/internal/artworkkey github.com/Silo-Server/silo-server/internal/artworkurl github.com/Silo-Server/silo-server/internal/audiobooks github.com/Silo-Server/silo-server/internal/audiobooks/abs github.com/Silo-Server/silo-server/internal/audiobooks/abssocket github.com/Silo-Server/silo-server/internal/audiobooks/podcastfeed github.com/Silo-Server/silo-server/internal/audiobooks/smartcoll github.com/Silo-Server/silo-server/internal/auditmutation github.com/Silo-Server/silo-server/internal/auditmutation/audittest github.com/Silo-Server/silo-server/internal/auth github.com/Silo-Server/silo-server/internal/auth/passwordhash github.com/Silo-Server/silo-server/internal/autoscan github.com/Silo-Server/silo-server/internal/autoscan/arrwebhook github.com/Silo-Server/silo-server/internal/backup github.com/Silo-Server/silo-server/internal/backup/backuptest github.com/Silo-Server/silo-server/internal/backup/jsonsize github.com/Silo-Server/silo-server/internal/backup/userdata github.com/Silo-Server/silo-server/internal/bandwidthprobe github.com/Silo-Server/silo-server/internal/blobgc github.com/Silo-Server/silo-server/internal/blobstore github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest github.com/Silo-Server/silo-server/internal/bookid github.com/Silo-Server/silo-server/internal/boxsets github.com/Silo-Server/silo-server/internal/branding github.com/Silo-Server/silo-server/internal/buildinfo github.com/Silo-Server/silo-server/internal/cache github.com/Silo-Server/silo-server/internal/catalog github.com/Silo-Server/silo-server/internal/catalog/filesplit github.com/Silo-Server/silo-server/internal/catalog/reattribute github.com/Silo-Server/silo-server/internal/catalogseed github.com/Silo-Server/silo-server/internal/chapterthumbs github.com/Silo-Server/silo-server/internal/clientclock github.com/Silo-Server/silo-server/internal/clientip github.com/Silo-Server/silo-server/internal/clientmetadata github.com/Silo-Server/silo-server/internal/collage github.com/Silo-Server/silo-server/internal/collections/templates github.com/Silo-Server/silo-server/internal/collectionutil github.com/Silo-Server/silo-server/internal/config github.com/Silo-Server/silo-server/internal/contentid github.com/Silo-Server/silo-server/internal/contractledger github.com/Silo-Server/silo-server/internal/contractspec github.com/Silo-Server/silo-server/internal/ctxerr github.com/Silo-Server/silo-server/internal/dashmetrics github.com/Silo-Server/silo-server/internal/database github.com/Silo-Server/silo-server/internal/database/pglock github.com/Silo-Server/silo-server/internal/database/queryattr github.com/Silo-Server/silo-server/internal/database/readtx github.com/Silo-Server/silo-server/internal/debugserver github.com/Silo-Server/silo-server/internal/demomode github.com/Silo-Server/silo-server/internal/diagnostics github.com/Silo-Server/silo-server/internal/diagnostics/contract github.com/Silo-Server/silo-server/internal/directconn github.com/Silo-Server/silo-server/internal/discord github.com/Silo-Server/silo-server/internal/downloadprepare github.com/Silo-Server/silo-server/internal/downloads github.com/Silo-Server/silo-server/internal/downloadstorage github.com/Silo-Server/silo-server/internal/ebookconvert github.com/Silo-Server/silo-server/internal/ebooks github.com/Silo-Server/silo-server/internal/embeddedsub github.com/Silo-Server/silo-server/internal/embeddingvectors github.com/Silo-Server/silo-server/internal/envutil github.com/Silo-Server/silo-server/internal/events github.com/Silo-Server/silo-server/internal/extrastills github.com/Silo-Server/silo-server/internal/fspath github.com/Silo-Server/silo-server/internal/historyimport github.com/Silo-Server/silo-server/internal/httpheader github.com/Silo-Server/silo-server/internal/httpstream github.com/Silo-Server/silo-server/internal/idgen github.com/Silo-Server/silo-server/internal/imagecache github.com/Silo-Server/silo-server/internal/imagesize github.com/Silo-Server/silo-server/internal/imageutil github.com/Silo-Server/silo-server/internal/intromarkers github.com/Silo-Server/silo-server/internal/invitations github.com/Silo-Server/silo-server/internal/issues github.com/Silo-Server/silo-server/internal/jellycompat/displayprefs github.com/Silo-Server/silo-server/internal/keptsub github.com/Silo-Server/silo-server/internal/landiscovery github.com/Silo-Server/silo-server/internal/lang github.com/Silo-Server/silo-server/internal/lantls github.com/Silo-Server/silo-server/internal/libraryingest github.com/Silo-Server/silo-server/internal/librarykind github.com/Silo-Server/silo-server/internal/librarymonitor github.com/Silo-Server/silo-server/internal/literaryworks github.com/Silo-Server/silo-server/internal/logfilter github.com/Silo-Server/silo-server/internal/logredact github.com/Silo-Server/silo-server/internal/logstream github.com/Silo-Server/silo-server/internal/logthrottle github.com/Silo-Server/silo-server/internal/mail github.com/Silo-Server/silo-server/internal/manga github.com/Silo-Server/silo-server/internal/markers github.com/Silo-Server/silo-server/internal/matroska github.com/Silo-Server/silo-server/internal/mdblist github.com/Silo-Server/silo-server/internal/mediaartifact github.com/Silo-Server/silo-server/internal/mediacontainer github.com/Silo-Server/silo-server/internal/mediaprobe github.com/Silo-Server/silo-server/internal/mediasample github.com/Silo-Server/silo-server/internal/mediatrack github.com/Silo-Server/silo-server/internal/metadata github.com/Silo-Server/silo-server/internal/metadata/nfo github.com/Silo-Server/silo-server/internal/metadata/showstatus github.com/Silo-Server/silo-server/internal/metadata/tmdb github.com/Silo-Server/silo-server/internal/metadata/translation github.com/Silo-Server/silo-server/internal/metadata/xattr github.com/Silo-Server/silo-server/internal/models github.com/Silo-Server/silo-server/internal/naming github.com/Silo-Server/silo-server/internal/netaccess github.com/Silo-Server/silo-server/internal/netadmin github.com/Silo-Server/silo-server/internal/netguard github.com/Silo-Server/silo-server/internal/nodeauth github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest github.com/Silo-Server/silo-server/internal/nodebuild github.com/Silo-Server/silo-server/internal/nodeconfig github.com/Silo-Server/silo-server/internal/nodecontrol github.com/Silo-Server/silo-server/internal/nodedeclare github.com/Silo-Server/silo-server/internal/nodeinstall github.com/Silo-Server/silo-server/internal/nodemetrics github.com/Silo-Server/silo-server/internal/nodepool github.com/Silo-Server/silo-server/internal/nodepool/nodepooltest github.com/Silo-Server/silo-server/internal/noderecipe github.com/Silo-Server/silo-server/internal/noderouting github.com/Silo-Server/silo-server/internal/nodesessions github.com/Silo-Server/silo-server/internal/nodesource github.com/Silo-Server/silo-server/internal/nodesource/nodesourcetest github.com/Silo-Server/silo-server/internal/notifications github.com/Silo-Server/silo-server/internal/onboarding github.com/Silo-Server/silo-server/internal/opslog github.com/Silo-Server/silo-server/internal/overlays github.com/Silo-Server/silo-server/internal/partman github.com/Silo-Server/silo-server/internal/passwordreset github.com/Silo-Server/silo-server/internal/pathscope github.com/Silo-Server/silo-server/internal/playback github.com/Silo-Server/silo-server/internal/playback/connectionstore github.com/Silo-Server/silo-server/internal/playback/contract github.com/Silo-Server/silo-server/internal/playback/dovirpu github.com/Silo-Server/silo-server/internal/playback/keyframes github.com/Silo-Server/silo-server/internal/playback/planstore github.com/Silo-Server/silo-server/internal/plugins/eventcontract github.com/Silo-Server/silo-server/internal/plugins/pluginsig github.com/Silo-Server/silo-server/internal/plugins/pluginsig/pluginsigtest github.com/Silo-Server/silo-server/internal/pluginsettings github.com/Silo-Server/silo-server/internal/policy github.com/Silo-Server/silo-server/internal/privatedir github.com/Silo-Server/silo-server/internal/processmetrics github.com/Silo-Server/silo-server/internal/procgroup github.com/Silo-Server/silo-server/internal/procgroup/procgrouptest github.com/Silo-Server/silo-server/internal/progresssync github.com/Silo-Server/silo-server/internal/providerid github.com/Silo-Server/silo-server/internal/provisiondoc github.com/Silo-Server/silo-server/internal/proxy github.com/Silo-Server/silo-server/internal/ratelimit github.com/Silo-Server/silo-server/internal/ratingsources github.com/Silo-Server/silo-server/internal/recommendations github.com/Silo-Server/silo-server/internal/recommendations/embeddings github.com/Silo-Server/silo-server/internal/remotestream github.com/Silo-Server/silo-server/internal/requestlock github.com/Silo-Server/silo-server/internal/requests github.com/Silo-Server/silo-server/internal/requests/arrclient github.com/Silo-Server/silo-server/internal/requests/discoverrows github.com/Silo-Server/silo-server/internal/rootcheck github.com/Silo-Server/silo-server/internal/routeinventory github.com/Silo-Server/silo-server/internal/routeinventory/lintrules/routershape github.com/Silo-Server/silo-server/internal/s3client github.com/Silo-Server/silo-server/internal/s3client/s3test github.com/Silo-Server/silo-server/internal/scanbatch github.com/Silo-Server/silo-server/internal/scanner github.com/Silo-Server/silo-server/internal/scanqueue github.com/Silo-Server/silo-server/internal/scantrigger github.com/Silo-Server/silo-server/internal/scenariocatalog github.com/Silo-Server/silo-server/internal/scenariocatalog/executor github.com/Silo-Server/silo-server/internal/secret github.com/Silo-Server/silo-server/internal/sections github.com/Silo-Server/silo-server/internal/sections/recipes github.com/Silo-Server/silo-server/internal/server github.com/Silo-Server/silo-server/internal/serveridentity github.com/Silo-Server/silo-server/internal/serversettings github.com/Silo-Server/silo-server/internal/settingscontract github.com/Silo-Server/silo-server/internal/settingskeys github.com/Silo-Server/silo-server/internal/settingsmigrate github.com/Silo-Server/silo-server/internal/settingsresolve github.com/Silo-Server/silo-server/internal/shuffle github.com/Silo-Server/silo-server/internal/storagetransition github.com/Silo-Server/silo-server/internal/streamlocation github.com/Silo-Server/silo-server/internal/streamtelemetry github.com/Silo-Server/silo-server/internal/streamtoken github.com/Silo-Server/silo-server/internal/subtitles github.com/Silo-Server/silo-server/internal/subtitles/ai github.com/Silo-Server/silo-server/internal/subtitles/opensubtitles github.com/Silo-Server/silo-server/internal/subtitles/subdl github.com/Silo-Server/silo-server/internal/subtitles/subsource github.com/Silo-Server/silo-server/internal/subtitles/subsync github.com/Silo-Server/silo-server/internal/taskmanager github.com/Silo-Server/silo-server/internal/taskmanager/repository github.com/Silo-Server/silo-server/internal/taskmanager/tasks github.com/Silo-Server/silo-server/internal/taskmanager/triggers github.com/Silo-Server/silo-server/internal/tcpcongestion github.com/Silo-Server/silo-server/internal/telemetry github.com/Silo-Server/silo-server/internal/testdb github.com/Silo-Server/silo-server/internal/themedelivery github.com/Silo-Server/silo-server/internal/themesongs github.com/Silo-Server/silo-server/internal/titleutil github.com/Silo-Server/silo-server/internal/tonemap github.com/Silo-Server/silo-server/internal/transcodenode github.com/Silo-Server/silo-server/internal/transcodeproxy github.com/Silo-Server/silo-server/internal/trickplay github.com/Silo-Server/silo-server/internal/tuning github.com/Silo-Server/silo-server/internal/uploads github.com/Silo-Server/silo-server/internal/usercollections github.com/Silo-Server/silo-server/internal/userdb github.com/Silo-Server/silo-server/internal/userdb/bridgeimport github.com/Silo-Server/silo-server/internal/userstore github.com/Silo-Server/silo-server/internal/userstore/pgstore github.com/Silo-Server/silo-server/internal/userstore/storetest github.com/Silo-Server/silo-server/internal/virtuallibrary github.com/Silo-Server/silo-server/internal/virtuallibrary/altmount github.com/Silo-Server/silo-server/internal/virtuallibrary/monitor github.com/Silo-Server/silo-server/internal/virtuallibrary/prowlarr github.com/Silo-Server/silo-server/internal/virtuallibrary/quality github.com/Silo-Server/silo-server/internal/virtuallibrary/release github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver github.com/Silo-Server/silo-server/internal/virtuallibrary/stream github.com/Silo-Server/silo-server/internal/watchlist github.com/Silo-Server/silo-server/internal/watchstate github.com/Silo-Server/silo-server/internal/watchsync github.com/Silo-Server/silo-server/internal/watchtogether github.com/Silo-Server/silo-server/internal/webhooksync github.com/Silo-Server/silo-server/internal/webhooksync/webhooksynctest github.com/Silo-Server/silo-server/internal/worker github.com/Silo-Server/silo-server/internal/workerprotocol github.com/Silo-Server/silo-server/internal/workmetrics github.com/Silo-Server/silo-server/internal/wsconn github.com/Silo-Server/silo-server/migrations github.com/Silo-Server/silo-server/scripts/ci/casecollisions github.com/Silo-Server/silo-server/scripts/ci/dbpins github.com/Silo-Server/silo-server/scripts/ci/forkpins github.com/Silo-Server/silo-server/scripts/ci/migrate github.com/Silo-Server/silo-server/web 
+2026-11-30T17:09:44.8181265Z ?   	github.com/Silo-Server/silo-server/cmd/apibench	[no test files]
+2026-11-30T17:13:01.5901995Z ok  	github.com/Silo-Server/silo-server/cmd/apiv2-contract-diff	0.168s
+2026-11-30T17:13:01.5930980Z ?   	github.com/Silo-Server/silo-server/cmd/apiv2-openapi	[no test files]
+2026-11-30T17:13:01.6773219Z ok  	github.com/Silo-Server/silo-server/cmd/playbackfixtures	0.089s
+2026-11-30T17:13:01.6830920Z ?   	github.com/Silo-Server/silo-server/cmd/route-inventory	[no test files]
+2026-11-30T17:13:01.6970830Z ok  	github.com/Silo-Server/silo-server/cmd/settingsgen	(cached)
+2026-11-30T17:13:01.7010914Z ?   	github.com/Silo-Server/silo-server/cmd/sqlite-bridge-preflight	[no test files]
+2026-11-30T17:13:01.7100615Z ?   	github.com/Silo-Server/silo-server/contracts/api/v2	[no test files]
+2026-11-30T17:13:01.7120731Z ?   	github.com/Silo-Server/silo-server/contracts/api/v2/scenarios	[no test files]
+2026-11-30T17:13:01.7220635Z ?   	github.com/Silo-Server/silo-server/contracts/plugins/provisioning/v1	[no test files]
+2026-11-30T17:13:01.7280651Z ?   	github.com/Silo-Server/silo-server/contracts/settings/v1	[no test files]
+2026-11-30T17:13:01.7900974Z ok  	github.com/Silo-Server/silo-server/internal/access	0.112s
+2026-11-30T17:13:01.8321122Z ok  	github.com/Silo-Server/silo-server/internal/activitylog	0.038s
+2026-11-30T17:13:01.9368739Z ok  	github.com/Silo-Server/silo-server/internal/adminjob	0.100s
+2026-11-30T17:13:04.7231154Z ok  	github.com/Silo-Server/silo-server/internal/ai/chatgpt	2.783s
+2026-11-30T17:13:04.8012795Z ok  	github.com/Silo-Server/silo-server/internal/ai/jobrunner	0.074s
+2026-11-30T17:13:04.8024481Z ok  	github.com/Silo-Server/silo-server/internal/ai/llm	(cached)
+2026-11-30T17:13:04.8025580Z ?   	github.com/Silo-Server/silo-server/internal/ai/reasoning	[no test files]
+2026-11-30T17:13:04.8026806Z ok  	github.com/Silo-Server/silo-server/internal/ai/translate	(cached)
+2026-11-30T17:13:04.8027712Z ok  	github.com/Silo-Server/silo-server/internal/animeids	(cached)
+2026-11-30T17:13:15.9894964Z ok  	github.com/Silo-Server/silo-server/internal/api	3.225s
+2026-11-30T17:20:19.9131429Z ok  	github.com/Silo-Server/silo-server/internal/api/handlers	426.221s
+2026-11-30T17:20:19.9132413Z --- FAIL: TestAPIKeyMonitorScopeResponsesCarryNoDeploymentDetails (0.06s)
+2026-11-30T17:20:19.9143565Z     api_key_scopes_test.go:410: GET ^/api/v2/admin/issues/counts$ matches no operation
+2026-11-30T17:20:19.9144255Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="dial tcp: connection refused"
+2026-11-30T17:20:19.9145112Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="checking session validity: context deadline exceeded"
+2026-11-30T17:20:19.9145884Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="dial tcp: connection refused"
+2026-11-30T17:20:19.9146591Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="dial tcp: connection refused"
+2026-11-30T17:20:19.9147427Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="dial tcp: connection refused"
+2026-11-30T17:20:19.9148073Z 2026/11/30 17:13:15 WARN credential check failed; answering 503 component=auth error="store down"
+2026-11-30T17:20:19.9149260Z 2026/11/30 17:13:15 INFO api request component=api component=api request_id="" method=GET path=/api/v1/stream/x/subtitles/0.vtt path_pattern=/api/v1/stream/x/subtitles/0.vtt status=200 duration_ms=0 client_ip="" user_agent="" node_id=test-node
+2026-11-30T17:20:19.9150908Z 2026/11/30 17:13:15 ERROR household profile gate: opening user store component=api user_id=7 error=down
+2026-11-30T17:20:19.9151553Z 2026/11/30 17:13:15 ERROR household profile gate: listing profiles component=api user_id=7 error=down
+2026-11-30T17:20:19.9152014Z FAIL
+2026-11-30T17:20:19.9152486Z FAIL	github.com/Silo-Server/silo-server/internal/api/middleware	3.614s
+2026-11-30T17:20:19.9153001Z ?   	github.com/Silo-Server/silo-server/internal/apibench	[no test files]
+2026-11-30T17:20:19.9153489Z ok  	github.com/Silo-Server/silo-server/internal/apiusage	0.078s
+2026-11-30T17:20:19.9153939Z ok  	github.com/Silo-Server/silo-server/internal/apiv2	153.628s
+2026-11-30T17:20:19.9154408Z ok  	github.com/Silo-Server/silo-server/internal/artworkkey	(cached)
+2026-11-30T17:20:19.9154866Z ok  	github.com/Silo-Server/silo-server/internal/artworkurl	0.234s
+2026-11-30T17:20:19.9155332Z ok  	github.com/Silo-Server/silo-server/internal/audiobooks	0.300s
+2026-11-30T17:20:19.9155795Z ok  	github.com/Silo-Server/silo-server/internal/audiobooks/abs	0.316s
+2026-11-30T17:20:19.9156327Z ?   	github.com/Silo-Server/silo-server/internal/audiobooks/abssocket	[no test files]
+2026-11-30T17:20:19.9156898Z ?   	github.com/Silo-Server/silo-server/internal/audiobooks/podcastfeed	[no test files]
+2026-11-30T17:20:19.9157471Z ok  	github.com/Silo-Server/silo-server/internal/audiobooks/smartcoll	(cached)
+2026-11-30T17:20:19.9157966Z ok  	github.com/Silo-Server/silo-server/internal/auditmutation	0.005s
+2026-11-30T17:20:19.9158507Z ?   	github.com/Silo-Server/silo-server/internal/auditmutation/audittest	[no test files]
+2026-11-30T17:20:19.9159028Z ok  	github.com/Silo-Server/silo-server/internal/auth	3.458s
+2026-11-30T17:20:19.9159484Z ok  	github.com/Silo-Server/silo-server/internal/auth/passwordhash	(cached)
+2026-11-30T17:20:19.9160217Z ok  	github.com/Silo-Server/silo-server/internal/autoscan	0.184s
+2026-11-30T17:20:19.9160686Z ok  	github.com/Silo-Server/silo-server/internal/autoscan/arrwebhook	0.159s
+2026-11-30T17:20:19.9161302Z ok  	github.com/Silo-Server/silo-server/internal/backup	12.217s
+2026-11-30T17:20:19.9162084Z ?   	github.com/Silo-Server/silo-server/internal/backup/backuptest	[no test files]
+2026-11-30T17:20:19.9162903Z ok  	github.com/Silo-Server/silo-server/internal/backup/jsonsize	(cached)
+2026-11-30T17:20:19.9163406Z ok  	github.com/Silo-Server/silo-server/internal/backup/userdata	0.008s
+2026-11-30T17:20:19.9163894Z ok  	github.com/Silo-Server/silo-server/internal/bandwidthprobe	(cached)
+2026-11-30T17:20:19.9164345Z ok  	github.com/Silo-Server/silo-server/internal/blobgc	0.192s
+2026-11-30T17:20:19.9164797Z ok  	github.com/Silo-Server/silo-server/internal/blobstore	(cached)
+2026-11-30T17:20:19.9165319Z ?   	github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest	[no test files]
+2026-11-30T17:20:19.9165831Z ok  	github.com/Silo-Server/silo-server/internal/bookid	(cached)
+2026-11-30T17:20:19.9166282Z ok  	github.com/Silo-Server/silo-server/internal/boxsets	0.207s
+2026-11-30T17:20:19.9166717Z ok  	github.com/Silo-Server/silo-server/internal/branding	(cached)
+2026-11-30T17:20:19.9167178Z ok  	github.com/Silo-Server/silo-server/internal/buildinfo	(cached)
+2026-11-30T17:20:19.9167609Z ok  	github.com/Silo-Server/silo-server/internal/cache	4.646s
+2026-11-30T17:20:19.9168080Z --- FAIL: TestNoEpisodeDeletePath_ProtectsLastAirDateDenorm (2.02s)
+2026-11-30T17:20:19.9168883Z     last_air_date_denorm_test.go:85: found DELETE FROM episodes in 1 file(s): [../../internal/metadata/episode_renumber.go]
+2026-11-30T17:20:19.9170036Z         Episode deletes can drift media_items.last_air_date_at. See test comment for the correct fix.
+2026-11-30T17:20:19.9170925Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="mdblist apikey is not configured"
+2026-11-30T17:20:19.9172061Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=garycrawfordgc list=netflix-shows error="mdblist items response was empty: total=300"
+2026-11-30T17:20:19.9173368Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="wrapped: mdblist items response was empty"
+2026-11-30T17:20:19.9174574Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="wrapped: mdblist items response was incomplete"
+2026-11-30T17:20:19.9175657Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="wrapped: mdblist list not found"
+2026-11-30T17:20:19.9176791Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="wrapped: mdblist rate limit exceeded"
+2026-11-30T17:20:19.9177848Z 2026/11/30 17:15:01 WARN MDBList API fetch inconclusive; falling back to the public JSON feed component=catalog user=alice list=horror error="wrapped: mdblist apikey is not configured"
+2026-11-30T17:20:19.9178969Z 2026/11/30 17:15:01 WARN catalog search: semantic query embedding failed component=catalog err="Post \"https://embed.example/v1?key=secret-key\": dial tcp: connection refused"
+2026-11-30T17:20:19.9180192Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="context deadline exceeded"
+2026-11-30T17:20:19.9181071Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="Post \"http://ollama:11434/v1/embeddings\": connection refused"
+2026-11-30T17:20:19.9182020Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="Post \"http://ollama:11434/v1/embeddings\": connection refused"
+2026-11-30T17:20:19.9182820Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="context canceled"
+2026-11-30T17:20:19.9183561Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="embedding API returned 400: "
+2026-11-30T17:20:19.9184452Z 2026/11/30 17:15:03 WARN catalog search: semantic query embedding failed component=catalog err="embedding API returned 500: the input length exceeds the context length"
+2026-11-30T17:20:19.9185482Z 2026/11/30 17:15:03 WARN catalog semantic coverage: active model lookup failed; retaining last snapshot component=catalog err="lock unavailable"
+2026-11-30T17:20:19.9186353Z 2026/11/30 17:15:03 WARN catalog semantic coverage: count query failed; retaining last snapshot component=catalog err="count query failed"
+2026-11-30T17:20:19.9187277Z 2026/11/30 17:15:03 WARN continue-watching: superseded-episode walk hit page cap; completed-history tail left unscanned profile_id=p1 pages_scanned=5 rows_scanned=2500
+2026-11-30T17:20:19.9187921Z FAIL
+2026-11-30T17:20:19.9188239Z FAIL	github.com/Silo-Server/silo-server/internal/catalog	4.908s
+2026-11-30T17:20:19.9188766Z ?   	github.com/Silo-Server/silo-server/internal/catalog/filesplit	[no test files]
+2026-11-30T17:20:19.9189312Z ok  	github.com/Silo-Server/silo-server/internal/catalog/reattribute	0.027s
+2026-11-30T17:20:19.9189943Z ok  	github.com/Silo-Server/silo-server/internal/catalogseed	0.177s
+2026-11-30T17:20:19.9190423Z ok  	github.com/Silo-Server/silo-server/internal/chapterthumbs	0.428s
+2026-11-30T17:20:19.9190892Z ok  	github.com/Silo-Server/silo-server/internal/clientclock	(cached)
+2026-11-30T17:20:19.9191360Z ok  	github.com/Silo-Server/silo-server/internal/clientip	(cached)
+2026-11-30T17:20:19.9191847Z ?   	github.com/Silo-Server/silo-server/internal/clientmetadata	[no test files]
+2026-11-30T17:20:19.9192345Z ok  	github.com/Silo-Server/silo-server/internal/collage	(cached)
+2026-11-30T17:20:19.9192821Z ok  	github.com/Silo-Server/silo-server/internal/collections/templates	0.006s
+2026-11-30T17:20:19.9193333Z ok  	github.com/Silo-Server/silo-server/internal/collectionutil	0.003s
+2026-11-30T17:20:19.9193786Z ok  	github.com/Silo-Server/silo-server/internal/config	0.051s
+2026-11-30T17:20:19.9194388Z ok  	github.com/Silo-Server/silo-server/internal/contentid	0.003s
+2026-11-30T17:20:19.9194875Z ok  	github.com/Silo-Server/silo-server/internal/contractledger	19.327s
+2026-11-30T17:20:19.9195353Z ok  	github.com/Silo-Server/silo-server/internal/contractspec	3.519s
+2026-11-30T17:20:19.9195915Z ?   	github.com/Silo-Server/silo-server/internal/ctxerr	[no test files]
+2026-11-30T17:20:19.9196385Z ok  	github.com/Silo-Server/silo-server/internal/dashmetrics	(cached)
+2026-11-30T17:20:19.9196858Z ok  	github.com/Silo-Server/silo-server/internal/database	0.075s
+2026-11-30T17:20:19.9197320Z ok  	github.com/Silo-Server/silo-server/internal/database/pglock	(cached)
+2026-11-30T17:20:19.9197839Z ok  	github.com/Silo-Server/silo-server/internal/database/queryattr	(cached)
+2026-11-30T17:20:19.9198350Z ?   	github.com/Silo-Server/silo-server/internal/database/readtx	[no test files]
+2026-11-30T17:20:19.9198851Z ok  	github.com/Silo-Server/silo-server/internal/debugserver	(cached)
+2026-11-30T17:20:19.9199412Z ok  	github.com/Silo-Server/silo-server/internal/demomode	(cached)
+2026-11-30T17:20:19.9200095Z ok  	github.com/Silo-Server/silo-server/internal/diagnostics	(cached)
+2026-11-30T17:20:19.9200605Z ok  	github.com/Silo-Server/silo-server/internal/diagnostics/contract	(cached)
+2026-11-30T17:20:19.9201093Z ok  	github.com/Silo-Server/silo-server/internal/directconn	1.118s
+2026-11-30T17:20:19.9201546Z ok  	github.com/Silo-Server/silo-server/internal/discord	(cached)
+2026-11-30T17:20:19.9201999Z ok  	github.com/Silo-Server/silo-server/internal/downloadprepare	0.187s
+2026-11-30T17:20:19.9202475Z ok  	github.com/Silo-Server/silo-server/internal/downloads	4.772s
+2026-11-30T17:20:19.9202968Z ok  	github.com/Silo-Server/silo-server/internal/downloadstorage	(cached)
+2026-11-30T17:20:19.9203457Z ok  	github.com/Silo-Server/silo-server/internal/ebookconvert	(cached)
+2026-11-30T17:20:19.9203910Z ok  	github.com/Silo-Server/silo-server/internal/ebooks	0.247s
+2026-11-30T17:20:19.9204345Z ok  	github.com/Silo-Server/silo-server/internal/embeddedsub	0.976s
+2026-11-30T17:20:19.9204850Z ?   	github.com/Silo-Server/silo-server/internal/embeddingvectors	[no test files]
+2026-11-30T17:20:19.9205335Z ok  	github.com/Silo-Server/silo-server/internal/envutil	(cached)
+2026-11-30T17:20:19.9205797Z ok  	github.com/Silo-Server/silo-server/internal/events	0.183s
+2026-11-30T17:20:19.9206267Z ?   	github.com/Silo-Server/silo-server/internal/extrastills	[no test files]
+2026-11-30T17:20:19.9206743Z ok  	github.com/Silo-Server/silo-server/internal/fspath	0.410s
+2026-11-30T17:20:19.9207187Z ok  	github.com/Silo-Server/silo-server/internal/historyimport	4.379s
+2026-11-30T17:20:19.9207687Z ?   	github.com/Silo-Server/silo-server/internal/httpheader	[no test files]
+2026-11-30T17:20:19.9208169Z ok  	github.com/Silo-Server/silo-server/internal/httpstream	(cached)
+2026-11-30T17:20:19.9208634Z ok  	github.com/Silo-Server/silo-server/internal/idgen	(cached)
+2026-11-30T17:20:19.9209087Z ok  	github.com/Silo-Server/silo-server/internal/imagecache	0.631s
+2026-11-30T17:20:19.9209537Z ok  	github.com/Silo-Server/silo-server/internal/imagesize	(cached)
+2026-11-30T17:20:19.9210247Z ok  	github.com/Silo-Server/silo-server/internal/imageutil	(cached)
+2026-11-30T17:20:19.9210706Z ok  	github.com/Silo-Server/silo-server/internal/intromarkers	5.930s
+2026-11-30T17:20:19.9211177Z ok  	github.com/Silo-Server/silo-server/internal/invitations	0.180s
+2026-11-30T17:20:19.9211610Z ok  	github.com/Silo-Server/silo-server/internal/issues	0.157s
+2026-11-30T17:20:19.9212110Z ok  	github.com/Silo-Server/silo-server/internal/jellycompat/displayprefs	(cached)
+2026-11-30T17:20:19.9212599Z ok  	github.com/Silo-Server/silo-server/internal/keptsub	0.036s
+2026-11-30T17:20:19.9213083Z ?   	github.com/Silo-Server/silo-server/internal/landiscovery	[no test files]
+2026-11-30T17:20:19.9213550Z ok  	github.com/Silo-Server/silo-server/internal/lang	(cached)
+2026-11-30T17:20:19.9213992Z ok  	github.com/Silo-Server/silo-server/internal/lantls	(cached)
+2026-11-30T17:20:19.9214547Z ok  	github.com/Silo-Server/silo-server/internal/libraryingest	0.236s
+2026-11-30T17:20:19.9215047Z ?   	github.com/Silo-Server/silo-server/internal/librarykind	[no test files]
+2026-11-30T17:20:19.9215549Z ok  	github.com/Silo-Server/silo-server/internal/librarymonitor	2.591s
+2026-11-30T17:20:19.9216013Z ok  	github.com/Silo-Server/silo-server/internal/literaryworks	0.137s
+2026-11-30T17:20:19.9216553Z ok  	github.com/Silo-Server/silo-server/internal/logfilter	(cached)
+2026-11-30T17:20:19.9216996Z ok  	github.com/Silo-Server/silo-server/internal/logredact	(cached)
+2026-11-30T17:20:19.9217458Z ok  	github.com/Silo-Server/silo-server/internal/logstream	0.040s
+2026-11-30T17:20:19.9217928Z ?   	github.com/Silo-Server/silo-server/internal/logthrottle	[no test files]
+2026-11-30T17:20:19.9218405Z ok  	github.com/Silo-Server/silo-server/internal/mail	(cached)
+2026-11-30T17:20:19.9218823Z ok  	github.com/Silo-Server/silo-server/internal/manga	0.230s
+2026-11-30T17:20:19.9219267Z ok  	github.com/Silo-Server/silo-server/internal/markers	0.211s
+2026-11-30T17:20:19.9219910Z ok  	github.com/Silo-Server/silo-server/internal/matroska	(cached)
+2026-11-30T17:20:19.9220377Z ok  	github.com/Silo-Server/silo-server/internal/mdblist	0.022s
+2026-11-30T17:20:19.9220833Z ok  	github.com/Silo-Server/silo-server/internal/mediaartifact	0.026s
+2026-11-30T17:20:19.9221322Z ?   	github.com/Silo-Server/silo-server/internal/mediacontainer	[no test files]
+2026-11-30T17:20:19.9221810Z ok  	github.com/Silo-Server/silo-server/internal/mediaprobe	0.007s
+2026-11-30T17:20:19.9222253Z ok  	github.com/Silo-Server/silo-server/internal/mediasample	3.126s
+2026-11-30T17:20:19.9222706Z ok  	github.com/Silo-Server/silo-server/internal/mediatrack	0.010s
+2026-11-30T17:20:19.9223138Z ok  	github.com/Silo-Server/silo-server/internal/metadata	3.505s
+2026-11-30T17:20:19.9223597Z ok  	github.com/Silo-Server/silo-server/internal/metadata/nfo	0.472s
+2026-11-30T17:20:19.9224091Z ?   	github.com/Silo-Server/silo-server/internal/metadata/showstatus	[no test files]
+2026-11-30T17:20:19.9224611Z ok  	github.com/Silo-Server/silo-server/internal/metadata/tmdb	1.138s
+2026-11-30T17:20:19.9225086Z ok  	github.com/Silo-Server/silo-server/internal/metadata/translation	0.134s
+2026-11-30T17:20:19.9225612Z ?   	github.com/Silo-Server/silo-server/internal/metadata/xattr	[no test files]
+2026-11-30T17:20:19.9226102Z ok  	github.com/Silo-Server/silo-server/internal/models	0.003s
+2026-11-30T17:20:19.9226520Z ok  	github.com/Silo-Server/silo-server/internal/naming	0.015s
+2026-11-30T17:20:19.9226956Z ok  	github.com/Silo-Server/silo-server/internal/netaccess	(cached)
+2026-11-30T17:20:19.9227395Z ok  	github.com/Silo-Server/silo-server/internal/netadmin	(cached)
+2026-11-30T17:20:19.9228027Z ok  	github.com/Silo-Server/silo-server/internal/netguard	(cached)
+2026-11-30T17:20:19.9228639Z ok  	github.com/Silo-Server/silo-server/internal/nodeauth	(cached)
+2026-11-30T17:20:19.9229433Z ?   	github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest	[no test files]
+2026-11-30T17:20:19.9230278Z ?   	github.com/Silo-Server/silo-server/internal/nodebuild	[no test files]
+2026-11-30T17:20:19.9230936Z ok  	github.com/Silo-Server/silo-server/internal/nodeconfig	0.388s
+2026-11-30T17:20:19.9231571Z ok  	github.com/Silo-Server/silo-server/internal/nodecontrol	0.417s
+2026-11-30T17:20:19.9232072Z ok  	github.com/Silo-Server/silo-server/internal/nodedeclare	(cached)
+2026-11-30T17:20:19.9232688Z ok  	github.com/Silo-Server/silo-server/internal/nodeinstall	0.147s
+2026-11-30T17:20:19.9233335Z ok  	github.com/Silo-Server/silo-server/internal/nodemetrics	(cached)
+2026-11-30T17:20:19.9233907Z ok  	github.com/Silo-Server/silo-server/internal/nodepool	(cached)
+2026-11-30T17:20:19.9234576Z ?   	github.com/Silo-Server/silo-server/internal/nodepool/nodepooltest	[no test files]
+2026-11-30T17:20:19.9235140Z ok  	github.com/Silo-Server/silo-server/internal/noderecipe	0.834s
+2026-11-30T17:20:19.9235770Z ok  	github.com/Silo-Server/silo-server/internal/noderouting	0.024s
+2026-11-30T17:20:19.9236476Z ok  	github.com/Silo-Server/silo-server/internal/nodesessions	2.239s
+2026-11-30T17:20:19.9237005Z ok  	github.com/Silo-Server/silo-server/internal/nodesource	1.015s
+2026-11-30T17:20:19.9237697Z ?   	github.com/Silo-Server/silo-server/internal/nodesource/nodesourcetest	[no test files]
+2026-11-30T17:20:19.9238235Z ok  	github.com/Silo-Server/silo-server/internal/notifications	0.283s
+2026-11-30T17:20:19.9239046Z ?   	github.com/Silo-Server/silo-server/internal/onboarding	[no test files]
+2026-11-30T17:20:19.9239897Z ok  	github.com/Silo-Server/silo-server/internal/opslog	0.025s
+2026-11-30T17:20:19.9240588Z ok  	github.com/Silo-Server/silo-server/internal/overlays	0.111s
+2026-11-30T17:20:19.9241505Z ok  	github.com/Silo-Server/silo-server/internal/partman	(cached)
+2026-11-30T17:20:19.9241967Z ok  	github.com/Silo-Server/silo-server/internal/passwordreset	0.252s
+2026-11-30T17:20:19.9242627Z ?   	github.com/Silo-Server/silo-server/internal/pathscope	[no test files]
+2026-11-30T17:20:19.9243281Z ok  	github.com/Silo-Server/silo-server/internal/playback	58.158s
+2026-11-30T17:20:19.9244016Z ok  	github.com/Silo-Server/silo-server/internal/playback/connectionstore	(cached)
+2026-11-30T17:20:19.9244531Z ok  	github.com/Silo-Server/silo-server/internal/playback/contract	0.211s
+2026-11-30T17:20:19.9245175Z ok  	github.com/Silo-Server/silo-server/internal/playback/dovirpu	(cached)
+2026-11-30T17:20:19.9245848Z ok  	github.com/Silo-Server/silo-server/internal/playback/keyframes	(cached)
+2026-11-30T17:20:19.9246372Z ok  	github.com/Silo-Server/silo-server/internal/playback/planstore	0.162s
+2026-11-30T17:20:19.9247183Z ok  	github.com/Silo-Server/silo-server/internal/plugins/eventcontract	0.296s
+2026-11-30T17:20:19.9247715Z ok  	github.com/Silo-Server/silo-server/internal/plugins/pluginsig	(cached)
+2026-11-30T17:20:19.9248632Z ?   	github.com/Silo-Server/silo-server/internal/plugins/pluginsig/pluginsigtest	[no test files]
+2026-11-30T17:20:19.9249526Z ok  	github.com/Silo-Server/silo-server/internal/pluginsettings	0.004s
+2026-11-30T17:20:19.9250388Z ok  	github.com/Silo-Server/silo-server/internal/policy	2.571s
+2026-11-30T17:20:19.9251024Z ok  	github.com/Silo-Server/silo-server/internal/privatedir	(cached)
+2026-11-30T17:20:19.9251511Z ok  	github.com/Silo-Server/silo-server/internal/processmetrics	(cached)
+2026-11-30T17:20:19.9252150Z ok  	github.com/Silo-Server/silo-server/internal/procgroup	(cached)
+2026-11-30T17:20:19.9252904Z ?   	github.com/Silo-Server/silo-server/internal/procgroup/procgrouptest	[no test files]
+2026-11-30T17:20:19.9253719Z ?   	github.com/Silo-Server/silo-server/internal/progresssync	[no test files]
+2026-11-30T17:20:19.9254433Z ?   	github.com/Silo-Server/silo-server/internal/providerid	[no test files]
+2026-11-30T17:20:19.9255129Z ok  	github.com/Silo-Server/silo-server/internal/provisiondoc	(cached)
+2026-11-30T17:20:19.9255759Z ok  	github.com/Silo-Server/silo-server/internal/proxy	6.336s
+2026-11-30T17:20:19.9256381Z ok  	github.com/Silo-Server/silo-server/internal/ratelimit	0.824s
+2026-11-30T17:20:19.9257022Z ok  	github.com/Silo-Server/silo-server/internal/ratingsources	0.023s
+2026-11-30T17:20:19.9257696Z ok  	github.com/Silo-Server/silo-server/internal/recommendations	0.631s
+2026-11-30T17:20:19.9258420Z ok  	github.com/Silo-Server/silo-server/internal/recommendations/embeddings	0.005s
+2026-11-30T17:20:19.9259158Z ok  	github.com/Silo-Server/silo-server/internal/remotestream	(cached)
+2026-11-30T17:20:19.9259932Z ok  	github.com/Silo-Server/silo-server/internal/requestlock	(cached)
+2026-11-30T17:20:19.9260586Z ok  	github.com/Silo-Server/silo-server/internal/requests	0.119s
+2026-11-30T17:20:19.9261291Z ?   	github.com/Silo-Server/silo-server/internal/requests/arrclient	[no test files]
+2026-11-30T17:20:19.9262048Z ok  	github.com/Silo-Server/silo-server/internal/requests/discoverrows	0.035s
+2026-11-30T17:20:19.9262799Z ok  	github.com/Silo-Server/silo-server/internal/rootcheck	(cached)
+2026-11-30T17:20:19.9263454Z ok  	github.com/Silo-Server/silo-server/internal/routeinventory	(cached)
+2026-11-30T17:20:19.9264495Z ?   	github.com/Silo-Server/silo-server/internal/routeinventory/lintrules/routershape	[no test files]
+2026-11-30T17:20:19.9265301Z ok  	github.com/Silo-Server/silo-server/internal/s3client	(cached)
+2026-11-30T17:20:19.9266016Z ?   	github.com/Silo-Server/silo-server/internal/s3client/s3test	[no test files]
+2026-11-30T17:20:19.9266740Z ?   	github.com/Silo-Server/silo-server/internal/scanbatch	[no test files]
+2026-11-30T17:20:19.9267501Z ok  	github.com/Silo-Server/silo-server/internal/scanner	5.111s
+2026-11-30T17:20:19.9268145Z ok  	github.com/Silo-Server/silo-server/internal/scanqueue	0.146s
+2026-11-30T17:20:19.9268727Z ok  	github.com/Silo-Server/silo-server/internal/scantrigger	0.052s
+2026-11-30T17:20:19.9269338Z ok  	github.com/Silo-Server/silo-server/internal/scenariocatalog	3.472s
+2026-11-30T17:20:19.9270084Z ok  	github.com/Silo-Server/silo-server/internal/scenariocatalog/executor	2.344s
+2026-11-30T17:20:19.9270744Z ok  	github.com/Silo-Server/silo-server/internal/secret	(cached)
+2026-11-30T17:20:19.9271184Z ok  	github.com/Silo-Server/silo-server/internal/sections	0.247s
+2026-11-30T17:20:19.9271746Z ok  	github.com/Silo-Server/silo-server/internal/sections/recipes	0.054s
+2026-11-30T17:20:19.9272501Z ok  	github.com/Silo-Server/silo-server/internal/server	0.047s
+2026-11-30T17:20:19.9272979Z ok  	github.com/Silo-Server/silo-server/internal/serveridentity	(cached)
+2026-11-30T17:20:19.9273460Z ok  	github.com/Silo-Server/silo-server/internal/serversettings	0.020s
+2026-11-30T17:20:19.9274034Z ok  	github.com/Silo-Server/silo-server/internal/settingscontract	(cached)
+2026-11-30T17:20:19.9274743Z ?   	github.com/Silo-Server/silo-server/internal/settingskeys	[no test files]
+2026-11-30T17:20:19.9275238Z ok  	github.com/Silo-Server/silo-server/internal/settingsmigrate	(cached)
+2026-11-30T17:20:19.9275908Z ok  	github.com/Silo-Server/silo-server/internal/settingsresolve	0.046s
+2026-11-30T17:20:19.9276620Z ?   	github.com/Silo-Server/silo-server/internal/shuffle	[no test files]
+2026-11-30T17:20:19.9277257Z ok  	github.com/Silo-Server/silo-server/internal/storagetransition	1.124s
+2026-11-30T17:20:19.9277746Z ok  	github.com/Silo-Server/silo-server/internal/streamlocation	(cached)
+2026-11-30T17:20:19.9278232Z ok  	github.com/Silo-Server/silo-server/internal/streamtelemetry	(cached)
+2026-11-30T17:20:19.9278842Z ok  	github.com/Silo-Server/silo-server/internal/streamtoken	(cached)
+2026-11-30T17:20:19.9279509Z ok  	github.com/Silo-Server/silo-server/internal/subtitles	0.694s
+2026-11-30T17:20:19.9280279Z ok  	github.com/Silo-Server/silo-server/internal/subtitles/ai	0.021s
+2026-11-30T17:20:19.9281013Z ok  	github.com/Silo-Server/silo-server/internal/subtitles/opensubtitles	0.047s
+2026-11-30T17:20:19.9281760Z ok  	github.com/Silo-Server/silo-server/internal/subtitles/subdl	0.062s
+2026-11-30T17:20:19.9282519Z ok  	github.com/Silo-Server/silo-server/internal/subtitles/subsource	0.070s
+2026-11-30T17:20:19.9283025Z ok  	github.com/Silo-Server/silo-server/internal/subtitles/subsync	11.760s
+2026-11-30T17:20:19.9283602Z ok  	github.com/Silo-Server/silo-server/internal/taskmanager	0.556s
+2026-11-30T17:20:19.9284193Z ok  	github.com/Silo-Server/silo-server/internal/taskmanager/repository	0.007s
+2026-11-30T17:20:19.9284702Z ok  	github.com/Silo-Server/silo-server/internal/taskmanager/tasks	0.105s
+2026-11-30T17:20:19.9285539Z ok  	github.com/Silo-Server/silo-server/internal/taskmanager/triggers	0.009s
+2026-11-30T17:20:19.9286041Z ok  	github.com/Silo-Server/silo-server/internal/tcpcongestion	(cached)
+2026-11-30T17:20:19.9286555Z ok  	github.com/Silo-Server/silo-server/internal/telemetry	(cached)
+2026-11-30T17:20:19.9287228Z ok  	github.com/Silo-Server/silo-server/internal/testdb	0.033s
+2026-11-30T17:20:19.9287698Z ok  	github.com/Silo-Server/silo-server/internal/themedelivery	0.055s
+2026-11-30T17:20:19.9288310Z ok  	github.com/Silo-Server/silo-server/internal/themesongs	0.141s
+2026-11-30T17:20:19.9289065Z ?   	github.com/Silo-Server/silo-server/internal/titleutil	[no test files]
+2026-11-30T17:20:19.9289951Z ok  	github.com/Silo-Server/silo-server/internal/tonemap	0.277s
+2026-11-30T17:20:19.9290678Z ok  	github.com/Silo-Server/silo-server/internal/transcodenode	3.431s
+2026-11-30T17:20:19.9291405Z ok  	github.com/Silo-Server/silo-server/internal/transcodeproxy	1.703s
+2026-11-30T17:20:19.9291987Z ok  	github.com/Silo-Server/silo-server/internal/trickplay	0.326s
+2026-11-30T17:20:19.9292483Z ok  	github.com/Silo-Server/silo-server/internal/tuning	(cached)
+2026-11-30T17:20:19.9293195Z ok  	github.com/Silo-Server/silo-server/internal/uploads	(cached)
+2026-11-30T17:20:19.9293724Z --- FAIL: TestMatchMDBListReadsARefusedListWithTheOwnersConnection (0.00s)
+2026-11-30T17:20:19.9294701Z     sync_mdblist_url_test.go:77: reader called with 0 "" "", want account 7, the owner profile and the list page
+2026-11-30T17:20:19.9295193Z FAIL
+2026-11-30T17:20:19.9295604Z FAIL	github.com/Silo-Server/silo-server/internal/usercollections	0.053s
+2026-11-30T17:20:19.9296313Z ok  	github.com/Silo-Server/silo-server/internal/userdb	1.184s
+2026-11-30T17:20:19.9297062Z ok  	github.com/Silo-Server/silo-server/internal/userdb/bridgeimport	0.241s
+2026-11-30T17:20:19.9297805Z ok  	github.com/Silo-Server/silo-server/internal/userstore	0.078s
+2026-11-30T17:20:19.9298472Z ok  	github.com/Silo-Server/silo-server/internal/userstore/pgstore	0.068s
+2026-11-30T17:20:19.9298990Z ?   	github.com/Silo-Server/silo-server/internal/userstore/storetest	[no test files]
+2026-11-30T17:20:19.9299568Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary	0.138s
+2026-11-30T17:20:19.9300414Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/altmount	(cached)
+2026-11-30T17:20:19.9301185Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/monitor	(cached)
+2026-11-30T17:20:19.9301979Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/prowlarr	(cached)
+2026-11-30T17:20:19.9302782Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/quality	(cached)
+2026-11-30T17:20:19.9303565Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/release	(cached)
+2026-11-30T17:20:19.9304357Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver	(cached)
+2026-11-30T17:20:19.9305150Z ok  	github.com/Silo-Server/silo-server/internal/virtuallibrary/stream	(cached)
+2026-11-30T17:20:19.9305844Z ok  	github.com/Silo-Server/silo-server/internal/watchlist	0.089s
+2026-11-30T17:20:19.9306499Z ok  	github.com/Silo-Server/silo-server/internal/watchstate	0.125s
+2026-11-30T17:20:19.9307135Z ok  	github.com/Silo-Server/silo-server/internal/watchsync	0.779s
+2026-11-30T17:20:19.9307811Z ok  	github.com/Silo-Server/silo-server/internal/watchtogether	0.072s
+2026-11-30T17:20:19.9308491Z ok  	github.com/Silo-Server/silo-server/internal/webhooksync	1.080s
+2026-11-30T17:20:19.9309292Z ?   	github.com/Silo-Server/silo-server/internal/webhooksync/webhooksynctest	[no test files]
+2026-11-30T17:20:19.9310210Z ok  	github.com/Silo-Server/silo-server/internal/worker	0.091s
+2026-11-30T17:20:19.9310918Z ?   	github.com/Silo-Server/silo-server/internal/workerprotocol	[no test files]
+2026-11-30T17:20:19.9311658Z ok  	github.com/Silo-Server/silo-server/internal/workmetrics	0.011s
+2026-11-30T17:20:19.9312301Z ok  	github.com/Silo-Server/silo-server/internal/wsconn	(cached)
+2026-11-30T17:20:19.9312977Z ok  	github.com/Silo-Server/silo-server/migrations	0.030s
+2026-11-30T17:20:19.9313443Z ok  	github.com/Silo-Server/silo-server/scripts/ci/casecollisions	(cached)
+2026-11-30T17:20:19.9314008Z ok  	github.com/Silo-Server/silo-server/scripts/ci/dbpins	0.010s
+2026-11-30T17:20:19.9314640Z ok  	github.com/Silo-Server/silo-server/scripts/ci/forkpins	(cached)
+2026-11-30T17:20:19.9315224Z ok  	github.com/Silo-Server/silo-server/scripts/ci/migrate	0.021s
+2026-11-30T17:20:19.9315719Z ?   	github.com/Silo-Server/silo-server/web	[no test files]
+2026-11-30T17:20:19.9316308Z FAIL
+2026-11-30T17:20:20.3965842Z make[1]: *** [Makefile:125: test-go] Error 1
+2026-11-30T17:20:20.3966525Z make[1]: Leaving directory '/home/runner/work/Vio/Vio'
+2026-11-30T17:20:20.3967290Z make: *** [.ci-tools/.github/actions/ci-tools/go-checks.mk:55: tests] Error 2
+2026-11-30T17:20:20.4024522Z ##[error]Process completed with exit code 2.
+2026-11-30T17:20:20.4286617Z Post job cleanup.
+2026-11-30T17:20:20.4298270Z ##[start-action display=Set up Go;id=__899c64f6-7cef-4582-8af4-a144c1f6ca24.__actions_setup-go]
+2026-11-30T17:20:20.4302515Z ##[end-action id=__899c64f6-7cef-4582-8af4-a144c1f6ca24.__actions_setup-go;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-11-30T17:20:20.4395637Z Post job cleanup.
+2026-11-30T17:20:20.5322682Z [command]/usr/bin/git version
+2026-11-30T17:20:20.5372443Z git version 2.56.1
+2026-11-30T17:20:20.5411363Z Temporarily overriding HOME='/home/runner/work/_temp/10b68bc4-b435-44b1-b48f-085faf6fbac4' before making global git config changes
+2026-11-30T17:20:20.5412419Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T17:20:20.5418158Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Vio/Vio/.ci-tools
+2026-11-30T17:20:20.5456845Z Removing SSH command configuration
+2026-11-30T17:20:20.5464212Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:20:20.5498273Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:20:20.5814075Z Removing HTTP extra header
+2026-11-30T17:20:20.5822929Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:20:20.5875909Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:20:20.6177263Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:20:20.6187508Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:20:20.6248185Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:20:20.6837163Z Post job cleanup.
+2026-11-30T17:20:20.7827508Z [command]/usr/bin/git version
+2026-11-30T17:20:20.7900082Z git version 2.56.1
+2026-11-30T17:20:20.7932685Z Temporarily overriding HOME='/home/runner/work/_temp/c2cab3cb-4f36-4a4f-8418-9b69f9540a6c' before making global git config changes
+2026-11-30T17:20:20.7934138Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T17:20:20.7937906Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Vio/Vio
+2026-11-30T17:20:20.7968594Z Removing SSH command configuration
+2026-11-30T17:20:20.7975728Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T17:20:20.8009859Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T17:20:20.8275943Z Removing HTTP extra header
+2026-11-30T17:20:20.8277241Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T17:20:20.8336119Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T17:20:20.8648322Z Removing includeIf entries pointing to credentials config files
+2026-11-30T17:20:20.8649946Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T17:20:20.8703244Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T17:20:20.9097413Z Cleaning up orphan processes
+2026-11-30T17:20:20.9961774Z Terminate orphan process: pid (14665) (sleep)
+2026-11-30T17:20:21.0076419Z Terminate orphan process: pid (14670) (ffprobe)
