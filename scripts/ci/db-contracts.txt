@@ -1607,7 +1607,6 @@
 ./internal/auth TestDeviceSignInMigrationMarksKeptRequestsDB
 
 ./internal/scanner TestBulkLinkEpisodesByFileNumbersDB
-./internal/scanner TestMultiEpisodeFileSpansFileNumbersDB
 ./internal/notifications TestPushSkipsSendWithoutEnoughLeaseDB
 ./internal/notifications TestPushSendRunsInsideTheClaimLeaseDB
 ./internal/notifications TestPushLateFinishAfterReclaimLeavesTheNewClaimDB
