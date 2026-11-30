@@ -47,6 +47,8 @@ type MediaFolder struct {
 	ScanWarningAt         *time.Time
 	AllowEmptyCleanupOnce bool
 	SortOrder             int
+	// EpisodeOrderProvider ("tvdb", "tmdb") numbers the shows; empty: first enabled remote Episodes provider.
+	EpisodeOrderProvider string
 }
 
 // VirtualProvenance is the explicit origin discriminator for virtual media.
@@ -118,7 +120,7 @@ type MediaFile struct {
 	RecapEnd                     *float64
 	PreviewStart                 *float64
 	PreviewEnd                   *float64
-	MarkerSegments               []MarkerSegment // JSONB; legacy bounds expose the first occurrence per kind
+	MarkerSegments               []MarkerSegment // JSONB; legacy bounds expose SingularMarkerSegment per kind
 	MarkersSource                *string
 	MarkersConfidence            *float64
 	IntroMarkersSource           *string
@@ -966,6 +968,10 @@ type Episode struct {
 	SortTitle     string
 	OriginalTitle string
 	Tagline       string
+	// ProviderSeasonNumber and ProviderEpisodeNumber are the episode's numbers in its
+	// provider's default order when the series shows another; nil means the same.
+	ProviderSeasonNumber  *int
+	ProviderEpisodeNumber *int
 }
 
 // MediaItemRoot represents a row in the media_item_roots table.
