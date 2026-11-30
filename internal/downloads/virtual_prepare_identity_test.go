@@ -161,7 +161,7 @@ func TestVirtualPrepareIsRequesterScoped(t *testing.T) {
 	}
 	// Cancel-before-start: a worker that arrives after the last requester left
 	// finds no job to claim, so it never encodes bytes no one waits on.
-	if _, err := arepo.ClaimNext(ctx, "late-worker", time.Minute); !errors.Is(err, ErrNoArtifactJob) {
+	if _, err := arepo.ClaimNext(ctx, "late-worker", time.Minute, nil); !errors.Is(err, ErrNoArtifactJob) {
 		t.Fatalf("late worker claimed a canceled job: %v", err)
 	}
 }
@@ -219,7 +219,7 @@ func TestVirtualPrepareSharedConsumerCompletesAfterOneAbort(t *testing.T) {
 
 	// The shared job finishes: B's still-live row is the one flipped to ready,
 	// and A's aborted row stays gone.
-	if _, err := arepo.ClaimNext(ctx, "worker-shared", time.Minute); err != nil {
+	if _, err := arepo.ClaimNext(ctx, "worker-shared", time.Minute, nil); err != nil {
 		t.Fatalf("claim shared artifact: %v", err)
 	}
 	if applied, err := arepo.MarkReady(ctx, artifact.ID, "worker-shared", artifact.OutputPath, 0, "", "", "", 4096, nil); err != nil || !applied {
@@ -262,7 +262,7 @@ func TestCancelAbandonedPrepareStopsLocalAttempt(t *testing.T) {
 	if _, _, err := arepo.EnsureQueued(ctx, artifact); err != nil {
 		t.Fatalf("ensure artifact: %v", err)
 	}
-	if _, err := arepo.ClaimNext(ctx, "worker-a", time.Minute); err != nil {
+	if _, err := arepo.ClaimNext(ctx, "worker-a", time.Minute, nil); err != nil {
 		t.Fatalf("claim artifact: %v", err)
 	}
 
@@ -439,7 +439,7 @@ func TestVirtualResolverPendingRecoveryIsBounded(t *testing.T) {
 	mgr := &ArtifactManager{repo: arepo, downloads: f.repo, owner: "worker-pending"}
 	terminal := false
 	for attempt := 0; attempt <= artifactMaxAttempts && !terminal; attempt++ {
-		claimed, err := arepo.ClaimNext(ctx, mgr.owner, time.Minute)
+		claimed, err := arepo.ClaimNext(ctx, mgr.owner, time.Minute, nil)
 		if errors.Is(err, ErrNoArtifactJob) {
 			break
 		}
