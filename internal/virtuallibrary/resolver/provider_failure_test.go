@@ -34,6 +34,69 @@ func TestGetCandidatesFreshProviderHTTPError(t *testing.T) {
 	}
 }
 
+// errorTransport fails every round-trip with err so a test can observe how a
+// transport failure is rendered and classified without a live provider.
+type errorTransport struct{ err error }
+
+func (t errorTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, t.err }
+
+// TestGetCandidatesFreshTransportErrorHidesProviderURL proves a transport
+// failure keeps the unavailable classification and the deadline cause while
+// rendering none of the *url.Error that embeds the addon URL and possibly its
+// key.
+func TestGetCandidatesFreshTransportErrorHidesProviderURL(t *testing.T) {
+	const secret = "SECRETADDONKEY"
+	const manifestURL = "https://provider.example/addon/" + secret + "/manifest.json"
+	cases := []struct {
+		name         string
+		cause        error
+		wantDeadline bool
+	}{
+		{name: "generic transport failure", cause: errors.New("dial tcp: connection refused")},
+		{name: "deadline cause", cause: context.DeadlineExceeded, wantDeadline: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewWithClient(Config{ManifestURL: manifestURL}, &http.Client{Transport: errorTransport{err: tc.cause}})
+
+			_, _, _, err := r.GetCandidatesFresh(context.Background(), "virtual://movie/tt1")
+			if err == nil {
+				t.Fatal("GetCandidatesFresh = nil, want the transport failure")
+			}
+			if !errors.Is(err, ErrProviderUnavailable) {
+				t.Fatalf("error = %v, want the retryable ErrProviderUnavailable classification", err)
+			}
+			if tc.wantDeadline && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("error = %v, want the deadline cause preserved", err)
+			}
+			for _, leak := range []string{"http", "://", secret} {
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("transport error %q leaks %q from the provider URL", err, leak)
+				}
+			}
+		})
+	}
+}
+
+// TestGetCandidatesFreshTransportCancellationIsBare proves a canceled transport
+// call yields the bare context sentinel, so no URL-bearing *url.Error escapes.
+func TestGetCandidatesFreshTransportCancellationIsBare(t *testing.T) {
+	const manifestURL = "https://provider.example/addon/SECRETADDONKEY/manifest.json"
+	r := NewWithClient(Config{ManifestURL: manifestURL}, &http.Client{Transport: errorTransport{err: context.Canceled}})
+
+	_, _, _, err := r.GetCandidatesFresh(context.Background(), "virtual://movie/tt1")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	//nolint:errorlint // asserting the bare sentinel is returned, not a wrapped match.
+	if err != context.Canceled {
+		t.Fatalf("error = %v, want the bare context.Canceled sentinel", err)
+	}
+	if strings.Contains(err.Error(), "http") || strings.Contains(err.Error(), "://") {
+		t.Fatalf("canceled error %q leaks the provider URL", err)
+	}
+}
+
 // TestGetCandidatesFreshProviderStatusRejectedIsNotUnavailable proves a 4xx is
 // a request/configuration fault, not a provider outage: it stays a generic
 // error, gets no outage retry schedule, and does not poison the key, so the

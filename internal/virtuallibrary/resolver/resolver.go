@@ -48,6 +48,23 @@ var ErrProviderUnavailable = errors.New("virtual playback provider unavailable")
 // backoff that blackholes the cache key.
 var errProviderStatusRejected = errors.New("streaming provider rejected the listing request")
 
+// providerRequestError reports a failed provider round-trip without rendering
+// the transport error. http.Client's *url.Error embeds the full endpoint URL,
+// which may carry a third-party API key, and provider URLs are never logged.
+// Error stays static while Unwrap keeps both the unavailable classification and
+// the transport cause (such as context.DeadlineExceeded) available to errors.Is.
+type providerRequestError struct {
+	cause error
+}
+
+func (e *providerRequestError) Error() string {
+	return "request streaming provider failed"
+}
+
+func (e *providerRequestError) Unwrap() []error {
+	return []error{ErrProviderUnavailable, e.cause}
+}
+
 // ErrTMDBExternalIDLookupFailed marks a TMDB external-id lookup that failed for
 // an availability reason (HTTP 5xx, timeout, decode error) rather than because
 // the title genuinely has no IMDb id. Callers must treat it as retryable and
@@ -326,8 +343,9 @@ func (r *Resolver) SetCandidateEnricher(enricher CandidateEnricher) {
 }
 
 // SetLogger installs the logger (nil disables logging; provider URLs are
-// never logged). It also emits the provider-listing bound once, at service
-// startup, so an operator can see the per-process concurrency ceiling.
+// never logged). Installing a non-nil logger also emits the provider-listing
+// bound; production installs it once at startup, so the per-process
+// concurrency ceiling is visible to operators.
 func (r *Resolver) SetLogger(logger *slog.Logger) {
 	r.mu.Lock()
 	r.logger = logger
@@ -1727,11 +1745,11 @@ func (r *Resolver) fetchProviderCandidates(ctx context.Context, config Config, g
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			// The caller went away, so this listing never reached an answer.
-			// That is not the provider's state: keep the bare cancellation
-			// instead of the retryable outage classification.
-			return nil, err
+			// That is not the provider's state: return the bare sentinel rather
+			// than the transport's *url.Error, which embeds the provider URL.
+			return nil, context.Canceled
 		}
-		return nil, fmt.Errorf("%w: request streaming provider failed: %w", ErrProviderUnavailable, err)
+		return nil, &providerRequestError{cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
