@@ -10,7 +10,7 @@ import (
 // (internal/metadata, internal/watchstate, internal/jellycompat) call. The fork
 // keeps its own catalog generation, which predates upstream's episode-order
 // work, so the functions live here instead of being half-adopted from
-// upstream's episode_repo.go. They must stay behaviour-compatible with
+// upstream's episode_repo.go. They must stay behavior-compatible with
 // upstream, which defines them in internal/catalog/episode_repo.go:
 //
 //   - RefreshSeriesAirDates (upstream line 147)

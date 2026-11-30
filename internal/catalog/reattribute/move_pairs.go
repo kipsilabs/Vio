@@ -11,7 +11,7 @@ import (
 // change finding two rows for one episode). Run covers moves between items.
 //
 // Ported from upstream internal/catalog/reattribute/reattribute.go:192 for the
-// episode order change in internal/metadata. It must stay behaviour-compatible
+// episode order change in internal/metadata. It must stay behavior-compatible
 // with upstream: it delegates to movePairs, which the fork already carries.
 func MovePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair) (*Report, error) {
 	report := &Report{}
