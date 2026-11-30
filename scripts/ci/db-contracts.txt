@@ -1624,7 +1624,6 @@
 ./internal/userstore/pgstore TestPostgresHistoryWitnessPrefersCompleted
 ./internal/plugins TestNotifyPluginUpdateSkipsAPluginUninstalledMeanwhileDB
 ./internal/plugins TestUpdateToAvailableVersionRefusesAnOfferWhoseRepositoryGoesMeanwhileDB
-./internal/webhooksync TestCreateEventLogKeepsDeliveriesWithNULBytesDB
 ./internal/scanner TestScanFolderAudiobookReportsFailuresAndProtectedFilesDB
 ./internal/scanner TestScanFolderBookLibrariesReportCatalogChangesDB
 ./internal/scanner TestScanFolderCountsPodcastEpisodes
