@@ -29,6 +29,10 @@ func TestNoEpisodeDeletePath_ProtectsLastAirDateDenorm(t *testing.T) {
 	knownEpisodeDeleteSites := map[string]bool{
 		"item_repo.go":                      true,
 		"virtual_media_integration_test.go": true,
+		// An episode order change merges duplicate rows of one episode and
+		// recomputes the series' air dates in the same transaction
+		// (applyEpisodeMerges calls catalog.RefreshSeriesAirDates).
+		"episode_renumber.go": true,
 	}
 
 	// Match `DELETE FROM episodes` (with optional schema qualifier and
