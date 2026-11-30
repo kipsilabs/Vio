@@ -46,6 +46,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver"
 )
 
 const (
@@ -3620,6 +3621,11 @@ func (h *PlaybackHandler) resolveVirtualStartWithVersionFallbackExcluding( //nol
 	bandwidthCapKbps int,
 	excludedCandidateIDs []string,
 ) (resolvedVirtualPlaybackSource, error) {
+	// This walk is the playback start's critical path. Mark every listing it
+	// makes (the primary resolve, the alternates and their forced re-lists) as
+	// start-path so the provider client's reserved capacity keeps it ahead of
+	// discovery and background sweeps.
+	r = r.WithContext(resolver.WithStartPathListing(r.Context()))
 	offeredURI := strings.TrimSpace(req.OfferedVirtualURI)
 	offeredCandidateID := virtualResultCandidateID(offeredURI)
 	resolved, resolveErr := h.resolveVirtualPlaybackSource(
@@ -4104,6 +4110,9 @@ func (h *PlaybackHandler) rotateRejectedVirtualCandidateStartV3(
 	if catalogFile == nil || firstRejectedID == "" {
 		return playback.DecisionResponseV3{}, false
 	}
+	// Rotation retries are still the viewer's start; keep their listings on the
+	// reserved start-path capacity.
+	r = r.WithContext(resolver.WithStartPathListing(r.Context()))
 	maxAttempts := h.maxVirtualFailoverAttempts(r.Context())
 	excluded := []string{firstRejectedID}
 	for attempt := 1; attempt < maxAttempts; attempt++ {

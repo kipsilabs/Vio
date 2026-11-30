@@ -41,6 +41,30 @@ import (
 // with backoff instead of rotating the release or returning a permanent error.
 var ErrProviderUnavailable = errors.New("virtual playback provider unavailable")
 
+// errProviderStatusRejected marks a provider answer with a non-200 status that
+// is not a transient outage (a 4xx other than 429, or an unexpected 3xx). The
+// request reached the provider and it refused it, which is a configuration or
+// request fault: it stays a generic error and must not enter the outage
+// backoff that blackholes the cache key.
+var errProviderStatusRejected = errors.New("streaming provider rejected the listing request")
+
+// providerRequestError reports a failed provider round-trip without rendering
+// the transport error. http.Client's *url.Error embeds the full endpoint URL,
+// which may carry a third-party API key, and provider URLs are never logged.
+// Error stays static while Unwrap keeps both the unavailable classification and
+// the transport cause (such as context.DeadlineExceeded) available to errors.Is.
+type providerRequestError struct {
+	cause error
+}
+
+func (e *providerRequestError) Error() string {
+	return "request streaming provider failed"
+}
+
+func (e *providerRequestError) Unwrap() []error {
+	return []error{ErrProviderUnavailable, e.cause}
+}
+
 // ErrTMDBExternalIDLookupFailed marks a TMDB external-id lookup that failed for
 // an availability reason (HTTP 5xx, timeout, decode error) rather than because
 // the title genuinely has no IMDb id. Callers must treat it as retryable and
@@ -171,6 +195,11 @@ type Config struct {
 	TMDBBaseURL string
 	// Quality is stored for forward compatibility with the quality port.
 	Quality QualityConfig
+	// MaxConcurrentListings bounds provider stream listings in flight at
+	// once (default 4, clamped to 16). Callers outside a start context are
+	// capped below it so a playback start always has a slot. Zero selects the
+	// default; it exists for tests and future operator tuning.
+	MaxConcurrentListings int
 }
 
 // CandidateClassifier marks provider candidates with the authoritative
@@ -204,6 +233,9 @@ func DefaultEnricher(c *StreamCandidate) {
 // parent virtuallibrary reader via SetRequestIDReader before first use.
 type Resolver struct {
 	client *http.Client
+	// listings bounds concurrent provider stream listings and keeps a
+	// playback start ahead of discovery/background sweeps.
+	listings *providerListingLimiter
 
 	mu          sync.RWMutex
 	config      Config
@@ -281,8 +313,9 @@ func NewWithClient(cfg Config, client *http.Client) *Resolver {
 		client = newRestrictedRedirectHTTPClient(timeout)
 	}
 	return &Resolver{
-		client: client,
-		config: cfg,
+		client:   client,
+		listings: newProviderListingLimiter(cfg.MaxConcurrentListings),
+		config:   cfg,
 	}
 }
 
@@ -310,11 +343,18 @@ func (r *Resolver) SetCandidateEnricher(enricher CandidateEnricher) {
 }
 
 // SetLogger installs the logger (nil disables logging; provider URLs are
-// never logged).
+// never logged). Installing a non-nil logger also emits the provider-listing
+// bound; production installs it once at startup, so the per-process
+// concurrency ceiling is visible to operators.
 func (r *Resolver) SetLogger(logger *slog.Logger) {
 	r.mu.Lock()
 	r.logger = logger
 	r.mu.Unlock()
+	if logger != nil && r.listings != nil {
+		logger.Info("provider listing concurrency bound",
+			"max_total", r.listings.maxTotal,
+			"max_sweep", r.listings.maxSweep)
+	}
 }
 
 // SetRequestIDReader installs the request-id reader for provider-fetch
@@ -1273,9 +1313,12 @@ func (r *Resolver) getCandidatesRaw(ctx context.Context, virtualPath string, for
 			r.cache[cacheKey] = entry
 			started := r.startRefreshLocked(cacheKey, generation, config, mediaType, mediaID)
 			r.cacheMu.Unlock()
-			if started {
+			switch started {
+			case "":
 				r.debugLog("stale candidates served; background refresh started", cacheKey, len(candidates))
-			} else {
+			case "saturated":
+				r.debugLog("stale candidates served; background refresh shed at the listing bound", cacheKey, len(candidates))
+			default:
 				r.debugLog("stale candidates served; refresh already running", cacheKey, len(candidates))
 			}
 			return candidates, mediaType, mediaID, nil
@@ -1331,12 +1374,19 @@ func (r *Resolver) getCandidatesRaw(ctx context.Context, virtualPath string, for
 		// absent); fall through to our own attempt.
 	}
 
+	permit, acquireErr := r.acquireListing(ctx, IsStartPathListing(ctx))
+	if acquireErr != nil {
+		return nil, mediaType, mediaID, acquireErr
+	}
+	// Release on return, not after the fetch: the enricher callback chain runs
+	// below and can panic, which would otherwise leak this slot.
+	defer permit.release()
 	candidates, err := r.fetchProviderCandidates(ctx, config, generation, cacheKey, mediaType, mediaID, fetchReason)
 	if err != nil {
 		if ctx.Err() == nil {
 			// A caller-canceled request is not the provider's state; recording
 			// it would blackhole this key against a healthy provider.
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 		}
 		return candidates, mediaType, mediaID, err
 	}
@@ -1402,8 +1452,9 @@ func resolveBoundLogAttrs(remaining time.Duration) []any {
 // does not mistake a stale positive entry the failed flight never replaced for
 // a successful result. It reports ok=false with a nil error when a successful
 // flight left no usable entry, so the caller can run its own fetch; a canceled
-// wait returns the context error so callers keep the bare cancellation they
-// saw before. It does not hold cacheMu across the wait.
+// wait returns the bare context cancellation, while a wait whose deadline
+// expired is reported as the retryable provider-unavailable condition
+// (the listing was never answered). It does not hold cacheMu across the wait.
 func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cacheKey string) ([]StreamCandidate, bool, error) {
 	started := time.Now()
 	r.mu.RLock()
@@ -1424,6 +1475,14 @@ func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cac
 	select {
 	case <-flight.done:
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A listing wait that ran out of budget is a listing the provider
+			// never answered, not a client cancellation and not an empty
+			// answer: report it as the retryable provider-unavailable
+			// condition while keeping the deadline cause for budget
+			// classification upstream.
+			return nil, false, fmt.Errorf("%w: provider listing wait exceeded its budget: %w", ErrProviderUnavailable, ctx.Err())
+		}
 		return nil, false, ctx.Err()
 	}
 	if waitLogger != nil {
@@ -1481,8 +1540,21 @@ func (r *Resolver) awaitFlight(ctx context.Context, flight *candidateFlight, cac
 // carrying its own timeout, so a canceled caller does not kill the shared
 // fetch its waiters still need. Callers must NOT hold cacheMu.
 func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Config, generation uint64, mediaType, mediaID string, reason FetchReason) *candidateFlight {
+	start := IsStartPathListing(ctx)
+	// A registered flight already holds its listing slot: the creator acquires
+	// before registering, so waiting on it can never queue this caller behind a
+	// sweep that has not started yet.
+	if flight := r.inflightFlight(cacheKey); flight != nil {
+		return flight
+	}
+	// Take the slot before registering. A start that arrives while a sweep is
+	// waiting for capacity registers its own flight with a reserved slot and
+	// fetches immediately; the sweep later joins it and releases its permit.
+	permit, err := r.acquireListing(ctx, start)
+	if err != nil {
+		return failedCandidateFlight(err)
+	}
 	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
 	if r.refreshes == nil {
 		r.refreshes = make(map[string]chan struct{})
 	}
@@ -1490,17 +1562,16 @@ func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Confi
 		r.syncFlights = make(map[string]*candidateFlight)
 	}
 	if _, inflight := r.refreshes[cacheKey]; inflight {
-		flight, exists := r.syncFlights[cacheKey]
-		if !exists {
-			flight = &candidateFlight{done: make(chan struct{})}
-			r.syncFlights[cacheKey] = flight
-		}
+		flight := r.flightLocked(cacheKey)
+		r.cacheMu.Unlock()
+		permit.release()
 		return flight
 	}
 	flight := &candidateFlight{done: make(chan struct{})}
 	r.refreshes[cacheKey] = flight.done
 	r.syncFlights[cacheKey] = flight
 	go func() {
+		defer permit.release()
 		defer func() {
 			r.cacheMu.Lock()
 			delete(r.refreshes, cacheKey)
@@ -1513,21 +1584,65 @@ func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Confi
 		_, err := r.fetchProviderCandidates(fetchCtx, config, generation, cacheKey, mediaType, mediaID, reason)
 		flight.err = err
 		if err != nil {
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 			r.debugLog("synchronous candidate fetch failed", cacheKey, 0)
 			return
 		}
 		r.debugLog("synchronous candidate fetch complete", cacheKey, 0)
 	}()
+	r.cacheMu.Unlock()
 	return flight
 }
 
-// startRefreshLocked launches exactly one background provider fetch per
-// cache key. Callers must hold cacheMu; the spawned goroutine replaces the
-// cache entry through the normal generation-checked path.
-func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config Config, mediaType, mediaID string) bool {
+// inflightFlight returns the flight currently registered for cacheKey, or nil.
+// It never creates one. Callers must not hold cacheMu.
+func (r *Resolver) inflightFlight(cacheKey string) *candidateFlight {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if _, inflight := r.refreshes[cacheKey]; !inflight {
+		return nil
+	}
+	return r.flightLocked(cacheKey)
+}
+
+// flightLocked returns the flight registered for cacheKey, creating its
+// signaling struct when the refresh entry exists without one. Callers hold
+// cacheMu.
+func (r *Resolver) flightLocked(cacheKey string) *candidateFlight {
+	flight, exists := r.syncFlights[cacheKey]
+	if !exists {
+		flight = &candidateFlight{done: make(chan struct{})}
+		r.syncFlights[cacheKey] = flight
+	}
+	return flight
+}
+
+// failedCandidateFlight is a completed flight that reports err to its waiters.
+// It lets a slot-wait that ended without capacity surface through the same
+// path a provider fetch failure uses.
+func failedCandidateFlight(err error) *candidateFlight {
+	done := make(chan struct{})
+	close(done)
+	return &candidateFlight{done: done, err: err}
+}
+
+// startRefreshLocked launches at most one background provider fetch per cache
+// key. Callers must hold cacheMu; the spawned goroutine replaces the cache
+// entry through the normal generation-checked path.
+//
+// The refresh takes a sweep slot without waiting: when discovery already holds
+// the sweep budget it is shed rather than queued, because the caller is still
+// being served stale candidates and a queued refresh would only add another
+// provider request to a saturated backend. The returned reason is "" when a
+// refresh started, "in_flight" when one already is, and "saturated" when it was
+// shed.
+func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config Config, mediaType, mediaID string) string {
 	if _, inflight := r.refreshes[cacheKey]; inflight {
-		return false
+		return "in_flight"
+	}
+	permit, ok := r.listings.tryAcquire(false)
+	if !ok {
+		return "saturated"
 	}
 	if r.refreshes == nil {
 		r.refreshes = make(map[string]chan struct{})
@@ -1539,6 +1654,7 @@ func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config
 	r.refreshes[cacheKey] = flight.done
 	r.syncFlights[cacheKey] = flight
 	go func() {
+		defer permit.release()
 		defer func() {
 			r.cacheMu.Lock()
 			delete(r.refreshes, cacheKey)
@@ -1551,13 +1667,13 @@ func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config
 		_, err := r.fetchProviderCandidates(ctx, config, generation, cacheKey, mediaType, mediaID, FetchReasonBackground)
 		flight.err = err
 		if err != nil {
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 			r.debugLog("background candidate refresh failed", cacheKey, 0)
 			return
 		}
 		r.debugLog("background candidate refresh complete", cacheKey, 0)
 	}()
-	return true
+	return ""
 }
 
 // fetchProviderCandidates performs a synchronous streaming-provider lookup
@@ -1627,11 +1743,27 @@ func (r *Resolver) fetchProviderCandidates(ctx context.Context, config Config, g
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: request streaming provider failed", ErrProviderUnavailable)
+		if errors.Is(err, context.Canceled) {
+			// The caller went away, so this listing never reached an answer.
+			// That is not the provider's state: return the bare sentinel rather
+			// than the transport's *url.Error, which embeds the provider URL.
+			return nil, context.Canceled
+		}
+		return nil, &providerRequestError{cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: streaming provider returned status %d", ErrProviderUnavailable, resp.StatusCode)
+		statusErr := fmt.Errorf("streaming provider returned status %d", resp.StatusCode)
+		if resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests {
+			// 5xx is a provider fault and 429 is a throttle, so both are
+			// transient: they get the outage retry schedule. Every other
+			// non-200 is a request/configuration fault — a bad request, a
+			// revoked addon key, or a wrong URL — and must stay a generic
+			// error that neither retries on that schedule nor blackholes the
+			// cache key.
+			return nil, fmt.Errorf("%w: %w", ErrProviderUnavailable, statusErr)
+		}
+		return nil, fmt.Errorf("%w: %w", errProviderStatusRejected, statusErr)
 	}
 	var payload stremioResponse
 	if err := decodeBoundedJSON(resp.Body, maxResponseBytes, &payload); err != nil {
@@ -1812,6 +1944,20 @@ func (r *Resolver) storeCandidateCache(key string, candidates []StreamCandidate,
 		sizeBytes:  size,
 	}
 	r.cacheBytes += size
+}
+
+// recordListingFailure applies the provider-failure backoff to a listing that
+// failed transiently. A caller cancellation and a provider's non-transient
+// rejection are not outages: recording them would blackhole the key for the
+// whole backoff window even though retrying can succeed.
+func (r *Resolver) recordListingFailure(cacheKey string, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, errProviderStatusRejected) {
+		return
+	}
+	r.recordProviderFailure(cacheKey)
 }
 
 // recordProviderFailure remembers that the provider listing for cacheKey
