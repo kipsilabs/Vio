@@ -141,6 +141,29 @@ func TestPersonalListPagesKeepVisibleEpisodesDB(t *testing.T) {
 				t.Errorf("%s %s watchlist: entries %v, %d cards; want %s", backend.name, tc.name, watchIDs, len(watchCards), tc.want)
 			}
 		}
+
+		// Once an admin clears the episode's title, its card is titled
+		// "Episode 1", as the catalog's own episode reads title it, not "".
+		if _, err := pool.Exec(ctx, `UPDATE episodes SET title = '' WHERE content_id = $1`, episode); err != nil {
+			t.Fatalf("%s clear episode title: %v", backend.name, err)
+		}
+		viewer := PersonalListViewer{UserID: backend.userID, ProfileID: "p1", Access: catalog.AccessFilter{UserID: backend.userID, ProfileID: "p1", AllowedLibraryIDs: []int{tv}}}
+		_, favCards, favErr := h.ListFavoritesPage(ctx, viewer, nil, 10)
+		_, watchCards, watchErr := h.ListWatchlistPage(ctx, viewer, nil, 10)
+		if favErr != nil || watchErr != nil {
+			t.Fatalf("%s untitled episode lists: favorites %v, watchlist %v", backend.name, favErr, watchErr)
+		}
+		for list, cards := range map[string][]CollectionItemView{"favorites": favCards, "watchlist": watchCards} {
+			title := "no card"
+			for _, c := range cards {
+				if c.ContentID == episode {
+					title = c.Title
+				}
+			}
+			if title != "Episode 1" {
+				t.Errorf("%s %s untitled episode card title = %q, want %q", backend.name, list, title, "Episode 1")
+			}
+		}
 	}
 }
 

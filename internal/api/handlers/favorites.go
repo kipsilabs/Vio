@@ -1164,7 +1164,7 @@ func resolveItemsByIDs(h *PersonalDataHandler, ctx context.Context, viewer Perso
 					resp := itemListResponse{
 						ContentID:  ep.ContentID,
 						Type:       "episode",
-						Title:      ep.Title,
+						Title:      ep.DisplayTitle(),
 						RatingIMDB: ep.RatingIMDB,
 						Overview:   ep.Overview,
 					}
