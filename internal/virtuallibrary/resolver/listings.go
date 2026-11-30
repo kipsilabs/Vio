@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -57,8 +58,10 @@ type listingWaiter struct {
 //   - maxTotal caps every listing, start or sweep, so provider load has one
 //     global ceiling;
 //   - maxSweep caps non-start listings below maxTotal, reserving the
-//     difference for start-path listings. A start therefore never waits for a
-//     discovery or background sweep to give a slot back.
+//     difference for start-path listings. A start queues only when the global
+//     bound is full (so maxTotal-maxSweep starts already hold slots); the
+//     sweep budget cannot fill the bound on its own, and dispatchLocked grants
+//     start waiters first, so a queued sweep cannot overtake a start.
 //
 // Waiters are granted start-first. A sweep caller queues when saturated (its
 // provider work is still wanted, just later); the stale-grace background
@@ -231,10 +234,15 @@ func (l *providerListingLimiter) dispatchLocked() {
 // acquireListing takes a provider-listing slot for this resolver. A wait that
 // ends without a slot (the caller's listing budget or context expired) is a
 // listing the provider never answered, so it is reported as the retryable
-// provider-unavailable condition rather than as an empty answer.
+// provider-unavailable condition rather than as an empty answer. A caller that
+// was canceled is not the provider's state, so its bare cancellation passes
+// through.
 func (r *Resolver) acquireListing(ctx context.Context, start bool) (*listingPermit, error) {
 	permit, err := r.listings.acquire(ctx, start)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: provider listing capacity wait did not finish: %w", ErrProviderUnavailable, err)
 	}
 	return permit, nil

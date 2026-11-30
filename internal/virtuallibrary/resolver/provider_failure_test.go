@@ -34,6 +34,37 @@ func TestGetCandidatesFreshProviderHTTPError(t *testing.T) {
 	}
 }
 
+// TestGetCandidatesFreshProviderStatusRejectedIsNotUnavailable proves a 4xx is
+// a request/configuration fault, not a provider outage: it stays a generic
+// error, gets no outage retry schedule, and does not poison the key, so the
+// next resolve reaches the provider again instead of failing fast.
+func TestGetCandidatesFreshProviderStatusRejectedIsNotUnavailable(t *testing.T) {
+	p := newCountingProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "addon key revoked", http.StatusForbidden)
+	})
+	r := New(testConfig(p))
+
+	_, _, _, err := r.GetCandidatesFresh(context.Background(), "virtual://movie/tt1")
+	if err == nil {
+		t.Fatal("GetCandidatesFresh = nil, want the provider 403 error")
+	}
+	if !strings.Contains(err.Error(), "403") {
+		t.Fatalf("error = %v, want it to name the provider status", err)
+	}
+	if errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("error = %v, want a generic error, not ErrProviderUnavailable", err)
+	}
+
+	// The key must stay fetchable: a 4xx is not an outage, so the retry path
+	// must reach the provider again rather than fail fast on the backoff.
+	if _, _, _, err := r.GetCandidatesFresh(context.Background(), "virtual://movie/tt1"); errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("repeat error = %v, want the key not poisoned by the 4xx", err)
+	}
+	if got := p.requests(); got != 2 {
+		t.Fatalf("provider requests = %d, want 2 (a 4xx must not enter the outage backoff)", got)
+	}
+}
+
 // TestGetCandidatesFreshMalformedPayload proves an undecodable body is an
 // error, so callers cannot mistake a broken provider for "no sources".
 func TestGetCandidatesFreshMalformedPayload(t *testing.T) {

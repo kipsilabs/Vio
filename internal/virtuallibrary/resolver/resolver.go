@@ -41,6 +41,13 @@ import (
 // with backoff instead of rotating the release or returning a permanent error.
 var ErrProviderUnavailable = errors.New("virtual playback provider unavailable")
 
+// errProviderStatusRejected marks a provider answer with a non-200 status that
+// is not a transient outage (a 4xx other than 429, or an unexpected 3xx). The
+// request reached the provider and it refused it, which is a configuration or
+// request fault: it stays a generic error and must not enter the outage
+// backoff that blackholes the cache key.
+var errProviderStatusRejected = errors.New("streaming provider rejected the listing request")
+
 // ErrTMDBExternalIDLookupFailed marks a TMDB external-id lookup that failed for
 // an availability reason (HTTP 5xx, timeout, decode error) rather than because
 // the title genuinely has no IMDb id. Callers must treat it as retryable and
@@ -319,11 +326,17 @@ func (r *Resolver) SetCandidateEnricher(enricher CandidateEnricher) {
 }
 
 // SetLogger installs the logger (nil disables logging; provider URLs are
-// never logged).
+// never logged). It also emits the provider-listing bound once, at service
+// startup, so an operator can see the per-process concurrency ceiling.
 func (r *Resolver) SetLogger(logger *slog.Logger) {
 	r.mu.Lock()
 	r.logger = logger
 	r.mu.Unlock()
+	if logger != nil && r.listings != nil {
+		logger.Info("provider listing concurrency bound",
+			"max_total", r.listings.maxTotal,
+			"max_sweep", r.listings.maxSweep)
+	}
 }
 
 // SetRequestIDReader installs the request-id reader for provider-fetch
@@ -1347,13 +1360,15 @@ func (r *Resolver) getCandidatesRaw(ctx context.Context, virtualPath string, for
 	if acquireErr != nil {
 		return nil, mediaType, mediaID, acquireErr
 	}
+	// Release on return, not after the fetch: the enricher callback chain runs
+	// below and can panic, which would otherwise leak this slot.
+	defer permit.release()
 	candidates, err := r.fetchProviderCandidates(ctx, config, generation, cacheKey, mediaType, mediaID, fetchReason)
-	permit.release()
 	if err != nil {
 		if ctx.Err() == nil {
 			// A caller-canceled request is not the provider's state; recording
 			// it would blackhole this key against a healthy provider.
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 		}
 		return candidates, mediaType, mediaID, err
 	}
@@ -1551,7 +1566,7 @@ func (r *Resolver) joinFlight(ctx context.Context, cacheKey string, config Confi
 		_, err := r.fetchProviderCandidates(fetchCtx, config, generation, cacheKey, mediaType, mediaID, reason)
 		flight.err = err
 		if err != nil {
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 			r.debugLog("synchronous candidate fetch failed", cacheKey, 0)
 			return
 		}
@@ -1634,7 +1649,7 @@ func (r *Resolver) startRefreshLocked(cacheKey string, generation uint64, config
 		_, err := r.fetchProviderCandidates(ctx, config, generation, cacheKey, mediaType, mediaID, FetchReasonBackground)
 		flight.err = err
 		if err != nil {
-			r.recordProviderFailure(cacheKey)
+			r.recordListingFailure(cacheKey, err)
 			r.debugLog("background candidate refresh failed", cacheKey, 0)
 			return
 		}
@@ -1710,11 +1725,27 @@ func (r *Resolver) fetchProviderCandidates(ctx context.Context, config Config, g
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: request streaming provider failed", ErrProviderUnavailable)
+		if errors.Is(err, context.Canceled) {
+			// The caller went away, so this listing never reached an answer.
+			// That is not the provider's state: keep the bare cancellation
+			// instead of the retryable outage classification.
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: request streaming provider failed: %w", ErrProviderUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: streaming provider returned status %d", ErrProviderUnavailable, resp.StatusCode)
+		statusErr := fmt.Errorf("streaming provider returned status %d", resp.StatusCode)
+		if resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests {
+			// 5xx is a provider fault and 429 is a throttle, so both are
+			// transient: they get the outage retry schedule. Every other
+			// non-200 is a request/configuration fault — a bad request, a
+			// revoked addon key, or a wrong URL — and must stay a generic
+			// error that neither retries on that schedule nor blackholes the
+			// cache key.
+			return nil, fmt.Errorf("%w: %w", ErrProviderUnavailable, statusErr)
+		}
+		return nil, fmt.Errorf("%w: %w", errProviderStatusRejected, statusErr)
 	}
 	var payload stremioResponse
 	if err := decodeBoundedJSON(resp.Body, maxResponseBytes, &payload); err != nil {
@@ -1895,6 +1926,20 @@ func (r *Resolver) storeCandidateCache(key string, candidates []StreamCandidate,
 		sizeBytes:  size,
 	}
 	r.cacheBytes += size
+}
+
+// recordListingFailure applies the provider-failure backoff to a listing that
+// failed transiently. A caller cancellation and a provider's non-transient
+// rejection are not outages: recording them would blackhole the key for the
+// whole backoff window even though retrying can succeed.
+func (r *Resolver) recordListingFailure(cacheKey string, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, errProviderStatusRejected) {
+		return
+	}
+	r.recordProviderFailure(cacheKey)
 }
 
 // recordProviderFailure remembers that the provider listing for cacheKey

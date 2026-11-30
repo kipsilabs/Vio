@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,6 +28,113 @@ func (t *trackMax) enter() int32 {
 }
 
 func (t *trackMax) leave() { t.current.Add(-1) }
+
+// TestQueuedListingWaiterCancellationGrantsNoSlot pins the cancel-before-grant
+// branch of acquire: a waiter canceled while queued is removed, receives its
+// bare cancellation, and leaves no slot behind.
+func TestQueuedListingWaiterCancellationGrantsNoSlot(t *testing.T) {
+	l := newProviderListingLimiter(1)
+	held, ok := l.tryAcquire(false)
+	if !ok {
+		t.Fatal("could not occupy the only listing slot")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		permit *listingPermit
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		permit, err := l.acquire(ctx, false)
+		done <- result{permit: permit, err: err}
+	}()
+	waitFor(t, 2*time.Second, "the waiter to queue", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return len(l.waiters) == 1
+	})
+
+	cancel()
+
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("acquire error = %v, want the bare context cancellation", got.err)
+		}
+		if got.permit != nil {
+			t.Fatalf("acquire = %+v, want no permit for a canceled waiter", got.permit)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled waiter did not return")
+	}
+
+	l.mu.Lock()
+	waiters, active, activeSweep := len(l.waiters), l.active, l.activeSweep
+	l.mu.Unlock()
+	if waiters != 0 {
+		t.Fatalf("queued waiters = %d, want the canceled waiter removed", waiters)
+	}
+	if active != 1 || activeSweep != 1 {
+		t.Fatalf("active=%d activeSweep=%d, want only the held slot", active, activeSweep)
+	}
+
+	held.release()
+	l.mu.Lock()
+	active, activeSweep = l.active, l.activeSweep
+	l.mu.Unlock()
+	if active != 0 || activeSweep != 0 {
+		t.Fatalf("after release active=%d activeSweep=%d, want no leaked slot", active, activeSweep)
+	}
+}
+
+// TestCancelledWaiterLeavesNoSlotAcrossGrantRace exercises the other side of
+// the cancel/grant race: the dispatcher may grant the waiter between the select
+// observing ctx.Done and acquire re-taking the lock. The cancel happens before
+// the release, so whichever branch wins the acquire must return the bare
+// cancellation and return the slot exactly once, leaving nothing active or
+// queued.
+func TestCancelledWaiterLeavesNoSlotAcrossGrantRace(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		l := newProviderListingLimiter(1)
+		held, ok := l.tryAcquire(false)
+		if !ok {
+			t.Fatalf("iteration %d: could not occupy the only listing slot", i)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			permit, err := l.acquire(ctx, false)
+			if err == nil {
+				permit.release()
+			}
+			done <- err
+		}()
+		waitFor(t, 2*time.Second, "the waiter to queue", func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return len(l.waiters) == 1
+		})
+
+		// Cancel first, then free the slot. If the dispatcher grants the
+		// already-canceled waiter, acquire's ready branch must hand the slot
+		// back; otherwise the ctx.Done branch removes it.
+		cancel()
+		held.release()
+
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("iteration %d: acquire error = %v, want context.Canceled", i, err)
+		}
+
+		l.mu.Lock()
+		waiters, active, activeSweep := len(l.waiters), l.active, l.activeSweep
+		l.mu.Unlock()
+		if waiters != 0 || active != 0 || activeSweep != 0 {
+			t.Fatalf("iteration %d: waiters=%d active=%d activeSweep=%d, want no grant or leak", i, waiters, active, activeSweep)
+		}
+	}
+}
 
 // TestConcurrentSweepListingsStayWithinBound pins the measured incident's
 // fix: a burst of discovery listings is capped below the global bound, so the
