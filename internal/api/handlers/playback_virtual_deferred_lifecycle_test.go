@@ -2416,13 +2416,15 @@ func TestDeferredProbePublishBackpressureSkipsPush(t *testing.T) {
 	if live.VirtualProbeOutcome != probeOutcomeFailed {
 		t.Fatalf("publish-gate outcome = %q, want failed", live.VirtualProbeOutcome)
 	}
-	// The publish parked behind the full gate: the pending set carries it.
-	fx.handler.deferredPublishMu.Lock()
-	parked := len(fx.handler.deferredPublishPending)
-	fx.handler.deferredPublishMu.Unlock()
-	if parked != 1 {
-		t.Fatalf("parked publish entries = %d, want the shed session's notification parked", parked)
-	}
+	// The publish parked behind the full gate: the pending set carries it. The
+	// dispatcher wakes on the park signal and may be between its selection
+	// delete and the failed-claim repark when this assertion runs, so wait for
+	// the settled parked state instead of sampling that window as zero.
+	waitDeferredCondition(t, func() bool {
+		fx.handler.deferredPublishMu.Lock()
+		defer fx.handler.deferredPublishMu.Unlock()
+		return len(fx.handler.deferredPublishPending) == 1
+	}, "the shed session's notification to settle parked behind the saturated gate")
 }
 
 // TestDeferredProbeFailedPushScopedToNegotiatedSessions is the point-2
