@@ -4530,7 +4530,7 @@ func (h *PlaybackHandler) startPlannedPlaybackV3(r *http.Request, userID int, pr
 		legacyAudioTrackIndex = &index
 	}
 	h.enqueuePlaybackStartSideEffectsV3(r.Context(), session, effectiveFile, userID, profileID, legacyAudioTrackIndex)
-	h.prefetchSubtitlesV3(session.ID, effectiveFile, req, result)
+	h.prefetchSubtitlesV3(r.Context(), session.ID, effectiveFile, req, result)
 	h.enqueueRouteEventV3(playback.RouteEventRecordV3{RouteEventV3: playback.RouteEventV3{ProtocolVersion: playback.ProtocolV3, PlaybackAttemptID: req.PlaybackAttemptID, SessionID: session.ID, PlanID: result.Plan.PlanID, Event: playback.RouteEventPlanSelectedV3, AppliedQuirkIDs: appliedQuirkIDsV3(result.Plan), QuirkRegistryRevision: appliedQuirkRevisionV3(result.Plan), OutputContextID: req.ClientPlaybackContext.Output.OutputContextID}, UserID: userID, ProfileID: profileID, ClientName: clientInfo.Name, ClientVersion: clientInfo.Version, ClientBuild: clientInfo.Build, ClientChannel: clientInfo.Channel, ClientModel: req.ClientPlaybackContext.Device.Model})
 	return response, nil
 }
@@ -4619,17 +4619,21 @@ func (h *PlaybackHandler) enqueuePlaybackStartSideEffectsV3(ctx context.Context,
 // plays, and, for a client whose native embedded entry declares
 // literal_override_tags, the playing file's plain-text tracks, whose facts
 // the next plan or replan needs. The reads run detached and end with the
-// session.
-func (h *PlaybackHandler) prefetchSubtitlesV3(sessionID string, file *models.MediaFile, req playback.StartRequestV3, result playback.PlannerResultV3) {
-	if h.SubtitlePrefetch == nil || file == nil {
+// session. It then warms the playing source's subtitle index for the session's
+// first subtitle enable (see prefetchEmbeddedTextAtStartV3).
+func (h *PlaybackHandler) prefetchSubtitlesV3(ctx context.Context, sessionID string, file *models.MediaFile, req playback.StartRequestV3, result playback.PlannerResultV3) {
+	if file == nil {
 		return
 	}
-	h.SubtitlePrefetch.SessionStarted(keptsub.PrefetchRequest{
-		SessionID:         sessionID,
-		File:              file,
-		Language:          plannedSubtitleLanguageV3(file, result.SubtitleTrackIndex),
-		LearnOverrideTags: declaresLiteralOverrideTagsV3(req),
-	})
+	if h.SubtitlePrefetch != nil {
+		h.SubtitlePrefetch.SessionStarted(keptsub.PrefetchRequest{
+			SessionID:         sessionID,
+			File:              file,
+			Language:          plannedSubtitleLanguageV3(file, result.SubtitleTrackIndex),
+			LearnOverrideTags: declaresLiteralOverrideTagsV3(req),
+		})
+	}
+	h.prefetchEmbeddedTextAtStartV3(ctx, sessionID, file, req, result)
 }
 
 // plannedSubtitleLanguageV3 is the language of the sidecar or embedded

@@ -392,3 +392,19 @@ two jobs server-wide and at most eight tracks a job, skips a track another
 node is reading, remembers for an hour a track it couldn't read, and cancels
 a session's job when the session ends.
 
+A v3 start of a remux or transcode also warms the source's embedded-subtitle
+index ahead of the first enable
+(`playback.SubtitleCache.PrefetchEmbeddedTextAtStart`). It reads the first
+embedded text track's start window through the source and keeps it as a
+last-good window; that one read builds the file's index, which every track
+shares, so a later enable of any text track reads packets instead of indexing
+the file. It then keeps the file's text renditions through the same index
+(`WarmEmbeddedTextTracks`) with no batch extractor, so a track the index can't
+read is skipped rather than demuxing the source at a start. The warm is once
+per session, runs only after the attempt and transport have committed, takes
+warm slots without blocking, is bounded to two windows and three tracks, and
+skips while the relay is shedding client reads. It never changes the request
+path: a request that arrives before the warm settles reads the source inline
+exactly as before, and a warm that finds no capacity is dropped. Direct play,
+virtual sources (which have their own warm in the stream handler) and bitmap
+tracks are not warmed here.
