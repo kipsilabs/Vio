@@ -349,6 +349,96 @@ func MatchEmbeddedSubtitleTrack(requested models.SubtitleTrack, live []models.Su
 	return single(sameHI)
 }
 
+// MatchEmbeddedSubtitleTextTrack finds the unique live text track that can be
+// converted to the requested text output when the live inventory carries no
+// track of the requested extraction class. It is the cross-class fallback for a
+// row-vs-live drift: a catalog row that advertises `subrip` can be served by a
+// release that carries the same language as ASS, because both are text and both
+// extract through the WebVTT muxer for a .vtt URL. Bitmap codecs (PGS, DVD, DVB)
+// are never candidates: they carry no text for a text conversion, and a `.sup`
+// or burn-in response was minted for a different promise.
+//
+// Ordering mirrors MatchEmbeddedSubtitleTrack: a named request language is a
+// hard constraint (canonical form; `und`/empty never satisfies a named
+// request), then forced, then hearing-impaired, and only a single survivor is
+// served. Ambiguity or a language the live text tracks do not declare is a
+// miss, never a guess. The returned int is the live track's ordinal, the
+// ffmpeg `0:s:N` operand for the rotating source.
+func MatchEmbeddedSubtitleTextTrack(requested models.SubtitleTrack, live []models.SubtitleTrack) (liveOrdinal int, matched models.SubtitleTrack, ok bool) {
+	// The fallback crosses between text classes only. A bitmap request is
+	// asking for a different representation, so a text track cannot satisfy it
+	// even when the handler's muxer gate would reject it anyway.
+	if !isTextSubtitleV3(requested.Codec) || NeedsBurnIn(requested.Codec) || len(live) == 0 {
+		return 0, models.SubtitleTrack{}, false
+	}
+
+	type candidate struct {
+		ordinal int
+		track   models.SubtitleTrack
+	}
+	candidates := make([]candidate, 0, len(live))
+	for ordinal, track := range live {
+		if !isTextSubtitleV3(track.Codec) || NeedsBurnIn(track.Codec) {
+			continue
+		}
+		candidates = append(candidates, candidate{ordinal: ordinal, track: track})
+	}
+	if len(candidates) == 0 {
+		return 0, models.SubtitleTrack{}, false
+	}
+
+	filter := func(match func(models.SubtitleTrack) bool) []candidate {
+		out := make([]candidate, 0, len(candidates))
+		for _, c := range candidates {
+			if match(c.track) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	single := func(set []candidate) (int, models.SubtitleTrack, bool) {
+		if len(set) == 1 {
+			return set[0].ordinal, set[0].track, true
+		}
+		return 0, models.SubtitleTrack{}, false
+	}
+
+	// A named request language is a hard constraint, exactly as in the
+	// same-class matcher: `und` names no language, so it can never satisfy a
+	// request for one.
+	requestedLanguage := lang.Canonical(requested.Language)
+	if requestedLanguage != "" && requestedLanguage != langUndetermined {
+		sameLanguage := filter(func(t models.SubtitleTrack) bool {
+			return lang.Canonical(t.Language) == requestedLanguage
+		})
+		if len(sameLanguage) == 0 {
+			return 0, models.SubtitleTrack{}, false
+		}
+		if ordinal, track, unique := single(sameLanguage); unique {
+			return ordinal, track, true
+		}
+		candidates = sameLanguage
+	}
+	if len(candidates) == 1 {
+		return candidates[0].ordinal, candidates[0].track, true
+	}
+
+	sameForced := filter(func(t models.SubtitleTrack) bool { return t.Forced == requested.Forced })
+	if len(sameForced) == 0 {
+		return 0, models.SubtitleTrack{}, false
+	}
+	if ordinal, track, unique := single(sameForced); unique {
+		return ordinal, track, true
+	}
+	candidates = sameForced
+
+	sameHI := filter(func(t models.SubtitleTrack) bool { return t.HearingImpaired == requested.HearingImpaired })
+	if len(sameHI) == 0 {
+		return 0, models.SubtitleTrack{}, false
+	}
+	return single(sameHI)
+}
+
 // SubtitleExtractMuxer returns the ffmpeg output muxer an extraction of codec
 // would use, honoring an explicitly forced target format (currently only
 // "vtt"). The native stream handler uses it as the class-preservation gate for

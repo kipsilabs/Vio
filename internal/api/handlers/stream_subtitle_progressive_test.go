@@ -187,6 +187,89 @@ func TestWarmLayoutVerdictAnswersRetryablyNotReplanned(t *testing.T) {
 	}
 }
 
+// A live release that carries the planned language under a different text class
+// is a remappable drift, not a source failure. The catalog row advertises
+// subrip, the live relay input has no webvtt-class track at all, but the German
+// track is there as ASS: both classes extract through the WebVTT muxer for a
+// .vtt URL, so the page must be read from that ASS ordinal and converted, not
+// answered `subtitle_source_changed`/`subtitle_source_unavailable` forever.
+func TestVirtualCrossClassTextDriftRemapsAndServes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test helper is unix-only")
+	}
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "ffmpeg.args")
+	gate := filepath.Join(dir, "warm-gate")
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler, session, file, _ := newVirtualSubtitleWindowFixture(t, dir, warmArgsLogScript(argsLog, gate))
+	file.FileSize = 18 << 30
+	file.Duration = 7200
+	file.SubtitleTracks = []models.SubtitleTrack{{Index: 0, Codec: "subrip", Language: "de"}}
+	session.VirtualSubtitleTracks = file.SubtitleTracks
+	session.Position = 3600
+	// The live input exposes no webvtt-class track: the German track sits at
+	// ordinal 1 as ASS, between bitmap tracks.
+	writeSubtitleLayoutProbe(t, dir,
+		models.SubtitleTrack{Index: 0, Codec: "hdmv_pgs_subtitle", Language: "en"},
+		models.SubtitleTrack{Index: 1, Codec: "ass", Language: "de"},
+		models.SubtitleTrack{Index: 2, Codec: "hdmv_pgs_subtitle", Language: "fr"},
+	)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/subtitle?windowed=1&position=3600&duration=120", nil)
+	handler.streamEmbeddedSubtitle(rec, req, file, 0, session, true, "vtt")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page = %d %q, want the cross-class remap served", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() == 0 {
+		t.Fatal("the page produced no bytes")
+	}
+	// The extract maps the live ASS ordinal, not the plan's subrip ordinal 0,
+	// and still asks ffmpeg for WebVTT.
+	if got := countArgsMatching(t, argsLog, "-map 0:s:1", "-c:s webvtt"); got == 0 {
+		t.Fatalf("no extract mapped the live ASS ordinal as WebVTT")
+	}
+	if got := countArgsMatching(t, argsLog, "-map 0:s:0"); got != 0 {
+		t.Fatalf("extractions mapped the plan ordinal = %d, want the remapped live ordinal", got)
+	}
+}
+
+// The cross-class fallback must not turn a genuine miss into a serve. A live
+// layout that exposes the language only as PGS keeps the retryable 503 and
+// spawns no extraction.
+func TestVirtualCrossClassTextDriftStillRefusesABitmapOnlyLayout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test helper is unix-only")
+	}
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "ffmpeg.args")
+	handler, session, file, _ := newVirtualSubtitleWindowFixture(t, dir, pgsWindowStubScript(argsLog))
+	file.FileSize = 18 << 30
+	file.Duration = 7200
+	file.SubtitleTracks = []models.SubtitleTrack{{Index: 0, Codec: "subrip", Language: "de"}}
+	session.VirtualSubtitleTracks = file.SubtitleTracks
+	session.Position = 3600
+	writeSubtitleLayoutProbe(t, dir,
+		models.SubtitleTrack{Index: 0, Codec: "hdmv_pgs_subtitle", Language: "de"},
+		models.SubtitleTrack{Index: 1, Codec: "dvd_subtitle", Language: "de"},
+	)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/subtitle?windowed=1&position=3600&duration=120", nil)
+	handler.streamEmbeddedSubtitle(rec, req, file, 0, session, true, "vtt")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("bitmap-only page = %d %q, want the retryable 503", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"error":"subtitle_source_unavailable"`) {
+		t.Fatalf("body = %q, want the source-unavailable problem code", rec.Body.String())
+	}
+	if window, warm := ffmpegLogLines(t, argsLog); window != 0 || warm != 0 {
+		t.Fatalf("extractions = %d windowed, %d whole-track, want none", window, warm)
+	}
+}
+
 // A probe that fails (provider timeout, relay error) says nothing about the
 // release. It must not leave a rotation verdict behind: the next page is still
 // served, because a failed probe is not evidence about the bytes.
