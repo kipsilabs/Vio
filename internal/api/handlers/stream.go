@@ -5562,6 +5562,35 @@ func (h *StreamHandler) verifyVirtualSubtitleLayout(ctx context.Context, file *m
 		// selection that no longer exists — and they used to log identically.
 		classCount, classLanguages := playback.SubtitleLayoutClassInventory(requestedTrack.Codec, liveTracks)
 		if classCount == 0 {
+			// The requested class is absent, but a text track in the same
+			// language can be present under another text class: a catalog row
+			// that advertises `subrip` is routinely served a release carrying
+			// the same track as ASS. Text classes differ only in styling, and
+			// for a .vtt URL both extract through the WebVTT muxer, so the
+			// representation this request was minted for is still available.
+			// Remap onto that track instead of answering retryably forever:
+			// the measured viewer saw a 409/503 loop and never a cue.
+			if liveOrdinal, liveTrack, crossMatched := playback.MatchEmbeddedSubtitleTextTrack(requestedTrack, liveTracks); crossMatched {
+				// Same hard gate as the same-class remap below: the response
+				// shape was minted at plan time, so the live codec must still
+				// extract to WebVTT under this request's target format.
+				if playback.SubtitleExtractMuxer(liveTrack.Codec, opts.TargetFormat) == "webvtt" {
+					planOrdinal := opts.TrackIndex
+					opts.TrackIndex = liveOrdinal
+					opts.SourceCodec = liveTrack.Codec
+					slog.InfoContext(ctx, "virtual subtitle track remapped across text classes", "component", "api",
+						"plan_ordinal", planOrdinal,
+						"live_ordinal", liveOrdinal,
+						"plan_codec", requestedTrack.Codec,
+						"live_codec", liveTrack.Codec,
+						"language", liveTrack.Language)
+					return true, nil
+				}
+				slog.WarnContext(ctx, "virtual subtitle cross-class remap rejected: output muxer mismatch", "component", "api",
+					"plan_codec", requestedTrack.Codec,
+					"live_codec", liveTrack.Codec,
+					"target_format", opts.TargetFormat)
+			}
 			// A live inventory with no track of the requested extraction class
 			// is not evidence that the release rotated. A provider still
 			// warming its first bytes answers the probe with a partial stream
