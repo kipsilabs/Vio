@@ -4749,11 +4749,13 @@ func (h *StreamHandler) resolveWarmExtractLayout(warmCtx context.Context, file *
 		}
 		if errors.Is(validateErr, errSubtitleLayoutStillWarming) {
 			// The live inventory carries no track of this plan class at all.
-			// That is indeterminate, not a rotation and not a failure of the
-			// warm's own registration: a source still warming can omit the
-			// track from one probe and carry it on the next. Abandon without a
-			// commit, a layout miss, or the failure cooldown, exactly as the
-			// positive rotation above does; the next probe decides.
+			// A source still warming can omit the track from one probe and
+			// carry it on the next, so this is not a replan: record the verdict
+			// exactly as the positive rotation above does, so a page answers
+			// from it retryably (503, never 409) instead of probing again, and
+			// the next probe after the miss TTL decides. No commit and no
+			// failure cooldown, same as the rotation path.
+			h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now())
 			slog.WarnContext(context.Background(), "virtual subtitle warm abandoned: live layout has no track of the planned class yet",
 				"component", "api", "file_id", file.ID,
 				"plan_codec", track.Codec, "plan_language", track.Language)
