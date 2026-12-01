@@ -2914,3 +2914,62 @@ func TestVirtualProbeFailureWarmsSoRetryIsServed(t *testing.T) {
 		t.Fatalf("retry probed the source again: probes %d -> %d, want a committed-artifact hit", probesAfterWarm, got)
 	}
 }
+
+// A live layout probe that comes back with no track of the requested class at
+// all is the source still settling, not a rotation: the measured browser got
+// 409 subtitle_source_changed in 737 ms and was served on the same ordinal and
+// class 45 ms later. The request must answer the retryable 503 instead, leave
+// the layout-miss memo empty (a failure is not a verdict), and be served on the
+// retry.
+func TestVirtualSubtitleZeroClassLayoutIsRetryableNotRotation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test helper is unix-only")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "first-probe")
+	handler, session, file, virtualURI := newVirtualSubtitleWindowFixture(t, dir,
+		"#!/bin/sh\ncat <<'VTT'\n"+warmSubtitleVTT+"VTT\n")
+	// The first probe answers with no text track at all (only the bitmap
+	// class), as a warming source does; every later probe reports the fixture's
+	// text layout at the same ordinal.
+	writeExecutableScript(t, filepath.Join(dir, "ffprobe"),
+		"#!/bin/sh\n"+
+			"if [ ! -f '"+marker+"' ]; then : > '"+marker+"'; "+
+			"printf '%s' '{\"streams\":[{\"index\":0,\"codec_name\":\"pgs\",\"codec_type\":\"subtitle\"}]}'; exit 0; fi\n"+
+			"printf '%s' '{\"streams\":[{\"index\":0,\"codec_name\":\"subrip\",\"codec_type\":\"subtitle\",\"tags\":{}}]}'\n")
+
+	serve := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/subtitle?position=600&duration=120", nil)
+		handler.streamEmbeddedSubtitle(rec, req, file, 0, session, true)
+		return rec
+	}
+
+	first := serve()
+	if first.Code != http.StatusServiceUnavailable {
+		t.Fatalf("zero-class probe = %d %q, want the retryable 503", first.Code, first.Body.String())
+	}
+	if !strings.Contains(first.Body.String(), `"error":"subtitle_source_unavailable"`) {
+		t.Fatalf("zero-class probe body = %q, want subtitle_source_unavailable", first.Body.String())
+	}
+	if strings.Contains(first.Body.String(), "subtitle_source_changed") {
+		t.Fatalf("zero-class probe answered a rotation: %q", first.Body.String())
+	}
+	handler.virtualSubtitleLayoutMu.Lock()
+	misses := len(handler.virtualSubtitleLayoutMisses)
+	handler.virtualSubtitleLayoutMu.Unlock()
+	if misses != 0 {
+		t.Fatalf("layout misses memoized = %d, want 0: a probe that found nothing is not a rotation verdict", misses)
+	}
+
+	// The 503 starts the detached fill; its own probe reports the matching
+	// layout and commits the artifact, so the retry is served from it.
+	identity := virtualSubtitleCacheIdentity(file, virtualURI, 0)
+	waitForCommittedTextEntry(t, handler.SubtitleCache, identity, 0, "subrip")
+	handler.waitForBackgroundSubtitleWarms()
+
+	retry := serve()
+	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), "WEBVTT") {
+		t.Fatalf("retry after the warming probe = %d %q, want the committed artifact", retry.Code, retry.Body.String())
+	}
+}
