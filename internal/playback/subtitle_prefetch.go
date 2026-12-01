@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,185 @@ type SubtitlePrefetchWindow struct {
 // prefetch exists to cover the viewer's next page or two; anything wider is
 // the full-track warm's job (or the client's own window requests).
 const subtitlePrefetchMaxWindows = 2
+
+// embeddedStartPrefetchMaxTracks bounds how many embedded text tracks one
+// session start warms. The source index is one cache entry per file version
+// shared by every track, so the first track's read already builds it for the
+// rest; the remaining tracks only spare a later whole-track read of their
+// rendition.
+const embeddedStartPrefetchMaxTracks = 3
+
+const (
+	// subtitleStartPrefetchRemember is how long a session id counts as already
+	// warmed. A repeated start for a live session is answered from the same
+	// attempt within seconds; an hour keeps the guard meaningful across a slow
+	// client retry without pinning the entry for the session's whole runtime.
+	subtitleStartPrefetchRemember = time.Hour
+	// subtitleStartPrefetchMaxSessions caps the memory the guard can take.
+	// 4096 is far above the sessions that can start inside one remember window
+	// on a node that can still serve them.
+	subtitleStartPrefetchMaxSessions = 4096
+)
+
+// EmbeddedStartPrefetch describes the embedded text tracks of a playback
+// session that just started.
+type EmbeddedStartPrefetch struct {
+	SessionID string
+	InputPath string
+	// Tracks are the source's embedded text tracks in the order the session is
+	// most likely to fetch them; a bitmap track is skipped here regardless of
+	// its position. The first text track is the one whose first window is kept.
+	Tracks []EmbeddedSubtitleRef
+	// StartSeconds is the session's start position on the playback timeline,
+	// the playhead the first windowed request is anchored near.
+	StartSeconds float64
+	// FFmpegPath names the configured FFmpeg binary, used by the text warm.
+	FFmpegPath string
+	// Extract converts a window's packets; nil uses StreamExtractSubtitle.
+	Extract   SUPExtractFunc
+	RequestID string
+}
+
+// PrefetchEmbeddedTextAtStart warms a source's embedded-subtitle index when a
+// playback session starts, so the first subtitle enable doesn't build it
+// inline. On a remux or transcode that build costs seconds (HEAD plus scattered
+// Range reads through the container) while the FFmpeg conversion of the window
+// takes milliseconds; the viewer pays it because nothing read the index before
+// their click.
+//
+// The warm is deliberately small: the first text track's first window is read
+// through the index and kept as a last-good window, and the file's text
+// renditions are kept from the same index. One window read builds the index for
+// every track, because the index is one cache entry per file version, so a
+// later enable of any text track reads packets instead of indexing the file.
+//
+// It reuses the ordinary warm policy rather than adding a scheduler:
+//
+//   - A session warms once. A second start for the same session is a no-op,
+//     bounded by subtitleStartPrefetchMaxSessions and
+//     subtitleStartPrefetchRemember.
+//
+//   - The window goes through PrefetchWindowsInBackground, so it draws from
+//     warmSem without blocking, skips while the relay is shedding client reads,
+//     and is bounded by subtitlePrefetchMaxWindows.
+//
+//   - The rendition warm goes through WarmEmbeddedTextTracks in the same slot
+//     budget. It is passed no batch extractor: a track the index can't read is
+//     skipped here instead of demuxing the whole source at a session start.
+//
+// The request path is untouched. A request that arrives before the warm
+// settles reads the source inline exactly as it did before, and a warm that
+// finds no capacity is dropped; the next windowed miss re-attempts it. The
+// returned channel closes when the warm settles or is skipped.
+func (c *SubtitleCache) PrefetchEmbeddedTextAtStart(req EmbeddedStartPrefetch) <-chan struct{} {
+	done := make(chan struct{})
+	refs := embeddedStartTextTracks(req.Tracks)
+	if c == nil || c.source == nil || c.dir() == "" || req.InputPath == "" || len(refs) == 0 || !c.beginStartPrefetch(req.SessionID, time.Now()) {
+		close(done)
+		return done
+	}
+	extract := req.Extract
+	if extract == nil {
+		extract = StreamExtractSubtitle
+	}
+	windows := embeddedStartWindows(refs[0].Codec, req.StartSeconds)
+	byOrdinal := make(map[int]*EmbeddedSubtitleRef, len(refs))
+	codecs := make([]string, 0, refs[len(refs)-1].Ordinal+1)
+	for i := range refs {
+		ref := &refs[i]
+		byOrdinal[ref.Ordinal] = ref
+		for len(codecs) <= ref.Ordinal {
+			codecs = append(codecs, "")
+		}
+		codecs[ref.Ordinal] = ref.Codec
+	}
+	textTracks := TextSubtitleTracks(codecs)
+	go func() {
+		defer close(done)
+		// The window first: it is the read the first enable repeats, and it
+		// builds the index the rendition warm below reuses.
+		<-c.PrefetchWindowsInBackground(embeddedStartWindowOpts(req, refs[0]), windows, extract, req.RequestID)
+		<-c.WarmEmbeddedTextTracks(req.InputPath, textTracks, func(ordinal int) *EmbeddedSubtitleRef {
+			return byOrdinal[ordinal]
+		}, nil, req.FFmpegPath)
+	}()
+	return done
+}
+
+// embeddedStartTextTracks keeps the embedded text tracks a start may warm, in
+// order, bounded to embeddedStartPrefetchMaxTracks. A bitmap track keeps its
+// own progressive page path and is never warmed here.
+func embeddedStartTextTracks(tracks []EmbeddedSubtitleRef) []EmbeddedSubtitleRef {
+	out := make([]EmbeddedSubtitleRef, 0, min(len(tracks), embeddedStartPrefetchMaxTracks))
+	for _, track := range tracks {
+		if strings.TrimSpace(track.Codec) == "" || NeedsBurnIn(track.Codec) {
+			continue
+		}
+		out = append(out, track)
+		if len(out) == embeddedStartPrefetchMaxTracks {
+			break
+		}
+	}
+	return out
+}
+
+// embeddedStartWindows returns the request-grid windows the first enables of a
+// text track will ask for: the cell containing the start position and the next
+// cell. It mirrors the client's grid (see SubtitleRequestGridFor) so the kept
+// window is the range a later request computes.
+func embeddedStartWindows(codec string, position float64) []SubtitlePrefetchWindow {
+	grid := SubtitleRequestGridFor(codec)
+	start := grid.Start(position)
+	windows := make([]SubtitlePrefetchWindow, 0, subtitlePrefetchMaxWindows)
+	for i := 0; i < subtitlePrefetchMaxWindows; i++ {
+		windows = append(windows, SubtitlePrefetchWindow{
+			StartSeconds:    start + float64(i)*grid.CellSeconds,
+			DurationSeconds: grid.PageSeconds,
+		})
+	}
+	return windows
+}
+
+// embeddedStartWindowOpts builds the window options a serve of track would use,
+// so the prefetch key is the key that serve computes.
+func embeddedStartWindowOpts(req EmbeddedStartPrefetch, track EmbeddedSubtitleRef) StreamExtractOpts {
+	return StreamExtractOpts{
+		InputPath:   req.InputPath,
+		TrackIndex:  track.Ordinal,
+		SourceCodec: track.Codec,
+		Embedded:    &track,
+		FFmpegPath:  req.FFmpegPath,
+	}
+}
+
+// beginStartPrefetch records that sessionID asked for its start-time warm and
+// reports whether this call owns it. A session is remembered for
+// subtitleStartPrefetchRemember.
+func (c *SubtitleCache) beginStartPrefetch(sessionID string, now time.Time) bool {
+	if c == nil || sessionID == "" {
+		return false
+	}
+	c.startPrefetchMu.Lock()
+	defer c.startPrefetchMu.Unlock()
+	if c.startPrefetches == nil {
+		c.startPrefetches = make(map[string]time.Time)
+	}
+	if at, ok := c.startPrefetches[sessionID]; ok && now.Sub(at) < subtitleStartPrefetchRemember {
+		return false
+	}
+	if len(c.startPrefetches) >= subtitleStartPrefetchMaxSessions {
+		for id, at := range c.startPrefetches {
+			if now.Sub(at) >= subtitleStartPrefetchRemember {
+				delete(c.startPrefetches, id)
+			}
+		}
+		if len(c.startPrefetches) >= subtitleStartPrefetchMaxSessions {
+			clear(c.startPrefetches)
+		}
+	}
+	c.startPrefetches[sessionID] = now
+	return true
+}
 
 // PrefetchWindowsInBackground fills the bounded window cache for the windows a
 // mid-file playhead is about to need, using the ordinary windowed extract path.
