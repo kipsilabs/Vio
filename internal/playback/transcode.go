@@ -4753,6 +4753,22 @@ func (s *TranscodeSession) IsRunning() bool {
 	return s.running
 }
 
+// processCanceledBySession reports whether the last process exit came from this
+// session stopping its own ffmpeg — a decode-verdict reap, a restart, or a
+// close — rather than from a crash. The exit monitor must not answer such an
+// exit as worker loss: confirming a decoder rejection reaps the generation as
+// the first step of the software-decode recovery, and tearing the playback
+// session down in the window before the replacement installs would deny the
+// recovery it just started.
+func (s *TranscodeSession) processCanceledBySession() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.processCanceled
+}
+
 // WaitError returns the error from the last ffmpeg process exit, or nil if
 // the process exited cleanly. A nil return means all output was written
 // successfully and segments should remain servable.
