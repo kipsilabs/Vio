@@ -4747,6 +4747,20 @@ func (h *StreamHandler) resolveWarmExtractLayout(warmCtx context.Context, file *
 			// same intentional abandonment as a canceled resolve.
 			return playback.ErrSubtitleWarmCanceled
 		}
+		if errors.Is(validateErr, errSubtitleLayoutStillWarming) {
+			// The live inventory carries no track of this plan class at all.
+			// A source still warming can omit the track from one probe and
+			// carry it on the next, so this is not a replan: record the verdict
+			// exactly as the positive rotation above does, so a page answers
+			// from it retryably (503, never 409) instead of probing again, and
+			// the next probe after the miss TTL decides. No commit and no
+			// failure cooldown, same as the rotation path.
+			h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now())
+			slog.WarnContext(context.Background(), "virtual subtitle warm abandoned: live layout has no track of the planned class yet",
+				"component", "api", "file_id", file.ID,
+				"plan_codec", track.Codec, "plan_language", track.Language)
+			return playback.ErrSubtitleWarmCanceled
+		}
 		// The live layout could not be established. Fail closed and let
 		// the cache handle it like any other warm failure, including its
 		// per-identity cooldown, rather than extract an unverified
@@ -5456,6 +5470,14 @@ func snapBitmapWindowToPage(opts *playback.StreamExtractOpts) (bool, float64, fl
 	return true, pageStart, pageEnd
 }
 
+// errSubtitleLayoutStillWarming marks a completed live-layout probe that found
+// no track of the requested extraction class at all. That is an indeterminate
+// layout, not a rotation verdict: a provider still settling into its first
+// bytes can omit the track from one probe and carry it on the next. It is
+// reported as a probe error so callers take the retryable 503 path, which also
+// starts the detached fill the retry then reads.
+var errSubtitleLayoutStillWarming = errors.New("live subtitle layout has no track of the requested class")
+
 // verifyVirtualSubtitleLayout probes the live relay input once and, when its
 // subtitle layout drifted from the layout this request's ordinal was resolved
 // against (expected), re-maps the extract options onto a same-class live track.
@@ -5467,9 +5489,11 @@ func snapBitmapWindowToPage(opts *playback.StreamExtractOpts) (bool, float64, fl
 // headers commit. A non-nil probeErr means the live layout could not be
 // established: the caller must fail closed for every codec, because serving the
 // plan ordinal unverified can emit the wrong release's track and a
-// same-ordinal rotation never trips the post-spawn map net. Virtual inputs are
-// request-local probe state; the session's published evidence is never
-// rewritten.
+// same-ordinal rotation never trips the post-spawn map net. A probe that found
+// no track of the requested class is reported the same way (see
+// errSubtitleLayoutStillWarming): the layout is indeterminate, not rotated.
+// Virtual inputs are request-local probe state; the session's published
+// evidence is never rewritten.
 func (h *StreamHandler) verifyVirtualSubtitleLayout(ctx context.Context, file *models.MediaFile, requestedTrack models.SubtitleTrack, expected []models.SubtitleTrack, opts *playback.StreamExtractOpts) (bool, error) {
 	if opts == nil || strings.TrimSpace(opts.InputPath) == "" {
 		return true, nil
@@ -5537,6 +5561,24 @@ func (h *StreamHandler) verifyVirtualSubtitleLayout(ctx context.Context, file *m
 		// are different problems — one is a rotated layout, the other is a
 		// selection that no longer exists — and they used to log identically.
 		classCount, classLanguages := playback.SubtitleLayoutClassInventory(requestedTrack.Codec, liveTracks)
+		if classCount == 0 {
+			// A live inventory with no track of the requested extraction class
+			// is not evidence that the release rotated. A provider still
+			// warming its first bytes answers the probe with a partial stream
+			// list: the measured browser got 409 subtitle_source_changed in
+			// 737 ms and was served on the same ordinal and class 45 ms later.
+			// Report the probe-failure shape instead, so the caller answers the
+			// retryable 503 and starts the detached fill the retry reads. The
+			// 409 stays for a positive rotation — the class is present but the
+			// ordinal no longer carries it — which is what keeps an unchanged
+			// replay from looping.
+			slog.WarnContext(ctx, "virtual subtitle layout probe found no track of the requested class; treating the layout as still warming", "component", "api",
+				"requested_codec", requestedTrack.Codec,
+				"requested_language", requestedTrack.Language,
+				"requested_muxer_class", playback.SubtitleLayoutClass(requestedTrack.Codec),
+				"live_subtitle_count", len(liveTracks))
+			return true, errSubtitleLayoutStillWarming
+		}
 		slog.WarnContext(ctx, "virtual subtitle layout rotated without a usable match", "component", "api",
 			"requested_codec", requestedTrack.Codec,
 			"requested_language", requestedTrack.Language,

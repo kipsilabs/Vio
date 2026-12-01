@@ -904,9 +904,11 @@ func (h *PersonalDataHandler) HistoryCards(ctx context.Context, viewer SectionVi
 
 // HistoryPageCards keeps only the newest visible watch of each display card.
 // Witnesses are selected across the whole group, not just the bounded raw
-// page, so older repeats on later pages cannot emit that card again.
+// page, so older repeats on later pages cannot emit that card again. The card
+// sits on the witness's own row, which need not be the card's first row on
+// the page: a completed play wins a same-second tie it can sort after.
 func (h *PersonalDataHandler) HistoryPageCards(ctx context.Context, viewer SectionViewer, entries []userstore.WatchHistoryEntry) ([]HistoryCardView, error) {
-	display, err := catalog.ResolveHistoryDisplayEntries(ctx, entries, h.episodeRepo)
+	display, err := catalog.ResolveHistoryDisplayRows(ctx, entries, h.episodeRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -1164,7 +1166,7 @@ func resolveItemsByIDs(h *PersonalDataHandler, ctx context.Context, viewer Perso
 					resp := itemListResponse{
 						ContentID:  ep.ContentID,
 						Type:       "episode",
-						Title:      ep.Title,
+						Title:      ep.DisplayTitle(),
 						RatingIMDB: ep.RatingIMDB,
 						Overview:   ep.Overview,
 					}

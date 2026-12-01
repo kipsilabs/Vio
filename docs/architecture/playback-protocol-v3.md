@@ -1320,6 +1320,28 @@ seek fix. Starting at the next keyframe instead would skip past the requested
 position, which is worse for the viewer than a short rewind. The pre-roll is
 therefore kept.
 
+### Encoded transcode starts in the tail
+
+A stored duration can run past the video: a subtitle track or a bad duration tag
+stretches the container. The synthetic VOD playlist of an encoded transcode
+lists segments up to that duration, so a resume saved at the end of the video
+can land in the tail, and FFmpeg started there writes a segment with no media. A
+player whose first segment has no samples cannot prepare (ExoPlayer stops with a
+parser error).
+
+So before the plan is returned, a start within 60 s of the stored duration's end
+probes the file's last video keyframe (`playback.ResolveTranscodeStart`). Every
+earlier start reads nothing: the stored metadata keeps no per-stream video
+length, and media often lives on network storage. ffprobe lists the video
+packets from a seek to the later of the stored duration and the requested start,
+and when those hold no keyframe, from 10, 30 and then 120 s before that point,
+since MPEG-TS seeks forward. When the start's segment begins after that
+keyframe, the plan starts at the segment that holds it, because an MPEG-TS
+transcode started after the last keyframe writes no video. A probe that fails,
+finds no video, or has no stored duration keeps the requested start, and so does
+a start more than 60 s before the stored end of a file whose tail is longer. The
+Jellyfin-compatible start path does not probe.
+
 ### `source.duration_seconds`
 
 The media's full runtime, and nothing else. Specifically:

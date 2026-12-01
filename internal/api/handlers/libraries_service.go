@@ -495,7 +495,7 @@ func (h *LibraryHandler) ListMetadataMatchQueues(ctx context.Context) ([]Metadat
 	}
 	folders, err := h.folderRepo.List(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to list libraries", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list libraries", "component", "api", "error", err)
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queues")
 	}
 	folderIDs := make([]int, 0, len(folders))
@@ -506,7 +506,7 @@ func (h *LibraryHandler) ListMetadataMatchQueues(ctx context.Context) ([]Metadat
 	}
 	statuses, err := h.metadataMatchQueueStatuses(ctx, folderIDs)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to load queue statuses", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to load queue statuses", "component", "api", "error", err)
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load metadata matcher queues")
 	}
 	resp := make([]MetadataMatchQueueStatusView, 0, len(folderIDs))
@@ -1012,7 +1012,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 
 	var total int
 	if err := h.pool.QueryRow(ctx, countSQL, filterArgs...).Scan(&total); err != nil {
-		slog.ErrorContext(ctx, "counting unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "counting unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to count unmatched items")
 	}
 
@@ -1037,7 +1037,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 
 	rows, err := h.pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
-		slog.ErrorContext(ctx, "listing unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "listing unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to list unmatched items")
 	}
 	defer rows.Close()
@@ -1052,7 +1052,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		slog.ErrorContext(ctx, "iterating unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "iterating unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to iterate items")
 	}
 	return items, total, nil
@@ -1280,7 +1280,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	}
 	status, err := h.metadataMatchQueueStatus(ctx, id)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to load queue status", "component", "api", "library_id", id, "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to load queue status", "component", "api", "library_id", id, "error", err)
 		return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to load metadata matcher queue")
 	}
 	resp := MetadataMatchQueueDetailView{
@@ -1294,7 +1294,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.MovieMatchQueueRepo != nil {
 		movies, total, err := h.MovieMatchQueueRepo.ListByFolder(ctx, id, limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list movie queue", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list movie queue", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queue")
 		}
 		resp.MovieTotal = total
@@ -1321,7 +1321,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.SeriesMatchQueueRepo != nil {
 		series, total, err := h.SeriesMatchQueueRepo.ListByFolder(ctx, id, limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list series queue", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list series queue", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queue")
 		}
 		resp.SeriesTotal = total
@@ -1347,7 +1347,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.RawMatchBacklogRepo != nil {
 		rawFiles, total, err := h.RawMatchBacklogRepo.ListUnmatchedMatchBacklogByFolder(ctx, id, h.rawMatchBacklogMode(), limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list raw backlog", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list raw backlog", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher backlog")
 		}
 		resp.RawFileTotal = total

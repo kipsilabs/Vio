@@ -104,6 +104,8 @@ func BuildNotificationDisplay(row DeliveryRow) NotificationDisplay {
 		} else if row.SeriesID != nil && *row.SeriesID != "" {
 			display.URL = "/item/" + *row.SeriesID
 		}
+	case DeliveryTypeIssueResolved, DeliveryTypeIssueDismissed, DeliveryTypeIssueReply:
+		display = issueDisplay(row, display)
 	case DeliveryTypeWebhookAutoDisabled:
 		display.Category = "webhook_auto_disabled"
 		display.Title = "A webhook stopped working"

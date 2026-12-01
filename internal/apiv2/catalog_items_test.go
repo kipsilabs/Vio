@@ -445,7 +445,10 @@ func TestDetailPreplayDiscovery(t *testing.T) {
 			{name: "failure", mediaType: "movie", path: "virtual://movie/tt0113277", discoverErr: errors.New("provider failed"), wantCalls: 1, wantReads: 1, wantFileID: "120"},
 			{name: "timeout", mediaType: "episode", path: "virtual://series/tt123/1/2", discoverErr: context.DeadlineExceeded, wantCalls: 1, wantReads: 1, wantFileID: "120"},
 			{name: "reload failure", mediaType: "movie", path: "virtual://movie/tt0113277", reloadErr: errors.New("reload failed"), wantCalls: 1, wantReads: 2, wantFileID: "120"},
-			{name: "denied", mediaType: "movie", path: "virtual://movie/tt0113277", denied: true, wantReads: 1},
+			// Denial answers as not-found, which the library fallback cannot
+			// tell from "not presentable under library_id", so it reads once
+			// more without the presentation library before answering.
+			{name: "denied", mediaType: "movie", path: "virtual://movie/tt0113277", denied: true, wantReads: 2},
 		} {
 			t.Run(endpoint+"/"+test.name, func(t *testing.T) {
 				deps, base := catalogDeps(t)

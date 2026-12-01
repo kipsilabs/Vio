@@ -2089,6 +2089,21 @@ func main() {
 		// supervisor through the host's exit watcher so they restart with
 		// backoff instead of waiting for the next lazy RPC.
 		pluginHost.SetExitHandler(pluginService.HandleResidentExit)
+		// A request router plugin installed again has a new installation id;
+		// its request servers follow it. Registering runs this once at startup,
+		// which also rebinds servers orphaned before this hook existed, and a
+		// failed rebind is retried on later lifecycle polls.
+		requestServers := mediarequests.NewRepository(deps.DB, deps.SecretCipher)
+		pluginService.AddRetryableLifecycleHook(appCtx, "request server rebind", func(ctx context.Context) error {
+			rebound, err := requestServers.RebindOrphanedIntegrations(ctx)
+			if err != nil {
+				return err
+			}
+			if len(rebound) > 0 {
+				slog.InfoContext(ctx, "rebound request servers to their reinstalled plugin", "component", "app", "integration_ids", rebound)
+			}
+			return nil
+		})
 		if watchProviderRegistry != nil {
 			reloadWatchProviders := func(ctx context.Context) {
 				if err := reloadWatchSyncPluginProviders(ctx, watchProviderRegistry, installationStore, pluginService, watchProviderRepo, watchProviderRepo); err != nil {
@@ -2625,6 +2640,7 @@ func main() {
 				deps.FolderRepo,
 				deps.FileRepo,
 			)
+			itemRefreshResolver.SetResetGuard(metadataService.CheckChildReset)
 			libraryRefreshExecutor = adminjob.NewLibraryRefreshExecutor(
 				adminjob.NewPGLibraryRefreshItemLister(deps.DB),
 				deps.FolderRepo,
@@ -3321,6 +3337,14 @@ func main() {
 		libraryItemRepo := catalog.NewLibraryItemRepository(deps.DB)
 		collectionService := catalog.NewLibraryCollectionService(collectionRepo, collItemRepo, libraryItemRepo, nil)
 		discoverAdapter := wireCollectionTMDB(collectionService, tmdbClient)
+		// One client holds the server's MDBList key for list search, the
+		// admin's own lists, and private lists the public feed refuses.
+		// The router hands it to the collection service as MDBListAPI.
+		deps.MDBListClient = mdblist.NewClient(cfg.MDBListAPIKey, nil)
+		mdblistForReload := deps.MDBListClient
+		configWatcher.OnChange(func(_, updated *config.Config) {
+			mdblistForReload.SetAPIKey(updated.MDBListAPIKey)
+		})
 		deps.CollectionService = collectionService
 		collectionSyncScheduler = catalog.NewCollectionSyncScheduler(collectionRepo, collectionService, slog.Default())
 
@@ -3481,14 +3505,14 @@ func main() {
 			// here; the router gives it its generator.
 			deps.PersonalCollectionCollages = catalog.NewPersonalCollectionCollages(deps.DB, nil)
 			userSync.Collages = deps.PersonalCollectionCollages
+			// A personal collection reads a private MDBList list with its
+			// owner profile's own MDBList connection, never the server key.
+			if watchProviderService != nil {
+				userSync.MDBList = watchProviderService.MDBListProfileLists()
+			}
 			userCollectionScheduler = usercollections.NewScheduler(deps.DB, userSync, slog.Default())
 			deps.UserCollectionSync = userSync
 			deps.UserCollectionScheduler = userCollectionScheduler
-			deps.MDBListClient = mdblist.NewClient(cfg.MDBListAPIKey, nil)
-			mdblistForReload := deps.MDBListClient
-			configWatcher.OnChange(func(_, updated *config.Config) {
-				mdblistForReload.SetAPIKey(updated.MDBListAPIKey)
-			})
 		}
 	}
 

@@ -349,7 +349,11 @@ func fetchMDBListJSONPage[T any](ctx context.Context, client *http.Client, listU
 	var page []T
 	if err := json.Unmarshal(body, &page); err != nil {
 		if msg := mdblistFeedError(body); msg != "" {
-			return nil, fmt.Errorf("mdblist: %s", msg)
+			// The private-list read that adopted this package's MDBList
+			// fallback (FetchMDBListEntries) recognizes the feed's refusal by
+			// this error type, so keep the text behind it rather than a bare
+			// formatted error.
+			return nil, &MDBListFeedError{Message: msg}
 		}
 		return nil, fmt.Errorf("parsing mdblist response: %w", err)
 	}

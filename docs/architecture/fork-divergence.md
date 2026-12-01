@@ -212,3 +212,42 @@ of why the surface is deferred rather than merged hunk by hunk.
 | #492 | On-demand virtual identity repair, off by default. |
 | #493 | Virtual probe bounds for detail reads and liveness checks. |
 | #495 | Copy-seek retry escalation between segment restarts. |
+
+## 2026-11-30 sync deferrals
+
+The 2026-11-30 sync merges upstream `bc17dc05` (198 commits) and keeps the
+deferred surfaces above. This window added upstream features whose backend
+landed in adopted packages while their HTTP and UI surface stayed with the
+deferred handler and v2 generation:
+
+- Media issues: `internal/issues`, the issue notifier, plugin trackers, the
+  issue worker and their migrations are adopted. No `/api/v2/issues*` route is
+  registered, nothing constructs the service, and `docs/issues-api.md`
+  describes an unrouted API until the handler layer is ported.
+- Episode order and custom seasons: the metadata renumber and refresh backend,
+  episode numbers, provider and file numbers, `unlisted`, and their migrations
+  are adopted. There are no episode-order or custom-seasons admin endpoints,
+  and the library API carries no `episode_order_provider` field.
+- Private MDBList profile lists and the admin MDBList list browser: adopted in
+  `internal/watchsync` and `internal/collectionutil`; their routes wait with
+  the same adoption.
+- Library collection episode cards: the handler field is absent; collections
+  work without the enrichment.
+
+Support code ported so adopted packages build against the fork's catalog
+generation:
+
+- `internal/catalog/upstream_sql_helpers.go`: `EpisodeNumberingSQL`,
+  `EpisodeProviderNumberSQL`, `SpanningFilesSQL`, `EpisodeNamedByFileSQL`.
+- `internal/catalog/episode_lookup_upstream.go`: `RefreshSeriesAirDates`,
+  `GetBySeriesAndFileNumber`, `GetBySeriesAndProviderNumber`.
+- `internal/catalog/reattribute/move_pairs.go`, and
+  `CreateFolderInput.EpisodeOrderProvider` in `folder_repo.go`.
+- The fork's MDBList client is kept; upstream rewrote it for the
+  personal-collections stack. `mdblist.AccountList` and
+  `collectionutil.MDBListMaxEntries` are ported so the adopted watch-sync code
+  compiles.
+
+Reason: the fork's handler, catalog and v2 layers are one generation. Adopting
+upstream's new API surface means porting the handler layer onto upstream's item
+and collection reads first, which is the project the sections above describe.
