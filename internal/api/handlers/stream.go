@@ -166,6 +166,11 @@ type StreamHandler struct {
 	// release, so the monitor's release-confirmed signal can hand each off to
 	// its cached copy. See HandleVirtualReleaseConfirmed.
 	cacheWaiters virtualCacheHandoffRegistry
+	// virtualRelayPins reuses one relay registration per session binding
+	// generation for virtual subtitle extraction, so the embedded-subtitle
+	// index cache hits by construction instead of every click minting a new URL
+	// and opening the provider again. See attachSessionRelayPin.
+	virtualRelayPins virtualRelayPinRegistry
 	// RemoteStreamRelay pins the resolved provider URL to a loopback relay
 	// so ffmpeg reads through it with a stable IP.
 	RemoteStreamRelay *remotestream.Relay
@@ -3955,24 +3960,33 @@ func (h *StreamHandler) streamEmbeddedSubtitle(w http.ResponseWriter, r *http.Re
 	// through the relay so ffmpeg reads the real stream. Subtitle extraction
 	// spawns its own ffmpeg independent of the video pipeline, so it must
 	// resolve separately even though the transcode transport already did.
+	// A session-bound pin reuses the relay registration and its stable URL
+	// across subtitle requests for one candidate binding generation, which is
+	// what lets the embedded-subtitle index cache hit instead of opening the
+	// provider on every click. A pin miss, a moved binding, or a dead
+	// registration falls through to today's per-request resolve.
 	releaseInput := func() {}
 	virtualResolved := false
 	if isVirtualPlaybackFile(file) && hasVirtualMediaResolver(h) && h.RemoteStreamRelay != nil && session != nil {
-		resolved, cleanup, resolveErr := h.resolveVirtualInputURI(r.Context(), file, session.UserID, session.ProfileID, false)
-		if resolveErr != nil {
-			// The pinned source could not be resolved for this extract. Nothing
-			// about it is a verdict on the file — the provider or the relay may
-			// answer on the next attempt — so the refusal carries the same
-			// Retry-After the remux start failure does. Without it a client
-			// retries a 502 on its own few-second cadence.
-			w.Header().Set("Retry-After", strconv.Itoa(virtualServeResolveRetryAfterSeconds))
-			writeError(w, http.StatusBadGateway, subtitleSourceUnavailableErrorCode,
-				"Failed to resolve the virtual source for subtitle extraction; the video source is unchanged.")
-			return
+		if pinnedURL, pinnedRelease, ok := h.attachSessionRelayPin(r.Context(), session); ok {
+			opts.InputPath, releaseInput, virtualResolved = pinnedURL, pinnedRelease, true
+		} else {
+			resolved, cleanup, resolveErr := h.resolveVirtualInputURI(r.Context(), file, session.UserID, session.ProfileID, false)
+			if resolveErr != nil {
+				// The pinned source could not be resolved for this extract. Nothing
+				// about it is a verdict on the file — the provider or the relay may
+				// answer on the next attempt — so the refusal carries the same
+				// Retry-After the remux start failure does. Without it a client
+				// retries a 502 on its own few-second cadence.
+				w.Header().Set("Retry-After", strconv.Itoa(virtualServeResolveRetryAfterSeconds))
+				writeError(w, http.StatusBadGateway, subtitleSourceUnavailableErrorCode,
+					"Failed to resolve the virtual source for subtitle extraction; the video source is unchanged.")
+				return
+			}
+			opts.InputPath = resolved.URL
+			releaseInput = cleanup
+			virtualResolved = true
 		}
-		opts.InputPath = resolved.URL
-		releaseInput = cleanup
-		virtualResolved = true
 	}
 	// Read the release through the variable: the bounded fresh-source retry
 	// below replaces it with the retry registration's release.
