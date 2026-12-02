@@ -2,6 +2,7 @@ package sections
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -40,7 +41,14 @@ func ParseContinueType(config json.RawMessage) (ContinueType, error) {
 	var raw continueTypeConfig
 	if len(config) > 0 {
 		if err := json.Unmarshal(config, &raw); err != nil {
-			return ContinueTypeWatching, err
+			// Never repeat the rejected input: the decoder's text carries a
+			// character of it, and this error reaches API responses.
+			var typeErr *json.UnmarshalTypeError
+			if errors.As(err, &typeErr) && typeErr.Field != "" {
+				key, _, _ := strings.Cut(typeErr.Field, ".")
+				return ContinueTypeWatching, fmt.Errorf("%s has the wrong type", key)
+			}
+			return ContinueTypeWatching, errors.New("config is not valid")
 		}
 	}
 
