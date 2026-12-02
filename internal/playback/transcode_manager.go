@@ -1534,6 +1534,16 @@ func (m *TranscodeManager) MonitorLocalTranscodeExit(sessionID string, session *
 		if session.IsRunning() {
 			return
 		}
+		// The session stopped this process itself. A decode-verdict reap, a
+		// restart, or a close cancels the process context, so the exit looks like
+		// an error but is not worker loss. Reading the cancellation is the same
+		// distinction the manifest path makes (see processCanceled in transcode.go):
+		// reaping a rejected generation precedes the software-decode replacement,
+		// and tearing the playback session down while that replacement is still
+		// being prepared would answer the client's recovery with session_not_found.
+		if session.processCanceledBySession() {
+			return
+		}
 
 		// When ffmpeg exits cleanly (no error), the segments are fully written and
 		// should remain servable until the client stops the session. This is
