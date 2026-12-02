@@ -1,235 +1,304 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/remotestream"
 )
 
-// startPrefetchFakeEmbeddedSource records every index read the warm asks for
-// and fails it, which is the shape of a source whose index cannot be read: the
-// warm must stop, and the request path must still serve inline.
-type startPrefetchFakeEmbeddedSource struct {
+const virtualStartWarmVTT = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nwarmed\n"
+
+const virtualStartWarmASS = `[Script Info]
+ScriptType: v4.00+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,warmed
+`
+
+// startWarmCountingSource reads every window through the relay URL the handler
+// resolved, so an upstream request is the observable cost of a cold read. The
+// fake FFmpeg below ignores the bytes; the count is what the test asserts.
+type startWarmCountingSource struct {
 	mu      sync.Mutex
-	windows []string
-	whole   []string
+	windows int
 }
 
-func (f *startPrefetchFakeEmbeddedSource) WholeTrack(_ context.Context, path string, _ playback.EmbeddedSubtitleRef) (*playback.SubtitlePacketInput, error) {
-	f.mu.Lock()
-	f.whole = append(f.whole, path)
-	f.mu.Unlock()
-	return nil, errors.New("no readable index")
+func (s *startWarmCountingSource) Window(ctx context.Context, path string, _ playback.EmbeddedSubtitleRef, _, _ time.Duration) (*playback.SubtitlePacketInput, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", "bytes=0-3")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("relay window read: status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.windows++
+	s.mu.Unlock()
+	return &playback.SubtitlePacketInput{
+		Stream: func(context.Context) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(data)), nil
+		},
+		StreamFormat: "matroska",
+	}, nil
 }
 
-func (f *startPrefetchFakeEmbeddedSource) Window(_ context.Context, path string, _ playback.EmbeddedSubtitleRef, _, _ time.Duration) (*playback.SubtitlePacketInput, error) {
-	f.mu.Lock()
-	f.windows = append(f.windows, path)
-	f.mu.Unlock()
-	return nil, errors.New("no readable index")
+func (s *startWarmCountingSource) WholeTrack(context.Context, string, playback.EmbeddedSubtitleRef) (*playback.SubtitlePacketInput, error) {
+	return nil, errors.New("the start warm reads windows")
 }
 
-func (f *startPrefetchFakeEmbeddedSource) DemuxCopy(context.Context, string, playback.EmbeddedSubtitleRef) (playback.DemuxCopy, error) {
+func (s *startWarmCountingSource) DemuxCopy(context.Context, string, playback.EmbeddedSubtitleRef) (playback.DemuxCopy, error) {
 	return playback.DemuxCopy{}, errors.New("not kept")
 }
 
-func (f *startPrefetchFakeEmbeddedSource) KeepDemuxed(context.Context, string, playback.EmbeddedSubtitleRef, playback.DemuxCopy, int64, time.Time) error {
+func (s *startWarmCountingSource) KeepDemuxed(context.Context, string, playback.EmbeddedSubtitleRef, playback.DemuxCopy, int64, time.Time) error {
 	return errors.New("not kept")
 }
 
-func (f *startPrefetchFakeEmbeddedSource) reads() (windows, whole []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.windows...), append([]string(nil), f.whole...)
+func (s *startWarmCountingSource) windowReads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.windows
 }
 
-// newVirtualStartPrefetchFixture wires a handler with a running API-local
-// transport for a virtual session. The transport's relay URL is the stream the
-// start already resolved; the fixture's resolver fails loudly if the warm
-// tries to resolve the provider again.
-func newVirtualStartPrefetchFixture(t *testing.T) (*PlaybackHandler, *playback.SubtitleCache, *startPrefetchFakeEmbeddedSource, string, *models.MediaFile) {
+// writeStartWarmFFmpeg writes a stand-in FFmpeg that drains the packet pipe and
+// emits one cue. The build image has no FFmpeg, and the test is about the cache
+// and the relay, not about FFmpeg demuxing.
+func writeStartWarmFFmpeg(t *testing.T) string {
 	t.Helper()
-	const sessionID = "virtual-start-prefetch-session"
-	const relayURL = "http://127.0.0.1:37373/source/token/stream"
+	path := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\ncat >/dev/null\ncase \" $* \" in\n*' -f ass '*) cat <<'SUBTITLE_EOF'\n" + virtualStartWarmASS + "SUBTITLE_EOF\n;;\n*) cat <<'SUBTITLE_EOF'\n" + virtualStartWarmVTT + "SUBTITLE_EOF\n;;\nesac\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stand-in ffmpeg: %v", err)
+	}
+	return path
+}
+
+type virtualStartWarmFixture struct {
+	handler       *PlaybackHandler
+	cache         *playback.SubtitleCache
+	source        *startWarmCountingSource
+	session       *playback.Session
+	file          *models.MediaFile
+	relayURL      string
+	upstreamOpens *atomic.Int64
+	resolverCalls *atomic.Int64
+	probeCalls    *atomic.Int64
+}
+
+// newVirtualStartWarmFixture starts a virtual session whose provider URL is a
+// fake upstream behind the real relay. The upstream counts every range open,
+// and the relay registration is held by the test so the warm's resolve and a
+// later serve both land on the same content-key entry.
+func newVirtualStartWarmFixture(t *testing.T) *virtualStartWarmFixture {
+	t.Helper()
+	var upstreamOpens atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamOpens.Add(1)
+		http.ServeContent(w, r, "release.mkv", time.Time{}, bytes.NewReader(bytes.Repeat([]byte("media"), 64)))
+	}))
+	t.Cleanup(upstream.Close)
+
+	relay := remotestream.NewRelay()
+	t.Cleanup(func() { _ = relay.Close(context.Background()) })
+	relayURL, releaseRelay, err := relay.RegisterInsecure(context.Background(), upstream.URL)
+	if err != nil {
+		t.Fatalf("register fake upstream: %v", err)
+	}
+	t.Cleanup(releaseRelay)
 
 	cacheDir := t.TempDir()
 	cache := playback.NewSubtitleCache(func() string { return cacheDir })
-	src := &startPrefetchFakeEmbeddedSource{}
-	cache.SetEmbeddedSource(src)
+	source := &startWarmCountingSource{}
+	cache.SetEmbeddedSource(source)
 
-	sessions := playback.NewSessionManager(0, 0)
-	sessions.RegisterReconstructed(&playback.Session{
-		ID:               sessionID,
+	session := &playback.Session{
+		ID:               "virtual-start-warm-session",
 		UserID:           1,
+		ProfileID:        "profile-1",
 		MediaFileID:      42,
 		PlayMethod:       playback.PlayTranscode,
 		VirtualSourceURI: "virtual://series/tmdb/259140/1/3?result=candidate",
-	})
+	}
+	sessions := playback.NewSessionManager(0, 0)
+	sessions.RegisterReconstructed(session)
+
 	handler := NewPlaybackHandler(sessions)
 	handler.SubtitleCache = cache
+	handler.RemoteStreamRelay = relay
+	handler.AllowPrivateStreams = func(int) bool { return true }
 	handler.PlaybackConfig = func() config.PlaybackConfig {
-		return config.PlaybackConfig{FFmpegPath: "false"}
+		return config.PlaybackConfig{FFmpegPath: writeStartWarmFFmpeg(t)}
 	}
-	handler.VirtualPlaybackResolver = VirtualPlaybackResolverFunc(func(context.Context, string, int, string, int) (string, error) {
-		t.Error("the virtual start warm resolved the provider again")
-		return "", errors.New("provider resolution must not run")
+	var resolverCalls, probeCalls atomic.Int64
+	handler.VirtualMediaResolver = VirtualMediaResolverFunc(func(context.Context, string, int, int, string) (string, error) {
+		resolverCalls.Add(1)
+		return upstream.URL, nil
 	})
-
-	ts, err := playback.NewReadyTranscodeSessionForTesting(t.TempDir(), playback.TranscodeOpts{
-		SessionID: sessionID,
-		InputPath: relayURL,
-	})
-	if err != nil {
-		t.Fatalf("create running transport session: %v", err)
+	handler.SubtitleLayoutProbe = func(context.Context, string, string, time.Duration) ([]models.SubtitleTrack, error) {
+		probeCalls.Add(1)
+		return []models.SubtitleTrack{
+			{Index: 0, Codec: "ass", Language: "eng"},
+			{Index: 1, Codec: "subrip", Language: "fra"},
+			// A bitmap track is advertised too: the warm must leave it to its
+			// own page path.
+			{Index: 2, Codec: "hdmv_pgs_subtitle", Language: "deu"},
+		}, nil
 	}
-	handler.tm.RegisterTranscodeSession(sessionID, ts)
 
 	file := &models.MediaFile{
-		ID:       42,
-		FilePath: "virtual://series/tmdb/259140/1/3?result=candidate",
-		SubtitleTracks: []models.SubtitleTrack{{
-			Index:    10,
-			Language: "en",
-			Codec:    "ass",
-		}},
+		ID:                         42,
+		FilePath:                   session.VirtualSourceURI,
+		VirtualOwnerInstallationID: 7,
+		SubtitleTracks: []models.SubtitleTrack{
+			{Index: 0, Codec: "ass", Language: "eng"},
+			{Index: 1, Codec: "subrip", Language: "fra"},
+			{Index: 2, Codec: "hdmv_pgs_subtitle", Language: "deu"},
+		},
 	}
-	return handler, cache, src, relayURL, file
+	return &virtualStartWarmFixture{
+		handler:       handler,
+		cache:         cache,
+		source:        source,
+		session:       session,
+		file:          file,
+		relayURL:      relayURL,
+		upstreamOpens: &upstreamOpens,
+		resolverCalls: &resolverCalls,
+		probeCalls:    &probeCalls,
+	}
 }
 
-func virtualStartPrefetchResult() playback.PlannerResultV3 {
+func virtualStartWarmResult() playback.PlannerResultV3 {
 	return playback.PlannerResultV3{
 		Plan:               &playback.PlanV3{},
 		PlayMethod:         playback.PlayTranscode,
-		SubtitleTrackIndex: 0,
+		SubtitleTrackIndex: -1,
 	}
 }
 
-// A virtual start warms the stream its API-local transport already reads,
-// without resolving the provider, and only once for the session.
-func TestVirtualStartPrefetchesResolvedTransportOnce(t *testing.T) {
-	handler, _, src, relayURL, file := newVirtualStartPrefetchFixture(t)
-
-	handler.prefetchEmbeddedTextAtStartV3(t.Context(), "virtual-start-prefetch-session", file, playback.StartRequestV3{}, virtualStartPrefetchResult())
-
-	waitForCondition(t, func() bool {
-		windows, whole := src.reads()
-		return len(windows) > 0 && len(whole) > 0
-	}, "virtual start did not warm the transport's stream")
-
-	windows, whole := src.reads()
-	for _, path := range append(append([]string(nil), windows...), whole...) {
-		if path != relayURL {
-			t.Fatalf("warm read %q, want the transport's resolved relay URL %q", path, relayURL)
-		}
-	}
-	before := len(windows) + len(whole)
-
-	// A repeated start for the same session is the existing once-per-session
-	// guard; it must not kick a second warm.
-	handler.prefetchEmbeddedTextAtStartV3(t.Context(), "virtual-start-prefetch-session", file, playback.StartRequestV3{}, virtualStartPrefetchResult())
-	windows, whole = src.reads()
-	if got := len(windows) + len(whole); got != before {
-		t.Fatalf("repeated virtual start read the index again: %d reads -> %d", before, got)
-	}
-}
-
-// A virtual start whose warm cannot take a slot must leave the session's
-// subtitle request path serving inline, exactly as it did before the warm.
-func TestVirtualStartWarmBlockedLeavesRequestPathServing(t *testing.T) {
-	handler, cache, src, relayURL, file := newVirtualStartPrefetchFixture(t)
-	holdWarmSlots(t, cache, 2)
-
-	handler.prefetchEmbeddedTextAtStartV3(t.Context(), "virtual-start-prefetch-session", file, playback.StartRequestV3{}, virtualStartPrefetchResult())
-
-	if windows, whole := src.reads(); len(windows) != 0 || len(whole) != 0 {
-		t.Fatalf("a blocked warm read the source: windows %d, whole %d", len(windows), len(whole))
-	}
-
-	ref := playback.EmbeddedSubtitleRefFor(file, 0)
-	opts := playback.StreamExtractOpts{
-		InputPath:             relayURL,
-		TrackIndex:            0,
-		SourceCodec:           "subrip",
-		Embedded:              ref,
-		DurationSeconds:       120,
-		WindowRequested:       true,
-		DisableBackgroundWarm: true,
-	}
-	const body = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\ninline\n"
-	rec := httptest.NewRecorder()
-	if _, err := cache.ServeExtractWithResult(rec, httptest.NewRequest(http.MethodGet, "/", nil), opts,
-		func(_ context.Context, extractOpts playback.StreamExtractOpts) error {
-			_, err := io.WriteString(extractOpts.Writer, body)
-			return err
-		}); err != nil {
-		t.Fatalf("request path with the warm blocked: %v", err)
-	}
-	if rec.Body.String() != body {
-		t.Fatalf("request path body = %q, want inline extraction", rec.Body.String())
-	}
-}
-
-// holdWarmSlots takes every warm slot with a prefetch that blocks inside its
-// extractor, so a warm kicked afterwards finds no capacity and is dropped.
-func holdWarmSlots(t *testing.T, cache *playback.SubtitleCache, slots int) {
+func waitStartWarm(t *testing.T, done <-chan struct{}) {
 	t.Helper()
-	holds := make([]chan struct{}, slots)
-	started := make([]chan struct{}, slots)
-	done := make([]<-chan struct{}, slots)
-	for i := 0; i < slots; i++ {
-		hold := make(chan struct{})
-		start := make(chan struct{})
-		path := filepath.Join(t.TempDir(), "hold.mkv")
-		if err := os.WriteFile(path, []byte("hold"), 0o644); err != nil {
-			t.Fatalf("write holding source: %v", err)
-		}
-		done[i] = cache.PrefetchWindowsInBackground(playback.StreamExtractOpts{
-			InputPath:   path,
-			TrackIndex:  i,
-			SourceCodec: "subrip",
-		}, []playback.SubtitlePrefetchWindow{{StartSeconds: 10, DurationSeconds: 10}},
-			func(ctx context.Context, _ playback.StreamExtractOpts) error {
-				select {
-				case <-start:
-				default:
-					close(start)
-				}
-				select {
-				case <-hold:
-				case <-ctx.Done():
-				}
-				return nil
-			}, "hold-warm-slot")
-		holds[i] = hold
-		started[i] = start
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("virtual start warm did not settle")
 	}
-	for i := range started {
-		waitForCondition(t, func() bool {
-			select {
-			case <-started[i]:
-				return true
-			default:
-				return false
-			}
-		}, "a holding prefetch did not take a warm slot")
+}
+
+func virtualStartWarmBodyFor(codec string) string {
+	if playback.IsASS(codec) {
+		return virtualStartWarmASS
 	}
-	t.Cleanup(func() {
-		for _, hold := range holds {
-			close(hold)
+	return virtualStartWarmVTT
+}
+
+// A virtual start resolves one relay registration, probes the live release,
+// and warms the playhead window of every live text track. A later windowed
+// serve of either track is then answered from the cache without opening the
+// upstream again; the bitmap track is not warmed.
+func TestVirtualStartWarmsEveryTextTrackWithoutUpstreamReadOnServe(t *testing.T) {
+	f := newVirtualStartWarmFixture(t)
+
+	done := f.handler.prefetchEmbeddedTextAtStartV3(t.Context(), f.session.ID, f.file, playback.StartRequestV3{}, virtualStartWarmResult())
+	waitStartWarm(t, done)
+
+	if got := f.resolverCalls.Load(); got != 1 {
+		t.Fatalf("provider resolves = %d, want one held registration for the whole warm", got)
+	}
+	if got := f.probeCalls.Load(); got != 1 {
+		t.Fatalf("live layout probes = %d, want 1", got)
+	}
+	if got := f.source.windowReads(); got != 4 {
+		t.Fatalf("warmed windows = %d, want 4 (two text tracks x two grid windows, no PGS)", got)
+	}
+	warmOpens := f.upstreamOpens.Load()
+	if warmOpens == 0 {
+		t.Fatal("the start warm never opened the upstream through the relay")
+	}
+
+	for _, ordinal := range []int{0, 1} {
+		track := f.file.SubtitleTracks[ordinal]
+		grid := playback.SubtitleRequestGridFor(track.Codec)
+		ref := playback.EmbeddedSubtitleRefFor(f.file, ordinal)
+		opts := playback.StreamExtractOpts{
+			InputPath:             f.relayURL,
+			TrackIndex:            ordinal,
+			SourceCodec:           track.Codec,
+			Embedded:              ref,
+			CacheIdentity:         virtualSubtitleCacheIdentity(f.file, f.session.VirtualSourceURI, ordinal),
+			SeekSeconds:           0,
+			DurationSeconds:       grid.PageSeconds,
+			WindowRequested:       true,
+			AllowWindow:           true,
+			DisableBackgroundWarm: true,
 		}
-		for _, d := range done {
-			<-d
+		before := f.upstreamOpens.Load()
+		readsBefore := f.source.windowReads()
+		rec := httptest.NewRecorder()
+		_, err := f.cache.ServeExtractWithResult(rec, httptest.NewRequest(http.MethodGet, "/", nil), opts,
+			func(context.Context, playback.StreamExtractOpts) error {
+				return errors.New("a warmed window was extracted again")
+			})
+		if err != nil {
+			t.Fatalf("serve warmed track %d: %v", ordinal, err)
 		}
-	})
+		if rec.Body.String() != virtualStartWarmBodyFor(track.Codec) {
+			t.Fatalf("served body for track %d = %q, want the warmed cue", ordinal, rec.Body.String())
+		}
+		if after := f.upstreamOpens.Load(); after != before {
+			t.Fatalf("serving warmed track %d opened %d upstream ranges, want 0", ordinal, after-before)
+		}
+		if after := f.source.windowReads(); after != readsBefore {
+			t.Fatalf("serving warmed track %d read the source %d times, want 0", ordinal, after-readsBefore)
+		}
+	}
+}
+
+// An explicit subtitle-off start is the one intent available cheaply at start:
+// a viewer who said off does not pay a provider resolve or relay reads.
+func TestVirtualStartWarmHonorsExplicitSubtitleOff(t *testing.T) {
+	f := newVirtualStartWarmFixture(t)
+	off := playback.SubtitleTrackOffIndexV3
+	req := playback.StartRequestV3{SubtitleTrackIndex: &off}
+
+	done := f.handler.prefetchEmbeddedTextAtStartV3(t.Context(), f.session.ID, f.file, req, virtualStartWarmResult())
+	waitStartWarm(t, done)
+
+	if got := f.resolverCalls.Load(); got != 0 {
+		t.Fatalf("provider resolves = %d, want 0 for an explicit subtitle-off start", got)
+	}
+	if got := f.probeCalls.Load(); got != 0 {
+		t.Fatalf("live layout probes = %d, want 0 for an explicit subtitle-off start", got)
+	}
+	if got := f.upstreamOpens.Load(); got != 0 {
+		t.Fatalf("upstream opens = %d, want 0 for an explicit subtitle-off start", got)
+	}
 }

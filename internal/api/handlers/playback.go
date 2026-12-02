@@ -586,7 +586,12 @@ type PlaybackHandler struct {
 	// first subtitle click is served from cache instead of paying a full
 	// remote demux. Shared with StreamHandler's serve path — wired in the
 	// router from the single NewSubtitleCache instance.
-	SubtitleCache                *playback.SubtitleCache
+	SubtitleCache *playback.SubtitleCache
+	// SubtitleLayoutProbe probes the live embedded-subtitle layout of a
+	// virtual source's held relay registration. Nil uses
+	// playback.ProbeSubtitleLayoutWithin. It is a seam for tests, which cannot
+	// spawn ffprobe in the build image.
+	SubtitleLayoutProbe          func(ctx context.Context, ffmpegPath, inputURL string, budget time.Duration) ([]models.SubtitleTrack, error)
 	RealtimeHub                  *playback.RealtimeHub
 	CommandTracker               *playback.CommandTracker
 	CommandDispatcher            *playback.CommandDispatcher

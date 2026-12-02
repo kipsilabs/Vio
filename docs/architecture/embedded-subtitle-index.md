@@ -408,13 +408,21 @@ path: a request that arrives before the warm settles reads the source inline
 exactly as before, and a warm that finds no capacity is dropped. Direct play
 and bitmap tracks are not warmed here.
 
-A virtual source is warmed only when the start already holds its resolved
-stream: an API-local transport is reading the candidate through the relay, and
-the warm reuses that registration instead of resolving the provider a second
-time. The serve path's own resolution lands on the same live registration
-through the relay's content-key reuse, so the index it finds is the one the
-warm built. Because that input is a relay URL rather than a stat-able file, the
-virtual first window is keyed by the session-bound candidate identity
-(`playback.VirtualSubtitleCacheIdentity`), the same key the serve path
-computes. A transcode executed on a node has no local stream in hand; it is
-skipped and keeps the stream handler's own window-miss warm.
+A virtual source is warmed through its own relay registration, resolved once by
+the handler-owned warm and held until the warm finishes. The relay's ordinary
+content-key reuse makes a transport already reading the candidate share that
+upstream, and the serve path's later resolve lands on the same live
+registration, so the index the warm builds is the one a click reads. The warm
+probes the live release once (`ProbeSubtitleLayoutWithin`) and keeps the
+playhead window of every text track the file actually advertises; the switch to
+a second track is the read that otherwise pays its own multi-second upstream
+cost. Bitmap tracks keep their paused/page path. Because the input is a relay
+URL rather than a stat-able file, each window is keyed by the session-bound
+candidate identity (`playback.VirtualSubtitleCacheIdentity`), the same key the
+serve path computes. The warm is once per session, runs detached on its own
+goroutine, resolves through the relay's reusing registration rather than a
+fresh one, draws from the detached demux admission with its quiet-window shed
+check, and never touches the request path. An explicit subtitle-off pick is the
+only start-time intent available cheaply; an omitted pick warms too, because the
+viewer may enable a track after playback starts, and the shed gates are the
+bound.

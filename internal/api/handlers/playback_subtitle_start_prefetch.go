@@ -11,9 +11,9 @@ import (
 )
 
 // prefetchEmbeddedTextAtStartV3 warms the embedded-subtitle index a session is
-// about to read: the first text track's first window, plus every text
-// rendition, so a subtitle enabled a few seconds after start is served from
-// the index instead of building it inline.
+// about to read: the text tracks' playhead windows, so a subtitle enabled a few
+// seconds after start is served from the cache instead of building the index
+// inline.
 //
 // This runs only after both the attempt row and the transport have committed
 // (see startPlannedPlaybackV3), so a start that rolls back never warms
@@ -23,86 +23,118 @@ import (
 // attempt row that makes the session durable.
 //
 // Remux and transcode are the routes that pay a server-side subtitle extract;
-// a direct play reads its tracks itself. A virtual source is warmed only when
-// this start already holds the resolved stream: an API-local transport is
-// reading it through the relay, so the warm reads those same bytes without
-// resolving the provider again (see virtualStartPrefetchInputV3). A transcode
-// executed on a node has no local stream in hand and is skipped rather than
-// spending a provider round-trip on the start path; the stream handler's own
-// warm covers its later window misses. Bitmap tracks are excluded inside the
-// cache warm, which leaves PGS its own progressive page path.
-func (h *PlaybackHandler) prefetchEmbeddedTextAtStartV3(ctx context.Context, sessionID string, file *models.MediaFile, req playback.StartRequestV3, result playback.PlannerResultV3) {
+// a direct play reads its tracks itself. A virtual source resolves to one relay
+// registration on the warm's own goroutine, holds it for every track, and
+// releases it when the warm finishes. That registration is independent of both
+// the start request and the transport: a transcode executed on a node has no
+// local stream, and a start that already holds an API-local transport registers
+// the same content key, so the relay reuses that entry instead of opening a
+// second upstream. Bitmap tracks are excluded inside the cache warm, which
+// leaves PGS its own progressive page path.
+func (h *PlaybackHandler) prefetchEmbeddedTextAtStartV3(ctx context.Context, sessionID string, file *models.MediaFile, req playback.StartRequestV3, result playback.PlannerResultV3) <-chan struct{} {
 	if h == nil || h.SubtitleCache == nil || file == nil || result.Plan == nil || sessionID == "" {
-		return
+		return closedStartPrefetch()
 	}
 	if result.PlayMethod != playback.PlayRemux && result.PlayMethod != playback.PlayTranscode {
-		return
-	}
-	inputPath := file.FilePath
-	var cacheIdentity func(track playback.EmbeddedSubtitleRef) string
-	if isVirtualPlaybackFile(file) {
-		// The serve path keys a virtual track by the session's bound candidate,
-		// not by the relay URL (which rotates per registration), so the warm
-		// must use that same identity to keep the window a later request asks
-		// for. Read the committed session binding rather than re-deriving it
-		// from the plan; the two are written together at transport commit.
-		if h.sessionMgr == nil {
-			return
-		}
-		live, err := h.sessionMgr.GetSession(sessionID)
-		if err != nil || live == nil || strings.TrimSpace(live.VirtualSourceURI) == "" {
-			return
-		}
-		inputPath = h.virtualStartPrefetchInputV3(sessionID)
-		if inputPath == "" {
-			return
-		}
-		cacheIdentity = func(track playback.EmbeddedSubtitleRef) string {
-			return virtualSubtitleCacheIdentity(file, live.VirtualSourceURI, track.Ordinal)
-		}
+		return closedStartPrefetch()
 	}
 	refs := embeddedTextPrefetchRefs(file, result.SubtitleTrackIndex)
 	if len(refs) == 0 {
-		return
+		// Nothing the session could turn on. The live probe is not worth a
+		// provider read when the row advertises no text track at all.
+		return closedStartPrefetch()
 	}
-	h.SubtitleCache.PrefetchEmbeddedTextAtStart(playback.EmbeddedStartPrefetch{
-		SessionID:     sessionID,
-		InputPath:     inputPath,
-		Tracks:        refs,
-		CacheIdentity: cacheIdentity,
-		StartSeconds:  floatOrZeroHandlerV3(req.StartPosition),
-		FFmpegPath:    h.playbackConfig().FFmpegPath,
-		RequestID:     chimw.GetReqID(ctx),
+	if isVirtualPlaybackFile(file) {
+		return h.prefetchVirtualTextAtStartV3(ctx, sessionID, file, req, result, refs)
+	}
+	return h.SubtitleCache.PrefetchEmbeddedTextAtStart(playback.EmbeddedStartPrefetch{
+		SessionID:    sessionID,
+		InputPath:    file.FilePath,
+		Tracks:       refs,
+		StartSeconds: floatOrZeroHandlerV3(req.StartPosition),
+		FFmpegPath:   h.playbackConfig().FFmpegPath,
+		RequestID:    chimw.GetReqID(ctx),
 	})
 }
 
-// virtualStartPrefetchInputV3 returns the relay URL this session's running
-// API-local transport is already reading, or "" when there is none.
+// prefetchVirtualTextAtStartV3 hands the cache a virtual warm whose
+// registration, live layout and cache identity all come from this committed
+// session.
 //
-// The start resolved the virtual candidate once, registered the bytes with the
-// relay, and started the transport on that registration. A later subtitle
-// request resolves the same candidate to the relay's content-key reuse, so an
-// index the warm builds on this URL is the index that request reads. Resolving
-// here instead would be a second provider round-trip on the start path, and the
-// warm exists to remove the cold index build, not to add that.
-//
-// A transcode executed on a node has no local transcode session, and a
-// transport that is not running has no stream to read; both return "" and the
-// warm is skipped. Best-effort throughout: a transport that stops after the
-// kick simply fails the warm, leaving the request path as it was.
-func (h *PlaybackHandler) virtualStartPrefetchInputV3(sessionID string) string {
-	if h == nil || h.tm == nil || sessionID == "" {
-		return ""
+// The resolve closure runs once on the warm goroutine, never on the start
+// request. It uses the relay's ordinary (reusing) registration, so a transport
+// already reading the content shares one upstream; the serve path's later
+// resolve lands on the same live registration through the relay's content-key
+// reuse, which is why the index and windows this warm builds are the ones a
+// click reads. The layout closure probes the live release once, so every text
+// track the file actually advertises is warmed, not only the plan's first
+// pick. The identity callback keeps the window keys exactly the ones the serve
+// path computes after its own drift probe.
+func (h *PlaybackHandler) prefetchVirtualTextAtStartV3(ctx context.Context, sessionID string, file *models.MediaFile, req playback.StartRequestV3, result playback.PlannerResultV3, refs []playback.EmbeddedSubtitleRef) <-chan struct{} {
+	if h.sessionMgr == nil || h.RemoteStreamRelay == nil {
+		return closedStartPrefetch()
 	}
-	ts := h.tm.GetTranscodeSession(sessionID)
-	if ts == nil || !ts.IsRunning() {
-		return ""
+	live, err := h.sessionMgr.GetSession(sessionID)
+	if err != nil || live == nil || strings.TrimSpace(live.VirtualSourceURI) == "" {
+		return closedStartPrefetch()
 	}
-	input := strings.TrimSpace(ts.Opts().InputPath)
-	if input == "" || strings.HasPrefix(strings.ToLower(input), virtualPlaybackPrefix) {
-		return ""
+	if subtitleStartWarmDeclinedV3(req, result) {
+		return closedStartPrefetch()
 	}
-	return input
+	virtualURI := live.VirtualSourceURI
+	ownerInstallationID := file.VirtualOwnerInstallationID
+	userID, profileID := live.UserID, live.ProfileID
+	ffmpegPath := h.playbackConfig().FFmpegPath
+	return h.SubtitleCache.PrefetchEmbeddedTextAtStart(playback.EmbeddedStartPrefetch{
+		SessionID:    sessionID,
+		Tracks:       refs,
+		StartSeconds: floatOrZeroHandlerV3(req.StartPosition),
+		FFmpegPath:   ffmpegPath,
+		RequestID:    chimw.GetReqID(ctx),
+		CacheIdentity: func(track playback.EmbeddedSubtitleRef) string {
+			return virtualSubtitleCacheIdentity(file, virtualURI, track.Ordinal)
+		},
+		Virtual: &playback.VirtualStartPrefetch{
+			MediaFileID: file.ID,
+			Resolve: func(warmCtx context.Context) (string, func(), error) {
+				resolveCtx, cancel := context.WithTimeout(warmCtx, virtualSubtitleWarmResolveTimeout)
+				defer cancel()
+				resolved, release, resolveErr := h.resolveVirtualInputURI(
+					resolveCtx, virtualURI, ownerInstallationID, userID, profileID, false, nil, "",
+				)
+				if resolveErr != nil {
+					return "", nil, resolveErr
+				}
+				return resolved.URL, release, nil
+			},
+			Layout: func(probeCtx context.Context, input string) ([]models.SubtitleTrack, error) {
+				budget := remoteProbeBudget(probeCtx, file, playback.RemoteProbeFloor, playback.SubtitleProbeMax)
+				probe := h.SubtitleLayoutProbe
+				if probe == nil {
+					probe = playback.ProbeSubtitleLayoutWithin
+				}
+				return probe(probeCtx, ffmpegPath, input, budget)
+			},
+		},
+	})
+}
+
+// subtitleStartWarmDeclinedV3 reports whether the start already says subtitles
+// are off for this session. An explicit off pick is the only intent available
+// at start without reading profile settings: a request that omits the pick is
+// "unknown" (the viewer may enable a track after playback starts), so the warm
+// runs and the detached admission gates are its only bound.
+func subtitleStartWarmDeclinedV3(req playback.StartRequestV3, result playback.PlannerResultV3) bool {
+	if result.SubtitleTrackIndex >= 0 {
+		return false
+	}
+	return req.SubtitleTrackIndex != nil && *req.SubtitleTrackIndex == playback.SubtitleTrackOffIndexV3
+}
+
+func closedStartPrefetch() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
 }
 
 // embeddedTextPrefetchRefs lists the file's embedded text tracks in the order

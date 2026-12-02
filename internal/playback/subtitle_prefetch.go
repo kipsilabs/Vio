@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // SubtitlePrefetchWindow names one bounded source-time window that
@@ -21,10 +23,10 @@ type SubtitlePrefetchWindow struct {
 const subtitlePrefetchMaxWindows = 2
 
 // embeddedStartPrefetchMaxTracks bounds how many embedded text tracks one
-// session start warms. The source index is one cache entry per file version
-// shared by every track, so the first track's read already builds it for the
-// rest; the remaining tracks only spare a later whole-track read of their
-// rendition.
+// local-file start warms. A virtual start reads the live layout instead and
+// warms every text track it advertises (see VirtualStartPrefetch); the source
+// index is one cache entry per file version shared by every track, so the
+// first track's read already builds it for the rest.
 const embeddedStartPrefetchMaxTracks = 3
 
 const (
@@ -55,6 +57,12 @@ type EmbeddedStartPrefetch struct {
 	// same identity the serve path computes for that track, or the kept window
 	// is one no request asks for. Nil keeps the local stat-based key.
 	CacheIdentity func(track EmbeddedSubtitleRef) string
+	// Virtual, when set, warms a virtual source through a relay registration
+	// this warm resolves once and holds for every track. InputPath and Tracks
+	// are then unused: the live probe names the tracks the file advertises, and
+	// the handler's callbacks keep the cache keys aligned with the serve path.
+	// Nil keeps the local-file path above.
+	Virtual *VirtualStartPrefetch
 	// StartSeconds is the session's start position on the playback timeline,
 	// the playhead the first windowed request is anchored near.
 	StartSeconds float64
@@ -63,6 +71,22 @@ type EmbeddedStartPrefetch struct {
 	// Extract converts a window's packets; nil uses StreamExtractSubtitle.
 	Extract   SUPExtractFunc
 	RequestID string
+}
+
+// VirtualStartPrefetch describes the virtual source a session start warms. A
+// virtual input is a provider URL, not a stat-able file: the warm resolves it
+// to one relay registration and holds that registration for every track, so a
+// later serve resolves no provider and opens no second upstream.
+type VirtualStartPrefetch struct {
+	// MediaFileID is the catalog row the warmed tracks belong to.
+	MediaFileID int
+	// Resolve resolves the session's pinned virtual candidate to a relay URL
+	// and an idempotent release. It runs once, on the warm's own goroutine.
+	Resolve func(ctx context.Context) (input string, release func(), err error)
+	// Layout probes the live embedded subtitle layout of input. The warm reads
+	// the tracks the file actually advertises rather than the catalog row's
+	// possibly stale inventory, and skips the bitmap tracks it returns.
+	Layout func(ctx context.Context, input string) ([]models.SubtitleTrack, error)
 }
 
 // PrefetchEmbeddedTextAtStart warms a source's embedded-subtitle index when a
@@ -96,16 +120,38 @@ type EmbeddedStartPrefetch struct {
 // settles reads the source inline exactly as it did before, and a warm that
 // finds no capacity is dropped; the next windowed miss re-attempts it. The
 // returned channel closes when the warm settles or is skipped.
+//
+// A virtual source is warmed through VirtualStartPrefetch instead: one relay
+// registration held for the warm, one live layout probe, and the playhead
+// window of every live text track. The switch to a second track is the read
+// that otherwise pays its own multi-second upstream cost, so warming only the
+// first track is not enough. Bitmap tracks keep their own page path.
 func (c *SubtitleCache) PrefetchEmbeddedTextAtStart(req EmbeddedStartPrefetch) <-chan struct{} {
 	done := make(chan struct{})
+	virtual := req.Virtual != nil
+	if virtual && (req.Virtual.Resolve == nil || req.Virtual.Layout == nil) {
+		close(done)
+		return done
+	}
 	refs := embeddedStartTextTracks(req.Tracks)
-	if c == nil || c.source == nil || c.dir() == "" || req.InputPath == "" || len(refs) == 0 || !c.beginStartPrefetch(req.SessionID, time.Now()) {
+	if c == nil || c.source == nil || c.dir() == "" || !c.beginStartPrefetch(req.SessionID, time.Now()) {
+		close(done)
+		return done
+	}
+	if !virtual && (req.InputPath == "" || len(refs) == 0) {
 		close(done)
 		return done
 	}
 	extract := req.Extract
 	if extract == nil {
 		extract = StreamExtractSubtitle
+	}
+	if virtual {
+		go func() {
+			defer close(done)
+			c.prefetchVirtualTextAtStart(req, extract)
+		}()
+		return done
 	}
 	windows := embeddedStartWindows(refs[0].Codec, req.StartSeconds)
 	byOrdinal := make(map[int]*EmbeddedSubtitleRef, len(refs))
@@ -131,9 +177,101 @@ func (c *SubtitleCache) PrefetchEmbeddedTextAtStart(req EmbeddedStartPrefetch) <
 	return done
 }
 
-// embeddedStartTextTracks keeps the embedded text tracks a start may warm, in
-// order, bounded to embeddedStartPrefetchMaxTracks. A bitmap track keeps its
-// own progressive page path and is never warmed here.
+// prefetchVirtualTextAtStart warms the playhead window of every live text track
+// on the relay registration this warm resolved once.
+//
+// The registration is held for the whole warm and released at the end, so the
+// tracks share one upstream and one range-cache scope. The warm asks the relay
+// for the same content key the transport and the serve path use (Register*
+// without the Fresh variant), and the serve path's own resolve lands on this
+// registration through that reuse.
+//
+// Every step stays opportunistic: the probe and each window go through the
+// detached admission class, the quiet-window shed check runs before the probe
+// and before every track, and each window draws from warmSem without blocking.
+// A warm that finds the pipe busy is dropped; the next windowed miss retries
+// it, and the request path never waits on any of this.
+//
+// This warm owns the registration it reads, which is why it may warm virtual
+// bytes even though a virtual serve request sets DisableBackgroundWarm: the
+// serve disables the cache's own detached warm because that request's
+// registration dies with the response, while this one is held until the warm
+// finishes. PrefetchWindowsInBackground also sets DisableBackgroundWarm on the
+// options it extracts with, so no cache-owned warm is re-enabled underneath
+// this one.
+func (c *SubtitleCache) prefetchVirtualTextAtStart(req EmbeddedStartPrefetch, extract SUPExtractFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), subtitleCacheWarmTimeout)
+	defer cancel()
+	// Detached admission applies to the layout probe; the window prefetch marks
+	// itself detached inside PrefetchWindowsInBackground.
+	ctx = detachedRelayDemux(ctx)
+
+	input, release, err := req.Virtual.Resolve(ctx)
+	if err != nil || strings.TrimSpace(input) == "" {
+		slog.Debug("virtual subtitle start warm skipped: source did not resolve",
+			"session", req.SessionID, "file_id", req.Virtual.MediaFileID, "error", err)
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+	if relayDemuxDetachedBlocked(input, subtitleWarmRequestShedQuietWindow) {
+		slog.Debug("virtual subtitle start warm skipped: request-path admission is shedding",
+			"session", req.SessionID, "file_id", req.Virtual.MediaFileID)
+		return
+	}
+	tracks, err := req.Virtual.Layout(ctx, input)
+	if err != nil {
+		slog.Debug("virtual subtitle start warm skipped: live layout unavailable",
+			"session", req.SessionID, "file_id", req.Virtual.MediaFileID, "error", err)
+		return
+	}
+	warmed := 0
+	for ordinal, track := range tracks {
+		if strings.TrimSpace(track.Codec) == "" || NeedsBurnIn(track.Codec) {
+			// PGS keeps its own progressive page path, and a track the catalog
+			// cannot render has no warm shape.
+			continue
+		}
+		if relayDemuxDetachedBlocked(input, subtitleWarmRequestShedQuietWindow) {
+			slog.Debug("virtual subtitle start warm stopped: request-path admission is shedding",
+				"session", req.SessionID, "file_id", req.Virtual.MediaFileID, "warmed", warmed)
+			return
+		}
+		ref := EmbeddedSubtitleRef{
+			MediaFileID:      req.Virtual.MediaFileID,
+			StreamIndex:      track.Index,
+			ContainerTrackID: track.ContainerTrackID,
+			Codec:            track.Codec,
+			Ordinal:          ordinal,
+			Language:         track.Language,
+			IndexOnly:        track.IndexOnly,
+		}
+		opts := StreamExtractOpts{
+			InputPath:   input,
+			TrackIndex:  ordinal,
+			SourceCodec: track.Codec,
+			Embedded:    &ref,
+			FFmpegPath:  req.FFmpegPath,
+		}
+		if req.CacheIdentity != nil {
+			opts.CacheIdentity = req.CacheIdentity(ref)
+		}
+		if opts.CacheIdentity == "" {
+			continue
+		}
+		windows := embeddedStartWindows(track.Codec, req.StartSeconds)
+		<-c.PrefetchWindowsInBackground(opts, windows, extract, req.RequestID)
+		warmed++
+	}
+	slog.Info("virtual subtitle start warm settled",
+		"session", req.SessionID, "file_id", req.Virtual.MediaFileID,
+		"tracks", len(tracks), "warmed", warmed)
+}
+
+// embeddedStartTextTracks keeps the embedded text tracks a local-file start
+// may warm, in order, bounded to embeddedStartPrefetchMaxTracks. A bitmap track
+// keeps its own progressive page path and is never warmed here.
 func embeddedStartTextTracks(tracks []EmbeddedSubtitleRef) []EmbeddedSubtitleRef {
 	out := make([]EmbeddedSubtitleRef, 0, min(len(tracks), embeddedStartPrefetchMaxTracks))
 	for _, track := range tracks {
