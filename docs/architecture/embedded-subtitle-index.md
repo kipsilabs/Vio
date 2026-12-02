@@ -392,37 +392,3 @@ two jobs server-wide and at most eight tracks a job, skips a track another
 node is reading, remembers for an hour a track it couldn't read, and cancels
 a session's job when the session ends.
 
-A v3 start of a remux or transcode also warms the source's embedded-subtitle
-index ahead of the first enable
-(`playback.SubtitleCache.PrefetchEmbeddedTextAtStart`). It reads the first
-embedded text track's start window through the source and keeps it as a
-last-good window; that one read builds the file's index, which every track
-shares, so a later enable of any text track reads packets instead of indexing
-the file. It then keeps the file's text renditions through the same index
-(`WarmEmbeddedTextTracks`) with no batch extractor, so a track the index can't
-read is skipped rather than demuxing the source at a start. The warm is once
-per session, runs only after the attempt and transport have committed, takes
-warm slots without blocking, is bounded to two windows and three tracks, and
-skips while the relay is shedding client reads. It never changes the request
-path: a request that arrives before the warm settles reads the source inline
-exactly as before, and a warm that finds no capacity is dropped. Direct play
-and bitmap tracks are not warmed here.
-
-A virtual source is warmed through its own relay registration, resolved once by
-the handler-owned warm and held until the warm finishes. The relay's ordinary
-content-key reuse makes a transport already reading the candidate share that
-upstream, and the serve path's later resolve lands on the same live
-registration, so the index the warm builds is the one a click reads. The warm
-probes the live release once (`ProbeSubtitleLayoutWithin`) and keeps the
-playhead window of every text track the file actually advertises; the switch to
-a second track is the read that otherwise pays its own multi-second upstream
-cost. Bitmap tracks keep their paused/page path. Because the input is a relay
-URL rather than a stat-able file, each window is keyed by the session-bound
-candidate identity (`playback.VirtualSubtitleCacheIdentity`), the same key the
-serve path computes. The warm is once per session, runs detached on its own
-goroutine, resolves through the relay's reusing registration rather than a
-fresh one, draws from the detached demux admission with its quiet-window shed
-check, and never touches the request path. An explicit subtitle-off pick is the
-only start-time intent available cheaply; an omitted pick warms too, because the
-viewer may enable a track after playback starts, and the shed gates are the
-bound.
