@@ -654,29 +654,19 @@ var errNoSourcedTrack = errors.New("embedded subtitle source can't read the trac
 // names: each rendition comes from a kept copy or a read through the
 // file's index when it can, and only the rest from one batch demux of the
 // source, in the same warm slot. Like WarmTextTracks it takes the slot
-// without blocking. The returned channel closes when the warm settles or is
-// skipped, so a caller that sequences more warm work behind it (a session
-// start's first-window prefetch) can join it instead of racing it.
-func (c *SubtitleCache) WarmEmbeddedTextTracks(inputPath string, tracks []TextSubtitleTrack, ref func(ordinal int) *EmbeddedSubtitleRef, batch TextSubtitleBatchFunc, ffmpegPath string) <-chan struct{} {
-	done := make(chan struct{})
-	if c == nil || ref == nil {
-		close(done)
-		return done
-	}
-	if c.source == nil {
+// without blocking.
+func (c *SubtitleCache) WarmEmbeddedTextTracks(inputPath string, tracks []TextSubtitleTrack, ref func(ordinal int) *EmbeddedSubtitleRef, batch TextSubtitleBatchFunc, ffmpegPath string) {
+	if c == nil || c.source == nil || ref == nil {
 		c.WarmTextTracks(inputPath, tracks, batch, "")
-		close(done)
-		return done
+		return
 	}
 	select {
 	case c.warmSem <- struct{}{}:
 	default:
 		slog.Debug("subtitle text warm skipped: all warm slots busy", "input", inputPath)
-		close(done)
-		return done
+		return
 	}
 	go func() {
-		defer close(done)
 		defer func() { <-c.warmSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), subtitleCacheWarmTimeout)
 		defer cancel()
@@ -694,5 +684,4 @@ func (c *SubtitleCache) WarmEmbeddedTextTracks(inputPath string, tracks []TextSu
 			discardTextFills(fills)
 		}
 	}()
-	return done
 }

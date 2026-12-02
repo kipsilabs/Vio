@@ -82,14 +82,6 @@ type SubtitleCache struct {
 	warmMu    sync.Mutex
 	warmGuard map[string]subtitleWarmGuard
 
-	// startPrefetchMu guards startPrefetches, the sessions whose start-time
-	// embedded-subtitle warm already ran. A repeated start for one session
-	// (a retried request answered from the same attempt) must not read the
-	// source's index again. Entries are time-stamped rather than removed on a
-	// callback so the map stays bounded by its cap and remember window.
-	startPrefetchMu sync.Mutex
-	startPrefetches map[string]time.Time
-
 	// warmSem bounds concurrent background warms server-wide (each warm
 	// demuxes an entire source file — heavy sequential IO). Acquisition is
 	// non-blocking: warms beyond the budget are dropped, not queued; the
@@ -545,7 +537,6 @@ func NewSubtitleCache(transcodeDir func() string) *SubtitleCache {
 		inflight:           make(map[string]*SubtitleCacheFill),
 		pageWaits:          make(map[string]subtitlePageRecovery),
 		warmGuard:          make(map[string]subtitleWarmGuard),
-		startPrefetches:    make(map[string]time.Time),
 		warmSem:            make(chan struct{}, subtitleCacheWarmSlots),
 	}
 }
