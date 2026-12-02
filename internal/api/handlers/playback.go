@@ -586,7 +586,16 @@ type PlaybackHandler struct {
 	// first subtitle click is served from cache instead of paying a full
 	// remote demux. Shared with StreamHandler's serve path — wired in the
 	// router from the single NewSubtitleCache instance.
-	SubtitleCache                *playback.SubtitleCache
+	SubtitleCache *playback.SubtitleCache
+	// startSubtitleWarmMu guards startSubtitleWarms, the sessions whose
+	// start-time warm for the plan's selected embedded text subtitle already
+	// ran.
+	startSubtitleWarmMu sync.Mutex
+	startSubtitleWarms  map[string]time.Time
+	// startSubtitleWarmExtract is a test seam for the window extractor the
+	// start warm passes to PrefetchWindowsInBackground. Nil uses
+	// playback.StreamExtractSubtitle.
+	startSubtitleWarmExtract     func(context.Context, playback.StreamExtractOpts) error
 	RealtimeHub                  *playback.RealtimeHub
 	CommandTracker               *playback.CommandTracker
 	CommandDispatcher            *playback.CommandDispatcher

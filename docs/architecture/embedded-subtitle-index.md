@@ -392,3 +392,17 @@ two jobs server-wide and at most eight tracks a job, skips a track another
 node is reading, remembers for an hour a track it couldn't read, and cancels
 a session's job when the session ends.
 
+A v3 start of a virtual session warms one bounded window for the plan's
+selected embedded text subtitle track, so the first enable of that track reads
+packets instead of building the index inline from the provider.
+The start does nothing when the plan selects no subtitle, selects Off, selects
+a sidecar, or selects a bitmap track: no resolve, no probe, no read. It never
+loops over the other tracks. The warm resolves through the ordinary serve
+resolver and holds that registration for the extraction, then goes through
+`PrefetchWindowsInBackground`, which supplies the detached admission class,
+the non-blocking `warmSem` slot, and the quiet-window shed check. The window is
+keyed by `virtualSubtitleCacheIdentity`, the same identity the serve path
+computes, so the kept slice is the one a later request asks for. A warm that is
+shed, blocked, or cannot resolve is dropped and the inline request path is
+unchanged. The warm runs once per session.
+
