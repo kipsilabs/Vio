@@ -1,3 +1,4 @@
+//nolint:misspell // the ASS fixture carries the format's Dialogue event keyword
 package handlers
 
 import (
@@ -51,7 +52,7 @@ func (s *startWarmCountingSource) Window(ctx context.Context, path string, _ pla
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("relay window read: status %d", resp.StatusCode)
 	}
