@@ -405,6 +405,16 @@ per session, runs only after the attempt and transport have committed, takes
 warm slots without blocking, is bounded to two windows and three tracks, and
 skips while the relay is shedding client reads. It never changes the request
 path: a request that arrives before the warm settles reads the source inline
-exactly as before, and a warm that finds no capacity is dropped. Direct play,
-virtual sources (which have their own warm in the stream handler) and bitmap
-tracks are not warmed here.
+exactly as before, and a warm that finds no capacity is dropped. Direct play
+and bitmap tracks are not warmed here.
+
+A virtual source is warmed only when the start already holds its resolved
+stream: an API-local transport is reading the candidate through the relay, and
+the warm reuses that registration instead of resolving the provider a second
+time. The serve path's own resolution lands on the same live registration
+through the relay's content-key reuse, so the index it finds is the one the
+warm built. Because that input is a relay URL rather than a stat-able file, the
+virtual first window is keyed by the session-bound candidate identity
+(`playback.VirtualSubtitleCacheIdentity`), the same key the serve path
+computes. A transcode executed on a node has no local stream in hand; it is
+skipped and keeps the stream handler's own window-miss warm.

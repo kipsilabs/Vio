@@ -48,6 +48,13 @@ type EmbeddedStartPrefetch struct {
 	// most likely to fetch them; a bitmap track is skipped here regardless of
 	// its position. The first text track is the one whose first window is kept.
 	Tracks []EmbeddedSubtitleRef
+	// CacheIdentity returns a track's stable cache identity when the input is
+	// not a stat-able local path. A virtual source reaches the warm as a relay
+	// URL, which os.Stat cannot describe, so the window key would otherwise be
+	// refused and the first-window read skipped. The callback must return the
+	// same identity the serve path computes for that track, or the kept window
+	// is one no request asks for. Nil keeps the local stat-based key.
+	CacheIdentity func(track EmbeddedSubtitleRef) string
 	// StartSeconds is the session's start position on the playback timeline,
 	// the playhead the first windowed request is anchored near.
 	StartSeconds float64
@@ -161,13 +168,17 @@ func embeddedStartWindows(codec string, position float64) []SubtitlePrefetchWind
 // embeddedStartWindowOpts builds the window options a serve of track would use,
 // so the prefetch key is the key that serve computes.
 func embeddedStartWindowOpts(req EmbeddedStartPrefetch, track EmbeddedSubtitleRef) StreamExtractOpts {
-	return StreamExtractOpts{
+	opts := StreamExtractOpts{
 		InputPath:   req.InputPath,
 		TrackIndex:  track.Ordinal,
 		SourceCodec: track.Codec,
 		Embedded:    &track,
 		FFmpegPath:  req.FFmpegPath,
 	}
+	if req.CacheIdentity != nil {
+		opts.CacheIdentity = req.CacheIdentity(track)
+	}
+	return opts
 }
 
 // beginStartPrefetch records that sessionID asked for its start-time warm and
