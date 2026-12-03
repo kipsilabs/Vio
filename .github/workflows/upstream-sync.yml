@@ -2,7 +2,11 @@ name: Upstream synchronization
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    # A commit that changes this cron expression is the documented way to
+    # (re)register a scheduled workflow. Re-enabling the workflow or editing
+    # other keys does not restore the schedule, and the actor on the last cron
+    # change must still have repository access.
+    - cron: '23 * * * *'
   workflow_dispatch:
 
 concurrency:
