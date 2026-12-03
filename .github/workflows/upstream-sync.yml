@@ -80,7 +80,12 @@ jobs:
         run: |
           if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
             git checkout -B "$BRANCH" "origin/$BRANCH"
-            if ! git merge --no-ff --no-edit origin/main; then
+            # A previous run commits its unresolved merge as a WIP tip. That
+            # tree fails the invariant checks and would hide new upstream
+            # commits, so restart the disposable branch from main.
+            if git log -1 --format=%s | grep -q '^chore(merge): WIP sync upstream main with conflicts'; then
+              git checkout -B "$BRANCH" origin/main
+            elif ! git merge --no-ff --no-edit origin/main; then
               # The automation branch is disposable. Reusing a stale merge
               # conflicted with the fork's player work and stalled every run
               # before it ever reached upstream, so restart it from current
