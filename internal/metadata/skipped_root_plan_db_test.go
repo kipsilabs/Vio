@@ -175,14 +175,19 @@ func requireSkippedRootPathRangeIndexed(t *testing.T, pool *pgxpool.Pool, query 
 			return
 		}
 		scans = append(scans, node.NodeType+" "+node.IndexName+" "+node.IndexCond)
-		if node.IndexName == "idx_media_files_folder_file_path_pattern" &&
+		// The fork's schema carries a file_path text_pattern_ops index beside
+		// the folder-scoped composite; the planner may legitimately pick
+		// either. What this pins is the behavior: root discovery stays on a
+		// path index with bytewise bounds instead of reading the folder.
+		if (node.IndexName == "idx_media_files_folder_file_path_pattern" ||
+			node.IndexName == "idx_media_files_file_path_pattern") &&
 			strings.Contains(node.IndexCond, "file_path ~>=~") &&
 			strings.Contains(node.IndexCond, "file_path ~<~") {
 			rangeIndexed = true
 		}
 	})
 	if !rangeIndexed {
-		t.Fatalf("generic plan does not bound file_path on idx_media_files_folder_file_path_pattern: %q", scans)
+		t.Fatalf("generic plan does not bound file_path on a path index: %q", scans)
 	}
 }
 

@@ -137,6 +137,119 @@ func (r *EpisodeLibraryRepository) reconcileFolderMembershipOnce(ctx context.Con
 	return removed, nil
 }
 
+// restoreLockedEpisodeMembershipSQL adds the missing memberships that the
+// present episode files in folder $1 imply, limited to the series in $2, the
+// ones the caller holds locked, and returns their series.
+var restoreLockedEpisodeMembershipSQL = restoreEpisodeMembershipSQL("AND e.series_id = ANY($2::text[])")
+
+func restoreEpisodeMembershipSQL(seriesPredicate string) string {
+	return `
+	WITH inserted AS (
+		INSERT INTO episode_libraries (
+			episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id
+		)
+		SELECT mf.episode_id,
+		       mf.media_folder_id,
+		       MIN(mf.created_at),
+		       (array_agg(mf.first_seen_scan_run_id ORDER BY mf.created_at ASC, mf.id ASC))[1]
+		FROM media_files mf
+		JOIN episodes e ON e.content_id = mf.episode_id
+		WHERE mf.media_folder_id = $1
+		  AND mf.missing_since IS NULL
+		  AND mf.episode_id IS NOT NULL
+		  ` + seriesPredicate + `
+		  AND NOT EXISTS (
+			SELECT 1 FROM episode_libraries el
+			WHERE el.episode_id = mf.episode_id
+			  AND el.media_folder_id = mf.media_folder_id
+		  )
+		GROUP BY mf.episode_id, mf.media_folder_id
+		ON CONFLICT (episode_id, media_folder_id) DO NOTHING
+		RETURNING episode_id
+	)
+	SELECT COALESCE(array_agg(DISTINCT e.series_id), ARRAY[]::text[])
+	FROM inserted i
+	JOIN episodes e ON e.content_id = i.episode_id`
+}
+
+// missingFolderMembershipSeriesSQL returns the series of the present episode
+// files in folder $1 that have no membership there: the series
+// restoreLockedEpisodeMembershipSQL adds memberships to.
+const missingFolderMembershipSeriesSQL = `
+	SELECT COALESCE(array_agg(DISTINCT e.series_id), ARRAY[]::text[])
+	FROM media_files mf
+	JOIN episodes e ON e.content_id = mf.episode_id
+	WHERE mf.media_folder_id = $1
+	  AND mf.missing_since IS NULL
+	  AND NOT EXISTS (
+		SELECT 1 FROM episode_libraries el
+		WHERE el.episode_id = mf.episode_id
+		  AND el.media_folder_id = mf.media_folder_id
+	  )`
+
+// ReconcileEpisodeMembershipsInTx brings, in tx, the episode library
+// memberships of folderIDs in line with their present episode files: it adds
+// the missing ones and removes those no present file serves. It returns the
+// series whose memberships changed; pass them to
+// RecomputeSeriesEpisodeMembershipDenorms in the same transaction. A scan
+// does this as it finds files. A catalog import writes files directly and no
+// scan follows, so it calls this before committing; without the memberships
+// its episodes are hidden.
+//
+// Every series it may change is locked first, in content ID order, since
+// curation locks a series before it changes the series' memberships. It then
+// changes only those series: a membership that goes missing or stale after
+// the locks may belong to a series it does not hold, and locking that series
+// then could invert curation's order. The folder's next scan handles it.
+func ReconcileEpisodeMembershipsInTx(ctx context.Context, tx pgx.Tx, folderIDs []int) ([]string, error) {
+	var lockIDs []string
+	staleEpisodes := make(map[int][]string, len(folderIDs))
+	for _, folderID := range folderIDs {
+		var missing []string
+		if err := tx.QueryRow(ctx, missingFolderMembershipSeriesSQL, folderID).Scan(&missing); err != nil {
+			return nil, fmt.Errorf("finding missing episode library membership: %w", err)
+		}
+		spanned, err := spannedMembershipCandidateSeries(ctx, tx, "mf.media_folder_id = $1", folderID)
+		if err != nil {
+			return nil, err
+		}
+		staleEpisodeIDs, staleSeriesIDs, err := findStaleEpisodeMemberships(ctx, tx, folderID, nil)
+		if err != nil {
+			return nil, err
+		}
+		staleEpisodes[folderID] = staleEpisodeIDs
+		lockIDs = append(append(append(lockIDs, missing...), spanned...), staleSeriesIDs...)
+	}
+	if len(lockIDs) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx, lockSeriesAirDatesSQL, lockIDs); err != nil {
+		return nil, fmt.Errorf("locking series for episode library membership: %w", err)
+	}
+
+	var changed []string
+	for _, folderID := range folderIDs {
+		var inserted []string
+		if err := tx.QueryRow(ctx, restoreLockedEpisodeMembershipSQL, folderID, lockIDs).Scan(&inserted); err != nil {
+			return nil, fmt.Errorf("adding episode library membership: %w", err)
+		}
+		spanned, err := InsertSpannedEpisodeMemberships(ctx, tx,
+			"mf.media_folder_id = $1 AND covered.series_id = ANY($2::text[])", folderID, lockIDs)
+		if err != nil {
+			return nil, err
+		}
+		changed = append(append(changed, inserted...), spanned...)
+		if stale := staleEpisodes[folderID]; len(stale) > 0 {
+			_, deleted, err := deleteStaleEpisodeMemberships(ctx, tx, folderID, stale)
+			if err != nil {
+				return nil, err
+			}
+			changed = append(changed, deleted...)
+		}
+	}
+	return changed, nil
+}
+
 // deleteStaleEpisodeMemberships removes the folder's memberships whose
 // episode has no active file there, limited to episodeIDs when it is non-nil,
 // and returns how many it removed and their series. It locks those series
