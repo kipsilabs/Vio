@@ -251,3 +251,48 @@ generation:
 Reason: the fork's handler, catalog and v2 layers are one generation. Adopting
 upstream's new API surface means porting the handler layer onto upstream's item
 and collection reads first, which is the project the sections above describe.
+
+## 2026-12-03 sync: adopted and kept
+
+The 2026-12-03 sync merges upstream `66459f94` (48 commits) and keeps the same
+deferred surfaces. It is the first sync after the fork's subtitle and session
+fixes (#504, #507), so the audit below was done per file rather than by
+directory.
+
+Adopted from upstream:
+
+- Direct connections: `internal/directconn`, with the additive `netaccess`
+  path fields and `auditmutation` constants it needs.
+- The tone-map CUDA helper (`CUDAInitDeviceArgs`) and the new media-sample
+  image fixtures, without upstream's Dolby Vision chain (below).
+- The metadata artwork slot-lock refactor (it keeps the fork's local-art rule).
+- The sanitized section-config decode error, ported into the fork's sections
+  package because the fork catalog has no `ConfigDecodeError`.
+- Dependency bumps: `coder/websocket`, `tailscale.com` (now a direct
+  dependency), `shunpike` 0.1.3, `aws/smithy-go` 1.28.5.
+
+Kept on the fork side where upstream would have dropped fork behaviour:
+
+- `internal/tonemap`: the fork's Dolby Vision option (`apply_dovi` only for
+  `SourceDolbyVision`), not upstream's `gpuDolbyVisionOption`/
+  `softwareDolbyVisionOption`. Upstream's fixtures were aligned to this chain.
+- `internal/watchtogether`: the fork's fallback-reason literals; upstream's
+  typed `playback.Terminal*V3` constants do not exist in the fork's playback.
+- `internal/downloadprepare`, `internal/downloads`: the fork shape, because
+  upstream's progressive-video flag needs
+  `playback.TranscodeOpts.SourceVideoProgressive`, absent here.
+- `internal/config/admin_settings_test.go`: upstream's paused-session-timeout
+  cases dropped with the deferred session rework.
+- `internal/api/router_v2_household_test.go`: the fork's seven-argument
+  `v2Dependencies`.
+
+One upstream line taken over the fork's, deliberately: `AllSourceKinds` includes
+`SourcePQFullRange` again. The fork's omission contradicted its own `probe.go`,
+which appends `pq_full_range` whenever `FilterConvertsFullRange`, and the
+playback protocol doc's statement that the software executor's inventory
+includes it. That omission came from `4add6c32`, a rollback whose other removals
+the fork later restored.
+
+Support code ported so adopted packages build against the fork's catalog:
+`catalog.ReconcileEpisodeMembershipsInTx`, additively, for `catalogseed` import
+reconciliation.
