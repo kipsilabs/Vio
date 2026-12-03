@@ -296,3 +296,34 @@ the fork later restored.
 Support code ported so adopted packages build against the fork's catalog:
 `catalog.ReconcileEpisodeMembershipsInTx`, additively, for `catalogseed` import
 reconciliation.
+
+## 2026-12-03 sync: 36 upstream commits
+
+Merges upstream `83a3738e` (36 commits) into `main`. The conflict count is much
+smaller than the previous sync (83 files), and almost every conflict is in a
+surface the fork owns.
+
+Resolved to the fork side:
+
+- The deferred surfaces: `web/`, `contracts/`, `internal/apiv2`,
+  `internal/api/handlers`, `internal/catalog`, `internal/jellycompat`,
+  `internal/playback`, `internal/transcodenode`, `internal/proxy`,
+  `internal/api/router.go`, and the playback protocol docs and v3 fixtures.
+- The beta Audiobookshelf implementation (`internal/audiobooks`). Upstream's
+  2.38 API rework (#5802) is a parallel implementation, not a patch, so the
+  ABS surface stays as it was, outside the 1.0 promise.
+- The scanner internals (`internal/scanner`), which carry the virtual-library
+  fields (`FormatSize`, `mapResolution`) upstream does not have.
+- `internal/downloadprepare` and `internal/downloads`, which still lack the
+  progressive-video fields upstream added.
+- `.golangci.yml` and `scripts/ci/db-contracts.txt`, which the fork curates.
+
+Adopted from upstream: every change that merged without conflict, including
+the direct-connection test change (`e3047ba4`) and the catalog/sections work
+outside the deferred files.
+
+Not adopted because the file collided and the fork side won: the ABS 2.38
+rework, the scanner probe and subtitle-disposition changes, the downloads
+progressive fields, and the playback keyframe-group refactor (#5759) and
+parallel-prefetch fix (#5763), which live in the deferred playback package.
+
