@@ -124,7 +124,10 @@ jobs:
       - name: Create or update synchronization pull request
         if: steps.upstream.outputs.needed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          # GITHUB_TOKEN cannot create pull requests unless the repository
+          # allows it, and this fork does not. The sync PAT can, and also
+          # covers the push credential.
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ steps.sync-branch.outputs.branch }}
           CONFLICT: ${{ steps.prepare-merge.outputs.conflict }}
