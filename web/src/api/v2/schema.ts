@@ -26862,7 +26862,9 @@ export interface components {
         | "replica_lease_held"
         | "udp_port_invalid"
         | "udp_port_bind_failed"
-        | "engine_start_failed";
+        | "engine_start_failed"
+        | "state_store_unavailable"
+        | "no_outside_peer";
       requested?: string;
       /** @enum {string} */
       state: "on" | "off" | "capped" | "fallback" | "degraded" | "unknown";
