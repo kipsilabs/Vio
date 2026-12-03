@@ -102,8 +102,6 @@ type MediaFile struct {
 	HDR                          bool
 	Container                    string             // mkv, mp4
 	Duration                     int                // seconds
-	PreciseDuration              float64            // fractional seconds (precise_duration); 0 when not probed since it was stored
-	AudioDetails                 *AudioFileDetails  // audio-only probe details (audio_details); nil when not recorded
 	Bitrate                      int                // kbps
 	VideoTracks                  []VideoTrack       // JSONB
 	AudioTracks                  []AudioTrack       // JSONB
@@ -317,9 +315,7 @@ type AudioOnlyProbeFacts struct {
 	HasNonImageVideoTracks bool
 }
 
-// IsImageVideoCodec reports whether codec names a still-image stream that
-// audio containers embed for cover or chapter artwork.
-func IsImageVideoCodec(codec string) bool {
+func isImageVideoCodec(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case mediaCodecMJPEG, "jpeg", "png", "webp", "gif", "bmp":
 		return true
@@ -328,25 +324,21 @@ func IsImageVideoCodec(codec string) bool {
 	}
 }
 
-// IsAudioBaseType reports whether baseType names a known audio media kind.
-func IsAudioBaseType(baseType string) bool {
-	return baseType == mediaBaseTypeAudiobook || baseType == mediaBaseTypePodcast
-}
-
 // HasLegacyAttachedPictureVideo reports the stale shape in which every video
 // track on known audio media is embedded cover art.
 func (f AudioOnlyProbeFacts) HasLegacyAttachedPictureVideo() bool {
+	knownAudioType := f.BaseType == mediaBaseTypeAudiobook || f.BaseType == mediaBaseTypePodcast
 	hasAudio := f.HasAudioTracks || strings.TrimSpace(f.CodecAudio) != ""
-	if !IsAudioBaseType(f.BaseType) || !hasAudio {
+	if !knownAudioType || !hasAudio {
 		return false
 	}
 	if !f.HasVideoTracks {
-		return IsImageVideoCodec(f.CodecVideo)
+		return isImageVideoCodec(f.CodecVideo)
 	}
 	if f.HasNonImageVideoTracks {
 		return false
 	}
-	return strings.TrimSpace(f.CodecVideo) == "" || IsImageVideoCodec(f.CodecVideo)
+	return strings.TrimSpace(f.CodecVideo) == "" || isImageVideoCodec(f.CodecVideo)
 }
 
 // IsAudioOnly reports whether these facts contain positive evidence for known
@@ -370,7 +362,7 @@ func (f *MediaFile) AudioOnlyProbeFacts() AudioOnlyProbeFacts {
 		HasAudioTracks: len(f.AudioTracks) > 0,
 	}
 	for _, track := range f.VideoTracks {
-		if !IsImageVideoCodec(track.Codec) {
+		if !isImageVideoCodec(track.Codec) {
 			facts.HasNonImageVideoTracks = true
 			break
 		}
@@ -711,6 +703,16 @@ type ItemPerson struct {
 	LocalPhotoSource string
 }
 
+// AudiobookSeriesMembership captures a book's membership in an audiobook
+// series and its optional sequence number within that series.
+type AudiobookSeriesMembership struct {
+	Name  string
+	Index *float64
+	// Key is LOWER(series_name) as the database computes it: the series
+	// identity the ABS surface groups, filters, and looks up by.
+	Key string
+}
+
 // MediaItem represents a row in the media_items table.
 // AdvisoryColumns normalizes an advisory age and its source for storage.
 //
@@ -770,8 +772,7 @@ type MediaItem struct {
 	Runtime        int // minutes
 	// AudiobookDurationSeconds is an exact transient duration overlay loaded
 	// from active audiobook file stats for protocol adapters that use seconds.
-	AudiobookDurationSeconds     float64
-	AudiobookFiles               *AudiobookFileStats // transient overlay: the audiobook's active files summarized; nil when not loaded
+	AudiobookDurationSeconds     int
 	Overview                     string
 	Tagline                      string
 	RatingIMDB                   *float64
@@ -810,7 +811,6 @@ type MediaItem struct {
 	ShowStatus                   string  // Series lifecycle: "returning", "ended", "in_production", "upcoming", or "" if unknown (series; manga uses its own domain, e.g. "Ongoing")
 	People                       []ItemPerson
 	AudiobookSeries              []AudiobookSeriesMembership
-	AudiobookChapters            []MediaChapter // transient overlay: an audiobook's admin chapter list on the whole book's timeline, replacing its files' chapters; nil when it has none
 	MatchedAt                    *time.Time
 	EpisodeMetadataIncomplete    bool
 	EpisodeMetadataLastCheckedAt *time.Time
