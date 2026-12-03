@@ -113,7 +113,11 @@ jobs:
           CONFLICT: ${{ steps.prepare-merge.outputs.conflict }}
         run: |
           if [ "$CONFLICT" = "true" ]; then
-            git commit -am "chore(merge): WIP sync upstream main with conflicts" || true
+            # `git commit -a` refuses to commit while a modify/delete conflict
+            # is unmerged, which left the WIP commit unmade and the push with
+            # nothing to send. Stage the resolved tree, deletions included.
+            git add -A
+            git commit -m "chore(merge): WIP sync upstream main with conflicts" || true
           fi
           git push --force-with-lease origin HEAD:"$BRANCH"
 
