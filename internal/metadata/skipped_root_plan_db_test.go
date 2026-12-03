@@ -177,7 +177,7 @@ func requireSkippedRootPathRangeIndexed(t *testing.T, pool *pgxpool.Pool, query 
 		scans = append(scans, node.NodeType+" "+node.IndexName+" "+node.IndexCond)
 		// The fork's schema carries a file_path text_pattern_ops index beside
 		// the folder-scoped composite; the planner may legitimately pick
-		// either. What this pins is the behaviour: root discovery stays on a
+		// either. What this pins is the behavior: root discovery stays on a
 		// path index with bytewise bounds instead of reading the folder.
 		if (node.IndexName == "idx_media_files_folder_file_path_pattern" ||
 			node.IndexName == "idx_media_files_file_path_pattern") &&

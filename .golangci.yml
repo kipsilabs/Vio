@@ -205,6 +205,11 @@ linters:
     gomoddirectives:
       # Allow local replace directives.
       replace-local: true
+      # Upstream pins QUIC and tailscale to maintained forks; the fork builds
+      # against them, so the module replacements are allowed here.
+      replace-allow-list:
+        - github.com/quic-go/quic-go
+        - tailscale.com
 
     # tagliatelle: 1046 findings; inactive.
     # tagliatelle:

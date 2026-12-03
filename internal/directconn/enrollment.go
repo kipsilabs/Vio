@@ -223,26 +223,7 @@ func (c *Coordination) Enroll(ctx context.Context, req EnrollRequest) (Enrollmen
 	// have stored after the read above.
 	replaced, err := c.cfg.Store.PutDeviceReplacing(ctx, server.Device{Ref: ref, NodeKey: req.NodeKey, Policy: policy, LeaseExpires: expires}, replacing, maxDirectDevicesPerAccount, now)
 	if err != nil {
-		if errors.Is(err, server.ErrDeviceLimit) {
-			c.log.WarnContext(ctx, "direct connections: device limit reached")
-		}
-		// An unavailable store may have applied the write and lost the reply. The
-		// entry then exists with this request's revision, and a revocation that ran
-		// before it would not have listed it, so it is withdrawn like any entry this
-		// request refuses. The withdrawal matches only this request's revision, so it
-		// leaves an entry that was never written, or that another request has since
-		// replaced. If the store cannot take the withdrawal either, the entry lapses
-		// at its lease end.
-		if errors.Is(err, server.ErrUnavailable) {
-			// The caller cannot know which bytes the write stored: its own policy,
-			// or the replacing one when it displaced a key. Each carries this
-			// request's revision, so the withdrawal still matches only this request.
-			c.withdrawWritten(ctx, ref, req.NodeKey, policy)
-			if !bytes.Equal(policy, replacing) {
-				c.withdrawWritten(ctx, ref, req.NodeKey, replacing)
-			}
-		}
-		return Enrollment{}, fmt.Errorf("enroll device: %w", err)
+		return Enrollment{}, c.enrollmentWriteFailed(ctx, ref, req.NodeKey, policy, replacing, err)
 	}
 	c.srv.Wake(ref)
 	if !replaced.IsZero() {
@@ -354,6 +335,29 @@ func (c *Coordination) checkProfileActive(ctx context.Context, ref server.Device
 // request's revision, so an entry that a later request replaced, renewed or
 // audited stays. It runs past a canceled request, and a failure is logged: the
 // entry then lapses at its lease end, and no client holds its ticket.
+// enrollmentWriteFailed handles a failed enrollment write. A device-limit
+// refusal is expected and logged. An unavailable store may have applied the
+// write and lost the reply: the entry then exists with this request's revision,
+// and a revocation that ran before it would not have listed it, so it is
+// withdrawn like any entry this request refuses. The withdrawal matches only
+// this request's revision, so it leaves an entry that was never written, or
+// that another request has since replaced; if the store cannot take the
+// withdrawal either, the entry lapses at its lease end. The caller cannot know
+// which bytes the write stored — its own policy, or the replacing one when it
+// displaced a key — and each carries this request's revision.
+func (c *Coordination) enrollmentWriteFailed(ctx context.Context, ref server.DeviceRef, nodeKey protocol.NodeKey, policy, replacing []byte, err error) error {
+	if errors.Is(err, server.ErrDeviceLimit) {
+		c.log.WarnContext(ctx, "direct connections: device limit reached")
+	}
+	if errors.Is(err, server.ErrUnavailable) {
+		c.withdrawWritten(ctx, ref, nodeKey, policy)
+		if !bytes.Equal(policy, replacing) {
+			c.withdrawWritten(ctx, ref, nodeKey, replacing)
+		}
+	}
+	return fmt.Errorf("enroll device: %w", err)
+}
+
 func (c *Coordination) withdrawWritten(ctx context.Context, ref server.DeviceRef, key protocol.NodeKey, policy []byte) {
 	withdrawCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
