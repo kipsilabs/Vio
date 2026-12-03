@@ -128,9 +128,6 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 		}
 		op.Errors = appendUnique(op.Errors, status)
 	}
-	if op.SameOrigin {
-		op.Errors = appendUnique(op.Errors, http.StatusForbidden)
-	}
 	if op.Class == ClassPublic {
 		return
 	}

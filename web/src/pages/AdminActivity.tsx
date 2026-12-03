@@ -140,12 +140,6 @@ const ROW_HOVER_CLASS =
  * template; the route column only exists when routes differ between sessions
  * (see sessionRoutesVary). Below the container width the columns need, rows
  * become stacked cards. Widths are in rem so larger fonts stack sooner.
- *
- * Every track has the same width in the header and in each row, because they
- * are separate grids: the last track fits a row's two 1.75rem action buttons
- * and their 0.125rem gap. An `auto` track there would be empty in the header,
- * give the flexible columns more room, and push the header labels right of
- * their values.
  */
 interface TableLayout {
   columns: string;
@@ -170,7 +164,7 @@ interface TableLayout {
 
 const TABLE_LAYOUT: TableLayout = {
   columns:
-    "grid-cols-[1.75rem_minmax(13rem,1.5fr)_minmax(9.5rem,1fr)_minmax(14rem,1.6fr)_minmax(7rem,1fr)_4.5rem_3.625rem]",
+    "grid-cols-[1.75rem_minmax(13rem,1.5fr)_minmax(9.5rem,1fr)_minmax(14rem,1.6fr)_minmax(7rem,1fr)_4.5rem_auto]",
   table: "hidden @min-[62rem]:grid",
   stacked: "@min-[62rem]:hidden",
   panel: "@min-[62rem]:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1fr)]",
@@ -180,7 +174,7 @@ const TABLE_LAYOUT: TableLayout = {
 
 const TABLE_LAYOUT_WITH_ROUTE: TableLayout = {
   columns:
-    "grid-cols-[1.75rem_minmax(13rem,1.5fr)_minmax(9.5rem,1fr)_minmax(14rem,1.6fr)_minmax(7rem,1fr)_minmax(7rem,1fr)_4.5rem_3.625rem]",
+    "grid-cols-[1.75rem_minmax(13rem,1.5fr)_minmax(9.5rem,1fr)_minmax(14rem,1.6fr)_minmax(7rem,1fr)_minmax(7rem,1fr)_4.5rem_auto]",
   table: "hidden @min-[70rem]:grid",
   stacked: "@min-[70rem]:hidden",
   panel: "@min-[70rem]:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1fr)]",
@@ -1155,7 +1149,6 @@ function ViewerCell({
               type="button"
               onClick={() => onIPLookup(clientIP)}
               title={clientIPTitle}
-              dir="ltr"
               className={`${ROW_LINK_CLASS} min-w-0 tabular-nums`}
             >
               <RowLinkText>{clientIP}</RowLinkText>
@@ -1489,7 +1482,7 @@ function PlaybackExpandedPanel({
                   title={t("web.admin.activity.ipLookup.heading")}
                   className={`${ROW_LINK_CLASS} ms-1 tabular-nums`}
                 >
-                  <span dir="ltr">{clientIP}</span>
+                  {clientIP}
                 </button>
               ) : null}
             </dd>

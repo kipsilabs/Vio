@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
-	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -17,18 +16,20 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/downloads"
-	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
-	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
 const publicTrackSessionTTL = 24 * time.Hour
 
-// trackInoFor is the ino earlier builds sent for the file at a 0-based
-// position in a book (a hash of the content ID and the position). Apps that
-// saved those inos with their downloads still ask for them, so file routes
-// accept them alongside the path-based inoForPath.
+// trackInoFor derives a stable, ABS-compatible inode string from a content ID
+// and a 0-based file index. Real ABS uses the filesystem inode (a large
+// positive BigInt-shaped string); we hash to a 12-hex-digit prefix and parse
+// it as a decimal so the client sees an identifier of the same shape.
+//
+// Stability matters: the mobile app keys offline downloads by ino. This
+// implementation must remain bit-for-bit identical to the ino that handlePlayStart
+// embeds in the track list, otherwise file lookups will fail.
 func trackInoFor(contentID string, fileIdx int) string {
 	sum := md5.Sum([]byte(contentID + "/" + strconv.Itoa(fileIdx)))
 	hexStr := hex.EncodeToString(sum[:6])
@@ -62,7 +63,7 @@ func trackInoFor(contentID string, fileIdx int) string {
 func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -71,23 +72,40 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 
 	access, err := h.accessFilterForAuth(r.Context(), a)
 	if err != nil {
-		absError(w, r, http.StatusForbidden, "resolve access", err)
+		http.Error(w, "resolve access: "+err.Error(), http.StatusForbidden)
 		return
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
 	if err != nil || len(files) == 0 {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "item not found", http.StatusNotFound)
 		return
 	}
 
-	fileIdx := audioFileIndexForIno(contentID, files, inoStr)
+	// Resolve the ino back to a file by recomputing trackInoFor for each file
+	// at its 0-based position in the sorted slice. Keeping the resolution logic
+	// here (symmetric with handlePlayStart's generation) means both paths stay
+	// in sync whenever the sort order or ino derivation changes.
+	fileIdx := -1
+	for i, f := range files {
+		if trackInoFor(contentID, i) == inoStr {
+			fileIdx = i
+			_ = f
+			break
+		}
+	}
+
+	// Fallback: legacy or third-party callers sometimes pass the raw 0-based
+	// file index directly. Accept it when it resolves to a real position.
 	if fileIdx < 0 {
-		// Not an audio part: one of the book folder's other files (its cover
-		// image, an ebook, a metadata file), which ABS serves the same way.
-		h.serveItemFolderFile(w, r, a, files, inoStr)
+		if n, err := strconv.Atoi(inoStr); err == nil && n >= 0 && n < len(files) {
+			fileIdx = n
+		}
+	}
+
+	if fileIdx < 0 {
+		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Cache-Control", "public, max-age=0")
 
 	mediaFile := files[fileIdx]
 	if strings.HasSuffix(r.URL.Path, "/download") {
@@ -112,87 +130,6 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// audioFileIndexForIno is the position in files of the audio part an ino
-// names: its path-based ino, the position-based ino earlier builds sent, or a
-// bare 0-based index some third-party callers pass. -1 when none matches.
-func audioFileIndexForIno(contentID string, files []*models.MediaFile, ino string) int {
-	for i, f := range files {
-		if f != nil && inoForPath(f.FilePath) == ino {
-			return i
-		}
-	}
-	for i := range files {
-		if trackInoFor(contentID, i) == ino {
-			return i
-		}
-	}
-	if n, err := strconv.Atoi(ino); err == nil && n >= 0 && n < len(files) {
-		return n
-	}
-	return -1
-}
-
-// serveItemFolderFile serves a file of the book's folder that is not one of
-// its audio parts, found by its ino in a listing of the folder (the files
-// libraryFiles lists). The /download variant needs the download permission
-// and names the file in Content-Disposition, as for audio parts.
-func (h *Handler) serveItemFolderFile(w http.ResponseWriter, r *http.Request, a ctxAuth, files []*models.MediaFile, ino string) {
-	root := itemRootPath(files)
-	listing, _ := listBookFolder(root, files)
-	var entry *folderEntry
-	for i := range listing {
-		if absFileType(listing[i].Path) != fileTypeAudio && inoForPath(listing[i].Path) == ino {
-			entry = &listing[i]
-			break
-		}
-	}
-	if root == "" || entry == nil {
-		writeABSStatus(w, http.StatusNotFound)
-		return
-	}
-	isDownload := strings.HasSuffix(r.URL.Path, "/download")
-	if isDownload {
-		if err := h.checkDownload(r.Context(), a.UserID); err != nil {
-			writeABSStatus(w, http.StatusForbidden)
-			return
-		}
-	}
-	f, err := fspath.Open(entry.Path)
-	if err != nil {
-		writeABSStatus(w, http.StatusNotFound)
-		return
-	}
-	defer func() { _ = f.Close() }()
-	if len(files) > 0 && files[0] != nil {
-		attachABSTransfer(r.Context(), a.UserID, a.ProfileID, files[0].ID)
-	}
-	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(entry.Path)))
-	if ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Content-Security-Policy", "sandbox")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if isDownload || isActiveWebContentType(ct) {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{dispositionFilename: fspath.Display(filepath.Base(entry.Path))}))
-	}
-	w.Header().Set("Cache-Control", "public, max-age=0")
-	http.ServeContent(httpstream.NewRollingDeadlineWriter(w), r, fspath.Display(filepath.Base(entry.Path)), entry.ModTime, f)
-}
-
-func isActiveWebContentType(ct string) bool {
-	mt, _, err := mime.ParseMediaType(ct)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(mt) {
-	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
-		"application/javascript", "text/javascript", "text/css":
-		return true
-	default:
-		return false
-	}
-}
-
 // serveFileDownload serves the /download variant through Silo's native direct
 // download, as jellycompat's /Items/{id}/Download does, so it follows the same
 // rules (see Downloads) and answers 403 when they refuse. The direct download
@@ -200,7 +137,7 @@ func isActiveWebContentType(ct string) bool {
 func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ctxAuth, fileID int, access catalog.AccessFilter) {
 	userID, err := strconv.Atoi(a.UserID)
 	if h.downloads == nil || err != nil {
-		writeABSStatus(w, http.StatusForbidden)
+		http.Error(w, "download not allowed", http.StatusForbidden)
 		return
 	}
 	ctx := downloads.WithServeAuthorized(r.Context(), func(target downloads.FileTarget) {
@@ -221,12 +158,12 @@ func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ct
 		// Served, or failed after the body started: an error body now would
 		// be appended to the file.
 	case downloadRefused(err):
-		writeABSStatus(w, http.StatusForbidden)
+		http.Error(w, "download not allowed", http.StatusForbidden)
 	case errors.Is(err, catalog.ErrItemNotFound):
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "file not found", http.StatusNotFound)
 	default:
 		slog.ErrorContext(r.Context(), "abs download failed", "component", "audiobooks", "err", err, "user", a.UserID)
-		writeABSStatus(w, http.StatusInternalServerError)
+		http.Error(w, "download failed", http.StatusInternalServerError)
 	}
 }
 
@@ -287,22 +224,16 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	sid := chi.URLParam(r, "sid")
 	idxStr := chi.URLParam(r, "idx")
 	if sid == "" || idxStr == "" {
-		writeABSStatus(w, http.StatusBadRequest)
+		http.Error(w, "sid and idx required", http.StatusBadRequest)
 		return
 	}
-	// As in ABS SessionController.getTrack: an index that is not a number
-	// is 400, one that names no track is 404.
 	idx, err := strconv.Atoi(idxStr)
-	if err != nil {
-		writeABSStatus(w, http.StatusBadRequest)
-		return
-	}
-	if idx < 1 {
-		writeABSStatus(w, http.StatusNotFound)
+	if err != nil || idx < 1 {
+		http.Error(w, "idx must be a positive integer", http.StatusBadRequest)
 		return
 	}
 	if h.deps.PlaybackSessionStore == nil {
-		writeABSStatus(w, http.StatusServiceUnavailable)
+		http.Error(w, "session store not configured", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -311,30 +242,33 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	// stream limits, from becoming a way around them.
 	sess, err := h.deps.PlaybackSessionStore.GetPlaybackSession(r.Context(), sid)
 	if err != nil || sess.ReportOnly {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
-	// ABS serves only open sessions; a closed or stale one is not found.
-	if sess.ClosedAt != nil || publicTrackSessionExpired(sess, time.Now()) {
-		writeABSStatus(w, http.StatusNotFound)
+	if sess.ClosedAt != nil {
+		http.Error(w, "session closed", http.StatusGone)
+		return
+	}
+	if publicTrackSessionExpired(sess, time.Now()) {
+		http.Error(w, "session expired", http.StatusGone)
 		return
 	}
 	if h.beginNativePlaybackTransport(sid) {
 		defer h.endNativePlaybackTransport(sid)
 	}
 
-	access, err := h.sessionPlaybackOwnerAccess(r.Context(), sess)
+	access, err := h.accessFilterForAuth(r.Context(), ctxAuth{UserID: sess.UserID, ProfileID: sess.ProfileID})
 	if err != nil {
-		writeABSStatus(w, http.StatusForbidden)
+		http.Error(w, "session access denied", http.StatusForbidden)
 		return
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), sess.ContentID, access)
 	if err != nil || len(files) == 0 {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "item files not found", http.StatusNotFound)
 		return
 	}
 	if idx > len(files) {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "track index out of range", http.StatusNotFound)
 		return
 	}
 	mediaFile := files[idx-1]
@@ -346,8 +280,6 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	if ct := audioContentType(ext); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	// As Audiobookshelf serves a session track (res.sendFile).
-	w.Header().Set("Cache-Control", "public, max-age=0")
 	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 
@@ -359,16 +291,25 @@ func publicTrackSessionExpired(sess ABSPlaybackSession, now time.Time) bool {
 	return !anchor.IsZero() && now.After(anchor.Add(publicTrackSessionTTL))
 }
 
-// audioContentType is the Content-Type ABS sends for an audio file with the
-// given extension (including the dot): its AudioMimeType entry, or for an
-// extension without one (WAV), the standard type. Empty for unknown
-// extensions, letting ServeDirectPlay fall back to its own MIME detection.
+// audioContentType returns an audio MIME type for the given file extension
+// (including the dot). Returns empty string for unknown extensions, letting
+// ServeDirectPlay fall back to its own MIME detection.
 func audioContentType(ext string) string {
-	if mt, ok := absAudioMimeTypes[strings.ToUpper(strings.TrimPrefix(ext, "."))]; ok {
-		return mt
-	}
-	if strings.EqualFold(ext, ".wav") {
+	switch ext {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4b", ".m4a":
+		return "audio/mp4"
+	case ".flac":
+		return "audio/flac"
+	case ".ogg":
+		return "audio/ogg"
+	case ".opus":
+		return "audio/opus"
+	case ".wav":
 		return "audio/wav"
+	case ".aac":
+		return "audio/aac"
 	}
 	return ""
 }

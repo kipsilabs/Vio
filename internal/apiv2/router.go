@@ -584,10 +584,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	r := chi.NewRouter()
 	r.Use(requestID)
 	r.Use(observe)
-	// SameOrigin operations are known once registration below finishes,
-	// before the router serves a request.
-	var sameOrigin func(string) bool
-	r.Use(crossOrigin(func(path string) bool { return sameOrigin(path) }))
 	r.Use(dropDelegationPattern)
 	r.Use(joinPreconditionFields)
 	r.Use(rejectMalformedDeviceHeader)
@@ -618,7 +614,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.testRegister != nil {
 		deps.testRegister(reg)
 	}
-	sameOrigin = reg.sameOriginPath
 	// After registration: the 405 answer names the methods the registry
 	// declared for the matched path, which is only known once every operation
 	// is in.
@@ -862,24 +857,17 @@ func (b *bufferedWriter) Write(p []byte) (int, error) {
 // connection.
 func (b *bufferedWriter) Unwrap() http.ResponseWriter { return b.w }
 
-// discard drops the failed response and restores only the listener's request
-// ID and cross-origin headers, so a page on another origin can still read the
-// problem, and the operation's declared retirement values, captured before
-// downstream middleware can replace them.
+// discard drops the failed response and restores only the operation's declared
+// retirement values, captured before downstream middleware can replace them.
 func (b *bufferedWriter) discard() {
 	b.status = 0
 	b.body.Reset()
 	h := b.w.Header()
-	// Indexed directly, not through Get, so the request ID keeps its exact
-	// contract spelling.
-	kept := make(http.Header)
-	for _, name := range []string{RequestIDHeader, "Access-Control-Allow-Origin", "Access-Control-Expose-Headers"} {
-		if values := h[name]; len(values) > 0 {
-			kept[name] = values
-		}
-	}
+	requestID := h[RequestIDHeader] //nolint:staticcheck // exact contract spelling
 	clear(h)
-	maps.Copy(h, kept)
+	if len(requestID) > 0 {
+		h[RequestIDHeader] = requestID //nolint:staticcheck // exact contract spelling
+	}
 	maps.Copy(h, b.retirement)
 }
 

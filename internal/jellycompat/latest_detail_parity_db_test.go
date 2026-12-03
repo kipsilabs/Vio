@@ -22,7 +22,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
-	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/scanner"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
@@ -137,9 +136,7 @@ func newLatestParityFixture(t *testing.T, movieCount, seriesCount, episodesPerSe
 	f.seedMovies(t, movieCount)
 	f.seedSeries(t, seriesCount, episodesPerSeries)
 	f.seedCredits(t)
-	// Wrapped as cmd/silo wraps it, so a store capability the notifications
-	// decorator hides shows up as per-card statements.
-	f.wire(notifications.WrapUserStoreProvider(provider, &notifications.System{}))
+	f.wire(provider)
 	return f
 }
 
@@ -326,7 +323,7 @@ func (f *latestParityFixture) seedCredits(t *testing.T) {
 
 // wire builds the items handler the way the compat router does in
 // production, over the real repositories.
-func (f *latestParityFixture) wire(provider userstore.UserStoreProvider) {
+func (f *latestParityFixture) wire(provider *pgstore.PostgresProvider) {
 	pool := f.pool
 	itemRepo := catalog.NewItemRepository(pool)
 	episodeRepo := catalog.NewEpisodeRepository(pool)

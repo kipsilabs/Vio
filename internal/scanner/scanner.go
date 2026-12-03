@@ -4321,8 +4321,6 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string) 
 	mf.HDR = probe.HDR
 	mf.Container = probe.Container
 	mf.Duration = probe.Duration
-	mf.PreciseDuration = probe.PreciseDuration
-	mf.AudioDetails = probe.AudioDetails
 	mf.Bitrate = probe.Bitrate
 	if mf.Bitrate <= 0 && mf.Duration > 0 && mf.FileSize > 0 {
 		// ffprobe legitimately omits format.bit_rate for some containers. Size

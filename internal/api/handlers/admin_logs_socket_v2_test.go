@@ -75,6 +75,7 @@ func TestAdminLogsSocketV2HandshakeAndReplay(t *testing.T) {
 	h, hub, _, _ := adminLogsSocketFixture(t)
 	server := httptest.NewServer(h)
 	defer server.Close()
+	h.PublicOrigin = server.URL
 	ticket := adminLogsTicket(t, h, "admin")
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	dialer := websocket.Dialer{Subprotocols: []string{AdminLogsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
@@ -94,11 +95,12 @@ func TestAdminLogsSocketV2HandshakeAndReplay(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 	refuse(t, base+"?stream=app&token=abc", nil, dialer, 400)
+	refuse(t, base+"?stream=app", http.Header{"Origin": []string{"https://other.example.test"}}, dialer, 403)
 	refuse(t, base+"?stream=app", nil, websocket.Dialer{}, 400)
 	refuse(t, base+"?stream=nope", nil, dialer, 400)
 	refuse(t, base+"?stream=app&user_id=abc", nil, dialer, 400)
 	// Still unspent: the good handshake succeeds.
-	conn, resp, err := dialer.DialContext(t.Context(), base+"?stream=app", http.Header{"Origin": []string{"https://other.example.test"}})
+	conn, resp, err := dialer.DialContext(t.Context(), base+"?stream=app", http.Header{"Origin": []string{server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +228,7 @@ func TestAdminLogsSocketV2RefusesProfileLessAdminOnHouseholdRequiringProfile(t *
 	decide := apimw.NewActingAdminDecider(
 		func(context.Context, int, string) (bool, bool, error) { return true, true, nil },
 		func(context.Context, int) (bool, error) { return requiresProfile.Load(), nil })
-	h := NewAdminLogsSocketV2(NewAdminLogsHandler(nil, nil, logstream.NewHub("admin-logs-household", nil)), evt.NewSocketTicketStore(nil, evt.SocketAudienceAdminLogs), sessions, users, viewer, decide)
+	h := NewAdminLogsSocketV2(NewAdminLogsHandler(nil, nil, logstream.NewHub("admin-logs-household", nil)), evt.NewSocketTicketStore(nil, evt.SocketAudienceAdminLogs), sessions, users, viewer, decide, "")
 	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", AccessExpiresAt: time.Now().Add(time.Minute)}
 	stale, err := h.Mint(t.Context(), identity)
 	if err != nil {

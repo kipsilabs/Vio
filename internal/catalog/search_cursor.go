@@ -180,14 +180,7 @@ func (r *ItemRepository) searchFTSCursorRows(ctx context.Context, parsed parsedS
 		return nil, nil, 0, err
 	}
 	total := 0
-	firstPage := !jump && (after == nil || len(after.Keys) == 0)
-	switch {
-	case !includeTotal:
-	case firstPage && len(items) < limit:
-		// A first page that stops short of its limit holds every match, and the
-		// count would only repeat its candidate search to find that length.
-		total = len(items)
-	default:
+	if includeTotal {
 		if err := tx.QueryRow(ctx, countSQL, searchPlanArgs(options.countArgs)...).Scan(&total); err != nil {
 			return nil, nil, 0, err
 		}

@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // resolveDefaultLibrary returns the first audiobook library the caller's
@@ -22,36 +21,6 @@ func (h *Handler) resolveDefaultLibrary(ctx context.Context, access catalog.Acce
 		return libs[0]
 	}
 	return virtualAudiobookLibrary()
-}
-
-// libraryForFiles returns the library, among those access allows, that holds
-// a book's files, so the item names its own library and folder; the default
-// library when none matches.
-func (h *Handler) libraryForFiles(ctx context.Context, access catalog.AccessFilter, files []*models.MediaFile) AudiobookLibrary {
-	libs, err := h.deps.MediaStore.ListAudiobookLibraries(ctx, access)
-	if err != nil {
-		return virtualAudiobookLibrary()
-	}
-	return pickLibrary(libs, files)
-}
-
-// pickLibrary is the library in libs that holds files, else the first, else
-// the virtual library.
-func pickLibrary(libs []AudiobookLibrary, files []*models.MediaFile) AudiobookLibrary {
-	if len(libs) == 0 {
-		return virtualAudiobookLibrary()
-	}
-	for _, f := range files {
-		if f == nil {
-			continue
-		}
-		for _, lib := range libs {
-			if lib.ID == int64(f.MediaFolderID) {
-				return lib
-			}
-		}
-	}
-	return libs[0]
 }
 
 // virtualAudiobookLibrary is the stand-in library for responses when the
@@ -70,79 +39,60 @@ func virtualAudiobookLibrary() AudiobookLibrary {
 func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	contentID := chi.URLParam(r, "id")
 	if contentID == "" {
-		writeABSStatus(w, http.StatusBadRequest)
+		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
 
 	access, err := h.accessFilterForAuth(r.Context(), a)
 	if err != nil {
-		absError(w, r, http.StatusForbidden, "resolve access", err)
+		http.Error(w, "resolve access: "+err.Error(), http.StatusForbidden)
 		return
 	}
 	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), contentID, access)
 	if err != nil || item == nil {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "item not found", http.StatusNotFound)
 		return
 	}
 
 	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "load files", err)
+		http.Error(w, "load files: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	lib := h.libraryForFiles(r.Context(), access, files)
-	result := siloItemToLibraryItemDetail(item, files, lib, h.absBaseURL(r))
-	// Real ABS LibraryItemController.findOne sends LibraryItem.toOldJSON
-	// unless expanded=1, and reads include only for the expanded form.
-	q := r.URL.Query()
-	if q.Get("expanded") != "1" {
-		writeJSON(w, http.StatusOK, oldLibraryItemJSON(result))
-		return
-	}
-	include := q.Get("include")
-	withShare := includeHas(include, "share") && h.isActingAdmin(r.Context(), a)
-	if !includeHas(include, "progress") && !includeHas(include, "rssfeed") && !withShare {
+	lib := h.resolveDefaultLibrary(r.Context(), access)
+	baseURL := h.absBaseURL(r)
+	result := siloItemToLibraryItemDetail(item, files, lib, baseURL)
+	if !includeHas(r.URL.Query().Get("include"), "progress") {
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	out := libraryItemToWireMap(result)
-	if includeHas(include, "progress") {
-		out["userMediaProgress"] = h.itemProgress(r, a, contentID)
+	// Real ABS LibraryItemController.findOne sets userMediaProgress to the
+	// caller's row for the item, or null when there is none. A failed read
+	// also yields null so the book page still opens.
+	var progress map[string]any
+	if h.deps.ProgressStore != nil {
+		p, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID)
+		if err != nil {
+			slog.WarnContext(r.Context(), "abs item detail: media progress unavailable", "component", "audiobooks",
+				"user_id", a.UserID, "profile_id", a.ProfileID, "item_id", contentID, "err", err)
+		} else if p != nil {
+			progress = progressRowToABS(*p)
+		}
 	}
-	if includeHas(include, "rssfeed") {
-		out["rssFeed"] = h.entityFeedMinified(r.Context(), FeedEntityLibraryItem, contentID)
-	}
-	// An administrator's include=share adds the book's share, or null.
-	if withShare {
-		out["mediaItemShare"] = h.itemShareJSON(r.Context(), contentID)
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, libraryItemWithProgress{LibraryItem: result, UserMediaProgress: progress})
 }
 
-// itemProgress is the caller's progress row for an item in the ABS shape, or
-// nil when there is none. A failed read also yields nil so the book page
-// still opens.
-func (h *Handler) itemProgress(r *http.Request, a ctxAuth, contentID string) map[string]any {
-	if h.deps.ProgressStore == nil {
-		return nil
-	}
-	p, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID)
-	if err != nil {
-		slog.WarnContext(r.Context(), "abs item detail: media progress unavailable", "component", "audiobooks",
-			"user_id", a.UserID, "profile_id", a.ProfileID, "item_id", contentID, "err", err)
-		return nil
-	}
-	if p == nil {
-		return nil
-	}
-	return progressRowToABS(*p)
+// libraryItemWithProgress is the item detail with include=progress.
+type libraryItemWithProgress struct {
+	LibraryItem
+	UserMediaProgress map[string]any `json:"userMediaProgress"`
 }
 
 // handleSimilarItems — GET /abs/api/items/{id}/similar
@@ -155,13 +105,13 @@ func (h *Handler) itemProgress(r *http.Request, a ctxAuth, contentID string) map
 func (h *Handler) handleSimilarItems(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	contentID := chi.URLParam(r, "id")
 	if contentID == "" {
-		writeABSStatus(w, http.StatusBadRequest)
+		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
 
@@ -181,14 +131,14 @@ func (h *Handler) handleSimilarItems(w http.ResponseWriter, r *http.Request) {
 
 	access, err := h.accessFilterForAuth(r.Context(), a)
 	if err != nil {
-		absError(w, r, http.StatusForbidden, "resolve access", err)
+		http.Error(w, "resolve access: "+err.Error(), http.StatusForbidden)
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
 	baseURL := h.absBaseURL(r)
 	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "request failed", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	out := make([]LibraryItem, 0, len(ids))
@@ -215,7 +165,7 @@ func (h *Handler) handleSimilarItems(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -226,13 +176,13 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 
 	rows, err := h.deps.ProgressStore.ListProgressForAudiobooks(r.Context(), a.UserID, a.ProfileID, 25)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "request failed", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	access, err := h.accessFilterForAuth(r.Context(), a)
 	if err != nil {
-		absError(w, r, http.StatusForbidden, "resolve access", err)
+		http.Error(w, "resolve access: "+err.Error(), http.StatusForbidden)
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
@@ -245,7 +195,7 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 	}
 	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "request failed", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	items := make([]any, 0, len(rows))
@@ -273,15 +223,5 @@ func minifiedItemToWireMap(mli MinifiedLibraryItem) map[string]any {
 	b, _ := json.Marshal(mli)
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
-	return m
-}
-
-// libraryItemToWireMap is a LibraryItem as its JSON object, for responses
-// that add keys to it (include=progress,rssfeed).
-func libraryItemToWireMap(li LibraryItem) map[string]any {
-	m := map[string]any{}
-	if b, err := json.Marshal(li); err == nil {
-		_ = json.Unmarshal(b, &m)
-	}
 	return m
 }

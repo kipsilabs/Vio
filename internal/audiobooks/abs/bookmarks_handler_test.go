@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,19 +46,21 @@ func formatTime(t float64) string {
 	return string(b)
 }
 
-// ListForUser iterates the keyed map directly so a row only matches when
-// both user and profile line up.
-func (m *memBookmarkStore) ListForUser(_ context.Context, userID, profileID string) ([]Bookmark, error) {
+// List iterates the keyed map directly so a row only matches when ALL
+// of (user, profile, item) line up. Iterating values and reconstructing
+// the key would be ambiguous when two users have a bookmark at the
+// same (item, time).
+func (m *memBookmarkStore) List(_ context.Context, userID, profileID, itemID string) ([]Bookmark, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	prefix := userID + "|" + profileID + "|"
+	prefix := userID + "|" + profileID + "|" + itemID + "|"
 	out := make([]Bookmark, 0)
 	for k, b := range m.rows {
 		if strings.HasPrefix(k, prefix) {
 			out = append(out, b)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out, nil
 }
 
@@ -87,30 +88,11 @@ func (m *memBookmarkStore) Upsert(_ context.Context, userID, profileID, itemID s
 	return b, nil
 }
 
-func (m *memBookmarkStore) Update(_ context.Context, userID, profileID, itemID string, t float64, title string) (Bookmark, error) {
+func (m *memBookmarkStore) Delete(_ context.Context, userID, profileID, itemID string, t float64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := bkKey(userID, profileID, itemID, t)
-	b, ok := m.rows[key]
-	if !ok {
-		return Bookmark{}, ErrNotFound
-	}
-	b.Title = title
-	b.UpdatedAt = time.Now()
-	m.rows[key] = b
-	return b, nil
-}
-
-func (m *memBookmarkStore) Delete(_ context.Context, userID, profileID, itemID string, t float64) (Bookmark, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := bkKey(userID, profileID, itemID, t)
-	b, ok := m.rows[key]
-	if !ok {
-		return Bookmark{}, ErrNotFound
-	}
-	delete(m.rows, key)
-	return b, nil
+	delete(m.rows, bkKey(userID, profileID, itemID, t))
+	return nil
 }
 
 func (m *memBookmarkStore) CountByUser(_ context.Context, userID, profileID string) (map[string]int, error) {
@@ -143,60 +125,25 @@ func formatSeq(n int) string {
 	return string(b)
 }
 
-// recordingPublisher captures the socket messages a handler publishes so
-// tests can assert them.
+// recordingPublisher captures publish() calls so tests can assert socket
+// event semantics without wiring a real Socket.io server.
 type recordingPublisher struct {
 	mu     sync.Mutex
-	events []SocketMessage
-	notify chan struct{}
+	events []publishedEvent
 }
 
-func (p *recordingPublisher) PublishSocket(_ context.Context, m SocketMessage) {
-	p.mu.Lock()
-	p.events = append(p.events, m)
-	ch := p.notify
-	p.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+type publishedEvent struct {
+	UserID  string
+	Event   string
+	Payload any
 }
 
-// messages returns the messages published so far.
-func (p *recordingPublisher) messages() []SocketMessage {
+func (p *recordingPublisher) Publish(userID, event string, payload any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Clone(p.events)
+	p.events = append(p.events, publishedEvent{UserID: userID, Event: event, Payload: payload})
 }
-
-func (p *recordingPublisher) waitForCount(t *testing.T, want int) []SocketMessage {
-	t.Helper()
-	p.mu.Lock()
-	if p.notify == nil {
-		p.notify = make(chan struct{}, 16)
-	}
-	ch := p.notify
-	if len(p.events) >= want {
-		out := slices.Clone(p.events)
-		p.mu.Unlock()
-		return out
-	}
-	p.mu.Unlock()
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ch:
-			if msgs := p.messages(); len(msgs) >= want {
-				return msgs
-			}
-		case <-timer.C:
-			t.Fatalf("timed out waiting for %d published socket events (got %d)", want, len(p.messages()))
-		}
-	}
-}
+func (p *recordingPublisher) Broadcast(_ string, _ any) {}
 
 // stubMediaStore satisfies MediaStore with a configurable item lookup so
 // handler tests can drive both the 200 and 404 branches.
@@ -302,73 +249,22 @@ func dispatchBookmark(h *Handler, method, path, itemID, timeParam string, body [
 // Tests
 // ---------------------------------------------------------------------------
 
-// Each profile's user object carries its own bookmarks, in real ABS's
-// bookmark shape. Catches user.bookmarks going back to an empty list, which
-// leaves the ABS app and AudioBooth unable to restore bookmarks.
-func TestUserObjectCarriesTheProfilesBookmarks(t *testing.T) {
+func TestProfileIsolation_BookmarksScopedPerProfile(t *testing.T) {
 	hb := newBookmarksHarness(t, "book-1")
-	profiles := map[string]string{"00000000-0000-0000-0000-0000000000aa": "a", "00000000-0000-0000-0000-0000000000bb": "b"}
-	for profile, title := range profiles {
-		rec := dispatchBookmark(hb.H, http.MethodPost, "/api/me/item/book-1/bookmark", "book-1", "", []byte(`{"title":"`+title+`","time":1.5}`), "1", profile, hb.H.handleUpsertBookmark("bookmark_created"))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
-		}
-	}
-	for profile, title := range profiles {
-		rec := dispatchABSWithParams(http.MethodGet, "/api/me", nil, nil, "1", profile, hb.H.handleMe)
-		var me struct {
-			Bookmarks []map[string]any `json:"bookmarks"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
-			t.Fatalf("decode /me: %v", err)
-		}
-		if len(me.Bookmarks) != 1 || me.Bookmarks[0]["title"] != title || me.Bookmarks[0]["libraryItemId"] != "book-1" || me.Bookmarks[0]["time"] != 1.5 {
-			t.Fatalf("profile %s bookmarks = %v, want only its own", title, me.Bookmarks)
-		}
-	}
-}
 
-// The bookmark routes answer like real ABS MeController: POST and PATCH the
-// one bookmark they wrote, PATCH and DELETE 404 for a time with no bookmark,
-// DELETE 200 "OK". Times match exactly, fractions included.
-func TestBookmarkRoutes_ABSResponses(t *testing.T) {
-	hb := newBookmarksHarness(t, "book-1")
-	create, update := hb.H.handleUpsertBookmark("bookmark_created"), hb.H.handleUpsertBookmark("bookmark_updated")
-	write := func(fn http.HandlerFunc, item, body string) *httptest.ResponseRecorder {
-		return dispatchBookmark(hb.H, http.MethodPost, "/api/me/item/"+item+"/bookmark", item, "", []byte(body), "1", "", fn)
-	}
-	remove := func(timeParam string) *httptest.ResponseRecorder {
-		return dispatchBookmark(hb.H, http.MethodDelete, "/api/me/item/book-1/bookmark/"+timeParam, "book-1", timeParam, nil, "1", "", hb.H.handleDeleteBookmark)
-	}
-	bookmark := func(rec *httptest.ResponseRecorder) map[string]any {
-		t.Helper()
-		var b map[string]any
-		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &b) != nil {
-			t.Fatalf("want one bookmark, got %d %s", rec.Code, rec.Body.String())
-		}
-		if len(b) != 4 || b["libraryItemId"] != "book-1" || b["time"] != 12.345 {
-			t.Fatalf("bookmark = %v, want {libraryItemId, time, title, createdAt}", b)
-		}
-		return b
-	}
-	text := func(rec *httptest.ResponseRecorder, code int, body string) {
-		t.Helper()
-		if rec.Code != code || rec.Body.String() != body {
-			t.Fatalf("got %d %q, want %d %q", rec.Code, rec.Body.String(), code, body)
-		}
-	}
+	// Profile A inserts.
+	_ = dispatchBookmark(hb.H, http.MethodPost, "/api/me/item/book-1/bookmark", "book-1", "", []byte(`{"title":"a","time":1}`), "1", "00000000-0000-0000-0000-0000000000aa", hb.H.handleUpsertBookmark("bookmark_created"))
 
-	created := bookmark(write(create, "book-1", `{"title":"a","time":12.345}`))
-	if again := bookmark(write(create, "book-1", `{"title":"b","time":12.345}`)); again["title"] != "b" || again["createdAt"] != created["createdAt"] {
-		t.Fatalf("re-create at the same time = %v, want the bookmark retitled", again)
+	// Profile B (same user) reads via POST at a different time so we get the
+	// list back. Profile B's POST should return only profile B's bookmarks.
+	rec := dispatchBookmark(hb.H, http.MethodPost, "/api/me/item/book-1/bookmark", "book-1", "", []byte(`{"title":"b","time":2}`), "1", "00000000-0000-0000-0000-0000000000bb", hb.H.handleUpsertBookmark("bookmark_created"))
+
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) != 1 {
+		t.Fatalf("profile B list len = %d, want 1 (isolation broken)", len(list))
 	}
-	text(write(update, "book-1", `{"title":"c","time":99}`), http.StatusNotFound, "Not Found")
-	if updated := bookmark(write(update, "book-1", `{"title":"c","time":12.345}`)); updated["title"] != "c" {
-		t.Fatalf("update = %v, want title c", updated)
+	if list[0]["title"] != "b" {
+		t.Errorf("profile B saw profile A's bookmark: %v", list[0])
 	}
-	text(write(create, "book-1", `{"time":3}`), http.StatusBadRequest, "Invalid title")
-	text(write(create, "book-1", `{"title":"x"}`), http.StatusBadRequest, "Invalid time")
-	text(write(create, "missing", `{"title":"x","time":3}`), http.StatusNotFound, "Not Found")
-	text(remove("12.345"), http.StatusOK, "OK")
-	text(remove("12.345"), http.StatusNotFound, "Not Found")
 }

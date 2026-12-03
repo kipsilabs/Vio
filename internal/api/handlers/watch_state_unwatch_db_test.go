@@ -374,11 +374,9 @@ func testABSReportDuringReset(t *testing.T, pool *pgxpool.Pool, dsn string) {
 	go func() { resetDone <- resetStore.DeleteProgress(ctx, uid, f.profileID, f.book) }()
 	waitForABSDatabaseLock(t, ctx, pool, resetName)
 	go func() {
-		position, duration := 120.0, 4200.0
-		_, err := reportStore.ApplyProgress(ctx, abs.ProgressPatch{
-			UserID: uid, ProfileID: f.profileID, ContentID: f.book, CurrentTime: &position, Duration: &duration,
+		reportDone <- reportStore.UpsertProgress(ctx, abs.ProgressRow{
+			UserID: uid, ProfileID: f.profileID, ContentID: f.book, CurrentSeconds: 120, DurationSeconds: 4200,
 		})
-		reportDone <- err
 	}()
 	waitForABSDatabaseLock(t, ctx, pool, reportName)
 	if err := blocker.Commit(ctx); err != nil {
@@ -434,17 +432,13 @@ func testABSProgressAfterFutureHistoryReset(t *testing.T, pool *pgxpool.Pool, fi
 	if err := absStore.DeleteProgress(ctx, uid, f.profileID, f.book); err != nil {
 		t.Fatal(err)
 	}
-	report := func(position float64, finished *bool) {
-		t.Helper()
-		duration := 4200.0
-		if _, err := absStore.ApplyProgress(ctx, abs.ProgressPatch{
-			UserID: uid, ProfileID: f.profileID, ContentID: f.book,
-			CurrentTime: &position, Duration: &duration, IsFinished: finished,
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if err := absStore.UpsertProgress(ctx, abs.ProgressRow{
+		UserID: uid, ProfileID: f.profileID, ContentID: f.book,
+		CurrentSeconds: 120, DurationSeconds: 4200, IsFinished: finished,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	check := func(when string, position float64, finished bool) {
+	check := func(when string, position float64) {
 		t.Helper()
 		native, err := userstore.GetProgressWithCompletedHistory(ctx, f.store, f.profileID, f.book)
 		if err != nil || native == nil || native.Completed != finished || native.PositionSeconds != position {
@@ -455,15 +449,18 @@ func testABSProgressAfterFutureHistoryReset(t *testing.T, pool *pgxpool.Pool, fi
 			t.Fatalf("ABS progress %s = %+v, %v; want position %v, completed %v", when, progress, err, position, finished)
 		}
 	}
-	report(120, &finished)
 	position := 120.0
 	if finished {
 		position = 0
 	}
-	check("after report", position, finished)
-	// A session tick moves the position, which un-finishes a finished book.
-	report(180, nil)
-	check("after session tick", 180, false)
+	check("after report", position)
+	if err := absStore.UpdateProgressPosition(ctx, uid, f.profileID, f.book, 180); err != nil {
+		t.Fatal(err)
+	}
+	if !finished {
+		position = 180
+	}
+	check("after session tick", position)
 }
 
 type audiobookMarkFixture struct {

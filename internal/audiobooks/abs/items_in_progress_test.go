@@ -117,8 +117,9 @@ func TestUserObjectCarriesAccessibleMediaProgress(t *testing.T) {
 		t.Errorf("/me mediaProgress row = %v, want the stored hide flag and mediaItemType book", row)
 	}
 
-	env := h.loginEnvelope(t.Context(), ctxAuth{UserID: "1", ProfileID: "p1"}, "Reader", &loginTokens{access: "a", refresh: "r"})
-	b, _ := json.Marshal(envelopeUser(t, env).MediaProgress)
+	env := h.loginEnvelope(t.Context(), time.Unix(100, 0), ctxAuth{UserID: "1", ProfileID: "p1"}, "Reader", "a", "r", false)
+	user := env["user"].(map[string]any)
+	b, _ := json.Marshal(user["mediaProgress"])
 	var loginProgress any
 	_ = json.Unmarshal(b, &loginProgress)
 	if got := progressItemIDs(t, loginProgress); !slices.Equal(got, []string{"seen"}) {
@@ -133,8 +134,8 @@ func TestUserObjectProgressReadFailureKeepsLogin(t *testing.T) {
 		MediaStore:    &inProgressStubMediaStore{},
 		ProgressStore: &listedProgressStore{err: errors.New("db down")},
 	})
-	env := h.loginEnvelope(t.Context(), ctxAuth{UserID: "1", ProfileID: "p1"}, "Reader", &loginTokens{access: "a", refresh: "r"})
-	b, _ := json.Marshal(envelopeUser(t, env).MediaProgress)
+	env := h.loginEnvelope(t.Context(), time.Unix(100, 0), ctxAuth{UserID: "1", ProfileID: "p1"}, "Reader", "a", "r", false)
+	b, _ := json.Marshal(env["user"].(map[string]any)["mediaProgress"])
 	if string(b) != "[]" {
 		t.Errorf("login user.mediaProgress = %s, want []", b)
 	}

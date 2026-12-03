@@ -886,14 +886,9 @@ html[data-navigation-direction]::view-transition-new(main-content) {
      here than at rest: a brand accent on hover can drop to under 3:1, as can
      destructive red on a ghost button's hover background. So a muted control
      has to show its state some other way, such as a background or the
-     underline below. It stays out of forced colors: the system palette
-     already replaces muted text there, and on the selected controls that opt
-     out of forcing (the forced-colors block above) it would override their
-     HighlightText. */
-  @media (forced-colors: none) {
-    html[data-high-contrast="true"] .text-muted-foreground {
-      color: var(--muted-foreground) !important;
-    }
+     underline below. */
+  html[data-high-contrast="true"] .text-muted-foreground {
+    color: var(--muted-foreground) !important;
   }
   /* `hover:text-primary` can't be seen here: the rule above holds muted text
      at its colour, and foreground text sits within a shade of the default
@@ -905,16 +900,12 @@ html[data-navigation-direction]::view-transition-new(main-content) {
     text-decoration-line: underline;
     text-decoration-color: var(--foreground);
   }
-  /* Out of forced colors for the same reason as muted text: it would
-     override the selected controls' Highlight border. */
-  @media (forced-colors: none) {
-    html[data-high-contrast="true"] .border-border,
-    html[data-high-contrast="true"] .border-border\/50,
-    html[data-high-contrast="true"] .border-border\/60,
-    html[data-high-contrast="true"] .border-border\/70,
-    html[data-high-contrast="true"] .border-border\/80 {
-      border-color: var(--border) !important;
-    }
+  html[data-high-contrast="true"] .border-border,
+  html[data-high-contrast="true"] .border-border\/50,
+  html[data-high-contrast="true"] .border-border\/60,
+  html[data-high-contrast="true"] .border-border\/70,
+  html[data-high-contrast="true"] .border-border\/80 {
+    border-color: var(--border) !important;
   }
   html[data-text-weight="strong"] .font-normal {
     font-weight: var(--font-weight-ui, 520) !important;
@@ -1407,7 +1398,8 @@ html[data-navigation-direction]::view-transition-new(main-content) {
 
   /* An empty star's outline is a control boundary, so it needs 3:1 against
      the pill: 3.7:1 on Cinema Dark, 5.6:1 in high contrast. It stays dimmer
-     than a filled star, which also differs in colour and fill. */
+     than a filled star, which also differs in colour and fill. The removal
+     preview below dims every star on purpose while the pointer is on it. */
   .star-rating-star {
     color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
   }
@@ -1467,15 +1459,11 @@ html[data-navigation-direction]::view-transition-new(main-content) {
   }
 
   /* Hovering the star that is already set previews removal: clicking it
-     clears the rating, so the set stars lose their fill and keep only their
-     yellow outline. Every star the user can still pick keeps its 3:1
-     outline, which dimming the whole pill would not. This ties the preview
-     fill rule above on specificity, so it has to stay after it. */
+     clears the rating, so dim the stars rather than show the same fill. */
   :where(:root[data-fine-pointer="true"])
     .star-rating:not([data-suppress-preview]):has(.star-rating-star[data-clears]:hover)
-    .star-rating-star
-    svg {
-    fill: none;
+    .star-rating-star {
+    opacity: 0.45;
   }
 
   /* Less-transparent glass for small chips that sit over busy cover art
