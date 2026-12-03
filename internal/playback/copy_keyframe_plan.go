@@ -342,11 +342,29 @@ func (r copyPlanRecord) plan() *copySegmentPlan {
 	return &copySegmentPlan{durations: r.Durations, origin: r.Origin, seekBias: biases}
 }
 
+<<<<<<< HEAD
 // plannedSegmentWait is how long a request for the next segment FFmpeg has
 // not produced yet waits. Sequential playback asks for these constantly; a
 // copy stream produces them far faster than real time, so a short wait avoids
 // killing a healthy copy for a fragment that is about to appear.
 const plannedSegmentWait = 12 * time.Second
+=======
+// groupFormat is the container the plan's groups and segments are packaged
+// in.
+func (p *copySegmentPlan) groupFormat() copyGroupFormat {
+	return fmp4Groups
+}
+
+// keyframeRange returns segment n's keyframes as [first, end) indices.
+func (p *copySegmentPlan) keyframeRange(n int) (first, end int) {
+	first = p.firstKey[n]
+	end = len(p.keyframes)
+	if n+1 < len(p.firstKey) {
+		end = p.firstKey[n+1]
+	}
+	return first, end
+}
+>>>>>>> upstream/main
 
 // plannedSegmentPrefetchSegments is how far past the produced head a request
 // is still read-ahead rather than a seek. Players buffer several segments while

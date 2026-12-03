@@ -574,6 +574,12 @@ func rehomeStartRequestV3(card playback.RecipeCard, transportID, hwAccel string,
 		SourceVideoCodec:           card.SourceVideoCodec,
 		SourceVideoProfile:         card.SourceVideoProfile,
 		SourceVideoBitDepth:        card.SourceVideoBitDepth,
+<<<<<<< HEAD
+=======
+		SourceVideoProgressive:     card.SourceVideoProgressive,
+		SourceVideoWidth:           card.SourceVideoWidth,
+		SourceVideoHeight:          card.SourceVideoHeight,
+>>>>>>> upstream/main
 		SourceAudioChannels:        card.SourceAudioChannels,
 		CopyFMP4RecipeVersion:      card.CopyFMP4RecipeVersion,
 		SoftwareVideoDecode:        card.SoftwareVideoDecode,

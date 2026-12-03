@@ -3486,6 +3486,7 @@ func (h *PlaybackHandler) ensureTranscodeSessionWithToneMapMode(
 		}()
 	}
 	sourceVideoCodec, sourceVideoProfile, sourceVideoBitDepth := playback.SourceVideoTranscodeFacts(file)
+	sourceVideoWidth, sourceVideoHeight := playback.SourceVideoDimensions(file)
 
 	initialSeekSeconds := 0.0
 	startSegmentNumber := 0
@@ -3515,6 +3516,12 @@ func (h *PlaybackHandler) ensureTranscodeSessionWithToneMapMode(
 		SourceVideoCodec:       sourceVideoCodec,
 		SourceVideoProfile:     sourceVideoProfile,
 		SourceVideoBitDepth:    sourceVideoBitDepth,
+<<<<<<< HEAD
+=======
+		SourceVideoProgressive: playback.SourceVideoProgressive(file),
+		SourceVideoWidth:       sourceVideoWidth,
+		SourceVideoHeight:      sourceVideoHeight,
+>>>>>>> upstream/main
 		OutputDir:              filepath.Join(h.TranscodeDir, upstreamSessionID),
 		SeekSeconds:            initialSeekSeconds,
 		StreamOriginSeconds:    streamOriginSeconds,

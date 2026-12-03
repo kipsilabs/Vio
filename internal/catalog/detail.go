@@ -2111,6 +2111,7 @@ func (s *DetailService) itemVersionFiles(ctx context.Context, contentID string, 
 	if target.item != nil && target.item.Type == detailTypeAudiobook {
 		sortAudiobookMediaFiles(files)
 	}
+<<<<<<< HEAD
 	return files, audioPreferenceContentID, nil
 }
 
@@ -2127,6 +2128,19 @@ func (s *DetailService) SelectableVersionFileIDs(ctx context.Context, contentID 
 	target, err := s.resolveDetailTarget(ctx, contentID, filter)
 	if err != nil {
 		return nil, err
+=======
+	files = s.prepareBrowseFiles(ctx, files)
+	if target.item != nil && target.item.Type == detailTypeAudiobook {
+		files = s.applyAudiobookChapterOverride(ctx, contentID, files)
+	}
+	versions, _, _, _, _, _, _ := s.buildPlaybackInfo(ctx, files, filter, audioPreferenceContentID, aliases)
+	itemType := detailTypeExtra
+	switch {
+	case target.item != nil:
+		itemType = target.item.Type
+	case target.episode != nil:
+		itemType = detailTypeEpisode
+>>>>>>> upstream/main
 	}
 	files, _, err := s.itemVersionFiles(ctx, contentID, target, filter)
 	if err != nil {
@@ -2952,6 +2966,9 @@ func (s *DetailService) buildMediaItemDetail(ctx context.Context, item *models.M
 			sortAudiobookMediaFiles(files)
 		}
 		files = s.prepareBrowseFiles(ctx, files)
+		if item.Type == detailTypeAudiobook {
+			files = s.applyAudiobookChapterOverride(ctx, item.ContentID, files)
+		}
 		availability := s.trickplay
 		if pf != nil {
 			availability = pf.trickplay

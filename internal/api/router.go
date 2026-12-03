@@ -314,8 +314,8 @@ type Dependencies struct {
 	ClientIPResolver *clientip.Resolver
 	// NetworkAccess is the ingress-token registry and provider status cache
 	// for network access provider plugins on this host. The token middleware
-	// runs on every native request and connected overlay origins are accepted
-	// by WebSocket handshakes. Nil disables both (tests, worker modes).
+	// runs on every native request and connected overlay origins are known
+	// OAuth start origins. Nil disables both (tests, worker modes).
 	NetworkAccess             *netaccess.Broker
 	NodeID                    string
 	LogStreamHub              *logstream.Hub
@@ -398,6 +398,13 @@ type Dependencies struct {
 	// router builds one, so the Jellyfin-compatible listener serves its
 	// downloads under the same policy and bandwidth limiters. Optional.
 	OnDownloadService func(*downloads.Service)
+	// OnAdminHandlers receives the router's library editor, admin handler
+	// and email handler once they are built. May be nil.
+	OnAdminHandlers func(AdminHandlers)
+	// OnAccountAdministration receives the account administration and
+	// password services the router builds, so the Audiobookshelf-compatible
+	// listener changes accounts under the same rules. Optional.
+	OnAccountAdministration func(*handlers.AdminHandler, *handlers.AuthHandler)
 	// v2Wiring observes the sealed v2 dependency set right before
 	// apiv2.NewHandler consumes it; tests only. It is the one way to assert
 	// that a v1 handler reached the v2 listener, since NewRouter returns a
@@ -591,9 +598,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 
 	useBaseMiddleware(r, deps)
-	if overlay := deps.overlayOrigins(); overlay != nil {
-		handlers.SetWebSocketOverlayOrigins(overlay)
-	}
 
 	// Build the readiness handler with optional S3 check.
 	var s3Checker handlers.S3HealthChecker
@@ -2742,6 +2746,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.RecWorker != nil {
 			adminHandler.RecWorker = deps.RecWorker
 		}
+		if deps.OnAccountAdministration != nil && authHandler != nil {
+			deps.OnAccountAdministration(adminHandler, authHandler)
+		}
 	}
 	if accessGroupStore != nil {
 		accessGroupHandler = handlers.NewAccessGroupHandler(accessGroupStore)
@@ -3598,14 +3605,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.ScanControls = libraryHandler
 	}
 	if deps.OpsLogRepo != nil && deps.ActivityLogRepo != nil && deps.LogStreamHub != nil && sessionRepo != nil && userRepo != nil {
-		socket := handlers.NewAdminLogsSocketV2(handlers.NewAdminLogsHandler(deps.OpsLogRepo, deps.ActivityLogRepo, deps.LogStreamHub), evt.NewSocketTicketStore(deps.RedisClient, evt.SocketAudienceAdminLogs), sessionRepo, userRepo, viewerResolver, actingAdmin, deps.PublicURL)
-		v2deps.AdminLogsSocket = socket
-		if deps.OnConfigChange != nil {
-			deps.OnConfigChange(func(_, updated *config.Config) { socket.SetPublicOrigin(updated.Server.PublicURL) })
-		}
-		if overlay := deps.overlayOrigins(); overlay != nil {
-			socket.SetOverlayOrigins(overlay)
-		}
+		v2deps.AdminLogsSocket = handlers.NewAdminLogsSocketV2(handlers.NewAdminLogsHandler(deps.OpsLogRepo, deps.ActivityLogRepo, deps.LogStreamHub), evt.NewSocketTicketStore(deps.RedisClient, evt.SocketAudienceAdminLogs), sessionRepo, userRepo, viewerResolver, actingAdmin)
 	}
 	if autoscanHandler != nil {
 		v2deps.AutoscanDelivery = autoscanHandler
@@ -3731,14 +3731,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if playbackHandler != nil {
 		v2deps.Playback = playbackHandler
 		if sessionRepo != nil && userRepo != nil {
-			socket := handlers.NewPlaybackControlSocketV2(playbackHandler, deps.RedisClient, sessionRepo, userRepo, viewerResolver, actingAdmin, deps.PublicURL)
-			v2deps.PlaybackControlSocket = socket
-			if deps.OnConfigChange != nil {
-				deps.OnConfigChange(func(_, updated *config.Config) { socket.SetPublicOrigin(updated.Server.PublicURL) })
-			}
-			if overlay := deps.overlayOrigins(); overlay != nil {
-				socket.SetOverlayOrigins(overlay)
-			}
+			v2deps.PlaybackControlSocket = handlers.NewPlaybackControlSocketV2(playbackHandler, deps.RedisClient, sessionRepo, userRepo, viewerResolver, actingAdmin)
 		}
 		// Raw v2 delivery shares the byte-protocol handlers; fonts use the typed
 		// service. Both retain token-carried reconstruction and deny markers.
@@ -3892,15 +3885,8 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.WatchTogetherCapability = watchTogetherHandler
 		v2deps.WatchTogetherCreate = watchTogetherHandler
 		if deps.RedisClient != nil && sessionRepo != nil && userRepo != nil {
-			socket := handlers.NewWatchTogetherSocketV2(watchTogetherHandler, watchtogether.NewRoomSocketCredentialStore(deps.RedisClient), sessionRepo, userRepo, viewerResolver, actingAdmin, deps.PublicURL)
-			v2deps.WatchTogetherSocket = socket
+			v2deps.WatchTogetherSocket = handlers.NewWatchTogetherSocketV2(watchTogetherHandler, watchtogether.NewRoomSocketCredentialStore(deps.RedisClient), sessionRepo, userRepo, viewerResolver, actingAdmin)
 			playbackHandler.WatchTogetherAvailable = true
-			if deps.OnConfigChange != nil {
-				deps.OnConfigChange(func(_, updated *config.Config) { socket.SetPublicOrigin(updated.Server.PublicURL) })
-			}
-			if overlay := deps.overlayOrigins(); overlay != nil {
-				socket.SetOverlayOrigins(overlay)
-			}
 		}
 	}
 	if deps.EventsHub != nil {
@@ -3912,14 +3898,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			if apiKeyRepo != nil {
 				socketKeys = apiKeyRepo
 			}
-			socket := handlers.NewEventsSocketV2(events, evt.NewSocketTicketStore(deps.RedisClient, evt.SocketAudienceEvents), sessionRepo, userRepo, viewerResolver, actingAdmin, socketKeys, deps.PublicURL)
-			v2deps.EventsSocket = socket
-			if deps.OnConfigChange != nil {
-				deps.OnConfigChange(func(_, updated *config.Config) { socket.SetPublicOrigin(updated.Server.PublicURL) })
-			}
-			if overlay := deps.overlayOrigins(); overlay != nil {
-				socket.SetOverlayOrigins(overlay)
-			}
+			v2deps.EventsSocket = handlers.NewEventsSocketV2(events, evt.NewSocketTicketStore(deps.RedisClient, evt.SocketAudienceEvents), sessionRepo, userRepo, viewerResolver, actingAdmin, socketKeys)
 		}
 	}
 	if deps.Notifications != nil {
@@ -4080,6 +4059,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if settingsRepo != nil {
 		emailHandler = handlers.NewEmailHandler(mail.NewSMTPSender(settingsRepo), deps.EmailBrand)
 		v2deps.AdminEmailTests = emailHandler
+	}
+	if deps.OnAdminHandlers != nil {
+		deps.OnAdminHandlers(AdminHandlers{Libraries: libraryHandler, Admin: adminHandler, Email: emailHandler, ActingAdmin: actingAdmin})
 	}
 	v2deps.AdminResourceSampler = deps.ResourceSampler
 	v2deps.AdminCatalogSearch = adminHandler
@@ -4373,9 +4355,30 @@ func newChiRouter(deps Dependencies) chi.Router {
 	return r
 }
 
+<<<<<<< HEAD
 // overlayOrigins returns the source of connected overlay origins the
 // WebSocket handshakes accept, or nil when network access is not wired.
 func (d Dependencies) overlayOrigins() handlers.OverlayOriginSource {
+=======
+// wireNodeSources gives the node control routes the source grants and the
+// catalog that resolve and sources/open check a grant against. Typed nils stay
+// out of the interfaces, so a missing piece answers 503 instead of panicking.
+func (d Dependencies) wireNodeSources(opts *nodecontrol.Options) {
+	if d.SourceGrants != nil {
+		opts.Grants = d.SourceGrants
+	}
+	if d.FileRepo != nil {
+		opts.Files = d.FileRepo
+	}
+	if d.DB != nil {
+		opts.Themes = themesongs.NewRepository(d.DB)
+	}
+}
+
+// overlayOrigins returns the source of connected overlay origins an OAuth
+// start may come from, or nil when network access is not wired.
+func (d Dependencies) overlayOrigins() func() []string {
+>>>>>>> upstream/main
 	if d.NetworkAccess == nil || d.NetworkAccess.Status == nil {
 		return nil
 	}

@@ -9,16 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
-	"github.com/Silo-Server/silo-server/internal/clientip"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/gorilla/websocket"
@@ -27,9 +24,6 @@ import (
 const eventsSchemeHTTP = "http"
 const eventsSchemeHTTPS = "https"
 const eventsAdminRole = "admin"
-
-// opaqueOrigin is the Origin a browser sends for a page with no web origin.
-const opaqueOrigin = "null"
 
 const EventsSocketProtocol = "silo.events.v2"
 const eventsTicketProtocolPrefix = "silo.ticket."
@@ -60,12 +54,8 @@ type EventsSocketV2 struct {
 	Validate EventsSocketValidator
 	// APIKeys binds an API-key ticket to the key's revision at mint. Without
 	// it API keys cannot mint.
-	APIKeys SocketAPIKeys
-	// PublicOrigin is the configured external origin, never a forwarded header.
-	PublicOrigin   string
-	publicOrigin   atomic.Pointer[string]
-	overlayOrigins atomic.Pointer[OverlayOriginSource]
-	checkInterval  time.Duration
+	APIKeys       SocketAPIKeys
+	checkInterval time.Duration
 }
 
 func (h *EventsSocketV2) Mint(ctx context.Context, identity evt.SocketIdentity) (string, error) {
@@ -112,10 +102,6 @@ func (h *EventsSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Proof travels only in the handshake protocols, never a URL or cookie.
 	if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.Query().Has("token") || r.URL.Query().Has("ticket") {
 		http.Error(w, "invalid handshake", http.StatusBadRequest)
-		return
-	}
-	if !h.validOrigin(r) {
-		http.Error(w, "origin refused", http.StatusForbidden)
 		return
 	}
 	protocols := websocket.Subprotocols(r)
@@ -172,6 +158,7 @@ func (h *EventsSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-grace.C:
 			cancel()
 		}
+<<<<<<< HEAD
 	}()
 	h.Events.serveWebSocket(w, r.WithContext(ctx), claims, identity.ProfileID, websocket.Upgrader{Subprotocols: []string{EventsSocketProtocol}, CheckOrigin: h.validOrigin, EnableCompression: true}, accessChanged)
 }
@@ -289,6 +276,21 @@ func originMatches(origin *url.URL, expected string) bool {
 	target, err := url.Parse(expected)
 	return err == nil && strings.EqualFold(origin.Host, target.Host) && strings.EqualFold(origin.Scheme, target.Scheme)
 }
+=======
+	}, h.checkInterval, func(checkCtx context.Context) error {
+		_, _, err := h.Validate(checkCtx, identity)
+		return err
+	})
+	h.Events.serveWebSocket(w, r.WithContext(ctx), claims, identity.ProfileID, websocket.Upgrader{Subprotocols: []string{EventsSocketProtocol}, CheckOrigin: acceptAnyOrigin, EnableCompression: true}, accessChanged)
+}
+
+// acceptAnyOrigin is the CheckOrigin of every v2 socket. They authorize with a
+// single-use ticket in the handshake's subprotocols, never a cookie, and a page
+// on any origin may mint one with its own credential (docs/architecture/
+// api-contract.md, "Browser origins"). A nil CheckOrigin would restore
+// gorilla's same-host check.
+func acceptAnyOrigin(*http.Request) bool { return true }
+>>>>>>> upstream/main
 
 type eventsSessionValidator interface {
 	ActiveSession(context.Context, string, int) (auth.SessionAuthority, bool, error)
@@ -302,9 +304,15 @@ type SocketAPIKeys interface {
 // NewEventsSocketV2 reuses the current account, session and viewer
 // authorities, and with keys accepts tickets an admin:monitor:read API key
 // minted.
+<<<<<<< HEAD
 func NewEventsSocketV2(events *EventsHandler, tickets *evt.SocketTicketStore, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider, keys SocketAPIKeys, publicURL string) *EventsSocketV2 {
 	h := &EventsSocketV2{Events: events, Tickets: tickets, APIKeys: keys, PublicOrigin: publicURL}
 	h.Validate = bySocketCredential(newSocketAuthorityValidator(sessions, users, resolver, actingAdmin), newAPIKeySocketValidator(keys, users, actingAdmin))
+=======
+func NewEventsSocketV2(events *EventsHandler, tickets *evt.SocketTicketStore, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider, keys SocketAPIKeys) *EventsSocketV2 {
+	h := &EventsSocketV2{Events: events, Tickets: tickets, APIKeys: keys}
+	h.Validate = bySocketCredential(newSocketAuthorityValidator(sessions, users, resolver, actingAdmin), newAPIKeySocketValidator(keys, users, resolver, actingAdmin))
+>>>>>>> upstream/main
 	return h
 }
 

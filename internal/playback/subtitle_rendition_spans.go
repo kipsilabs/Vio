@@ -98,6 +98,146 @@ func subtitleCueFileGeneration(name string) (uint64, bool) {
 	return v, err == nil
 }
 
+<<<<<<< HEAD
+=======
+// subtitleSpanRecordName is the record of a session's spans in its output
+// directory. Spans otherwise live only in memory, and a session rebuilt from
+// its recipe on the same directory (after the server or node that ran it went
+// away without removing it) serves the earlier processes' video segments from
+// disk: without the record their subtitle segments would come back empty.
+const subtitleSpanRecordName = "subtitle_spans.json"
+
+// subtitleSpanRecord is the content of subtitleSpanRecordName. Track and
+// SegmentDuration tie it to the recipe whose grid its segment numbers use.
+// OnDemand marks the spans of on-demand renditions, which wrote no cue files
+// and serve every track, so Track does not bind them.
+type subtitleSpanRecord struct {
+	Track           int                     `json:"track"`
+	SegmentDuration int                     `json:"segment_duration"`
+	OnDemand        bool                    `json:"on_demand,omitempty"`
+	Spans           []subtitleSpanRecordRow `json:"spans"`
+}
+
+type subtitleSpanRecordRow struct {
+	File  string `json:"file"`
+	Start int    `json:"start"`
+	// End is -1 for the generation that was live when the record was written.
+	End int `json:"end"`
+	// InheritedPlaylist identifies the stream.m3u8 an earlier generation left
+	// when the live generation started, so a rebuild can tell whether the
+	// playlist on disk is the live generation's progress.
+	InheritedPlaylist *subtitleSpanRecordPlaylist `json:"inherited_playlist,omitempty"`
+	// Origin is the span's observed origin. A rebuild may not be able to
+	// observe it again: a later generation that started at or before the
+	// span's start makes its segments unreadable as the span's own.
+	Origin *float64 `json:"origin,omitempty"`
+	// MuxShift is the span's muxShift, observed with Origin.
+	MuxShift float64 `json:"mux_shift,omitempty"`
+	// StartTime is the span's startTime. Absent in records that predate it,
+	// which only encodes wrote, whose start time follows from Start.
+	StartTime *float64 `json:"start_time,omitempty"`
+	// Durations and Final are a closed span's durations and final, for a
+	// copy remux on FFmpeg's own playlist.
+	Durations []float64 `json:"durations,omitempty"`
+	Final     bool      `json:"final,omitempty"`
+}
+
+type subtitleSpanRecordPlaylist struct {
+	Size    int64 `json:"size"`
+	ModTime int64 `json:"mod_time_ns"`
+}
+
+func recordedPlaylist(info os.FileInfo) *subtitleSpanRecordPlaylist {
+	if info == nil {
+		return nil
+	}
+	return &subtitleSpanRecordPlaylist{Size: info.Size(), ModTime: info.ModTime().UnixNano()}
+}
+
+func (p *subtitleSpanRecordPlaylist) matches(info os.FileInfo) bool {
+	return p != nil && info.Size() == p.Size && info.ModTime().UnixNano() == p.ModTime
+}
+
+// saveSubtitleSpans writes the session's spans to its output directory. It
+// runs whenever a generation starts or closes and when a span's origin is
+// observed. The snapshot is taken under
+// subtitleRecordMu, so the last write always holds the latest spans. A failed
+// write only costs a later rebuild the earlier cues.
+func (s *TranscodeSession) saveSubtitleSpans() {
+	if s.outputDir == "" {
+		return
+	}
+	s.subtitleRecordMu.Lock()
+	defer s.subtitleRecordMu.Unlock()
+	s.mu.Lock()
+	if s.outputRemoved {
+		s.mu.Unlock()
+		return
+	}
+	opts := s.opts
+	record := subtitleSpanRecord{Track: opts.SubtitleTrackIndex, SegmentDuration: renditionSegmentDuration(opts), OnDemand: subtitleRenditionsOnDemand(opts)}
+	for _, span := range s.subtitleSpans {
+		startTime := span.startTime
+		row := subtitleSpanRecordRow{File: span.file, Start: span.start, End: span.end, StartTime: &startTime, Durations: span.durations, Final: span.final}
+		if span.originKnown {
+			row.Origin, row.MuxShift = &span.origin, span.muxShift
+		}
+		if span.end < 0 {
+			row.InheritedPlaylist = recordedPlaylist(s.inheritedManifest)
+		}
+		record.Spans = append(record.Spans, row)
+	}
+	s.mu.Unlock()
+	if !subtitleRenditionActive(opts) || len(record.Spans) == 0 {
+		return
+	}
+	data, err := json.Marshal(record)
+	if err == nil {
+		err = writeFileAtomic(s.outputDir, subtitleSpanRecordName, data)
+	}
+	if err != nil {
+		slog.Warn("record subtitle rendition spans", "component", "playback",
+			"playback_session_id", opts.LogSessionID(), "error", err)
+	}
+}
+
+// writeFileAtomic replaces dir/name through a temporary file and a rename, so
+// a crash never leaves a partial file. Both names resolve inside an os.Root of
+// dir, so neither can leave it.
+func writeFileAtomic(dir, name string, data []byte) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	tmpName := "." + name + "." + rand.Text() + ".tmp"
+	tmp, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = root.Rename(tmpName, name)
+	}
+	if err != nil {
+		_ = root.Remove(tmpName)
+	}
+	return err
+}
+
+// loadSubtitleSpans reads the spans an earlier session recorded in the output
+// directory this recipe reuses, and the first generation number whose cue file
+// name none of them used. It runs before the new process starts, while the
+// playlist on disk is still the earlier process's. A span is kept only while
+// it can serve its cues: its cue file exists (on-demand renditions have none)
+// and, for the generation that was live when the earlier session went away,
+// its own playlist on disk shows how far it got. On FFmpeg's own playlist a
+// span also needs its segments' durations. plan is the session's keyframe
+// plan, if any.
+>>>>>>> upstream/main
 func loadSubtitleSpans(opts TranscodeOpts, plan *copySegmentPlan) ([]subtitleCueSpan, uint64) {
 	root, err := os.OpenRoot(opts.OutputDir)
 	if err != nil {

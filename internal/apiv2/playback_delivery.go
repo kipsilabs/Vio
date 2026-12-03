@@ -88,6 +88,7 @@ func (in *PlaybackSubtitleFontsInput) Resolve(ctx huma.Context) []error {
 
 type PlaybackSubtitleFontsOutput struct {
 	CacheControl string `header:"Cache-Control"`
+<<<<<<< HEAD
 	// FontBundlePending marks an in-flight extraction: the body is a valid
 	// empty bundle the client must not retain as a definitive font-less
 	// result. Empty on definitive answers. The header name matches the bridge
@@ -99,6 +100,9 @@ type PlaybackSubtitleFontsOutput struct {
 	// name matches the bridge API's fallback marker.
 	FontBundleFallback string `header:"X-Vio-Font-Bundle-Fallback"`
 	Body               Collection[PlaybackSubtitleFont]
+=======
+	Body         Collection[PlaybackSubtitleFont]
+>>>>>>> upstream/main
 }
 
 func registerPlaybackDelivery(reg *Registry) {
@@ -179,7 +183,14 @@ func registerPlaybackDelivery(reg *Registry) {
 		if subtitle {
 			reason = "Token-authorized sidecar text and bitmap bytes are streamed as extracted."
 		}
+<<<<<<< HEAD
 		raw := RawOperation{Operation: Operation{Operation: huma.Operation{Method: route.method, Path: Prefix + route.path, OperationID: route.id, Tags: []string{playbackTag}, Parameters: params, Responses: responses}, Class: ClassProfileScoped, ProfileOptional: true, ServiceBacked: true}, Protocol: route.protocol, Reason: reason}
+=======
+		// The web player reads the original-file stream from the admin's media
+		// origin and times its connection; a Google Cast receiver plays HLS
+		// from a script on its own origin.
+		raw := RawOperation{Operation: Operation{Operation: huma.Operation{Method: route.method, Path: Prefix + route.path, OperationID: route.id, Tags: []string{playbackTag}, Parameters: params, Responses: responses}, Class: ClassProfileScoped, ProfileOptional: true, ServiceBacked: true}, Protocol: route.protocol, Reason: reason, TimingAllowOrigin: strings.HasPrefix(route.path, playbackTranscodePath) || route.protocol == playbackMediaBytesProtocol}
+>>>>>>> upstream/main
 		RegisterRaw(reg, raw, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !playbackUUID(chi.URLParam(r, "session_id")) {
 				writeProblem(w, r, validationProblem("path.session_id", "invalid", "Expected a canonical UUID."))

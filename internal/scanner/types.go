@@ -68,11 +68,20 @@ type ProbeData struct {
 	SubtitleTracks []SubtitleTrackInfo
 	Chapters       []ChapterInfo
 	FormatTags     map[string]string // format-level tags from ffprobe (title, artist, album, date, etc.)
+<<<<<<< HEAD
 	// FormatSize is ffprobe's format.size: the byte count of the container it
 	// actually read. Zero when ffprobe did not report one. Virtual playback
 	// compares it with the catalog row's declared file size to detect a
 	// provider serving a different release under the row's URL.
 	FormatSize int64
+=======
+	// PreciseDuration is the fractional length in seconds of an audio-only
+	// file (0 otherwise), the value Duration truncates.
+	PreciseDuration float64
+	// AudioDetails is what the probe read about an audio-only file beyond
+	// the flat fields; nil for a file with a video stream.
+	AudioDetails *models.AudioFileDetails
+>>>>>>> upstream/main
 }
 
 // VideoTrackInfo describes a probed video track.

@@ -85,11 +85,34 @@ type TranscodeOpts struct {
 	OutputSubdir         string
 	TranscodeTransportID string
 	SessionID            string
+	// PlaybackSessionID is the playback session a transcode node runs this
+	// process for, when SessionID is the node's transport id. Log lines are
+	// filed under it (LogSessionID) so the session's logs include the node's.
+	// Empty means SessionID is the playback session or the job's own id.
+	PlaybackSessionID    string
 	SourceVideoCodec     string
 	SourceVideoProfile   string
 	SourceVideoBitDepth  int
 	VideoBitstreamFilter string // validated copy-mode BSF: DV7ToHDR10BitstreamFilter
 	VideoSampleEntry     string // allowlisted copy-HLS sample entry: dvh1 or hvc1
+<<<<<<< HEAD
+=======
+	// SourceVideoProgressive reports that the catalog has a video track for
+	// the source and that track is not flagged interlaced. The flag needs an
+	// interlaced field order from the probe, so a track whose field order is
+	// unknown counts as progressive. VAAPI and QSV then skip deinterlace_vaapi,
+	// which copies every progressive frame through VPP and drops its reference
+	// frames. False, for an interlaced or unprobed source or a caller that
+	// predates the field, keeps the hardware deinterlacer.
+	SourceVideoProgressive bool
+	// SourceVideoWidth and SourceVideoHeight are the catalog's coded size of
+	// the source's first video track, or zero when unknown. A CUDA-decoded
+	// NVENC transcode ends its graph at the output size they give, so a
+	// mid-stream size or format change cannot reach the encoder (see
+	// pinNVENCOutputSize).
+	SourceVideoWidth  int
+	SourceVideoHeight int
+>>>>>>> upstream/main
 	// VideoRange is the HLS VIDEO-RANGE a copy remux's subtitle rendition
 	// variant names (CopyHLSVideoRange): "", PQ, or HLG.
 	VideoRange string
@@ -166,7 +189,26 @@ type TranscodeOpts struct {
 	vaapiRateControl string
 	// preparedFileEncode marks a single-file download encode. Nothing waits on
 	// it in real time, so it trades encode speed for quality; HLS never sets it.
+<<<<<<< HEAD
 	preparedFileEncode         bool
+=======
+	preparedFileEncode bool
+	// copyGroupPrefix is set for a keyframe-planned session's FFmpeg run: it
+	// cuts at every keyframe into <prefix>NNNNNN groups, with the segments'
+	// extension, that the session joins into the planned segments
+	// (copy_group_assembler.go). Derived per run, never frozen into a recipe.
+	copyGroupPrefix string
+	// nvencOverlayCUDAState snapshots whether this command build uses GPU
+	// overlay_cuda (0 = unset, 1 = disabled, 2 = enabled) so appendHWAccelArgs
+	// and appendVideoFilterArgs always agree within a single command build.
+	nvencOverlayCUDAState uint8
+	// bitmapFitResolved and bitmapFit record, once per start, whether bitmap
+	// burn-in fits the PGS canvas to the frame (see fitsBitmapSubtitle), so a
+	// seek restart cannot move the subtitle when a scale probe that gave no
+	// answer at the start answers later. See resolveBitmapSubtitleFit.
+	bitmapFitResolved          bool
+	bitmapFit                  bool
+>>>>>>> upstream/main
 	ToneMapPolicy              tonemap.Policy
 	ToneMapMode                tonemap.Mode
 	ToneMapSourceKind          tonemap.SourceKind
@@ -209,6 +251,20 @@ type TranscodeOpts struct {
 	AudioTrackIndex int // -1 = default (first track), >= 0 = specific track
 	// RequireAudioTrack rejects sources missing the negotiated audio ordinal.
 	RequireAudioTrack bool
+<<<<<<< HEAD
+=======
+	// AudioOnly marks a prepared download of an audiobook or podcast, whose
+	// only picture is cover art, so its prepared file maps no video
+	// (appendPreparedVideoMap). Streaming never sets it.
+	AudioOnly bool
+	// AudiobookFiles, when set, makes the run an audio-only HLS stream of a
+	// book: FFmpeg reads these files in order as one timeline instead of
+	// InputPath, and writes AAC in MPEG-TS segments (buildAudiobookHLSArgs).
+	// Audiobookshelf-compatible transcoded playback sets it. Its recipe card
+	// carries the files under PlayAudiobookHLSV1, so a transcode node that
+	// lost the run rebuilds it from the card.
+	AudiobookFiles []AudiobookFile
+>>>>>>> upstream/main
 	// SourceAudioChannels is the selected source stream's channel count. Zero
 	// means unknown and deliberately disables stereo downmix gain: boosting an
 	// already-stereo stream would change its authored level.
@@ -520,6 +576,42 @@ type TranscodeSession struct {
 	// subtitleOriginMu serializes observations of a span's origin, so
 	// concurrent subtitle requests share one ffprobe run.
 	subtitleOriginMu sync.Mutex
+<<<<<<< HEAD
+=======
+	// closing is set once Close or CloseProcess begins. It is terminal: from
+	// then on no restart publishes a generation and no throttler is armed.
+	closing bool
+	// streamEnd is the media's last segment, learned when an FFmpeg reads
+	// its input to the end (see learnStreamEnd). It outlives later
+	// generations, since the media does not grow, and holds for the audio
+	// track it was learned with. Guarded by mu.
+	streamEnd learnedStreamEnd
+	// requestFrontier is the highest media segment requested from the
+	// current FFmpeg run, and segmentWaiters counts the requests that
+	// are waiting for each media segment or restarting FFmpeg for it. An
+	// encoded session reads both to tell a player's parallel prefetch from a
+	// seek (see segment_prefetch.go). Guarded by mu.
+	requestFrontier int
+	segmentWaiters  map[int]int
+}
+
+// learnedStreamEnd is the last segment of an encoded transcode's media.
+type learnedStreamEnd struct {
+	known bool
+	// segment is the last segment that exists. Segments after it are past
+	// the end.
+	segment int
+	// seconds is where the media ends, set when a run wrote that last
+	// segment; zero when only a run that wrote nothing bounded it.
+	seconds float64
+	// plannedSeconds is the stored duration that run was planned with.
+	plannedSeconds float64
+	// readSince is when that run started: it read the file as it was then.
+	readSince time.Time
+	// audioTrack is the AudioTrackIndex the end was learned with. Another
+	// track can run longer.
+	audioTrack int
+>>>>>>> upstream/main
 }
 
 // NewTranscodeSessionForTest exposes only the output directory needed by tests
@@ -875,6 +967,14 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 		releaseHWDevice()
 		return nil, fmt.Errorf("create output dir: %w", err)
 	}
+	if audiobookHLS(opts) {
+		// Restarts read the same list, which stays in the directory.
+		if err := writeAudiobookConcatList(opts); err != nil {
+			releaseHWDevice()
+			_ = os.Remove(opts.OutputDir) // only when this start made it
+			return nil, err
+		}
+	}
 	if err := prepareSubtitleFilterInput(ctx, &opts); err != nil {
 		releaseHWDevice()
 		return nil, err
@@ -914,6 +1014,7 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 		opts.subtitleCueFile = subtitleCueFileName(subtitleCueBase)
 	}
 	s := &TranscodeSession{
+<<<<<<< HEAD
 		cancel:               cancel,
 		opts:                 opts,
 		runningRecipe:        emittedRecipeOf(opts),
@@ -930,6 +1031,28 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 		copyPlan:             copyPlan,
 		subtitleSpans:        subtitleSpans,
 		subtitleCueBase:      subtitleCueBase,
+=======
+		cancel:                 cancel,
+		opts:                   opts,
+		outputDir:              opts.OutputDir,
+		running:                true,
+		done:                   make(chan struct{}),
+		stderr:                 newBoundedTailBuffer(stderrTailMaxBytes),
+		lastRequestedSegment:   opts.StartSegmentNumber,
+		lastCompletedSegment:   opts.StartSegmentNumber - 1,
+		lastPruneFloor:         opts.StartSegmentNumber - 1,
+		lastPruneHighWater:     opts.StartSegmentNumber - 1,
+		requestFrontier:        opts.StartSegmentNumber - 1,
+		segmentIncarnation:     uuid.NewString(),
+		hwWorkloadDevice:       hwWorkloadDevice,
+		copyPlan:               copyPlan,
+		copyGroups:             copyGroups,
+		planStreamOrigin:       opts.StreamOriginSeconds,
+		planSeekAnchorResolved: opts.CopySeekAnchorResolved,
+		planResumeSeconds:      planResumeSeconds,
+		subtitleSpans:          subtitleSpans,
+		subtitleCueBase:        subtitleCueBase,
+>>>>>>> upstream/main
 	}
 
 	args := buildFFmpegArgs(opts)
@@ -1074,6 +1197,7 @@ func SourceVideoTranscodeFacts(file *models.MediaFile) (codec, profile string, b
 	if strings.TrimSpace(codec) == "" {
 		codec = track.Codec
 	}
+<<<<<<< HEAD
 	prof := track.Profile
 	if track.DVProfile > 0 && !strings.Contains(strings.ToLower(prof), "profile") {
 		prof = fmt.Sprintf("%s Profile %d", prof, track.DVProfile)
@@ -1081,6 +1205,24 @@ func SourceVideoTranscodeFacts(file *models.MediaFile) (codec, profile string, b
 		prof = strings.TrimSpace(prof + " " + track.DolbyVision)
 	}
 	return codec, strings.TrimSpace(prof), models.NormalizeVideoBitDepth(track.BitDepth, track.PixelFormat, track.Profile)
+=======
+	return codec, track.Profile, models.NormalizeVideoBitDepth(track.BitDepth, track.PixelFormat, track.Profile)
+}
+
+// SourceVideoDimensions returns the coded width and height of file's first
+// video track, or zeros when the catalog has none.
+func SourceVideoDimensions(file *models.MediaFile) (width, height int) {
+	if file == nil || len(file.VideoTracks) == 0 {
+		return 0, 0
+	}
+	return file.VideoTracks[0].Width, file.VideoTracks[0].Height
+}
+
+// SourceVideoProgressive reports whether file has a video track and its first
+// one is not flagged interlaced. See TranscodeOpts.SourceVideoProgressive.
+func SourceVideoProgressive(file *models.MediaFile) bool {
+	return file != nil && len(file.VideoTracks) > 0 && !file.VideoTracks[0].Interlaced
+>>>>>>> upstream/main
 }
 
 func resolveSoftwareVideoDecode(opts TranscodeOpts) TranscodeOpts {
@@ -1324,6 +1466,9 @@ const HLSMPEGTSTimestampOffset90k = 2 * hlsMuxMaxDelayMicros * 90_000 / 1_000_00
 
 // buildFFmpegArgs constructs the full ffmpeg argument list from TranscodeOpts.
 func buildFFmpegArgs(opts TranscodeOpts) []string {
+	if audiobookHLS(opts) {
+		return buildAudiobookHLSArgs(opts)
+	}
 	opts = normalizeTranscodeOpts(opts)
 
 	isVideoCopy := strings.EqualFold(opts.TargetCodecVideo, "copy")
@@ -1466,6 +1611,23 @@ func buildFFmpegArgs(opts TranscodeOpts) []string {
 		segmentPattern = filepath.Join(opts.OutputDir, "seg_%05d.ts")
 	}
 	manifestPath := filepath.Join(opts.OutputDir, "stream.m3u8")
+<<<<<<< HEAD
+=======
+	hlsTime := strconv.Itoa(opts.SegmentDuration)
+	// Bound real playlists as well as synthetic ones. Segment files remain on
+	// disk because delete_segments is not enabled, while the manifest itself
+	// cannot grow without limit during multi-day sessions.
+	hlsListSize := strconv.Itoa(maxSyntheticManifestSegments)
+	if opts.copyGroupPrefix != "" {
+		// A keyframe-planned run: a tiny target cuts at every keyframe, one
+		// group per file, and nothing reads FFmpeg's playlist, so it stays
+		// short instead of being rewritten whole after every group.
+		segmentPattern = filepath.Join(opts.OutputDir, opts.copyGroupPrefix+"%06d"+hlsSegmentExtension(opts))
+		manifestPath = filepath.Join(opts.OutputDir, copyGroupPlaylist)
+		hlsTime = "0.001"
+		hlsListSize = "5"
+	}
+>>>>>>> upstream/main
 
 	args = append(args,
 		"-max_muxing_queue_size", "2048",
@@ -2057,9 +2219,32 @@ func appendVideoToolboxRateControl(args []string, opts TranscodeOpts) []string {
 // prepare builder must always produce identical filter chains (a fix landing
 // in only one of them silently ships wrong cached artifacts).
 func appendVideoFilterArgs(args []string, opts TranscodeOpts) []string {
+<<<<<<< HEAD
 	if opts.ToneMapMode != "" {
 		return appendToneMapFilterArgs(args, opts)
 	}
+=======
+	start := len(args)
+	if opts.ToneMapMode != "" {
+		args = appendToneMapFilterArgs(args, opts)
+	} else {
+		args = appendSDRVideoFilterArgs(args, opts)
+		args = appendSDRDeinterlaceFilter(args, start, opts)
+	}
+	return pinNVENCOutputSize(args, start, opts)
+}
+
+// The FFmpeg options that carry a video filter graph.
+const (
+	videoFilterOption        = "-vf"
+	videoFilterComplexOption = "-filter_complex"
+)
+
+// appendSDRVideoFilterArgs appends the subtitle burn-in or scale graph of a
+// transcode that does no tone mapping, or nothing when the encoder takes the
+// decoded frames as they are.
+func appendSDRVideoFilterArgs(args []string, opts TranscodeOpts) []string {
+>>>>>>> upstream/main
 	switch {
 	case bitmapBurnInActive(opts):
 		return appendBitmapSubtitleBurnInArgs(args, opts)
@@ -2847,8 +3032,20 @@ func prepareSubtitleFilterInput(ctx context.Context, opts *TranscodeOpts) error 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+<<<<<<< HEAD
+=======
+	if fspath.IsRelayed(opts.InputPath) {
+		// libass opens its file with no protocol whitelist and reads all of
+		// it: over the relay that is the whole source through the core, past
+		// any startup budget. The start fails so it runs where the file is
+		// local.
+		slog.InfoContext(ctx, "burn-in subtitle not staged; a relayed source cannot be handed to libass",
+			"component", "playback", "playback_session_id", opts.LogSessionID(), "subtitle_track", opts.SubtitleTrackIndex, "error", err)
+		return fmt.Errorf("%w: %w", ErrRelayedSubtitleBurnIn, err)
+	}
+>>>>>>> upstream/main
 	slog.InfoContext(ctx, "burn-in subtitle not staged; libass reads the media file",
-		"component", "playback", "playback_session_id", opts.SessionID, "subtitle_track", opts.SubtitleTrackIndex, "error", err)
+		"component", "playback", "playback_session_id", opts.LogSessionID(), "subtitle_track", opts.SubtitleTrackIndex, "error", err)
 	opts.subtitleFilterFontsDir = ""
 
 	aliasPath := filepath.Join(opts.OutputDir, subtitleFilterAliasName)
@@ -3873,9 +4070,12 @@ func parseManifestTimeline(manifest []byte) (manifestTimeline, error) {
 	return timeline, nil
 }
 
+// fmp4SegmentExt is the extension of an fMP4 session's media segments.
+const fmp4SegmentExt = ".m4s"
+
 func hlsSegmentExtension(opts TranscodeOpts) string {
 	if videoUsesFMP4(opts) {
-		return ".m4s"
+		return fmp4SegmentExt
 	}
 	return ".ts"
 }
@@ -4170,6 +4370,25 @@ func (s *TranscodeSession) SegmentRecoveryDecisionForRequest(segNum int, seq uin
 	}
 
 	switch {
+<<<<<<< HEAD
+=======
+	case s.pastEndOfStream(segNum):
+		// The container outlasts its streams (a subtitle track or a bad
+		// duration tag): no generation, the one a restart in flight is
+		// starting included, writes this segment, and a restart there
+		// would write nothing while the player asks again. The handler
+		// answers the end of the stream (ServePastEndOfStream).
+		decision.WaitTimeout = 0
+		decision.RestartOnTimeout = false
+		decision.Reason = "past_end_of_stream"
+	// A player fetching in parallel sent this request with the one that
+	// restarted FFmpeg, but it arrived later and the new run starts past
+	// it. Waiting out that run would strand it, so it restarts FFmpeg here
+	// once the restart under way is done. Starting lower strands nothing:
+	// the run covers every segment it was started for.
+	case progress.Restarting && s.belowRestartStart(segNum):
+		decision.Reason = "below_restart_start"
+>>>>>>> upstream/main
 	// Restarting must be checked before Running: the restart window runs
 	// with running=false, and a concurrent sequential request must wait out
 	// the in-flight restart rather than trigger another one. Dueling
@@ -4230,16 +4449,20 @@ func (s *TranscodeSession) SegmentRecoveryDecisionForRequest(segNum int, seq uin
 		// satisfying it restarts the encoder backward, so it is a seek too.
 		decision.SeekTarget = true
 		decision.Reason = "segment_missing_behind_produced_head"
+	case !progress.HasManifest && segNum <= progress.StartSegmentNumber+1:
+		decision.Wait = true
+		decision.WaitTimeout = activeSegmentWait
+		decision.RestartOnTimeout = false
+		decision.Reason = "startup_manifest_not_ready"
+	case segNum > progress.ProducedHead+maxSequentialMissingSegments && s.prefetchWaits(segNum, progress, now):
+		decision.Wait = true
+		decision.WaitTimeout = activeSegmentWait
+		decision.RestartOnTimeout = false
+		decision.Reason = "parallel_prefetch"
 	case !progress.HasManifest:
-		if segNum <= progress.StartSegmentNumber+1 {
-			decision.Wait = true
-			decision.WaitTimeout = activeSegmentWait
-			decision.RestartOnTimeout = false
-			decision.Reason = "startup_manifest_not_ready"
-		} else {
-			decision.Reason = "startup_request_beyond_window"
-		}
+		decision.Reason = "startup_request_beyond_window"
 	case segNum > progress.ProducedHead+maxSequentialMissingSegments:
+<<<<<<< HEAD
 		// If the player is fetching sequentially from the last requested segment
 		// (e.g. normal continuous playback) and the encoder is actively running,
 		// this is continuous streaming, not an arbitrary seek jump. Wait for FFmpeg
@@ -4260,6 +4483,10 @@ func (s *TranscodeSession) SegmentRecoveryDecisionForRequest(segNum int, seq uin
 			decision.Reason = SegmentRecoveryFarSeekReason
 		}
 	case progress.ProducedHead >= progress.StartSegmentNumber && now.Sub(progress.LastProducedAt) > staleProducedWindow(progress.SegmentDuration):
+=======
+		decision.Reason = "request_beyond_produced_window"
+	case producedOutputStale(progress, now):
+>>>>>>> upstream/main
 		decision.Reason = "produced_output_stale"
 	default:
 		decision.Wait = true
@@ -5010,6 +5237,7 @@ func (s *TranscodeSession) RestartSegment(ctx context.Context, segNum int) (Segm
 	return s.RestartSegmentForRecovery(ctx, segNum, 0)
 }
 
+<<<<<<< HEAD
 // RestartSegmentForRecovery is RestartSegment for a request numbered by
 // BeginSegmentRecovery. The request can wait on the lifecycle lock behind a
 // newer seek, and the check runs inside that critical section: a superseded
@@ -5017,6 +5245,21 @@ func (s *TranscodeSession) RestartSegment(ctx context.Context, segNum int) (Segm
 // position the viewer already left. A zero sequence keeps the historical
 // behavior.
 func (s *TranscodeSession) RestartSegmentForRecovery(ctx context.Context, segNum int, seq uint64) (SegmentRecoveryTarget, bool, error) {
+=======
+// RestartSegmentSince is RestartSegment for a request that decided to restart
+// while the FFmpeg started at seenGeneration (its decision's
+// Progress.GenerationStartedAt) was running. If another restart has replaced
+// that FFmpeg since, and the new one already has the segment or is about to
+// write it, the request waits for it instead of replacing that run: two
+// requests for nearby segments far ahead must not restart one after the
+// other, each discarding the other's run. A zero seenGeneration always
+// restarts.
+//
+// An encoded session restarts at the lowest segment of the run of requests
+// waiting just below segNum (see lowestWaitingSegment), so the new FFmpeg
+// writes those too.
+func (s *TranscodeSession) RestartSegmentSince(ctx context.Context, segNum int, seenGeneration time.Time) (SegmentRecoveryTarget, bool, error) {
+>>>>>>> upstream/main
 	// A request can wait on the lifecycle lock behind another restart, and a
 	// player that seeks again abandons it. Restarting for it would move FFmpeg
 	// to a position nobody wants and delay the restart the player now waits
@@ -5027,10 +5270,26 @@ func (s *TranscodeSession) RestartSegmentForRecovery(ctx context.Context, segNum
 	if s.SegmentRecoverySuperseded(seq) {
 		return SegmentRecoveryTarget{}, false, ErrSegmentRecoverySuperseded
 	}
-	target, ok, err := s.ResolveSegmentRecoveryTarget(ctx, segNum)
+	restartAt := segNum
+	if !s.IsCopyVideo() {
+		if !seenGeneration.IsZero() && s.encodedRunCoversSince(segNum, seenGeneration) {
+			return SegmentRecoveryTarget{StartSegmentNumber: segNum, Joined: true}, true, nil
+		}
+		restartAt = s.lowestWaitingSegment(segNum)
+	}
+	target, ok, err := s.ResolveSegmentRecoveryTarget(ctx, restartAt)
 	if err != nil || !ok {
 		return SegmentRecoveryTarget{}, ok, err
 	}
+<<<<<<< HEAD
+=======
+	if !seenGeneration.IsZero() && s.plannedRunCoversSince(segNum, seenGeneration) {
+		return target, true, nil
+	}
+	// The restart reset the request frontier to the requests waiting on its
+	// run; this request is the new run's.
+	defer s.noteSegmentRequest(segNum)
+>>>>>>> upstream/main
 
 	if target.CopySeekAnchorResolved {
 		err = s.restart(
@@ -5056,6 +5315,8 @@ func (s *TranscodeSession) RestartSegmentForRecovery(ctx context.Context, segNum
 type restartFlight struct {
 	done chan struct{}
 	err  error
+	// startSegment is the first segment the replacement FFmpeg writes.
+	startSegment int
 }
 
 // restartToneMapValidationTimeout bounds the tone-map source recheck on a
@@ -5148,7 +5409,33 @@ func (s *TranscodeSession) restart(
 		cancelCurrent = s.cancel
 		done = s.done
 		s.mu.Unlock()
+<<<<<<< HEAD
 		break
+=======
+		<-flight.done
+		return flight.err
+	}
+	if s.closing {
+		s.mu.Unlock()
+		return errSessionClosing
+	}
+	flight := &restartFlight{done: make(chan struct{}), startSegment: startSegment}
+	s.restarting = flight
+	opts := s.opts
+	decodeOnCPU := s.gpuDecodeFailedFilterSetupLocked()
+	compositeOnCPU := s.gpuCompositeFailedLocked()
+	cancelCurrent := s.cancel
+	done := s.done
+	s.mu.Unlock()
+	if decodeOnCPU {
+		// The same command would fail the same way at the same frame. Decide
+		// before the tone-map recheck below, so it validates the route this
+		// restart will run.
+		opts.gpuDecodeFailed = true
+	}
+	if compositeOnCPU {
+		opts.gpuCompositeFailed = true
+>>>>>>> upstream/main
 	}
 	// A tone-map recipe is valid only for the frozen source revision. Recheck it
 	// while the current process is still serving so replacement bytes can never
@@ -5289,6 +5576,9 @@ func (s *TranscodeSession) restart(
 	preStartRangePrunable := opts.SegmentRetentionSeconds > 0 && s.lastPruneFloor < startSegment
 	s.lastRequestedSegment = startSegment
 	s.lastCompletedSegment = startSegment - 1
+	// The new run's first requests are the ones waiting at and just above
+	// its start, including those about to join it.
+	s.requestFrontier = s.waitingRunEndLocked(startSegment-1, 1)
 	if preStartRangePrunable {
 		// Every restart preserves files below startSegment. Keep an older prune
 		// cursor reachable until replacement downloads age out that range, even
@@ -5357,7 +5647,18 @@ func (s *TranscodeSession) restart(
 		bin = ffmpegBinary()
 	}
 
+<<<<<<< HEAD
 	log.Printf("playback: ffmpeg restart cmd: %s %s", bin, strings.Join(args, " "))
+=======
+	log.Printf("playback: ffmpeg restart cmd: %s %s", bin, fspath.RedactRelayed(strings.Join(args, " ")))
+	if decodeOnCPU {
+		slog.WarnContext(ctx, "transcode failed on GPU decoding; restarting with CPU decoding",
+			"component", "playback",
+			"playback_session_id", opts.LogSessionID(),
+			"hw_accel", opts.HWAccel,
+		)
+	}
+>>>>>>> upstream/main
 	s.logFFmpegEvent(ctx, "ffmpeg process restart", "")
 
 	// As on initial start, the caller bounds synchronous validation; the new
@@ -5496,7 +5797,36 @@ func (s *TranscodeSession) restart(
 	}
 
 	if hook != nil {
+<<<<<<< HEAD
 		hook(ctx)
+=======
+		hookCtx, cancelHook := context.WithTimeout(ctx, restartHookTimeout)
+		hook(hookCtx)
+		if errors.Is(hookCtx.Err(), context.DeadlineExceeded) {
+			// A hook that gave up before it started a throttler leaves the new
+			// process unthrottled. Keep the threshold this session had instead.
+			// A first start that finished during this restart armed its
+			// throttler on the replaced process's pipe after StopThrottler
+			// ran, so its threshold is the newer one; re-arming also stops it.
+			s.mu.Lock()
+			armed := s.throttler
+			current := armed != nil && armed.stdinPipe == s.stdinPipe
+			s.mu.Unlock()
+			if !current {
+				threshold := previousThrottleSeconds
+				if armed != nil {
+					threshold = armed.thresholdSeconds
+				}
+				s.StartThrottler(threshold)
+			}
+			slog.WarnContext(ctx, "transcode restart hook timed out; the transcode throttle may not match its settings until the next restart",
+				"component", "playback",
+				"playback_session_id", opts.LogSessionID(),
+				"timeout", restartHookTimeout,
+			)
+		}
+		cancelHook()
+>>>>>>> upstream/main
 	}
 
 	return nil
@@ -5729,9 +6059,13 @@ func (s *TranscodeSession) waitForOpenSegmentContext(ctx context.Context, name s
 		running := s.running
 		restarting := s.restarting != nil
 		waitErr := s.waitErr
+<<<<<<< HEAD
 		canceled := s.processCanceled
 		publishFailed := s.restartPublishFailed
 		virtualInput := isVirtualInputPath(s.opts.CanonicalInputPath)
+=======
+		closing := s.closing
+>>>>>>> upstream/main
 		s.mu.Unlock()
 
 		// Revocation outranks every other wait outcome (see WaitForSegment).
@@ -5755,6 +6089,11 @@ func (s *TranscodeSession) waitForOpenSegmentContext(ctx context.Context, name s
 			case <-time.After(100 * time.Millisecond):
 				continue
 			}
+		}
+		// A session being stopped killed its own FFmpeg: the segment won't
+		// come, but nothing failed.
+		if !running && closing {
+			return nil, ErrSegmentNotFound
 		}
 		if !running && waitErr != nil {
 			if publishFailed {
@@ -6121,6 +6460,9 @@ type SegmentRecoveryTarget struct {
 	StreamOriginSeconds    float64
 	StartSegmentNumber     int
 	CopySeekAnchorResolved bool
+	// Joined reports that FFmpeg was not restarted: a run another request
+	// started since covers the segment, and the request waits for it.
+	Joined bool
 }
 
 // ResolveSegmentRecoveryTarget preserves the existing manifest's
@@ -6664,11 +7006,25 @@ func (s *TranscodeSession) StopThrottler() {
 type ffmpegStderrWriter struct {
 	session *TranscodeSession
 	ctx     context.Context
+<<<<<<< HEAD
 	// generation is the decoder-verdict generation this writer belongs to.
 	// Lines emitted after a reset (a replacement process is running) are
 	// dropped so a dead process's stderr can never touch the replacement.
 	generation uint64
 	partial    []byte
+=======
+	partial []byte
+	// cmd is the process writing this stderr. exec.Cmd.Start sets its Process
+	// before it starts copying stderr here.
+	cmd *exec.Cmd
+	// sessionID is the playback session the writer's lines are filed under;
+	// transportID names a node process within it (TranscodeOpts.logTransportID).
+	sessionID, transportID string
+	stopped                bool
+	// demuxError records that this FFmpeg's demuxer stopped on a read
+	// error (ffmpegDemuxErrorLine), after which it still exits 0.
+	demuxError bool
+>>>>>>> upstream/main
 }
 
 func (w *ffmpegStderrWriter) logLine(line string) {
@@ -6694,6 +7050,52 @@ func (w *ffmpegStderrWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+<<<<<<< HEAD
+=======
+// stopOnHardwareDecodeUnavailable kills FFmpeg when line says its AV1
+// decoder has no hardware to run on (see ffmpegAV1HardwareDecodeUnavailable).
+// It runs on the stderr copy. No frame can follow, and the process would
+// otherwise read the whole input first. The retained stderr already holds the
+// line (the session's tail buffer is written before this writer), so the
+// exit classifies as
+// ErrHardwareDecodeUnsupported and startup, or download preparation, walks
+// CPU decoding at once. A writer without a session only does this stop.
+//
+// Only the decoder's own line counts, on a command that asked for GPU
+// decoding: FFmpeg echoes input paths in other lines, and a file named after
+// the message must not stop a transcode that is working.
+func (w *ffmpegStderrWriter) stopOnHardwareDecodeUnavailable(line string) {
+	if w.stopped || w.cmd == nil || w.cmd.Process == nil ||
+		!strings.HasPrefix(line, ffmpegAV1DecoderLogPrefix) ||
+		!strings.Contains(line, ffmpegAV1HardwareDecodeUnavailable) ||
+		!slices.Contains(w.cmd.Args, "-hwaccel") {
+		return
+	}
+	w.stopped = true
+	// Wait reaps FFmpeg before it finishes copying stderr, so this line can
+	// arrive after FFmpeg exited on its own. Its group id may then belong to
+	// another process, which procgroup.Kill must not signal. The process
+	// handle knows whether it was reaped. The kill follows at once, so the
+	// window between the check and the signal stays as short as it can be.
+	if errors.Is(w.cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+		return
+	}
+	// The whole group: a configured FFmpeg path may be a wrapper script whose
+	// real FFmpeg would otherwise read on, outside the device allocator.
+	if errors.Is(procgroup.Kill(w.cmd), os.ErrProcessDone) {
+		return
+	}
+	logger := slog.Default()
+	if w.transportID != "" {
+		logger = logger.With("transport_id", w.transportID)
+	}
+	logger.WarnContext(w.ctx, "ffmpeg has no hardware AV1 decoder for this source; stopped it",
+		"component", "playback",
+		"playback_session_id", w.sessionID,
+	)
+}
+
+>>>>>>> upstream/main
 func (w *ffmpegStderrWriter) Flush() {
 	if len(w.partial) == 0 {
 		return
@@ -6702,6 +7104,7 @@ func (w *ffmpegStderrWriter) Flush() {
 	w.partial = nil
 }
 
+<<<<<<< HEAD
 // logFFmpegLineForGeneration handles one stderr line emitted by the writer that
 // owns generation. It validates the generation atomically with the observation
 // it performs, so a reset interleaved between the writer's check and the
@@ -6716,6 +7119,27 @@ func (w *ffmpegStderrWriter) Flush() {
 // skip work for a discarded line.
 func (s *TranscodeSession) logFFmpegLineForGeneration(ctx context.Context, generation uint64, line string) bool {
 	if s == nil {
+=======
+func (s *TranscodeSession) newStderrWriter(ctx context.Context, cmd *exec.Cmd) io.Writer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lineWriter := &ffmpegStderrWriter{session: s, ctx: ctx, cmd: cmd, sessionID: s.opts.LogSessionID(), transportID: s.opts.logTransportID()}
+	if s.stderr == nil {
+		s.stderr = newBoundedTailBuffer(stderrTailMaxBytes)
+	}
+	s.stderrWriter = lineWriter
+	return io.MultiWriter(s.stderr, lineWriter)
+}
+
+// flushStderr logs the current FFmpeg's last partial stderr line and reports
+// whether its demuxer stopped on a read error.
+func (s *TranscodeSession) flushStderr(ctx context.Context) (demuxError bool) {
+	s.mu.Lock()
+	writer := s.stderrWriter
+	s.stderrWriter = nil
+	s.mu.Unlock()
+	if writer == nil {
+>>>>>>> upstream/main
 		return false
 	}
 	s.mu.Lock()
@@ -6783,7 +7207,7 @@ func (s *TranscodeSession) writeFFmpegLogLocked(ctx context.Context, line string
 			s.stderrCapLogged = true
 			attrs := s.ffmpegAttrsLocked()
 			attrs.DroppedLines = s.stderrDroppedLines
-			s.opts.FFmpegLogSink.WriteEvent(ctx, s.opts.SessionID, attrs, "ffmpeg stderr logging capped")
+			s.opts.FFmpegLogSink.WriteEvent(ctx, s.opts.LogSessionID(), attrs, "ffmpeg stderr logging capped")
 		}
 		return
 	}
@@ -6792,7 +7216,7 @@ func (s *TranscodeSession) writeFFmpegLogLocked(ctx context.Context, line string
 	s.stderrLineIndex++
 	attrs := s.ffmpegAttrsLocked()
 	attrs.LineIndex = s.stderrLineIndex
-	s.opts.FFmpegLogSink.WriteLine(ctx, s.opts.SessionID, attrs, trimmed)
+	s.opts.FFmpegLogSink.WriteLine(ctx, s.opts.LogSessionID(), attrs, trimmed)
 }
 
 func (s *TranscodeSession) newStderrWriter(ctx context.Context) io.Writer {
@@ -7132,6 +7556,7 @@ func (s *TranscodeSession) evaluateDecodeVerdict() {
 		return
 	}
 	s.mu.Lock()
+<<<<<<< HEAD
 	if s.decodeStage != decodeStageSuspected {
 		s.mu.Unlock()
 		return
@@ -7141,6 +7566,11 @@ func (s *TranscodeSession) evaluateDecodeVerdict() {
 	suspectAt := s.decodeSuspectAt
 	probe := s.decodeProbe
 	videoFrames := s.videoFrames
+=======
+	sink, sessionID := s.opts.FFmpegLogSink, s.opts.LogSessionID()
+	attrs := s.ffmpegAttrsLocked()
+	attrs.ExitError = exitError
+>>>>>>> upstream/main
 	s.mu.Unlock()
 
 	recovered, ok := s.runDecodeProbe(generation, outputDir, suspectAt, videoFrames, probe)
@@ -7609,6 +8039,7 @@ func (s *TranscodeSession) ffmpegAttrsLocked() FFmpegLogAttrs {
 		ExecutionMode:      s.opts.ExecutionMode,
 		InputPath:          s.opts.InputPath,
 		OutputDir:          s.opts.OutputDir,
+		TransportID:        s.opts.logTransportID(),
 		TargetResolution:   s.opts.TargetResolution,
 		TargetVideoCodec:   s.opts.TargetCodecVideo,
 		TargetAudioCodec:   s.opts.TargetCodecAudio,
@@ -7618,6 +8049,24 @@ func (s *TranscodeSession) ffmpegAttrsLocked() FFmpegLogAttrs {
 		RestartCount:       s.restartCount,
 		DroppedLines:       s.stderrDroppedLines,
 	}
+}
+
+// LogSessionID is the playback_session_id this transcode's log lines carry:
+// the playback session a node process serves, else SessionID.
+func (o TranscodeOpts) LogSessionID() string {
+	if o.PlaybackSessionID != "" {
+		return o.PlaybackSessionID
+	}
+	return o.SessionID
+}
+
+// logTransportID is the process id to log beside LogSessionID when the two
+// differ, so one process's lines stay distinguishable within the session.
+func (o TranscodeOpts) logTransportID() string {
+	if o.PlaybackSessionID == "" || o.PlaybackSessionID == o.SessionID {
+		return ""
+	}
+	return o.SessionID
 }
 
 func formatWaitError(err error) string {

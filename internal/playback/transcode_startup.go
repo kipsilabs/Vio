@@ -91,7 +91,42 @@ func StartReconstructTranscode(ctx context.Context, pipeline *AutoTranscodePipel
 			return startup.start(context.WithoutCancel(ctx), pipeline.Current())
 		}
 	}
+<<<<<<< HEAD
 	return runTranscodeStartup(context.WithoutCancel(ctx), pipeline, startup, true)
+=======
+	return runTranscodeStartup(ctx, pipeline, startup, true)
+}
+
+// startReconstructOnce starts a reconstruct that has no fallback order. Its
+// recipe card may have been minted where the GPU decodes this source: on
+// another node, or before the operator chose this backend. So a start that is
+// HardwareDecodeRetryEligible is watched until its first manifest or its exit,
+// and a decoder rejection walks NewSoftwareDecodeRetryPipeline in the same
+// output directory. A ready, slow or otherwise failed process is returned as
+// started, for the segment path to serve or recover.
+func startReconstructOnce(ctx context.Context, opts TranscodeOpts, startup TranscodeStartup) (*TranscodeSession, error) {
+	session, err := startup.start(ctx, opts)
+	if err != nil || !HardwareDecodeRetryEligible(opts) {
+		return session, err
+	}
+	// A reconstruct serves every request waiting on it, so neither this wait
+	// nor the retry may end with the request that triggered it.
+	detached := context.WithoutCancel(ctx)
+	_, waitErr := session.WaitForGenerationManifestContext(detached, startup.timeout())
+	decodeRetry := NewSoftwareDecodeRetryPipeline(opts, waitErr)
+	if !decodeRetry.Enabled() {
+		return session, nil
+	}
+	slog.WarnContext(ctx, "hardware decoder rejected the source during reconstruct; retrying with CPU decoding",
+		"component", "playback",
+		"playback_session_id", opts.LogSessionID(),
+		"failed_device", session.Opts().HWDevice,
+		"error", waitErr,
+	)
+	// The retry writes into this directory.
+	_ = session.CloseProcess()
+	return runTranscodeStartup(detached, decodeRetry, startup, true)
+>>>>>>> upstream/main
 }
 
 func (startup TranscodeStartup) start(ctx context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
@@ -181,7 +216,7 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 		if wasRunning && reconstruct && !frameLess {
 			slog.WarnContext(ctx, "reconstructed transcode slow to produce a manifest",
 				"component", "playback",
-				"playback_session_id", attempt.SessionID,
+				"playback_session_id", attempt.LogSessionID(),
 				"error", err,
 			)
 			return session, nil
@@ -208,10 +243,19 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 			return nil, &TranscodeStartupError{Err: err, WasRunning: wasRunning, FailedDevice: failedDevice}
 		}
 
+<<<<<<< HEAD
 		slog.WarnContext(ctx, "transcode did not become ready during startup; trying a safer path",
 			"component", "playback", "playback_session_id", attempt.SessionID,
 			"failed_device", failedDevice, "no_video_frames", frameLess,
 			"next_hw_accel", attempt.HWAccel, "next_software_decode", attempt.SoftwareVideoDecode,
+=======
+		slog.WarnContext(ctx, "transcode exited during startup; trying a safer path",
+			"component", "playback",
+			"playback_session_id", attempt.LogSessionID(),
+			"failed_device", failedDevice,
+			"next_hw_accel", attempt.HWAccel,
+			"next_software_decode", attempt.SoftwareVideoDecode,
+>>>>>>> upstream/main
 			"error", err,
 		)
 	}

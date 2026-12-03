@@ -3,10 +3,13 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+<<<<<<< HEAD
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
+=======
+>>>>>>> upstream/main
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,6 +30,7 @@ const (
 	wsMaxClientMessageBytes = 64 * 1024
 )
 
+<<<<<<< HEAD
 // Every upgrader negotiates permessage-deflate when the client offers it, as
 // browsers and OkHttp do. Gorilla supports only no context takeover, so each
 // message is compressed on its own at gorilla's default level 1. Each socket
@@ -80,6 +84,8 @@ func checkWebSocketOrigin(r *http.Request) bool {
 	return false
 }
 
+=======
+>>>>>>> upstream/main
 func configureWebSocket(conn *websocket.Conn) {
 	if conn == nil {
 		return
