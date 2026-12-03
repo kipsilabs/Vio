@@ -296,3 +296,35 @@ the fork later restored.
 Support code ported so adopted packages build against the fork's catalog:
 `catalog.ReconcileEpisodeMembershipsInTx`, additively, for `catalogseed` import
 reconciliation.
+
+## 2026-12-03 sync: 36 upstream commits
+
+Merges upstream `83a3738e` (36 commits) into `main`. The conflict count is much
+smaller than the previous sync (83 files), and almost every conflict is in a
+surface the fork owns.
+
+Taken whole from the fork side, not file by file: `web/`, `contracts/`,
+`internal/apiv2/`, `internal/api/`, `internal/catalog/`,
+`internal/jellycompat/`, `internal/playback/`, `internal/transcodenode/`,
+`internal/proxy/`, `internal/noderecipe/`, `internal/audiobooks/`,
+`internal/scanner/`, `internal/downloadprepare/`, `internal/downloads/`,
+`internal/sections/`, `internal/themesongs/`, `cmd/silo/`, the playback
+protocol doc and v3 fixtures, `.golangci.yml`, and `scripts/ci/db-contracts.txt`.
+
+Whole trees, not just conflicting files, matter here: taking only the
+conflicting files left upstream's new files inside those trees referencing
+fields the fork does not have (`RecipeCard.AudiobookFiles`,
+`DeliveryCapabilityV3.DV8BaseLayerCompatibilityIDs`,
+`TranscodeOpts.SourceVideo*`, `videoFilterOption`,
+`TranscodeSession.requestFrontier`), and the Go build failed. The beta
+Audiobookshelf 2.38 rework (#5802), the scanner probe and subtitle-disposition
+changes, the downloads progressive fields, and the playback keyframe-group
+refactor (#5759) and parallel-prefetch fix (#5763) are therefore not adopted in
+this sync.
+
+Adopted from upstream: the 92 files outside those trees, including the
+direct-connection test change (`e3047ba4`), new migrations, the mediasample,
+backup, nodecontrol, nodesource and auth changes, and the ABS compatibility
+spec scripts.
+
+

@@ -15,8 +15,10 @@ answers `415 unsupported_media_type` before the operation runs.
 
 For `setupServer` the media-type rule is what stops a cross-site browser form or `no-cors`
 fetch from claiming the first administrator. A cross-origin JSON fetch requires a preflight,
-which the main API does not grant. Same-origin browser and native JSON setup keep the
-database-wide one-winner transaction. This does not add a setup secret or limit which
+which the API does not grant for `setupServer` (`Operation.SameOrigin`; see "Browser origins"
+in [api-contract](architecture/api-contract.md#browser-origins)), and a request whose
+`Sec-Fetch-Site` names another site is refused with `403 permission_denied`. Same-origin browser
+and native JSON setup keep the database-wide one-winner transaction. This does not add a setup secret or limit which
 networks may complete setup.
 
 ## Login sessions
@@ -765,6 +767,16 @@ changed, or once the profile is deleted, its tokens answer 401 and refresh is re
 so the app signs in again. A token that names no profile works only while the account
 has no profiles. The Socket.io connection checks the token the same way when it
 authenticates.
+
+On the Audiobookshelf listener, `PATCH /api/me/password` changes the account
+password under the server's password policy. Only the account's primary profile,
+signed in with a password, may call it; a household profile or an API key gets
+403. The change signs the account out everywhere, the calling client included.
+The listener offers no OpenID sign-in. The Audiobookshelf app replaces the
+provider's PKCE challenge with its own and redeems the provider's code itself,
+which an `auth_provider.v1` plugin, holding its own verifier and nonce, cannot
+complete. `/status` and the auth settings therefore advertise `local` only, and
+the `/auth/openid` routes answer as Audiobookshelf does with OpenID off.
 
 The count lives in Redis whenever the server has Redis configured, so every node
 shares it, independent of `ratelimit.backend` and of whether request rate limiting
