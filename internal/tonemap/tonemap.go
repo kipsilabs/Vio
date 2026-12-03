@@ -598,6 +598,11 @@ func SoftwareUploadFilter(kind SourceKind) string {
 }
 
 // AllSourceKinds returns every base signal supported by capability probes.
+//
+// pq_full_range belongs here even though a rollback removed the feature once:
+// the probe appends it whenever FilterConvertsFullRange holds (probe.go), and
+// the playback protocol doc states the software executor's complete inventory
+// includes it, so omitting it made the inventory and the probe disagree.
 func AllSourceKinds() []SourceKind {
 	return append(StandardSourceKinds(), SourcePQFullRange, SourceDolbyVision)
 }

@@ -260,8 +260,23 @@ verify-route-inventory:
 
 # Run only the route inventory's router-recovery rule over the whole tree.
 # Tests are excluded from this rule, so do not analyze their package variants.
+# Router recovery must hold over the whole tree, including inherited lines, so
+# the pass reads ./... whenever a change can reach routing. A diff that touches
+# none of the packages that declare or inherit routes cannot introduce a
+# recovery failure, and a cold whole-tree golangci-lint run is the slowest part
+# of the lint job — it is what overran the runner on unrelated diffs.
+#
+# ROUTER_RECOVERY_BASE is the comparison revision: CI passes LINT_BASE_REF (the
+# PR merge base or a push's before SHA); an empty or unknown base keeps the
+# whole-tree pass.
+ROUTER_RECOVERY_BASE ?= $(if $(LINT_BASE_REF),$(LINT_BASE_REF),$(BASE_REF))
 lint-router-recovery:
-	golangci-lint run --config .golangci-router-recovery.yml --tests=false --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false ./...
+	@if [ -n "$(ROUTER_RECOVERY_BASE)" ] && git rev-parse --verify --quiet "$(ROUTER_RECOVERY_BASE)^{commit}" >/dev/null 2>&1 \
+		&& ! git diff --name-only "$(ROUTER_RECOVERY_BASE)"...HEAD -- '*.go' | grep -qE '^(cmd/silo|internal/api|internal/apiv2|internal/jellycompat|internal/routeinventory)/'; then \
+		echo "lint-router-recovery: no routing package changed since $(ROUTER_RECOVERY_BASE); whole-tree pass skipped"; \
+	else \
+		golangci-lint run --config .golangci-router-recovery.yml --tests=false --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false ./...; \
+	fi
 
 # CI gives test-go ownership of these Go assertions and passes 0 to avoid
 # repeating them in the artifact job. Local verify targets remain complete.
