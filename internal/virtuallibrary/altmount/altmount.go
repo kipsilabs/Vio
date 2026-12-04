@@ -417,7 +417,13 @@ func (r altmountReleaseRecord) LastSeen() int64 {
 func (c *altmountStateClient) Stale() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.url == "" || c.lastFetch.IsZero() || time.Since(c.lastFetch) >= c.interval
+	if c.url == "" || c.lastFetch.IsZero() || time.Since(c.lastFetch) >= c.interval {
+		return true
+	}
+	// The native queue/health verdicts are not persisted with the SABnzbd
+	// snapshot, so a restart leaves them empty even when the persisted snapshot
+	// is fresh. Treat that as stale so the first classification refreshes them.
+	return c.native.stale(c.interval)
 }
 
 func (c *altmountStateClient) refreshIfStale(ctx context.Context) error {

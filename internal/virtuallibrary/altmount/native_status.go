@@ -51,10 +51,11 @@ var nativeReleaseHashSuffix = regexp.MustCompile(`-[0-9a-f]{8,}$`)
 // with the same cycle as the SABnzbd snapshot, never on the playback path, so
 // a provider outage leaves the previous verdicts in place (fail open).
 type nativeStatusClient struct {
-	client   *http.Client
-	mu       sync.Mutex
-	verdicts map[string]NativeReleaseState
-	lastErr  error
+	client    *http.Client
+	mu        sync.Mutex
+	verdicts  map[string]NativeReleaseState
+	lastFetch time.Time
+	lastErr   error
 }
 
 // hasVerdicts reports whether the native snapshot currently carries any
@@ -138,9 +139,23 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 	}
 	n.mu.Lock()
 	n.verdicts = verdicts
+	n.lastFetch = time.Now()
 	n.lastErr = nil
 	n.mu.Unlock()
 	return nil
+}
+
+// stale reports whether the native verdicts need a refresh. A client that has
+// never fetched is always stale, even when the persisted SABnzbd snapshot is
+// still inside its interval: the native statuses are not persisted, so a
+// restart would otherwise serve the whole interval with an empty native map.
+func (n *nativeStatusClient) stale(maxAge time.Duration) bool {
+	if n == nil {
+		return true
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lastFetch.IsZero() || maxAge <= 0 || time.Since(n.lastFetch) >= maxAge
 }
 
 func (n *nativeStatusClient) fetch(ctx context.Context, endpoint, apiKey string) ([]nativeStatusItem, error) {
