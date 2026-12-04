@@ -52,6 +52,37 @@ func TestServeRemuxExtendsTheFirstOutputWindowForALiveSource(t *testing.T) {
 	}
 }
 
+// TestServeRemuxPartialFirstOutputFailsBeforeHeaders pins the trickle case: a
+// provider that opens the connection and emits a few bytes but never reaches a
+// playable prefix must fail before the response is committed, so the handler can
+// rotate instead of feeding the client a trickle for a minute.
+func TestServeRemuxPartialFirstOutputFailsBeforeHeaders(t *testing.T) {
+	withRemuxFirstOutputWindows(t, 100*time.Millisecond, 100*time.Millisecond)
+
+	source := remuxSourceFile(t)
+	w := &failoverResponseWriter{}
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/stream/session-1", nil)
+	bin := remuxFakeFFmpeg(t, "head -c 32768 /dev/zero\nsleep 30\n")
+
+	started := time.Now()
+	err := ServeRemuxWithOptions(w, request, source, "mp4", 0, false, 0, 0, RemuxServeOptions{
+		FFmpegPath:          bin,
+		DeferStartError:     true,
+		FirstOutputMinBytes: 64 * 1024,
+	})
+	elapsed := time.Since(started)
+
+	if err == nil || !errors.Is(err, errRemuxNoOutput) {
+		t.Fatalf("error = %v, want the no-output failure for a partial prefix", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("partial prefix took %s, want a bounded failure", elapsed)
+	}
+	if w.status != 0 || w.rejected || w.body.Len() != 0 {
+		t.Fatalf("partial prefix committed status=%d rejected=%v body=%q", w.status, w.rejected, w.body.String())
+	}
+}
+
 // TestServeRemuxIndictsARefusedInputAtTheOrdinaryWindow is the other direction:
 // when FFmpeg has already named a permanent reason the input cannot be read, the
 // watchdog answers at the ordinary budget instead of waiting out the extension.
