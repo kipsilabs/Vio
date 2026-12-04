@@ -81,7 +81,7 @@ func TestEvaluateVersionPlayabilityRefusesATerminalHDRRow(t *testing.T) {
 // at a stored resume is the same class: retry, not dead. The file is SDR, so a
 // probe can still make it direct-playable; only a range the client can never
 // present turns the same incomplete metadata into a terminal (see
-// TestEvaluateVersionPlayabilityRefusesAnUnprobedHDRRow).
+// TestEvaluateVersionPlayabilityRefusesATerminalHDRRow).
 func TestEvaluateVersionPlayabilityLeavesRetryableRefusalsUnknown(t *testing.T) {
 	handler := playabilityHandler(t)
 	file := v3HandlerFixtureFile(t)
@@ -96,11 +96,11 @@ func TestEvaluateVersionPlayabilityLeavesRetryableRefusalsUnknown(t *testing.T) 
 	}
 }
 
-// unprobedHDRDVPlayabilityFile has the shape production rows had: an HDR/DV
-// provider row with no probe stamp and no bit depth, frame rate or bitrate.
-// This handler has no HDR recipe, so the declared row plans to
-// hdr_transcode_unsupported and the evaluator must report that terminal
-// instead of leaving the row unknown.
+// unprobedHDRDVPlayabilityFile has the shape production rows had: a Dolby
+// Vision provider row with no probe stamp and no DOVI configuration record,
+// profile or compatibility id. The virtual probe can still record those facts
+// and unlock a DV route, so the playability pass must not turn the gap into a
+// terminal that hides the release from the picker.
 func unprobedHDRDVPlayabilityFile(t *testing.T) *models.MediaFile {
 	t.Helper()
 	file := v3HandlerFixtureFile(t)
@@ -121,24 +121,18 @@ func unprobedHDRDVPlayabilityFile(t *testing.T) *models.MediaFile {
 	return file
 }
 
-func TestEvaluateVersionPlayabilityRefusesAnUnprobedHDRRow(t *testing.T) {
+func TestEvaluateVersionPlayabilityLeavesAnUnprobedDVRowUnknown(t *testing.T) {
 	handler := playabilityHandler(t)
 	file := unprobedHDRDVPlayabilityFile(t)
 	client := playabilityClientFromStart(ladderTVStartRequest())
 
 	got := handler.EvaluateVersionPlayability(context.Background(), []*models.MediaFile{file}, client)
-	verdict, ok := got[file.ID]
-	if !ok {
-		t.Fatalf("no verdict for unprobed HDR row %d: %+v", file.ID, got)
-	}
-	if verdict.Playable {
-		t.Fatalf("unprobed HDR row reported playable: %+v", verdict)
-	}
-	if verdict.Reason != playback.TerminalHDRTranscodeUnsupportedV3 {
-		t.Fatalf("reason = %q, want %q", verdict.Reason, playback.TerminalHDRTranscodeUnsupportedV3)
-	}
-	if verdict.Message == "" {
-		t.Fatal("terminal verdict carried no message")
+	if verdict, ok := got[file.ID]; ok {
+		// The row names Dolby Vision without a profile. A probe can still
+		// record one, and the client may be able to present it (directly, as
+		// its base layer, or by tone-mapping). Reporting a terminal here would
+		// hide a release the start can still play.
+		t.Fatalf("unprobed DV row was refused before its probe: %+v", verdict)
 	}
 }
 
@@ -177,10 +171,11 @@ func TestCheckVersionsWithPlayabilityReportsThePlannerVerdict(t *testing.T) {
 	}
 }
 
-// The same terminal must survive the versions-check projection for a row that
-// has never been probed: the detail picker and the watch-page menu key on this
-// result, so an omitted verdict leaves the refused row selectable.
-func TestCheckVersionsWithPlayabilityReportsTheUnprobedHDRVerdict(t *testing.T) {
+// An unprobed Dolby Vision row must stay selectable through the versions-check
+// projection: the detail picker and the watch-page menu key on this result, and
+// the virtual probe is what can still prove a DV route. Only a range no probe
+// can unlock (the HDR10 row above) is refused early.
+func TestCheckVersionsWithPlayabilityLeavesAnUnprobedDVRowSelectable(t *testing.T) {
 	file := unprobedHDRDVPlayabilityFile(t)
 	catalogHandler := NewCatalogResourceHandler(nil)
 	catalogHandler.FileResolver = testPlaybackFileResolver{file: file}
@@ -193,13 +188,7 @@ func TestCheckVersionsWithPlayabilityReportsTheUnprobedHDRVerdict(t *testing.T) 
 		t.Fatalf("results = %+v", results)
 	}
 	result := results[0]
-	if result.Playability == nil {
-		t.Fatalf("result carried no playability verdict: %+v", result)
-	}
-	if result.Playability.Playable || result.Playability.Reason != playback.TerminalHDRTranscodeUnsupportedV3 {
-		t.Fatalf("playability = %+v, want the HDR terminal", result.Playability)
-	}
-	if result.Playability.Message == "" {
-		t.Fatal("playability verdict carried no message")
+	if result.Playability != nil {
+		t.Fatalf("unprobed DV row carried a verdict before its probe: %+v", result.Playability)
 	}
 }
