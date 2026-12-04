@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -59,6 +60,19 @@ func (h *PlaybackHandler) EvaluateVersionPlayability(ctx context.Context, files 
 			// The pass ran out of its own budget. Remaining rows are unknown,
 			// not unplayable.
 			return out
+		}
+		// A release the provider source of truth brands failed is dead for
+		// every client; keep it out of the picker before planning. An unknown
+		// or unconfigured provider leaves the row to the capability pass.
+		if h.VirtualReleaseFailed != nil {
+			if failed, known := h.VirtualReleaseFailed(strings.TrimSpace(file.ProviderReleaseName)); known && failed {
+				out[file.ID] = VersionPlayability{
+					Playable: false,
+					Reason:   "provider_release_failed",
+					Message:  "The provider reports this release failed; choose another version.",
+				}
+				continue
+			}
 		}
 		start := playback.StartRequestV3{
 			ProtocolVersion:   playback.ProtocolV3,
