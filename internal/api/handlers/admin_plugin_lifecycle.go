@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -121,6 +122,11 @@ func (h *PluginHandler) UpdateAdminPluginInstallation(ctx context.Context, id in
 	if in.Enabled != nil {
 		h.service.OnLifecycleChange(ctx)
 	}
+	if in.Enabled != nil && !*in.Enabled {
+		if err := h.releaseProviderGroups(ctx, id); err != nil {
+			return PluginInstallationView{}, err
+		}
+	}
 	installation, err := h.installations.GetByID(ctx, id)
 	if err != nil {
 		return PluginInstallationView{}, err
@@ -199,10 +205,21 @@ func (h *PluginHandler) RestartAdminPluginInstallation(ctx context.Context, id i
 	return h.buildInstallationResponse(ctx, restarted, nil)
 }
 
+<<<<<<< HEAD
 // DeleteAdminPluginInstallation stops the plugin, deletes its row (dependent
 // rows cascade) and removes its files. The row delete and the file removal are
 // not one transaction, and a repeat finds no row: a lost response is not a
 // receipt. Errors: plugins.ErrInstallationNotFound, ErrPluginBuiltinInstallation.
+=======
+// DeleteAdminPluginInstallation deletes the plugin's row (dependent rows
+// cascade), then stops the plugin and removes its files. A refused delete
+// (the last sign-in provider while password sign-in is off) never stopped
+// it. A sign-in provider whose group rules are in use is disabled and
+// released first (releaseBeforeUninstall). The row delete and the file
+// removal are not one transaction, and a repeat finds no row: a lost response
+// is not a receipt. Errors: plugins.ErrInstallationNotFound,
+// ErrPluginBuiltinInstallation.
+>>>>>>> upstream/main
 func (h *PluginHandler) DeleteAdminPluginInstallation(ctx context.Context, id int) error {
 	if h == nil || h.installations == nil {
 		return apiError(http.StatusServiceUnavailable, "unavailable", "Plugin stores not configured")
@@ -221,6 +238,7 @@ func (h *PluginHandler) DeleteAdminPluginInstallation(ctx context.Context, id in
 	if ownership.Managed {
 		return &plugins.ManagedByEnvironmentError{Field: "installation"}
 	}
+<<<<<<< HEAD
 
 	stopped := false
 	if h.service != nil {
@@ -234,6 +252,15 @@ func (h *PluginHandler) DeleteAdminPluginInstallation(ctx context.Context, id in
 			if _, restartErr := h.service.Start(ctx, id); restartErr != nil {
 				slog.ErrorContext(ctx, "restarting plugin after failed uninstall", "component", "api", "installation_id", id, "error", restartErr)
 			}
+=======
+	if err := h.releaseBeforeUninstall(ctx, installation); err != nil {
+		return err
+	}
+	// The plugin stops after the delete commits and before its files go.
+	err = h.installations.DeleteThen(ctx, id, func() {
+		if h.service != nil || h.stopForTest != nil {
+			h.stopAfterCommit(ctx, id)
+>>>>>>> upstream/main
 		}
 		if errors.Is(err, plugins.ErrBuiltinInstallationImmutable) {
 			return ErrPluginBuiltinInstallation
@@ -246,6 +273,7 @@ func (h *PluginHandler) DeleteAdminPluginInstallation(ctx context.Context, id in
 	return nil
 }
 
+<<<<<<< HEAD
 // writePluginLifecycleError keeps the frozen bridge answers for the seams.
 func writePluginLifecycleError(w http.ResponseWriter, r *http.Request, err error, action string) {
 	var apiErr *APIError
@@ -264,4 +292,37 @@ func writePluginLifecycleError(w http.ResponseWriter, r *http.Request, err error
 		slog.ErrorContext(r.Context(), "plugin installation lifecycle failed", "component", "api", "action", action, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to "+action+" plugin")
 	}
+=======
+// releaseBeforeUninstall moves the accounts the installation's group rules
+// placed to the fallback group, since the delete removes the identities a
+// later release would need. An enabled installation is disabled first, as
+// UpdateAdminPluginInstallation disables it: the sign-in guard refuses
+// removing the last provider before any account moves, and a save can't turn
+// the rules back on once the provider is inactive. A failed release stops the
+// uninstall; the installation stays disabled and the scheduled sweep releases
+// it.
+func (h *PluginHandler) releaseBeforeUninstall(ctx context.Context, installation *plugins.Installation) error {
+	if h.groupMappings == nil {
+		return nil
+	}
+	inUse, err := h.groupMappings.GroupMappingInUse(ctx, installation.ID)
+	if err != nil || !inUse {
+		return err
+	}
+	if installation.Enabled {
+		if err := h.installations.Update(ctx, installation.ID, plugins.UpdateInstallationInput{Enabled: new(false)}); err != nil {
+			return err
+		}
+		if h.service != nil || h.stopForTest != nil {
+			h.stopAfterCommit(ctx, installation.ID)
+		}
+		if h.service != nil {
+			h.afterLifecycleCommit(ctx)
+		}
+	}
+	if err := h.groupMappings.ReleaseGroupMapping(ctx, installation.ID); err != nil {
+		return fmt.Errorf("the plugin was disabled, but moving the accounts its group rules placed failed; uninstall again to retry: %w", err)
+	}
+	return nil
+>>>>>>> upstream/main
 }
