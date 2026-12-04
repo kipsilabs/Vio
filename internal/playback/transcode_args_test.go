@@ -1539,6 +1539,28 @@ func TestStartTranscodeRejectsUnvalidatedRecipes(t *testing.T) {
 	}
 }
 
+// A Profile 7 HLS plan can copy the video and rewrite its segments in place to
+// Profile 8.1, or strip the RPUs to HDR10. Both filters are only meaningful on
+// a copy plan, and a re-encode must reject either marker rather than silently
+// serving unconverted Dolby Vision bytes.
+func TestValidVideoBitstreamFilter(t *testing.T) {
+	for _, tc := range []struct {
+		filter, codec string
+		want          bool
+	}{
+		{"", "h264", true},
+		{DV7ToHDR10BitstreamFilter, "copy", true},
+		{DV7ToHDR10BitstreamFilter, "hevc", false},
+		{DV7ToDV81BitstreamFilter, "copy", true},
+		{DV7ToDV81BitstreamFilter, "h264", false},
+		{"arbitrary_filter=1", "copy", false},
+	} {
+		if got := validVideoBitstreamFilter(tc.filter, tc.codec); got != tc.want {
+			t.Fatalf("validVideoBitstreamFilter(%q, %q) = %t, want %t", tc.filter, tc.codec, got, tc.want)
+		}
+	}
+}
+
 // TestValidateToneMapOptsAcceptsOnlyCompleteRecipes binds executable recipes
 // to stable source facts and keeps VAAPI recipes to the two filters its probe
 // can freeze.
