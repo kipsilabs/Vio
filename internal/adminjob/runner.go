@@ -66,8 +66,6 @@ type Runner struct {
 	virtualIdentityBackfill    VirtualIdentityBackfillExecutor
 	storageTransition          storageTransitionExecutor
 	storageTransitionCommitted func(context.Context) error
-	virtualRefresh             VirtualCandidatesRefreshExecutor
-	virtualIdentityBackfill    VirtualIdentityBackfillExecutor
 	backupRestore              backupRestoreExecutor
 	realtimeHub                *notifications.Hub
 	imageCacheCleanupSlice     time.Duration
