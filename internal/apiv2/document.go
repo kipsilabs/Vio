@@ -620,7 +620,6 @@ func registerAll(reg *Registry) {
 	registerAdminPluginInventory(reg)
 	registerAdminPluginProvisioning(reg)
 	registerAdminPluginConfiguration(reg)
-	registerAdminPluginGroupMapping(reg)
 	registerAdminPluginLifecycle(reg)
 	registerAdminPluginUploads(reg)
 	registerAdminTelemetryParity(reg)
