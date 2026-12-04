@@ -24,10 +24,13 @@ import (
 // attempt.
 //
 // The pass never probes, so it plans with DeclaredFactsOnly: a terminal the
-// row's declared facts already prove (an HDR/DV range this client cannot
-// present with no HDR recipe installed) is reported now, because that same row
-// would come back from the planner as an unknown retryable refusal and the
-// picker would keep offering a version the start refuses.
+// row's declared facts already prove (an HDR range this client cannot present
+// with no HDR recipe installed) is reported now, because that same row would
+// come back from the planner as an unknown retryable refusal and the picker
+// would keep offering a version the start refuses. A Dolby Vision row with no
+// probed profile is deliberately not one of those terminals: the virtual probe
+// can still record the profile and base layer, so the planner answers the
+// retryable metadata incompleteness and the row stays selectable.
 func (h *PlaybackHandler) EvaluateVersionPlayability(ctx context.Context, files []*models.MediaFile, client VersionPlayabilityClient) map[int]VersionPlayability {
 	out := make(map[int]VersionPlayability, len(files))
 	if h == nil || len(files) == 0 {
