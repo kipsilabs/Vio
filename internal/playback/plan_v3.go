@@ -462,6 +462,18 @@ func planPlaybackOnceV3(input PlannerInputV3) (result PlannerResultV3) {
 	if file.IsAudioOnly() {
 		return planAudioOnlyV3(input, file, source)
 	}
+	// A Dolby Vision row whose base-layer facts the probe has not recorded yet
+	// cannot choose a DV route or a safe tone-map kind. That is unknown
+	// evidence, not proof the client cannot play it: report the retryable
+	// incompleteness so the caller's probe runs and the next plan can take the
+	// DV route this client is capable of. Without this gate the empty tone-map
+	// resolution reads as hdr_transcode_unsupported, which steers the viewer to
+	// an SDR version without ever giving the DV release its chance.
+	if DVProvenancePendingV3(file, source) {
+		return terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			DVProvenancePendingDetailV3(source), true)
+	}
 	// Subtitle renderability is delivery-specific, so every candidate route is
 	// validated against the capabilities of the delivery class that would
 	// execute it. A refusal on original_http must not suppress a viable
@@ -1670,6 +1682,12 @@ func hdrTranscodeUnsupportedTerminalV3(recipe resolvedToneMapRecipeV3) PlannerRe
 // that advertises none of them can be refused on declared facts alone.
 func declaredHDRTerminalV3(input PlannerInputV3, source SourceDescriptorV3, rangeOK, clientManagedRange, clientDV8BaseLayerOK, dvStripEligible, serverDV81Eligible, clientDV81Eligible, clientHDR10Eligible bool) bool {
 	if source.DynamicRange == "" || source.DynamicRange == DynamicRangeSDRV3 {
+		return false
+	}
+	// Unprobed DV provenance is unknown evidence, not proof of a terminal: the
+	// probe can still record a profile and base layer that unlock a DV route.
+	// The playability pass must keep the row selectable until that happens.
+	if DVProvenancePendingV3(input.EffectiveFile, source) {
 		return false
 	}
 	if rangeOK || clientManagedRange || clientDV8BaseLayerOK || dvStripEligible ||

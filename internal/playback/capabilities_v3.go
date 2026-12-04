@@ -386,7 +386,63 @@ func VirtualRouteVideoMetadataCompleteV3(file *models.MediaFile) bool {
 	if file == nil || file.IsAudioOnly() {
 		return false
 	}
-	return routeVideoMetadataCompleteV3(SourceDescriptorFromFileV3(file, -1))
+	source := SourceDescriptorFromFileV3(file, -1)
+	if DVProvenancePendingV3(file, source) {
+		return false
+	}
+	return routeVideoMetadataCompleteV3(source)
+}
+
+// DVProvenancePendingV3 reports whether a row labels a Dolby Vision source but
+// has not recorded the base-layer facts a DV route or a tone-map recipe needs,
+// while a probe can still supply them. A provider-declared virtual row (or an
+// import not yet probed) carries no DOVI configuration record, profile,
+// compatibility id, or base-layer evidence. Reading that absence as "no DV
+// base layer" refuses a source a capable client could present before any route
+// is tried, which is the opposite of the intended DV-first order.
+//
+// Only an unprobed row is pending. A probed row already looked for the DOVI
+// record, so the missing fields are then a fact about the bitstream rather than
+// an unread row; it keeps the existing terminal instead of asking for a probe
+// that cannot change the answer.
+func DVProvenancePendingV3(file *models.MediaFile, source SourceDescriptorV3) bool {
+	if !isVirtualCatalogFileV3(file) || source.DynamicRange != DynamicRangeDolbyVisionV3 {
+		return false
+	}
+	// A known profile is the probe's own answer about a local row, and the
+	// legacy-provenance repair already owns that case. Only a row that names DV
+	// but carries no profile at all can still gain one from the virtual probe.
+	if source.DVProfile > 0 || source.DVBaseLayerProven {
+		return false
+	}
+	return file.ProbeUpdatedAt == nil
+}
+
+// isVirtualCatalogFileV3 reports whether the row is a plugin-provided virtual
+// source, read through its resolved provider URL rather than a local path.
+func isVirtualCatalogFileV3(file *models.MediaFile) bool {
+	if file == nil {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(file.FilePath), "virtual://") ||
+		strings.EqualFold(file.Container, "virtual")
+}
+
+// DVProvenancePendingDetailV3 names the base-layer facts a probe has not
+// recorded yet, in the same detail style the source_metadata_incomplete
+// terminal uses for static video fields.
+func DVProvenancePendingDetailV3(source SourceDescriptorV3) string {
+	var missing []string
+	if source.DVProfile <= 0 {
+		missing = append(missing, "dolby vision profile")
+	}
+	if !source.DVBaseLayerProven {
+		missing = append(missing, "dolby vision base-layer provenance")
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "missing: " + strings.Join(missing, ", ")
 }
 
 // VirtualRouteVideoMetadataGapsV3 is the row-level counterpart of

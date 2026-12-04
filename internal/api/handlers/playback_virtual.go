@@ -61,7 +61,15 @@ const (
 	// response must not wait fifteen seconds for a remote byte source: past this
 	// bound the plan serves the candidate's declared metadata and the deferred
 	// probe owns verification. Background probes keep virtualProbeBudget.
-	virtualStartProbeBudget         = 3 * time.Second
+	virtualStartProbeBudget = 3 * time.Second
+	// virtualDVProvenanceProbeBudget is the start-path probe bound for a
+	// Dolby Vision row whose profile and base layer were never recorded. The
+	// 3 s default exists to avoid waiting on a remote byte source, but a DV
+	// row cannot be planned without those facts: its only alternatives are a
+	// refusal or the wrong tone-map signal. The start resolve budget is larger,
+	// so this spends the wait on the probe that can actually unlock a route;
+	// the detached probe below still owns convergence if it misses.
+	virtualDVProvenanceProbeBudget  = 8 * time.Second
 	maxVirtualPlaybackPrefetchFiles = 2
 	virtualPlaybackPrefetchBudget   = 20 * time.Second
 	// virtualPrefetchQueueSize bounds pending prefetch work: how many distinct
@@ -4169,7 +4177,11 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 				}, resolvedIdentity, resolvedRematched), nil
 			}
 		}
+		dvProvenancePending := playback.DVProvenancePendingV3(file, playback.SourceDescriptorFromFileV3(file, -1))
 		probeBudget := virtualResolveProbeBudget(deferProbe || options.startPathProbe)
+		if dvProvenancePending && (deferProbe || options.startPathProbe) {
+			probeBudget = virtualDVProvenanceProbeBudget
+		}
 		probeCtx, probeCancel := context.WithTimeout(attemptCtx, probeBudget)
 		trace.probeRan = true
 		probeStart := time.Now()
@@ -4230,6 +4242,26 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 				slog.WarnContext(r.Context(), "virtual substitute failed verification; trying the next release",
 					"component", "api", "candidate_uri", cand.URI, "file_id", file.ID, "error", probeErr)
 				return nil, fmt.Errorf("virtual substitute %s failed verification: %w", cand.URI, probeErr)
+			}
+			if dvProvenancePending {
+				// The start-path budget expired before a cold provider
+				// delivered the header. The row cannot be planned without the
+				// DV facts, so keep it converging after the response: a
+				// detached probe with the full background budget records the
+				// profile and base layer, and the next start takes the DV
+				// route instead of asking for the same probe again.
+				probeBgFile := cloneVirtualProbeTransient(transient)
+				probeBgFile.Duration = 0
+				probeBgCand := cand
+				if gate := h.detachedGate(); gate.tryAcquire() {
+					expectedRuntimeMinutes := h.virtualExpectedRuntimeMinutes(r.Context(), file)
+					bgCtx, bgCancel := h.virtualDetachedContext(r.Context(), h.probeBackgroundBudget())
+					go func() {
+						defer gate.release()
+						defer bgCancel()
+						h.probeVirtualSourceAndPersist(bgCtx, stickyKey, file, streamURL, probeBgFile, probeBgCand, resolvedIdentity.tiers(), expectedRuntimeMinutes, oid)
+					}()
+				}
 			}
 			slog.DebugContext(r.Context(), "virtual stream probe timed out or failed; using candidate metadata", "component", "api", "candidate_uri", cand.URI, "error", probeErr)
 			return declaredFallback()
