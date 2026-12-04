@@ -497,11 +497,11 @@ func subtitleRouteIndex(file *models.MediaFile, index int, query url.Values) (in
 			// tracks (Index 0, no codec) and then inherit the real probed
 			// tracks at stream time, whose container indices differ. The
 			// combined ordinal is the stable identity across that transition,
-			// so fall back to it rather than 404ing the pinned URL. Local
-			// files keep strict matching: a pin that no longer resolves means
-			// the inventory changed and serving a different track would be
-			// wrong.
-			if isVirtualPlaybackFile(file) {
+			// so fall back to it rather than 404ing the pinned URL. A virtual
+			// file that already carries probed tracks is past that transition:
+			// a pin that no longer resolves means the release rotated, and
+			// serving the ordinal would play a different language.
+			if isVirtualPlaybackFile(file) && !hasUsableSubtitleTracks(file) {
 				return index, nil
 			}
 			return 0, errSubtitleIdentityUnavailable

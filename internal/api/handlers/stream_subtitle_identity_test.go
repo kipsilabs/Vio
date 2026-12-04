@@ -43,6 +43,22 @@ func TestSubtitleRouteIndexRejectsInvalidPins(t *testing.T) {
 	}
 }
 
+func TestSubtitleRouteIndexVirtualPinMissOnlyFallsBackForPlaceholders(t *testing.T) {
+	values := url.Values{playback.EmbeddedSubtitleStreamIndexParamV3: {"99"}}
+
+	placeholder := &models.MediaFile{ID: 1, FilePath: "virtual://movie/tt123",
+		SubtitleTracks: []models.SubtitleTrack{{Index: 0}, {Index: 0}}}
+	if index, err := subtitleRouteIndex(placeholder, 3, values); err != nil || index != 3 {
+		t.Fatalf("placeholder virtual pin miss should keep the planned ordinal: index=%d err=%v", index, err)
+	}
+
+	probed := &models.MediaFile{ID: 2, FilePath: "virtual://movie/tt123",
+		SubtitleTracks: []models.SubtitleTrack{{Index: 4, Codec: "subrip"}, {Index: 7, Codec: "subrip"}}}
+	if _, err := subtitleRouteIndex(probed, 1, values); !errors.Is(err, errSubtitleIdentityUnavailable) {
+		t.Fatalf("probed virtual pin miss must not serve another ordinal: %v", err)
+	}
+}
+
 func TestSubtitleEmbeddedIdentitySurvivesExternalInsertion(t *testing.T) {
 	dir := t.TempDir()
 	sidecar := filepath.Join(dir, "new.srt")
