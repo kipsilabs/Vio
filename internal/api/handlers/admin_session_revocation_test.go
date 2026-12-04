@@ -110,3 +110,57 @@ func TestUpdateAdminAccountSignsOutOnlyForCredentialAndEnabledChanges(t *testing
 		})
 	}
 }
+<<<<<<< HEAD
+=======
+
+// Deleting an account ends its sessions the way a disable does, so the hook
+// that withdraws its direct-connection entries runs for it too, and not for a
+// delete the owner rules refuse.
+func TestDeleteAdminAccountNotifiesSessionRevocation(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		current models.User
+		wantErr bool
+	}{
+		{name: "deleted", current: userAccount()},
+		{name: "refused", current: adminAccount(), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var notified []int
+			h := &AdminHandler{userRepo: &mutatingUserRepo{current: tt.current}}
+			h.OnUserSessionsRevoked = func(_ context.Context, userID int) { notified = append(notified, userID) }
+
+			err := h.DeleteAdminAccount(claimsCtx(7), testAdminID, -1, 0)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("DeleteAdminAccount() error = %v, want error %v", err, tt.wantErr)
+			}
+			if got := len(notified) == 1 && notified[0] == testAdminID; got == tt.wantErr {
+				t.Fatalf("notified = %v with error %v, want notice only for a delete", notified, err)
+			}
+		})
+	}
+}
+
+func TestPinOnGroupChange(t *testing.T) {
+	gold, copper := int64(3), int64(4)
+	current := &models.User{AccessGroupID: &gold}
+	unpin := false
+	tests := []struct {
+		name  string
+		input models.UpdateUserInput
+		want  *bool
+	}{
+		{"moved to another group", models.UpdateUserInput{AccessGroupID: models.SetValue(copper)}, new(true)},
+		{"same group resent", models.UpdateUserInput{AccessGroupID: models.SetValue(gold)}, nil},
+		{"group not in the request", models.UpdateUserInput{}, nil},
+		{"explicit pin wins", models.UpdateUserInput{AccessGroupID: models.SetValue(copper), AccessGroupPinned: &unpin}, &unpin},
+	}
+	for _, tt := range tests {
+		input := tt.input
+		pinOnGroupChange(current, &input)
+		if (input.AccessGroupPinned == nil) != (tt.want == nil) || (tt.want != nil && *input.AccessGroupPinned != *tt.want) {
+			t.Errorf("%s: pinned = %v, want %v", tt.name, input.AccessGroupPinned, tt.want)
+		}
+	}
+}
+>>>>>>> upstream/main

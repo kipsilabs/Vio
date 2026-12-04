@@ -3531,7 +3531,18 @@ func main() {
 				if deps.OnUserSessionsRevoked != nil {
 					deps.OnUserSessionsRevoked(ctx, userID)
 				}
+<<<<<<< HEAD
 			}).WithSecretCipher(dataCipher)
+=======
+			}).WithSecretCipher(dataCipher).WithDemoSettings(deps.DemoMode).
+			WithScopeChangedNotifier(func(ctx context.Context, userIDs []int) {
+				// A provider rule moved these accounts to another access
+				// group, as an admin edit can (AdminHandler.UpdateAdminAccount).
+				if deps.RecWorker != nil {
+					deps.RecWorker.NotifyAccountsScopeChanged(ctx, userIDs)
+				}
+			})
+>>>>>>> upstream/main
 		authProviderRegistry = auth.NewPluginProviderRegistry(auth.PluginProviderRegistryConfig{
 			Bindings:   pluginRuntimeConfigStore,
 			NeedsSetup: auth.NewUserRepository(deps.DB).NeedsSetup,
