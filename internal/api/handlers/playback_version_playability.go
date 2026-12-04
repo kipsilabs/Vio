@@ -51,6 +51,22 @@ func (h *PlaybackHandler) EvaluateVersionPlayability(ctx context.Context, files 
 	if registryErr != nil {
 		return out
 	}
+	// The provider verdict is only as fresh as its last refresh, and the native
+	// release statuses do not survive a restart. Refresh stale provider state
+	// once for a batch that carries provider releases so the gate below sees the
+	// current verdict instead of an empty map on the first picker check after a
+	// restart. The refresh runs on its own detached budget: this pass's budget is
+	// only two seconds, and spending it on the provider would leave every row
+	// unknown exactly when the refresh was needed. Rows without a provider
+	// release never pay for the refresh.
+	for _, file := range files {
+		if file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			h.refreshStaleVirtualProvider(refreshCtx)
+			cancel()
+			break
+		}
+	}
 	profileID := apimw.GetProfileID(ctx)
 	for _, file := range files {
 		if file == nil || file.ID <= 0 {
