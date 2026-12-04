@@ -2171,6 +2171,14 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		// source buffer whose advertised type its probe rejected — so the
 		// response has to keep the same promise the plan made.
 		stoppedServerSide := remuxStoppedServerSide(r.Context(), remuxAbort)
+		// A virtual progressive remux can be handed a provider that opens the
+		// connection and then trickles. Require a playable prefix before the
+		// response commits so the handler can still rotate to a sibling instead
+		// of feeding the client a stall for a minute.
+		firstOutputMinBytes := 0
+		if isVirtualPlaybackFile(file) && !file.IsAudioOnly() {
+			firstOutputMinBytes = playback.RemuxFirstMediaPrefixBytes
+		}
 		serveRemux := func() error {
 			// The remux writes through the raw writer; wrap it to observe how
 			// many bytes actually reached the client. nil return is NOT
@@ -2196,8 +2204,9 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 				// For a copied track the planned codec is the source's, but the
 				// ADTS filter applies only when the container frames that track as
 				// ADTS (see playback.CopiedAudioADTSCodec).
-				CopyAudioCodec: playback.CopiedAudioADTSCodec(session.TargetAudioCodec, fileContainerV3(file)),
-				Abort:          remuxAbort,
+				CopyAudioCodec:      playback.CopiedAudioADTSCodec(session.TargetAudioCodec, fileContainerV3(file)),
+				FirstOutputMinBytes: firstOutputMinBytes,
+				Abort:               remuxAbort,
 				// A pre-body start failure must leave the response
 				// uncommitted so the handler can fail over to a sibling
 				// candidate; the v2 writer locks the first >=400 status and
