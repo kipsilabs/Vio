@@ -903,12 +903,15 @@ func parseAltmountHistory(r io.Reader, now time.Time) (altmountStateSnapshot, er
 }
 
 // parseAltmountQueue decodes SABnzbd-compatible queue slots into the
-// Downloading map. Only active-progress statuses are kept (Downloading,
-// Fetching, Propagating, Queued); Paused slots are operator-held, not
-// progressing, and are left out. All progress fields are optional: a slot
-// with a usable name but no sizes still marks the release pending. Keys reuse
-// altmountSlotKeys on the slot filename so queue entries match the history
-// entries derived from the same NZB name.
+// Downloading, Completed and Failed maps. Active-progress statuses
+// (Downloading, Fetching, Propagating, Queued) are pending; terminal Completed
+// and Failed slots become the same verdicts the history carries, so a fast-fail
+// release that is still queue-resident is not invisible until the history
+// sweep. Paused slots are operator-held, not progressing, and are left out.
+// All progress fields are optional: a slot with a usable name but no sizes
+// still marks the release pending. Keys reuse altmountSlotKeys on the slot
+// filename so queue entries match the history entries derived from the same NZB
+// name.
 func parseAltmountQueue(r io.Reader, now time.Time) (altmountStateSnapshot, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxAltmountBodyBytes+1))
 	if err != nil {
@@ -934,17 +937,17 @@ func parseAltmountQueue(r io.Reader, now time.Time) (altmountStateSnapshot, erro
 		return altmountStateSnapshot{}, fmt.Errorf("decode AltMount queue: %w", err)
 	}
 	snapshot := altmountStateSnapshot{
+		Completed:   map[string]altmountReleaseRecord{},
+		Failed:      map[string]altmountReleaseRecord{},
 		Downloading: map[string]altmountReleaseRecord{},
 	}
 	if len(payload.Queue.Slots) > maxAltmountHistorySlots {
 		return altmountStateSnapshot{}, fmt.Errorf("AltMount queue exceeds %d slots", maxAltmountHistorySlots)
 	}
 	for _, slot := range payload.Queue.Slots {
-		switch {
-		case strings.EqualFold(slot.Status, "Downloading"),
-			strings.EqualFold(slot.Status, "Fetching"),
-			strings.EqualFold(slot.Status, "Propagating"),
-			strings.EqualFold(slot.Status, "Queued"):
+		status := strings.ToLower(strings.TrimSpace(slot.Status))
+		switch status {
+		case "downloading", "fetching", "propagating", "queued", "completed", "failed":
 		default:
 			continue
 		}
@@ -955,11 +958,23 @@ func parseAltmountQueue(r io.Reader, now time.Time) (altmountStateSnapshot, erro
 		record := altmountReleaseRecord{
 			CompletedAt: now.Unix(),
 			Identity:    altmountReleaseIdentity(slot.Filename, slot.NzoID),
-			SizeLeft:    parseAltmountMB(slot.MBLeft),
-			ETASeconds:  parseAltmountDuration(slot.Timeleft),
 		}
-		for _, key := range keys {
-			snapshot.Downloading[key] = record
+		switch status {
+		case "completed":
+			record.Size = parseAltmountMB(slot.MB)
+			for _, key := range keys {
+				snapshot.Completed[key] = record
+			}
+		case "failed":
+			for _, key := range keys {
+				snapshot.Failed[key] = record
+			}
+		default:
+			record.SizeLeft = parseAltmountMB(slot.MBLeft)
+			record.ETASeconds = parseAltmountDuration(slot.Timeleft)
+			for _, key := range keys {
+				snapshot.Downloading[key] = record
+			}
 		}
 	}
 	return snapshot, nil

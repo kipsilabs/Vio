@@ -1511,7 +1511,7 @@ func (h *PlaybackHandler) resolveVirtualInputURI(
 	}
 	var storedExpiredRow *models.MediaFile
 	storedUsable := false
-	if storedRow != nil && !forceRefresh && len(excludedCandidateIDs) == 0 {
+	if storedRow != nil && !forceRefresh && len(excludedCandidateIDs) == 0 && !h.virtualProviderReleaseRefused(storedRow) {
 		usable, state := evaluateStoredVirtualURLCandidate(
 			ctx, virtualURI, storedRow,
 			h.storedVirtualURLAllowInsecure(storedRow, ownerInstallationID), time.Now(),

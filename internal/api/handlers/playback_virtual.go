@@ -2977,6 +2977,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	persistedResumeState := virtualStoredURLMissing
 	if persistedResultURI && needsProbeVerification &&
 		len(excludedCandidateIDs) == 0 &&
+		!h.virtualProviderReleaseRefused(file) &&
 		(allowFailed || !virtualCandidateVerdictActive(file.FailedAt, time.Now())) {
 		// A usable stored URL always keeps the persisted candidate. An
 		// expired-but-trusted one does too, except under an explicit relink:
@@ -8217,7 +8218,7 @@ func (h *PlaybackHandler) fallbackResolveStaleVirtualSource(
 			// No anchored release to refresh and siblings are forbidden.
 			return nil
 		}
-		if sessionID != "" {
+		if sessionID != "" && !h.virtualProviderReleaseRefused(file) {
 			// Prefer the persisted same-identity candidate: when the caller's
 			// own row still carries a usable stored URL for this exact release,
 			// serve it instead of listing again. The row's release identity was

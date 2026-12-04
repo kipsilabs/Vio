@@ -821,3 +821,34 @@ func TestStoredUrl(t *testing.T) {
 	t.Run("StreamResolveVirtualInputUsesStoredURLWithoutListing", TestStreamResolveVirtualInputUsesStoredURLWithoutListing)
 	t.Run("FallbackServesPersistedCandidateWithinTrustWindow", TestFallbackServesPersistedCandidateWithinTrustWindow)
 }
+
+// A provider-failed or still-fetching release must not be served from its
+// persisted URL, even when that URL still validates. Unknown and completed
+// releases keep the stored URL eligible.
+func TestVirtualProviderReleaseRefused(t *testing.T) {
+	h := &PlaybackHandler{
+		VirtualReleaseFailed: func(name string) (bool, bool) {
+			return name == "bad", name == "bad" || name == "good"
+		},
+		VirtualReleaseDownloading: func(name string) (bool, bool) {
+			return name == "down", true
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		row  *models.MediaFile
+		want bool
+	}{
+		{name: "failed", row: &models.MediaFile{ProviderReleaseName: "bad"}, want: true},
+		{name: "downloading", row: &models.MediaFile{ProviderReleaseName: "down"}, want: true},
+		{name: "completed", row: &models.MediaFile{ProviderReleaseName: "good"}, want: false},
+		{name: "empty name", row: &models.MediaFile{}, want: false},
+		{name: "nil row", row: nil, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := h.virtualProviderReleaseRefused(tc.row); got != tc.want {
+				t.Fatalf("virtualProviderReleaseRefused = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

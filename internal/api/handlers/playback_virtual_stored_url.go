@@ -130,6 +130,46 @@ func evaluateStoredVirtualURLCandidate(
 	}, virtualStoredURLUsable
 }
 
+// virtualProviderReleaseRefused reports whether the provider source of truth
+// has branded the row's release failed or is still fetching it. A refused
+// release must not be served from a persisted URL: the provider's verdict
+// outranks a signed URL that still opens. Unknown (an unconfigured provider or
+// an empty release name) leaves the stored URL eligible.
+func virtualProviderReleaseRefusedBy(row *models.MediaFile, releaseFailed, releaseDownloading func(string) (bool, bool)) bool {
+	if row == nil {
+		return false
+	}
+	name := strings.TrimSpace(row.ProviderReleaseName)
+	if name == "" {
+		return false
+	}
+	if releaseFailed != nil {
+		if failed, known := releaseFailed(name); known && failed {
+			return true
+		}
+	}
+	if releaseDownloading != nil {
+		if downloading, known := releaseDownloading(name); known && downloading {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *PlaybackHandler) virtualProviderReleaseRefused(row *models.MediaFile) bool {
+	if h == nil {
+		return false
+	}
+	return virtualProviderReleaseRefusedBy(row, h.VirtualReleaseFailed, h.VirtualReleaseDownloading)
+}
+
+func (h *StreamHandler) virtualProviderReleaseRefused(row *models.MediaFile) bool {
+	if h == nil {
+		return false
+	}
+	return virtualProviderReleaseRefusedBy(row, h.VirtualReleaseFailed, h.VirtualReleaseDownloading)
+}
+
 // virtualCandidateTrustWindow reports the configured candidate store window.
 // Zero (the default when the callback is unwired) keeps the pre-window
 // behavior.
@@ -498,6 +538,9 @@ func (h *PlaybackHandler) recoverTrustedStoredVirtualURL(
 	if h == nil || file == nil || !sameVirtualReleaseIdentity(file.FilePath, pinnedURI) {
 		return ResolvedVirtualMedia{}, false
 	}
+	if h.virtualProviderReleaseRefused(file) {
+		return ResolvedVirtualMedia{}, false
+	}
 	usable, state := evaluateStoredVirtualURLCandidate(
 		ctx, pinnedURI, file,
 		h.storedVirtualURLAllowInsecure(file, ownerInstallationID), time.Now(),
@@ -618,6 +661,9 @@ func (h *StreamHandler) lookupStoredVirtualURLCandidate(
 	}
 	row, err := pathResolver.GetByPath(ctx, candidateURI)
 	if err != nil || row == nil {
+		return ResolvedVirtualMedia{}, nil, virtualStoredURLMissing
+	}
+	if h.virtualProviderReleaseRefused(row) {
 		return ResolvedVirtualMedia{}, nil, virtualStoredURLMissing
 	}
 	allowInsecure := false
