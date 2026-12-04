@@ -861,6 +861,12 @@ type RemuxServeOptions struct {
 	// observed in production). On timeout the process is closed and the call
 	// returns errRemuxNoOutput, so the caller can rotate or fail fast.
 	FirstOutputTimeout time.Duration
+	// FirstOutputMinBytes is the smallest first-output prefix committed before
+	// the response headers. Zero preserves the historical single-read behavior:
+	// the first positive read commits. A virtual progressive remux sets this so
+	// a provider that trickles but never reaches a playable prefix fails before
+	// the response and can rotate.
+	FirstOutputMinBytes int
 }
 
 // remuxFirstOutputTimeout is the default first-media-byte budget for a remux.
@@ -868,6 +874,14 @@ type RemuxServeOptions struct {
 // this is deliberately loose enough for a slow provider open yet far below the
 // time a client will wait before giving up.
 var remuxFirstOutputTimeout = 15 * time.Second
+
+// RemuxFirstMediaPrefixBytes is the first-output prefix a virtual progressive
+// remux should require before committing its response. A provider that opens
+// the connection and then trickles a few bytes satisfies a one-read watchdog
+// but never gives the player a playable fragment; requiring this prefix inside
+// the same first-output window turns that trickle into the retryable no-output
+// failure the caller can rotate on.
+const RemuxFirstMediaPrefixBytes = 256 * 1024
 
 // remuxFirstOutputSlowSourceGrace is the one extension a silent but still-live
 // remux earns before it is indicted, so the whole first-output window is
@@ -1022,23 +1036,34 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 	}
 
 	buf := make([]byte, 32*1024)
-	first := make([]byte, 0)
 	firstTimeout := opts.FirstOutputTimeout
 	if firstTimeout <= 0 {
 		firstTimeout = remuxFirstOutputTimeout
 	}
-	readResult := make(chan struct {
-		n   int
-		err error
-	}, 1)
+	type firstRead struct {
+		data []byte
+		err  error
+	}
+	minFirstBytes := opts.FirstOutputMinBytes
+	readResult := make(chan firstRead, 1)
 	go func() {
-		n, err := session.Read(buf)
-		readResult <- struct {
-			n   int
-			err error
-		}{n, err}
+		var data []byte
+		for {
+			n, err := session.Read(buf)
+			if n > 0 {
+				data = append(data, buf[:n]...)
+			}
+			if err != nil || n == 0 {
+				readResult <- firstRead{data: data, err: err}
+				return
+			}
+			if minFirstBytes <= 0 || len(data) >= minFirstBytes {
+				readResult <- firstRead{data: data}
+				return
+			}
+		}
 	}()
-	var n int
+	var first []byte
 	var readErr error
 	// The first-output window has two phases so the watchdog can tell a slow
 	// provider from a dead one. Phase one is the ordinary budget: a healthy
@@ -1057,7 +1082,7 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 		select {
 		case result := <-readResult:
 			timer.Stop()
-			n, readErr = result.n, result.err
+			first, readErr = result.data, result.err
 		case <-timer.C:
 			if !extended && remuxInputRefusal(session.stderr.String()) == nil {
 				extended = true
@@ -1094,9 +1119,10 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 		}
 		break
 	}
-	if n > 0 {
-		first = append(first, buf[:n]...)
-	} else if readErr != nil {
+	if len(first) == 0 {
+		if readErr == nil {
+			readErr = io.EOF
+		}
 		_ = session.Close()
 		logRemuxNoOutput(r.Context(), filePath, session)
 		if fault := remuxRecipeFault(session.stderr.String()); fault != nil {
@@ -1104,6 +1130,20 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 			return fault
 		}
 		err := fmt.Errorf("%w: %w", errRemuxNoOutput, readErr)
+		writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+		return err
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) && minFirstBytes > 0 && len(first) < minFirstBytes {
+		// The source produced a partial prefix and then failed or stalled
+		// before a playable fragment. Commit nothing; the handler can still
+		// rotate to a sibling because no response has been written.
+		_ = session.Close()
+		logRemuxNoOutput(r.Context(), filePath, session)
+		if fault := remuxRecipeFault(session.stderr.String()); fault != nil {
+			writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+			return fault
+		}
+		err := fmt.Errorf("%w: first output ended after %d of %d bytes: %w", errRemuxNoOutput, len(first), minFirstBytes, readErr)
 		writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
 		return err
 	}
