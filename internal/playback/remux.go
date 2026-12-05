@@ -883,6 +883,14 @@ var remuxFirstOutputTimeout = 15 * time.Second
 // failure the caller can rotate on.
 const RemuxFirstMediaPrefixBytes = 256 * 1024
 
+// RemuxSeekFirstMediaPrefixBytes is the first-output prefix a virtual
+// progressive remux requires for a reanchor seek. The transport and provider
+// are already live for this session, so the trickle guard that protects a cold
+// start is not the risk; waiting for the full start prefix instead adds the
+// provider's delivery time for those bytes to every seek. A small prefix still
+// proves the response produces media before committing it.
+const RemuxSeekFirstMediaPrefixBytes = 32 * 1024
+
 // remuxFirstOutputSlowSourceGrace is the one extension a silent but still-live
 // remux earns before it is indicted, so the whole first-output window is
 // remuxFirstOutputTimeout + this grace (25 s by default).
