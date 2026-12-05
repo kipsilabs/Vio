@@ -2854,26 +2854,37 @@ func virtualResolveProbeBudget(startPath bool) time.Duration {
 // one call per virtualNativeStatusRefreshTTL so retries and concurrent starts
 // share one provider round-trip. It never falls back to a history refresh: an
 // unwired callback leaves the existing verdicts untouched.
-func (h *PlaybackHandler) refreshVirtualNativeStatusForGate(ctx context.Context) {
+func (h *PlaybackHandler) refreshVirtualNativeStatusForGate(ctx context.Context) bool {
 	if h == nil {
-		return
+		return true
 	}
 	h.virtualNativeRefreshMu.Lock()
 	if time.Since(h.virtualNativeRefreshAt) < virtualNativeStatusRefreshTTL {
+		fresh := h.virtualNativeRefreshFresh
 		h.virtualNativeRefreshMu.Unlock()
-		return
+		return fresh
 	}
 	h.virtualNativeRefreshAt = time.Now()
 	h.virtualNativeRefreshMu.Unlock()
 	if h.VirtualNativeStatusRefresh == nil {
-		return
+		// No capability: keep the pre-existing behavior instead of turning an
+		// unwired test or deployment into a refusal.
+		h.virtualNativeRefreshMu.Lock()
+		h.virtualNativeRefreshFresh = true
+		h.virtualNativeRefreshMu.Unlock()
+		return true
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, virtualNativeStatusRefreshBudget)
 	defer cancel()
-	if err := h.VirtualNativeStatusRefresh(refreshCtx); err != nil {
+	err := h.VirtualNativeStatusRefresh(refreshCtx)
+	h.virtualNativeRefreshMu.Lock()
+	h.virtualNativeRefreshFresh = err == nil
+	h.virtualNativeRefreshMu.Unlock()
+	if err != nil {
 		slog.WarnContext(ctx, "virtual provider native status refresh before the stored-URL gate failed",
 			"component", "api", "error", logredact.SanitizeURLError(err))
 	}
+	return err == nil
 }
 
 func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *models.MediaFile, profileID string, deferProbe bool, excludedCandidateIDs []string, preferredCandidateID string, qualityPreference string, bandwidthCapKbps int, forceRelist bool, opts ...virtualResolveOptionsV3) (resolvedVirtualPlaybackSource, error) {
@@ -3013,7 +3024,14 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// the gate cannot serve a stored URL from a verdict map that is empty or old
 	// while the shared stale-gated refresh stays inside its interval.
 	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
-		h.refreshVirtualNativeStatusForGate(stagingCtx)
+		// A row naming a provider release must not be served while that
+		// release's verdict is unknowable: at process startup the provider
+		// client can still be unconfigured, and an empty native map would
+		// otherwise let a failed release through. The client retries.
+		if !h.refreshVirtualNativeStatusForGate(stagingCtx) {
+			return resolvedVirtualPlaybackSource{}, fmt.Errorf(
+				"%w: provider verdict unavailable for release %q", errVirtualCandidateVerdictUnknown, file.ProviderReleaseName)
+		}
 	}
 	// Durable-resume derivation. The sticky pin and best-result cache are
 	// process state and a restart loses both, but the requested row is durable:
@@ -4423,6 +4441,26 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			}
 			attemptErr = errors.Join(attemptErr, err)
 			continue
+		}
+		// A pinned selection must be served from its own release. The provider
+		// can renumber candidate bindings, so the resolved candidate is checked
+		// against the row's declared release before its bytes are accepted; a
+		// moved binding is a different release under the viewer's pick, which
+		// the selection guards refuse elsewhere and must not reach the planner.
+		if result != nil && !rotateCandidates && (options.sessionBound || explicitSelection) &&
+			file != nil &&
+			strings.TrimSpace(file.ProviderReleaseName) != "" &&
+			strings.TrimSpace(result.ProviderReleaseName) != "" &&
+			virtualProviderReleaseKey(result.ProviderReleaseName) != virtualProviderReleaseKey(file.ProviderReleaseName) {
+			slog.WarnContext(r.Context(), "virtual start refused a resolved release that is not the selected release",
+				"component", "api", "signal", "selected_release_not_served",
+				"requested_file_id", file.ID,
+				"requested_release", file.ProviderReleaseName,
+				"effective_release", result.ProviderReleaseName,
+				"candidate_uri", candidate.URI)
+			return resolvedVirtualPlaybackSource{}, fmt.Errorf(
+				"%w: resolved release %q is not the selected release %q",
+				errVirtualCandidateVerdictUnknown, result.ProviderReleaseName, file.ProviderReleaseName)
 		}
 		// A deferred result already fired its background probe; return it
 		// now. The original loop kept scanning trailing candidates for a
@@ -7250,6 +7288,19 @@ var virtualAdoptionBarrier func()
 // quality variants; only the comparison drops it. The "result=" pick is left to
 // the caller: sameVirtualReleaseIdentity compares it explicitly, and the
 // neutral-ownership check in virtualCandidateRowVerified requires it absent.
+// virtualProviderReleaseKey reduces a provider release name to a comparable
+// identity: lowercase alphanumerics only.
+func virtualProviderReleaseKey(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func virtualReleaseComparisonKey(virtualPath string) string {
 	parsed, err := url.Parse(virtualPath)
 	if err != nil {
