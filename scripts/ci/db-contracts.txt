@@ -1414,6 +1414,9 @@
 ./internal/plugins TestRestoreInstallationOnOneConnectionDB
 ./internal/adminjob TestBackupRestoreFencingDB
 ./internal/adminjob TestRestoreOutcomeRowsLastUntilTheFinalReportDB
+./internal/adminjob TestVirtualRefreshRunnerFailureAndSuccess
+./internal/adminjob TestVirtualRefreshRunnerWithoutExecutorFails
+./internal/adminjob TestVirtualRefreshCancellationQueuedReleasesLock
 ./internal/catalog TestGroupingWaitsForTheEditorDB
 ./internal/api/handlers TestLibraryRestoredReportsFailedSetupDB
 ./internal/api/handlers TestRestoredLibraryChainNeedsItsProviderLookupDB
