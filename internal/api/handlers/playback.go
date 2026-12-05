@@ -599,6 +599,10 @@ type PlaybackHandler struct {
 	// RemoteStreamRelay. It lets tests exercise absent, expired, evicted, and
 	// upstream-rejected pins without reaching into relay internals.
 	RelayRegistrationStatus func(relayURL string) remotestream.RegistrationStatus
+	// RetainRelayRegistration takes one more reference to a live relay
+	// registration so a replan that adopts it outlives the outgoing
+	// generation's release. Nil uses the configured relay.
+	RetainRelayRegistration func(relayURL string) (func(), bool)
 	// AllowInsecureVirtual reports whether the owning plugin installation has
 	// explicitly enabled allow_insecure_http for HTTP manifests on
 	// private/local provider hosts.
@@ -633,6 +637,12 @@ type PlaybackHandler struct {
 	virtualNativeRefreshMu    sync.Mutex
 	virtualNativeRefreshAt    time.Time
 	virtualNativeRefreshFresh bool
+	// virtualRelayPins remembers the live relay registration each session's
+	// transport resolved. A seek replan prepares a new transport with no pin of
+	// its own; recalling the still-live registration avoids a provider resolve
+	// on the first seek of a session.
+	virtualRelayPinsMu sync.Mutex
+	virtualRelayPins   map[string]virtualRelayPinV3
 	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
 	// stamp after an HLS/transcode delivery actually served a full segment to
 	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:

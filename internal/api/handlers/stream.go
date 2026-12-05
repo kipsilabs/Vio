@@ -2187,6 +2187,12 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		firstOutputMinBytes := 0
 		if isVirtualPlaybackFile(file) && !file.IsAudioOnly() {
 			firstOutputMinBytes = playback.RemuxFirstMediaPrefixBytes
+			if seekSeconds > 0 {
+				// A seek reanchors on the same live transport; the full start
+				// prefix only delays the response by the provider's delivery
+				// time for those bytes.
+				firstOutputMinBytes = playback.RemuxSeekFirstMediaPrefixBytes
+			}
 		}
 		serveRemux := func() error {
 			// The remux writes through the raw writer; wrap it to observe how
