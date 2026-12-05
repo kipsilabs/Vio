@@ -140,7 +140,17 @@ function CandidateBody({
           content_id: pick.episode.content_id,
           content_type: "episode",
           title: pick.episode.title,
+<<<<<<< HEAD
           subtitle: `${pick.series.title} · S${pick.seasonNumber} E${pick.episode.episode_number}`,
+=======
+          subtitle: `${pick.series.title} · ${episodeSubtitle(
+            pick.series.episode_labels,
+            pick.episode.air_date,
+            pick.seasonNumber,
+            pick.episode.episode_number,
+            pick.episode.episode_number_end,
+          )}`,
+>>>>>>> upstream/main
           poster_url: pick.series.poster_url ?? "",
           library_id: pick.series.library_id,
         });

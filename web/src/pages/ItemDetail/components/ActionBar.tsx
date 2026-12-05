@@ -1240,6 +1240,31 @@ export default function ActionBar({
         </DetailOverflowMenuItem>
       ),
     ],
+<<<<<<< HEAD
+=======
+  ];
+  const infoItems = [
+    onShowMediaInfo && (
+      <DetailOverflowMenuItem
+        key="media-info"
+        closeMenu={closeOverflowMenu}
+        onAction={onShowMediaInfo}
+      >
+        <Info className="size-4" />
+        {t("web.detail.mediaInfo.title")}
+      </DetailOverflowMenuItem>
+    ),
+    canReport && (
+      <DetailOverflowMenuItem
+        key="report-problem"
+        closeMenu={closeOverflowMenu}
+        onAction={() => setReportOpen(true)}
+      >
+        <Flag className="size-4" />
+        {t("web.detail.actions.reportIssue")}
+      </DetailOverflowMenuItem>
+    ),
+>>>>>>> upstream/main
   ];
   const manageItems = manageGroups.flat().filter(Boolean);
   // A single management action sits at the end of the menu instead of behind Manage.

@@ -83,7 +83,16 @@ func (reg *Registry) previewAdminSection(ctx context.Context, in *AdminSectionPr
 	if err != nil {
 		return nil, adminSectionError(err)
 	}
+<<<<<<< HEAD
 	out := AdminSectionPreviewResult{Collection: NewCollection([]CatalogItem{}), TotalCount: value.TotalCount}
+=======
+	return &AdminSectionPreviewOutput{Body: reg.adminSectionPreviewResultOf(ctx, value)}, nil
+}
+
+// adminSectionPreviewResultOf maps a preview sample onto the wire.
+func (reg *Registry) adminSectionPreviewResultOf(ctx context.Context, value handlers.AdminSectionPreviewResult) AdminSectionPreviewResult {
+	out := AdminSectionPreviewResult{Collection: NewCollection([]CatalogItem{}), TotalCount: value.TotalCount, Collections: sectionCollectionCardsOf(value.Collections)}
+>>>>>>> upstream/main
 	sel := reg.ratingSelection(ctx)
 	for _, item := range value.Items {
 		if item == nil {
@@ -94,5 +103,5 @@ func (reg *Registry) previewAdminSection(ctx context.Context, in *AdminSectionPr
 		// presigned, without serializing storage state.
 		out.Items = append(out.Items, withShownRatings(CatalogItem{ContentID: item.ContentID, Type: item.Type, Title: item.Title, PlayContentID: item.PlayContentID, Year: item.Year, Runtime: item.Runtime, Genres: NonNil(item.Genres), Keywords: NonNil(item.Keywords), Studios: item.Studios, Networks: item.Networks, ContentRating: item.ContentRating, AdvisoryAge: item.AdvisoryAge, AdvisorySource: item.AdvisorySource, Status: item.Status, ShowStatus: item.ShowStatus, RatingIMDB: item.RatingIMDB, RatingTMDB: item.RatingTMDB, RatingRTCritic: item.RatingRTCritic, RatingRTAudience: item.RatingRTAudience, OriginalLanguage: item.OriginalLanguage, Overview: item.Overview, ReleaseDate: calendarDatePtr(item.ReleaseDate), LastAirDate: calendarDatePtr(item.LastAirDate), PosterURL: value.PosterURLs[item.ContentID], PosterThumbhash: item.PosterThumbhash, BackdropThumbhash: item.BackdropThumbhash}, sel))
 	}
-	return &AdminSectionPreviewOutput{Body: out}, nil
+	return out
 }

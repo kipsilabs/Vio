@@ -1,7 +1,5 @@
 import {
   listAdminSettingValues,
-  setAdminSettingValue,
-  deleteAdminSettingValue,
   captureAdminSettingAuthority,
 } from "@/api/v2/adminAccountSettings";
 import {
@@ -33,7 +31,22 @@ import {
 export { adminUserFromV2 } from "@/api/v2/adminUsers";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { adminKeys } from "../keys";
+<<<<<<< HEAD
 import { settingWriteOptions, toastSettingWriteError } from "../settingWriteOffline";
+=======
+import {
+  ACCOUNT_DEVICES_QUERY,
+  ACCOUNT_SETTINGS_QUERY,
+  adminUsersKey,
+  invalidateAdminDeviceOverrideCounts,
+} from "./userKeys";
+import { refusedOffline, toastSettingWriteError } from "../settingWriteOffline";
+import {
+  adminSettingWriteOptions,
+  deleteAdminSettingValue,
+  setAdminSettingValue,
+} from "./adminSettingWrites";
+>>>>>>> upstream/main
 import { useAdminUserProfiles } from "./history";
 import { toast } from "sonner";
 import { t } from "@/i18n";
@@ -318,8 +331,7 @@ export function useUpdateAdminUserSetting() {
   const queryClient = useQueryClient();
   const authority = captureAdminSettingAuthority();
   return useMutation({
-    ...settingWriteOptions,
-    retry: false,
+    ...adminSettingWriteOptions,
     mutationFn: async ({
       userId,
       key,
@@ -348,8 +360,7 @@ export function useDeleteAdminUserSetting() {
   const queryClient = useQueryClient();
   const authority = captureAdminSettingAuthority();
   return useMutation({
-    ...settingWriteOptions,
-    retry: false,
+    ...adminSettingWriteOptions,
     mutationFn: async ({
       userId,
       key,
@@ -447,8 +458,7 @@ export function useUpdateAdminUserDeviceSetting() {
   const queryClient = useQueryClient();
   const authority = captureAdminSettingAuthority();
   return useMutation({
-    ...settingWriteOptions,
-    retry: false,
+    ...adminSettingWriteOptions,
     mutationFn: async ({
       userId,
       profileId,
@@ -486,9 +496,14 @@ export function useDeleteAdminUserDeviceSetting() {
   const queryClient = useQueryClient();
   const authority = captureAdminSettingAuthority();
   return useMutation({
+<<<<<<< HEAD
     ...settingWriteOptions,
     retry: false,
     mutationFn: ({
+=======
+    ...adminSettingWriteOptions,
+    mutationFn: async ({
+>>>>>>> upstream/main
       userId,
       profileId,
       deviceId,
@@ -528,8 +543,7 @@ export function useDeleteAllAdminUserDeviceSettingsForDevice() {
   const queryClient = useQueryClient();
   const authority = captureAdminSettingAuthority();
   return useMutation({
-    ...settingWriteOptions,
-    retry: false,
+    ...adminSettingWriteOptions,
     mutationFn: async ({
       userId,
       profileId,
@@ -552,9 +566,25 @@ export function useDeleteAllAdminUserDeviceSettingsForDevice() {
           );
           completed++;
         } catch (err) {
+<<<<<<< HEAD
           if (err instanceof V2ProblemError && err.status === 404) {
             completed++;
             continue;
+=======
+          // Refused offline before the first delete went out: nothing changed.
+          if (completed === 0 && refusedOffline(err)) throw err;
+          if (!(err instanceof V2ProblemError && err.status === 404)) {
+            // A failure without a readable reason (no connection) gets none: the
+            // count already says how far the reset got.
+            throw new Error(
+              t("web.admin.common.users.resetAllStopped", {
+                count: deletes.length,
+                count_text: deletes.length,
+                completed: completed,
+                reason: readableErrorText(err, ""),
+              }).trimEnd(),
+            );
+>>>>>>> upstream/main
           }
           // A failure without a readable reason (no connection) gets none: the
           // count already says how far the reset got.
