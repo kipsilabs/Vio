@@ -389,9 +389,20 @@ func TestServeExtractWindowsFromTheSource(t *testing.T) {
 				}
 				return
 			}
+			// A window answered from the source warms the whole track in the
+			// background, exactly like the PGS branch above. Wait for the warm
+			// before inspecting the cache: checking first is a race (the warm
+			// may commit before or after the check), and its write would also
+			// race the temp-dir cleanup. The invariant is the bytes, not the
+			// absence of an entry: a cached whole track must be the demuxed
+			// source, never the window's converted packets.
+			waitForCondition(t, func() bool { return len(c.warmSem) == 0 }, func() {})
 			if f, _, ok := c.lookup(source, 0, "vtt"); ok {
+				data, _ := io.ReadAll(f)
 				_ = f.Close()
-				t.Fatal("a window was cached as the whole track")
+				if got := strings.TrimSpace(string(data)); got == "converted:window" {
+					t.Fatalf("a window was cached as the whole track")
+				}
 			}
 		})
 	}
