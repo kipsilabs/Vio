@@ -5519,6 +5519,21 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 				if h.copySeekAnchor != nil {
 					return h.copySeekAnchor(probeCtx, ffmpegPath, anchorInput, requested, playback.DefaultSegmentDuration)
 				}
+				// A Matroska Cues index names the keyframe the demuxer would
+				// land on, so a seek it can answer needs no ffmpeg probe. The
+				// helper refuses an exact keyframe hit (the probe must observe
+				// the pre-roll packet) and every read or parse failure, so the
+				// proven probe path below is unchanged for those cases.
+				if origin, segment, ok := playback.CopySeekAnchorFromKeyframeIndex(probeCtx, anchorInput, requested, playback.DefaultSegmentDuration); ok {
+					slog.InfoContext(ctx, "copy seek anchor served from the container keyframe index without a probe",
+						logComponentKey, playbackLogValueV3,
+						"playback_session_id", session.ID,
+						"requested_seek_seconds", requested,
+						"anchor_seconds", origin,
+						"start_segment_number", segment,
+					)
+					return origin, segment, nil
+				}
 				return playback.ResolveCopySeekAnchorForSource(probeCtx, ffmpegPath, sourceIdentity, anchorInput, requested, playback.DefaultSegmentDuration)
 			}
 			// Virtual upstreams occasionally serve a range request slowly
