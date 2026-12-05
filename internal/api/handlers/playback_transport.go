@@ -356,6 +356,11 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 	// and callers keep their behavior. The pin is versioned so a stale failure
 	// clears only the generation it observed, never a concurrent replacement.
 	pin := &pinnedRelayRegistration{}
+	// pinAdopted marks a pin inherited from the session's previous generation
+	// rather than one this transport registered itself. An adopted pin needs a
+	// retained reference for the lifetime of this transport; an owned pin is
+	// already covered by the cleanup this transport installed.
+	pinAdopted := false
 	relayConfigured := h.RemoteStreamRelay != nil
 	// A replan prepares a fresh transport for the same session. Recall the
 	// registration the running generation used and, while it is still live and
@@ -366,6 +371,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 			(sameVirtualCandidate(file.FilePath, uri) || (sessionVirtualURI != "" && sameVirtualCandidate(sessionVirtualURI, uri))) &&
 			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
 			pin.set(url, uri)
+			pinAdopted = true
 		}
 	}
 	setPinnedRelay := func(res ResolvedVirtualMedia) {
@@ -373,6 +379,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 			return
 		}
 		pin.set(res.URL, res.URI)
+		pinAdopted = false
 		pinURI := strings.TrimSpace(sessionVirtualURI)
 		if pinURI == "" {
 			pinURI = res.URI
@@ -400,10 +407,18 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		if trimmed := strings.TrimSpace(pinnedURL); trimmed != "" {
 			switch h.pinnedRelayStatus(trimmed) {
 			case remotestream.RegistrationLive:
-				if release, ok := h.retainRelayRegistration(trimmed); ok {
+				if !pinAdopted {
+					// This transport registered the pin itself; its own cleanup
+					// already owns the reference, so reuse hands back no new one.
 					slog.InfoContext(refreshCtx, "virtual transport restart reused the pinned relay without a provider call",
 						"component", "api", "session_anchor", canonicalPath,
 						"status", "reused", "virtual_uri", pinnedURI)
+					return trimmed, nil, nil
+				}
+				if release, ok := h.retainRelayRegistration(trimmed); ok {
+					slog.InfoContext(refreshCtx, "virtual transport restart adopted the live pinned relay without a provider call",
+						"component", "api", "session_anchor", canonicalPath,
+						"status", "adopted", "virtual_uri", pinnedURI)
 					return trimmed, release, nil
 				}
 				// The registration vanished between the status read and the
