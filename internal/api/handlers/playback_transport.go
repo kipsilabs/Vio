@@ -204,6 +204,21 @@ func (h *PlaybackHandler) recalledVirtualRelayPin(sessionID string) (string, str
 	return entry.url, entry.uri, true
 }
 
+// sameVirtualPinnedCandidate reports whether two virtual paths name the same
+// concrete candidate for a session's pinned transport: byte-identical, or the
+// same provider result id. The provider-neutral path form can differ between a
+// catalog row (external-id form) and the plan's session URI (content-id form),
+// so the stricter profile-scope check would reject the session's own live
+// transport. The result id remains the concrete per-listing identity, and a
+// renumbered binding still fails it.
+func sameVirtualPinnedCandidate(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return true
+	}
+	aID, bID := virtualResultCandidateID(a), virtualResultCandidateID(b)
+	return aID != "" && aID == bID
+}
+
 func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, file *models.MediaFile) (string, bool) {
 	if h == nil || h.RemoteStreamRelay == nil || h.tm == nil || session == nil || file == nil {
 		return "", false
@@ -211,7 +226,7 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 	if !isVirtualPlaybackFile(file) {
 		return "", false
 	}
-	if !sameVirtualCandidate(file.FilePath, session.VirtualSourceURI) {
+	if !sameVirtualPinnedCandidate(file.FilePath, session.VirtualSourceURI) {
 		return "", false
 	}
 	transcodeSession := h.tm.GetTranscodeSession(session.ID)
@@ -220,7 +235,7 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 		// The relay registration outlives that session; reuse it while it is
 		// live and still names this candidate.
 		if url, uri, ok := h.recalledVirtualRelayPin(session.ID); ok &&
-			(sameVirtualCandidate(file.FilePath, uri) || sameVirtualCandidate(session.VirtualSourceURI, uri)) &&
+			(sameVirtualPinnedCandidate(file.FilePath, uri) || sameVirtualPinnedCandidate(session.VirtualSourceURI, uri)) &&
 			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
 			return url, true
 		}
@@ -368,7 +383,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 	// resolving the provider again on the first seek.
 	if relayConfigured {
 		if url, uri, ok := h.recalledVirtualRelayPin(opts.SessionID); ok &&
-			(sameVirtualCandidate(file.FilePath, uri) || (sessionVirtualURI != "" && sameVirtualCandidate(sessionVirtualURI, uri))) &&
+			(sameVirtualPinnedCandidate(file.FilePath, uri) || (sessionVirtualURI != "" && sameVirtualPinnedCandidate(sessionVirtualURI, uri))) &&
 			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
 			pin.set(url, uri)
 			pinAdopted = true
