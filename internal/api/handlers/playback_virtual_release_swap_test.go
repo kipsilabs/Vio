@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 )
 
 // TestFallbackResolveStaleVirtualSourceRefusesSessionReleaseSwapWithoutRotation
@@ -247,5 +249,48 @@ func TestVirtualCandidateFailureLogNamesAttemptedCandidateNotSubstitute(t *testi
 	}
 	if !strings.Contains(attempted.Error, substituteURI) {
 		t.Fatalf("index=0 error %q does not name the substituted candidate %q", attempted.Error, substituteURI)
+	}
+}
+
+// TestPinnedCandidateUnavailableStopsWithoutRotating pins the fail-fast for a
+// pinned selection the resolver cannot serve: the loop answers the selection
+// instead of resolving the next sibling, which the upper selection guards
+// would refuse after the start budget is spent.
+func TestPinnedCandidateUnavailableStopsWithoutRotating(t *testing.T) {
+	const (
+		pinnedURI  = "virtual://movie/tt-pinned?result=pinned"
+		siblingURI = "virtual://movie/tt-pinned?result=sibling"
+	)
+	calls := 0
+	h := &PlaybackHandler{
+		PlaybackConfig: func() config.PlaybackConfig {
+			return config.PlaybackConfig{MaxVirtualFailoverAttempts: 3}
+		},
+		VirtualPlaybackStreamLister: VirtualPlaybackStreamListerFunc(func(_ context.Context, _ string, _ int, _ string, _ int) ([]VirtualPlaybackStream, error) {
+			return []VirtualPlaybackStream{
+				{ID: "pinned", URI: pinnedURI, Resolution: "1080p"},
+				{ID: "sibling", URI: siblingURI, Resolution: "720p"},
+			}, nil
+		}),
+		VirtualMediaDetailedResolver: VirtualMediaDetailedResolverFunc(func(_ context.Context, _ string, _ int, _ int, _ string, _ bool, _ []string, _ string) (ResolvedVirtualMedia, error) {
+			calls++
+			return ResolvedVirtualMedia{}, fmt.Errorf("pinned candidate unavailable: %w", virtuallibrary.ErrPinnedCandidateUnavailable)
+		}),
+		VirtualPlaybackResolver: VirtualPlaybackResolverFunc(func(_ context.Context, path string, _ int, _ string, _ int) (string, error) {
+			return "http://localhost:8080/" + virtualResultCandidateID(path) + ".mp4", nil
+		}),
+	}
+	file := &models.MediaFile{ID: 21, ContentID: "movie-tt-pinned", FilePath: pinnedURI, VirtualOwnerInstallationID: 5}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/start", nil)
+
+	_, err := h.resolveVirtualPlaybackSource(req, file, "profile-1", false, nil, "", "", 0, false, virtualResolveOptionsV3{sessionBound: true})
+	if err == nil {
+		t.Fatal("resolve returned no error for an unavailable pinned candidate")
+	}
+	if !errors.Is(err, virtuallibrary.ErrPinnedCandidateUnavailable) {
+		t.Fatalf("err = %v, want ErrPinnedCandidateUnavailable", err)
+	}
+	if calls != 1 {
+		t.Fatalf("resolver calls = %d, want 1 (no sibling rotation)", calls)
 	}
 }

@@ -4351,6 +4351,14 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 				// still the viewer's selection. Stop instead of substituting a
 				// sibling the loop would otherwise try next.
 				return resolvedVirtualPlaybackSource{}, err
+			} else if err != nil && errors.Is(err, virtuallibrary.ErrPinnedCandidateUnavailable) {
+				// The resolver refused to rotate a pinned selection because
+				// rotation was not requested. The loop's next candidate is a
+				// sibling, so continuing would resolve a different release
+				// under the viewer's pick, which the upper guards refuse
+				// anyway. Answer the selection now instead of spending the
+				// start budget on candidates that cannot be served.
+				return resolvedVirtualPlaybackSource{}, err
 			}
 			if candidate.URI == pinnedURI && h != nil {
 				// The pinned source stopped working; release it so the next
