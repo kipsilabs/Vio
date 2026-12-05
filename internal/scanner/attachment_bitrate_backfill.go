@@ -164,11 +164,15 @@ func (b *AttachmentBitrateBackfiller) Run(ctx context.Context, progress func(Att
 		Scan(&afterID, &retryIDs, &retryAfter, &completed); err != nil {
 		return result, fmt.Errorf("reading attachment bitrate backfill state: %w", err)
 	}
+	retryIDs, err := b.dropVirtualRetries(ctx, retryIDs)
+	if err != nil {
+		return result, err
+	}
 	if completed != nil && len(retryIDs) == 0 {
 		result.Done = true
 		return result, nil
 	}
-	err := b.run(ctx, afterID, retryIDs, retryAfter, completed == nil, progress, &result)
+	err = b.run(ctx, afterID, retryIDs, retryAfter, completed == nil, progress, &result)
 	logAttachmentBitrateFailures(ctx, result)
 	if pendingErr := b.pool.QueryRow(ctx, `SELECT cardinality(retry_media_file_ids) FROM attachment_bitrate_backfill_state WHERE id = 1`).
 		Scan(&result.Pending); pendingErr != nil {
@@ -176,6 +180,51 @@ func (b *AttachmentBitrateBackfiller) Run(ctx context.Context, progress func(Att
 	}
 	result.Done = err == nil && result.Pending == 0
 	return result, err
+}
+
+// dropVirtualRetries removes provider-backed rows from the listed retries.
+// Their file_path is a virtual:// handle that no local probe can open, so they
+// would otherwise stay listed forever and keep the pass from ever completing.
+func (b *AttachmentBitrateBackfiller) dropVirtualRetries(ctx context.Context, retryIDs []int64) ([]int64, error) {
+	if len(retryIDs) == 0 {
+		return retryIDs, nil
+	}
+	rows, err := b.pool.Query(ctx, `
+		SELECT id FROM media_files
+		WHERE id = ANY($1::bigint[])
+		  AND (file_path LIKE 'virtual://%' OR container = 'virtual')`, retryIDs)
+	if err != nil {
+		return nil, fmt.Errorf("finding virtual attachment bitrate backfill retries: %w", err)
+	}
+	defer rows.Close()
+	virtual := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning virtual attachment bitrate backfill retry: %w", err)
+		}
+		virtual[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating virtual attachment bitrate backfill retries: %w", err)
+	}
+	if len(virtual) == 0 {
+		return retryIDs, nil
+	}
+	filtered := make([]int64, 0, len(retryIDs))
+	for _, id := range retryIDs {
+		if !virtual[id] {
+			filtered = append(filtered, id)
+		}
+	}
+	if _, err := b.pool.Exec(ctx, `
+		UPDATE attachment_bitrate_backfill_state
+		SET retry_media_file_ids = $1::bigint[],
+		    updated_at = now()
+		WHERE id = 1`, filtered); err != nil {
+		return nil, fmt.Errorf("dropping virtual attachment bitrate backfill retries: %w", err)
+	}
+	return filtered, nil
 }
 
 // run reads the listed files again and then, unless the walk has finished,
@@ -393,6 +442,7 @@ func (b *AttachmentBitrateBackfiller) loadCandidates(ctx context.Context, afterI
 		  `+idFilter+`
 		  AND mf.container = 'mkv'
 		  AND mf.missing_since IS NULL
+		  `+nonVirtualFileSQL+`
 		  AND mf.file_size IS NOT NULL
 		  AND mf.bitrate > 0
 		  AND jsonb_typeof(mf.subtitle_tracks) = 'array'
