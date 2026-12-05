@@ -3645,6 +3645,23 @@ func (h *PlaybackHandler) resolveVirtualStartWithVersionFallbackExcluding( //nol
 			deferProbePastCommit: h.deferTrackInventoryNegotiatedV3(r, req),
 		},
 	)
+	// A start that names one virtual row must serve that row's release. The
+	// provider can renumber a candidate binding so the row's own result id
+	// resolves to a different release, and a fast-path return inside the
+	// resolve can skip the per-candidate identity checks. Validate the resolved
+	// source once here, on every path, before the plan is built.
+	if resolveErr == nil && (req.FileSelection == playback.FileSelectionExplicitV3 || offeredCandidateID != "") &&
+		virtualStartSelectionMovedV3(file, resolved) {
+		slog.WarnContext(r.Context(), "virtual start refused a resolved source that is not the selected row",
+			"component", "api", "signal", "selected_release_not_served",
+			"requested_file_id", file.ID,
+			"requested_release", file.ProviderReleaseName,
+			"effective_release", resolved.ProviderReleaseName,
+			"requested_resolution", file.Resolution,
+			"effective_resolution", resolved.File.Resolution,
+			"candidate_uri", resolved.URI)
+		return resolved, fmt.Errorf("%w: resolved source does not match the selected row %q", errVirtualCandidateVerdictUnknown, file.FilePath)
+	}
 	if offeredCandidateID != "" {
 		// An offered-track pick names one concrete candidate. Falling back to
 		// another candidate would apply the offered track ordinals to different
@@ -17116,4 +17133,23 @@ func (h *PlaybackHandler) revokeStaleProxyGrantOnCommitV3(ctx context.Context, s
 		return
 	}
 	h.deleteProxyGrantV3(ctx, sessionID)
+}
+
+// virtualStartSelectionMovedV3 reports whether a resolved virtual source is not
+// the row the viewer selected: a different provider release, or declared video
+// metadata (resolution / dynamic range) that cannot belong to the row. Empty
+// fields on either side are ignored; incomplete metadata alone is not a move.
+func virtualStartSelectionMovedV3(requested *models.MediaFile, resolved resolvedVirtualPlaybackSource) bool {
+	if requested == nil || resolved.File == nil {
+		return false
+	}
+	if strings.TrimSpace(requested.ProviderReleaseName) != "" && strings.TrimSpace(resolved.ProviderReleaseName) != "" &&
+		virtualProviderReleaseKey(requested.ProviderReleaseName) != virtualProviderReleaseKey(resolved.ProviderReleaseName) {
+		return true
+	}
+	if strings.TrimSpace(requested.Resolution) != "" && strings.TrimSpace(resolved.File.Resolution) != "" &&
+		!strings.EqualFold(strings.TrimSpace(requested.Resolution), strings.TrimSpace(resolved.File.Resolution)) {
+		return true
+	}
+	return !requested.HDR && resolved.File.HDR
 }
