@@ -2929,6 +2929,14 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	stagingBudget = max(0, stagingBudget)
 	stagingCtx, stagingCancel := context.WithTimeout(coldCtx, stagingBudget)
 	defer stagingCancel()
+	// The durable-resume gate below consults the provider's release verdict,
+	// and those native statuses are not persisted with the provider snapshot.
+	// A start after a restart would otherwise decide against an empty verdict
+	// map and serve a release the provider already branded failed. Refresh
+	// stale provider state once under the cold budget so the gate sees the
+	// current verdict on this attempt; a healthy release keeps its durable
+	// resume, so the refresh only costs the staleness check.
+	h.refreshStaleVirtualProvider(coldCtx)
 	userID := apimw.GetUserID(r.Context())
 	parsed, _ := url.Parse(file.FilePath)
 	candidates := []VirtualPlaybackStream{{
@@ -2977,6 +2985,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	persistedResumeState := virtualStoredURLMissing
 	if persistedResultURI && needsProbeVerification &&
 		len(excludedCandidateIDs) == 0 &&
+		!h.virtualProviderReleaseRefused(file) &&
 		(allowFailed || !virtualCandidateVerdictActive(file.FailedAt, time.Now())) {
 		// A usable stored URL always keeps the persisted candidate. An
 		// expired-but-trusted one does too, except under an explicit relink:
@@ -3535,6 +3544,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// deliberately bypasses this so the user gets a fresh URL.
 		servedPersisted := !forceRelist && persistedResumeState == virtualStoredURLUsable &&
 			persistedResumeStored.URL != "" && persistedResumeURI != "" &&
+			!h.virtualProviderReleaseRefused(file) &&
 			cand.URI == persistedResumeURI && sameVirtualReleaseIdentity(file.FilePath, cand.URI) &&
 			(options.sessionBound || explicitSelection)
 		if servedPersisted {
@@ -8217,7 +8227,7 @@ func (h *PlaybackHandler) fallbackResolveStaleVirtualSource(
 			// No anchored release to refresh and siblings are forbidden.
 			return nil
 		}
-		if sessionID != "" {
+		if sessionID != "" && !h.virtualProviderReleaseRefused(file) {
 			// Prefer the persisted same-identity candidate: when the caller's
 			// own row still carries a usable stored URL for this exact release,
 			// serve it instead of listing again. The row's release identity was

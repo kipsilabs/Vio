@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/config"
@@ -190,5 +191,27 @@ func TestCheckVersionsWithPlayabilityLeavesAnUnprobedDVRowSelectable(t *testing.
 	result := results[0]
 	if result.Playability != nil {
 		t.Fatalf("unprobed DV row carried a verdict before its probe: %+v", result.Playability)
+	}
+}
+
+// A release the provider source of truth reports failed is not a capability
+// verdict: the picker must refuse it for every client, without waiting for the
+// persisted failed_at stamp.
+func TestEvaluateVersionPlayabilityRefusesAProviderFailedRelease(t *testing.T) {
+	handler := playabilityHandler(t)
+	handler.VirtualReleaseFailed = func(name string) (bool, bool) {
+		return strings.EqualFold(name, "bad release"), true
+	}
+	file := hdrPlayabilityFile(t)
+	file.ProviderReleaseName = "bad release"
+	client := playabilityClientFromStart(ladderTVStartRequest())
+
+	got := handler.EvaluateVersionPlayability(context.Background(), []*models.MediaFile{file}, client)
+	verdict, ok := got[file.ID]
+	if !ok || verdict.Playable || verdict.Reason != "provider_release_failed" {
+		t.Fatalf("provider-failed verdict = %+v, present=%t", verdict, ok)
+	}
+	if verdict.Message == "" {
+		t.Fatal("provider-failed verdict carried no message")
 	}
 }

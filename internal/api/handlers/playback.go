@@ -613,6 +613,15 @@ type PlaybackHandler struct {
 	// preferred (and retained) inside the window; zero disables the window and
 	// keeps the pre-window behavior. Wired lazily from the settings store.
 	VirtualCandidateTrustWindow func() time.Duration
+	// VirtualReleaseFailed reports whether the provider source of truth
+	// (AltMount) records a release as failed. A stored URL for that release
+	// must not be served: the provider's verdict outranks a signed URL that
+	// still opens. Nil leaves the stored URL eligible.
+	VirtualReleaseFailed func(releaseName string) (failed bool, known bool)
+	// VirtualReleaseDownloading reports whether the provider is still fetching
+	// a release. A stored URL is not served while the release is pending; the
+	// resolver waits or rotates instead. Nil leaves the stored URL eligible.
+	VirtualReleaseDownloading func(releaseName string) (downloading bool, known bool)
 	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
 	// stamp after an HLS/transcode delivery actually served a full segment to
 	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:

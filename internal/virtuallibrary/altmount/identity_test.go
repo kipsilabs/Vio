@@ -166,6 +166,50 @@ func TestParseAltmountQueueRecordsDownloading(t *testing.T) {
 	}
 }
 
+// TestParseAltmountQueueRecordsTerminalVerdicts proves a queue slot that has
+// already fast-failed or completed becomes the same verdict the history
+// carries. A failed release still queue-resident must not stay invisible until
+// the history sweep.
+func TestParseAltmountQueueRecordsTerminalVerdicts(t *testing.T) {
+	payload := `{"queue":{"slots":[` +
+		`{"filename": "Failed.Movie.2024.1080p.WEB-DL.x264-GRP.nzb", "status": "Failed"},` +
+		`{"filename": "Done.Movie.2024.1080p.WEB-DL.x264-GRP.nzb", "status": "Completed", "mb": "2048"},` +
+		`{"filename": "Pending.Movie.2024.1080p.WEB-DL.x264-GRP.nzb", "status": "Queued"}` +
+		`]}}`
+	snapshot, err := parseAltmountQueue(strings.NewReader(payload), time.Now())
+	if err != nil {
+		t.Fatalf("parseAltmountQueue: %v", err)
+	}
+	failed, completed, downloading := 0, 0, 0
+	for key, record := range snapshot.Failed {
+		if strings.Contains(key, "failedmovie") {
+			failed++
+		}
+		if strings.Contains(key, "failedmovie") {
+			if _, ok := snapshot.Downloading[key]; ok {
+				t.Fatal("failed slot also keyed as downloading")
+			}
+		}
+		_ = record
+	}
+	for key, record := range snapshot.Completed {
+		if strings.Contains(key, "donemovie") {
+			completed++
+			if record.Size != int64(2048*1024*1024) {
+				t.Fatalf("completed size = %d, want 2048 MiB", record.Size)
+			}
+		}
+	}
+	for key := range snapshot.Downloading {
+		if strings.Contains(key, "pendingmovie") {
+			downloading++
+		}
+	}
+	if failed == 0 || completed == 0 || downloading == 0 {
+		t.Fatalf("terminal verdicts missing: failed=%d completed=%d downloading=%d", failed, completed, downloading)
+	}
+}
+
 // TestQueueFilenameMatchesBadgedProviderCandidate proves a queue slot filed
 // under its NZB name classifies a provider candidate carrying the same
 // release with badge/size lines as pending: both sides reduce to the same

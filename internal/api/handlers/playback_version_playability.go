@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -50,6 +51,22 @@ func (h *PlaybackHandler) EvaluateVersionPlayability(ctx context.Context, files 
 	if registryErr != nil {
 		return out
 	}
+	// The provider verdict is only as fresh as its last refresh, and the native
+	// release statuses do not survive a restart. Refresh stale provider state
+	// once for a batch that carries provider releases so the gate below sees the
+	// current verdict instead of an empty map on the first picker check after a
+	// restart. The refresh runs on its own detached budget: this pass's budget is
+	// only two seconds, and spending it on the provider would leave every row
+	// unknown exactly when the refresh was needed. Rows without a provider
+	// release never pay for the refresh.
+	for _, file := range files {
+		if file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			h.refreshStaleVirtualProvider(refreshCtx)
+			cancel()
+			break
+		}
+	}
 	profileID := apimw.GetProfileID(ctx)
 	for _, file := range files {
 		if file == nil || file.ID <= 0 {
@@ -59,6 +76,19 @@ func (h *PlaybackHandler) EvaluateVersionPlayability(ctx context.Context, files 
 			// The pass ran out of its own budget. Remaining rows are unknown,
 			// not unplayable.
 			return out
+		}
+		// A release the provider source of truth brands failed is dead for
+		// every client; keep it out of the picker before planning. An unknown
+		// or unconfigured provider leaves the row to the capability pass.
+		if h.VirtualReleaseFailed != nil {
+			if failed, known := h.VirtualReleaseFailed(strings.TrimSpace(file.ProviderReleaseName)); known && failed {
+				out[file.ID] = VersionPlayability{
+					Playable: false,
+					Reason:   "provider_release_failed",
+					Message:  "The provider reports this release failed; choose another version.",
+				}
+				continue
+			}
 		}
 		start := playback.StartRequestV3{
 			ProtocolVersion:   playback.ProtocolV3,

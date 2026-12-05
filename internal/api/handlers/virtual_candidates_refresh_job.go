@@ -277,6 +277,12 @@ type VirtualCandidatesRefreshExecutor struct {
 	// the write actually committed. When provided, it is preferred so fenced-out
 	// updates or delivery-grace refusals are not counted as stamped.
 	MarkFailedDetailed func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) (committed bool, err error)
+	// MarkProviderFailedDetailed is the provider-verdict stamp. It reports
+	// whether the write committed and bypasses the delivery grace: an explicit
+	// AltMount failure is a verdict about the release, so a short serve before
+	// the fast-fail must not keep the row selectable for seven days. When
+	// provided, reconcileAltMountVerdicts prefers it over MarkFailedDetailed.
+	MarkProviderFailedDetailed func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) (committed bool, err error)
 	// Store persists the indexer-only releases (step c).
 	Store *virtuallibrary.IndexerReleaseStore
 	// Searcher is the on-demand Prowlarr lookup (step b). Nil skips the search.
@@ -333,6 +339,15 @@ func (e *VirtualCandidatesRefreshExecutor) reconcileAltMountVerdicts(ctx context
 }
 
 func (e *VirtualCandidatesRefreshExecutor) stampAltMountVerdict(ctx context.Context, file *models.MediaFile, contentID, episodeID string) bool {
+	if e.MarkProviderFailedDetailed != nil {
+		committed, err := e.MarkProviderFailedDetailed(ctx, file.ID, file.FilePath, file.FailedAt)
+		if err != nil {
+			e.logger().WarnContext(ctx, "virtual candidates refresh: failed to stamp provider-failed release",
+				"component", "api", contentIDKey, contentID, episodeIDKey, episodeID, "file_id", file.ID, "error", err)
+			return false
+		}
+		return committed
+	}
 	if e.MarkFailedDetailed != nil {
 		committed, err := e.MarkFailedDetailed(ctx, file.ID, file.FilePath, file.FailedAt)
 		if err != nil {

@@ -183,6 +183,15 @@ type StreamHandler struct {
 	// preferred (and retained) inside the window; zero disables the window and
 	// keeps the pre-window behavior. Wired lazily from the settings store.
 	VirtualCandidateTrustWindow func() time.Duration
+	// VirtualReleaseFailed reports whether the provider source of truth
+	// (AltMount) records a release as failed. A stored URL for that release
+	// must not be served: the provider's verdict outranks a signed URL that
+	// still opens. Nil leaves the stored URL eligible.
+	VirtualReleaseFailed func(releaseName string) (failed bool, known bool)
+	// VirtualReleaseDownloading reports whether the provider is still fetching
+	// a release. A stored URL is not served while the release is pending; the
+	// resolver waits or rotates instead. Nil leaves the stored URL eligible.
+	VirtualReleaseDownloading func(releaseName string) (downloading bool, known bool)
 	// VirtualCandidateFailMarker stamps a virtual candidate row as known-bad
 	// after a transport produced no bytes, so the auto-pick skips it on the
 	// next play while the dropdown still shows it for a manual retry. It is

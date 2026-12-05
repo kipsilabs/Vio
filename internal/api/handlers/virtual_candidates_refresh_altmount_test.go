@@ -126,3 +126,36 @@ func TestReconcileAltMountVerdictsNilSafe(t *testing.T) {
 		t.Fatalf("unconfigured executor stamped %d", n)
 	}
 }
+
+// An explicit provider failed verdict must use the provider stamp, which
+// bypasses the delivery grace, instead of the transport stamp that forgives a
+// recently delivered row. A fast-fail release that served a short clip before
+// AltMount branded it dead must still leave the version list.
+func TestReconcileAltMountVerdictsPrefersTheProviderFailedStamp(t *testing.T) {
+	var providerStamped, graceStamped []int
+	executor := &VirtualCandidatesRefreshExecutor{
+		ReleaseFailed: func(string) (bool, bool) { return true, true },
+		MarkFailed: func(_ context.Context, fileID int, _ string, _ *time.Time) error {
+			graceStamped = append(graceStamped, fileID)
+			return nil
+		},
+		MarkFailedDetailed: func(_ context.Context, fileID int, _ string, _ *time.Time) (bool, error) {
+			graceStamped = append(graceStamped, fileID)
+			return true, nil
+		},
+		MarkProviderFailedDetailed: func(_ context.Context, fileID int, _ string, _ *time.Time) (bool, error) {
+			providerStamped = append(providerStamped, fileID)
+			return true, nil
+		},
+	}
+	sources := []*models.MediaFile{reconcileTestRow(1, "virtual://x?result=a", "Bad Release")}
+	if n := executor.reconcileAltMountVerdicts(context.Background(), "episode-test", "", sources); n != 1 {
+		t.Fatalf("stamped = %d, want 1", n)
+	}
+	if len(providerStamped) != 1 || providerStamped[0] != 1 {
+		t.Fatalf("provider stamp rows = %v, want [1]", providerStamped)
+	}
+	if len(graceStamped) != 0 {
+		t.Fatalf("grace stamp rows = %v, want none", graceStamped)
+	}
+}

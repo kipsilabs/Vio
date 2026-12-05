@@ -2041,6 +2041,25 @@ func (r *FileRepository) MarkVirtualCandidateDecodeRejected(ctx context.Context,
 	return err
 }
 
+// MarkVirtualCandidateProviderFailed stamps a virtual candidate row as
+// known-bad after the provider source of truth (AltMount) explicitly reports
+// the release failed, bypassing the delivery grace that
+// MarkVirtualCandidateFailed applies. The provider's verdict is about the
+// released source, not a transient transport flap: a release that delivered a
+// short serve before AltMount fast-failed it must disappear from version lists
+// and the auto-pick instead of being forgiven for seven days. The
+// identity/failed_at fence is identical to MarkVirtualCandidateFailed.
+func (r *FileRepository) MarkVirtualCandidateProviderFailed(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error {
+	_, err := r.markVirtualCandidateFailedDetailed(ctx, fileID, expectedFilePath, observedFailedAt, false)
+	return err
+}
+
+// MarkVirtualCandidateProviderFailedDetailed is the committed-bool form of
+// MarkVirtualCandidateProviderFailed.
+func (r *FileRepository) MarkVirtualCandidateProviderFailedDetailed(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) (bool, error) {
+	return r.markVirtualCandidateFailedDetailed(ctx, fileID, expectedFilePath, observedFailedAt, false)
+}
+
 // markVirtualCandidateFailedDetailed is the shared failed_at stamp. applyGrace selects
 // the transport rule: true (MarkVirtualCandidateFailed) skips known-good rows
 // inside VirtualCandidateDeliveryGrace, false (MarkVirtualCandidateDecodeRejected)

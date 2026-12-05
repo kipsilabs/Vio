@@ -1704,6 +1704,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 					virtualCandidatesRefresh.SeedListing = playbackHandler.SeedVirtualListing
 					// The indexer-release read/request surface and the async
 					// refresh executor share the store the service owns.
+					// A provider-failed or still-fetching release is never
+					// served from its persisted URL: the provider's verdict
+					// outranks a signed URL that still opens.
+					playbackHandler.VirtualReleaseFailed = deps.VirtualLibraryService.ReleaseFailed
+					playbackHandler.VirtualReleaseDownloading = deps.VirtualLibraryService.ReleaseDownloading
 					if store := deps.VirtualLibraryService.IndexerReleases(); store != nil {
 						virtualIndexerReleases = &handlers.VirtualIndexerReleaseService{
 							Store: store,
@@ -1715,12 +1720,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 							EpisodeFiles: deps.FileRepo.GetByEpisodeID,
 						}
 						virtualRefreshExecutor = &handlers.VirtualCandidatesRefreshExecutor{
-							Refresh:            virtualCandidatesRefresh,
-							ProviderRefresher:  deps.VirtualLibraryService,
-							ReleaseDownloading: deps.VirtualLibraryService.ReleaseDownloading,
-							ReleaseFailed:      deps.VirtualLibraryService.ReleaseFailed,
-							MarkFailed:         deps.FileRepo.MarkVirtualCandidateFailed,
-							MarkFailedDetailed: deps.FileRepo.MarkVirtualCandidateFailedDetailed,
+							Refresh:                    virtualCandidatesRefresh,
+							ProviderRefresher:          deps.VirtualLibraryService,
+							ReleaseDownloading:         deps.VirtualLibraryService.ReleaseDownloading,
+							ReleaseFailed:              deps.VirtualLibraryService.ReleaseFailed,
+							MarkFailed:                 deps.FileRepo.MarkVirtualCandidateFailed,
+							MarkFailedDetailed:         deps.FileRepo.MarkVirtualCandidateFailedDetailed,
+							MarkProviderFailedDetailed: deps.FileRepo.MarkVirtualCandidateProviderFailedDetailed,
 							Pruner: &handlers.CandidateDeadPruner{
 								ContentFiles:   deps.FileRepo.GetByContentID,
 								EpisodeFiles:   deps.FileRepo.GetByEpisodeID,
@@ -1923,6 +1929,8 @@ func newChiRouter(deps Dependencies) chi.Router {
 			streamHandler.AllowInsecureVirtual = playbackHandler.AllowInsecureVirtual
 			streamHandler.AllowPrivateStreams = playbackHandler.AllowPrivateStreams
 			streamHandler.VirtualCandidateTrustWindow = playbackHandler.VirtualCandidateTrustWindow
+			streamHandler.VirtualReleaseFailed = playbackHandler.VirtualReleaseFailed
+			streamHandler.VirtualReleaseDownloading = playbackHandler.VirtualReleaseDownloading
 		}
 		if deps.DB != nil {
 			// Transport no-bytes failure path. The marker goes through the
