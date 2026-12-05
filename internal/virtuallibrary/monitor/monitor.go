@@ -410,7 +410,7 @@ func (s *Monitor) RefreshNativeStatus(ctx context.Context) error {
 	}
 	client := s.monitor.configuredAltmount()
 	if client == nil || client.URL() == "" {
-		return nil
+		return altmount.ErrNativeStatusUnavailable
 	}
 	return client.RefreshNativeStatus(ctx)
 }

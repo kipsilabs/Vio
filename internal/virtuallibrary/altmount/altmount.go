@@ -195,6 +195,11 @@ type candidateClassifier interface {
 
 var _ candidateClassifier = (*Client)(nil)
 
+// ErrNativeStatusUnavailable reports that AltMount's native queue/health
+// verdicts could not be read, so a release verdict is unknowable. A caller
+// that must not serve a release on an unknown verdict fails closed on it.
+var ErrNativeStatusUnavailable = errors.New("altmount native status unavailable")
+
 func newAltmountStateClient(client *http.Client) *altmountStateClient {
 	if client == nil {
 		client = altmountHTTPClient
@@ -644,11 +649,14 @@ func (c *altmountStateClient) RefreshNativeStatus(ctx context.Context) error {
 	base, key := c.url, c.apiKey
 	c.mu.Unlock()
 	if strings.TrimSpace(base) == "" {
-		return nil
+		return ErrNativeStatusUnavailable
 	}
 	nativeCtx, cancel := context.WithTimeout(ctx, nativeStatusBudget)
 	defer cancel()
-	return c.native.refresh(nativeCtx, base, key)
+	if err := c.native.refresh(nativeCtx, base, key); err != nil {
+		return fmt.Errorf("%w: %w", ErrNativeStatusUnavailable, err)
+	}
+	return nil
 }
 
 // refreshNative updates the native queue/health verdicts that the SABnzbd

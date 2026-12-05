@@ -630,8 +630,9 @@ type PlaybackHandler struct {
 	VirtualNativeStatusRefresh func(context.Context) error
 	// virtualNativeRefreshMu/virtualNativeRefreshAt rate-limit that refresh to
 	// one call per virtualNativeStatusRefreshTTL across concurrent starts.
-	virtualNativeRefreshMu sync.Mutex
-	virtualNativeRefreshAt time.Time
+	virtualNativeRefreshMu    sync.Mutex
+	virtualNativeRefreshAt    time.Time
+	virtualNativeRefreshFresh bool
 	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
 	// stamp after an HLS/transcode delivery actually served a full segment to
 	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:
