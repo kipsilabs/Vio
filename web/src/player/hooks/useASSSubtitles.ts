@@ -821,7 +821,42 @@ export function useASSSubtitles(
         throw err;
       }
 
+<<<<<<< HEAD
       if (cancelled || signal.aborted) return false;
+=======
+      if (cancelled || signal.aborted) return;
+
+      const attachedFontData = attachedFonts
+        ? await settleWithin(attachedFonts, ATTACHED_FONT_WAIT_MS)
+        : [];
+      if (cancelled || signal.aborted) return;
+
+      // libass renders missing glyphs with its *default* font — it does not
+      // search other loaded fonts for coverage. JASSUB's built-in default
+      // (Liberation Sans) lacks many non-Latin glyphs, so for those scripts we
+      // point `defaultFont` at a font that covers them, chosen by track metadata
+      // first and subtitle text as a fallback. Each track switch destroys and
+      // rebuilds the instance, so this stays in sync per track.
+      const fallbackFont = fallbackFontForSubtitle(activeLanguage, subContent);
+
+      let fallbackFontData: Uint8Array[] | null = null;
+      if (fallbackFont) {
+        try {
+          fallbackFontData = await loadSubtitleFallbackFontData(fallbackFont, subContent);
+        } catch (err) {
+          if (!cancelled) {
+            console.error(
+              `[useASSSubtitles] Failed to load fallback font ${fallbackFont.family}:`,
+              err,
+            );
+          }
+        }
+      }
+
+      if (cancelled) return;
+
+      const fonts = [...(attachedFontData ?? []), ...(fallbackFontData ?? [])];
+>>>>>>> upstream/main
 
       const JASSUBClass = await classPromise;
       if (cancelled || signal.aborted) return false;

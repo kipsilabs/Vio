@@ -1,3 +1,8 @@
 platform=web
+<<<<<<< HEAD
 version=2026.11.26-03ae76e
 sha256=89448bacf104c4c2d36f3c052618da28732cd4c1b453acc1a8851757b9372101
+=======
+version=2026.12.05-95a7440
+sha256=23d4c6836d55d337939d391d9e07fd667e7a7294117f95d2cfd7fce2df11ad9d
+>>>>>>> upstream/main

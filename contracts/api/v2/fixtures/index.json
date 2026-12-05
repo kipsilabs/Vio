@@ -548,7 +548,7 @@
         "Content-Type": "application/json"
       },
       "response_media_type": "application/json",
-      "schema": "#/components/schemas/ProfileSectionSettingCollection",
+      "schema": "#/components/schemas/AdminProfileSectionSettingCollection",
       "body_file": "admin_account_profile_section_settings.json"
     },
     {
@@ -6689,6 +6689,199 @@
       "body_file": "get_admin_collection_template_job_completed.json"
     },
     {
+<<<<<<< HEAD
+=======
+      "name": "get_admin_insights_activity_ok",
+      "operation_id": "getAdminInsightsActivity",
+      "scenario": "Administrator insights activity returns summary KPIs, local-timezone buckets, viewing heatmap, and peak concurrent streams.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/activity?range=30d&tz=UTC",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsActivity",
+      "body_file": "get_admin_insights_activity_ok.json"
+    },
+    {
+      "name": "get_admin_insights_ai_ok",
+      "operation_id": "getAdminInsightsAI",
+      "scenario": "Administrator insights AI usage returns token and audio totals per model, feature and UTC day.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/ai?range=30d",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsAI",
+      "body_file": "get_admin_insights_ai_ok.json"
+    },
+    {
+      "name": "get_admin_insights_bandwidth_ok",
+      "operation_id": "getAdminInsightsBandwidth",
+      "scenario": "Administrator insights bandwidth returns daily archive + live egress totals and per-node breakdown.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/bandwidth?range=30d&tz=UTC",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsBandwidth",
+      "body_file": "get_admin_insights_bandwidth_ok.json"
+    },
+    {
+      "name": "get_admin_insights_capabilities_ok",
+      "operation_id": "getAdminInsightsCapabilities",
+      "scenario": "Administrator insights capabilities advertise available Monitor -> Insights tabs and archival datasets.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/capabilities",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "private, no-cache",
+        "Content-Type": "application/json",
+        "ETag": "\"28557ec14946924c708f540561fff32f88b5aaa61e795d84dcd7a454112804fc\""
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsCapabilities",
+      "body_file": "get_admin_insights_capabilities_ok.json"
+    },
+    {
+      "name": "get_admin_insights_devices_ok",
+      "operation_id": "getAdminInsightsDevices",
+      "scenario": "Administrator insights devices returns client x codec direct-play matrix, adaptation reasons, transcode breakdowns, and source vs delivered resolution classes.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/devices?range=30d&tz=UTC&min_sessions=5",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsDevices",
+      "body_file": "get_admin_insights_devices_ok.json"
+    },
+    {
+      "name": "get_admin_insights_library_ok",
+      "operation_id": "getAdminInsightsLibrary",
+      "scenario": "Administrator insights library returns per-library coverage, plays by genre, decade and rating, and how soon new titles get a first play.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/library?range=30d&tz=UTC",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsLibrary",
+      "body_file": "get_admin_insights_library_ok.json"
+    },
+    {
+      "name": "get_admin_insights_people_ok",
+      "operation_id": "getAdminInsightsPeople",
+      "scenario": "Administrator insights people returns account and nested household profile viewing leaderboards.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/people?range=30d&tz=UTC",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsPeople",
+      "body_file": "get_admin_insights_people_ok.json"
+    },
+    {
+      "name": "get_admin_insights_title_ok",
+      "operation_id": "getAdminInsightsTitle",
+      "scenario": "Administrator insights title detail returns a series' plays over time, viewers, and episodes.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/titles/series-1?range=30d&tz=UTC",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsTitle",
+      "body_file": "get_admin_insights_title_ok.json"
+    },
+    {
+      "name": "get_admin_insights_titles_ok",
+      "operation_id": "getAdminInsightsTitles",
+      "scenario": "Administrator insights titles ranks the most watched movies, series and libraries.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/admin/insights/titles?range=30d&tz=UTC&sort=plays&limit=10",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminInsightsTitles",
+      "body_file": "get_admin_insights_titles_ok.json"
+    },
+    {
+>>>>>>> upstream/main
       "name": "get_admin_item_trickplay_ok",
       "operation_id": "getAdminItemTrickplay",
       "scenario": "An item's two files: one with published previews, one its library could not make previews of.",

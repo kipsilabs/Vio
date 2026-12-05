@@ -35,6 +35,7 @@ export function audioScore(codec: string): number {
   return -1;
 }
 
+<<<<<<< HEAD
 function normalizeEditionTokens(variant: PlaybackVariant): string[] {
   return [variant.edition_key, variant.edition_raw]
     .map((value) => value?.trim().toLowerCase())
@@ -79,6 +80,8 @@ export function sortPlaybackVariantsByEditionPreference(
     .map(({ variant }) => variant);
 }
 
+=======
+>>>>>>> upstream/main
 export function pickBestAttributes(
   versions: FileVersion[],
   qualityPreference?: string | null,
@@ -177,8 +180,15 @@ function bestAttributes(
 }
 
 /**
+<<<<<<< HEAD
  * Pick the best default version based on user watch history, quality preference,
  * and resolution ranking.
+=======
+ * The file Version Auto plays among one edition's server-ordered first-part
+ * files. The server owns file preference order; the client applies only its
+ * local resolution cap. An unmeasured file is a last resort, never evidence
+ * that it fits the cap.
+>>>>>>> upstream/main
  */
 export function selectDefaultVersion(
   versions: FileVersion[],
@@ -186,10 +196,24 @@ export function selectDefaultVersion(
   qualityPreference?: string | null,
   preferredEditionKey?: string | null,
 ): FileVersion | null {
+<<<<<<< HEAD
   if (versions.length === 0) return null;
+=======
+  const known = versions.filter((v) => resolutionScore(v.resolution) >= 0);
+  if (known.length === 0) return versions[0] ?? null;
+  const cap = resolutionScore(qualityPreference ?? "auto");
+  if (cap < 0) return known[0] ?? null;
+  const fits = known.find((v) => resolutionScore(v.resolution) <= cap);
+  if (fits) return fits;
+  // Nothing fits: the closest file above the cap, keeping server order on ties.
+  const lowest = Math.min(...known.map((v) => resolutionScore(v.resolution)));
+  return known.find((v) => resolutionScore(v.resolution) === lowest) ?? null;
+}
+>>>>>>> upstream/main
 
   const effectiveEditionKey = preferredEditionKey ?? userData?.last_edition_key;
 
+<<<<<<< HEAD
   // Prefer the version they last watched, even when the enrichment refresh has
   // changed its edition metadata. A persisted pick that still exists must not
   // be silently replaced by another row because an edition key moved.
@@ -281,6 +305,70 @@ function unplayableReason(version: FileVersion): VersionFallbackReason {
  * Any other preference (the server's `last_file_id`, or the server's default
  * row) is skipped when it is failed or unavailable, and the page reports why so
  * the version list stays one click away.
+=======
+/**
+ * One cut can have several presentations. Only their first parts start
+ * playback. Editions follow the server's `playback_variants` order (or first
+ * appearance in `versions` when no variants are supplied), and each edition's
+ * first-part versions preserve server preference order.
+ */
+export function playbackEditions(
+  versions: FileVersion[],
+  variants?: PlaybackVariant[],
+): PlaybackEdition[] {
+  const editions = new Map<string, PlaybackEdition>();
+  const serverIndex = new Map<number, number>();
+  versions.forEach((version, index) => {
+    if (!serverIndex.has(version.file_id)) {
+      serverIndex.set(version.file_id, index);
+    }
+  });
+  const byServerOrder = (a: FileVersion, b: FileVersion): number =>
+    (serverIndex.get(a.file_id) ?? Number.MAX_SAFE_INTEGER) -
+    (serverIndex.get(b.file_id) ?? Number.MAX_SAFE_INTEGER);
+  const add = (key: string, raw: string | undefined, first: FileVersion[], all: FileVersion[]) => {
+    const edition = editions.get(key) ?? { key, raw, versions: [], allVersions: [] };
+    edition.versions.push(...first);
+    edition.allVersions.push(...all);
+    editions.set(key, edition);
+  };
+  if (variants?.length) {
+    for (const variant of variants) {
+      const parts = [...variant.parts].sort((a, b) => a.part_index - b.part_index);
+      if (!parts[0]?.versions.length) continue;
+      add(
+        variant.edition_key?.trim() ?? "",
+        variant.edition_raw,
+        parts[0].versions,
+        parts.flatMap((p) => p.versions),
+      );
+    }
+    // When multiple presentations share one edition (e.g., multipart plus a
+    // single file), restore the server's top-level `versions` order across the
+    // merged list without re-ranking on the client.
+    for (const edition of editions.values()) {
+      if (edition.versions.length > 1) {
+        edition.versions.sort(byServerOrder);
+      }
+      if (edition.allVersions.length > 1) {
+        edition.allVersions.sort(byServerOrder);
+      }
+    }
+  } else {
+    for (const version of versions) {
+      add(version.edition_key?.trim() ?? "", version.edition_raw, [version], [version]);
+    }
+  }
+  return [...editions.values()];
+}
+
+/**
+ * The file the detail page shows and plays when no version is pinned: Auto
+ * within the current edition (picked, remembered, or the server's recommended
+ * `playback_variants[0]`). While the item has a resume point, a last played
+ * file that is a later part of a presentation in the current edition is
+ * resumed as is; otherwise playback starts at part 1.
+>>>>>>> upstream/main
  */
 export function selectItemVersion(
   versions: FileVersion[],
@@ -379,6 +467,7 @@ export function selectDefaultPlaybackVariantVersion(
   preferredEditionKey?: string | null,
   requestedFileId?: number | null,
 ): FileVersion | null {
+<<<<<<< HEAD
   // The viewer's own request outranks every server hint: progress persistence
   // records the row that actually served the bytes, so `last_file_id` can name
   // a substitute for the neutral or requested row they picked. Keep the request
@@ -390,6 +479,23 @@ export function selectDefaultPlaybackVariantVersion(
       return requested;
     }
   }
+=======
+  const editions = playbackEditions(versions, playbackVariants);
+  const lastFileId = userData?.last_file_id;
+  const edition =
+    editions.find((e) => e.key === preferredEditionKey?.trim()) ??
+    editions.find((e) => e.key === userData?.last_edition_key?.trim()) ??
+    editions.find((e) => e.allVersions.some((v) => v.file_id === lastFileId)) ??
+    editions[0];
+  if (!edition) return null;
+  // Finishing resets the position to 0; a rewatch keeps played set while it has one.
+  const resumable = (userData?.position_seconds ?? 0) > 0;
+  const laterPart = resumable
+    ? edition.allVersions.find((v) => v.file_id === lastFileId && !edition.versions.includes(v))
+    : undefined;
+  return laterPart ?? selectDefaultVersion(edition.versions, qualityPreference);
+}
+>>>>>>> upstream/main
 
   if (!playbackVariants || playbackVariants.length === 0) {
     return selectDefaultVersion(versions, userData, qualityPreference, preferredEditionKey);

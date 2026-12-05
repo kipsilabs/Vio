@@ -39,10 +39,15 @@ type WatchDetail struct {
 	Title                           string                  `json:"title" example:"Heat"`
 	Year                            int                     `json:"year,omitempty" example:"1995"`
 	Overview                        string                  `json:"overview,omitempty"`
+<<<<<<< HEAD
 	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; empty, never null"`
 	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices, each spanning one or more ordered parts"`
 	VirtualRanking                  *WatchVirtualRanking    `json:"virtual_ranking,omitempty" doc:"The ranking that produced the virtual versions' order; absent for local content"`
 	IndexerReleases                 []WatchIndexerRelease   `json:"indexer_releases" doc:"Releases that exist on the indexers but are not downloaded on the provider; empty, never null"`
+=======
+	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; video versions are ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts), while audiobook and ebook versions keep part and file order; empty, never null"`
+	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition"`
+>>>>>>> upstream/main
 	Subtitles                       []WatchSubtitle         `json:"subtitles" doc:"Empty, never null"`
 	Intro                           *WatchMarker            `json:"intro,omitempty"`
 	Credits                         *WatchMarker            `json:"credits,omitempty"`
@@ -224,6 +229,7 @@ type WatchPlaybackVariant struct {
 	PresentationGroupKey string                     `json:"presentation_group_key,omitempty"`
 	PartCount            int                        `json:"part_count"`
 	TotalDurationSeconds int                        `json:"total_duration_seconds,omitempty"`
+<<<<<<< HEAD
 	DefaultFileID        ID                         `json:"default_file_id,omitempty"`
 	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered; empty, never null"`
 	VirtualRanking       *WatchVirtualRanking       `json:"virtual_ranking,omitempty" doc:"The ranking that produced this variant's version order; absent for local content"`
@@ -267,14 +273,18 @@ type WatchVirtualRanking struct {
 type WatchSortCriterion struct {
 	Attribute string `json:"attribute" doc:"The candidate attribute the key orders" example:"score"`
 	Direction string `json:"direction" enum:"asc,desc" doc:"desc for a largest-first numeric key, asc for a best-first ordinal key" example:"desc"`
+=======
+	DefaultFileID        ID                         `json:"default_file_id,omitempty" doc:"Recommended file_id for this variant (its first part's default_file_id)"`
+	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered by part_index; empty, never null"`
+>>>>>>> upstream/main
 }
 
 // WatchPlaybackVariantPart holds the interchangeable versions of one part.
 type WatchPlaybackVariantPart struct {
 	PartIndex            int                `json:"part_index"`
-	DefaultFileID        ID                 `json:"default_file_id,omitempty"`
+	DefaultFileID        ID                 `json:"default_file_id,omitempty" doc:"Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])"`
 	TotalDurationSeconds int                `json:"total_duration_seconds,omitempty"`
-	Versions             []WatchFileVersion `json:"versions" doc:"Empty, never null"`
+	Versions             []WatchFileVersion `json:"versions" doc:"Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null"`
 }
 
 // WatchSubtitle is a subtitle available for the item.

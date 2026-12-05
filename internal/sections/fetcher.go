@@ -23,6 +23,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/ctxerr"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/sections/recipes"
 	"github.com/Silo-Server/silo-server/internal/settingsresolve"
@@ -144,6 +145,10 @@ type Fetcher struct {
 	// CollectionCards builds the cards of a row of collections. Nil shows
 	// such rows empty.
 	CollectionCards CollectionCardSource
+
+	// RatingSources tells which optional ratings clients are shown, so a row
+	// skips a default or own sort by a hidden one. Nil shows only IMDb and TMDB.
+	RatingSources *ratingsources.Policy
 
 	candidateCacheMu sync.Mutex
 	candidateCache   *editorialCandidateCache
@@ -1434,7 +1439,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 	// sort applies here — a viewer's personal override is honored on the
 	// collection's own browse page.
 	queryAccess := collectionRailQueryAccess(filter, libraryID, libraryIDs)
-	membership, err := catalog.ResolveLibraryCollectionMembership(collection, queryAccess)
+	membership, err := catalog.ResolveLibraryCollectionMembership(collection, queryAccess, catalog.LibraryCollectionRatingSelection(ctx, f.RatingSources, collection))
 	if err != nil {
 		// The stored query no longer parses or validates, e.g. a legacy
 		// per-profile rule. Like jellycompat, list nothing rather than fail
@@ -1516,12 +1521,15 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, fmt.Errorf("parsing user collection query_definition: %w", err)
 		}
 		if strings.TrimSpace(collection.DisplayQueryDefinition) == "" {
-			qd = qd.Normalize()
+			// The collection's limit, or the default cap, selects its members:
+			// a row sorted by a hidden rating keeps those members and lists
+			// them by date added.
+			qd = catalog.ApplySmartCollectionItemLimit(qd.Normalize())
 			// Build a synthetic resolved section with the query definition as config.
 			cfgBytes, _ := json.Marshal(qd)
-			// fetchFiltered replaces the query's limit with the row's, so a
-			// collection limit below the row size has to cap the row itself.
-			itemLimit := min(s.ItemLimit, *catalog.ApplySmartCollectionItemLimit(qd).Limit)
+			// A shown sort takes the row's size as its limit, so a collection
+			// limit below the row size has to cap the row itself.
+			itemLimit := min(s.ItemLimit, *qd.Limit)
 			synth := ResolvedSection{
 				ID:          s.ID,
 				SectionType: SectionCustomFilter,
@@ -1563,6 +1571,16 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, err
 		}
 
+		// The query's own sort picked the members above. When it is by a rating
+		// clients are not shown, the row lists them by date added, as the
+		// collection's page does.
+		if ownOrder, ok := catalog.CollectionOwnOrder(catalog.RatingSelection(ctx, f.RatingSources, qd.Sort), qd.Sort, true); ok {
+			items, err = catalog.OrderCollectionItemsBySort(ctx, f.pool, items, ownOrder, viewerAccess)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
+
 		items, total := limitUserCollectionSectionItems(items, s.ItemLimit)
 		return items, total, nil
 	}
@@ -1591,7 +1609,8 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 	// A configured default is executed together with the display filter and
 	// rail limit. Querying before hydration avoids loading an entire large
 	// collection merely to render a bounded home rail.
-	if qs, ok := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true); ok {
+	defaultSort, hasDefault := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true)
+	if qs, ok := catalog.CollectionDefaultOrder(catalog.RatingSelection(ctx, f.RatingSources, defaultSort), defaultSort, hasDefault, catalog.QuerySort{}, false); ok {
 		items, total, err := catalog.QueryCollectionItemsBySort(
 			ctx,
 			f.pool,
@@ -1641,6 +1660,23 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 // catalog resolver uses for personal sources.
 const personalListFetchLimit = 10000
 
+type skipWatchlistPromotionKey struct{}
+
+// WithoutWatchlistPromotion marks a fetch as a read that must not change the
+// profile's watchlist: a watchlist row then lists the watchlist as stored,
+// without first moving titles the library has since gained onto it. An
+// administrator previewing another profile's row uses it. It travels on the
+// context because a recipe row reaches the fetcher again through the recipe
+// bridge, which builds its own ResolvedSection.
+func WithoutWatchlistPromotion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipWatchlistPromotionKey{}, true)
+}
+
+func watchlistPromotionAllowed(ctx context.Context) bool {
+	skip, _ := ctx.Value(skipWatchlistPromotionKey{}).(bool)
+	return !skip
+}
+
 // fetchPersonalListSection resolves watchlist and favorites sections from the
 // profile's user store, preserving the stored list order and honoring the
 // section's optional filter_type / library filters.
@@ -1657,7 +1693,7 @@ func (f *Fetcher) fetchPersonalListSection(ctx context.Context, s ResolvedSectio
 	var listed []catalog.PersonalListEntry
 	switch s.SectionType {
 	case SectionWatchlist:
-		if f.WatchlistPromoter != nil {
+		if f.WatchlistPromoter != nil && watchlistPromotionAllowed(ctx) {
 			promoteAccess := filter
 			promoteAccess.UserID, promoteAccess.ProfileID = userID, profileID
 			f.WatchlistPromoter.PromoteWatchlist(ctx, promoteAccess)
@@ -2911,13 +2947,10 @@ func (f *Fetcher) fetchFiltered(ctx context.Context, s ResolvedSection, libraryI
 		return []*models.MediaItem{}, 0, nil
 	}
 
-	if s.ItemLimit > 0 {
-		limit := s.ItemLimit
-		def.Limit = &limit
-	}
-
-	executor := &catalog.QueryExecutor{Pool: f.pool}
-	items, _, hasMore, err := executor.PreviewPage(ctx, def, filter, s.ItemLimit, 0, false)
+	// The row lists what its See all page lists: a sort by a rating clients are
+	// not shown becomes date added, newest first.
+	sel := catalog.RatingSelection(ctx, f.RatingSources, def.Sort)
+	items, hasMore, err := catalog.CustomRowItems(ctx, f.pool, sel, def, filter, s.ItemLimit)
 	if err != nil {
 		return nil, 0, err
 	}
