@@ -1709,6 +1709,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 					// outranks a signed URL that still opens.
 					playbackHandler.VirtualReleaseFailed = deps.VirtualLibraryService.ReleaseFailed
 					playbackHandler.VirtualReleaseDownloading = deps.VirtualLibraryService.ReleaseDownloading
+					playbackHandler.VirtualNativeStatusRefresh = deps.VirtualLibraryService.RefreshNativeStatus
 					if store := deps.VirtualLibraryService.IndexerReleases(); store != nil {
 						virtualIndexerReleases = &handlers.VirtualIndexerReleaseService{
 							Store: store,

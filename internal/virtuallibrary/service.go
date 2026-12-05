@@ -366,6 +366,17 @@ func (s *Service) RefreshProviderState(ctx context.Context) error {
 	return s.Monitor.RefreshProviderState(ctx)
 }
 
+// RefreshNativeStatus refreshes only AltMount's native queue/health verdicts,
+// without the SABnzbd history fetch. The playback start path forces it before
+// the stored-URL gate so a persisted row is judged against current provider
+// verdicts. A nil or unconfigured service is a no-op.
+func (s *Service) RefreshNativeStatus(ctx context.Context) error {
+	if s == nil || s.Monitor == nil {
+		return nil
+	}
+	return s.Monitor.RefreshNativeStatus(ctx)
+}
+
 // ReleaseFailed reports whether AltMount's authoritative snapshot records the
 // named release failed. known is false when AltMount is unconfigured, so a
 // caller never prunes a row on an unconfigured provider's silence.
