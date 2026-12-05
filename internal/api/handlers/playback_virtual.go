@@ -4447,20 +4447,31 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// against the row's declared release before its bytes are accepted; a
 		// moved binding is a different release under the viewer's pick, which
 		// the selection guards refuse elsewhere and must not reach the planner.
-		if result != nil && !rotateCandidates && (options.sessionBound || explicitSelection) &&
-			file != nil &&
-			strings.TrimSpace(file.ProviderReleaseName) != "" &&
-			strings.TrimSpace(result.ProviderReleaseName) != "" &&
-			virtualProviderReleaseKey(result.ProviderReleaseName) != virtualProviderReleaseKey(file.ProviderReleaseName) {
-			slog.WarnContext(r.Context(), "virtual start refused a resolved release that is not the selected release",
-				"component", "api", "signal", "selected_release_not_served",
-				"requested_file_id", file.ID,
-				"requested_release", file.ProviderReleaseName,
-				"effective_release", result.ProviderReleaseName,
-				"candidate_uri", candidate.URI)
-			return resolvedVirtualPlaybackSource{}, fmt.Errorf(
-				"%w: resolved release %q is not the selected release %q",
-				errVirtualCandidateVerdictUnknown, result.ProviderReleaseName, file.ProviderReleaseName)
+		if result != nil && !rotateCandidates && (options.sessionBound || explicitSelection) && file != nil {
+			releaseMoved := strings.TrimSpace(file.ProviderReleaseName) != "" &&
+				strings.TrimSpace(result.ProviderReleaseName) != "" &&
+				virtualProviderReleaseKey(result.ProviderReleaseName) != virtualProviderReleaseKey(file.ProviderReleaseName)
+			// A candidate whose declared resolution or dynamic range differs
+			// from the row's own metadata is the same binding move even when
+			// the resolver cannot name the release. Production shape: a 1080p
+			// SDR row resolves to a 2160p DV candidate under its own result id
+			// after the provider renumbered the binding.
+			metadataMoved := (strings.TrimSpace(candidate.Resolution) != "" && strings.TrimSpace(file.Resolution) != "" &&
+				!strings.EqualFold(strings.TrimSpace(candidate.Resolution), strings.TrimSpace(file.Resolution))) ||
+				(strings.TrimSpace(candidate.HDR) != "" && !file.HDR)
+			if releaseMoved || metadataMoved {
+				slog.WarnContext(r.Context(), "virtual start refused a resolved candidate that does not match the selected release",
+					"component", "api", "signal", "selected_release_not_served",
+					"requested_file_id", file.ID,
+					"requested_release", file.ProviderReleaseName,
+					"effective_release", result.ProviderReleaseName,
+					"requested_resolution", file.Resolution, "effective_resolution", candidate.Resolution,
+					"requested_hdr", file.HDR, "effective_hdr", candidate.HDR,
+					"candidate_uri", candidate.URI)
+				return resolvedVirtualPlaybackSource{}, fmt.Errorf(
+					"%w: resolved candidate does not match the selected release %q (resolution %q vs %q)",
+					errVirtualCandidateVerdictUnknown, file.ProviderReleaseName, candidate.Resolution, file.Resolution)
+			}
 		}
 		// A deferred result already fired its background probe; return it
 		// now. The original loop kept scanning trailing candidates for a
