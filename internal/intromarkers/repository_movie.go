@@ -35,7 +35,7 @@ const movieCandidateWhere = `
 	  AND folders.type IN ('movies', 'mixed')
 	  AND mf.missing_since IS NULL
 	  AND COALESCE(mf.duration, 0) >= $1
-	  AND COALESCE(mf.presentation_part_total, 1) <= 1`
+	  AND COALESCE(mf.presentation_part_total, 1) <= 1` + localMarkerFileWhere
 
 // movieCandidateCursor is the position of a file in ListMovieCandidates'
 // order: whether its movie tail is a failure being retried, when the file

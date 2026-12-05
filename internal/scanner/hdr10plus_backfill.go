@@ -242,6 +242,7 @@ func (b *HDR10PlusBackfiller) loadCandidates(ctx context.Context, afterID int) (
 		FROM media_files mf
 		WHERE mf.id > $1
 		  AND mf.missing_since IS NULL
+		  `+nonVirtualFileSQL+`
 		  AND mf.file_size IS NOT NULL
 		  AND jsonb_typeof(mf.video_tracks) = 'array'
 		  AND jsonb_typeof(mf.video_tracks->0) = 'object'

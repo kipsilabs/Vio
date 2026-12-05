@@ -26,6 +26,14 @@ func isVirtualMediaFile(file *models.MediaFile) bool {
 		(strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
 }
 
+// nonVirtualFileSQL excludes provider-backed rows from local-file passes.
+// Their file_path is a virtual:// handle and their bytes live with the
+// provider; ffprobe and the Matroska reader open file_path directly and can
+// never read them.
+const nonVirtualFileSQL = `
+	  AND mf.file_path NOT LIKE 'virtual://%'
+	  AND COALESCE(mf.container, '') <> 'virtual'`
+
 // isLocalFilesystemFile reports whether a media file is stored on the local
 // filesystem rather than served from a remote stream or virtual URL.
 func isLocalFilesystemFile(file *models.MediaFile) bool {
