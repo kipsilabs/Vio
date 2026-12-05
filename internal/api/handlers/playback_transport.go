@@ -220,7 +220,7 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 		// The relay registration outlives that session; reuse it while it is
 		// live and still names this candidate.
 		if url, uri, ok := h.recalledVirtualRelayPin(session.ID); ok &&
-			sameVirtualCandidate(file.FilePath, uri) &&
+			(sameVirtualCandidate(file.FilePath, uri) || sameVirtualCandidate(session.VirtualSourceURI, uri)) &&
 			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
 			return url, true
 		}
@@ -240,6 +240,23 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 // prefers the injected RelayRegistrationStatus seam so tests can exercise
 // absent, expired, and upstream-rejected pins, and otherwise queries the
 // configured relay.
+// retainRelayRegistration takes one more reference to a live relay
+// registration. The returned cleanup releases exactly that reference, so the
+// outgoing generation's release cannot drop the entry the new transport is
+// about to use.
+func (h *PlaybackHandler) retainRelayRegistration(relayURL string) (func(), bool) {
+	if h == nil {
+		return nil, false
+	}
+	if h.RetainRelayRegistration != nil {
+		return h.RetainRelayRegistration(relayURL)
+	}
+	if h.RemoteStreamRelay == nil {
+		return nil, false
+	}
+	return h.RemoteStreamRelay.Retain(relayURL)
+}
+
 func (h *PlaybackHandler) pinnedRelayStatus(relayURL string) remotestream.RegistrationStatus {
 	if h == nil {
 		return remotestream.RegistrationAbsent
@@ -346,7 +363,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 	// resolving the provider again on the first seek.
 	if relayConfigured {
 		if url, uri, ok := h.recalledVirtualRelayPin(opts.SessionID); ok &&
-			sameVirtualCandidate(file.FilePath, uri) &&
+			(sameVirtualCandidate(file.FilePath, uri) || (sessionVirtualURI != "" && sameVirtualCandidate(sessionVirtualURI, uri))) &&
 			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
 			pin.set(url, uri)
 		}
@@ -356,7 +373,11 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 			return
 		}
 		pin.set(res.URL, res.URI)
-		h.rememberVirtualRelayPin(opts.SessionID, res.URL, res.URI)
+		pinURI := strings.TrimSpace(sessionVirtualURI)
+		if pinURI == "" {
+			pinURI = res.URI
+		}
+		h.rememberVirtualRelayPin(opts.SessionID, res.URL, pinURI)
 		// Warm the container keyframe index at session start for a copy-video
 		// transport, so the first seek is answered from Cues instead of paying
 		// the first read (and the ffmpeg probe) on the critical path.
@@ -379,10 +400,19 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		if trimmed := strings.TrimSpace(pinnedURL); trimmed != "" {
 			switch h.pinnedRelayStatus(trimmed) {
 			case remotestream.RegistrationLive:
-				slog.InfoContext(refreshCtx, "virtual transport restart reused the pinned relay without a provider call",
+				if release, ok := h.retainRelayRegistration(trimmed); ok {
+					slog.InfoContext(refreshCtx, "virtual transport restart reused the pinned relay without a provider call",
+						"component", "api", "session_anchor", canonicalPath,
+						"status", "reused", "virtual_uri", pinnedURI)
+					return trimmed, release, nil
+				}
+				// The registration vanished between the status read and the
+				// retain; fall through to a stored/fresh resolve rather than
+				// returning a dead URL.
+				pin.clearIfVersion(pinnedVersion)
+				slog.InfoContext(refreshCtx, "virtual transport restart found the pinned relay gone while retaining it; resolving stored-first",
 					"component", "api", "session_anchor", canonicalPath,
-					"status", "reused", "virtual_uri", pinnedURI)
-				return trimmed, nil, nil
+					"status", "pin_lost", "virtual_uri", pinnedURI)
 			case remotestream.RegistrationAuthRejected:
 				// The pin's upstream rejected its credentials (401/403). The
 				// stored URL behind it is the same dead URL, so skip the

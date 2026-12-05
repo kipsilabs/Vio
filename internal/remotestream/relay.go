@@ -1123,6 +1123,34 @@ func relayTokenFromURL(rawURL string) (string, bool) {
 	return token, true
 }
 
+// Retain adds one reference to a live registration so a new generation that
+// adopts the same relay URL outlives the previous holder's release. It reports
+// false when the URL names no live, authorized registration, and the caller
+// then resolves a fresh input instead of pinning a dead token.
+func (r *Relay) Retain(rawURL string) (func(), bool) {
+	if r == nil {
+		return nil, false
+	}
+	token, ok := relayTokenFromURL(rawURL)
+	if !ok {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, false
+	}
+	now := time.Now()
+	entry, ok := r.entryForRequestLocked(token, now)
+	if !ok || entry.upstreamAuthRejected {
+		return nil, false
+	}
+	entry.refs++
+	entry.lastAccess = now
+	entry.expiresAt = now.Add(relayEntryLifetime)
+	return r.releaseFunc(token), true
+}
+
 // markUpstreamAuthRejected records that the registration's upstream answered
 // 401 or 403. Caller must not hold r.mu.
 func (r *Relay) markUpstreamAuthRejected(token string) {
