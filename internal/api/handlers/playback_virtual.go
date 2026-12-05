@@ -89,6 +89,16 @@ const (
 	// cache.
 	virtualProbeFailureTTL    = 5 * time.Minute
 	virtualProbeFailureMaxTTL = 60 * time.Minute
+	// virtualNativeStatusRefreshTTL rate-limits the forced native provider
+	// refresh before the stored-URL gate. The gate can run more than once per
+	// start (retries, fallbacks), and the native verdicts only need to be
+	// current, not fetched per attempt, so a burst of starts shares one
+	// provider round-trip.
+	virtualNativeStatusRefreshTTL = 5 * time.Second
+	// virtualNativeStatusRefreshBudget bounds that native refresh. It is a
+	// cheap queue/health read, not a SABnzbd history fetch, so it gets its own
+	// short budget rather than the whole startup budget.
+	virtualNativeStatusRefreshBudget = 5 * time.Second
 	// virtualProbeSizeMismatchTTL is the wrong-source backoff. A probe that
 	// finds a different release than the row declares is not a dead candidate:
 	// the provider cache is serving the wrong bytes and may heal within
@@ -2836,6 +2846,36 @@ func virtualResolveProbeBudget(startPath bool) time.Duration {
 	return virtualProbeBudget
 }
 
+// refreshVirtualNativeStatusForGate forces a bounded native-only provider
+// refresh before the durable-resume stored-URL gate. The native queue/health
+// verdicts are not persisted, and the shared stale-gated refresh above can skip
+// a provider whose SABnzbd snapshot is still inside its interval, so a start
+// can otherwise serve a release AltMount already brands failed. Rate-limited to
+// one call per virtualNativeStatusRefreshTTL so retries and concurrent starts
+// share one provider round-trip. It never falls back to a history refresh: an
+// unwired callback leaves the existing verdicts untouched.
+func (h *PlaybackHandler) refreshVirtualNativeStatusForGate(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.virtualNativeRefreshMu.Lock()
+	if time.Since(h.virtualNativeRefreshAt) < virtualNativeStatusRefreshTTL {
+		h.virtualNativeRefreshMu.Unlock()
+		return
+	}
+	h.virtualNativeRefreshAt = time.Now()
+	h.virtualNativeRefreshMu.Unlock()
+	if h.VirtualNativeStatusRefresh == nil {
+		return
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, virtualNativeStatusRefreshBudget)
+	defer cancel()
+	if err := h.VirtualNativeStatusRefresh(refreshCtx); err != nil {
+		slog.WarnContext(ctx, "virtual provider native status refresh before the stored-URL gate failed",
+			"component", "api", "error", logredact.SanitizeURLError(err))
+	}
+}
+
 func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *models.MediaFile, profileID string, deferProbe bool, excludedCandidateIDs []string, preferredCandidateID string, qualityPreference string, bandwidthCapKbps int, forceRelist bool, opts ...virtualResolveOptionsV3) (resolvedVirtualPlaybackSource, error) {
 	options := virtualResolveOptionsV3{}
 	if len(opts) > 0 {
@@ -2967,6 +3007,14 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	}
 	stickyKey := bestResultCacheKey(file.ContentID, virtualPlaybackNeutralKey(file.FilePath), file.VirtualOwnerInstallationID, fingerprint)
 	pinnedURI := h.peekVirtualSticky(stickyKey)
+	// The durable-resume gate below reads the provider's release verdict, and
+	// those native statuses are not persisted with the provider snapshot. Force
+	// a bounded native refresh here when this row names a provider release, so
+	// the gate cannot serve a stored URL from a verdict map that is empty or old
+	// while the shared stale-gated refresh stays inside its interval.
+	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+		h.refreshVirtualNativeStatusForGate(stagingCtx)
+	}
 	// Durable-resume derivation. The sticky pin and best-result cache are
 	// process state and a restart loses both, but the requested row is durable:
 	// when it already owns a concrete ?result= candidate whose persisted URL is

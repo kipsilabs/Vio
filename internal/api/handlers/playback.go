@@ -622,6 +622,16 @@ type PlaybackHandler struct {
 	// a release. A stored URL is not served while the release is pending; the
 	// resolver waits or rotates instead. Nil leaves the stored URL eligible.
 	VirtualReleaseDownloading func(releaseName string) (downloading bool, known bool)
+	// VirtualNativeStatusRefresh forces a native-only AltMount queue/health
+	// refresh (no SABnzbd history) before the stored-URL gate, so the gate's
+	// failed/downloading reads see current verdicts even when the shared
+	// stale-gated refresh skipped the provider. Nil leaves the gate's verdicts
+	// as they are.
+	VirtualNativeStatusRefresh func(context.Context) error
+	// virtualNativeRefreshMu/virtualNativeRefreshAt rate-limit that refresh to
+	// one call per virtualNativeStatusRefreshTTL across concurrent starts.
+	virtualNativeRefreshMu sync.Mutex
+	virtualNativeRefreshAt time.Time
 	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
 	// stamp after an HLS/transcode delivery actually served a full segment to
 	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:

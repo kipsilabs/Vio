@@ -631,6 +631,26 @@ func (c *altmountStateClient) refresh(ctx context.Context) error {
 	return c.refreshHistory(ctx)
 }
 
+// RefreshNativeStatus refreshes only the native queue/health verdicts that the
+// SABnzbd-compatible history does not carry, bounded by nativeStatusBudget.
+// Unlike Refresh it never fetches SABnzbd history or writes the persisted
+// snapshot, so the playback start path can force a cheap, current verdict
+// before its stored-URL gate without paying for the full refresh cycle.
+func (c *altmountStateClient) RefreshNativeStatus(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	base, key := c.url, c.apiKey
+	c.mu.Unlock()
+	if strings.TrimSpace(base) == "" {
+		return nil
+	}
+	nativeCtx, cancel := context.WithTimeout(ctx, nativeStatusBudget)
+	defer cancel()
+	return c.native.refresh(nativeCtx, base, key)
+}
+
 // refreshNative updates the native queue/health verdicts that the SABnzbd
 // history/queue do not carry (waiting_repair, fallback, corrupted,
 // repair_triggered, degraded). It is best-effort: a native outage keeps the

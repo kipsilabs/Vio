@@ -398,6 +398,23 @@ func (s *Monitor) RefreshStaleProvider(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// RefreshNativeStatus refreshes only AltMount's native queue/health verdicts.
+// It is the bounded, history-free refresh the playback start path forces
+// before its stored-URL gate, where the stale-gated shared refresh can skip a
+// provider whose SABnzbd snapshot is still inside its interval. An unconfigured
+// provider is a no-op. The caller owns the budget and the error reporting; a
+// failed fetch keeps the previous verdicts (fail open).
+func (s *Monitor) RefreshNativeStatus(ctx context.Context) error {
+	if s == nil || s.monitor == nil {
+		return nil
+	}
+	client := s.monitor.configuredAltmount()
+	if client == nil || client.URL() == "" {
+		return nil
+	}
+	return client.RefreshNativeStatus(ctx)
+}
+
 // RefreshProviderState forces a fresh classification snapshot from every
 // configured virtual provider before a caller classifies candidates. Unlike
 // RefreshStaleProvider it does not honor the refresh interval: an explicit
