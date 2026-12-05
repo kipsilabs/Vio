@@ -108,7 +108,14 @@ const baseCandidateWhere = `
 	  AND COALESCE(mf.duration, 0) >= 300
 	  AND COALESCE(mf.multi_episode_start, 0) = 0
 	  AND COALESCE(mf.multi_episode_end, 0) = 0
-	  AND COALESCE(mf.presentation_part_total, 1) <= 1`
+	  AND COALESCE(mf.presentation_part_total, 1) <= 1` + localMarkerFileWhere
+
+// localMarkerFileWhere excludes provider-backed rows from local marker
+// analysis. Their file_path is a virtual:// handle and their bytes live with
+// the provider, so the local analyzer can never read them.
+const localMarkerFileWhere = `
+	  AND mf.file_path NOT LIKE 'virtual://%'
+	  AND COALESCE(mf.container, '') <> 'virtual'`
 
 // CountEligibleCandidates counts the episode files the library-wide run
 // checks.
@@ -368,7 +375,7 @@ func (r *Repository) MarkerItemEligibility(ctx context.Context, itemID string) (
 			       COUNT(*) FILTER (
 			           WHERE folders.enabled = true
 			             AND folders.intro_detection_enabled = true
-			             AND folders.type IN ('series', 'mixed')
+			             AND folders.type IN ('series', 'mixed')`+localMarkerFileWhere+`
 			       )
 			FROM media_files mf
 			JOIN media_folders folders ON folders.id = mf.media_folder_id
@@ -387,7 +394,7 @@ func (r *Repository) MarkerItemEligibility(ctx context.Context, itemID string) (
 		       COUNT(*) FILTER (
 		           WHERE folders.enabled = true
 		             AND folders.intro_detection_enabled = true
-		             AND folders.type IN ('movies', 'mixed')
+		             AND folders.type IN ('movies', 'mixed')`+localMarkerFileWhere+`
 		       )
 		FROM media_files mf
 		JOIN media_folders folders ON folders.id = mf.media_folder_id

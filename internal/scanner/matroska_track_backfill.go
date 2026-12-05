@@ -231,6 +231,7 @@ func (b *MatroskaTrackBackfiller) loadCandidates(ctx context.Context, afterID in
 		WHERE mf.id > $1
 		  AND mf.container = 'mkv'
 		  AND mf.missing_since IS NULL
+		  `+nonVirtualFileSQL+`
 		  AND mf.file_size IS NOT NULL
 		  AND jsonb_typeof(mf.subtitle_tracks) = 'array'
 		  AND EXISTS (
