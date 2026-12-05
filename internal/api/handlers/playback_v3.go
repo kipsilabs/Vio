@@ -5833,18 +5833,27 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 					// further to fall back to, so it keeps the explicit
 					// terminal.
 					if requested > 0 {
-						slog.WarnContext(ctx, "copy-video seek anchor unavailable after the viewer's retry; starting from the beginning",
+						// The viewer already answered one refusal with Try again.
+						// A progressive remux has no segment layer to wait for, so
+						// the requested position cannot produce bytes. Do not reset
+						// the session to the beginning: that throws away the
+						// viewer's place in the file and looks like a playback
+						// restart. Answer the retryable seek terminal and keep the
+						// playhead where it is.
+						slog.WarnContext(ctx, "copy-video seek anchor unavailable after the viewer's retry; answering the retryable seek terminal",
 							"component", "api",
 							"playback_session_id", session.ID,
 							"requested_seek_seconds", requested,
 							"retry_probe_window", seekAnchorRetryProbeWindowV3,
 							"error", err,
 						)
-						appendResumePositionFallbackWarningV3(result.Plan)
-						result.Plan.Timeline.SourceStartSeconds = 0
-						result.Plan.Timeline.PlayerStartSeconds = 0
-						configureCopyRemuxTimelineV3(result.Plan, 0)
-						return preparedTimelineV3{seekSeconds: 0, streamOriginSeconds: 0}, nil
+						return preparedTimelineV3{}, &transportErrorV3{
+							reason:      transcodeStartFailedReasonV3,
+							message:     remuxSeekPositionFailureMessageV3,
+							retryable:   true,
+							cause:       err,
+							seekFailure: true,
+						}
 					}
 					slog.WarnContext(ctx, "copy-video seek anchor unavailable after the viewer's retry at the start of the file; answering an explicit unavailable terminal",
 						"component", "api",
@@ -7539,27 +7548,6 @@ func (h *PlaybackHandler) resumePositionV3(ctx context.Context, userID int, prof
 // replan such as an audio switch shows on a rebuilt progressive transport. Do
 // not clamp the origin to the requested position to hide it. See
 // docs/architecture/playback-protocol-v3.md#copy-video-seek-anchor.
-// resumePositionFallbackWarningCodeV3 marks a start that could not anchor the
-// saved resume position and began from the beginning instead.
-const resumePositionFallbackWarningCodeV3 = "resume_position_unavailable"
-
-// appendResumePositionFallbackWarningV3 records that a start dropped a resume
-// position it could not anchor. The warning is add-only and deduplicated so a
-// replan cannot stack copies of the same notice.
-func appendResumePositionFallbackWarningV3(plan *playback.PlanV3) {
-	if plan == nil {
-		return
-	}
-	for _, warning := range plan.DegradationWarnings {
-		if warning.Code == resumePositionFallbackWarningCodeV3 {
-			return
-		}
-	}
-	plan.DegradationWarnings = append(plan.DegradationWarnings, playback.DegradationWarningV3{
-		Code:    resumePositionFallbackWarningCodeV3,
-		Message: "Playback could not resume at the saved position; starting from the beginning.",
-	})
-}
 
 func configureCopyRemuxTimelineV3(plan *playback.PlanV3, origin float64) {
 	if plan == nil {

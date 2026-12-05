@@ -193,7 +193,7 @@ func TestPrepareTransportTimelineSeekAnchorRetryPlays(t *testing.T) {
 	}
 }
 
-func TestPrepareTransportTimelineSeekAnchorRetryFailureStartsFromTheBeginning(t *testing.T) {
+func TestPrepareTransportTimelineSeekAnchorRetryFailureAnswersRetryableSeekTerminal(t *testing.T) {
 	const target = 918.161
 	firstWindow, reserve, retryWindow := 240*time.Millisecond, 40*time.Millisecond, 500*time.Millisecond
 	shortenSeekAnchorRetryWindows(t, firstWindow, reserve, retryWindow)
@@ -217,18 +217,12 @@ func TestPrepareTransportTimelineSeekAnchorRetryFailureStartsFromTheBeginning(t 
 		Delivery: playback.DeliveryRemuxProgressiveV3,
 		Timeline: playback.TimelineV3{SourceStartSeconds: target, PlayerStartSeconds: target},
 	}
-	timeline, retryErr := handler.prepareTransportTimelineV3(retryCtx, session, file, playback.PlannerResultV3{Plan: retryPlan, PlayMethod: playback.PlayRemux})
-	if retryErr != nil {
-		t.Fatalf("retry = %#v, want a from-the-beginning fallback timeline", retryErr)
+	_, retryErr := handler.prepareTransportTimelineV3(retryCtx, session, file, playback.PlannerResultV3{Plan: retryPlan, PlayMethod: playback.PlayRemux})
+	if retryErr == nil || retryErr.reason != transcodeStartFailedReasonV3 || !retryErr.retryable || !retryErr.seekFailure {
+		t.Fatalf("retry = %#v, want the retryable seek terminal", retryErr)
 	}
-	if timeline.seekSeconds != 0 || timeline.streamOriginSeconds != 0 {
-		t.Fatalf("retry timeline = %#v, want the file start", timeline)
-	}
-	if retryPlan.Timeline.SourceStartSeconds != 0 || retryPlan.Timeline.PlayerStartSeconds != 0 {
-		t.Fatalf("retry plan timeline = %#v, want the file start", retryPlan.Timeline)
-	}
-	if !hasResumePositionFallbackWarningV3(retryPlan) {
-		t.Fatalf("retry plan warnings = %#v, want %q", retryPlan.DegradationWarnings, resumePositionFallbackWarningCodeV3)
+	if retryPlan.Timeline.SourceStartSeconds != target || retryPlan.Timeline.PlayerStartSeconds != target {
+		t.Fatalf("retry plan timeline = %#v, want the requested position kept", retryPlan.Timeline)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("anchor probes = %d, want the first attempt plus one escalated retry", calls.Load())
@@ -478,11 +472,11 @@ func TestPrepareTransportTimelineSeekAnchorRetryWindowIgnoresCallerRetryMargin(t
 	}
 }
 
-// TestPrepareTransportTimelineSeekAnchorRetryTransientFailureStartsFromTheBeginning
-// pins that the granted retry falls back to the file start, rather than handing
-// back the same retry card or a dead-end terminal, when the anchor fails for a
-// reason other than its own window expiring.
-func TestPrepareTransportTimelineSeekAnchorRetryTransientFailureStartsFromTheBeginning(t *testing.T) {
+// TestPrepareTransportTimelineSeekAnchorRetryTransientFailureAnswersRetryableSeekTerminal
+// pins that a granted retry whose anchor fails for a transient reason answers
+// the retryable seek card and keeps the requested position. Resetting the
+// session to the beginning is a playback restart, not a seek failure.
+func TestPrepareTransportTimelineSeekAnchorRetryTransientFailureAnswersRetryableSeekTerminal(t *testing.T) {
 	const target = 918.161
 	shortenSeekAnchorRetryWindows(t, 200*time.Millisecond, 50*time.Millisecond, 500*time.Millisecond)
 	handler, session, file, _ := seekAnchorRetryFixture(t, "retry-transient", target)
@@ -503,26 +497,11 @@ func TestPrepareTransportTimelineSeekAnchorRetryTransientFailureStartsFromTheBeg
 		Delivery: playback.DeliveryRemuxProgressiveV3,
 		Timeline: playback.TimelineV3{SourceStartSeconds: target, PlayerStartSeconds: target},
 	}
-	timeline, retryErr := handler.prepareTransportTimelineV3(retryCtx, session, file, playback.PlannerResultV3{Plan: plan, PlayMethod: playback.PlayRemux})
-	if retryErr != nil {
-		t.Fatalf("retry error = %#v, want a from-the-beginning fallback", retryErr)
+	_, retryErr := handler.prepareTransportTimelineV3(retryCtx, session, file, playback.PlannerResultV3{Plan: plan, PlayMethod: playback.PlayRemux})
+	if retryErr == nil || retryErr.reason != transcodeStartFailedReasonV3 || !retryErr.retryable || !retryErr.seekFailure {
+		t.Fatalf("retry error = %#v, want the retryable seek terminal", retryErr)
 	}
-	if timeline.seekSeconds != 0 || timeline.streamOriginSeconds != 0 {
-		t.Fatalf("retry timeline = %#v, want the file start", timeline)
+	if plan.Timeline.SourceStartSeconds != target || plan.Timeline.PlayerStartSeconds != target {
+		t.Fatalf("retry plan timeline = %#v, want the requested position kept", plan.Timeline)
 	}
-	if !hasResumePositionFallbackWarningV3(plan) {
-		t.Fatalf("retry plan warnings = %#v, want %q", plan.DegradationWarnings, resumePositionFallbackWarningCodeV3)
-	}
-}
-
-func hasResumePositionFallbackWarningV3(plan *playback.PlanV3) bool {
-	if plan == nil {
-		return false
-	}
-	for _, warning := range plan.DegradationWarnings {
-		if warning.Code == resumePositionFallbackWarningCodeV3 {
-			return true
-		}
-	}
-	return false
 }
