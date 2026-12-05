@@ -633,6 +633,12 @@ type PlaybackHandler struct {
 	virtualNativeRefreshMu    sync.Mutex
 	virtualNativeRefreshAt    time.Time
 	virtualNativeRefreshFresh bool
+	// virtualRelayPins remembers the live relay registration each session's
+	// transport resolved. A seek replan prepares a new transport with no pin of
+	// its own; recalling the still-live registration avoids a provider resolve
+	// on the first seek of a session.
+	virtualRelayPinsMu sync.Mutex
+	virtualRelayPins   map[string]virtualRelayPinV3
 	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
 	// stamp after an HLS/transcode delivery actually served a full segment to
 	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:

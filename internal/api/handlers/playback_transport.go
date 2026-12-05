@@ -150,6 +150,60 @@ func (p *pinnedRelayRegistration) clearIfVersion(version uint64) bool {
 // live. An expired, evicted, or auth-rejected registration falls back to the
 // resolve, which mints a fresh token. The probe itself is read-only, so sharing
 // the running generation's registration is safe.
+// virtualRelayPinV3 is the relay registration a session's transport last
+// resolved, kept so a later replan can reuse it while it is still live.
+type virtualRelayPinV3 struct {
+	url string
+	uri string
+	at  time.Time
+}
+
+const (
+	virtualRelayPinMax = 1024
+	virtualRelayPinTTL = 30 * time.Minute
+)
+
+// rememberVirtualRelayPin records the live relay registration resolved for a
+// session's transport. The relay token is short-lived; the registration status
+// is re-checked before any reuse.
+func (h *PlaybackHandler) rememberVirtualRelayPin(sessionID, url, uri string) {
+	if h == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(url) == "" {
+		return
+	}
+	h.virtualRelayPinsMu.Lock()
+	defer h.virtualRelayPinsMu.Unlock()
+	if h.virtualRelayPins == nil {
+		h.virtualRelayPins = make(map[string]virtualRelayPinV3)
+	}
+	if len(h.virtualRelayPins) >= virtualRelayPinMax {
+		var oldestKey string
+		var oldest time.Time
+		for key, entry := range h.virtualRelayPins {
+			if oldestKey == "" || entry.at.Before(oldest) {
+				oldestKey, oldest = key, entry.at
+			}
+		}
+		delete(h.virtualRelayPins, oldestKey)
+	}
+	h.virtualRelayPins[sessionID] = virtualRelayPinV3{url: url, uri: uri, at: time.Now()}
+}
+
+// recalledVirtualRelayPin returns a session's remembered relay registration
+// without checking liveness; callers gate reuse on pinnedRelayStatus.
+func (h *PlaybackHandler) recalledVirtualRelayPin(sessionID string) (string, string, bool) {
+	if h == nil || strings.TrimSpace(sessionID) == "" {
+		return "", "", false
+	}
+	h.virtualRelayPinsMu.Lock()
+	defer h.virtualRelayPinsMu.Unlock()
+	entry, ok := h.virtualRelayPins[sessionID]
+	if !ok || time.Since(entry.at) > virtualRelayPinTTL {
+		delete(h.virtualRelayPins, sessionID)
+		return "", "", false
+	}
+	return entry.url, entry.uri, true
+}
+
 func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, file *models.MediaFile) (string, bool) {
 	if h == nil || h.RemoteStreamRelay == nil || h.tm == nil || session == nil || file == nil {
 		return "", false
@@ -162,6 +216,14 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 	}
 	transcodeSession := h.tm.GetTranscodeSession(session.ID)
 	if transcodeSession == nil || !transcodeSession.IsRunning() {
+		// A replan can prepare its anchor after the old generation stopped.
+		// The relay registration outlives that session; reuse it while it is
+		// live and still names this candidate.
+		if url, uri, ok := h.recalledVirtualRelayPin(session.ID); ok &&
+			sameVirtualCandidate(file.FilePath, uri) &&
+			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
+			return url, true
+		}
 		return "", false
 	}
 	input := strings.TrimSpace(transcodeSession.Opts().InputPath)
@@ -278,11 +340,29 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 	// clears only the generation it observed, never a concurrent replacement.
 	pin := &pinnedRelayRegistration{}
 	relayConfigured := h.RemoteStreamRelay != nil
+	// A replan prepares a fresh transport for the same session. Recall the
+	// registration the running generation used and, while it is still live and
+	// the same candidate, seed the pin so the restart reuses it instead of
+	// resolving the provider again on the first seek.
+	if relayConfigured {
+		if url, uri, ok := h.recalledVirtualRelayPin(opts.SessionID); ok &&
+			sameVirtualCandidate(file.FilePath, uri) &&
+			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
+			pin.set(url, uri)
+		}
+	}
 	setPinnedRelay := func(res ResolvedVirtualMedia) {
 		if !relayConfigured {
 			return
 		}
 		pin.set(res.URL, res.URI)
+		h.rememberVirtualRelayPin(opts.SessionID, res.URL, res.URI)
+		// Warm the container keyframe index at session start for a copy-video
+		// transport, so the first seek is answered from Cues instead of paying
+		// the first read (and the ffmpeg probe) on the critical path.
+		if !opts.AudioOnly && strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
+			playback.PrewarmCopyKeyframeIndex(res.URL, canonicalPath)
+		}
 	}
 	opts.RefreshInput = func(refreshCtx context.Context) (string, func(), error) {
 		// Reuse the pinned relay only while its registration is live. A pin can
