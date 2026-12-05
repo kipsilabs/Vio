@@ -2,6 +2,7 @@ package virtuallibrary
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -492,6 +493,13 @@ func (s *Service) Refresh(ctx context.Context, virtualPath string) (string, erro
 // driven fallback silently swap a live release.
 var ErrSessionBoundCandidateAbsent = fmt.Errorf("session-bound candidate absent from provider list")
 
+// ErrPinnedCandidateUnavailable reports that the viewer's pinned candidate
+// could not be resolved and candidate rotation was not requested. Callers must
+// answer the selection instead of trying a sibling: every sibling they could
+// resolve is a different release that the selection guards then refuse, so
+// rotating only spends the start budget before failing.
+var ErrPinnedCandidateUnavailable = errors.New("pinned candidate unavailable and rotation was not requested")
+
 // ErrPersistedCandidateTrusted reports that a session-bound pin was absent from
 // the provider's current list, but the request declared the persisted candidate
 // as trusted (the catalog row carries resumable evidence and is still inside the
@@ -800,7 +808,7 @@ func (s *Service) ResolveDetailed(
 	// rotation. Otherwise refuse rather than hand back a different release
 	// under the same session binding.
 	if pinBlocked && !allowSubstitution {
-		return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q is excluded and candidate rotation was not requested", effectiveResultID)
+		return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q is excluded and candidate rotation was not requested: %w", effectiveResultID, ErrPinnedCandidateUnavailable)
 	}
 	// When substitution is refused and the session's pinned release is
 	// resolvable, the candidate actually served must belong to that release. The
@@ -814,8 +822,8 @@ func (s *Service) ResolveDetailed(
 	// allowed the explicit resultID still wins.
 	if !allowSubstitution && sessionReleaseResolvable && effectiveResultID != "" && effectiveResultID != effectivePreferredID {
 		return ResolvedVirtualStream{}, fmt.Errorf(
-			"session-bound virtual candidate %q does not match resolved candidate %q and candidate rotation was not requested",
-			effectivePreferredID, effectiveResultID)
+			"session-bound virtual candidate %q does not match resolved candidate %q and candidate rotation was not requested: %w",
+			effectivePreferredID, effectiveResultID, ErrPinnedCandidateUnavailable)
 	}
 	// A pinned release that is absent from the provider list with no surviving
 	// keeper is a genuinely dead release. With substitution refused the
@@ -963,9 +971,9 @@ func (s *Service) ResolveDetailed(
 	// being tried, not on pinnedRelease.
 	if effectiveResultID != "" && !allowSubstitution && pinTried {
 		if lastErr != nil {
-			return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q failed URL validation and candidate rotation was not requested: %w", effectiveResultID, lastErr)
+			return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q failed URL validation and candidate rotation was not requested: %w", effectiveResultID, errors.Join(ErrPinnedCandidateUnavailable, lastErr))
 		}
-		return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q is unavailable and candidate rotation was not requested", effectiveResultID)
+		return ResolvedVirtualStream{}, fmt.Errorf("pinned virtual candidate %q is unavailable and candidate rotation was not requested: %w", effectiveResultID, ErrPinnedCandidateUnavailable)
 	}
 	for _, c := range ordered {
 		if resolved, ok := tryCandidate(c, false); ok {
