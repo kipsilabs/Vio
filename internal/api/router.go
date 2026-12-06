@@ -1537,41 +1537,24 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 
 	// Create subtitleRepo early — only needs DB, shared with playback handler and subtitle search handler.
+	// Downloads use the same local-or-S3 assets store as the rest of the library.
+	// Requiring S3Public here used to disable subtitle search entirely on a
+	// local-storage deployment even when providers were configured.
 	var subtitleRepo *subtitles.PgRepository
 	var subtitleManager *subtitles.Manager
-	if deps.DB != nil && deps.S3Public != nil {
+	var subtitleBlobs *blobstore.ByteStore
+	if deps.DB != nil {
 		subtitleRepo = subtitles.NewPgRepository(deps.DB, deps.SecretCipher)
-		subtitleManager = subtitles.NewManager(subtitleRepo, blobstore.NewByteStore(blobstore.NewS3(deps.S3Public)))
-
-		// Load provider configs from DB and register enabled providers.
-		providerConfigs, _ := subtitleRepo.ListProviderConfigs(deps.AppContext)
-		for _, cfg := range providerConfigs {
-			if !cfg.Enabled {
-				continue
-			}
-			switch cfg.ProviderName {
-			case "opensubtitles":
-				if cfg.Username == "" || cfg.Password == "" {
-					continue
-				}
-				subtitleManager.RegisterProvider(opensubtitles.New(opensubtitles.Config{
-					Username: cfg.Username,
-					Password: cfg.Password,
-				}))
-			case "subdl":
-				if cfg.APIKey == "" {
-					continue
-				}
-				subtitleManager.RegisterProvider(subdl.New(subdl.Config{APIKey: cfg.APIKey}))
-			case "subsource":
-				if cfg.APIKey == "" {
-					continue
-				}
-				subtitleManager.RegisterProvider(subsource.New(subsource.Config{APIKey: cfg.APIKey}))
-			}
+		subtitleBlobs = blobstore.NewByteStore(deps.Blobs.Assets)
+		if subtitleBlobs == nil && deps.S3Public != nil {
+			subtitleBlobs = blobstore.NewByteStore(blobstore.NewS3(deps.S3Public))
 		}
-	} else if deps.DB != nil {
-		subtitleRepo = subtitles.NewPgRepository(deps.DB, deps.SecretCipher)
+		if subtitleBlobs != nil {
+			subtitleManager = subtitles.NewManager(subtitleRepo, subtitleBlobs)
+			registerSubtitleProviders(deps.AppContext, subtitleRepo, subtitleManager)
+		} else {
+			slog.WarnContext(deps.AppContext, "subtitle search disabled: no asset blob store", "component", "subtitles")
+		}
 	}
 
 	// Notifier that pushes "subtitle ready" events to active sessions when an AI
@@ -2651,7 +2634,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	// Wire the subtitle repo and blob store onto streamHandler so downloaded
 	// subtitles serve from whichever backend stores them.
-	subtitleBlobs := blobstore.NewByteStore(deps.Blobs.Assets)
 	if streamHandler != nil && subtitleRepo != nil && subtitleBlobs != nil {
 		streamHandler.SubtitleRepo = subtitleRepo
 		streamHandler.SubtitleBlobs = subtitleBlobs
@@ -4940,11 +4922,56 @@ func newDiscordNotificationsHandler(deps Dependencies) *handlers.DiscordNotifica
 	return h
 }
 
+// subtitleProviderConfigLister is the part of the subtitle repository the
+// provider registration needs.
+type subtitleProviderConfigLister interface {
+	ListProviderConfigs(context.Context) ([]subtitles.ProviderConfig, error)
+}
+
+// registerSubtitleProviders registers every enabled provider with usable
+// credentials. A configuration read failure is logged rather than silently
+// leaving subtitle search disabled.
+func registerSubtitleProviders(ctx context.Context, lister subtitleProviderConfigLister, manager *subtitles.Manager) {
+	if lister == nil || manager == nil {
+		return
+	}
+	configs, err := lister.ListProviderConfigs(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "subtitle provider configs unavailable", "component", "subtitles", "error", err)
+		return
+	}
+	for _, cfg := range configs {
+		if !cfg.Enabled {
+			continue
+		}
+		switch cfg.ProviderName {
+		case "opensubtitles":
+			if cfg.Username == "" || cfg.Password == "" {
+				continue
+			}
+			manager.RegisterProvider(opensubtitles.New(opensubtitles.Config{
+				Username: cfg.Username,
+				Password: cfg.Password,
+			}))
+		case "subdl":
+			if cfg.APIKey == "" {
+				continue
+			}
+			manager.RegisterProvider(subdl.New(subdl.Config{APIKey: cfg.APIKey}))
+		case "subsource":
+			if cfg.APIKey == "" {
+				continue
+			}
+			manager.RegisterProvider(subsource.New(subsource.Config{APIKey: cfg.APIKey}))
+		}
+	}
+}
+
 // newAdminSubtitleHandler builds the stored-subtitle admin handler. Reading the
 // stored subtitle rows needs only the database, so the pool is wired whenever
 // one exists. The manager stays optional: only byte and metadata changes need
-// subtitle storage, so a deployment without S3 still lists and counts the rows
-// the database holds.
+// subtitle storage, so a deployment without an asset store still lists and
+// counts the rows the database holds.
 func newAdminSubtitleHandler(deps Dependencies, repo *subtitles.PgRepository, manager *subtitles.Manager) *handlers.AdminSubtitleHandler {
 	if repo == nil {
 		return nil
