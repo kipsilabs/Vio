@@ -229,26 +229,31 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 	if !sameVirtualPinnedCandidate(file.FilePath, session.VirtualSourceURI) {
 		return "", false
 	}
-	transcodeSession := h.tm.GetTranscodeSession(session.ID)
-	if transcodeSession == nil || !transcodeSession.IsRunning() {
-		// A replan can prepare its anchor after the old generation stopped.
-		// The relay registration outlives that session; reuse it while it is
-		// live and still names this candidate.
-		if url, uri, ok := h.recalledVirtualRelayPin(session.ID); ok &&
-			(sameVirtualPinnedCandidate(file.FilePath, uri) || sameVirtualPinnedCandidate(session.VirtualSourceURI, uri)) &&
-			h.pinnedRelayStatus(url) == remotestream.RegistrationLive {
-			return url, true
+	// A running generation does not necessarily expose the relay URL it reads:
+	// a virtual local transport keeps the provider-neutral URI in its stored
+	// opts and receives the pinned relay URL through RefreshInput, so the
+	// remembered registration is the only handle on the live bytes. Check the
+	// stored input first, then fall back to the remembered pin under the same
+	// candidate and liveness gates.
+	if transcodeSession := h.tm.GetTranscodeSession(session.ID); transcodeSession != nil && transcodeSession.IsRunning() {
+		if input := strings.TrimSpace(transcodeSession.Opts().InputPath); input != "" &&
+			!strings.HasPrefix(strings.ToLower(input), virtualPlaybackPrefix) &&
+			h.pinnedRelayStatus(input) == remotestream.RegistrationLive {
+			return input, true
 		}
+	}
+	// The relay registration outlives the generation that registered it: a
+	// replan can prepare its anchor while the old generation still runs (and,
+	// for a virtual source, while that generation stores only the virtual
+	// URI). Reuse the remembered pin while it is live and still names this
+	// candidate.
+	url, uri, ok := h.recalledVirtualRelayPin(session.ID)
+	if !ok ||
+		(!sameVirtualPinnedCandidate(file.FilePath, uri) && !sameVirtualPinnedCandidate(session.VirtualSourceURI, uri)) ||
+		h.pinnedRelayStatus(url) != remotestream.RegistrationLive {
 		return "", false
 	}
-	input := strings.TrimSpace(transcodeSession.Opts().InputPath)
-	if input == "" || strings.HasPrefix(strings.ToLower(input), virtualPlaybackPrefix) {
-		return "", false
-	}
-	if h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
-		return "", false
-	}
-	return input, true
+	return url, true
 }
 
 // pinnedRelayStatus reports the live state of a pinned relay registration. It
