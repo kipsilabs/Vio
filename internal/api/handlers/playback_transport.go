@@ -50,7 +50,13 @@ func (h *PlaybackHandler) startLocalPlaybackTransport(ctx context.Context, opts 
 	// Tone-map hardware/software selection and retries are owned by the v3
 	// planner (softwareToneMapRetryOptsV3) and the compat recipe resolver; this
 	// primitive starts exactly the executor it was given.
-	return h.startLocalPlaybackTransportOnce(ctx, opts)
+	session, err := h.startLocalPlaybackTransportOnce(ctx, opts)
+	if err == nil && session != nil {
+		// Every local copy-video start, however its input was resolved, warms
+		// the container keyframe index for the first seek.
+		h.warmVirtualCopySeekIndex(ctx, opts, session)
+	}
+	return session, err
 }
 
 func (h *PlaybackHandler) startTranscodeSession(ctx context.Context, opts playback.TranscodeOpts) (*playback.TranscodeSession, error) {
@@ -150,6 +156,78 @@ func (p *pinnedRelayRegistration) clearIfVersion(version uint64) bool {
 // live. An expired, evicted, or auth-rejected registration falls back to the
 // resolve, which mints a fresh token. The probe itself is read-only, so sharing
 // the running generation's registration is safe.
+// virtualRelayPinV3 is the relay registration a session's transport last
+// resolved, kept so a later replan can reuse it while it is still live.
+type virtualRelayPinV3 struct {
+	url string
+	uri string
+	at  time.Time
+}
+
+const (
+	virtualRelayPinMax = 1024
+	virtualRelayPinTTL = 30 * time.Minute
+)
+
+// rememberVirtualRelayPin records the live relay registration resolved for a
+// session's transport. The relay token is short-lived; the registration status
+// is re-checked before any reuse.
+func (h *PlaybackHandler) rememberVirtualRelayPin(sessionID, url, uri string) {
+	if h == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(url) == "" {
+		return
+	}
+	h.virtualRelayPinsMu.Lock()
+	defer h.virtualRelayPinsMu.Unlock()
+	if h.virtualRelayPins == nil {
+		h.virtualRelayPins = make(map[string]virtualRelayPinV3)
+	}
+	if len(h.virtualRelayPins) >= virtualRelayPinMax {
+		var oldestKey string
+		var oldest time.Time
+		for key, entry := range h.virtualRelayPins {
+			if oldestKey == "" || entry.at.Before(oldest) {
+				oldestKey, oldest = key, entry.at
+			}
+		}
+		delete(h.virtualRelayPins, oldestKey)
+	}
+	h.virtualRelayPins[sessionID] = virtualRelayPinV3{url: url, uri: uri, at: time.Now()}
+}
+
+// recalledVirtualRelayPin returns a session's remembered relay registration
+// without checking liveness; callers gate reuse on pinnedRelayStatus.
+func (h *PlaybackHandler) recalledVirtualRelayPin(sessionID string) (string, string, bool) {
+	if h == nil || strings.TrimSpace(sessionID) == "" {
+		return "", "", false
+	}
+	h.virtualRelayPinsMu.Lock()
+	defer h.virtualRelayPinsMu.Unlock()
+	entry, ok := h.virtualRelayPins[sessionID]
+	if !ok || time.Since(entry.at) > virtualRelayPinTTL {
+		delete(h.virtualRelayPins, sessionID)
+		return "", "", false
+	}
+	return entry.url, entry.uri, true
+}
+
+// sameVirtualPinnedCandidate reports whether two virtual paths name the same
+// concrete candidate for a session's pinned transport: byte-identical, or the
+// same provider result id. The provider-neutral path form can differ between a
+// catalog row (external-id form) and the plan's session URI (content-id form),
+// so the stricter profile-scope check would reject the session's own live
+// transport. The result id remains the concrete per-listing identity, and a
+// renumbered binding still fails it. This comparison is safe to keep
+// result-id-only because it only gates a pin remembered for one session, which
+// serves one file; the process-wide keyframe index includes the media file row
+// as well (see virtualKeyframeIndexIdentity).
+func sameVirtualPinnedCandidate(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return true
+	}
+	aID, bID := virtualResultCandidateID(a), virtualResultCandidateID(b)
+	return aID != "" && aID == bID
+}
+
 func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, file *models.MediaFile) (string, bool) {
 	if h == nil || h.RemoteStreamRelay == nil || h.tm == nil || session == nil || file == nil {
 		return "", false
@@ -157,21 +235,34 @@ func (h *PlaybackHandler) livePinnedAnchorInputV3(session *playback.Session, fil
 	if !isVirtualPlaybackFile(file) {
 		return "", false
 	}
-	if !sameVirtualCandidate(file.FilePath, session.VirtualSourceURI) {
+	if !sameVirtualPinnedCandidate(file.FilePath, session.VirtualSourceURI) {
 		return "", false
 	}
-	transcodeSession := h.tm.GetTranscodeSession(session.ID)
-	if transcodeSession == nil || !transcodeSession.IsRunning() {
+	// A running generation does not necessarily expose the relay URL it reads:
+	// a virtual local transport keeps the provider-neutral URI in its stored
+	// opts and receives the pinned relay URL through RefreshInput, so the
+	// remembered registration is the only handle on the live bytes. Check the
+	// stored input first, then fall back to the remembered pin under the same
+	// candidate and liveness gates.
+	if transcodeSession := h.tm.GetTranscodeSession(session.ID); transcodeSession != nil && transcodeSession.IsRunning() {
+		if input := strings.TrimSpace(transcodeSession.Opts().InputPath); input != "" &&
+			!strings.HasPrefix(strings.ToLower(input), virtualPlaybackPrefix) &&
+			h.pinnedRelayStatus(input) == remotestream.RegistrationLive {
+			return input, true
+		}
+	}
+	// The relay registration outlives the generation that registered it: a
+	// replan can prepare its anchor while the old generation still runs (and,
+	// for a virtual source, while that generation stores only the virtual
+	// URI). Reuse the remembered pin while it is live and still names this
+	// candidate.
+	url, uri, ok := h.recalledVirtualRelayPin(session.ID)
+	if !ok ||
+		(!sameVirtualPinnedCandidate(file.FilePath, uri) && !sameVirtualPinnedCandidate(session.VirtualSourceURI, uri)) ||
+		h.pinnedRelayStatus(url) != remotestream.RegistrationLive {
 		return "", false
 	}
-	input := strings.TrimSpace(transcodeSession.Opts().InputPath)
-	if input == "" || strings.HasPrefix(strings.ToLower(input), virtualPlaybackPrefix) {
-		return "", false
-	}
-	if h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
-		return "", false
-	}
-	return input, true
+	return url, true
 }
 
 // pinnedRelayStatus reports the live state of a pinned relay registration. It
@@ -189,6 +280,81 @@ func (h *PlaybackHandler) pinnedRelayStatus(relayURL string) remotestream.Regist
 		return remotestream.RegistrationAbsent
 	}
 	return h.RemoteStreamRelay.RegistrationStatus(relayURL)
+}
+
+// virtualKeyframeIndexIdentity names the container bytes a virtual source
+// reads for keyframe-index caching. The media file row plus the concrete
+// provider result id identify one listing: the neutral path form can differ
+// between a catalog row (external-id form) and the plan's session URI
+// (content-id form), so the raw path would miss the warm entry, while the file
+// row keeps two titles that happen to share a provider id from sharing a
+// global index.
+func virtualKeyframeIndexIdentity(fileID int, uri string) string {
+	uri = strings.TrimSpace(uri)
+	if id := virtualResultCandidateID(uri); id != "" {
+		if fileID > 0 {
+			return fmt.Sprintf("%d|result:%s", fileID, id)
+		}
+		return "result:" + id
+	}
+	return uri
+}
+
+// warmVirtualCopySeekIndex prewarms the container keyframe index and remembers
+// the live relay registration for a copy-video transport whose input was
+// already resolved before startLocalPlaybackTransportOnce ran. Such a start
+// bypasses ensureVirtualRelay, which is otherwise the only place the pin and
+// the prewarm are recorded, leaving the first seek to read Cues through the
+// provider one range request at a time.
+func (h *PlaybackHandler) warmVirtualCopySeekIndex(ctx context.Context, opts playback.TranscodeOpts, started *playback.TranscodeSession) {
+	if h == nil || opts.AudioOnly || !strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
+		return
+	}
+	canonical := strings.TrimSpace(opts.CanonicalInputPath)
+	input := strings.TrimSpace(opts.InputPath)
+	if started != nil {
+		// The started transport owns the input ffmpeg actually reads: for a
+		// virtual source that is the loopback relay registration, and the
+		// virtual URI lives in the canonical path. Read them back rather than
+		// guessing the form the caller passed in.
+		stored := started.Opts()
+		if canonical == "" {
+			canonical = strings.TrimSpace(stored.CanonicalInputPath)
+		}
+		if storedInput := strings.TrimSpace(stored.InputPath); storedInput != "" {
+			input = storedInput
+		}
+	}
+	if canonical == "" && h.sessionMgr != nil {
+		if session, err := h.sessionMgr.GetSession(opts.SessionID); err == nil && session != nil {
+			canonical = strings.TrimSpace(session.VirtualSourceURI)
+		}
+	}
+	status := h.pinnedRelayStatus(input)
+	slog.InfoContext(ctx, "copy keyframe index warm decision", "component", "api",
+		"session_id", opts.SessionID,
+		"canonical", canonical,
+		"input_host", virtualURLHost(input),
+		"relay_status", status,
+	)
+	if !strings.HasPrefix(strings.ToLower(canonical), virtualPlaybackPrefix) {
+		return
+	}
+	if input == "" || status != remotestream.RegistrationLive {
+		return
+	}
+	h.rememberVirtualRelayPin(opts.SessionID, input, canonical)
+	playback.PrewarmCopyKeyframeIndex(input, virtualKeyframeIndexIdentity(opts.MediaFileID, canonical))
+}
+
+// virtualURLHost reduces a resolved input to its scheme host for logging; a
+// relay URL carries a capability token that must not reach the log.
+func virtualURLHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
 }
 
 func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, opts playback.TranscodeOpts) (*playback.TranscodeSession, error) {
@@ -283,6 +449,17 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 			return
 		}
 		pin.set(res.URL, res.URI)
+		pinURI := strings.TrimSpace(sessionVirtualURI)
+		if pinURI == "" {
+			pinURI = res.URI
+		}
+		h.rememberVirtualRelayPin(opts.SessionID, res.URL, pinURI)
+		// Warm the container keyframe index at session start for a copy-video
+		// transport, so the first seek is answered from Cues instead of paying
+		// the first read (and the ffmpeg probe) on the critical path.
+		if !opts.AudioOnly && strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
+			playback.PrewarmCopyKeyframeIndex(res.URL, virtualKeyframeIndexIdentity(file.ID, canonicalPath))
+		}
 	}
 	opts.RefreshInput = func(refreshCtx context.Context) (string, func(), error) {
 		// Reuse the pinned relay only while its registration is live. A pin can
@@ -299,6 +476,8 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		if trimmed := strings.TrimSpace(pinnedURL); trimmed != "" {
 			switch h.pinnedRelayStatus(trimmed) {
 			case remotestream.RegistrationLive:
+				// This transport registered the pin itself; its own cleanup
+				// already owns the reference, so reuse hands back no new one.
 				slog.InfoContext(refreshCtx, "virtual transport restart reused the pinned relay without a provider call",
 					"component", "api", "session_anchor", canonicalPath,
 					"status", "reused", "virtual_uri", pinnedURI)

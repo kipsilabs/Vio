@@ -2186,6 +2186,12 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		// of feeding the client a stall for a minute.
 		firstOutputMinBytes := 0
 		if isVirtualPlaybackFile(file) && !file.IsAudioOnly() {
+			// Warm the container keyframe index off the response path. The
+			// first seek reanchors this same live transport, and without the
+			// warm it reads Cues through the provider one small range request
+			// at a time (~1.5 s) before it can answer. Repeats are cheap: the
+			// index cache and its singleflight coalesce them.
+			playback.PrewarmCopyKeyframeIndex(inputPath, virtualKeyframeIndexIdentity(file.ID, file.FilePath))
 			firstOutputMinBytes = playback.RemuxFirstMediaPrefixBytes
 		}
 		serveRemux := func() error {
