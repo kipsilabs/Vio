@@ -316,24 +316,9 @@ func (s *Scanner) SetEbookEnrichmentQueue(queue EbookEnrichmentQueue) {
 // libraries by ScanPodcastFolder; both bypass the per-file movie/TV
 // pipeline entirely.
 func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
-	if roots, hasVirtual := filesystemRoots(folder.Paths); hasVirtual {
-		if len(roots) == 0 {
-			// A virtual-only library is served by the virtual catalog: there is
-			// no filesystem root to walk, and probing virtual:// as a mount is
-			// what raised the false dead-root warning. Clear any stale warning
-			// left by an earlier scan and leave the catalog to that pipeline.
-			if s.folderRepo != nil {
-				if err := s.folderRepo.ClearScanWarning(ctx, folder.ID); err != nil {
-					return nil, err
-				}
-			}
-			return &ScanResult{}, nil
-		}
-		// A mixed library scans and reconciles only its filesystem roots;
-		// virtual roots are not walked, probed, or counted as mounts.
-		clone := *folder
-		clone.Paths = roots
-		folder = &clone
+	folder, virtualOnly := filesystemScanFolder(folder)
+	if virtualOnly {
+		return s.skipVirtualOnlyFolder(ctx, folder)
 	}
 	watchCtx, stopWatch := s.watchFolderContext(ctx, folder.ID)
 	defer stopWatch()
@@ -2241,6 +2226,34 @@ func mergeCleanupResult(dst *ScanResult, src *ScanResult, priorErrors int) {
 // configured path: a child mount (/media/drive under /media) is dropped by
 // compactScanRoots for traversal, but can die independently and its files
 // must still be protected from deletion.
+// filesystemScanFolder drops virtual roots from a folder's configured paths.
+// It reports virtualOnly when no filesystem root remains: such a library is
+// served by the virtual catalog and has nothing to walk.
+func filesystemScanFolder(folder *models.MediaFolder) (*models.MediaFolder, bool) {
+	roots, hasVirtual := filesystemRoots(folder.Paths)
+	if !hasVirtual {
+		return folder, false
+	}
+	if len(roots) == 0 {
+		return folder, true
+	}
+	clone := *folder
+	clone.Paths = roots
+	return &clone, false
+}
+
+// skipVirtualOnlyFolder clears a scan warning left by a run that probed the
+// virtual root as a dead mount, and reports an empty scan without touching the
+// catalog.
+func (s *Scanner) skipVirtualOnlyFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
+	if s.folderRepo != nil {
+		if err := s.folderRepo.ClearScanWarning(ctx, folder.ID); err != nil {
+			return nil, err
+		}
+	}
+	return &ScanResult{}, nil
+}
+
 // filesystemRoots splits configured roots into filesystem roots and reports
 // whether any virtual catalog root was present. A virtual:// root is served by
 // the virtual library pipeline: it has no mount to probe, walk, or protect.
