@@ -334,6 +334,17 @@ func TestRequestAutoSkips(t *testing.T) {
 	}
 }
 
+func TestRequestAutoSkipsVirtualMedia(t *testing.T) {
+	f := newFixture(t, subtitles.Timing{}, settingsMap{}, "")
+	f.svc.files = fakeFiles{file: &models.MediaFile{ID: 9, FilePath: "virtual://movie/tt1?result=x"}}
+	if job, err := f.svc.Request(context.Background(), 5, TriggerAuto, nil); job != nil || err != nil {
+		t.Fatalf("virtual auto sync: %v %v", job, err)
+	}
+	if len(f.jobs.jobs) != 0 {
+		t.Fatalf("created %d jobs, want none", len(f.jobs.jobs))
+	}
+}
+
 // stalledNotifier stands for a player connection that does not take writes
 // until released.
 type stalledNotifier struct{ release chan struct{} }

@@ -25,7 +25,6 @@ import {
   searchSubtitles,
   detectSubtitleLanguage,
   useDownloadSubtitle,
-  useDownloadedSubtitles,
   useSubtitleProviderStatus,
   useUploadSubtitle,
 } from "@/hooks/queries/subtitles";
@@ -89,7 +88,6 @@ export default function SubtitleSearchDialog({
   const t = useT();
   const downloadSubtitleMutation = useDownloadSubtitle();
   const uploadSubtitleMutation = useUploadSubtitle();
-  const downloadedQuery = useDownloadedSubtitles(open ? version?.file_id : undefined);
   const providerStatusQuery = useSubtitleProviderStatus();
   // Fail open: only an explicit `enabled: false` hides online search.
   const onlineSearchEnabled = providerStatusQuery.data?.enabled !== false;
@@ -195,14 +193,13 @@ export default function SubtitleSearchDialog({
           score: result.score,
           hearing_impaired: result.hearing_impaired,
         });
-        await downloadedQuery.refetch();
       } catch {
         // Error is surfaced by the mutation toast.
       } finally {
         setDownloadingKey(null);
       }
     },
-    [downloadSubtitleMutation, downloadedQuery, version],
+    [downloadSubtitleMutation, version],
   );
 
   const handleUpload = useCallback(
@@ -229,9 +226,9 @@ export default function SubtitleSearchDialog({
     [],
   );
 
-  const handleUploadSuccess = useCallback(async () => {
-    await downloadedQuery.refetch();
-  }, [downloadedQuery]);
+  const handleUploadSuccess = useCallback(() => {
+    // The upload mutation invalidates the downloaded list for this file.
+  }, []);
 
   const versionLabel = version ? buildQualitySummary(version) : "";
   const hearingImpairedLabel = t("web.detail.mediaInfo.hearingImpairedShort");

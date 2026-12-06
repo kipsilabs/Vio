@@ -27,6 +27,13 @@ const SettingAutoSync = "subtitles.auto_sync"
 // mostly waits on ffmpeg, here or on a node.
 const concurrentJobs = 2
 
+// isVirtualMediaFile reports a provider-backed row. Its file_path is a
+// virtual:// handle, so the local audio sampler cannot open it; auto-sync
+// leaves these rows alone and the stored subtitle stays usable unaligned.
+func isVirtualMediaFile(file *models.MediaFile) bool {
+	return file != nil && (strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
+}
+
 // ErrUnsupportedFormat reports a subtitle format sync cannot retime.
 var ErrUnsupportedFormat = errors.New("subtitle format cannot be synced")
 
@@ -183,6 +190,17 @@ func (s *Service) Request(ctx context.Context, subtitleID int, trigger string, r
 		if !sub.Timing.IsIdentity() {
 			return nil, nil
 		}
+		if s.files != nil {
+			file, err := s.files.GetByID(ctx, sub.MediaFileID)
+			if err != nil {
+				return nil, err
+			}
+			if isVirtualMediaFile(file) {
+				slog.InfoContext(ctx, "subtitle auto-sync skipped for a virtual source", "component", "subsync",
+					"subtitle_id", sub.ID, "media_file_id", sub.MediaFileID)
+				return nil, nil
+			}
+		}
 		done, err := s.jobs.HasJob(ctx, sub.ID)
 		if err != nil || done {
 			return nil, err
@@ -214,6 +232,17 @@ func (s *Service) RequestExternal(ctx context.Context, mediaFileID int, sidecar 
 	}
 	if trigger == TriggerAuto && !s.AutoSyncEnabled(ctx) {
 		return nil, nil
+	}
+	if trigger == TriggerAuto && s.files != nil {
+		file, err := s.files.GetByID(ctx, mediaFileID)
+		if err != nil {
+			return nil, err
+		}
+		if isVirtualMediaFile(file) {
+			slog.InfoContext(ctx, "subtitle auto-sync skipped for a virtual source", "component", "subsync",
+				"media_file_id", mediaFileID)
+			return nil, nil
+		}
 	}
 	if s.external == nil {
 		return nil, errors.New("sidecar subtitle timing is not configured")
