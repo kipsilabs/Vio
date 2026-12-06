@@ -79,15 +79,21 @@ func TestLivePinnedAnchorInputFallsBackToRememberedRelayWhenRunningInputIsVirtua
 // prewarm and the seek's lookup: two spellings of the same concrete pick must
 // share one index, while a different pick (or a local path) stays distinct.
 func TestVirtualKeyframeIndexIdentity(t *testing.T) {
-	a := virtualKeyframeIndexIdentity("virtual://series/tt32766897/1/7?result=abc")
-	b := virtualKeyframeIndexIdentity("virtual://series/tmdb/259140/1/7?profile=1080p&result=abc")
+	// One file row spelled two ways must share a single warmed index.
+	a := virtualKeyframeIndexIdentity(7, "virtual://series/tt32766897/1/7?result=abc")
+	b := virtualKeyframeIndexIdentity(7, "virtual://series/tmdb/259140/1/7?profile=1080p&result=abc")
 	if a == "" || a != b {
 		t.Fatalf("identities differ for one pick: %q vs %q", a, b)
 	}
-	if other := virtualKeyframeIndexIdentity("virtual://series/tt32766897/1/7?result=def"); other == a {
+	// A renumbered listing for the same row stays distinct.
+	if other := virtualKeyframeIndexIdentity(7, "virtual://series/tt32766897/1/7?result=def"); other == a {
 		t.Fatalf("different picks share identity %q", other)
 	}
-	if local := virtualKeyframeIndexIdentity("/media/movie.mkv"); local != "/media/movie.mkv" {
+	// A provider id reused by another row must not share its global index.
+	if otherRow := virtualKeyframeIndexIdentity(8, "virtual://series/tt32766897/1/7?result=abc"); otherRow == a {
+		t.Fatalf("different media rows share identity %q despite the same provider id", otherRow)
+	}
+	if local := virtualKeyframeIndexIdentity(0, "/media/movie.mkv"); local != "/media/movie.mkv" {
 		t.Fatalf("local path identity = %q", local)
 	}
 }

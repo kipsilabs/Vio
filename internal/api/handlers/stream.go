@@ -2191,14 +2191,8 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 			// warm it reads Cues through the provider one small range request
 			// at a time (~1.5 s) before it can answer. Repeats are cheap: the
 			// index cache and its singleflight coalesce them.
-			playback.PrewarmCopyKeyframeIndex(inputPath, virtualKeyframeIndexIdentity(file.FilePath))
+			playback.PrewarmCopyKeyframeIndex(inputPath, virtualKeyframeIndexIdentity(file.ID, file.FilePath))
 			firstOutputMinBytes = playback.RemuxFirstMediaPrefixBytes
-			if seekSeconds > 0 {
-				// A seek reanchors on the same live transport; the full start
-				// prefix only delays the response by the provider's delivery
-				// time for those bytes.
-				firstOutputMinBytes = playback.RemuxSeekFirstMediaPrefixBytes
-			}
 		}
 		serveRemux := func() error {
 			// The remux writes through the raw writer; wrap it to observe how

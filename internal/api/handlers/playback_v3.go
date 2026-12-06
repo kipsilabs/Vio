@@ -5526,7 +5526,7 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 				// helper refuses an exact keyframe hit (the probe must observe
 				// the pre-roll packet) and every read or parse failure, so the
 				// proven probe path below is unchanged for those cases.
-				if origin, segment, ok := playback.CopySeekAnchorFromKeyframeIndex(probeCtx, anchorInput, virtualKeyframeIndexIdentity(sourceIdentity), requested, playback.DefaultSegmentDuration); ok {
+				if origin, segment, ok := playback.CopySeekAnchorFromKeyframeIndex(probeCtx, anchorInput, virtualKeyframeIndexIdentity(file.ID, sourceIdentity), requested, playback.DefaultSegmentDuration); ok {
 					slog.InfoContext(ctx, "copy seek anchor served from the container keyframe index without a probe",
 						logComponentKey, playbackLogValueV3,
 						"playback_session_id", session.ID,

@@ -599,10 +599,6 @@ type PlaybackHandler struct {
 	// RemoteStreamRelay. It lets tests exercise absent, expired, evicted, and
 	// upstream-rejected pins without reaching into relay internals.
 	RelayRegistrationStatus func(relayURL string) remotestream.RegistrationStatus
-	// RetainRelayRegistration takes one more reference to a live relay
-	// registration so a replan that adopts it outlives the outgoing
-	// generation's release. Nil uses the configured relay.
-	RetainRelayRegistration func(relayURL string) (func(), bool)
 	// AllowInsecureVirtual reports whether the owning plugin installation has
 	// explicitly enabled allow_insecure_http for HTTP manifests on
 	// private/local provider hosts.
