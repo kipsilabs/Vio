@@ -5368,7 +5368,9 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 			// virtual file that is the provider-neutral URI, identical across
 			// concurrent starts even though each start pins its own relay URL.
 			// Cache and singleflight key on it so identical probes coalesce
-			// and survive across requests.
+			// and survive across requests. The container-index cache below
+			// normalizes it by the concrete result id, so the catalog row and
+			// the plan's session URI share one warmed index.
 			sourceIdentity := file.FilePath
 			ffmpegPath := h.playbackConfig().FFmpegPath
 			// A prior probe may already have proven this position's keyframe.
@@ -5524,7 +5526,7 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 				// helper refuses an exact keyframe hit (the probe must observe
 				// the pre-roll packet) and every read or parse failure, so the
 				// proven probe path below is unchanged for those cases.
-				if origin, segment, ok := playback.CopySeekAnchorFromKeyframeIndex(probeCtx, anchorInput, sourceIdentity, requested, playback.DefaultSegmentDuration); ok {
+				if origin, segment, ok := playback.CopySeekAnchorFromKeyframeIndex(probeCtx, anchorInput, virtualKeyframeIndexIdentity(sourceIdentity), requested, playback.DefaultSegmentDuration); ok {
 					slog.InfoContext(ctx, "copy seek anchor served from the container keyframe index without a probe",
 						logComponentKey, playbackLogValueV3,
 						"playback_session_id", session.ID,

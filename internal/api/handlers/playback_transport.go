@@ -290,6 +290,46 @@ func (h *PlaybackHandler) pinnedRelayStatus(relayURL string) remotestream.Regist
 	return h.RemoteStreamRelay.RegistrationStatus(relayURL)
 }
 
+// virtualKeyframeIndexIdentity names the container bytes a virtual source
+// reads for keyframe-index caching. The concrete provider result id is the
+// per-listing identity; the neutral path form can differ between a catalog row
+// (external-id form) and the plan's session URI (content-id form), so keying by
+// the raw path would miss the index the session start already warmed.
+func virtualKeyframeIndexIdentity(uri string) string {
+	uri = strings.TrimSpace(uri)
+	if id := virtualResultCandidateID(uri); id != "" {
+		return "result:" + id
+	}
+	return uri
+}
+
+// warmVirtualCopySeekIndex prewarms the container keyframe index and remembers
+// the live relay registration for a copy-video transport whose input was
+// already resolved before startLocalPlaybackTransportOnce ran. Such a start
+// bypasses ensureVirtualRelay, which is otherwise the only place the pin and
+// the prewarm are recorded, leaving the first seek to read Cues through the
+// provider one range request at a time.
+func (h *PlaybackHandler) warmVirtualCopySeekIndex(opts playback.TranscodeOpts) {
+	if h == nil || opts.AudioOnly || !strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
+		return
+	}
+	input := strings.TrimSpace(opts.InputPath)
+	if input == "" || h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
+		return
+	}
+	canonical := strings.TrimSpace(opts.CanonicalInputPath)
+	if canonical == "" && h.sessionMgr != nil {
+		if session, err := h.sessionMgr.GetSession(opts.SessionID); err == nil && session != nil {
+			canonical = strings.TrimSpace(session.VirtualSourceURI)
+		}
+	}
+	if !strings.HasPrefix(strings.ToLower(canonical), virtualPlaybackPrefix) {
+		return
+	}
+	h.rememberVirtualRelayPin(opts.SessionID, input, canonical)
+	playback.PrewarmCopyKeyframeIndex(input, virtualKeyframeIndexIdentity(canonical))
+}
+
 func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, opts playback.TranscodeOpts) (*playback.TranscodeSession, error) {
 	// Repeated input demux failures stamp the virtual candidate known-bad; the
 	// manager owns the callback so every local start (fresh or reconstructed)
@@ -301,7 +341,11 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		opts.OnSourceRejected = h.tm.OnSourceRejected
 	}
 	if !strings.HasPrefix(strings.ToLower(opts.InputPath), virtualPlaybackPrefix) {
-		return h.startTranscodeSession(context.WithoutCancel(ctx), opts)
+		session, err := h.startTranscodeSession(context.WithoutCancel(ctx), opts)
+		if err == nil && session != nil {
+			h.warmVirtualCopySeekIndex(opts)
+		}
+		return session, err
 	}
 	// The catalog candidate can be replaced while playback is starting. Do not
 	// make a just-selected virtual row a second hard dependency; the canonical
@@ -409,7 +453,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		// transport, so the first seek is answered from Cues instead of paying
 		// the first read (and the ffmpeg probe) on the critical path.
 		if !opts.AudioOnly && strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
-			playback.PrewarmCopyKeyframeIndex(res.URL, canonicalPath)
+			playback.PrewarmCopyKeyframeIndex(res.URL, virtualKeyframeIndexIdentity(canonicalPath))
 		}
 	}
 	opts.RefreshInput = func(refreshCtx context.Context) (string, func(), error) {

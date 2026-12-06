@@ -74,3 +74,54 @@ func TestLivePinnedAnchorInputFallsBackToRememberedRelayWhenRunningInputIsVirtua
 		t.Fatalf("live anchor input = %q ok=%t, want the remembered relay %q", got, ok, relayURL)
 	}
 }
+
+// TestVirtualKeyframeIndexIdentity pins the cache key shared by the start's
+// prewarm and the seek's lookup: two spellings of the same concrete pick must
+// share one index, while a different pick (or a local path) stays distinct.
+func TestVirtualKeyframeIndexIdentity(t *testing.T) {
+	a := virtualKeyframeIndexIdentity("virtual://series/tt32766897/1/7?result=abc")
+	b := virtualKeyframeIndexIdentity("virtual://series/tmdb/259140/1/7?profile=1080p&result=abc")
+	if a == "" || a != b {
+		t.Fatalf("identities differ for one pick: %q vs %q", a, b)
+	}
+	if other := virtualKeyframeIndexIdentity("virtual://series/tt32766897/1/7?result=def"); other == a {
+		t.Fatalf("different picks share identity %q", other)
+	}
+	if local := virtualKeyframeIndexIdentity("/media/movie.mkv"); local != "/media/movie.mkv" {
+		t.Fatalf("local path identity = %q", local)
+	}
+}
+
+// TestWarmVirtualCopySeekIndex pins the start-time hook for a transport whose
+// input was already resolved: the live registration is remembered under the
+// session's virtual identity so the first seek can reuse it.
+func TestWarmVirtualCopySeekIndex(t *testing.T) {
+	relay := remotestream.NewRelay()
+	t.Cleanup(func() { _ = relay.Close(context.Background()) })
+	const relayURL = "http://127.0.0.1:1/source/token/stream"
+	h := &PlaybackHandler{
+		RemoteStreamRelay: relay,
+		RelayRegistrationStatus: func(url string) remotestream.RegistrationStatus {
+			if url == relayURL {
+				return remotestream.RegistrationLive
+			}
+			return remotestream.RegistrationAbsent
+		},
+	}
+	canonical := "virtual://series/tmdb/259140/1/7?result=warmhook9f3c1"
+	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
+		InputPath: relayURL, SessionID: "session-warm", TargetCodecVideo: "copy", CanonicalInputPath: canonical,
+	})
+	url, uri, ok := h.recalledVirtualRelayPin("session-warm")
+	if !ok || url != relayURL || uri != canonical {
+		t.Fatalf("pin = %q %q ok=%t, want the live registration and canonical identity", url, uri, ok)
+	}
+
+	// A transcode is not a copy-video transport; it must not warm or pin.
+	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
+		InputPath: relayURL, SessionID: "session-transcode", TargetCodecVideo: "libx264", CanonicalInputPath: canonical,
+	})
+	if _, _, ok := h.recalledVirtualRelayPin("session-transcode"); ok {
+		t.Fatal("warmed a transcode transport")
+	}
+}
