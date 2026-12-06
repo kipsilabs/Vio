@@ -146,10 +146,12 @@ export async function detectSubtitleLanguage(
 }
 
 export function useDownloadedSubtitles(mediaFileId: number | undefined) {
+  const validId =
+    typeof mediaFileId === "number" && Number.isFinite(mediaFileId) ? mediaFileId : undefined;
   return useQuery({
-    queryKey: mediaFileId != null ? subtitleKeys.downloaded(mediaFileId) : subtitleKeys.all,
-    queryFn: () => fetchDownloadedSubtitles(mediaFileId!),
-    enabled: mediaFileId != null,
+    queryKey: validId != null ? subtitleKeys.downloaded(validId) : subtitleKeys.all,
+    queryFn: () => fetchDownloadedSubtitles(validId!),
+    enabled: validId != null,
   });
 }
 
