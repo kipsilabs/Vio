@@ -316,6 +316,25 @@ func (s *Scanner) SetEbookEnrichmentQueue(queue EbookEnrichmentQueue) {
 // libraries by ScanPodcastFolder; both bypass the per-file movie/TV
 // pipeline entirely.
 func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
+	if roots, hasVirtual := filesystemRoots(folder.Paths); hasVirtual {
+		if len(roots) == 0 {
+			// A virtual-only library is served by the virtual catalog: there is
+			// no filesystem root to walk, and probing virtual:// as a mount is
+			// what raised the false dead-root warning. Clear any stale warning
+			// left by an earlier scan and leave the catalog to that pipeline.
+			if s.folderRepo != nil {
+				if err := s.folderRepo.ClearScanWarning(ctx, folder.ID); err != nil {
+					return nil, err
+				}
+			}
+			return &ScanResult{}, nil
+		}
+		// A mixed library scans and reconciles only its filesystem roots;
+		// virtual roots are not walked, probed, or counted as mounts.
+		clone := *folder
+		clone.Paths = roots
+		folder = &clone
+	}
 	watchCtx, stopWatch := s.watchFolderContext(ctx, folder.ID)
 	defer stopWatch()
 
@@ -361,6 +380,10 @@ func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*
 // folder's roots. A podcast library scans the whole show folder that holds
 // the subtree (see scanPodcastSubtree).
 func (s *Scanner) ScanSubtree(ctx context.Context, folder *models.MediaFolder, subtreePath string) (*ScanResult, error) {
+	if rootcheck.IsVirtualRoot(subtreePath) {
+		// A virtual subtree is catalog-backed; there is no filesystem walk.
+		return &ScanResult{}, nil
+	}
 	cleanSubtree := filepath.Clean(subtreePath)
 	if err := requirePathInLibrary(cleanSubtree, folder); err != nil {
 		return nil, err
@@ -1717,7 +1740,10 @@ func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configure
 // destructive cleanup right now: probe-unreachable roots plus suspect-empty
 // ones. Callers must pass a folder whose Paths is the full configured list.
 func (s *Scanner) protectedConfiguredRoots(ctx context.Context, folder *models.MediaFolder) ([]string, error) {
-	configuredRoots := cleanScanRoots(folder.Paths)
+	configuredRoots, _ := filesystemRoots(cleanScanRoots(folder.Paths))
+	if len(configuredRoots) == 0 {
+		return nil, nil
+	}
 	unreachableRoots := probeUnreachableRoots(ctx, folder.ID, configuredRoots)
 	suspectRoots, err := s.suspectEmptyRoots(ctx, folder.ID, configuredRoots, unreachableRoots)
 	if err != nil {
@@ -2215,6 +2241,22 @@ func mergeCleanupResult(dst *ScanResult, src *ScanResult, priorErrors int) {
 // configured path: a child mount (/media/drive under /media) is dropped by
 // compactScanRoots for traversal, but can die independently and its files
 // must still be protected from deletion.
+// filesystemRoots splits configured roots into filesystem roots and reports
+// whether any virtual catalog root was present. A virtual:// root is served by
+// the virtual library pipeline: it has no mount to probe, walk, or protect.
+func filesystemRoots(paths []string) ([]string, bool) {
+	roots := make([]string, 0, len(paths))
+	virtual := false
+	for _, path := range paths {
+		if rootcheck.IsVirtualRoot(path) {
+			virtual = true
+			continue
+		}
+		roots = append(roots, path)
+	}
+	return roots, virtual
+}
+
 func cleanScanRoots(paths []string) []string {
 	out := make([]string, 0, len(paths))
 	seen := make(map[string]bool, len(paths))
@@ -2683,6 +2725,11 @@ func audiobookFileScanIgnores(ctx context.Context, file string, libraryRoots []s
 // ScanFile scans a single file and upserts it into the database. filePath
 // must lie under one of folder's roots.
 func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.MediaFolder) error {
+	if rootcheck.IsVirtualRoot(filePath) {
+		// Virtual rows are probed and reconciled by the virtual pipeline, not
+		// by a filesystem scan.
+		return nil
+	}
 	if err := requirePathInLibrary(filepath.Clean(filePath), folder); err != nil {
 		return err
 	}

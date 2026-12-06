@@ -1042,11 +1042,35 @@ func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.M
 		return resp
 	}
 
+	// Virtual roots are catalog-backed, not mounts. Probing virtual:// as a
+	// local path reports a false outage, so they are reported reachable and
+	// excluded from every filesystem count below.
+	fsPaths := make([]string, 0, len(folder.Paths))
+	for _, path := range folder.Paths {
+		if !rootcheck.IsVirtualRoot(path) {
+			fsPaths = append(fsPaths, path)
+		}
+	}
+	if len(fsPaths) == 0 {
+		for _, path := range folder.Paths {
+			resp.Roots = append(resp.Roots, libraryMountCheckRootResponse{Path: path, Reachable: true})
+		}
+		resp.Summary = "All roots are virtual and served by the virtual catalog"
+		return resp
+	}
 	unreachable := 0
-	emptyPaths := make([]string, 0, len(folder.Paths))
-	probes := rootcheck.ProbeManyWithTimeout(ctx, folder.Paths, rootcheck.DefaultProbeTimeout)
-	for i, path := range folder.Paths {
-		probe := probes[i]
+	emptyPaths := make([]string, 0, len(fsPaths))
+	probes := rootcheck.ProbeManyWithTimeout(ctx, fsPaths, rootcheck.DefaultProbeTimeout)
+	probeByPath := make(map[string]rootcheck.Result, len(fsPaths))
+	for i, path := range fsPaths {
+		probeByPath[path] = probes[i]
+	}
+	for _, path := range folder.Paths {
+		if rootcheck.IsVirtualRoot(path) {
+			resp.Roots = append(resp.Roots, libraryMountCheckRootResponse{Path: path, Reachable: true})
+			continue
+		}
+		probe := probeByPath[path]
 		root := libraryMountCheckRootResponse{
 			Path:      path,
 			Reachable: probe.Reachable,
@@ -1089,15 +1113,19 @@ func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.M
 
 	switch {
 	case unreachable == 0 && suspect == 0:
-		resp.Summary = "All configured roots are reachable"
+		if len(fsPaths) < len(folder.Paths) {
+			resp.Summary = "All filesystem roots are reachable; virtual roots are served by the virtual catalog"
+		} else {
+			resp.Summary = "All configured roots are reachable"
+		}
 	case unreachable == 0:
-		resp.Summary = fmt.Sprintf("%d of %d roots reachable but empty while the library still has cataloged files (lost mount?)", suspect, len(folder.Paths))
+		resp.Summary = fmt.Sprintf("%d of %d filesystem roots reachable but empty while the library still has cataloged files (lost mount?)", suspect, len(fsPaths))
 	case suspect > 0:
-		resp.Summary = fmt.Sprintf("%d of %d roots unreachable; %d more reachable but empty while the library still has cataloged files", unreachable, len(folder.Paths), suspect)
+		resp.Summary = fmt.Sprintf("%d of %d filesystem roots unreachable; %d more reachable but empty while the library still has cataloged files", unreachable, len(fsPaths), suspect)
 	case unreachable == 1:
-		resp.Summary = fmt.Sprintf("1 of %d roots unreachable", len(folder.Paths))
+		resp.Summary = fmt.Sprintf("1 of %d filesystem roots unreachable", len(fsPaths))
 	default:
-		resp.Summary = fmt.Sprintf("%d of %d roots unreachable", unreachable, len(folder.Paths))
+		resp.Summary = fmt.Sprintf("%d of %d filesystem roots unreachable", unreachable, len(fsPaths))
 	}
 
 	return resp
