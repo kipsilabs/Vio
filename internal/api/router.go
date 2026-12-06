@@ -4965,6 +4965,9 @@ func registerSubtitleProviders(ctx context.Context, lister subtitleProviderConfi
 			manager.RegisterProvider(subsource.New(subsource.Config{APIKey: cfg.APIKey}))
 		}
 	}
+	if names := manager.ProviderNames(); len(names) > 0 {
+		slog.InfoContext(ctx, "subtitle providers registered", "component", "subtitles", "providers", names)
+	}
 }
 
 // newAdminSubtitleHandler builds the stored-subtitle admin handler. Reading the
