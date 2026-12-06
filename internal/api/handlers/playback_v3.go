@@ -7939,8 +7939,12 @@ func (h *PlaybackHandler) prepareLocalTransportV3(r *http.Request, session *play
 	// Carry the durable virtual identity into the transport. The restart paths
 	// already do this; the normal start did not, so a copy-video start could not
 	// name the source it was reading and could not warm its keyframe index for
-	// the first seek.
-	canonicalInput := strings.TrimSpace(session.VirtualSourceURI)
+	// the first seek. The plan's bound candidate URI is always present, even
+	// when the effective file row is already a resolved relay input.
+	canonicalInput := strings.TrimSpace(result.Plan.EffectiveVirtualURI)
+	if canonicalInput == "" {
+		canonicalInput = strings.TrimSpace(session.VirtualSourceURI)
+	}
 	if canonicalInput == "" && isVirtualPlaybackFile(file) {
 		canonicalInput = strings.TrimSpace(file.FilePath)
 	}

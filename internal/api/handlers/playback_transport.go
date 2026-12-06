@@ -54,7 +54,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransport(ctx context.Context, opts 
 	if err == nil && session != nil {
 		// Every local copy-video start, however its input was resolved, warms
 		// the container keyframe index for the first seek.
-		h.warmVirtualCopySeekIndex(opts, session)
+		h.warmVirtualCopySeekIndex(ctx, opts, session)
 	}
 	return session, err
 }
@@ -315,7 +315,7 @@ func virtualKeyframeIndexIdentity(uri string) string {
 // bypasses ensureVirtualRelay, which is otherwise the only place the pin and
 // the prewarm are recorded, leaving the first seek to read Cues through the
 // provider one range request at a time.
-func (h *PlaybackHandler) warmVirtualCopySeekIndex(opts playback.TranscodeOpts, started *playback.TranscodeSession) {
+func (h *PlaybackHandler) warmVirtualCopySeekIndex(ctx context.Context, opts playback.TranscodeOpts, started *playback.TranscodeSession) {
 	if h == nil || opts.AudioOnly || !strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
 		return
 	}
@@ -339,14 +339,31 @@ func (h *PlaybackHandler) warmVirtualCopySeekIndex(opts playback.TranscodeOpts, 
 			canonical = strings.TrimSpace(session.VirtualSourceURI)
 		}
 	}
+	status := h.pinnedRelayStatus(input)
+	slog.InfoContext(ctx, "copy keyframe index warm decision", "component", "api",
+		"session_id", opts.SessionID,
+		"canonical", canonical,
+		"input_host", virtualURLHost(input),
+		"relay_status", status,
+	)
 	if !strings.HasPrefix(strings.ToLower(canonical), virtualPlaybackPrefix) {
 		return
 	}
-	if input == "" || h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
+	if input == "" || status != remotestream.RegistrationLive {
 		return
 	}
 	h.rememberVirtualRelayPin(opts.SessionID, input, canonical)
 	playback.PrewarmCopyKeyframeIndex(input, virtualKeyframeIndexIdentity(canonical))
+}
+
+// virtualURLHost reduces a resolved input to its scheme host for logging; a
+// relay URL carries a capability token that must not reach the log.
+func virtualURLHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
 }
 
 func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, opts playback.TranscodeOpts) (*playback.TranscodeSession, error) {

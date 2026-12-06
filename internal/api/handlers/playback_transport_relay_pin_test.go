@@ -117,7 +117,7 @@ func TestWarmVirtualCopySeekIndex(t *testing.T) {
 	}
 	// The caller's pre-start input is the provider URL; the started transport
 	// rewrites it to the loopback relay registration the prewarm must read.
-	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
+	h.warmVirtualCopySeekIndex(context.Background(), playback.TranscodeOpts{
 		InputPath: "https://provider.example/stream", SessionID: "session-warm", TargetCodecVideo: "copy",
 	}, started)
 	url, uri, ok := h.recalledVirtualRelayPin("session-warm")
@@ -126,7 +126,7 @@ func TestWarmVirtualCopySeekIndex(t *testing.T) {
 	}
 
 	// A transcode is not a copy-video transport; it must not warm or pin.
-	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
+	h.warmVirtualCopySeekIndex(context.Background(), playback.TranscodeOpts{
 		InputPath: relayURL, SessionID: "session-transcode", TargetCodecVideo: "libx264", CanonicalInputPath: canonical,
 	}, nil)
 	if _, _, ok := h.recalledVirtualRelayPin("session-transcode"); ok {
