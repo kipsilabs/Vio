@@ -109,9 +109,17 @@ func TestWarmVirtualCopySeekIndex(t *testing.T) {
 		},
 	}
 	canonical := "virtual://series/tmdb/259140/1/7?result=warmhook9f3c1"
-	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
-		InputPath: relayURL, SessionID: "session-warm", TargetCodecVideo: "copy", CanonicalInputPath: canonical,
+	started, err := playback.NewReadyTranscodeSessionForTesting(t.TempDir(), playback.TranscodeOpts{
+		InputPath: relayURL, CanonicalInputPath: canonical, SessionID: "session-warm", TargetCodecVideo: "copy",
 	})
+	if err != nil {
+		t.Fatalf("ready transcode session: %v", err)
+	}
+	// The caller's pre-start input is the provider URL; the started transport
+	// rewrites it to the loopback relay registration the prewarm must read.
+	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
+		InputPath: "https://provider.example/stream", SessionID: "session-warm", TargetCodecVideo: "copy",
+	}, started)
 	url, uri, ok := h.recalledVirtualRelayPin("session-warm")
 	if !ok || url != relayURL || uri != canonical {
 		t.Fatalf("pin = %q %q ok=%t, want the live registration and canonical identity", url, uri, ok)
@@ -120,7 +128,7 @@ func TestWarmVirtualCopySeekIndex(t *testing.T) {
 	// A transcode is not a copy-video transport; it must not warm or pin.
 	h.warmVirtualCopySeekIndex(playback.TranscodeOpts{
 		InputPath: relayURL, SessionID: "session-transcode", TargetCodecVideo: "libx264", CanonicalInputPath: canonical,
-	})
+	}, nil)
 	if _, _, ok := h.recalledVirtualRelayPin("session-transcode"); ok {
 		t.Fatal("warmed a transcode transport")
 	}

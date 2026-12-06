@@ -50,7 +50,13 @@ func (h *PlaybackHandler) startLocalPlaybackTransport(ctx context.Context, opts 
 	// Tone-map hardware/software selection and retries are owned by the v3
 	// planner (softwareToneMapRetryOptsV3) and the compat recipe resolver; this
 	// primitive starts exactly the executor it was given.
-	return h.startLocalPlaybackTransportOnce(ctx, opts)
+	session, err := h.startLocalPlaybackTransportOnce(ctx, opts)
+	if err == nil && session != nil {
+		// Every local copy-video start, however its input was resolved, warms
+		// the container keyframe index for the first seek.
+		h.warmVirtualCopySeekIndex(opts, session)
+	}
+	return session, err
 }
 
 func (h *PlaybackHandler) startTranscodeSession(ctx context.Context, opts playback.TranscodeOpts) (*playback.TranscodeSession, error) {
@@ -309,21 +315,34 @@ func virtualKeyframeIndexIdentity(uri string) string {
 // bypasses ensureVirtualRelay, which is otherwise the only place the pin and
 // the prewarm are recorded, leaving the first seek to read Cues through the
 // provider one range request at a time.
-func (h *PlaybackHandler) warmVirtualCopySeekIndex(opts playback.TranscodeOpts) {
+func (h *PlaybackHandler) warmVirtualCopySeekIndex(opts playback.TranscodeOpts, started *playback.TranscodeSession) {
 	if h == nil || opts.AudioOnly || !strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
 		return
 	}
-	input := strings.TrimSpace(opts.InputPath)
-	if input == "" || h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
-		return
-	}
 	canonical := strings.TrimSpace(opts.CanonicalInputPath)
+	input := strings.TrimSpace(opts.InputPath)
+	if started != nil {
+		// The started transport owns the input ffmpeg actually reads: for a
+		// virtual source that is the loopback relay registration, and the
+		// virtual URI lives in the canonical path. Read them back rather than
+		// guessing the form the caller passed in.
+		stored := started.Opts()
+		if canonical == "" {
+			canonical = strings.TrimSpace(stored.CanonicalInputPath)
+		}
+		if storedInput := strings.TrimSpace(stored.InputPath); storedInput != "" {
+			input = storedInput
+		}
+	}
 	if canonical == "" && h.sessionMgr != nil {
 		if session, err := h.sessionMgr.GetSession(opts.SessionID); err == nil && session != nil {
 			canonical = strings.TrimSpace(session.VirtualSourceURI)
 		}
 	}
 	if !strings.HasPrefix(strings.ToLower(canonical), virtualPlaybackPrefix) {
+		return
+	}
+	if input == "" || h.pinnedRelayStatus(input) != remotestream.RegistrationLive {
 		return
 	}
 	h.rememberVirtualRelayPin(opts.SessionID, input, canonical)
@@ -341,11 +360,7 @@ func (h *PlaybackHandler) startLocalPlaybackTransportOnce(ctx context.Context, o
 		opts.OnSourceRejected = h.tm.OnSourceRejected
 	}
 	if !strings.HasPrefix(strings.ToLower(opts.InputPath), virtualPlaybackPrefix) {
-		session, err := h.startTranscodeSession(context.WithoutCancel(ctx), opts)
-		if err == nil && session != nil {
-			h.warmVirtualCopySeekIndex(opts)
-		}
-		return session, err
+		return h.startTranscodeSession(context.WithoutCancel(ctx), opts)
 	}
 	// The catalog candidate can be replaced while playback is starting. Do not
 	// make a just-selected virtual row a second hard dependency; the canonical

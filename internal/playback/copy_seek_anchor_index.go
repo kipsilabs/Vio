@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -76,6 +77,7 @@ func loadCopyKeyframeIndexBySource(ctx context.Context, inputPath, sourceIdentit
 	if index, ok := copyKeyframeIndexCacheGet(key); ok {
 		return index, nil
 	}
+	started := time.Now()
 	value, err, _ := copyKeyframeIndexGroup.Do(key, func() (any, error) {
 		if index, ok := copyKeyframeIndexCacheGet(key); ok {
 			return index, nil
@@ -88,9 +90,13 @@ func loadCopyKeyframeIndexBySource(ctx context.Context, inputPath, sourceIdentit
 		return index, nil
 	})
 	if err != nil {
+		slog.WarnContext(ctx, "copy keyframe index load failed", "component", "playback",
+			"key", key, "elapsed_ms", time.Since(started).Milliseconds(), "error", err)
 		return keyframes.Index{}, err
 	}
 	index, _ := value.(keyframes.Index)
+	slog.InfoContext(ctx, "copy keyframe index ready", "component", "playback",
+		"key", key, "keyframes", len(index.Keyframes), "elapsed_ms", time.Since(started).Milliseconds())
 	return index, nil
 }
 
