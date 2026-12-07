@@ -143,6 +143,16 @@ func PlanPlaybackCandidateV3(input PlannerInputV3) PlannerResultV3 {
 	}
 	p := &candidatePlannerV3{input: memoizeLookupsV3(input), file: file}
 	p.source = SourceDescriptorFromFileV3(file, input.AudioTrackIndex)
+	// A Dolby Vision row whose base-layer facts the probe has not recorded yet
+	// cannot choose a DV route or a safe tone-map kind. That is unknown
+	// evidence, not proof the client cannot play it: report the retryable
+	// incompleteness so the caller's probe runs and the next plan can take the
+	// DV route this client is capable of.
+	if DVProvenancePendingV3(file, p.source) {
+		return terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			DVProvenancePendingDetailV3(p.source), true)
+	}
 	p.capRequiresEncode = applyServerBitrateCapV3(&p.input, file, p.source)
 	var result PlannerResultV3
 	if file.IsAudioOnly() {
