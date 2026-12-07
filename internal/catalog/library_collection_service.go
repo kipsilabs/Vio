@@ -231,15 +231,6 @@ func (g *theatricalReleaseGate) prefetch(ctx context.Context, tmdbIDs []int) {
 	wg.Wait()
 }
 
-// catalogReleasePastGate reports whether a movie's release year is before the
-// current year. Any earlier-year title has had its home release; TMDB often
-// lists only a theatrical date for older and regional films, and requiring a
-// digital/physical type there would permanently refuse an available title.
-// Current-year and future titles keep the gate.
-func catalogReleasePastGate(year int, now time.Time) bool {
-	return year > 0 && year < now.Year()
-}
-
 func isFutureDate(year int, releaseDate string) bool {
 	now := time.Now().UTC()
 	rd := strings.TrimSpace(releaseDate)
@@ -488,9 +479,6 @@ func (g *theatricalReleaseGate) skipTheatricalMovie(ctx context.Context, tmdbID 
 			}
 			return err != nil || !allowed
 		}
-	}
-	if catalogReleasePastGate(year, time.Now().UTC()) {
-		return false
 	}
 	if isFutureDate(year, releaseDate) {
 		return true
@@ -1112,12 +1100,6 @@ func (s *LibraryCollectionService) EnsureCollectionItemMaterializedWithOptions(
 				return nil, err
 			}
 			if physical {
-				released = true
-			} else if catalogReleasePastGate(item.Year, now) {
-				// A title that came out years ago has had its home release.
-				// TMDB often lists only a theatrical date for older and
-				// regional films, so requiring a digital/physical entry here
-				// would refuse a perfectly available catalog title.
 				released = true
 			} else if isFutureDate(item.Year, relDate) {
 				err := fmt.Errorf("%w: movie is not yet released", ErrProviderUnavailable)
