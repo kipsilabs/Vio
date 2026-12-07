@@ -305,7 +305,7 @@ func (s *LibraryCollectionService) smartCollection(c *models.LibraryCollection, 
 		id:            c.ID,
 		definitionKey: serverSmartDefinitionKey(c),
 		sources: func(ctx context.Context) ([]string, error) {
-			m, err := ResolveLibraryCollectionMembership(c, access, LibraryCollectionRatingSelection(ctx, s.RatingSources, c))
+			m, err := ResolveLibraryCollectionMembership(c, access)
 			if err != nil {
 				return nil, err
 			}

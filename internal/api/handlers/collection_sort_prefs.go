@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -130,41 +129,20 @@ func (h *CollectionHandler) SetPersonalCollectionSortPreference(ctx context.Cont
 }
 
 func (h *CollectionHandler) canSaveCollectionSortPreferenceContext(ctx context.Context, profileID string, access catalog.AccessFilter, store userstore.UserStore, kind, collectionID string) bool {
-	ok, err := h.sortPreferenceTargetOpenable(ctx, profileID, access, store, kind, collectionID)
-	return ok && err == nil
-}
-
-// sortPreferenceTargetOpenable reports whether profileID can open the
-// collection a sort preference names under access. A collection that no
-// longer exists is false with no error; any other failed read is the error,
-// so a caller listing preferences can fail rather than drop one silently.
-func (h *CollectionHandler) sortPreferenceTargetOpenable(ctx context.Context, profileID string, access catalog.AccessFilter, store userstore.UserStore, kind, collectionID string) (bool, error) {
 	switch kind {
 	case userstore.CollectionKindWatchlist, userstore.CollectionKindFavorites:
-		return true, nil
+		return true
 	case userstore.CollectionKindLibrary:
 		if h.LibraryCollections == nil {
-			return false, nil
+			return false
 		}
 		collection, err := h.LibraryCollections.GetByID(ctx, collectionID)
-		if errors.Is(err, catalog.ErrLibraryCollectionNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return catalog.CanAccessLibraryCollection(collection, access), nil
+		return err == nil && catalog.CanAccessLibraryCollection(collection, access)
 	case userstore.CollectionKindUser:
 		collection, err := store.GetCollection(ctx, collectionID)
-		if errors.Is(err, userstore.ErrCollectionNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return catalog.ProfileCanAccessCollection(collection, profileID), nil
+		return err == nil && catalog.ProfileCanAccessCollection(collection, profileID)
 	default:
-		return false, nil
+		return false
 	}
 }
 

@@ -26,15 +26,6 @@ import EditMetadataDialog from "@/components/EditMetadataDialog";
 import MediaLocations from "@/components/MediaLocations";
 import PageBack from "@/components/PageBack";
 import EpisodeCarousel from "./components/EpisodeCarousel";
-import EpisodeParts from "./components/EpisodeParts";
-import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
-import ViewTransitionLink from "@/components/ViewTransitionLink";
-import {
-  episodeRangeCount,
-  episodePartsDiffer,
-  episodeRangeEnd,
-  formatEpisodeRangeCode,
-} from "@/lib/episodeRange";
 import DetailHero from "./DetailHero";
 import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
 import MetadataBadges from "./components/MetadataBadges";
@@ -166,20 +157,11 @@ export default function EpisodeContent({
   const overviewSource = hasOwnOverview ? item : series;
   const { translating: overviewTranslating, onTranslate: onTranslateOverview } =
     useOnViewTranslation(overviewSource);
-<<<<<<< HEAD
   const overviewHidden =
     hasOwnOverview &&
     hideOverviews &&
     isEpisodeUnwatched(item.user_data) &&
     revealedOverviewId !== item.content_id;
-=======
-  // Episode tabs describe the episodes the video plays, so they follow the
-  // spoiler setting even when this episode has no description of its own.
-  const partsHidden =
-    hideOverviews && isEpisodeUnwatched(item.user_data) && revealedOverviewId !== item.content_id;
-  const overviewHidden = hasOwnOverview && partsHidden;
-  const [selectedEditionKey, setSelectedEditionKey] = useState<string | undefined>(undefined);
->>>>>>> upstream/main
   const defaultSelectedVersion = useMemo(
     () =>
       selectDefaultPlaybackVariantVersion(
@@ -378,7 +360,6 @@ export default function EpisodeContent({
         }
       : null;
   const navigationState = location.state as EpisodeNavigationState | null;
-<<<<<<< HEAD
   // Release timing is presentation only: it never gates playback. A
   // future-dated episode with a playable file still plays (the server's
   // release gate remains the sole enforcer), so Play eligibility is
@@ -410,9 +391,6 @@ export default function EpisodeContent({
     seriesId: item.series_id,
     initialSeasonNumber: item.season_number ?? undefined,
   });
-=======
-  const primaryAction = resolveLeafPrimaryAction(item, t("web.detail.actions.playEpisode"));
->>>>>>> upstream/main
   const restartHref =
     primaryAction.label === "Resume" && isPlayable
       ? `/watch/${item.content_id}?restart=1`
@@ -437,7 +415,6 @@ export default function EpisodeContent({
     libraryId,
   );
   const siblingEpisodes = episodesData?.episodes ?? [];
-<<<<<<< HEAD
   // The hero backdrop prefers this episode's own title card: the detail
   // presigns an episode's still as `poster_url`, and episode rows name the same
   // artwork `still_url`, consulted last for a series that has a poster but no
@@ -461,46 +438,6 @@ export default function EpisodeContent({
   // The page glow follows the artwork the hero actually shows, the way the ebook
   // and manga pages key it to their poster.
   useAmbientColor(heroBackdropThumbhash);
-=======
-  // A multi-episode file plays this episode and later ones: on its first
-  // episode the page names the whole range; a later episode it plays points
-  // to that row, which the season list shows in its place.
-  const rangeRow = siblingEpisodes.find(
-    (ep) => ep.content_id === item.content_id && episodeRangeCount(ep) > 1,
-  );
-  const containingRow = rangeRow
-    ? undefined
-    : siblingEpisodes.find((ep) =>
-        ep.spanned_episodes?.some((part) => part.content_id === item.content_id),
-      );
-  // Episodes described differently get a tab each; otherwise the page shows
-  // the one description as for any episode.
-  const partTabsRow = rangeRow && episodePartsDiffer(rangeRow) ? rangeRow : undefined;
-  const watchTogether = useDetailWatchTogether({
-    item,
-    target:
-      item.versions && item.versions.length > 0
-        ? {
-            content_id: item.content_id,
-            title: item.title,
-            subtitle:
-              item.season_number != null && item.episode_number != null
-                ? episodeSubtitle(
-                    item.episode_labels,
-                    item.air_date,
-                    item.season_number,
-                    item.episode_number,
-                    rangeRow && episodeRangeEnd(rangeRow),
-                  )
-                : (episodeAirDateLabel(item.episode_labels, item.air_date) ?? undefined),
-            poster_url: item.poster_url,
-            poster_thumbhash: item.poster_thumbhash,
-          }
-        : null,
-    seriesId: item.series_id,
-    initialSeasonNumber: item.season_number ?? undefined,
-  });
->>>>>>> upstream/main
   const seasonLabel =
     navigationState?.parentSeasonLabel ??
     (currentSeason
@@ -532,18 +469,7 @@ export default function EpisodeContent({
     breadcrumbSegments.push({ label: seasonLabel, href: seasonHref });
   }
   if (episodeNum != null) {
-<<<<<<< HEAD
     breadcrumbSegments.push({ label: `Episode ${episodeNum}` });
-=======
-    const rangeEnd = rangeRow && episodeRangeEnd(rangeRow);
-    breadcrumbSegments.push({
-      label:
-        episodeAirDateLabel(item.episode_labels, item.air_date) ??
-        (rangeEnd != null
-          ? t("web.detail.episodes.numberedRange", { start: episodeNum, end: rangeEnd })
-          : t("web.detail.episodes.numbered", { episode: episodeNum })),
-    });
->>>>>>> upstream/main
   }
 
   return (
@@ -552,21 +478,6 @@ export default function EpisodeContent({
         <DetailHero
           variant="episode"
           title={title}
-          subtitle={
-            containingRow && seasonNum != null ? (
-              <ViewTransitionLink
-                to={buildItemHref({ contentId: containingRow.content_id, libraryId })}
-                state={episodeLinkState}
-                className="hover:text-foreground inline-flex items-center gap-2 underline-offset-4 hover:underline"
-              >
-                <EpisodeRangeBadge episode={containingRow} />
-                {t("web.detail.episodes.partOf", {
-                  code: formatEpisodeRangeCode(seasonNum, containingRow),
-                  title: containingRow.title,
-                })}
-              </ViewTransitionLink>
-            ) : undefined
-          }
           topNav={<PageBack />}
           context={<DetailBreadcrumb segments={breadcrumbSegments} />}
           backdropUrl={heroBackdropUrl}
@@ -575,7 +486,6 @@ export default function EpisodeContent({
           logoUrl={item.logo_url}
           metadata={
             <div className="flex flex-wrap items-center gap-2">
-              {rangeRow && <EpisodeRangeBadge episode={rangeRow} className="py-0.5" />}
               <MetadataBadges
                 duration={formatRuntimeMinutes(selectedMediaSummary.durationMinutes) || undefined}
               />
@@ -592,23 +502,7 @@ export default function EpisodeContent({
             </div>
           }
           scoreRow={<ScoreRow ratings={item.ratings} />}
-          overview={partTabsRow ? undefined : overviewSource?.overview}
-          parts={
-            partTabsRow && (
-              <EpisodeParts
-                key={partTabsRow.content_id}
-                episode={partTabsRow}
-                hideOverviews={partsHidden}
-                firstHidden={overviewHidden}
-                onRevealOverview={() => setRevealedOverviewId(item.content_id)}
-                clamp
-                firstOverview={overviewSource?.overview}
-                translating={overviewTranslating}
-                onTranslate={onTranslateOverview}
-                machineTranslated={hasMachineTranslation(overviewSource?.machine_translated_fields)}
-              />
-            )
-          }
+          overview={overviewSource?.overview}
           overviewTranslating={overviewTranslating}
           onTranslateOverview={onTranslateOverview}
           overviewMachineTranslated={hasMachineTranslation(
@@ -727,7 +621,7 @@ export default function EpisodeContent({
                 <h2 className="mb-5 text-xl font-semibold tracking-tight">More Episodes</h2>
                 <EpisodeCarousel
                   episodes={siblingEpisodes}
-                  currentEpisodeNumber={containingRow?.episode_number ?? episodeNum ?? -1}
+                  currentEpisodeNumber={episodeNum ?? -1}
                   episodeLinkState={episodeLinkState}
                   libraryId={libraryId}
                 />

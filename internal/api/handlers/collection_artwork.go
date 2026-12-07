@@ -29,8 +29,8 @@ import (
 var errCollageArtworkSignerNotConfigured = errors.New("collage artwork signer is not configured")
 
 const (
-	adminCollectionImagePrefix = blobstore.CollectionImageNamespace
-	userCollectionImagePrefix  = blobstore.UserCollectionImageNamespace
+	adminCollectionImagePrefix = "collection-images"
+	userCollectionImagePrefix  = "user-collection-images"
 	collectionTemplateImageDir = "/images/collection-templates/"
 
 	collectionImageMaxBytes = 10 << 20 // 10 MB

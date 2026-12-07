@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useTitleLogo } from "@/hooks/useTitleArt";
+import { useShowTitleArt } from "@/hooks/useTitleArt";
 import { HeroBackdropArtwork } from "@/components/HeroBackdropArtwork";
 import { useT } from "@/i18n";
 
@@ -48,8 +48,6 @@ interface DetailHeroProps {
   tagline?: string;
   scoreRow?: ReactNode;
   crewLine?: ReactNode;
-  /** Shown where the overview goes, such as the episodes a multi-episode video plays. */
-  parts?: ReactNode;
   variant?: "full" | "compact" | "episode" | "series" | "season";
   /**
    * Shortens the full hero so the first row of the content below it starts
@@ -86,7 +84,6 @@ export default function DetailHero({
   tagline,
   scoreRow,
   crewLine,
-  parts,
   variant = "full",
   shortHero = false,
   topNav,
@@ -97,7 +94,11 @@ export default function DetailHero({
     onLoad: onPosterLoad,
     onError: onPosterError,
   } = useImageLoaded(posterUrl);
-  const { titleLogoUrl, holdTitle } = useTitleLogo(logoUrl);
+  const showTitleArt = useShowTitleArt();
+  const titleLogoUrl = showTitleArt ? logoUrl : undefined;
+  // Until the profile's choice is known, a title with a logo reserves the logo
+  // box without fetching the art or drawing the text.
+  const holdTitle = showTitleArt === undefined && Boolean(logoUrl);
   // A plain-text context is the title's type; it shares one eyebrow line with
   // the studio or network. Richer context (an episode breadcrumb) keeps its own row.
   const eyebrowType = typeof context === "string" ? context : undefined;
@@ -312,8 +313,6 @@ export default function DetailHero({
                     onReveal={onRevealOverview}
                   />
                 )}
-
-                {parts}
 
                 {/* Crew line and genre chips render independently: pages that
                   fold genres into their crew line simply omit the genres prop. */}

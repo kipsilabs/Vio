@@ -1,10 +1,3 @@
-<<<<<<< HEAD
-=======
-import { ChevronDown, X } from "lucide-react";
-import { indexOfEpisodeRow } from "@/lib/episodeRange";
-import { airDateWithTitle, episodeAirDateLabel } from "@/lib/episodeCardLabels";
-import "@/styles/player-hud.css";
->>>>>>> upstream/main
 import { useMediaSkipHandlers } from "../hooks/useMediaSkipHandlers";
 import {
   MEDIA_ENDED_EVENT,
@@ -3204,7 +3197,6 @@ export function VideoPlayer({
   const activeRecap = markerOccurrenceAtTime(savedMarkerRegions, "recap", currentTime);
   const activeCredits = markerOccurrenceAtTime(savedMarkerRegions, "credits", currentTime);
   const activePreview = markerOccurrenceAtTime(savedMarkerRegions, "preview", currentTime);
-<<<<<<< HEAD
   const autoplayMarker = useMemo(() => {
     if (markerSegments !== undefined) {
       return resolveAutoplayMarker(savedMarkerRegions, duration, autoPlayNextPreview);
@@ -3231,24 +3223,6 @@ export function VideoPlayer({
     if (idx <= 0) return null;
     return seriesContext.episodes[idx - 1] ?? null;
   })();
-=======
-  // The neighbouring episodes for the floating player cluster. Next Up itself
-  // is the post-roll screen, timed from the end of the file by the host. A
-  // Watch Together room decides what plays next, so it offers no next episode.
-  const episodeIndex = seriesContext
-    ? indexOfEpisodeRow(
-        seriesContext.episodes,
-        seriesContext.currentSeason,
-        seriesContext.currentEpisode,
-      )
-    : -1;
-  const prevEpisodeRef =
-    seriesContext && episodeIndex > 0 ? (seriesContext.episodes[episodeIndex - 1] ?? null) : null;
-  const nextEpisodeRef =
-    seriesContext && !roomPlaybackActive && episodeIndex >= 0
-      ? (seriesContext.episodes[episodeIndex + 1] ?? null)
-      : null;
->>>>>>> upstream/main
   const goToPrevEpisode = useCallback(() => {
     if (prevEpisodeRef) handleNavigate(prevEpisodeRef.contentId, "viewer");
   }, [prevEpisodeRef, handleNavigate]);
@@ -8087,7 +8061,6 @@ export function VideoPlayer({
         }`}
         onClick={displayMode === "postroll" ? undefined : handleSurfaceTap}
         playsInline
-        preload="auto"
         style={!isPlayerReady ? { visibility: "hidden" } : undefined}
       />
 

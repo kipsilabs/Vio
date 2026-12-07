@@ -26,7 +26,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/ai/chatgpt"
 	"github.com/Silo-Server/silo-server/internal/ai/jobrunner"
 	"github.com/Silo-Server/silo-server/internal/ai/llm"
-	"github.com/Silo-Server/silo-server/internal/ai/usage"
 	"github.com/Silo-Server/silo-server/internal/animeids"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -476,10 +475,6 @@ type Dependencies struct {
 	// ownership worker past the relay's one-second bound. Without it there is
 	// no control relay (may be nil).
 	PlaybackControlRedisClient *redis.Client
-	// RatingSources tells which optional ratings clients are shown. Every reader
-	// that orders a list by a rating asks it, so a sort by a hidden rating is
-	// skipped everywhere. NewRouter builds one when it is nil.
-	RatingSources *ratingsources.Policy
 }
 
 // absHandler is the narrow interface the router needs from the ABS handler.
@@ -698,14 +693,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.DB != nil {
 		settingsRepo = serversettings.NewEncryptedSettingsRepo(serversettings.NewServerSettingsRepo(deps.DB), deps.SecretCipher)
 	}
-	// One policy for the administrator's rating-source choice, shared by the
-	// native API, the section rails and the collection readers built here.
-	// cmd/silo passes its own so the Jellyfin routes share it too.
-	if deps.RatingSources == nil && settingsRepo != nil {
-		deps.RatingSources = ratingsources.NewPolicy(settingsRepo, func(ctx context.Context) ([]ratingsources.DeclaredSource, error) {
-			return metadata.DeclaredRatingSources(ctx, deps.DB)
-		})
-	}
 	// One reader for access.unrated_content shared by every resolver built here.
 	unratedContent := config.NewUnratedContentPolicy(settingsRepo)
 	adminDefaults := deps.AdminDefaults
@@ -919,14 +906,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if deps.SessionMgr != nil && userRepo != nil {
 		deps.SessionMgr.SetLimitProvider(func(ctx context.Context, userID int) (playback.SessionLimits, error) {
-			if effective, ok := access.GetResolvedUserPolicy(ctx, userID); ok {
-				return playback.SessionLimits{
-					MaxStreams:               effective.MaxStreams,
-					MaxTranscodes:            effective.MaxTranscodes,
-					TranscodingDisabled:      !effective.TranscodeAllowed,
-					AudioTranscodingDisabled: !effective.AudioTranscodeAllowed,
-				}, nil
-			}
 			user, err := userRepo.GetByID(ctx, userID)
 			if err != nil {
 				return playback.SessionLimits{}, err
@@ -1205,8 +1184,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			WithUserStoreProvider(deps.UserStoreProvider).
 			WithSearchProvider(catalogSearchService.Provider()).
 			WithWatchlistPromoter(watchlistTitles).
-			WithPersonalCollectionAccess(collectionOwners).
-			WithRatingSources(deps.RatingSources)
+			WithPersonalCollectionAccess(collectionOwners)
 		catalogHandler = handlers.NewCatalogHandler(catalogResolver, itemsHandler)
 		shuffleService = shuffle.NewService(deps.DB, catalogResolver)
 		catalogHandler.SetWorkSummaryProvider(literaryRepo)
@@ -2956,9 +2934,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 	var aiSem chan struct{}
 	if deps.Config != nil {
 		aiClient = llm.NewClient(aiConfig(deps.Config))
-		if deps.DB != nil {
-			aiClient.SetUsageRecorder(usage.NewStore(deps.DB, slog.Default()))
-		}
 		aiSem = jobrunner.NewSemaphore(deps.Config.AI.MaxConcurrentJobs)
 		if deps.OnConfigChange != nil {
 			clientForReload := aiClient
@@ -3096,7 +3071,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 		sectionFetcher.StoreProvider = deps.UserStoreProvider
 		sectionFetcher.AdminDefaults = adminDefaults
 		sectionFetcher.CollectionOwners = collectionOwners
-		sectionFetcher.RatingSources = deps.RatingSources
 		if watchlistTitles != nil {
 			sectionFetcher.WatchlistPromoter = watchlistTitles
 		}
@@ -3153,9 +3127,6 @@ func newChiRouter(deps Dependencies) chi.Router {
 				catalog.NewLibraryItemRepository(deps.DB),
 				nil,
 			)
-		}
-		if libraryCollectionService.RatingSources == nil {
-			libraryCollectionService.RatingSources = deps.RatingSources
 		}
 		if libraryCollectionService.TMDBCollections == nil {
 			libraryCollectionService.TMDBCollections = &tmdbCollectionAdapter{client: deps.TMDB}
@@ -4763,8 +4734,6 @@ func llmConfigFromServer(cfg *config.Config) llm.Config {
 		AuthMode:        cfg.AI.AuthMode,
 		ReasoningEffort: cfg.AI.ReasoningEffort,
 		ServiceTier:     cfg.AI.ServiceTier,
-		ProviderID:      cfg.AI.TextProviderID,
-		ASRProviderID:   cfg.AI.SpeechProviderID,
 		BaseURL:         cfg.AI.BaseURL,
 		APIKey:          cfg.AI.APIKey,
 		ChatModel:       cfg.AI.ChatModel,
@@ -4868,7 +4837,13 @@ func v2Dependencies(
 	if settings != nil {
 		out.DemoSettings = settings
 		out.CatalogSettings = settings
-		out.RatingSources = deps.RatingSources
+		var declared ratingsources.DeclaredFunc
+		if deps.DB != nil {
+			declared = func(ctx context.Context) ([]ratingsources.DeclaredSource, error) {
+				return metadata.DeclaredRatingSources(ctx, deps.DB)
+			}
+		}
+		out.RatingSources = ratingsources.NewPolicy(settings, declared)
 	}
 	if deps.RateLimitMW != nil {
 		out.RateLimit = deps.RateLimitMW.Handler

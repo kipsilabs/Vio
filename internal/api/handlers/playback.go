@@ -20,7 +20,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"golang.org/x/sync/singleflight"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -760,7 +759,6 @@ type PlaybackHandler struct {
 	v3ToneMapProbe       func(context.Context, string, string, string) (tonemap.Capabilities, error)
 	v3RouteNodeProbe     func(context.Context, string) bool // nil: probeRouteNodeV3
 	v3NodeCapabilitiesMu sync.Mutex
-<<<<<<< HEAD
 	v3NodeCapabilities   map[string]v3NodeCapabilityCache
 
 	// v3LocalToneMapMu guards the process-lifetime local tone-map inventory.
@@ -775,10 +773,6 @@ type PlaybackHandler struct {
 	v3LocalToneMapCaps          tonemap.Capabilities
 	v3LocalToneMapCached        bool
 	v3LocalToneMapNegativeUntil time.Time
-=======
-	v3NodeCapabilities   map[v3NodeCapabilityKey]v3NodeCapabilityCache
-	v3NodeCapFlight      singleflight.Group
->>>>>>> upstream/main
 	// v3NodeProbeBudgets holds what each node last said a capability read of it
 	// costs, guarded by v3NodeCapabilitiesMu. It is kept apart from the
 	// inventory above because the two are invalidated for different reasons: an
@@ -3448,7 +3442,6 @@ func (h *PlaybackHandler) HandleGetTranscodeManifest(w http.ResponseWriter, r *h
 		return
 	}
 	playback.WarnIfPlaylistOversized(r.Context(), "api", sessionID, manifest)
-<<<<<<< HEAD
 
 	writeTranscodeManifestResponse(w, r, manifest)
 }
@@ -3491,9 +3484,6 @@ func writeTranscodeManifestResponse(w http.ResponseWriter, r *http.Request, mani
 	w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(manifest)
-=======
-	playback.WriteHLSManifest(w, r, manifest)
->>>>>>> upstream/main
 }
 
 // acceptsGzipEncoding reports whether an Accept-Encoding header lists gzip
@@ -4243,15 +4233,6 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 			slog.WarnContext(r.Context(), "stream token not forwarded to transcode node", "component", "api", "error", verifyErr, "playback_session_id", sessionID)
 		}
 	}
-	if strings.HasSuffix(path, ".m3u8") {
-		if validToken != "" {
-			// Need plain text here so token re-injection can rewrite segment URIs
-			// before WriteHLSManifest compresses the client-facing response.
-			req.Header.Set("Accept-Encoding", "identity")
-		} else {
-			req.Header.Set("Accept-Encoding", playback.ManifestRelayAcceptEncoding(r))
-		}
-	}
 
 	resp, err := transcodeproxy.DoNode(transcodeproxy.NodeClient(), req, transcodeNodeURL, "stream")
 	if err != nil {
@@ -4297,16 +4278,16 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 		}
 		playback.WarnIfPlaylistOversized(r.Context(), "api", sessionID, rewritten)
 		for k, vv := range resp.Header {
-			canonical := http.CanonicalHeaderKey(k)
-			if canonical == "Content-Length" || canonical == "Content-Encoding" || canonical == "Content-Type" ||
-				canonical == "Cache-Control" || canonical == "Pragma" || canonical == "Vary" {
+			if http.CanonicalHeaderKey(k) == "Content-Length" {
 				continue
 			}
 			for _, v := range vv {
 				w.Header().Add(k, v)
 			}
 		}
-		playback.WriteHLSManifest(w, r, rewritten)
+		w.Header().Set("Content-Length", strconv.Itoa(len(rewritten)))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(rewritten)
 		return nil
 	}
 
@@ -4329,12 +4310,7 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 	fullSize := transcodeproxy.FullRepresentationSize(resp)
 	if isMediaSegment && generation != "" && r.Method == http.MethodGet &&
 		sw.CompletedFullResponse(fullSize) {
-<<<<<<< HEAD
 		if ackErr := transcodeproxy.Acknowledge(r.Context(), transcodeproxy.NodeClient(), transcodeNodeURL, path, sharedSecretKeyring(h.JWTSecret), generation); ackErr != nil {
-=======
-		_ = http.NewResponseController(w).Flush()
-		if ackErr := transcodeproxy.Acknowledge(r.Context(), transcodeproxy.NodeClient(), transcodeNodeURL, path, h.NodeKeys, generation); ackErr != nil {
->>>>>>> upstream/main
 			slog.WarnContext(r.Context(), "acknowledge transcode segment completion", "component", "api", "error", ackErr, "playback_session_id", sessionID)
 		}
 	}

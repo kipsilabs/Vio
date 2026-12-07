@@ -22,17 +22,6 @@ import { buildInviteDeepLink, detectMobilePlatform } from "@/lib/appDeepLink";
 import { Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
-<<<<<<< HEAD
-=======
-import { useLinkToken } from "@/hooks/useLinkToken";
-import { usePasswordPolicy } from "@/hooks/queries/account";
-import {
-  newPasswordPolicyProblem,
-  newPasswordHint,
-  passwordErrorMessage,
-  refusedPasswordMember,
-} from "@/lib/newPassword";
->>>>>>> upstream/main
 import { useT } from "@/i18n";
 
 export default function InviteClaim() {
@@ -45,8 +34,6 @@ function ClaimForm({ token }: { token: string }) {
   const [emailError, setEmailError] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  // The policy rule a password broke on submit, shown under the field until it changes.
-  const [passwordError, setPasswordError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   // Set alongside completeLogin: the moment auth state lands, this
   // component re-renders with a user — without the flag, the signed-in
@@ -144,8 +131,6 @@ function ClaimForm({ token }: { token: string }) {
   }
 
   const invitation = lookup.data;
-  // Shown under the confirmation field while the two differ.
-  const mismatched = confirmPassword !== "" && password !== confirmPassword;
 
   // On Android, offer to continue in the native app — the app registers
   // silo://invite and has the full claim flow. A user-tapped custom-scheme
@@ -166,31 +151,6 @@ function ClaimForm({ token }: { token: string }) {
     setReload((value) => value + 1);
   }
 
-<<<<<<< HEAD
-=======
-  // A refusal the server answers before anything commits, as the accept
-  // contract states: a rate limit, a store that can't create the profile, an
-  // address already in use, or a request that didn't validate. Anything else,
-  // a 5xx or a lost response included, may have created the account.
-  function unspentRefusalMessage(error: unknown): string | null {
-    if (!(error instanceof V2ProblemError)) return null;
-    switch (error.problemType) {
-      case "rate_limited":
-        return t("web.auth.forgotPassword.rateLimited");
-      case "capability_unsupported":
-        return t("web.auth.invite.profileUnavailable");
-      case "conflict":
-        return t("web.auth.invite.emailTaken");
-      case "validation_failed":
-        // A refused password shows under its field before this runs; the
-        // first field detail names any other refusal.
-        return passwordErrorMessage(error, error.message);
-      default:
-        return null;
-    }
-  }
-
->>>>>>> upstream/main
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (
@@ -212,18 +172,10 @@ function ClaimForm({ token }: { token: string }) {
       toast.error(t("web.auth.passwordRules.mismatch"));
       return;
     }
-<<<<<<< HEAD
     if ([...password].length < 8 || new TextEncoder().encode(password).length > 72) {
       toast.error(t("web.auth.invite.passwordLength"));
-=======
-    const passwordProblem = newPasswordPolicyProblem(password, passwordPolicy);
-    if (passwordProblem) {
-      setPasswordError(passwordProblem);
->>>>>>> upstream/main
       return;
     }
-    // A policy refresh can accept a password it refused before.
-    setPasswordError("");
     const controller = lifetime.current;
     if (!controller || controller.signal.aborted) return;
     const identity = captureSessionIdentity();
@@ -270,24 +222,6 @@ function ClaimForm({ token }: { token: string }) {
           return;
         }
       }
-<<<<<<< HEAD
-=======
-      // A password the server's policy refused shows under its field, as a
-      // refusal before sending does.
-      if (
-        error instanceof V2ProblemError &&
-        error.problemType === "validation_failed" &&
-        refusedPasswordMember(error, "password")
-      ) {
-        setPasswordError(passwordErrorMessage(error, error.message));
-        return;
-      }
-      const refused = unspentRefusalMessage(error);
-      if (refused) {
-        setRefusal(refused);
-        return;
-      }
->>>>>>> upstream/main
       setRecovery(true);
     } finally {
       busy.current = false;
@@ -413,12 +347,7 @@ function ClaimForm({ token }: { token: string }) {
                   <PasswordInput
                     id="invite-password"
                     value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (passwordError) setPasswordError("");
-                    }}
-                    aria-invalid={passwordError ? true : undefined}
-                    aria-describedby={passwordError ? "invite-password-error" : undefined}
+                    onChange={(e) => setPassword(e.target.value)}
                     disabled={submitting}
                     autoComplete="new-password"
                     // On mobile, focusing here pops the keyboard over the
@@ -427,11 +356,6 @@ function ClaimForm({ token }: { token: string }) {
                     autoFocus={!appLink && !invitation.email_required}
                     required
                   />
-                  {passwordError && (
-                    <p id="invite-password-error" role="alert" className="text-destructive text-xs">
-                      {passwordError}
-                    </p>
-                  )}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="invite-confirm-password">{t("web.auth.confirmPassword")}</Label>
@@ -441,12 +365,10 @@ function ClaimForm({ token }: { token: string }) {
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     disabled={submitting}
                     autoComplete="new-password"
-                    aria-invalid={mismatched ? true : undefined}
-                    aria-describedby={mismatched ? "invite-confirm-password-error" : undefined}
                     required
                   />
-                  {mismatched && (
-                    <p id="invite-confirm-password-error" className="text-destructive text-xs">
+                  {confirmPassword && password !== confirmPassword && (
+                    <p className="text-destructive text-xs">
                       {t("web.auth.passwordRules.mismatch")}
                     </p>
                   )}

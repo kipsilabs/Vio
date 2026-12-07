@@ -411,17 +411,12 @@ func (r *Repository) insertRequest(
 	if err != nil {
 		return nil, err
 	}
-	details := encodeSeasonDetails(input.SeasonDetails)
 	row := exec.QueryRow(ctx, `
 		INSERT INTO media_requests (
 			id, provider, media_type, tmdb_id, tvdb_id, imdb_id, title, year,
 			overview, poster_path, backdrop_path, status, outcome,
 			requested_by_user_id, requested_by_profile_id, is_anime, created_at, updated_at, approved_at,
-<<<<<<< HEAD
 			routing_facts, seasons, source, season_source
-=======
-			routing_facts, seasons, source, season_details
->>>>>>> upstream/main
 		)
 		VALUES (
 			$1, 'tmdb', $2, $3, $4, $5, $6, $7,
@@ -434,12 +429,8 @@ func (r *Repository) insertRequest(
 		strings.TrimSpace(input.Input.Overview), strings.TrimSpace(input.Input.PosterPath),
 		strings.TrimSpace(input.Input.BackdropPath), status, outcome,
 		input.Requester.UserID, input.Requester.ProfileID, input.IsAnime, now, approvedAt,
-<<<<<<< HEAD
 		facts, nonNilSeasons(input.Input.Seasons), requestSource(input.Input.Source),
 		requestSeasonSource(input.Input.SeasonSource))
-=======
-		facts, nonNilSeasons(input.Input.Seasons), requestSource(input.Input.Source), details)
->>>>>>> upstream/main
 	req, err := scanRequest(row)
 	if err != nil {
 		return nil, fmt.Errorf("insert request: %w", err)
@@ -1618,15 +1609,6 @@ func (r *Repository) ListEvents(ctx context.Context, requestID string, limit int
 	return out, rows.Err()
 }
 
-// encodeSeasonDetails stores no details as an empty array, not NULL.
-func encodeSeasonDetails(details []SeasonDetail) []byte {
-	if details == nil {
-		details = []SeasonDetail{}
-	}
-	raw, _ := json.Marshal(details) // plain ints and strings cannot fail
-	return raw
-}
-
 // nonNilSeasons stores no seasons as an empty array, not NULL.
 func nonNilSeasons(seasons []int) []int {
 	if seasons == nil {
@@ -1663,12 +1645,8 @@ func requestColumns() string {
 	        overview, poster_path, backdrop_path, status, outcome,
 	        requested_by_user_id, requested_by_profile_id, is_anime,
 	        last_error, created_at, updated_at, approved_at, completed_at,
-<<<<<<< HEAD
 	        submit_attempts, submit_lease_until, next_submit_at, outcome_reason, routing_facts, seasons, source,
 	        season_source`
-=======
-	        submit_attempts, submit_lease_until, next_submit_at, outcome_reason, routing_facts, seasons, source, season_details`
->>>>>>> upstream/main
 }
 
 type requestScanner interface {
@@ -1679,7 +1657,7 @@ func scanRequest(row requestScanner) (*Request, error) {
 	var req Request
 	var tvdbID, year sql.NullInt64
 	var approvedAt, completedAt, submitLeaseUntil, nextSubmitAt sql.NullTime
-	var rawFacts, rawDetails []byte
+	var rawFacts []byte
 	if err := row.Scan(
 		&req.ID,
 		&req.Provider,
@@ -1709,16 +1687,9 @@ func scanRequest(row requestScanner) (*Request, error) {
 		&rawFacts,
 		&req.Seasons,
 		&req.Source,
-<<<<<<< HEAD
 		&req.SeasonSource,
-=======
-		&rawDetails,
->>>>>>> upstream/main
 	); err != nil {
 		return nil, err
-	}
-	if err := json.Unmarshal(rawDetails, &req.SeasonDetails); err != nil {
-		return nil, fmt.Errorf("decode season details: %w", err)
 	}
 	facts, err := decodeRoutingFacts(rawFacts)
 	if err != nil {

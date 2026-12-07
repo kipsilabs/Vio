@@ -19,13 +19,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/mdblist"
 	"github.com/Silo-Server/silo-server/internal/models"
-<<<<<<< HEAD
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
-=======
-	"github.com/Silo-Server/silo-server/internal/ratingsources"
->>>>>>> upstream/main
 )
 
 // TMDBCollectionEntry is a lightweight TMDB preset result used by the collection sync.
@@ -582,11 +578,6 @@ type LibraryCollectionService struct {
 
 	virtualRefreshOnce  sync.Once
 	virtualRefreshQueue chan string
-
-	// RatingSources tells which optional ratings clients are shown, so a smart
-	// collection's collage skips a default or own sort by a hidden one. Nil
-	// shows only IMDb and TMDB.
-	RatingSources *ratingsources.Policy
 
 	collageBuildsOnce sync.Once
 	collageBuilds     *collageBuildQueue

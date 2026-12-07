@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/sections"
@@ -178,7 +179,7 @@ func (h *CatalogHandler) catalogItemResponses(ctx context.Context, v ItemViewer,
 		imageURLs   map[string]itemListImageURLs
 		sortMetrics map[string]*sortMetricsResponse
 	)
-	store, profileID, _ := h.itemsH.viewerUserStore(ctx, v)
+	store, profileID, _ := h.itemsH.viewerUserStore(ctx, v.ProfileID)
 	var responseWG sync.WaitGroup
 	responseWG.Add(2)
 	go func() {
@@ -194,7 +195,7 @@ func (h *CatalogHandler) catalogItemResponses(ctx context.Context, v ItemViewer,
 			accessFilter,
 			overlaySummaries,
 			store,
-			v.accountID(ctx),
+			apimw.GetUserID(ctx),
 			profileID,
 		)
 	}()

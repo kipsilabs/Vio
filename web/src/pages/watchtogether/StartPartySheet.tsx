@@ -17,9 +17,7 @@ import { useOptionalAuth } from "@/hooks/useAuth";
 import { useSettingValue } from "@/hooks/queries/settingValues";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { useSeasonEpisodes, useSeasons } from "@/hooks/queries/episodes";
-import { useT, type MessageKey } from "@/i18n";
-import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
-import { formatEpisodeNumberRange } from "@/lib/episodeRange";
+import { codeNumber, useT, type MessageKey } from "@/i18n";
 import { createWatchTogetherRoom, type WatchTogetherSelectionMode } from "@/lib/watchTogether";
 import { copyWatchTogetherInvite } from "@/lib/watchTogetherActions";
 import { decodeThumbhash } from "@/lib/thumbhash";
@@ -117,7 +115,6 @@ function EpisodeChooser({
         ))}
       </div>
       <ul className="overlay-scroll flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-<<<<<<< HEAD
         {playable.map((episode) => (
           <li key={episode.content_id}>
             <button
@@ -139,36 +136,6 @@ function EpisodeChooser({
             </button>
           </li>
         ))}
-=======
-        {playable.map((episode) => {
-          const airDateLabel = episodeAirDateLabel(episodeLabels, episode.air_date);
-          return (
-            <li key={episode.content_id}>
-              <button
-                type="button"
-                onClick={() => onPick(episode, season ?? episode.season_number)}
-                className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-start hover:bg-white/[0.04]"
-              >
-                <span
-                  className={`text-muted-foreground shrink-0 text-xs font-semibold whitespace-nowrap tabular-nums ${airDateLabel ? "" : "min-w-7"}`}
-                >
-                  {airDateLabel ??
-                    t("web.watchTogether.common.episodeNumber", {
-                      number: formatEpisodeNumberRange(episode),
-                    })}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-sm">{episode.title}</span>
-                <EpisodeRangeBadge episode={episode} />
-                {episode.user_data?.played ? (
-                  <span className="text-muted-foreground text-[0.6875rem]">
-                    {t("web.watchTogether.startSheet.watched")}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          );
-        })}
->>>>>>> upstream/main
         {!episodes.isLoading && playable.length === 0 ? (
           <li className="text-muted-foreground px-2 py-4 text-center text-sm">
             {t("web.watchTogether.startSheet.noEpisodes")}
@@ -401,17 +368,7 @@ export function StartPartySheet({
                 setTarget({
                   content_id: episode.content_id,
                   title: episode.title,
-<<<<<<< HEAD
                   subtitle: `S${seasonNumber} E${episode.episode_number}`,
-=======
-                  subtitle: episodeSubtitle(
-                    item.episode_labels,
-                    episode.air_date,
-                    seasonNumber,
-                    episode.episode_number,
-                    episode.episode_number_end,
-                  ),
->>>>>>> upstream/main
                   poster_url: item.poster_url,
                   poster_thumbhash: item.poster_thumbhash,
                 });

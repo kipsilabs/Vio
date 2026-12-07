@@ -5,18 +5,11 @@ import CardOverlays from "@/components/overlays/CardOverlays";
 import UnreadableFileBadge, { episodeFilesUnreadable } from "@/components/UnreadableFileBadge";
 import { useOverlayPrefs } from "@/hooks/useOverlayPrefs";
 import { overlayDataFromEpisodeListItem } from "@/lib/overlays";
-<<<<<<< HEAD
 import {
   formatCalendarDate,
   isUpcomingEpisode,
   useEpisodeReleaseCapability,
 } from "@/hooks/queries/episodeRelease";
-=======
-import { useT } from "@/i18n";
-import WatchProgressBar from "@/components/WatchProgressBar";
-import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
-import { episodeRangeCount, formatEpisodeNumberRange } from "@/lib/episodeRange";
->>>>>>> upstream/main
 
 interface EpisodeRowProps {
   episode: EpisodeListItem;
@@ -27,15 +20,10 @@ interface EpisodeRowProps {
 
 export default function EpisodeRow({ episode, rating, watched, progress }: EpisodeRowProps) {
   const { prefs: overlayPrefs } = useOverlayPrefs();
-<<<<<<< HEAD
   // Capability-gated upcoming treatment: an older server without
   // release_state keeps today's plain row rendering.
   const { data: releaseCapability } = useEpisodeReleaseCapability();
   const releaseSupported = releaseCapability?.available ?? false;
-=======
-  const isRange = episodeRangeCount(episode) > 1;
-  const title = episode.title || fallbackTitle;
->>>>>>> upstream/main
   const watchedState = watched ?? episode.user_data?.played ?? false;
   const derivedProgress =
     progress ??
@@ -66,12 +54,8 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
       }`}
     >
       {/* Episode number */}
-      <div
-        className={`min-w-7 shrink-0 text-center text-sm font-semibold whitespace-nowrap ${
-          isRange ? "text-foreground" : "text-muted-foreground/50"
-        }`}
-      >
-        {formatEpisodeNumberRange(episode)}
+      <div className="text-muted-foreground/50 w-7 shrink-0 text-center text-sm font-semibold">
+        {episode.episode_number}
       </div>
 
       {/* Thumbnail */}
@@ -79,15 +63,10 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
         {episode.still_url ? (
           <img
             src={episode.still_url}
-<<<<<<< HEAD
             alt={episode.title || `Episode ${episode.episode_number}`}
             className={`h-full w-full object-cover transition-transform duration-300 ${
               upcoming ? "opacity-45 saturate-50" : "group-hover:scale-[1.03]"
             }`}
-=======
-            alt={title}
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
->>>>>>> upstream/main
             loading="lazy"
             decoding="async"
           />
@@ -132,13 +111,9 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
       {/* Info */}
       <div className="min-w-0 flex-1">
         <div className="mb-0.5 flex items-center gap-2">
-<<<<<<< HEAD
           <span className="text-foreground truncate text-sm font-semibold">
             {episode.title || `Episode ${episode.episode_number}`}
           </span>
-=======
-          <span className="text-foreground truncate text-sm font-semibold">{title}</span>
->>>>>>> upstream/main
           {watchedState && (
             <svg
               className="text-success size-3.5 shrink-0"
@@ -153,23 +128,10 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
             </svg>
           )}
         </div>
-<<<<<<< HEAD
         <div className="text-muted-foreground text-xs">
           {upcoming ? (
             <span>Upcoming{episode.air_date && ` · ${formatCalendarDate(episode.air_date)}`}</span>
           ) : (
-=======
-        <div className="text-muted-foreground flex flex-wrap items-center text-xs">
-          <EpisodeRangeBadge episode={episode} className="me-2" />
-          {episode.air_date && <span>{episode.air_date}</span>}
-          {episode.air_date && episode.runtime > 0 && (
-            <span className="mx-1.5">{t("web.detail.separator.dot")}</span>
-          )}
-          {episode.runtime > 0 && (
-            <span>{t("web.detail.episodes.runtimeMinutes", { minutes: episode.runtime })}</span>
-          )}
-          {episodeFilesUnreadable(episode) && (
->>>>>>> upstream/main
             <>
               {episode.air_date && <span>{formatCalendarDate(episode.air_date)}</span>}
               {episode.air_date && episode.runtime > 0 && <span className="mx-1.5">&middot;</span>}

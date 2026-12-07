@@ -765,7 +765,6 @@ describe("useAudiobookPlayback sequencing", () => {
   beforeEach(() => {
     reportBookProgress.mockClear();
     vi.useFakeTimers();
-    resetCodecDetectionForTests();
     resetSessionMutations();
   });
   afterEach(() => {

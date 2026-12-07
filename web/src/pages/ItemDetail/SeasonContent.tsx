@@ -92,17 +92,7 @@ export default function SeasonContent({
       ? {
           content_id: firstUnwatched.content_id,
           title: firstUnwatched.title,
-<<<<<<< HEAD
           subtitle: `S${firstUnwatched.season_number} E${firstUnwatched.episode_number}`,
-=======
-          subtitle: episodeSubtitle(
-            item.episode_labels,
-            firstUnwatched.air_date,
-            firstUnwatched.season_number,
-            firstUnwatched.episode_number,
-            firstUnwatched.episode_number_end,
-          ),
->>>>>>> upstream/main
           poster_url: item.poster_url,
           poster_thumbhash: item.poster_thumbhash,
         }

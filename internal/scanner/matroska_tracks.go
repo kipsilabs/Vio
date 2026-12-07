@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -197,64 +196,55 @@ var errMatroskaTracksReadBusy = errors.New("too many Matroska track reads are wa
 // holds one of matroskaTracksReadSlots until then; with every slot held the
 // read is refused with errMatroskaTracksReadBusy.
 func readMatroskaTracks(ctx context.Context, path string) ([]mediaprobe.MatroskaTrack, os.FileInfo, error) {
-	return readMatroskaHeader(ctx, path, mediaprobe.ReadMatroskaTracks)
-}
-
-// readMatroskaHeader opens path and runs read on it under the bounds
-// readMatroskaTracks describes: read must touch only the file's header
-// elements, as mediaprobe.ReadMatroskaTracks and MatroskaHasCues do.
-func readMatroskaHeader[T any](ctx context.Context, path string, read func(io.ReaderAt, int64) (T, error)) (T, os.FileInfo, error) {
 	type readResult struct {
-		value T
-		info  os.FileInfo
-		err   error
+		tracks []mediaprobe.MatroskaTrack
+		info   os.FileInfo
+		err    error
 	}
-	var zero T
 	// One read of the setting: the goroutine must release the slot it took.
 	slots := matroskaTracksReadSlots
 	select {
 	case slots <- struct{}{}:
 	default:
-		return zero, nil, errMatroskaTracksReadBusy
+		return nil, nil, errMatroskaTracksReadBusy
 	}
 	done := make(chan readResult, 1)
 	go func() {
-		value, info, err := readMatroskaHeaderFile(path, read)
+		tracks, info, err := readMatroskaTracksFile(path)
 		<-slots
-		done <- readResult{value, info, err}
+		done <- readResult{tracks, info, err}
 	}()
 	timer := time.NewTimer(matroskaTracksReadTimeout)
 	defer timer.Stop()
 	select {
 	case r := <-done:
-		return r.value, r.info, r.err
+		return r.tracks, r.info, r.err
 	case <-timer.C:
-		return zero, nil, errMatroskaTracksReadTimeout
+		return nil, nil, errMatroskaTracksReadTimeout
 	case <-ctx.Done():
-		return zero, nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 }
 
-func readMatroskaHeaderFile[T any](path string, read func(io.ReaderAt, int64) (T, error)) (T, os.FileInfo, error) {
-	var zero T
+func readMatroskaTracksFile(path string) ([]mediaprobe.MatroskaTrack, os.FileInfo, error) {
 	f, err := fspath.Open(path)
 	if err != nil {
-		return zero, nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return zero, nil, err
+		return nil, nil, err
 	}
-	value, err := read(f, info.Size())
+	tracks, err := mediaprobe.ReadMatroskaTracks(f, info.Size())
 	// Stat again after the read: a file written while it was read reports its
 	// new size or mtime, so the caller sees it changed instead of trusting
-	// what was read from a revision that no longer exists.
+	// tracks read from a revision that no longer exists.
 	info, statErr := f.Stat()
 	if statErr != nil {
-		return zero, nil, statErr
+		return nil, nil, statErr
 	}
-	return value, info, err
+	return tracks, info, err
 }
 
 // applyMatroskaSubtitleTracks fills what FFprobe leaves out of probed

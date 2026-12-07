@@ -435,27 +435,6 @@ const (
 	codeMalformedForm    = "malformed_form"
 	// codeManagedByEnvironment refuses a change owned by an environment declaration.
 	codeManagedByEnvironment = "managed_by_environment"
-<<<<<<< HEAD
-=======
-	// A new password the server's password policy refused, by the rule it
-	// broke (auth.PasswordPolicy.Check).
-	codePasswordTooShort       = "password_too_short"
-	codePasswordTooLong        = "password_too_long"
-	codePasswordNeedsUppercase = "password_needs_uppercase"
-	codePasswordNeedsSpecial   = "password_needs_special"
-	// codeReorderedSeries refuses a change to one season or episode that
-	// only the whole series can take, because it uses its own episode order.
-	codeReorderedSeries = "reordered_series"
-	// Title-allowance refusals (internal/api/handlers/title_allowances.go):
-	// the profile has no rating or advisory-age limit to make an exception
-	// to; the profile cannot reach the title's library; the item is not a
-	// movie or series; the collection is not a manual one the acting primary
-	// profile created, so it cannot be allowed as it changes.
-	codeNoMaturityLimits  = "no_maturity_limits"
-	codeNoLibraryAccess   = "no_library_access"
-	codeNotATitle         = "not_a_title"
-	codeCollectionNotLive = "collection_not_live"
->>>>>>> upstream/main
 
 	locationBody     = "body"
 	locationBodyFile = "body.file"

@@ -1881,12 +1881,7 @@ var remoteTranscodeControlClient = func() *http.Client {
 	}
 	transport := base.Clone()
 	transport.DialContext = nodepool.NodeDialContext()
-<<<<<<< HEAD
 	return &http.Client{Transport: transport}
-=======
-	transport.MaxIdleConnsPerHost = 32
-	return &http.Client{Transport: transport, CheckRedirect: nodepool.RefuseRedirects}
->>>>>>> upstream/main
 }()
 
 // remoteOutputBoundTimeout bounds the output-bound read a replan makes. The

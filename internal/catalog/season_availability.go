@@ -108,11 +108,6 @@ func (r *ItemRepository) SeriesSeasonAvailability(ctx context.Context, seriesCon
 		       count(p.content_id) FILTER (WHERE e.air_date <= current_date)
 		FROM eps e
 		LEFT JOIN present p ON p.content_id = e.content_id
-<<<<<<< HEAD
-=======
-		WHERE e.season_number > 0
-		  AND (NOT e.unlisted OR p.content_id IS NOT NULL)
->>>>>>> upstream/main
 		GROUP BY e.series_id, e.season_number
 	`, fileExtra, MaxEpisodeSpan), args...)
 	if err != nil {

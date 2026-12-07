@@ -1130,11 +1130,15 @@ func (reg *Registry) listSettingValues(ctx context.Context, in *SettingValuesInp
 	}
 	items := make([]ExplicitSettingValue, 0, len(views))
 	for _, v := range views {
-		item, p := explicitSettingValueOf(v)
+		updatedAt, p := storedInstant(v.UpdatedAt)
 		if p != nil {
 			return nil, p
 		}
-		items = append(items, item)
+		items = append(items, ExplicitSettingValue{
+			Key: v.Key, Scope: v.Scope, ProfileID: ID(v.ProfileID), ClientFamily: v.ClientFamily, DeviceID: v.DeviceID,
+			LibraryID: optionalIntID(v.LibraryID), SeriesID: v.SeriesID, IsSet: v.IsSet, Value: JSONValue(v.Value),
+			Revision: v.Revision, UpdatedAt: updatedAt,
+		})
 	}
 	return &SettingValueCollectionOutput{Body: SettingValueCollection{
 		Collection: NewCollection(items), Revision: reg.deps.SettingValues.ContractRevision(),
@@ -1173,7 +1177,17 @@ func (reg *Registry) resolveEffectiveSettings(ctx context.Context, in *Effective
 		return nil, p
 	}
 	q := in.query(ctx, in.Body.Keys)
-	views, err := reg.deps.SettingValues.ResolveEffectiveSettingContexts(ctx, userID, q, effectiveContextRequests(in.Body.Contexts))
+	contexts := make([]handlers.EffectiveContextRequest, 0, len(in.Body.Contexts))
+	for _, c := range in.Body.Contexts {
+		req := handlers.EffectiveContextRequest{ContextID: c.ContextID, SeriesID: c.SeriesID}
+		if c.LibraryID != "" {
+			// The seam accepts a numeric string, which is what an ID is.
+			raw, _ := json.Marshal(string(c.LibraryID))
+			req.LibraryID = raw
+		}
+		contexts = append(contexts, req)
+	}
+	views, err := reg.deps.SettingValues.ResolveEffectiveSettingContexts(ctx, userID, q, contexts)
 	if err != nil {
 		return nil, settingValueProblem(err, map[string]string{fieldKeys: locationBodyKeys})
 	}

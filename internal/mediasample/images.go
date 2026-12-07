@@ -61,14 +61,16 @@ type Image struct {
 	JPEG    []byte  `json:"jpeg"`
 }
 
-// Best-effort VAAPI tone-map chain used only for unclassified Sheets; Images
-// never use procamp_vaapi or tonemap_vaapi. Unclassified software chains live
-// in tonemap.UnclassifiedSoftwareConversionFilter.
+// Best-effort tone-map chains used when no classified SourceKind is provided.
+// vaapiToneMap is retained only for unclassified Sheets; Images never use
+// procamp_vaapi or tonemap_vaapi.
 const (
-	vaapiToneMap         = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,procamp_vaapi=b=16:c=1,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709"
-	hwDownloadP010Filter = "hwdownload,format=p010le"
-	imageFullRange       = sheetFullRange
-	imagePixelFormat     = "yuvj420p"
+	softwareToneMapBT2390 = "tonemapx=tonemap=bt2390,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
+	softwareToneMapHable  = "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
+	vaapiToneMap          = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,procamp_vaapi=b=16:c=1,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709"
+	hwDownloadP010Filter  = "hwdownload,format=p010le"
+	imageFullRange        = sheetFullRange
+	imagePixelFormat      = "yuvj420p"
 )
 
 const maxImageWidth = 7680
@@ -186,17 +188,16 @@ func (t *toneMapResolver) resolve(ctx context.Context, r Runner) (string, *Attem
 }
 
 // selectSoftwareToneMap picks the best-effort software tone-map chain the
-// binary offers: Jellyfin's tonemapx (BT.2390) when its direct BT.709 output
-// options are advertised, else the standard tonemap filter's Hable curve
-// (which requires zscale).
+// binary offers: Jellyfin's tonemapx (BT.2390) when it is listed, else the
+// standard tonemap filter's Hable curve. Both need zscale.
 func selectSoftwareToneMap(caps Capabilities) (string, *AttemptError) {
 	switch {
-	case caps.softwareBT2390:
-		return tonemap.UnclassifiedSoftwareConversionFilter(tonemap.SoftwareFilterBT2390), nil
 	case !caps.HasFilter("zscale"):
 		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
+	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
+		return softwareToneMapBT2390, nil
 	case caps.HasFilter(tonemap.SoftwareFilterHable):
-		return tonemap.UnclassifiedSoftwareConversionFilter(tonemap.SoftwareFilterHable), nil
+		return softwareToneMapHable, nil
 	}
 	return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required tonemapx or tonemap filter", ErrToneMapUnsupported)}
 }
@@ -205,21 +206,16 @@ func selectSoftwareToneMap(caps Capabilities) (string, *AttemptError) {
 // with in software (tonemap.SoftwareFilter), on a filter the binary lists:
 // Jellyfin's tonemapx, the only one that applies a Dolby Vision RPU, else the
 // standard tonemap filter's Hable curve for the standard signals. A base that
-// is already SDR needs only zscale. Every chain needs sidedata.
+// is already SDR needs no tone-map filter. Every chain needs zscale and
+// sidedata.
 func selectSourceToneMap(caps Capabilities, kind tonemap.SourceKind) (string, *AttemptError) {
-	if !caps.HasFilter("sidedata") {
-		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required sidedata filter", ErrToneMapUnsupported)}
-	}
 	switch {
+	case !caps.HasFilter("zscale") || !caps.HasFilter("sidedata"):
+		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale or sidedata filter", ErrToneMapUnsupported)}
 	case tonemap.IsSDRSource(kind):
-		if !caps.HasFilter("zscale") {
-			return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
-		}
 		return tonemap.SoftwareFilter(kind, ""), nil
-	case caps.softwareBT2390:
+	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
 		return tonemap.SoftwareFilter(kind, tonemap.SoftwareFilterBT2390), nil
-	case !caps.HasFilter("zscale"):
-		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
 	case kind != tonemap.SourceDolbyVision && caps.HasFilter(tonemap.SoftwareFilterHable):
 		return tonemap.SoftwareFilter(kind, tonemap.SoftwareFilterHable), nil
 	}
@@ -231,15 +227,12 @@ func selectSourceToneMap(caps Capabilities, kind tonemap.SourceKind) (string, *A
 // stock FFmpeg 6.1 lacks DOVI_RPU_BUFFER in sidedata).
 func selectImageSourceToneMap(caps Capabilities, kind tonemap.SourceKind) (string, *AttemptError) {
 	switch {
-	case tonemap.IsSDRSource(kind):
-		if !caps.HasFilter("zscale") {
-			return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
-		}
-		return tonemap.SoftwareConversionFilter(kind, ""), nil
-	case caps.softwareBT2390:
-		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterBT2390), nil
 	case !caps.HasFilter("zscale"):
 		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
+	case tonemap.IsSDRSource(kind):
+		return tonemap.SoftwareConversionFilter(kind, ""), nil
+	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
+		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterBT2390), nil
 	case kind != tonemap.SourceDolbyVision && caps.HasFilter(tonemap.SoftwareFilterHable):
 		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterHable), nil
 	}
@@ -465,8 +458,7 @@ func buildImageArgs(req Request, attempt Attempt, hw hardwareDecode, plan imageT
 	}
 	args := []string{hideBanner, logLevelOption, errorLogLevel, "-max_pixels", strconv.Itoa(decodeMaxPixels)}
 	if req.Threads > 0 {
-		threads := strconv.Itoa(req.Threads)
-		args = append(args, "-threads", threads, "-filter_threads", threads)
+		args = append(args, "-threads", strconv.Itoa(req.Threads))
 	}
 	if attempt.Hardware {
 		if !SupportsHardwareImages(hw.Accel) {

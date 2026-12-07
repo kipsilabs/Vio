@@ -199,9 +199,6 @@ func buildSheetsArgs(req Request, attempt Attempt, hw hardwareDecode, entries []
 		args = append(args, decode...)
 		args = append(args, req.keyframeInputArgs(list.skip, attempt)...)
 		args = append(args, listDemuxerArgs(req.Input)...)
-		if list.passPackets {
-			args = append(args, passPacketsArgs...)
-		}
 		args = append(args, "-i", concatListInput)
 		return append(args, sheetsOutputArgs(graph)...), concat, nil
 	}

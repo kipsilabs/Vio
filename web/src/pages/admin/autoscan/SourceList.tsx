@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, Copy, Ellipsis, Pencil, RefreshCw, Trash2, Webhook } from "lucide-react";
 
-import { ClampedText } from "@/components/ClampedText";
 import { captureProfileRequestContext } from "@/api/client";
 import type { AutoscanScanSourceDescriptor, AutoscanSource, Library } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
@@ -247,11 +246,9 @@ export function SourceListRow({
           {isWebhook ? <Webhook className="size-4" /> : <RefreshCw className="size-4" />}
         </span>
         <div className="min-w-0">
-          <ClampedText
-            kind="name"
-            text={title}
-            className="line-clamp-2 text-sm font-medium break-words"
-          />
+          <p dir="auto" className="align-with-page line-clamp-2 text-sm font-medium break-words">
+            {title}
+          </p>
           <p className="text-muted-foreground text-xs break-words" title={source.plugin_id}>
             {display.subtitle}
           </p>

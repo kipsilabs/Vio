@@ -235,13 +235,8 @@ const (
 
 // buildRemuxArgs constructs the ffmpeg argument list for a remux operation.
 // The args perform codec copy (-c copy) into the target container format,
-<<<<<<< HEAD
 // using fragmented output for streaming (frag_keyframe+delay_moov+default_base_moof) and
 // pipe:1 for stdout output.
-=======
-// using fragmented output for streaming (delay_moov+default_base_moof, 500 ms
-// fragments, 2 s for audio-only output) and pipe:1 for stdout output.
->>>>>>> upstream/main
 // When transcodeAudio is true, video is copied but audio is transcoded to
 // stereo AAC (handles cases like DTS/TrueHD that browsers cannot decode).
 // dvProfile is the file's Dolby Vision profile (0 = none). Profile 7 remuxes
@@ -270,7 +265,6 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		"-nostdin",
 		"-hide_banner",
 		"-loglevel", "error",
-<<<<<<< HEAD
 		// Cap the input probe to speed up startup on large MKV containers
 		// (defaults scan up to 5 seconds / several MB). Mirrors the transcode
 		// pipeline, which has run these caps in production without issue.
@@ -278,19 +272,6 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		"-analyzeduration", "3000000",
 		"-probesize", "5000000",
 	}
-=======
-	}
-	// Cap the input probe where the container allows it (mirrors transcode).
-	analyzeDuration, probeSize := inputProbeBudget(filePath, false)
-	inputFlags := []string{"-fflags", "+genpts+fastseek", "-analyzeduration", analyzeDuration, "-probesize", probeSize}
-	audioInput := 0
-	if primer != nil {
-		args = append(args, inputFlags...)
-		args = append(args, "-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe", "-i", "pipe:0")
-		audioInput = 1
-	}
-	args = append(args, inputFlags...)
->>>>>>> upstream/main
 
 	// Add seek if requested (before input for fast seek).
 	if seekSeconds > 0 {
@@ -304,17 +285,6 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 			args = append(args, "-noaccurate_seek")
 		}
 	}
-<<<<<<< HEAD
-=======
-	if primer != nil {
-		// The concat video starts its clock at the keyframe; this seek starts
-		// at the requested position, which lies past it.
-		args = append(args, "-itsoffset", strconv.FormatFloat(seekSeconds-primer.anchorSeconds, 'f', 6, 64))
-	}
-	if transcodeAudio {
-		args = append(args, "-threads", "1")
-	}
->>>>>>> upstream/main
 
 	args = append(args, "-i", filePath)
 
@@ -387,7 +357,6 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 			"-c:a", "aac",
 			"-ac", strconv.Itoa(channels),
 			"-b:a", strconv.Itoa(bitrateKbps)+"k",
-			"-aac_coder", "fast",
 		)
 		args = appendAACEncodeFilterArgs(args, sourceAudioChannels, "aac", targetAudioChannels, channels)
 	} else {
@@ -406,30 +375,15 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		}
 	}
 
-	fragDuration := "500000"
-	if audioOnly { // no GOP to wait for; 2 s keeps a long book in fewer fragments
-		fragDuration = "2000000"
-	}
 	args = append(args,
 		"-avoid_negative_ts", "make_zero",
 		"-f", outputFormat,
 		// delay_moov lets the MP4 muxer inspect the first audio packet before
 		// writing codec configuration. empty_moov fails immediately for copied
 		// E-AC-3/Atmos tracks because their frame size is not known at header time.
-<<<<<<< HEAD
 		"-movflags", "frag_keyframe+delay_moov+default_base_moof",
 		"pipe:1",
 	)
-=======
-		// Using -frag_duration (500ms) instead of frag_keyframe flushes moov and
-		// the first playable fragment (which starts on the initial keyframe) in
-		// ~100ms rather than buffering an entire 4-10s source GOP. Consumers read
-		// from byte 0, so a fragment may start between keyframes.
-		"-movflags", "delay_moov+default_base_moof",
-		"-frag_duration", fragDuration,
-	)
-	args = append(args, "pipe:1")
->>>>>>> upstream/main
 
 	return args
 }
@@ -437,7 +391,7 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 // StartRemux starts an ffmpeg process that copies codecs to a new container.
 // When transcodeAudio is false the command is:
 //
-//	ffmpeg -i {input} -c copy -f {format} -movflags delay_moov+default_base_moof -frag_duration 500000 pipe:1
+//	ffmpeg -i {input} -c copy -f {format} -movflags frag_keyframe+delay_moov+default_base_moof pipe:1
 //
 // When transcodeAudio is true video is copied but audio is transcoded to AAC.
 // The caller must call Close() when done to clean up resources.

@@ -20,17 +20,12 @@ On SIGTERM or SIGINT, `cmd/silo/main.go`:
    skips the wait). A second signal ends the wait early.
 3. Cancels the application context and runs the existing shutdown: resident
    plugins stop, the HTTP servers stop accepting connections and wait up to
-<<<<<<< HEAD
-   30 seconds for in-flight requests, then playback cleanup, stale session
-   cleanup and heartbeat removal run.
-=======
    30 seconds for in-flight requests, then playback cleanup runs. Stream
    telemetry shutdown, stale session cleanup, watch-time saving and heartbeat
    removal follow, each with a fresh five-second deadline, so they still run
    when the HTTP drain uses all 30 seconds. The direct-connection HTTP/3 server waits for open streams 5 seconds less,
    then closes them, so its own later steps keep time (see
    [direct connections](direct-connections.md#shutdown)).
->>>>>>> upstream/main
 
 A restart request stops at once, as before, and ends the wait if it arrives
 during it: an administrator's restart has already told players the server is

@@ -1366,28 +1366,21 @@ type PluginUserSettingsDetailView struct {
 // getPluginSettings both answer from it; an installation that is unknown,
 // disabled, builtin, or without user settings is a 404.
 func (h *PluginHandler) GetUserPluginSettings(ctx context.Context, userID, installationID int) (PluginUserSettingsDetailView, error) {
-	view, _, err := h.userPluginSettings(ctx, userID, installationID)
-	return view, err
-}
-
-// userPluginSettings is GetUserPluginSettings plus the manifest the surface
-// was read from.
-func (h *PluginHandler) userPluginSettings(ctx context.Context, userID, installationID int) (PluginUserSettingsDetailView, *pluginv1.PluginManifest, error) {
 	installation, manifest, err := h.loadUserConfigInstallation(ctx, installationID)
 	if err != nil {
-		return PluginUserSettingsDetailView{}, nil, err
+		return PluginUserSettingsDetailView{}, err
 	}
 
 	values, err := h.userConfig.Get(ctx, userID, installationID)
 	if err != nil {
 		slog.ErrorContext(ctx, "loading plugin user config", "component", "api", "installation_id", installationID, "error", err)
-		return PluginUserSettingsDetailView{}, nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load plugin settings")
+		return PluginUserSettingsDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to load plugin settings")
 	}
 
 	return PluginUserSettingsDetailView{
 		Installation: toUserPluginSettingsSummary(installation, manifest),
 		Values:       values,
-	}, manifest, nil
+	}, nil
 }
 
 func (h *PluginHandler) HandlePutUserPluginSettings(w http.ResponseWriter, r *http.Request) {
@@ -1419,14 +1412,15 @@ func (h *PluginHandler) HandlePutUserPluginSettings(w http.ResponseWriter, r *ht
 // SetUserPluginSettings replaces the account's values for the installation
 // after the same installation checks the read performs. v1 PUT
 // /settings/plugins/{installation_id} and v2 updatePluginSettings both go
-// through it; a value the plugin's schema rejects is a 400 naming values,
-// and a failure to store is a 500.
+// through it; a value the plugin's schema rejects is a 400 naming values.
 func (h *PluginHandler) SetUserPluginSettings(ctx context.Context, userID, installationID int, values map[string]string) error {
 	if _, _, err := h.loadUserConfigInstallation(ctx, installationID); err != nil {
 		return err
 	}
-	err := h.userConfig.Set(ctx, userID, installationID, values)
-	return userConfigWriteError(ctx, installationID, err, false)
+	if err := h.userConfig.Set(ctx, userID, installationID, values); err != nil {
+		return fieldError("values", err.Error())
+	}
+	return nil
 }
 
 // loadUserConfigInstallation resolves an installation that exposes user

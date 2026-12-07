@@ -40,12 +40,7 @@ const episodeColumns = `content_id, series_id, season_id, season_number, episode
 	still_path, still_source_path, still_thumbhash,
 	metadata_s3_path, metadata_etag, metadata_source,
 	created_at, updated_at, locked_fields,
-<<<<<<< HEAD
 	sort_title, original_title, tagline`
-=======
-	sort_title, original_title, tagline,
-	provider_season_number, provider_episode_number, unlisted`
->>>>>>> upstream/main
 
 // refreshSeriesAirDatesSQL maintains the denormalized media_items columns
 // last_air_date_at (newest episode aired on or before today) and
@@ -81,28 +76,19 @@ const episodeColumns = `content_id, series_id, season_id, season_number, episode
 // TestNoEpisodeDeletePath_ProtectsLastAirDateDenorm pins that absence.
 // If you add a delete path, also run this for the parent series (or add a
 // DB trigger).
-var refreshSeriesAirDatesSQL = `
+const refreshSeriesAirDatesSQL = `
 	UPDATE media_items mi
 	SET last_air_date_at = sub.last_aired,
 		latest_available_episode_air_date_at = sub.last_available,
 		next_air_date_at = sub.next_airing
 	FROM (
 		SELECT s.series_id,
-<<<<<<< HEAD
 			MAX(e.air_date) FILTER (WHERE e.air_date <= CURRENT_DATE) AS last_aired,
-=======
-			COALESCE(
-				MAX(e.air_date) FILTER (
-					WHERE e.air_date <= CURRENT_DATE AND e.season_number <> 0 AND ` + episodeShownSQL("e") + `
-				),
-				MAX(e.air_date) FILTER (WHERE e.air_date <= CURRENT_DATE AND ` + episodeShownSQL("e") + `)
-			) AS last_aired,
->>>>>>> upstream/main
 			MAX(e.air_date) FILTER (
 				WHERE e.air_date <= CURRENT_DATE
 				  AND EXISTS (SELECT 1 FROM episode_libraries el WHERE el.episode_id = e.content_id)
 			) AS last_available,
-			MIN(e.air_date) FILTER (WHERE e.air_date > CURRENT_DATE AND ` + episodeShownSQL("e") + `) AS next_airing
+			MIN(e.air_date) FILTER (WHERE e.air_date > CURRENT_DATE) AS next_airing
 		FROM unnest($1::text[]) AS s(series_id)
 		LEFT JOIN episodes e
 			ON e.series_id = s.series_id
@@ -201,20 +187,7 @@ func (r *EpisodeRepository) RefreshDueSeriesAirDates(ctx context.Context, limit 
 	return len(seriesIDs), int(tag.RowsAffected()), nil
 }
 
-<<<<<<< HEAD
 const episodeAvailabilityPredicate = `(EXISTS (
-=======
-// episodeShownSQL is the predicate that episode row e shows on the calendar,
-// in upcoming lists and in its series' air dates: its series' numbering lists
-// it, or a library holds its file. A row only another provider numbers is
-// unlisted and has no file (metadata reconcileDefaultOrderListing), while a
-// file keeps its episode on show however the episode is numbered.
-func episodeShownSQL(e string) string {
-	return `(NOT ` + e + `.unlisted OR EXISTS (SELECT 1 FROM episode_libraries shown_el WHERE shown_el.episode_id = ` + e + `.content_id))`
-}
-
-const episodeAvailabilityPredicate = `EXISTS (
->>>>>>> upstream/main
 		SELECT 1
 		FROM episode_libraries el
 		WHERE el.episode_id = episodes.content_id
@@ -358,12 +331,6 @@ func scanEpisode(row pgx.Row) (*models.Episode, error) {
 		&ep.SortTitle,
 		&ep.OriginalTitle,
 		&ep.Tagline,
-<<<<<<< HEAD
-=======
-		&ep.ProviderSeasonNumber,
-		&ep.ProviderEpisodeNumber,
-		&ep.Unlisted,
->>>>>>> upstream/main
 	)
 	if seasonID != nil {
 		ep.SeasonID = *seasonID
@@ -451,12 +418,6 @@ func scanEpisodes(rows pgx.Rows) ([]*models.Episode, error) {
 			&ep.SortTitle,
 			&ep.OriginalTitle,
 			&ep.Tagline,
-<<<<<<< HEAD
-=======
-			&ep.ProviderSeasonNumber,
-			&ep.ProviderEpisodeNumber,
-			&ep.Unlisted,
->>>>>>> upstream/main
 		)
 		if seasonID != nil {
 			ep.SeasonID = *seasonID
@@ -897,15 +858,9 @@ func (r *EpisodeRepository) GetBySeriesAndNumber(ctx context.Context, seriesID s
 
 // ListBySeriesAndAirDates retrieves provider episode rows for a series keyed by
 // air date. It intentionally does not use episodeAvailabilityPredicate because
-<<<<<<< HEAD
 // callers use it to link files before episode_libraries rows exist. It does
 // exclude alias layout rows: the canonical row owns the episode identity, and
 // returning both sides of a mapping would make an air-date match ambiguous.
-=======
-// callers use it to link files before episode_libraries rows exist. It
-// returns unlisted rows too: the caller prefers a listed row only after the
-// file's title and season had their say.
->>>>>>> upstream/main
 func (r *EpisodeRepository) ListBySeriesAndAirDates(ctx context.Context, seriesID string, airDates []string) (map[string][]*models.Episode, error) {
 	result := make(map[string][]*models.Episode, len(airDates))
 	if len(airDates) == 0 {
@@ -1636,7 +1591,7 @@ func (r *EpisodeRepository) ListUpcoming(ctx context.Context, since time.Time, s
 		args = append(args, libraryID)
 		index++
 	}
-	where := episodeShownSQL("episodes") + " AND air_date >= $1 AND EXISTS (SELECT 1 FROM media_items mi WHERE " + strings.Join(conditions, " AND ") + ")"
+	where := "air_date >= $1 AND EXISTS (SELECT 1 FROM media_items mi WHERE " + strings.Join(conditions, " AND ") + ")"
 	if seriesID != "" {
 		where += fmt.Sprintf(" AND series_id = $%d", index)
 		args = append(args, seriesID)

@@ -118,17 +118,6 @@ const mfOverlayFileColumns = `mf.content_id, mf.episode_id, mf.media_folder_id, 
 	mf.codec_video, mf.codec_audio, mf.resolution, mf.audio_channels, mf.hdr, mf.container,
 	mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.edition_key`
 
-<<<<<<< HEAD
-=======
-// mfEpisodeListFileColumns adds what a season's episode list shows for each
-// version beyond its overlay badges: the file ID, the size, the probe
-// timestamps MediaFile.ProbeRejected reads, and the episode range that folds
-// a multi-episode file's later episodes into its row.
-const mfEpisodeListFileColumns = mfOverlayFileColumns + `,
-	mf.id, mf.file_size, mf.probe_updated_at, mf.probe_failed_at,
-	COALESCE(mf.multi_episode_start, 0), COALESCE(mf.multi_episode_end, 0)`
-
->>>>>>> upstream/main
 // mfFileColumns qualifies every column with the "mf" alias for use in JOIN queries
 // where unqualified "id" would be ambiguous.
 const mfFileColumns = `mf.id, mf.content_id, mf.episode_id, mf.extra_id, mf.season_number, mf.episode_number,
@@ -915,22 +904,6 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 }
 
 func scanOverlayMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
-<<<<<<< HEAD
-=======
-	return scanOverlayMediaFilesWith(rows, nil)
-}
-
-// scanEpisodeListMediaFiles scans rows selected with mfEpisodeListFileColumns.
-func scanEpisodeListMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
-	return scanOverlayMediaFilesWith(rows, func(f *models.MediaFile) []any {
-		return []any{&f.ID, &f.FileSize, &f.ProbeUpdatedAt, &f.ProbeFailedAt, &f.MultiEpisodeStart, &f.MultiEpisodeEnd}
-	})
-}
-
-// scanOverlayMediaFilesWith scans the overlay columns followed by the
-// destinations extra returns for each file, if any.
-func scanOverlayMediaFilesWith(rows pgx.Rows, extra func(*models.MediaFile) []any) ([]*models.MediaFile, error) {
->>>>>>> upstream/main
 	var files []*models.MediaFile
 	for rows.Next() {
 		var f models.MediaFile

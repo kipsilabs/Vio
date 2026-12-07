@@ -584,7 +584,7 @@ func (m *ArtifactManager) localToneMapCapabilities(ctx context.Context) (tonemap
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return tonemap.Probe(ctx, playback.ResolveFFmpegPath(cfg.Playback.FFmpegPath), backend, playback.ToneMapProbeDevice(cfg.Playback.HWDevice, backend))
+	return tonemap.Probe(ctx, playback.ResolveFFmpegPath(cfg.Playback.FFmpegPath), backend, cfg.Playback.HWDevice)
 }
 
 // is4KDownloadSource applies the download transcode gate to either probed track

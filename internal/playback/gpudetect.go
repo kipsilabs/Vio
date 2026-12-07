@@ -27,8 +27,9 @@ import (
 
 // GOOS names this package and its tests compare runtime.GOOS against.
 const (
-	darwinGOOS = "darwin"
-	linuxGOOS  = "linux"
+	darwinGOOS  = "darwin"
+	linuxGOOS   = "linux"
+	windowsGOOS = "windows"
 )
 
 const (

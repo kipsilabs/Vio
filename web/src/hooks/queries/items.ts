@@ -101,7 +101,6 @@ export function useWatchDetail(
     // a second cache entry — the player and the page then each fetched it.
     queryKey: itemKeys.watchDetail(id!, libraryId),
     queryFn: () => fetchWatchDetail(id!, fileId, libraryId),
-<<<<<<< HEAD
     enabled: (options?.enabled ?? true) && !!id,
     // Player navigation remounts this query (detail -> player -> back). A short
     // freshness window lets the inventory poll, chapter refresh, and realtime
@@ -109,10 +108,6 @@ export function useWatchDetail(
     // `staleTime: 0` fetch; explicit invalidations still force a refetch.
     staleTime: options?.staleTime ?? 30_000,
     refetchInterval: options?.refetchInterval,
-=======
-    enabled: !!id,
-    staleTime: 15_000,
->>>>>>> upstream/main
   });
 }
 
