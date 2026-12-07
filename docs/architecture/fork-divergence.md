@@ -43,8 +43,6 @@ that before it ships.
   in the tree. Portable pieces that were kept: the remux range-refusal helper and
   transport feature, the HLS copied-AAC (`aac_adtstoasc`) path, and the detached
   terminal-scrobble helpers.
-- The Jellyfin compat admin-end hook (#3969) is deferred: stopping a native
-  session does not yet end the Jellyfin play attached to it.
 - Upstream-added tests whose subject the fork does not implement were dropped;
   tests for surfaces upstream retired with `/api/v1` were removed with them.
 - Signed node source grants and the core loopback relay (#4337/#4338) are not
