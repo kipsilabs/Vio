@@ -97,7 +97,7 @@ func (p *candidatePlannerV3) progressiveCandidate(c candidateV3) *PlannerResultV
 	}
 	channels := 0
 	if a.progressiveConverts {
-		channels = aacOutputChannelsV3(request, DeliveryClassProgressiveV3, source.AudioChannels, a.progressiveChannelLimited)
+		channels = aacOutputChannelsForPlanV3(p.input, DeliveryClassProgressiveV3, source.AudioChannels, a.progressiveChannelLimited)
 		if !p.progressiveAACOK() || !audioRemuxFitsServerCapV3(p.input, p.file, channels) {
 			return nil
 		}
@@ -366,7 +366,7 @@ func (p *candidatePlannerV3) sizeTranscode(setup *transcodeSetupV3, registry *Tr
 	}
 	// A cap or an estimate budget reserves the audio share before the video
 	// is sized, so the stream fits as a whole.
-	setup.audioChannels = aacOutputChannelsV3(in.Request, DeliveryClassHLSV3, source.AudioChannels, true)
+	setup.audioChannels = aacOutputChannelsForPlanV3(in, DeliveryClassHLSV3, source.AudioChannels, true)
 	_, defaultAudioKbps := ResolveAACOutputV3(setup.audioChannels, 0)
 	audioShare := func(budget int) int { return min(defaultAudioKbps, max(64, budget/4)) }
 	budget := quality.BudgetKbps * 95 / 100

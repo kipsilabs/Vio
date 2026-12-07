@@ -241,13 +241,22 @@ func (p *candidatePlannerV3) remuxAudioFacts() {
 	a.hlsQuirk, _ = hlsEAC3AudioCorrectionV3(source, request)
 	a.hlsQuirkConverts = a.hlsQuirk != nil && !a.hlsCodecConverts
 	a.hlsConverts = a.hlsTranscode || a.hlsQuirk != nil
+	if p.input.AudioShapeRetry && source.AudioChannels > 2 {
+		// The client's audio output failed on the surround recipe this delivery
+		// built. Rebuild the same delivery's audio as stereo AAC: keep the video
+		// route identical, force the conversion, and re-key the plan so the
+		// attempted surround recipe does not block it.
+		a.progressiveConverts = true
+		a.hlsTranscode = true
+		a.hlsConverts = true
+	}
 	switch {
 	case a.hlsQuirkConverts:
-		a.hlsAACChannels = aacOutputChannelsV3(request, DeliveryClassHLSV3, source.AudioChannels, false)
+		a.hlsAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassHLSV3, source.AudioChannels, false)
 	case a.hlsTranscode:
 		// Non-native codecs keep their surround, as many channels as a
 		// ceiling allows.
-		a.hlsAACChannels = aacOutputChannelsV3(request, DeliveryClassHLSV3, source.AudioChannels, a.hlsChannelLimited || !hlsNativeAudioCodecV3(source.AudioCodec))
+		a.hlsAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassHLSV3, source.AudioChannels, a.hlsChannelLimited || !hlsNativeAudioCodecV3(source.AudioCodec))
 	}
 }
 
