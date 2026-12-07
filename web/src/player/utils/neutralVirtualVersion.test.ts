@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { isNeutralVirtualVersion } from "./neutralVirtualVersion";
+import {
+  isConcretePlayableVersion,
+  isNeutralVirtualVersion,
+  isProfileVariantVirtualVersion,
+} from "./neutralVirtualVersion";
 
 function neutral(overrides: Partial<Parameters<typeof isNeutralVirtualVersion>[0]> = {}) {
   return {
@@ -72,5 +76,54 @@ describe("isNeutralVirtualVersion", () => {
     expect(
       isNeutralVirtualVersion(neutral({ file_path: "virtual://movie/tt1", resolution: "" })),
     ).toBe(false);
+  });
+});
+
+describe("isProfileVariantVirtualVersion", () => {
+  it("matches a profile-sized variant of a series row", () => {
+    expect(
+      isProfileVariantVirtualVersion(
+        neutral({ file_path: "virtual://series/tt1/1/1?profile=1080p", resolution: "1080p" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not match a concrete provider result even with a profile size", () => {
+    expect(
+      isProfileVariantVirtualVersion(
+        neutral({
+          file_path: "virtual://series/tt1/1/1?profile=1080p&result=abc",
+          resolution: "1080p",
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("does not match a local file", () => {
+    expect(
+      isProfileVariantVirtualVersion(
+        neutral({ container: "mp4", file_path: "/media/x.mp4", resolution: "1080p" }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("isConcretePlayableVersion", () => {
+  it("rejects neutral collapsed rows and profile variants", () => {
+    expect(isConcretePlayableVersion(neutral())).toBe(false);
+    expect(
+      isConcretePlayableVersion(
+        neutral({ file_path: "virtual://series/tt1/1/1?profile=1080p", resolution: "1080p" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts a concrete provider result and a local file", () => {
+    expect(
+      isConcretePlayableVersion(neutral({ file_path: "virtual://series/tt1/1/1?result=abc" })),
+    ).toBe(true);
+    expect(
+      isConcretePlayableVersion(neutral({ container: "mp4", file_path: "/media/x.mp4" })),
+    ).toBe(true);
   });
 });

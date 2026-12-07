@@ -39,6 +39,37 @@ function hasItems(value: readonly unknown[] | undefined): boolean {
   return value != null && value.length > 0;
 }
 
+// A profile-sized variant of a virtual collection row, for example
+// `virtual://series/<id>/<season>/<episode>?profile=1080p`.
+const PROFILE_VARIANT_MARKER = /[?&]profile=/;
+
+/**
+ * Recognises a virtual collection's profile-sized variant row.
+ *
+ * The collection sync materialises one row per output profile beside the
+ * concrete provider candidates. A profile row names a requested output size,
+ * not a provider release: it carries a resolution (so it is not neutral), but
+ * the resolver cannot map it to a provider candidate and refuses the probe with
+ * `no_exact_candidate`. An automatic pick must therefore prefer a concrete
+ * candidate; an explicit viewer choice of the row stays authoritative.
+ */
+export function isProfileVariantVirtualVersion(version: NeutralVirtualVersionShape): boolean {
+  if (version.container !== "virtual") return false;
+  const filePath = (version.file_path ?? "").toLowerCase();
+  if (!filePath.startsWith(SERIES_VIRTUAL_PREFIX)) return false;
+  if (PROVIDER_RESULT_MARKER.test(filePath)) return false;
+  return PROFILE_VARIANT_MARKER.test(filePath);
+}
+
+/**
+ * Reports whether an automatic pick may request this row. Neutral collapsed
+ * rows and profile-sized variants defer to the provider candidate list; a
+ * concrete provider result and every local file qualify.
+ */
+export function isConcretePlayableVersion(version: NeutralVirtualVersionShape): boolean {
+  return !isNeutralVirtualVersion(version) && !isProfileVariantVirtualVersion(version);
+}
+
 export function isNeutralVirtualVersion(version: NeutralVirtualVersionShape): boolean {
   if (version.container !== "virtual") return false;
 
