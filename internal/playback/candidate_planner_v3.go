@@ -132,8 +132,12 @@ func PlanPlaybackCandidateV3(input PlannerInputV3) PlannerResultV3 {
 	if file.ProbeRejected() {
 		return terminalPlannerResultV3(TerminalSourceUnreadableV3, TerminalSourceUnreadableMessageV3, false)
 	}
-	// No route plays an audio track FFmpeg cannot decode; another track can.
-	if input.AudioTrackIndex >= 0 && input.AudioTrackIndex < len(file.AudioTracks) && !AudioTrackDecodable(file.AudioTracks, input.AudioTrackIndex, file.CodecAudio) {
+	// No route plays an audio track FFmpeg cannot decode; another track can. The
+	// verdict may only come from measurement: a row the provider re-declared
+	// without codec ids plans like its first play and answers a retryable
+	// transport cause instead.
+	if AudioCodecVerdictSupported(file) &&
+		input.AudioTrackIndex >= 0 && input.AudioTrackIndex < len(file.AudioTracks) && !AudioTrackDecodable(file.AudioTracks, input.AudioTrackIndex, file.CodecAudio) {
 		message := TerminalAudioTrackUndecodableMessageV3
 		if !AnyAudioTrackDecodable(file.AudioTracks, file.CodecAudio) {
 			message = TerminalNoDecodableAudioMessageV3
