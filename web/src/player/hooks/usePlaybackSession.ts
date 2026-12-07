@@ -48,7 +48,7 @@ import {
   isInventoryProvisional,
   isPlanSubtitleInventoryProvisional,
 } from "../utils/inventoryProvenance";
-import { isNeutralVirtualVersion } from "../utils/neutralVirtualVersion";
+import { isConcretePlayableVersion } from "../utils/neutralVirtualVersion";
 import { normalizeSubtitleMode } from "../utils/subtitleMode";
 import {
   FEATURE_OUTPUT_CHANGE_V3,
@@ -2507,16 +2507,25 @@ export function usePlaybackSession(
       const lastVersion =
         lastFileId != null ? versions.find((version) => version.file_id === lastFileId) : undefined;
       const resumedVersion =
-        lastVersion && !isNeutralVirtualVersion(lastVersion) ? lastVersion : undefined;
+        lastVersion && isConcretePlayableVersion(lastVersion) ? lastVersion : undefined;
       const variantFileId = selectDefaultVariantFile(playbackVariants, versions, resumeHints);
       const variantFile =
         variantFileId != null
           ? versions.find((version) => version.file_id === variantFileId)
           : undefined;
+      const autoFileId = (() => {
+        const variant =
+          variantFileId != null
+            ? versions.find((version) => version.file_id === variantFileId)
+            : undefined;
+        if (variant && isConcretePlayableVersion(variant)) return variant.file_id;
+        const concrete = versions.find(isConcretePlayableVersion);
+        return concrete?.file_id ?? variantFileId ?? versions[0]?.file_id ?? null;
+      })();
 
       if (mode === "off") {
         if (resumedVersion) return resumedVersion.file_id;
-        return variantFileId ?? versions[0]?.file_id ?? null;
+        return autoFileId;
       }
 
       // Subtitles are on. A concrete candidate that publishes a subtitle
@@ -2532,12 +2541,12 @@ export function usePlaybackSession(
       // play, so the scope never widens past the anchor's presentation.
       const anchor =
         resumedVersion ??
-        (variantFile && !isNeutralVirtualVersion(variantFile) ? variantFile : undefined);
+        (variantFile && isConcretePlayableVersion(variantFile) ? variantFile : undefined);
       if (anchor) {
         const subtitleSibling = versions.find(
           (version) =>
             version.file_id !== anchor.file_id &&
-            !isNeutralVirtualVersion(version) &&
+            isConcretePlayableVersion(version) &&
             isSamePresentation(version, anchor) &&
             hasSubtitleTracks(version),
         );
@@ -2550,12 +2559,12 @@ export function usePlaybackSession(
       const editionScope = resumeHints?.lastEditionKey;
       const subtitleCandidate = versions.find(
         (version) =>
-          !isNeutralVirtualVersion(version) &&
+          isConcretePlayableVersion(version) &&
           hasSubtitleTracks(version) &&
           (editionScope == null || version.edition_key === editionScope),
       );
       if (subtitleCandidate) return subtitleCandidate.file_id;
-      return variantFileId ?? versions[0]?.file_id ?? null;
+      return autoFileId;
     },
     [subtitleMode],
   );
@@ -5627,12 +5636,13 @@ function selectDefaultVariantFile(
 
     if (firstPart.default_file_id != null) {
       const known = versions.find((version) => version.file_id === firstPart.default_file_id);
-      if (known) return known.file_id;
+      if (known && isConcretePlayableVersion(known)) return known.file_id;
     }
 
-    const firstVersion = (firstPart.versions ?? [])[0];
+    const firstVersion =
+      (firstPart.versions ?? []).find(isConcretePlayableVersion) ?? (firstPart.versions ?? [])[0];
     if (firstVersion) return firstVersion.file_id;
   }
 
-  return null;
+  return versions.find(isConcretePlayableVersion)?.file_id ?? null;
 }
