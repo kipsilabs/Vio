@@ -2979,24 +2979,6 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 		effectiveCopy.ID = resolvedEffectiveFileID
 		effectiveFile = &effectiveCopy
 	}
-	// A never-played virtual version starts from its declared listing, which
-	// can name only a subset of the release's tracks. Probe it once, under the
-	// versions-check budget, so the plan and the player's menus begin from
-	// verified audio and subtitle inventory instead of that subset. A declined
-	// probe (placeholder row, provider outage) leaves the declared data in
-	// place and the existing deferred probe still runs.
-	if isVirtualPlaybackFile(effectiveFile) && effectiveFile.FailedAt == nil &&
-		(effectiveFile.ProbeUpdatedAt == nil || !virtualRowCarriesProbeInventory(effectiveFile)) {
-		probeCtx, cancel := context.WithTimeout(r.Context(), versionCheckPreprobeBudget)
-		h.PreprobeSelectedFile(probeCtx, effectiveFile.ContentID, effectiveFile.ID, requestAccessFilter(r))
-		cancel()
-		if h.fileResolver != nil {
-			if refreshed, reloadErr := h.fileResolver.GetByID(r.Context(), effectiveFile.ID); reloadErr == nil && refreshed != nil {
-				refreshedCopy := *refreshed
-				effectiveFile = &refreshedCopy
-			}
-		}
-	}
 	settings, settingsErr := h.plannerSettingsV3Result(r.Context())
 	timings.mark("planner_settings")
 	if err := preflightPlaybackFile(r.Context(), effectiveFile, h.MissingMarker, h.EventsHub); err != nil {
