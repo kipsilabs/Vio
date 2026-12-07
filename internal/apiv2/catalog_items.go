@@ -340,6 +340,9 @@ type FileVersion struct {
 	AddedAt                  Instant `json:"added_at"`
 	EditionRaw               string  `json:"edition_raw,omitempty"`
 	EditionKey               string  `json:"edition_key,omitempty"`
+	ReleaseName              string  `json:"release_name,omitempty" doc:"Release name the scanner parsed from the file, or the provider's release identity for a virtual row. Display it as the version title; file_id remains the identity"`
+	ReleaseGroup             string  `json:"release_group,omitempty" doc:"Release group parsed from the file name, when known"`
+	DisplayName              string  `json:"display_name,omitempty" doc:"Server-built human-readable label for this version: release or provider label, with the quality facets it does not already carry. Display-only; never use it as identity"`
 	PresentationKind         string  `json:"presentation_kind,omitempty"`
 	PresentationGroupKey     string  `json:"presentation_group_key,omitempty"`
 	PresentationPartIndex    int     `json:"presentation_part_index,omitempty"`
@@ -1523,7 +1526,8 @@ func fileVersionOf(v catalogpkg.FileVersion) FileVersion {
 	return FileVersion{
 		FileID: IDFromInt(int64(v.FileID)), FileName: v.FileName, FilePath: v.FilePath, Resolution: v.Resolution, CodecVideo: v.CodecVideo,
 		CodecAudio: v.CodecAudio, HDR: v.HDR, Container: v.Container, FileSize: v.FileSize, Duration: v.Duration, Bitrate: v.Bitrate,
-		AddedAt: NewInstant(v.AddedAt), EditionRaw: v.EditionRaw, EditionKey: v.EditionKey, PresentationKind: v.PresentationKind,
+		AddedAt: NewInstant(v.AddedAt), EditionRaw: v.EditionRaw, EditionKey: v.EditionKey, ReleaseName: v.ReleaseName, ReleaseGroup: v.ReleaseGroup,
+		DisplayName: v.DisplayName, PresentationKind: v.PresentationKind,
 		PresentationGroupKey: v.PresentationGroupKey, PresentationPartIndex: v.PresentationPartIndex, PresentationPartTotal: v.PresentationPartTotal,
 		MultiEpisodeStart: v.MultiEpisodeStart, MultiEpisodeEnd: v.MultiEpisodeEnd, EffectiveAudioTrackIndex: v.EffectiveAudioTrackIndex,
 		EffectiveAudioLanguage: v.EffectiveAudioLanguage, Failed: v.Failed, Available: v.Available,

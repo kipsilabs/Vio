@@ -597,32 +597,38 @@ type PersonCredit struct {
 
 // FileVersion represents a single file version available for playback.
 type FileVersion struct {
-	providerOrder            *int
-	FileID                   int       `json:"file_id"`
-	FileName                 string    `json:"file_name,omitempty"`
-	FilePath                 string    `json:"file_path,omitempty"`
-	Resolution               string    `json:"resolution"`
-	CodecVideo               string    `json:"codec_video"`
-	CodecAudio               string    `json:"codec_audio"`
-	HDR                      bool      `json:"hdr"`
-	Container                string    `json:"container"`
-	FileSize                 int64     `json:"file_size"`
-	Duration                 int       `json:"duration"`
-	Bitrate                  int       `json:"bitrate"`
-	AddedAt                  time.Time `json:"added_at"`
-	EditionRaw               string    `json:"edition_raw,omitempty"`
-	EditionKey               string    `json:"edition_key,omitempty"`
-	ReleaseName              string    `json:"release_name,omitempty"`
-	ReleaseGroup             string    `json:"release_group,omitempty"`
-	PresentationKind         string    `json:"presentation_kind,omitempty"`
-	PresentationGroupKey     string    `json:"presentation_group_key,omitempty"`
-	PresentationPartIndex    int       `json:"presentation_part_index,omitempty"`
-	PresentationPartTotal    int       `json:"presentation_part_total,omitempty"`
-	MultiEpisodeStart        int       `json:"multi_episode_start,omitempty"`
-	MultiEpisodeEnd          int       `json:"multi_episode_end,omitempty"`
-	EffectiveAudioTrackIndex *int      `json:"effective_audio_track_index,omitempty"`
-	EffectiveAudioLanguage   string    `json:"effective_audio_language,omitempty"`
-	Failed                   bool      `json:"failed,omitempty"`
+	providerOrder *int
+	FileID        int       `json:"file_id"`
+	FileName      string    `json:"file_name,omitempty"`
+	FilePath      string    `json:"file_path,omitempty"`
+	Resolution    string    `json:"resolution"`
+	CodecVideo    string    `json:"codec_video"`
+	CodecAudio    string    `json:"codec_audio"`
+	HDR           bool      `json:"hdr"`
+	Container     string    `json:"container"`
+	FileSize      int64     `json:"file_size"`
+	Duration      int       `json:"duration"`
+	Bitrate       int       `json:"bitrate"`
+	AddedAt       time.Time `json:"added_at"`
+	EditionRaw    string    `json:"edition_raw,omitempty"`
+	EditionKey    string    `json:"edition_key,omitempty"`
+	ReleaseName   string    `json:"release_name,omitempty"`
+	ReleaseGroup  string    `json:"release_group,omitempty"`
+	// DisplayName is the row's human-readable label: the release name when the
+	// scanner parsed one, else the provider/edition label, else the file name
+	// when it is a real one, with quality facets appended so rows that share a
+	// label stay distinguishable. It is display-only; clients must not use it
+	// as identity.
+	DisplayName              string `json:"display_name,omitempty"`
+	PresentationKind         string `json:"presentation_kind,omitempty"`
+	PresentationGroupKey     string `json:"presentation_group_key,omitempty"`
+	PresentationPartIndex    int    `json:"presentation_part_index,omitempty"`
+	PresentationPartTotal    int    `json:"presentation_part_total,omitempty"`
+	MultiEpisodeStart        int    `json:"multi_episode_start,omitempty"`
+	MultiEpisodeEnd          int    `json:"multi_episode_end,omitempty"`
+	EffectiveAudioTrackIndex *int   `json:"effective_audio_track_index,omitempty"`
+	EffectiveAudioLanguage   string `json:"effective_audio_language,omitempty"`
+	Failed                   bool   `json:"failed,omitempty"`
 	// FailedAt is when the catalog stamped media_files.failed_at for a virtual
 	// row, nil for a live row or a failed flag without a durable stamp.
 	// Server-side only: the verdict backstop age (FailedVerdictMaxAge) decides
@@ -5358,9 +5364,10 @@ func (s *DetailService) buildPlaybackInfoWith(
 				return s.PresignURLsWithExpiry(ctx, paths, "card")
 			})
 		}
+		fileName := fspath.Display(filepath.Base(f.FilePath))
 		versions = append(versions, FileVersion{
 			FileID:                   f.ID,
-			FileName:                 fspath.Display(filepath.Base(f.FilePath)),
+			FileName:                 fileName,
 			FilePath:                 f.FilePath,
 			Resolution:               f.Resolution,
 			CodecVideo:               f.CodecVideo,
@@ -5375,6 +5382,7 @@ func (s *DetailService) buildPlaybackInfoWith(
 			EditionKey:               f.EditionKey,
 			ReleaseName:              f.ReleaseName,
 			ReleaseGroup:             f.ReleaseGroup,
+			DisplayName:              versionDisplayName(f.ReleaseName, f.EditionRaw, fileName, f.Resolution, f.CodecVideo, f.CodecAudio, f.HDR, f.FileSize),
 			PresentationKind:         f.PresentationKind,
 			PresentationGroupKey:     f.PresentationGroupKey,
 			PresentationPartIndex:    f.PresentationPartIndex,

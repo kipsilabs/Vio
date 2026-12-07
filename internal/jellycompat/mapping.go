@@ -1042,6 +1042,9 @@ func detailMediaSourceDTO(sourceID string, version catalog.FileVersion, streams 
 }
 
 func mediaSourceName(version catalog.FileVersion) string {
+	if name := strings.TrimSpace(version.DisplayName); name != "" {
+		return name
+	}
 	name := strings.TrimSpace(version.FileName)
 	if name == "" {
 		name = fspath.Display(filepath.Base(version.FilePath))
