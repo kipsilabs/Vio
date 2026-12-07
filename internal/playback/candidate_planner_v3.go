@@ -115,6 +115,8 @@ type candidatePlannerV3 struct {
 	hlsAACMissing string
 	transcode     *transcodeSetupV3
 	transcodeStop *PlannerResultV3
+	// mkvQuirk records the Apple AVPlayer container correction when it fires.
+	mkvQuirk *AppliedQuirkV3
 }
 
 // PlanPlaybackCandidateV3 chooses a playable protocol-v3 route for one file from
@@ -143,6 +145,13 @@ func PlanPlaybackCandidateV3(input PlannerInputV3) PlannerResultV3 {
 	}
 	p := &candidatePlannerV3{input: memoizeLookupsV3(input), file: file}
 	p.source = SourceDescriptorFromFileV3(file, input.AudioTrackIndex)
+	// Apple AVPlayer clients advertise "mkv" but cannot play raw Matroska over
+	// HTTP progressive. Correct the claim before container eligibility so the
+	// planner selects a remux route, and record the quirk on the plan.
+	if quirk, fired := appleAVPlayerMKVContainerFallback(p.source, p.input.Request); fired {
+		p.input.Request.Capabilities.Containers = filterContainersV3(p.input.Request.Capabilities.Containers, "mkv", "matroska")
+		p.mkvQuirk = quirk
+	}
 	// A Dolby Vision row whose base-layer facts the probe has not recorded yet
 	// cannot choose a DV route or a safe tone-map kind. That is unknown
 	// evidence, not proof the client cannot play it: report the retryable
@@ -256,6 +265,9 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 }
 
 func (p *candidatePlannerV3) finalizeV3(plan *PlanV3) {
+	if p.mkvQuirk != nil {
+		appendAppliedQuirkV3(plan, *p.mkvQuirk, "")
+	}
 	// The coarse stamp-derived status is distinct from the resolver's own
 	// provenance: a probe stamp outranks what a declared listing says, but must
 	// never overwrite the resolve's verdict.
