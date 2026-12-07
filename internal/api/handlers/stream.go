@@ -4339,10 +4339,27 @@ func (h *StreamHandler) streamEmbeddedSubtitle(w http.ResponseWriter, r *http.Re
 		// Post-spawn safety net: the plan ordinal named a subtitle stream the
 		// live input does not have, meaning the pinned release rotated between
 		// the last probe and this spawn (or no pre-spawn probe ran because the
-		// row still matched the plan evidence). Re-probe the already-registered
-		// relay URL once — no second resolve — and re-map; a source that still
-		// cannot satisfy the requested representation gets a clean retryable 4xx
-		// instead of a 500.
+		// row still matched the plan evidence). Re-resolve the pinned candidate
+		// with a fresh relay registration before re-probing: the stale
+		// registration keeps serving the rotated layout, so probing it again
+		// would repeat the same map error forever. Then re-probe and re-map; a
+		// source that still cannot satisfy the requested representation gets a
+		// clean retryable 4xx instead of a 500.
+		if virtualResolved {
+			if resolved, cleanup, resolveErr := h.resolveVirtualInputURI(
+				withVirtualRelayFreshRegistration(r.Context()), file, session.UserID, session.ProfileID, true); resolveErr == nil {
+				releaseInput()
+				opts.InputPath = resolved.URL
+				releaseInput = cleanup
+			} else {
+				slog.WarnContext(r.Context(), "virtual subtitle rotation: fresh source resolve failed; probing the registered input",
+					"component", "api",
+					"file_id", file.ID,
+					"track", embeddedIndex,
+					"error", resolveErr,
+				)
+			}
+		}
 		proceed, probeErr := h.verifyVirtualSubtitleLayout(r.Context(), file, track, file.SubtitleTracks, &opts)
 		if !proceed {
 			writeSubtitleSourceChanged(w)
