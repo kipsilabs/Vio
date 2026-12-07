@@ -1,12 +1,9 @@
 name: Upstream synchronization
 
 on:
-  schedule:
-    # A commit that changes this cron expression is the documented way to
-    # (re)register a scheduled workflow. Re-enabling the workflow or editing
-    # other keys does not restore the schedule, and the actor on the last cron
-    # change must still have repository access.
-    - cron: '23 * * * *'
+  # Automatic upstream merges are disabled by decision: the fork adopts
+  # upstream features deliberately, one commit at a time, with the playback
+  # matrix as the gate. Manual runs remain available.
   workflow_dispatch:
 
 concurrency:
