@@ -238,6 +238,9 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 		EffectiveMediaFileID:   p.file.ID,
 		Source:                 p.source,
 		SubtitleFidelityPolicy: subtitlePolicyNameV3(request.SubtitleFidelityPreference),
+		EffectiveVirtualURI:    effectiveVirtualURIV3(p.input),
+		InventoryProvenance:    p.input.InventoryProvenance,
+		VirtualSourceRevision:  virtualSourceRevisionV3(p.input),
 		Timeline:               TimelineV3{SourceStartSeconds: floatOrZeroV3(request.StartPosition), PlayerStartSeconds: floatOrZeroV3(request.StartPosition), CanSeekAnywhere: true, SeekRestoration: candidatePlayerPositionRestorationV3},
 	}
 }
