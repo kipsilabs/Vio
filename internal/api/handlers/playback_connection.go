@@ -66,22 +66,39 @@ func (h *PlaybackHandler) currentReadings(probe *connectionstore.Probe, sample *
 // a seek replay keeps the stored request. A request that ignores the learned
 // limit gets none, because a Cast start sends ignore and no estimate on
 // purpose: the sender's reading is not the receiver's link. Nothing is
+<<<<<<< HEAD
 // recorded.
 func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.StartRequestV3) error {
 	if !isNativeAPIV2(r.Context()) || !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) ||
+=======
+// recorded. key is the connection the reading is read under; empty applies none.
+func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.StartRequestV3, key string) error {
+	_, _, err := h.applyConnectionReadingRow(r, req, key)
+	return err
+}
+
+// applyConnectionReadingRow is applyConnectionReading returning the fetched
+// connection row (and whether a lookup ran) so applyLearnedLimitWithRow can
+// reuse its learned limit without a second playback_connections query.
+func (h *PlaybackHandler) applyConnectionReadingRow(r *http.Request, req *playback.StartRequestV3, key string) (*connectionstore.AdminConnection, bool, error) {
+	if !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) ||
+>>>>>>> upstream/main
 		req.QualityPreference != playback.QualityAutoV3 || req.BandwidthEstimateKbps != nil || req.LearnedLimit == playback.LearnedLimitIgnoreV3 {
-		return nil
+		return nil, false, nil
 	}
 	key, _ := connectionstore.Key(r.Context(), h.JWTSecret)
 	device, _ := r.Context().Value(playbackConnectionDeviceContextKey{}).(string)
 	c, err := h.Connections.Connection(r.Context(), apimw.GetUserID(r.Context()), connectionDeviceV3(device), key)
-	if err != nil || c == nil {
-		return err
+	if err != nil {
+		return nil, false, err
+	}
+	if c == nil {
+		return nil, true, nil
 	}
 	if kbps := connectionstore.Reading(h.currentReadings(c.Probe, c.PlaybackSample)); kbps > 0 {
 		req.BandwidthEstimateKbps, req.BandwidthEstimateSource = &kbps, playback.BandwidthEstimateProbeV3
 	}
-	return nil
+	return c, true, nil
 }
 
 // applyLearnedLimit plans Auto under the device's learned limit and returns the
@@ -91,11 +108,29 @@ func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.
 // the stored start request instead, and this function may have rewritten that
 // request's estimate to the limit, so recording it would renew the limit.
 // outputBound, called only when the request would record, says the stall it
+<<<<<<< HEAD
 // reports was paced by the server's transcode rather than the link: the request
 // still plans under its estimate, but the device learns no limit from it. nil
 // means no transcode is playing.
 func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.StartRequestV3, clientSent bool, outputBound func() bool) (*playback.BandwidthLimitV3, error) {
 	if !isNativeAPIV2(r.Context()) || !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) {
+=======
+// reports was paced by the server's transcode rather than the link (see
+// transcodeOutputBoundV3): the request still plans under its estimate, but the
+// device learns no limit from it. nil means no transcode is playing.
+//
+// key is the connection the limit is read under. record is the connection a
+// clear or an observed rebuffer is written under: the connection of the plan
+// that was buffering, which a replan takes from its session. A clear also
+// removes the limit of clearAlso, the connection the plan may be served over
+// instead. An empty key or record applies or writes nothing.
+func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.StartRequestV3, clientSent bool, key, record string, outputBound func() bool, clearAlso ...string) (*playback.BandwidthLimitV3, error) {
+	return h.applyLearnedLimitWithRow(r, req, clientSent, key, record, outputBound, nil, false, clearAlso...)
+}
+
+func (h *PlaybackHandler) applyLearnedLimitWithRow(r *http.Request, req *playback.StartRequestV3, clientSent bool, key, record string, outputBound func() bool, prefetched *connectionstore.AdminConnection, hasPrefetched bool, clearAlso ...string) (*playback.BandwidthLimitV3, error) {
+	if !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) {
+>>>>>>> upstream/main
 		return nil, nil
 	}
 	if observed := req.ObservedThroughputKbps; observed != nil && req.BandwidthEstimateKbps != nil && *observed < *req.BandwidthEstimateKbps {
@@ -116,6 +151,7 @@ func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.Start
 	if req.LearnedLimit == playback.LearnedLimitIgnoreV3 {
 		return nil, nil
 	}
+	wrote := false
 	if clientSent && req.BandwidthEstimateSource == playback.BandwidthEstimateObservedRebufferV3 && req.BandwidthEstimateKbps != nil && req.QualityPreference == playback.QualityAutoV3 {
 		switch {
 		case device == "" || key == "":
@@ -128,12 +164,23 @@ func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.Start
 			if err := h.Connections.Observe(r.Context(), user, device, key, *req.BandwidthEstimateKbps); err != nil {
 				return nil, err
 			}
+			wrote = true
 		}
 	}
 	if req.QualityPreference != playback.QualityAutoV3 {
 		return nil, nil
 	}
-	limit, err := h.Connections.Get(r.Context(), user, device, key)
+	var (
+		limit *connectionstore.Limit
+		err   error
+	)
+	if hasPrefetched && !wrote {
+		if prefetched != nil {
+			limit = prefetched.LearnedLimit
+		}
+	} else {
+		limit, err = h.Connections.Get(r.Context(), user, device, key)
+	}
 	if err != nil || limit == nil {
 		return nil, err
 	}

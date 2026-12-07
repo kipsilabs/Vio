@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+import { CircleAlert } from "lucide-react";
+import "@/styles/player-hud.css";
+>>>>>>> upstream/main
 import { isSourceFallbackReason } from "@/api/v2/watchTogetherSourceFallback";
 import { playbackCapabilitiesV2 } from "../start-v2";
 import { playerV2Origin } from "../player-v2";
@@ -32,6 +37,7 @@ import {
 import { resolveVersionSubstitution } from "../utils/versionSubstitution";
 import { VideoPlayer } from "./VideoPlayer";
 import { fetchWatchDetail } from "@/hooks/queries/items";
+<<<<<<< HEAD
 import {
   applyVersionAvailability,
   type VersionLivenessVerdict,
@@ -41,6 +47,9 @@ import {
   cancelVirtualCandidatesRefresh,
 } from "@/api/v2/mediaCandidates";
 import { transientTrickplayError, useWatchTrickplay } from "@/hooks/queries/trickplay";
+=======
+import { useDeferredWatchTrickplay } from "../hooks/useDeferredTrickplayReady";
+>>>>>>> upstream/main
 import { itemKeys } from "@/hooks/queries/keys";
 import { useRealtimeEvents } from "@/components/realtimeEventsContext";
 import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
@@ -644,17 +653,25 @@ function WatchPagePlayer({
     [playbackVersions, session.mediaFileId],
   );
   const trickplayAvailable = activePlaybackVersion?.trickplay_available === true;
-  const trickplayQuery = useWatchTrickplay(
+  const {
+    query: trickplayQuery,
+    trickplay,
+    markReady: markTrickplayReady,
+  } = useDeferredWatchTrickplay(
     contentId,
     session.mediaFileId ?? undefined,
+    session.sessionId,
     trickplayAvailable,
   );
+<<<<<<< HEAD
   // A failed refresh retains query data. A terminal response withdraws the
   // cached previews; transient failures keep them until the query recovers.
   const trickplay =
     trickplayAvailable && (!trickplayQuery.isError || transientTrickplayError(trickplayQuery.error))
       ? (trickplayQuery.data ?? null)
       : null;
+=======
+>>>>>>> upstream/main
   const refetchTrickplay = trickplayQuery.refetch;
   const lastTrickplayRefresh = useRef<{ fileId: number | null; at: number } | null>(null);
   const trickplayRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -762,11 +779,15 @@ function WatchPagePlayer({
   const updatePlaybackState = session.updatePlaybackState;
   const handlePlaybackStateChange = useCallback(
     (state: PlayerPlaybackStateChange) => {
+<<<<<<< HEAD
       playbackPositionRef.current = state.currentTime;
+=======
+      if (state.playing) markTrickplayReady();
+>>>>>>> upstream/main
       updatePlaybackState(state.currentTime, state.playing);
       onPlaybackStateChange?.(state);
     },
-    [onPlaybackStateChange, updatePlaybackState],
+    [markTrickplayReady, onPlaybackStateChange, updatePlaybackState],
   );
 
   // Audio is complete once a virtual file has a real multi-track inventory (or
@@ -1241,7 +1262,8 @@ function WatchPagePlayer({
     const activeVersion = playbackVersions.find(
       (version) => version.file_id === session.mediaFileId,
     );
-    if (!activeVersion || (activeVersion.chapters?.length ?? 0) > 0) {
+    // Only refetch when chapter data is absent (explicit [] means none exist).
+    if (!activeVersion || activeVersion.chapters != null) {
       return;
     }
 

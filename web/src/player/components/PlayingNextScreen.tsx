@@ -1,5 +1,17 @@
+<<<<<<< HEAD
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
+=======
+import { ClampedText } from "@/components/ClampedText";
+import "@/styles/player-hud.css";
+import {
+  AIR_DATE_TITLE_SEPARATOR,
+  airDateWithTitle,
+  episodeAirDateLabel,
+} from "@/lib/episodeCardLabels";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { MotionConfig, motion } from "framer-motion";
+>>>>>>> upstream/main
 import { ChevronLeft, ChevronRight, Play, Shuffle, X } from "lucide-react";
 import type { EpisodeRef, PlaybackStartTrigger } from "../types";
 import type { ContinueWatchingItem } from "@/hooks/queries/progress";
@@ -291,9 +303,20 @@ export function PlayingNextScreen({
                   )}
                 </div>
                 {nextEpisode.overview && !hideOverview && (
+<<<<<<< HEAD
                   <p className="mt-1 line-clamp-2 max-w-xl text-xs leading-relaxed text-white/50 sm:text-sm">
                     {nextEpisode.overview}
                   </p>
+=======
+                  // Centered like the lines above it on a phone while it fits. Chrome
+                  // clips the "…" of a centered cut line that nearly fills the box, so
+                  // cut text that runs the other way aligns to its own start (app.css).
+                  <ClampedText
+                    text={nextEpisode.overview}
+                    title={nextEpisode.overview}
+                    className="mt-1.5 line-clamp-2 max-w-xl text-sm leading-relaxed text-[var(--hud-ash)]"
+                  />
+>>>>>>> upstream/main
                 )}
                 {nextEpisode.overview &&
                   !hideOverview &&

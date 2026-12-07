@@ -3,10 +3,7 @@
 package tonemap
 
 import (
-	"bytes"
-	"cmp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -52,6 +49,8 @@ const (
 	ffmpegLogLevelArg      = "-loglevel"
 	ffmpegErrorLogLevel    = "error"
 	codecHEVC              = "hevc"
+	pixelFormatNV12        = "nv12"
+	pixelFormatP010LE      = "p010le"
 )
 
 // Mode identifies the class of executor used to convert an HDR source to SDR.
@@ -109,9 +108,9 @@ func (p Policy) Allows(mode Mode) bool {
 // second, separate format= conversion.
 func SurfaceDownloadPixelFormat(sourceVideoBitDepth int) string {
 	if sourceVideoBitDepth > 8 {
-		return "p010le"
+		return pixelFormatP010LE
 	}
-	return "nv12"
+	return pixelFormatNV12
 }
 
 // NVENCSoftwareFallbackPixelFormat preserves the decoded source depth when
@@ -590,9 +589,9 @@ func IsSDRSource(kind SourceKind) bool {
 
 // SoftwareUploadFilter moves CPU-decoded frames onto a hardware device.
 func SoftwareUploadFilter(kind SourceKind) string {
-	format := "p010le"
+	format := pixelFormatP010LE
 	if IsSDRSource(kind) {
-		format = "nv12"
+		format = pixelFormatNV12
 	}
 	return "format=" + format + ",hwupload,"
 }
@@ -711,6 +710,7 @@ func (c Capabilities) PreferredMode(policy Policy, kind SourceKind) Mode {
 	}
 	return ""
 }
+<<<<<<< HEAD
 
 // SourceParameters builds the FFmpeg setparams stage that declares the input
 // base signal before conversion. SourceDolbyVision is declared as the PQ
@@ -1078,3 +1078,5 @@ func IntelOpenCLReturnFilter() string {
 func OpenCLToneMaps(filter string, kind SourceKind) bool {
 	return filter == HardwareFilterOpenCL && !IsSDRSource(kind)
 }
+=======
+>>>>>>> upstream/main

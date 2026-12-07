@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { v2ErrorText } from "@/api/v2/request";
@@ -11,6 +11,15 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAccountPasswordCapability, useChangeAccountPassword } from "@/hooks/queries/account";
 import { useT } from "@/i18n";
+<<<<<<< HEAD
+=======
+import {
+  newPasswordPolicyProblem,
+  newPasswordRuleHint,
+  passwordErrorMessage,
+  refusedPasswordMember,
+} from "@/lib/newPassword";
+>>>>>>> upstream/main
 import { AccountSignInSection } from "./AccountSignInSection";
 
 function passwordByteLength(value: string) {
@@ -26,10 +35,16 @@ export default function AccountSettings() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [signOutOtherSessions, setSignOutOtherSessions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // The field a refusal before sending is about, until that field changes.
+  const [invalidField, setInvalidField] = useState<"new" | "confirm" | null>(null);
+  // The new password as typed now. The fields stay editable while a change is
+  // pending, so a refusal marks the field only if it still holds what was sent.
+  const typedNewPassword = useRef("");
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
+    setInvalidField(null);
 
     const limits = capability.data;
     if (!limits?.allowed) {
@@ -38,8 +53,10 @@ export default function AccountSettings() {
     }
     if (newPassword !== confirmPassword) {
       setFormError(t("web.settings.account.password.error.mismatch"));
+      setInvalidField("confirm");
       return;
     }
+<<<<<<< HEAD
     if (Array.from(newPassword).length < limits.minimum_password_length) {
       setFormError(
         t("web.settings.account.password.error.tooShort", {
@@ -55,6 +72,12 @@ export default function AccountSettings() {
           maximum: limits.maximum_password_bytes,
         }),
       );
+=======
+    const ruleProblem = newPasswordPolicyProblem(newPassword, passwordPolicy);
+    if (ruleProblem) {
+      setFormError(ruleProblem);
+      setInvalidField("new");
+>>>>>>> upstream/main
       return;
     }
 
@@ -69,6 +92,7 @@ export default function AccountSettings() {
       });
       setCurrentPassword("");
       setNewPassword("");
+      typedNewPassword.current = "";
       setConfirmPassword("");
       setSignOutOtherSessions(false);
       toast.success(
@@ -77,7 +101,23 @@ export default function AccountSettings() {
           : t("web.settings.account.password.changed"),
       );
     } catch (error) {
+<<<<<<< HEAD
       setFormError(v2ErrorText(error, t("web.settings.account.password.error.failed")));
+=======
+      const failed = t("web.settings.account.password.error.failed");
+      // A refused password names its rule in the field detail.
+      setFormError(
+        error instanceof V2ProblemError
+          ? passwordErrorMessage(error, failed)
+          : v2ErrorText(error, failed),
+      );
+      if (
+        refusedPasswordMember(error, "new_password") &&
+        typedNewPassword.current === newPassword
+      ) {
+        setInvalidField("new");
+      }
+>>>>>>> upstream/main
     }
   }
 
@@ -136,8 +176,18 @@ export default function AccountSettings() {
                 type="password"
                 autoComplete="new-password"
                 value={newPassword}
-                onChange={(event) => setNewPassword(event.target.value)}
-                aria-describedby="account-password-requirements"
+                onChange={(event) => {
+                  setNewPassword(event.target.value);
+                  typedNewPassword.current = event.target.value;
+                  // A mismatch can be corrected here too.
+                  setInvalidField(null);
+                }}
+                aria-invalid={invalidField === "new" ? true : undefined}
+                aria-describedby={
+                  invalidField === "new"
+                    ? "account-password-requirements account-password-error"
+                    : "account-password-requirements"
+                }
                 required
               />
               <p id="account-password-requirements" className="text-muted-foreground text-xs">
@@ -158,7 +208,12 @@ export default function AccountSettings() {
                 type="password"
                 autoComplete="new-password"
                 value={confirmPassword}
-                onChange={(event) => setConfirmPassword(event.target.value)}
+                onChange={(event) => {
+                  setConfirmPassword(event.target.value);
+                  if (invalidField === "confirm") setInvalidField(null);
+                }}
+                aria-invalid={invalidField === "confirm" ? true : undefined}
+                aria-describedby={invalidField === "confirm" ? "account-password-error" : undefined}
                 required
               />
             </div>
@@ -187,7 +242,7 @@ export default function AccountSettings() {
             ) : null}
 
             {formError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p id="account-password-error" className="text-destructive text-sm" role="alert">
                 {formError}
               </p>
             ) : null}

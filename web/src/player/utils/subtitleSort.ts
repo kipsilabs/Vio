@@ -1,6 +1,6 @@
 import type { PlayerSubtitleInfo, PlayerSubtitleTrackSignature, SubtitleMode } from "../types";
 import { canonicalLanguageTag, normalizeLanguageCode } from "@/lib/languageTags";
-import { isBitmapCodec, subtitleNeedsBurnIn } from "./subtitleCodecs";
+import { isBitmapCodec, isDeliverableSubtitleCodec, subtitleNeedsBurnIn } from "./subtitleCodecs";
 
 const ORIGINAL_LANGUAGE_SENTINEL = "original";
 // playback.audio_language stores the original-language choice as this
@@ -283,7 +283,8 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
   } = options;
   const signature = preferredTrackSignature ?? null;
 
-  if (tracks.length === 0) return null;
+  const playable = tracks.filter((track) => track && isDeliverableSubtitleCodec(track.codec));
+  if (playable.length === 0) return null;
   const preferredSubtitleLang = normalizeConcreteLanguage(preferredLanguage);
   const audioLang = normalizeConcreteLanguage(options.audioLanguage);
   // Fork fallback, restored only for unknown audio (`null`/`und`). A known
@@ -294,21 +295,23 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
   // Forced tracks always match the playing audio itself. Unknown audio has no
   // language to match, even when the full-subtitle fallback below is used.
   const forcedForAudio = () =>
-    showForcedSubtitles ? findForcedSubtitleIndex(tracks, audioLang) : null;
+    showForcedSubtitles ? findForcedSubtitleIndex(playable, audioLang) : null;
 
   switch (mode) {
     case "off":
       return forcedForAudio();
 
     case "always": {
-      const exactMatch = findExactSubtitleSignatureMatch(tracks, signature);
+      const exactMatch = findExactSubtitleSignatureMatch(playable, signature);
       if (exactMatch !== null) return exactMatch;
       if (!preferredLanguage) return null;
-      const match = findPreferredSubtitleIndexWithSignature(tracks, preferredLanguage, signature);
+      const match = findPreferredSubtitleIndexWithSignature(playable, preferredLanguage, signature);
       return match >= 0 ? match : null;
     }
 
     case "auto": {
+      const exactMatch = findExactSubtitleSignatureMatch(playable, signature);
+      if (exactMatch !== null) return exactMatch;
       if (preferredLanguage === "") return null;
       // Known audio: #3008 rules. Audio in the subtitle language needs no full
       // subtitles; other audio gets that language's best full track.
@@ -323,12 +326,22 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
         );
         return match >= 0 ? match : null;
       }
+<<<<<<< HEAD
       // Unknown audio: the fork fallback may name a full-subtitle language when
       // none is set. A set subtitle preference still wins.
       const lang = preferredSubtitleLang ?? profileFallback;
       if (!lang) return forcedForAudio();
       const match = findPreferredSubtitleIndexWithSignature(tracks, lang, signature);
       return match >= 0 ? match : null;
+=======
+      const match = findPreferredSubtitleIndexWithSignature(
+        playable,
+        preferredSubtitleLang,
+        signature,
+      );
+      if (match >= 0) return match;
+      return forcedForAudio();
+>>>>>>> upstream/main
     }
 
     default:

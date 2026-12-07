@@ -22,6 +22,77 @@ export function formatEpisodeCode(seasonNumber: number, episodeNumber: number): 
   });
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * Whether a series labels its episodes by air date instead of season and
+ * episode numbers: a sports league Sportarr numbers S2026E296, for one.
+ */
+export function labelsEpisodesByAirDate(episodeLabels: string | undefined): boolean {
+  return episodeLabels === "air_date";
+}
+
+/**
+ * The separator between an air date and a title. The space after the bullet
+ * doesn't break, so it survives before a title rendered as its own box.
+ */
+export const AIR_DATE_TITLE_SEPARATOR = " •\u00a0";
+
+/**
+ * The air date ("Nov 20, 2026") that labels an episode of a date-labeled
+ * series, or null when the series uses numbers or the episode is undated.
+ */
+export function episodeAirDateLabel(
+  episodeLabels: string | undefined,
+  airDate: string | null | undefined,
+): string | null {
+  if (!labelsEpisodesByAirDate(episodeLabels) || !airDate) return null;
+  return formatDate(airDate, "medium") || null;
+}
+
+/**
+ * An episode's label: "S01E02", or the air date ("Nov 20, 2026") when the
+ * series is labeled by date. An undated episode keeps its code.
+ */
+export function formatEpisodeLabel(item: {
+  season_number: number;
+  episode_number: number;
+  episode_labels?: string;
+  air_date?: string | null;
+}): string {
+  return (
+    episodeAirDateLabel(item.episode_labels, item.air_date) ??
+    formatEpisodeCode(item.season_number, item.episode_number)
+  );
+}
+
+/** "Nov 20, 2026 • Chicago Bulls vs Washington Wizards", or the date alone. */
+export function airDateWithTitle(airDateLabel: string, title?: string | null): string {
+  return title ? `${airDateLabel}${AIR_DATE_TITLE_SEPARATOR}${title}` : airDateLabel;
+}
+
+/**
+ * A short episode subtitle for pickers and sheets: "S1 E2", or the air date
+ * ("Nov 20, 2026") when the series is labeled by date. Watch Together sends it
+ * to the party, so it is data and stays English in every app language.
+ */
+export function episodeSubtitle(
+  episodeLabels: string | undefined,
+  airDate: string | null | undefined,
+  seasonNumber: number,
+  episodeNumber: number,
+  episodeNumberEnd?: number,
+): string {
+  const date = labelsEpisodesByAirDate(episodeLabels) ? parseCalendarDate(airDate) : null;
+  if (date) {
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  }
+  return episodeNumberEnd != null && episodeNumberEnd > episodeNumber
+    ? `S${seasonNumber} E${episodeNumber}–E${episodeNumberEnd}`
+    : `S${seasonNumber} E${episodeNumber}`;
+}
+
+>>>>>>> upstream/main
 export function buildEpisodeCardLabels(item: EpisodeCardLabelItem): EpisodeCardLabels | null {
   if (
     item.type !== "episode" ||
