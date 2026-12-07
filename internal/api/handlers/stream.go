@@ -135,7 +135,7 @@ type StreamHandler struct {
 	// rotated release is a fact about the bytes, and the client needs to re-select
 	// soon. A probe error never records one — only a completed probe that found
 	// no match. The zero value (nil map) is usable.
-	virtualSubtitleLayoutMisses map[string]time.Time
+	virtualSubtitleLayoutMisses map[string]virtualSubtitleLayoutMiss
 	SubtitleRepo                subtitles.Repository // optional; enables S3-sourced subtitles
 	S3Client                    subtitles.S3Client   // optional; needed for fetching S3 subtitles
 	S3Bucket                    string               // bucket for subtitle storage
@@ -4177,16 +4177,69 @@ func (h *StreamHandler) streamEmbeddedSubtitle(w http.ResponseWriter, r *http.Re
 	// committed artifact, and the miss expires (virtualSubtitleLayoutMissTTL), so
 	// the next serve probes the release again.
 	if virtualActive &&
-		h.virtualSubtitleLayoutUnmatchable(&opts, time.Now()) &&
 		!h.SubtitleCache.HasCommittedEntry(opts.InputPath, opts.CacheIdentity, opts.TrackIndex, opts.SourceCodec, opts.TargetFormat) {
-		slog.WarnContext(r.Context(), "virtual subtitle page answered retryably from the warm's layout verdict",
-			"component", "api",
-			"file_id", file.ID,
-			"track", opts.TrackIndex,
-			"codec", opts.SourceCodec,
-			"language", track.Language)
-		writeSubtitleSourceUnavailableRetry(w, subtitleSourceRetryAfterSeconds*time.Second)
-		return
+		switch h.claimSubtitleLayoutMiss(&opts, time.Now()) {
+		case subtitleLayoutFastRefuse:
+			slog.WarnContext(r.Context(), "virtual subtitle page answered retryably from the warm's layout verdict",
+				"component", "api",
+				"file_id", file.ID,
+				"track", opts.TrackIndex,
+				"codec", opts.SourceCodec,
+				"language", track.Language)
+			writeSubtitleSourceUnavailableRetry(w, subtitleSourceRetryAfterSeconds*time.Second)
+			return
+		case subtitleLayoutRecoverOnce:
+			// The warm's verdict names no registration, and the indicted one is
+			// gone with the warm. Probe a fresh registration once before
+			// refusing: a release that rotated back, or a resolver that
+			// re-pinned a servable candidate, is indistinguishable from a
+			// permanent rotation until the miss TTL expires otherwise.
+			resolved, cleanup, resolveErr := h.resolveVirtualInputURI(
+				withVirtualRelayFreshRegistration(r.Context()), file, session.UserID, session.ProfileID, true)
+			if resolveErr != nil {
+				slog.WarnContext(r.Context(), "virtual subtitle rotation recovery: fresh resolve failed",
+					"component", "api",
+					"file_id", file.ID,
+					"track", opts.TrackIndex,
+					"error", resolveErr)
+				writeSubtitleSourceUnavailableRetry(w, subtitleSourceRetryAfterSeconds*time.Second)
+				return
+			}
+			releaseInput()
+			opts.InputPath = resolved.URL
+			releaseInput = cleanup
+			planLayoutKey := virtualSubtitleLayoutKey(opts.CacheIdentity, opts.TrackIndex)
+			proceed, probeErr := h.verifyVirtualSubtitleLayout(r.Context(), file, track, file.SubtitleTracks, &opts)
+			if !proceed {
+				// A positive mismatch now belongs to this request's probe. Keep
+				// the miss for the rest of its TTL, but answer the 409 the serve
+				// path uses for a stale plan rather than a background verdict.
+				h.rememberVirtualSubtitleLayoutMiss(planLayoutKey, time.Now(), true)
+				writeSubtitleSourceChanged(w)
+				return
+			}
+			if probeErr != nil {
+				h.rememberVirtualSubtitleLayoutMiss(planLayoutKey, time.Now(), true)
+				if r.Method != http.MethodHead && !isClientCancellation(r.Context(), probeErr) {
+					h.warmVirtualSubtitleAfterProbeFailure(file, track, session, opts, nil, virtualActive, middleware.GetReqID(r.Context()))
+				}
+				writeSubtitleProbeFailure(w, r.Context(), probeErr)
+				return
+			}
+			h.rememberVirtualSubtitleLayout(planLayoutKey, opts, time.Now())
+			opts.CacheIdentity = virtualSubtitleCacheIdentity(file, session.VirtualSourceURI, opts.TrackIndex)
+			inheritedLayout = &virtualSubtitleLayoutSeed{
+				cacheIdentity: opts.CacheIdentity,
+				trackIndex:    opts.TrackIndex,
+				sourceCodec:   opts.SourceCodec,
+				verifiedAt:    time.Now(),
+			}
+			slog.InfoContext(r.Context(), "virtual subtitle rotation verdict recovered by a fresh registration",
+				"component", "api",
+				"file_id", file.ID,
+				"track", opts.TrackIndex,
+				"codec", opts.SourceCodec)
+		}
 	}
 
 	// A HEAD probe (.sup is the only embedded format that does not early-return)
@@ -4513,6 +4566,16 @@ type virtualSubtitleLayoutVerdict struct {
 	verifiedAt  time.Time
 }
 
+// virtualSubtitleLayoutMiss is a rotation verdict a completed probe recorded.
+// at bounds how long it answers page requests, and recoveryAttempted records
+// whether a serve has already spent the one fresh-registration probe the
+// verdict allows. The key carries no relay registration: a fresh one is exactly
+// what the recovery probe needs to be able to consult.
+type virtualSubtitleLayoutMiss struct {
+	at                time.Time
+	recoveryAttempted bool
+}
+
 // virtualSubtitleLayoutSeed carries the ordinal the serve request established
 // into the detached warm it starts. It is an ordinal hint, never commit
 // authority: the warm probes its own relay registration before extracting, and
@@ -4605,18 +4668,18 @@ const virtualSubtitleLayoutMissTTL = 60 * time.Second
 // track for this plan ordinal. Only a completed probe that positively found no
 // match may call it: a probe error (timeout, provider failure, cancellation) is
 // not evidence about the bytes and must leave the next request free to try.
-func (h *StreamHandler) rememberVirtualSubtitleLayoutMiss(planKey string, now time.Time) {
+func (h *StreamHandler) rememberVirtualSubtitleLayoutMiss(planKey string, now time.Time, recoveryAttempted bool) {
 	if h == nil || planKey == "" {
 		return
 	}
 	h.virtualSubtitleLayoutMu.Lock()
 	defer h.virtualSubtitleLayoutMu.Unlock()
 	if h.virtualSubtitleLayoutMisses == nil {
-		h.virtualSubtitleLayoutMisses = make(map[string]time.Time)
+		h.virtualSubtitleLayoutMisses = make(map[string]virtualSubtitleLayoutMiss)
 	}
 	if len(h.virtualSubtitleLayoutMisses) >= virtualSubtitleLayoutCacheMaxEntries {
-		for key, at := range h.virtualSubtitleLayoutMisses {
-			if now.Sub(at) > virtualSubtitleLayoutMissTTL {
+		for key, miss := range h.virtualSubtitleLayoutMisses {
+			if now.Sub(miss.at) > virtualSubtitleLayoutMissTTL {
 				delete(h.virtualSubtitleLayoutMisses, key)
 			}
 		}
@@ -4624,32 +4687,54 @@ func (h *StreamHandler) rememberVirtualSubtitleLayoutMiss(planKey string, now ti
 			clear(h.virtualSubtitleLayoutMisses)
 		}
 	}
-	h.virtualSubtitleLayoutMisses[planKey] = now
+	h.virtualSubtitleLayoutMisses[planKey] = virtualSubtitleLayoutMiss{at: now, recoveryAttempted: recoveryAttempted}
 	// A rotation verdict supersedes a mapping recorded against the same ordinal
 	// before the release moved.
 	delete(h.virtualSubtitleLayouts, planKey)
 }
 
-// virtualSubtitleLayoutUnmatchable reports whether a completed probe already
-// found no live track for this plan ordinal inside the miss TTL. The serve path
-// answers it like an immediate positive mismatch, without starting another fill
-// that can only abandon the same way.
-func (h *StreamHandler) virtualSubtitleLayoutUnmatchable(opts *playback.StreamExtractOpts, now time.Time) bool {
+// subtitleLayoutMissAction is what a serve should do about a warm's rotation
+// verdict for its plan ordinal.
+type subtitleLayoutMissAction int
+
+const (
+	subtitleLayoutNoMiss subtitleLayoutMissAction = iota
+	// subtitleLayoutFastRefuse answers the retryable refusal without spawning.
+	subtitleLayoutFastRefuse
+	// subtitleLayoutRecoverOnce claims the one fresh-registration probe the
+	// verdict allows. The winner re-probes; everyone else fast-refuses until
+	// that probe settles.
+	subtitleLayoutRecoverOnce
+)
+
+// claimSubtitleLayoutMiss reports what the serve should do about a completed
+// probe that found no live track for this plan ordinal inside the miss TTL.
+// The first request claims a single recovery probe against a fresh relay
+// registration: the warm indicted its own registration, and a release that
+// rotated back or a resolver that re-pinned a servable candidate would
+// otherwise stay refused for the whole TTL. The claim is taken under the same
+// lock, so concurrent pages cannot each spend a probe.
+func (h *StreamHandler) claimSubtitleLayoutMiss(opts *playback.StreamExtractOpts, now time.Time) subtitleLayoutMissAction {
 	if h == nil || opts == nil || opts.CacheIdentity == "" {
-		return false
+		return subtitleLayoutNoMiss
 	}
 	key := virtualSubtitleLayoutKey(opts.CacheIdentity, opts.TrackIndex)
 	h.virtualSubtitleLayoutMu.Lock()
 	defer h.virtualSubtitleLayoutMu.Unlock()
-	at, ok := h.virtualSubtitleLayoutMisses[key]
+	miss, ok := h.virtualSubtitleLayoutMisses[key]
 	if !ok {
-		return false
+		return subtitleLayoutNoMiss
 	}
-	if now.Sub(at) > virtualSubtitleLayoutMissTTL {
+	if now.Sub(miss.at) > virtualSubtitleLayoutMissTTL {
 		delete(h.virtualSubtitleLayoutMisses, key)
-		return false
+		return subtitleLayoutNoMiss
 	}
-	return true
+	if miss.recoveryAttempted {
+		return subtitleLayoutFastRefuse
+	}
+	miss.recoveryAttempted = true
+	h.virtualSubtitleLayoutMisses[key] = miss
+	return subtitleLayoutRecoverOnce
 }
 
 // warmVirtualSubtitleAfterWindowMiss starts detached cache fill work for a
@@ -4776,7 +4861,7 @@ func (h *StreamHandler) resolveWarmExtractLayout(warmCtx context.Context, file *
 		// rotation verdict so the client replans onto the rotated inventory.
 		// Only this positive result is recorded; a probe error returns below
 		// and records nothing.
-		h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now())
+		h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now(), false)
 		slog.WarnContext(context.Background(), "virtual subtitle warm abandoned: live layout has no match for the planned track",
 			"component", "api", "file_id", file.ID,
 			"plan_codec", track.Codec, "plan_language", track.Language)
@@ -4796,7 +4881,7 @@ func (h *StreamHandler) resolveWarmExtractLayout(warmCtx context.Context, file *
 			// from it retryably (503, never 409) instead of probing again, and
 			// the next probe after the miss TTL decides. No commit and no
 			// failure cooldown, same as the rotation path.
-			h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now())
+			h.rememberVirtualSubtitleLayoutMiss(virtualSubtitleLayoutKey(extractOpts.CacheIdentity, extractOpts.TrackIndex), time.Now(), false)
 			slog.WarnContext(context.Background(), "virtual subtitle warm abandoned: live layout has no track of the planned class yet",
 				"component", "api", "file_id", file.ID,
 				"plan_codec", track.Codec, "plan_language", track.Language)

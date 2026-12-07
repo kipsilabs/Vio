@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,11 +93,11 @@ func TestVirtualMetadataOnlyLayoutDriftDoesNotWithholdTheTrack(t *testing.T) {
 	}
 	// The successful extract left no rotation verdict behind: the same track's
 	// next page is not answered as if the plan were stale.
-	if handler.virtualSubtitleLayoutUnmatchable(&playback.StreamExtractOpts{
+	if action := handler.claimSubtitleLayoutMiss(&playback.StreamExtractOpts{
 		CacheIdentity: virtualSubtitleCacheIdentity(file, session.VirtualSourceURI, 0),
 		TrackIndex:    0,
-	}, time.Now()) {
-		t.Fatal("a metadata-only difference left a rotation verdict behind")
+	}, time.Now()); action != subtitleLayoutNoMiss {
+		t.Fatalf("a metadata-only difference left a rotation verdict behind: action=%d", action)
 	}
 }
 
@@ -163,8 +164,8 @@ func TestWarmLayoutVerdictAnswersRetryablyNotReplanned(t *testing.T) {
 	handler.warmVirtualSubtitleForWaitingPage(file, file.SubtitleTracks[0], session, opts, nil, true, "")
 	handler.waitForBackgroundSubtitleWarms()
 	// The state transition the test reads: the fill recorded the verdict.
-	if !handler.virtualSubtitleLayoutUnmatchable(&opts, time.Now()) {
-		t.Fatal("the warm recorded no layout verdict for the page to answer from")
+	if action := handler.claimSubtitleLayoutMiss(&opts, time.Now()); action != subtitleLayoutRecoverOnce {
+		t.Fatalf("the warm recorded no layout verdict for the page to answer from: action=%d", action)
 	}
 
 	rec := httptest.NewRecorder()
@@ -303,8 +304,8 @@ func TestVirtualBitmapLayoutProbeErrorRecordsNoRotationVerdict(t *testing.T) {
 	}
 	handler.warmVirtualSubtitleForWaitingPage(file, file.SubtitleTracks[0], session, opts, nil, true, "")
 	handler.waitForBackgroundSubtitleWarms()
-	if handler.virtualSubtitleLayoutUnmatchable(&opts, time.Now()) {
-		t.Fatal("a failed probe left a rotation verdict behind")
+	if action := handler.claimSubtitleLayoutMiss(&opts, time.Now()); action != subtitleLayoutNoMiss {
+		t.Fatalf("a failed probe left a rotation verdict behind: action=%d", action)
 	}
 
 	rec := httptest.NewRecorder()
@@ -357,4 +358,82 @@ func TestVirtualWaitingBitmapPageWarmsWholeTrackWhilePlaying(t *testing.T) {
 		t.Fatalf("bounded page extracts = %d, want none: the fill is the page path", window)
 	}
 	waitForCommittedEntry(t, handler.SubtitleCache, identity, 0, "hdmv_pgs_subtitle")
+}
+
+// A warm's rotation verdict may be stale: the release can rotate back, and the
+// verdict names the warm's relay registration, not the one a later page would
+// use. The first page inside the TTL must be allowed exactly one probe of a
+// fresh registration; every other page keeps the fast refusal so the loop the
+// verdict exists to stop cannot come back.
+func TestSubtitleLayoutMissAllowsOneRecoveryProbe(t *testing.T) {
+	handler := &StreamHandler{}
+	opts := &playback.StreamExtractOpts{CacheIdentity: "identity", TrackIndex: 3}
+	key := virtualSubtitleLayoutKey(opts.CacheIdentity, opts.TrackIndex)
+	now := time.Now()
+
+	if action := handler.claimSubtitleLayoutMiss(opts, now); action != subtitleLayoutNoMiss {
+		t.Fatalf("claim without a verdict = %d, want %d", action, subtitleLayoutNoMiss)
+	}
+
+	handler.rememberVirtualSubtitleLayoutMiss(key, now, false)
+	if action := handler.claimSubtitleLayoutMiss(opts, now.Add(time.Second)); action != subtitleLayoutRecoverOnce {
+		t.Fatalf("first claim = %d, want %d", action, subtitleLayoutRecoverOnce)
+	}
+	if action := handler.claimSubtitleLayoutMiss(opts, now.Add(2*time.Second)); action != subtitleLayoutFastRefuse {
+		t.Fatalf("second claim = %d, want %d", action, subtitleLayoutFastRefuse)
+	}
+
+	// A probe that re-found the rotation must not re-arm another probe.
+	handler.rememberVirtualSubtitleLayoutMiss(key, now.Add(3*time.Second), true)
+	if action := handler.claimSubtitleLayoutMiss(opts, now.Add(4*time.Second)); action != subtitleLayoutFastRefuse {
+		t.Fatalf("claim after a renewed verdict = %d, want %d", action, subtitleLayoutFastRefuse)
+	}
+
+	// A successful probe clears the verdict, so later pages are not refused.
+	handler.rememberVirtualSubtitleLayout(key, *opts, now.Add(5*time.Second))
+	if action := handler.claimSubtitleLayoutMiss(opts, now.Add(6*time.Second)); action != subtitleLayoutNoMiss {
+		t.Fatalf("claim after a match = %d, want %d", action, subtitleLayoutNoMiss)
+	}
+
+	// An expired verdict frees the next page to probe.
+	handler.rememberVirtualSubtitleLayoutMiss(key, now, false)
+	if action := handler.claimSubtitleLayoutMiss(opts, now.Add(virtualSubtitleLayoutMissTTL+time.Second)); action != subtitleLayoutNoMiss {
+		t.Fatalf("claim after the TTL = %d, want %d", action, subtitleLayoutNoMiss)
+	}
+}
+
+// Concurrent pages must not each spend a recovery probe on the same verdict.
+func TestSubtitleLayoutMissRecoveryIsSingleFlight(t *testing.T) {
+	handler := &StreamHandler{}
+	opts := &playback.StreamExtractOpts{CacheIdentity: "identity", TrackIndex: 1}
+	handler.rememberVirtualSubtitleLayoutMiss(
+		virtualSubtitleLayoutKey(opts.CacheIdentity, opts.TrackIndex), time.Now(), false)
+
+	const pages = 16
+	actions := make(chan subtitleLayoutMissAction, pages)
+	var wg sync.WaitGroup
+	for i := 0; i < pages; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			actions <- handler.claimSubtitleLayoutMiss(opts, time.Now())
+		}()
+	}
+	wg.Wait()
+	close(actions)
+
+	recoveries, refusals := 0, 0
+	for action := range actions {
+		switch action {
+		case subtitleLayoutRecoverOnce:
+			recoveries++
+		case subtitleLayoutFastRefuse:
+			refusals++
+		default:
+			t.Fatalf("concurrent claim returned %d", action)
+		}
+	}
+	if recoveries != 1 || refusals != pages-1 {
+		t.Fatalf("recoveries=%d refusals=%d, want 1/%d", recoveries, refusals, pages-1)
+	}
 }
