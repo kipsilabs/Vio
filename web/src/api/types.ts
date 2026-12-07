@@ -1058,6 +1058,10 @@ export interface FileVersion {
   edition_key?: string;
   release_name?: string;
   release_group?: string;
+  /** Server-built human-readable label for the row. Display-only; file_id is
+   *  the identity. Prefer it over file_name, which is an opaque identifier for
+   *  virtual rows. */
+  display_name?: string;
   presentation_kind?: string;
   presentation_group_key?: string;
   presentation_part_index?: number;

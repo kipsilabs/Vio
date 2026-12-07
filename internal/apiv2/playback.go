@@ -56,6 +56,11 @@ type PlaybackCapabilities struct {
 	ProtocolVersions []int                 `json:"protocol_versions"`
 	Features         []string              `json:"features"`
 	Deliveries       []playback.DeliveryV3 `json:"deliveries"`
+	// Version picker support. A client renders the item's versions and probes
+	// only the row it is about to play; these flags say which calls this
+	// installation answers.
+	VersionChecks   bool `json:"version_checks,omitempty" doc:"checkCatalogVersions answers version liveness and, with a client capability block, client playability"`
+	VersionPreprobe bool `json:"version_preprobe,omitempty" doc:"checkCatalogVersions accepts preprobe with exactly one file_id and returns that version's enumerated video, audio and subtitle tracks under a short bound"`
 }
 type PlaybackStartBody struct {
 	InstallationID             ID                                 `json:"installation_id" minLength:"1"`
@@ -452,6 +457,10 @@ func registerPlayback(reg *Registry) {
 			return nil, playbackProblem(err)
 		}
 		body := PlaybackCapabilities{InstallationID: ID(view.InstallationID), Capability: Capability{State: view.State, Allowed: new(view.Allowed)}, ProtocolVersions: append([]int{}, view.ProtocolVersions...), Features: append([]string{}, view.Features...), Deliveries: append([]playback.DeliveryV3{}, view.Deliveries...)}
+		if svc := reg.deps.CatalogVersionsCheck; svc != nil {
+			body.VersionChecks = true
+			_, body.VersionPreprobe = svc.(catalogVersionsInventory)
+		}
 		if playback.HasFeatureV3(view.Features, playback.FeatureConnectionSpeedV1) {
 			if r := requestFrom(ctx); r != nil {
 				body.BandwidthProbeURL = reg.bandwidthProbeBaseURL(r) + Prefix + "/playback/bandwidth-probe?media_path=true"

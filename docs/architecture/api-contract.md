@@ -1301,6 +1301,35 @@ and the owning section PR reviews the generated examples without a separate priv
 
 ## Client contract adoption
 
+### Version pickers
+
+An item's `versions` carry `display_name`, a server-built label for the row. Render it as the
+version title; fall back to `release_name`, then `edition_raw`, then `file_name`. `file_name` is
+the basename of the file path, which is an opaque candidate identifier (`<id>?result=<hash>`) for
+a virtual row, so it is a last resort, not a label. `file_id` remains the identity; `display_name`
+is display-only.
+
+The picker flow is the same for every client:
+
+1. Read the versions from `getCatalogItem` or `listCatalogItemVersions`.
+2. Optionally call `POST /catalog/versions/check` with `playability_only: true` and the client's
+   `client_capabilities` / `client_playback_context` block to disable rows this client cannot
+   play. An absent `playability` means unknown; keep the row selectable.
+3. When the viewer selects a row, either read the item with `?file_id=<id>` (the server schedules
+   the probe and provider warm in the background) or call `POST /catalog/versions/check` with
+   `file_ids: [<id>]` and `preprobe: true` for the enumerated video, audio, and subtitle tracks in
+   the same answer. `inventory_provenance` says whether those tracks are verified, pending, or the
+   row's declared metadata.
+4. Start playback with the selected file.
+
+`preprobe` takes exactly one file identifier and cannot be combined with a client capability
+block. `getPlaybackCapabilities` advertises `version_checks` and `version_preprobe`.
+
+Jellyfin clients select a source by calling `PlaybackInfo` with that `MediaSourceId`; the server
+preprobes that source and returns its real `MediaStreams`, while the other listed sources stay on
+their declared metadata. `MediaSource.Name` carries the same `display_name`, so a Jellyfin client
+does not need a separate label heuristic.
+
 ### Web
 
 `openapi-typescript` generates the web contract types from the committed spec. The handwritten

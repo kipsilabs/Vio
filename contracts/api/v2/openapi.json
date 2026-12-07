@@ -36661,6 +36661,10 @@
           "credits": {
             "$ref": "#/components/schemas/Marker"
           },
+          "display_name": {
+            "description": "Server-built human-readable label for this version: release or provider label, with the quality facets it does not already carry. Display-only; never use it as identity",
+            "type": "string"
+          },
           "duration": {
             "description": "Seconds",
             "format": "int64",
@@ -36743,6 +36747,14 @@
           },
           "recap": {
             "$ref": "#/components/schemas/Marker"
+          },
+          "release_group": {
+            "description": "Release group parsed from the file name, when known",
+            "type": "string"
+          },
+          "release_name": {
+            "description": "Release name the scanner parsed from the file, or the provider's release identity for a virtual row. Display it as the version title; file_id remains the identity",
+            "type": "string"
           },
           "resolution": {
             "examples": [
@@ -45395,6 +45407,14 @@
               "unsupported"
             ],
             "type": "string"
+          },
+          "version_checks": {
+            "description": "checkCatalogVersions answers version liveness and, with a client capability block, client playability",
+            "type": "boolean"
+          },
+          "version_preprobe": {
+            "description": "checkCatalogVersions accepts preprobe with exactly one file_id and returns that version's enumerated video, audio and subtitle tracks under a short bound",
+            "type": "boolean"
           }
         },
         "required": [
