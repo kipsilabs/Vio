@@ -256,6 +256,13 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 }
 
 func (p *candidatePlannerV3) finalizeV3(plan *PlanV3) {
+	// An empty subtitle list is evidence the file has no subtitles only when the
+	// inventory is verified. Say so additively instead of publishing a complete,
+	// empty menu for declared or unprobed metadata.
+	if len(plan.Subtitle.Inventory) == 0 && plan.Claims.Subtitles.Reason == "" &&
+		!subtitleInventoryVerifiedV3(p.file, p.input.InventoryProvenance) {
+		plan.Claims.Subtitles.Reason = SubtitleReasonInventoryUnavailableV3
+	}
 	finalizePlanIdentityV3(plan, p.input.Request.PlaybackAttemptID, p.input.Request.ClientPlaybackContext.Output.OutputContextID)
 }
 
