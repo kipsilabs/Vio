@@ -308,7 +308,8 @@ func (p *candidatePlannerV3) enterVideoRoute(route candidateRouteV3) *PlannerRes
 		// neither pool offers AAC, the missing toolchain is the refusal, even
 		// though an encode might run.
 		if a.progressiveCodecConverts && a.hlsCodecConverts && !p.progressiveAACOK() &&
-			(!deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3) || !p.input.hlsRemuxRegistry().Available(TransformationAudioToAACV3)) {
+			(!deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3) || !p.input.hlsRemuxRegistry().Available(TransformationAudioToAACV3)) &&
+			(deliveryAvailableV3(p.input.Request, DeliveryClassProgressiveV3) || deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3)) {
 			return refusalV3(terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, "The required validated AAC conversion toolchain is unavailable.", true))
 		}
 	case route == candidateTranscodeV3 && p.hlsAACMissing != "":

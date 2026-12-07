@@ -182,6 +182,11 @@ func PlanPlaybackCandidateV3(input PlannerInputV3) PlannerResultV3 {
 		result.Plan.ActiveQuality = activeQualityV3(p.input.Request, *result.Plan)
 		markNativeSelectableV3(result.Plan, file, p.input)
 	}
+	if result.Plan == nil && result.Terminal != nil && result.Terminal.Reason == "adaptation_unavailable" &&
+		p.input.AudioInitFailureDetail != "" {
+		result.Terminal = terminalPlannerResultV3WithDetail(TerminalAudioOutputUnsupportedV3,
+			TerminalAudioOutputUnsupportedMessageV3, p.input.AudioInitFailureDetail, true).Terminal
+	}
 	return result
 }
 
