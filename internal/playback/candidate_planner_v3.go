@@ -256,6 +256,15 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 }
 
 func (p *candidatePlannerV3) finalizeV3(plan *PlanV3) {
+	// The coarse stamp-derived status is distinct from the resolver's own
+	// provenance: a probe stamp outranks what a declared listing says, but must
+	// never overwrite the resolve's verdict.
+	inventoryStatus := "declared"
+	if p.file != nil && p.file.ProbeUpdatedAt != nil {
+		inventoryStatus = "verified"
+	}
+	plan.InventoryStatus = inventoryStatus
+	plan.InventoryRevision = ComputeInventoryRevisionV3(inventoryStatus, plan.AudioTracks, plan.Subtitle.Inventory)
 	// An empty subtitle list is evidence the file has no subtitles only when the
 	// inventory is verified. Say so additively instead of publishing a complete,
 	// empty menu for declared or unprobed metadata.
