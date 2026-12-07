@@ -1,8 +1,10 @@
 {
-  "revision": "f6789c729eceb8521a1ddcb20e5e09f1c4f8f7d5ee1365e544e680f589369b90",
+  "revision": "4fe4b75d64de2692d5115083143d27b791c788b7cbb2ef6afb42b2bd56e4d8ab",
   "state": "not_configured",
   "allowed": false,
   "protocol_versions": [],
   "features": [],
-  "deliveries": []
+  "deliveries": [],
+  "version_checks": true,
+  "version_preprobe": true
 }
