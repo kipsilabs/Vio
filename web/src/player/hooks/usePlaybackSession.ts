@@ -2514,7 +2514,10 @@ export function usePlaybackSession(
           ? versions.find((version) => version.file_id === variantFileId)
           : undefined;
       const autoFileId = (() => {
-        const variant = variantFileId != null ? versions.find((version) => version.file_id === variantFileId) : undefined;
+        const variant =
+          variantFileId != null
+            ? versions.find((version) => version.file_id === variantFileId)
+            : undefined;
         if (variant && isConcretePlayableVersion(variant)) return variant.file_id;
         const concrete = versions.find(isConcretePlayableVersion);
         return concrete?.file_id ?? variantFileId ?? versions[0]?.file_id ?? null;
