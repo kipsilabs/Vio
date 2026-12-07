@@ -314,62 +314,6 @@ func (r *VirtualMediaRegistrar) upsertVirtualMedia(ctx context.Context, installa
 	} else if err := validateResolvedVirtualContentID(contentID, in.MediaType); err != nil {
 		return nil, err
 	}
-	var releaseSnapshot []ReleaseOverride
-	eligible := false
-	permitViaPhysical := false
-	movieIDs := releaseIdentities("movie", in.TMDBID, "", in.IMDbID, 0, 0)
-	if in.MediaType == "movie" {
-		// Resolve the full alias set before deciding whether provider
-		// evidence is needed: a stored past override permits without any
-		// provider call, and a stored future override blocks. Skipped only
-		// when override reads are unwired (then no stored aliases can be
-		// consulted and behavior matches the pre-override gate).
-		if r.ReleaseOverrides != nil {
-			var err error
-			movieIDs, err = releaseIdentitiesForContent(ctx, r.pool, "movie", contentID, "movie", in.TMDBID, "", in.IMDbID, 0, 0)
-			if err != nil {
-				return nil, err
-			}
-		}
-		// Single decision from the captured entries at one evaluation
-		// time; the transaction-time revalidation below re-decides from
-		// its own validated snapshot.
-		now := time.Now().UTC()
-		var err error
-		releaseSnapshot, err = captureReleaseOverrides(ctx, r.ReleaseOverrides, movieIDs)
-		if err != nil {
-			return nil, err
-		}
-		allowed, active := decideReleaseOverrides(now, releaseSnapshot)
-		switch {
-		case active:
-			eligible = allowed
-		default:
-			// Possession proves release even when provider data is
-			// missing, negative, or dated in the future. Requires
-			// override wiring so the unwired fail-fast path stays
-			// database-free.
-			if r.ReleaseOverrides != nil {
-				physical, err := hasPhysicalMediaFiles(ctx, r.pool, contentID)
-				if err != nil {
-					return nil, err
-				}
-				if physical {
-					eligible, permitViaPhysical = true, true
-					break
-				}
-			}
-			if isFutureDate(in.Year, "") {
-				eligible = false
-			} else {
-				tmdbID, _ := strconv.Atoi(strings.TrimSpace(in.TMDBID))
-				eligible, err = newTheatricalReleaseGate(r.TMDBDigitalReleases).lookupProvider(ctx, tmdbID)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
 	folderID, _ := strconv.Atoi(in.LibraryID)
 	source := normalizedVirtualSource(in.Source)
 	tx, err := r.pool.Begin(ctx)
@@ -408,53 +352,9 @@ func (r *VirtualMediaRegistrar) upsertVirtualMedia(ctx context.Context, installa
 	if !virtualLibraryCompatible(folderType, in.MediaType) {
 		return nil, fmt.Errorf("%w: %s cannot be added to %s library", ErrInvalidVirtualMedia, in.MediaType, folderType)
 	}
-	if err := validateReleaseSnapshotTx(ctx, tx, releaseSnapshot); err != nil {
-		return nil, err
-	}
 	ownsItemMetadata, err := upsertVirtualMediaItem(ctx, tx, installationID, source, contentID, in)
 	if err != nil {
 		return nil, err
-	}
-	if in.MediaType == "movie" && r.ReleaseOverrides != nil {
-		// The item row is locked and the exclusive content lock (taken at
-		// transaction start) holds alias writers out, so this is the
-		// authoritative alias set. The evaluated snapshot must be a subset of
-		// the fresh identities: removed aliases lose authority, while new
-		// aliases from registrar self-correction or metadata enrichment are
-		// accepted as long as every snapshot alias survives.
-		freshIDs, err := releaseIdentitiesForContent(ctx, tx, "movie", contentID, "movie", in.TMDBID, "", in.IMDbID, 0, 0)
-		if err != nil {
-			return nil, err
-		}
-		if len(releaseSnapshot) > 0 {
-			if !releaseIdentitiesCovered(snapshotIdentities(releaseSnapshot), freshIDs) {
-				return nil, fmt.Errorf("%w: release alias set changed during registration", ErrReleaseOverrideConflict)
-			}
-		}
-		freshEntries, err := captureReleaseOverridesTx(ctx, tx, freshIDs)
-		if err != nil {
-			return nil, err
-		}
-		if err := validateReleaseSnapshotTx(ctx, tx, freshEntries); err != nil {
-			return nil, err
-		}
-		if allowed, active := decideReleaseOverrides(time.Now().UTC(), freshEntries); active {
-			eligible = allowed
-		} else if permitViaPhysical {
-			// Re-verify possession inside the transaction: files are
-			// managed outside this lock protocol.
-			physical, err := hasPhysicalMediaFiles(ctx, tx, contentID)
-			if err != nil {
-				return nil, err
-			}
-			eligible = physical
-		}
-		// Otherwise eligible retains the pre-transaction provider verdict:
-		// the exclusive content lock prevents alias changes, so the
-		// pre-transaction lookup remains valid and must not be repeated
-		// while holding locks (provider latency would block all alias
-		// writers).
-		movieIDs = freshIDs
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO media_item_libraries(content_id,media_folder_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, contentID, folderID); err != nil {
 		return nil, fmt.Errorf("link virtual media: %w", err)
@@ -470,15 +370,6 @@ func (r *VirtualMediaRegistrar) upsertVirtualMedia(ctx context.Context, installa
 		return nil, fmt.Errorf("claim virtual media source: %w", err)
 	}
 
-	if in.MediaType == "movie" {
-		reason := ""
-		if !eligible {
-			reason = "no_home_release"
-		}
-		if err := recordReleaseMetadata(ctx, tx, movieIDs, reason); err != nil {
-			return nil, err
-		}
-	}
 	filePaths := make([]string, 0, virtualMediaFileCount(in))
 	episodes := 0
 	if in.MediaType == "series" {
@@ -501,20 +392,18 @@ func (r *VirtualMediaRegistrar) upsertVirtualMedia(ctx context.Context, installa
 			}
 		}
 	} else {
-		if eligible {
-			if len(in.Variants) > 0 {
-				for _, v := range in.Variants {
-					if err := upsertVirtualFileVariant(ctx, tx, contentID, "", folderID, installationID, v, in.RuntimeMinutes); err != nil {
-						return nil, err
-					}
-					filePaths = append(filePaths, v.VirtualURI)
-				}
-			} else if in.VirtualURI != "" {
-				if err := upsertVirtualFileWithMeta(ctx, tx, contentID, "", folderID, installationID, in.VirtualURI, runtimeSeconds(in.RuntimeMinutes), in); err != nil {
+		if len(in.Variants) > 0 {
+			for _, v := range in.Variants {
+				if err := upsertVirtualFileVariant(ctx, tx, contentID, "", folderID, installationID, v, in.RuntimeMinutes); err != nil {
 					return nil, err
 				}
-				filePaths = append(filePaths, in.VirtualURI)
+				filePaths = append(filePaths, v.VirtualURI)
 			}
+		} else if in.VirtualURI != "" {
+			if err := upsertVirtualFileWithMeta(ctx, tx, contentID, "", folderID, installationID, in.VirtualURI, runtimeSeconds(in.RuntimeMinutes), in); err != nil {
+				return nil, err
+			}
+			filePaths = append(filePaths, in.VirtualURI)
 		}
 	}
 	if err := syncVirtualFileSourceClaims(ctx, tx, installationID, source, contentID, folderID, filePaths); err != nil {
