@@ -66,10 +66,10 @@ func (p *candidatePlannerV3) planVideo() PlannerResultV3 {
 func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	in, file, source, f := p.input, p.file, p.source, &p.video
 	request := in.Request
-	policy := func(class string) SubtitlePolicyResultV3 {
-		return ResolveSubtitlePolicyV3(file, request, in.Settings.TranscodeEnabled, class, in.AdditionalSubtitles, in.AudioTrackIndex, in.SubtitleTrackFacts)
-	}
-	f.subtitle, f.remuxSubtitle, f.hlsSubtitle = policy(DeliveryClassOriginalHTTPV3), policy(DeliveryClassProgressiveV3), policy(DeliveryClassHLSV3)
+	// The shared resolver owns the unchanged-degrade reuse: an out-of-range pick
+	// answered on a previous plan must not log or re-resolve again.
+	subtitleInventory := BuildSubtitleInventoryV3(file, in.AdditionalSubtitles)
+	f.subtitle, f.remuxSubtitle, f.hlsSubtitle = resolvePlanSubtitlePoliciesV3(in, file, subtitleInventory)
 	if f.subtitle.Terminal != nil && f.remuxSubtitle.Terminal != nil && f.hlsSubtitle.Terminal != nil {
 		return &PlannerResultV3{Terminal: f.subtitle.Terminal, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
 	}
