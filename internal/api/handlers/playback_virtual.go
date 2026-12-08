@@ -552,29 +552,22 @@ func virtualCandidateVerdictActive(failedAt *time.Time, now time.Time) bool {
 	return catalog.FailedVerdictActive(failedAt, now, virtualFailedVerdictMaxAge)
 }
 
-// virtualP0ProbeStalenessBound is how old a pinned row's probe evidence may be
-// before the P0 repeat-play fast path revalidates against the provider instead
-// of serving the pin blind. It is a fixed multiple of the background candidate
-// refresh cadence (virtualCandidateRefreshInterval): 24 ticks, twelve hours,
-// spans a normal viewing day, so a same-day replay keeps the fast path while a
-// provider re-list that dropped the pinned release is re-checked within the
-// same day. It is deliberately a fixed constant rather than the candidate store
-// window: that window defaults to 720h, which would leave a vanished pin
-// effectively unvalidated for a month. No new setting is introduced.
-const virtualP0ProbeStalenessBound = 24 * virtualCandidateRefreshInterval
-
 // p0PinSuspectReason classifies why the P0 repeat-play fast path must not bind
-// the pinned row blind. An empty result means the row is fresh and eligible.
-// A nil row is always suspect (there is nothing to bind).
+// the pinned row blind. An empty result means the row is eligible.
+//
+// Probe evidence is trusted for as long as the row exists. A correctly probed
+// version's track inventory is a property of its bytes, and the candidate row
+// is keyed by the provider's release identity, so re-probing the same version
+// only repeats work. The age of the probe is deliberately not a reason to
+// leave the fast path. Liveness is separate: a row that failed to deliver
+// bytes carries FailedAt and revalidates, and the stored URL's own expiry is
+// checked by the transport before it is served.
 func p0PinSuspectReason(file *models.MediaFile, now time.Time) string {
 	if file == nil {
 		return "missing_row"
 	}
 	if virtualCandidateVerdictActive(file.FailedAt, now) {
 		return "failed_verdict"
-	}
-	if file.ProbeUpdatedAt != nil && now.Sub(*file.ProbeUpdatedAt) > virtualP0ProbeStalenessBound {
-		return "stale_probe"
 	}
 	return ""
 }
@@ -864,11 +857,11 @@ func virtualDeclaredProbeFile(file *models.MediaFile, cand VirtualPlaybackStream
 // be stamped as the row's release identity or made sticky. An unverified
 // verdict is usable: its measured inventory (tracks and duration) is written so
 // clients can report the real file and the plan can be built from it. It is not
-// the pin's identity, though: a fresh probe stamp lets the next replay take the
-// repeat-play fast path on that stamp alone, for the stamp's whole freshness
-// window (virtualP0ProbeStalenessBound), without ever re-probing. A persisted
-// inventory with a stamp would make one unconfirmed serve the pin's identity by
-// persistence instead of by evidence. Such a write is therefore metadata-only
+// the pin's identity, though: a probe stamp written onto the pin would let every
+// later replay take the repeat-play fast path on that stamp alone, without ever
+// re-probing. A persisted inventory with a stamp would make one unconfirmed
+// serve the pin's identity by persistence instead of by evidence. Such a write
+// is therefore metadata-only
 // (StampProbe false) and leaves the pin unpinned; the observation itself stays
 // in memory, so the next serve is compared against it and admits the pin when it
 // lands on the same bytes.
@@ -3432,14 +3425,14 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			completeVirtualVideoEvidenceV3(file) &&
 			completeVirtualAudioEvidenceV3(file) &&
 			completeVirtualContainerEvidenceV3(file)
-		// Pre-validation gate. A row whose verdict damper is active, or whose
-		// probe evidence has aged past the staleness bound, must not skip the
-		// provider round-trip: it falls through to the normal resolve, which
+		// Pre-validation gate. A row whose verdict damper is active must not skip
+		// the provider round-trip: it falls through to the normal resolve, which
 		// re-lists, rematches by durable identity, adopts or rotates, and can
 		// recover the row. This also covers an explicit retry (allowFailed) of a
 		// failed row, which previously still took P0 and served the dead pin.
-		// A fresh, non-failed row is untouched and keeps the fast path with no
-		// extra provider call.
+		// Probe age is not a gate: a complete inventory is kept for the life of
+		// the row. The fast path needs no stored URL either; the stream relay
+		// re-resolves at serve time and owns first-byte failover.
 		p0Reason := p0PinSuspectReason(file, time.Now())
 		p0Suspect := p0Qualified && p0Reason != ""
 		if p0Suspect {
@@ -3845,8 +3838,8 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// being adopted. Fill-empty-only: stored tiers are never overwritten.
 		applyResolvedIdentity(&transient, resolvedIdentity)
 		// Recovery coherence. A row the pre-validation gate sent down the
-		// resolve path (active verdict or stale probe) that still resolves to
-		// its own release is healthy again: clear the stale verdict through the
+		// resolve path (active verdict) that still resolves to its own release is
+		// healthy again: clear the stale verdict through the
 		// same fenced clear the versions check uses, so the next replay is
 		// eligible for the P0 fast path instead of re-resolving on every start.
 		// A substituted sibling carries its own verdict and is never cleared
@@ -3921,11 +3914,10 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			storedProbeMissing = true
 		}
 		if p0Suspect && (h.VirtualPlaybackSourceProber != nil || h.VirtualPlaybackSourceProberWithHeaders != nil) {
-			// The P0 gate refused this row as suspect (active verdict or stale
-			// probe). A URL re-resolve alone leaves probe_updated_at unchanged,
-			// so without a fresh probe the row would be suspect on every later
-			// replay and never return to the fast path. Force the real probe so
-			// the persisted evidence and its stamp advance once validated.
+			// The P0 gate refused this row for an active failed verdict. A URL
+			// re-resolve alone leaves probe_updated_at unchanged, so force the
+			// real probe so the persisted evidence and its stamp advance once
+			// validated.
 			skipProbe = false
 		}
 		if !skipProbe && !incompleteMetadataFastPathSkip && cand.CodecVideo != "" && cand.Resolution != "" && cand.CodecAudio != "" && canSkipProbeForContainer(cand.Container) {
