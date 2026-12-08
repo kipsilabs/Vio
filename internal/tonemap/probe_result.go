@@ -15,6 +15,13 @@ import (
 // executor is re-probed every probeNegativeTTL, so it is logged when it first
 // appears or changes, not on every retry. A re-probe after
 // InvalidateProbeCache has a new generation and so always logs.
+// Shared log attribute keys for the probe result lines.
+const (
+	logAttrComponent = "component"
+	logAttrTonemap   = "tonemap"
+	logAttrFFmpeg    = "ffmpeg"
+)
+
 var probeResultLogged sync.Map
 
 // logProbeResult records which tone-map executors validated. Without it an
@@ -23,7 +30,7 @@ var probeResultLogged sync.Map
 func logProbeResult(ctx context.Context, cacheKey, ffmpegPath, hardwareBackend, hardwareDevice string, capabilities Capabilities, verdict hardwareProbeVerdict) {
 	backend := strings.ToLower(strings.TrimSpace(hardwareBackend))
 	device := strings.TrimSpace(hardwareDevice)
-	attrs := []any{"component", "tonemap", "ffmpeg", ffmpegPath}
+	attrs := []any{logAttrComponent, logAttrTonemap, logAttrFFmpeg, ffmpegPath}
 	software := capabilityFor(capabilities, ModeSoftware, BackendSoftware)
 	attrs = append(attrs, "software_filter", software.Filter, "software_kinds", joinSourceKinds(software.SourceKinds))
 	hardwareConfigured := false
@@ -73,7 +80,7 @@ func logProbeUnfinished(ctx context.Context, cacheKey, ffmpegPath, hardwareBacke
 		return
 	}
 	slog.WarnContext(ctx, "tone-map probe did not finish in time, so it runs again on the next request that needs tone mapping",
-		"component", "tonemap", "ffmpeg", ffmpegPath, "hardware_backend", backend, "hardware_device", device,
+		logAttrComponent, logAttrTonemap, logAttrFFmpeg, ffmpegPath, "hardware_backend", backend, "hardware_device", device,
 		"hardware_filter", verdict.filter, "timed_out", verdict.timedOut, "error", errText)
 }
 
