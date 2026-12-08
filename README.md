@@ -63,9 +63,8 @@ compatibility remain beta.
 ## Quick start
 
 ```sh
-git clone https://github.com/kipsilabs/Vio.git
-cd Vio
-cp .env.example .env
+curl -fsSLO https://raw.githubusercontent.com/kipsilabs/Vio/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/kipsilabs/Vio/main/.env.example -o .env
 ```
 
 Generate the required secret and a database password, and add them to `.env`:
