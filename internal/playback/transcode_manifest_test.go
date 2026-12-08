@@ -52,19 +52,6 @@ func TestStartupSegmentRequirementScopesFastHardwareWindowsToFreshGenerations(t 
 	}
 }
 
-// copyFragmentManifest is a copy-mode fMP4 playlist whose variable-length
-// fragments start at media sequence 9.
-const copyFragmentManifest = "#EXTM3U\n" +
-	"#EXT-X-VERSION:7\n" +
-	"#EXT-X-TARGETDURATION:3\n" +
-	"#EXT-X-MEDIA-SEQUENCE:9\n" +
-	"#EXT-X-INDEPENDENT-SEGMENTS\n" +
-	"#EXT-X-MAP:URI=\"init.mp4\"\n" +
-	"#EXTINF:2.669000,\n" +
-	"seg_00009.m4s\n" +
-	"#EXTINF:1.669000,\n" +
-	"seg_00010.m4s\n"
-
 // copyFragmentTimelineManifest has three variable-length copy fragments from
 // media sequence 9.
 const copyFragmentTimelineManifest = "#EXTM3U\n" +

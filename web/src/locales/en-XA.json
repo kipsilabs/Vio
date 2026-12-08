@@ -48684,6 +48684,12 @@
       "value": "⟦Ţö ƀŕîñĝ ţĥöšé öṽéŕ, éåçĥ þéŕšöñ îɱþöŕţš ƒŕöɱ ţĥéîŕ öŵñ Þļéẋ åççöûñţ îñ Šéţţîñĝš → Ĥîšţöŕý Îɱþöŕţ.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
     }
   ],
+  "web.admin.historyImport.plexLimits.ratings": [
+    {
+      "type": 0,
+      "value": "⟦Ŕåţîñĝš~~~⟧"
+    }
+  ],
   "web.admin.historyImport.plexLimits.resumePoints": [
     {
       "type": 0,
@@ -49062,6 +49068,12 @@
     {
       "type": 0,
       "value": "⟦Ṁåţçĥéđ~~~⟧"
+    }
+  ],
+  "web.admin.historyImport.runs.stat.ratings": [
+    {
+      "type": 0,
+      "value": "⟦Ŕåţîñĝš~~~⟧"
     }
   ],
   "web.admin.historyImport.runs.stat.skipped": [
@@ -136257,6 +136269,12 @@
       "value": "⟦Ñö öţĥéŕ þŕöƒîļé ĥåš å ŕåţîñĝ öŕ åđṽîšöŕý-åĝé ļîɱîţ.~~~~~~~~~~~~~~~~~~~~~⟧"
     }
   ],
+  "web.profiles.allow.serverCollectionLive": [
+    {
+      "type": 0,
+      "value": "⟦Ţîçķéđ þŕöƒîļéš çåñ ŵåţçĥ éṽéŕý ţîţļé îñ ţĥîš çöļļéçţîöñ éṽéñ îƒ îţ îš åƀöṽé ţĥéîŕ ļîɱîţ. Ţîţļéš åđđéđ åš ţĥé çöļļéçţîöñ ûþđåţéš åŕé åļļöŵéđ ţöö.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
   "web.profiles.allow.title": [
     {
       "type": 0,
@@ -136455,6 +136473,90 @@
     {
       "type": 0,
       "value": "⟦Šéåŕçĥîñĝ…~~~~⟧"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šéŕṽéŕ çöļļéçţîöñ · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ţîţļé~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šéŕṽéŕ çöļļéçţîöñ · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ţîţļéš~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCountPaused": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šéŕṽéŕ çöļļéçţîöñ · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ţîţļé · Þåûšéđ: ţĥîš šéŕṽéŕ çöļļéçţîöñ îš ĥîđđéñ~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šéŕṽéŕ çöļļéçţîöñ · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ţîţļéš · Þåûšéđ: ţĥîš šéŕṽéŕ çöļļéçţîöñ îš ĥîđđéñ~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
     }
   ],
   "web.profiles.allowedTitles.showMore": [
@@ -144205,6 +144307,12 @@
       "value": "⟦Þŕöĝŕéšš~~~~⟧"
     }
   ],
+  "web.settings.historyImport.metric.ratings": [
+    {
+      "type": 0,
+      "value": "⟦Ŕåţîñĝš~~~⟧"
+    }
+  ],
   "web.settings.historyImport.metric.skipped": [
     {
       "type": 0,
@@ -145746,7 +145854,7 @@
   "web.settings.nav.historyImport.description": [
     {
       "type": 0,
-      "value": "⟦Çöþý ŵåţçĥ ĥîšţöŕý, ŵåţçĥļîšţ, åñđ ƒåṽöŕîţéš ƒŕöɱ Éɱƀý, Þļéẋ, öŕ Ĵéļļýƒîñ öñçé.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+      "value": "⟦Çöþý ŵåţçĥ ĥîšţöŕý öñçé ƒŕöɱ Éɱƀý, Þļéẋ, öŕ Ĵéļļýƒîñ, ŵîţĥ ţĥé ŵåţçĥļîšţ, ƒåṽöŕîţéš, åñđ ŕåţîñĝš ţĥé šöûŕçé ķééþš.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
     }
   ],
   "web.settings.nav.homeScreen.description": [

@@ -44468,6 +44468,12 @@
       "value": "За да ги прехвърли, всеки човек импортира от собствения си акаунт в Plex в „Настройки → Импортиране на история“."
     }
   ],
+  "web.admin.historyImport.plexLimits.ratings": [
+    {
+      "type": 0,
+      "value": "Оценки"
+    }
+  ],
   "web.admin.historyImport.plexLimits.resumePoints": [
     {
       "type": 0,
@@ -44786,6 +44792,12 @@
     {
       "type": 0,
       "value": "Съпоставени"
+    }
+  ],
+  "web.admin.historyImport.runs.stat.ratings": [
+    {
+      "type": 0,
+      "value": "Оценки"
     }
   ],
   "web.admin.historyImport.runs.stat.skipped": [
@@ -125635,6 +125647,12 @@
       "value": "Никой друг профил няма възрастово ограничение или ограничение по препоръчителна възраст."
     }
   ],
+  "web.profiles.allow.serverCollectionLive": [
+    {
+      "type": 0,
+      "value": "Отметнатите профили могат да гледат всяко заглавие в тази колекция, дори ако е над ограничението им. Заглавията, добавени при обновяване на колекцията, също са разрешени."
+    }
+  ],
   "web.profiles.allow.title": [
     {
       "type": 0,
@@ -125825,6 +125843,90 @@
     {
       "type": 0,
       "value": "Търси се…"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекция на сървъра · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " заглавие"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекция на сървъра · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " заглавия"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCountPaused": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекция на сървъра · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " заглавие · На пауза: тази колекция на сървъра е скрита"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекция на сървъра · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " заглавия · На пауза: тази колекция на сървъра е скрита"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
     }
   ],
   "web.profiles.allowedTitles.showMore": [
@@ -133095,6 +133197,12 @@
       "value": "Напредък"
     }
   ],
+  "web.settings.historyImport.metric.ratings": [
+    {
+      "type": 0,
+      "value": "Оценки"
+    }
+  ],
   "web.settings.historyImport.metric.skipped": [
     {
       "type": 0,
@@ -134524,7 +134632,7 @@
   "web.settings.nav.historyImport.description": [
     {
       "type": 0,
-      "value": "Еднократно копиране на историята на гледане, списъка за гледане и любимите от Emby, Plex или Jellyfin."
+      "value": "Еднократно копиране на историята на гледане от Emby, Plex или Jellyfin заедно със списъка за гледане, любимите и оценките, които източникът съхранява."
     }
   ],
   "web.settings.nav.homeScreen.description": [

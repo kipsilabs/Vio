@@ -44512,6 +44512,12 @@
       "value": "To bring those over, each person imports from their own Plex account in Settings → History Import."
     }
   ],
+  "web.admin.historyImport.plexLimits.ratings": [
+    {
+      "type": 0,
+      "value": "Ratings"
+    }
+  ],
   "web.admin.historyImport.plexLimits.resumePoints": [
     {
       "type": 0,
@@ -44830,6 +44836,12 @@
     {
       "type": 0,
       "value": "Matched"
+    }
+  ],
+  "web.admin.historyImport.runs.stat.ratings": [
+    {
+      "type": 0,
+      "value": "Ratings"
     }
   ],
   "web.admin.historyImport.runs.stat.skipped": [
@@ -125233,6 +125245,12 @@
       "value": "No other profile has a rating or advisory-age limit."
     }
   ],
+  "web.profiles.allow.serverCollectionLive": [
+    {
+      "type": 0,
+      "value": "Ticked profiles can watch every title in this collection even if it is above their limit. Titles added as the collection updates are allowed too."
+    }
+  ],
   "web.profiles.allow.title": [
     {
       "type": 0,
@@ -125423,6 +125441,90 @@
     {
       "type": 0,
       "value": "Searching…"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Server collection · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " title"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Server collection · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titles"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCountPaused": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Server collection · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " title · Paused: this server collection is hidden"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Server collection · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titles · Paused: this server collection is hidden"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
     }
   ],
   "web.profiles.allowedTitles.showMore": [
@@ -132659,6 +132761,12 @@
       "value": "Progress"
     }
   ],
+  "web.settings.historyImport.metric.ratings": [
+    {
+      "type": 0,
+      "value": "Ratings"
+    }
+  ],
   "web.settings.historyImport.metric.skipped": [
     {
       "type": 0,
@@ -134096,7 +134204,7 @@
   "web.settings.nav.historyImport.description": [
     {
       "type": 0,
-      "value": "Copy watch history, watchlist, and favorites from Emby, Plex, or Jellyfin once."
+      "value": "Copy watch history once from Emby, Plex, or Jellyfin, with the watchlist, favorites, and ratings the source keeps."
     }
   ],
   "web.settings.nav.homeScreen.description": [

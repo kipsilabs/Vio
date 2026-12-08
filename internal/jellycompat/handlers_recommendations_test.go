@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"

@@ -79,20 +79,6 @@ func (s *absServer) trackInFlight(next http.Handler) http.Handler {
 	})
 }
 
-// settledSweep sweeps the registry once the server has finished every request
-// the test sent — the only point at which the totals are final.
-func (s *absServer) settledSweep(t testing.TB) streamtelemetry.Snapshot {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for s.inFlight.Load() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d request(s) still in flight after 10s", s.inFlight.Load())
-		}
-		time.Sleep(time.Millisecond)
-	}
-	return s.registry.Sweep()
-}
-
 func absPublicTrackDeps(t testing.TB, sid, contentID, userID string, body []byte) Dependencies {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "track.mp3")

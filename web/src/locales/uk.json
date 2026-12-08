@@ -54777,6 +54777,12 @@
       "value": "Щоб перенести ці дані, кожен імпортує їх зі свого облікового запису Plex у розділі «Налаштування → Імпорт історії»."
     }
   ],
+  "web.admin.historyImport.plexLimits.ratings": [
+    {
+      "type": 0,
+      "value": "Оцінки"
+    }
+  ],
   "web.admin.historyImport.plexLimits.resumePoints": [
     {
       "type": 0,
@@ -55175,6 +55181,12 @@
     {
       "type": 0,
       "value": "Зіставлено"
+    }
+  ],
+  "web.admin.historyImport.runs.stat.ratings": [
+    {
+      "type": 0,
+      "value": "Оцінки"
     }
   ],
   "web.admin.historyImport.runs.stat.skipped": [
@@ -147329,6 +147341,12 @@
       "value": "Жоден інший профіль не має обмеження за віковим рейтингом чи віком."
     }
   ],
+  "web.profiles.allow.serverCollectionLive": [
+    {
+      "type": 0,
+      "value": "Позначені профілі можуть дивитися всі назви в цій колекції, навіть якщо вони перевищують їхнє обмеження. Назви, додані під час оновлення колекції, теж буде дозволено."
+    }
+  ],
   "web.profiles.allow.title": [
     {
       "type": 0,
@@ -147519,6 +147537,154 @@
     {
       "type": 0,
       "value": "Пошук…"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назва"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назви"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назв"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назви"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCountPaused": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назва · Призупинено: цю колекцію сервера приховано"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назви · Призупинено: цю колекцію сервера приховано"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назв · Призупинено: цю колекцію сервера приховано"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Колекція сервера · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " назви · Призупинено: цю колекцію сервера приховано"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
     }
   ],
   "web.profiles.allowedTitles.showMore": [
@@ -155779,6 +155945,12 @@
       "value": "Прогрес"
     }
   ],
+  "web.settings.historyImport.metric.ratings": [
+    {
+      "type": 0,
+      "value": "Оцінки"
+    }
+  ],
   "web.settings.historyImport.metric.skipped": [
     {
       "type": 0,
@@ -157276,7 +157448,7 @@
   "web.settings.nav.historyImport.description": [
     {
       "type": 0,
-      "value": "Одноразово скопіюйте історію переглядів, список перегляду й обране з Emby, Plex або Jellyfin."
+      "value": "Одноразово скопіюйте історію переглядів з Emby, Plex або Jellyfin разом зі списком перегляду, обраним і оцінками, які зберігає джерело."
     }
   ],
   "web.settings.nav.homeScreen.description": [

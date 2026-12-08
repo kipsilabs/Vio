@@ -1122,6 +1122,11 @@ function RunSummary({ run }: { run: PersonalImportRun | null }) {
           value={run.favorites_imported}
           accent="positive"
         />
+        <MetricCard
+          label={t("web.settings.historyImport.metric.ratings")}
+          value={run.ratings_imported}
+          accent="positive"
+        />
         <MetricCard label={t("web.settings.historyImport.metric.skipped")} value={run.skipped} />
       </div>
 

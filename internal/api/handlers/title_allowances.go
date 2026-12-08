@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
@@ -40,6 +42,14 @@ type titleAllowanceStore interface {
 	// SetCollectionAllowance adds or removes one collection allowance and
 	// reports whether a row changed.
 	SetCollectionAllowance(ctx context.Context, m userstore.AllowanceManager, profileID, collectionID string, allowed bool) (bool, error)
+	// ListServerCollectionAllowances lists the profile's server collection
+	// allowances, newest first.
+	ListServerCollectionAllowances(ctx context.Context, userID int, profileID string) ([]userstore.CollectionAllowance, error)
+	// SetServerCollectionAllowance adds or removes one server collection
+	// allowance and reports whether a row changed. When allowed is true and
+	// onAllow is non-nil, onAllow runs inside the write transaction after
+	// inserting the allowance row.
+	SetServerCollectionAllowance(ctx context.Context, m userstore.AllowanceManager, profileID, collectionID string, allowed bool, onAllow func(context.Context, pgx.Tx) error) (bool, error)
 	// UnallowedCollectionTitles lists one page, in the collection's order and
 	// after the given position, of the movies and series a personal
 	// collection stores that the profile is not yet allowed.
@@ -55,13 +65,21 @@ type smartCollectionQuery interface {
 	Preview(ctx context.Context, def catalog.QueryDefinition, access catalog.AccessFilter, limit int) ([]*models.MediaItem, int, error)
 }
 
+// smartMemberRefresher materializes a smart server collection's membership
+// into library_collection_smart_members (*catalog.SmartCountRefresher).
+type smartMemberRefresher interface {
+	RefreshSmartMembersInTx(ctx context.Context, tx pgx.Tx, collectionID string) error
+}
+
 // TitleAllowanceHandler serves the title-allowance operations.
 type TitleAllowanceHandler struct {
-	personal   *PersonalDataHandler
-	scopes     apimw.ViewerResolver
-	allowances titleAllowanceStore
-	smart      smartCollectionQuery
-	owners     catalog.PersonalCollectionAccess
+	personal          *PersonalDataHandler
+	scopes            apimw.ViewerResolver
+	allowances        titleAllowanceStore
+	smart             smartCollectionQuery
+	smartMembers      smartMemberRefresher
+	owners            catalog.PersonalCollectionAccess
+	serverCollections collectionPreferenceLibraryReader
 }
 
 // NewTitleAllowanceHandler builds the service from the personal-data handler,
@@ -86,6 +104,25 @@ func (h *TitleAllowanceHandler) WithSmartCollections(query *catalog.QueryExecuto
 func (h *TitleAllowanceHandler) WithCollectionOwners(owners catalog.PersonalCollectionAccess) *TitleAllowanceHandler {
 	if h != nil {
 		h.owners = owners
+	}
+	return h
+}
+
+// WithServerCollections lets a household allow visible server collections for
+// its limited profiles, and returns the handler.
+func (h *TitleAllowanceHandler) WithServerCollections(repo collectionPreferenceLibraryReader) *TitleAllowanceHandler {
+	if h != nil {
+		h.serverCollections = repo
+	}
+	return h
+}
+
+// WithSmartMemberRefresher wires the refresher that populates
+// library_collection_smart_members when a smart server collection is allowed,
+// and returns the handler.
+func (h *TitleAllowanceHandler) WithSmartMemberRefresher(refresher smartMemberRefresher) *TitleAllowanceHandler {
+	if h != nil {
+		h.smartMembers = refresher
 	}
 	return h
 }
@@ -119,6 +156,12 @@ type ProfileAllowanceState struct {
 // only where the user store is PostgreSQL.
 func (h *TitleAllowanceHandler) Supported(context.Context, int) bool {
 	return h != nil && h.personal != nil && h.allowances != nil
+}
+
+// ServerCollectionsSupported reports whether visible server collections can be
+// allowed live for the account.
+func (h *TitleAllowanceHandler) ServerCollectionsSupported(ctx context.Context, userID int) bool {
+	return h.Supported(ctx, userID) && h.serverCollections != nil
 }
 
 // manage opens the account's user store after checking that allowances are

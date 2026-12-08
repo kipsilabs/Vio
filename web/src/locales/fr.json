@@ -49481,6 +49481,12 @@
       "value": "Pour les récupérer, chaque personne importe depuis son propre compte Plex dans Paramètres → Import de l’historique."
     }
   ],
+  "web.admin.historyImport.plexLimits.ratings": [
+    {
+      "type": 0,
+      "value": "Les notes"
+    }
+  ],
   "web.admin.historyImport.plexLimits.resumePoints": [
     {
       "type": 0,
@@ -49839,6 +49845,12 @@
     {
       "type": 0,
       "value": "Associées"
+    }
+  ],
+  "web.admin.historyImport.runs.stat.ratings": [
+    {
+      "type": 0,
+      "value": "Notes"
     }
   ],
   "web.admin.historyImport.runs.stat.skipped": [
@@ -135726,6 +135738,12 @@
       "value": "Aucun autre profil n’a de limite de classification par âge ou d’âge conseillé."
     }
   ],
+  "web.profiles.allow.serverCollectionLive": [
+    {
+      "type": 0,
+      "value": "Les profils cochés peuvent regarder tous les titres de cette collection, même s’ils dépassent leur limite. Les titres ajoutés lors des mises à jour de la collection sont aussi autorisés."
+    }
+  ],
   "web.profiles.allow.title": [
     {
       "type": 0,
@@ -135912,6 +135930,122 @@
     {
       "type": 0,
       "value": "Recherche…"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titre"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " de titres"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titres"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.allowedTitles.serverTitleCountPaused": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titre · En pause : cette collection du serveur est masquée"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " de titres · En pause : cette collection du serveur est masquée"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Collection du serveur · "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " titres · En pause : cette collection du serveur est masquée"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
     }
   ],
   "web.profiles.allowedTitles.showMore": [
@@ -143686,6 +143820,12 @@
       "value": "Progression"
     }
   ],
+  "web.settings.historyImport.metric.ratings": [
+    {
+      "type": 0,
+      "value": "Notes"
+    }
+  ],
   "web.settings.historyImport.metric.skipped": [
     {
       "type": 0,
@@ -145133,7 +145273,7 @@
   "web.settings.nav.historyImport.description": [
     {
       "type": 0,
-      "value": "Copiez une fois l’historique de visionnage, la liste à voir et les favoris depuis Emby, Plex ou Jellyfin."
+      "value": "Copiez une fois l’historique de visionnage depuis Emby, Plex ou Jellyfin, avec la liste à voir, les favoris et les notes que conserve la source."
     }
   ],
   "web.settings.nav.homeScreen.description": [

@@ -11,8 +11,6 @@ import {
   pluginPagePath,
   pluginResourceLinks,
   safeExternalURL,
-  sourceLabel,
-  tierNotice,
 } from "./pluginPresentation";
 import {
   matchesInstalledFilter,

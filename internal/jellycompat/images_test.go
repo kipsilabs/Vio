@@ -22,7 +22,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/jackc/pgx/v5"
 )
 
 // TestItemLogoTagIsAdvertisedAndLogoServedAnonymously covers clients such as
@@ -654,13 +653,6 @@ func withImageRouteParams(r *http.Request, routeID, imageType string) *http.Requ
 	routeCtx.URLParams.Add("id", routeID)
 	routeCtx.URLParams.Add("imageType", imageType)
 	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeCtx))
-}
-
-func (r fakeImagePersonRepo) EnsureAccessible(_ context.Context, id int64, filter catalog.AccessFilter) error {
-	if r.person == nil || r.person.ID != id || (filter.AllowedLibraryIDs != nil && len(filter.AllowedLibraryIDs) == 0) {
-		return pgx.ErrNoRows
-	}
-	return nil
 }
 
 type countingImageResolver struct {

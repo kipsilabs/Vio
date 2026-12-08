@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/intromarkers"
@@ -16,14 +15,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
-
-type fakePlaybackMarkerProvider struct{}
-
-func (fakePlaybackMarkerProvider) ID() string { return "fake-online" }
-
-func (fakePlaybackMarkerProvider) FetchMarkers(context.Context, markers.Request) (markers.Result, error) {
-	return markers.Result{}, nil
-}
 
 type fakePlaybackIntroAnalyzer struct {
 	mu      sync.Mutex
@@ -86,12 +77,6 @@ func (a *fakePlaybackIntroAnalyzer) callCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.calls
-}
-
-func (a *fakePlaybackIntroAnalyzer) requestedKinds() []intromarkers.EpisodeMarkerKinds {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]intromarkers.EpisodeMarkerKinds(nil), a.kinds...)
 }
 
 type fakePlaybackIntroEligibility struct {
