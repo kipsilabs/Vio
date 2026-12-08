@@ -272,6 +272,9 @@ func (p *candidatePlannerV3) encodePlan(setup *transcodeSetupV3, codec string, q
 	plan.EffectiveRecipe.BitrateKbps = intPointerV3(quality.BitrateKbps)
 	plan.EffectiveRecipe.AudioChannels = intPointerV3(setup.audioChannels)
 	plan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(setup.audioChannels)
+	// A failure-recovery retry freezes the software decode into the recipe so
+	// its plan key differs from the hardware plan it replaces.
+	plan.EffectiveRecipe.SoftwareVideoDecode = f.base.EffectiveRecipe.SoftwareVideoDecode || p.input.ForceSoftwareVideoDecode
 	plan.Transformations = append(plan.Transformations, videoTransformationForTargetV3(codec),
 		TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}})
 	if setup.tone.ok {

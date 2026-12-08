@@ -268,6 +268,7 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 		RequestedMediaFileID:   p.input.RequestedFile.ID,
 		EffectiveMediaFileID:   p.file.ID,
 		Source:                 p.source,
+		AudioTracks:            audioInventoryV3(p.file),
 		SubtitleFidelityPolicy: subtitlePolicyNameV3(request.SubtitleFidelityPreference),
 		EffectiveVirtualURI:    effectiveVirtualURIV3(p.input),
 		InventoryProvenance:    p.input.InventoryProvenance,

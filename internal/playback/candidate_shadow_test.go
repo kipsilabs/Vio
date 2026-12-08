@@ -16,7 +16,7 @@ func TestCandidatePlannerMatchesWalkOnFixtures(t *testing.T) {
 	}
 	for name, input := range inputs {
 		t.Run(name, func(t *testing.T) {
-			want := PlanPlaybackV3(input)
+			want := planPlaybackWalkV3(input)
 			got := PlanPlaybackCandidateV3(input)
 
 			if (want.Plan == nil) != (got.Plan == nil) {

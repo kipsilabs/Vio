@@ -115,7 +115,18 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	}
 	p.videoBase(videoClaims, passthrough, stripUnsupported)
 	if !routeVideoMetadataCompleteV3(source) {
-		return refusalV3(terminalPlannerResultV3("source_metadata_incomplete", "The source is missing video metadata required for a validated playback route.", true))
+		// The versions check's playability pass cannot probe this row, and the
+		// declared facts can already prove the HDR terminal: no source-preserving
+		// route exists for this client's output and no HDR transcode recipe is
+		// installed. The start path keeps the retryable refusal so its probe can
+		// still heal the row.
+		if in.DeclaredFactsOnly && declaredHDRTerminalV3(in, source, f.rangeOK, f.clientManagedRange, f.dv8BaseOK,
+			f.stripProgressive || f.stripHLS, f.serverDV81, f.clientDV81, f.clientHDR10) {
+			return refusalV3(hdrTranscodeUnsupportedTerminalV3(resolveToneMapRecipeV3(in, source, nil)))
+		}
+		return refusalV3(terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			routeVideoMetadataGapsDetailV3(source), true))
 	}
 	if !videoOK && evidenceInsufficient {
 		f.base.DegradationWarnings = append(f.base.DegradationWarnings, DegradationWarningV3{Code: EvidenceInsufficientForDirectV3, Message: "The client's capability evidence tier cannot validate this stream for a direct route; an adapted route is used instead."})

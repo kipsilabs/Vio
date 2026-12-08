@@ -383,7 +383,15 @@ func packagedDeliveryAllowListV3(allow []string) []string {
 	return intersection
 }
 
-func planPlaybackOnceV3(input PlannerInputV3) (result PlannerResultV3) {
+// planPlaybackOnceV3 chooses the route through the candidate planner. The walk
+// is kept as planPlaybackWalkV3 for the shadow parity test while the candidate
+// settles; it is no longer called by PlanPlaybackV3.
+func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
+	input.Request = restrictRequestDeliveriesV3(input.Request, input.DeliveryAllowList)
+	return PlanPlaybackCandidateV3(input)
+}
+
+func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolint:funlen,gocyclo // retained for the shadow parity test
 	// Registered first so it runs last, after any rewrite of the result.
 	defer func() {
 		if result.Plan != nil {
