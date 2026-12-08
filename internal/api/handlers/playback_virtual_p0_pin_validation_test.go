@@ -1,12 +1,9 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,13 +81,10 @@ func p0PinStartRequest() *http.Request {
 	return httptest.NewRequest(http.MethodPost, "/api/v1/playback/start", nil)
 }
 
-// The staleness bound is a fixed multiple of the background refresh cadence.
-// Pin it so a later change to either constant is a deliberate one. The reason
-// classifier must flag nil, failed, and stale rows and clear a fresh one.
-func TestVirtualP0ProbeStalenessBoundAndReason(t *testing.T) {
-	if virtualP0ProbeStalenessBound != 12*time.Hour {
-		t.Fatalf("virtualP0ProbeStalenessBound = %s, want 12h (24 * %s)", virtualP0ProbeStalenessBound, virtualCandidateRefreshInterval)
-	}
+// The reason classifier flags only rows that cannot be trusted: a missing row
+// and an active failed verdict. Probe age is not a reason to leave the fast
+// path; a complete inventory is kept for the life of the row.
+func TestVirtualP0PinSuspectReason(t *testing.T) {
 	now := time.Now()
 	if !p0PinSuspect(nil, now) {
 		t.Fatal("nil row must be suspect")
@@ -98,20 +92,13 @@ func TestVirtualP0ProbeStalenessBoundAndReason(t *testing.T) {
 	if got := p0PinSuspectReason(nil, now); got != "missing_row" {
 		t.Fatalf("nil row reason = %q, want missing_row", got)
 	}
-
-	fresh := p0PinFile("virtual://movie/tt-p0-reason?result=cand-1", time.Hour)
-	if p0PinSuspect(fresh, now) {
-		t.Fatal("fresh, non-failed row must not be suspect")
+	aged := p0PinFile("virtual://movie/tt-p0-reason?result=cand-1", 30*24*time.Hour)
+	if p0PinSuspect(aged, now) {
+		t.Fatal("aged but complete probe evidence must not be suspect")
 	}
-
-	stale := p0PinFile("virtual://movie/tt-p0-reason?result=cand-1", virtualP0ProbeStalenessBound+time.Minute)
-	if !p0PinSuspect(stale, now) {
-		t.Fatal("row past the staleness bound must be suspect")
+	if got := p0PinSuspectReason(aged, now); got != "" {
+		t.Fatalf("aged row reason = %q, want empty", got)
 	}
-	if got := p0PinSuspectReason(stale, now); got != "stale_probe" {
-		t.Fatalf("stale row reason = %q, want stale_probe", got)
-	}
-
 	failedFile := p0PinFile("virtual://movie/tt-p0-reason?result=cand-1", time.Hour)
 	failedAt := now.Add(-time.Hour)
 	failedFile.FailedAt = &failedAt
@@ -196,34 +183,26 @@ func TestResolveVirtualP0FailedPinRevalidatesAndRecovers(t *testing.T) {
 	}
 }
 
-// A pin whose probe evidence is older than the staleness bound falls through to
-// the provider instead of being served blind, and the skip is logged distinctly
-// so a deployment can see why a replay cost a provider round-trip.
-func TestResolveVirtualP0StalePinFallsThrough(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-
+// Probe evidence is trusted for the life of the row: an old stamp must not
+// cost a provider round-trip or a re-probe. Liveness is separate (FailedAt and
+// the stored URL's own expiry), covered by the failed-pin test above.
+func TestResolveVirtualP0AgedProbeStillFast(t *testing.T) {
 	seams := &p0PinSeams{}
 	h := newP0PinHandler(seams)
-	file := p0PinFile("virtual://movie/tt-p0-stale?result=cand-1", virtualP0ProbeStalenessBound+time.Hour)
+	file := p0PinFile("virtual://movie/tt-p0-aged?result=cand-1", 30*24*time.Hour)
 
 	resolved, err := h.resolveVirtualPlaybackSource(p0PinStartRequest(), file, "profile-1", true, nil, "", "", 0, false)
 	if err != nil {
 		t.Fatalf("resolveVirtualPlaybackSource error: %v", err)
 	}
-	if seams.detailedCalls != 1 {
-		t.Fatalf("detailed resolver called %d times, want 1 for a stale pin", seams.detailedCalls)
+	if seams.detailedCalls != 0 {
+		t.Fatalf("detailed resolver called %d times, want 0 for an aged but complete pin", seams.detailedCalls)
 	}
-	if seams.probeCalls != 1 {
-		t.Fatalf("prober called %d times, want 1: a stale fall-through must refresh the probe stamp", seams.probeCalls)
+	if seams.probeCalls != 0 {
+		t.Fatalf("prober called %d times, want 0: the inventory is kept, not re-probed", seams.probeCalls)
 	}
-	if resolved.URL == "" || resolved.Provenance != ProbeProvenanceVerified {
-		t.Fatalf("resolved URL=%q provenance=%q, want a validated fall-through", resolved.URL, resolved.Provenance)
-	}
-	if !strings.Contains(logs.String(), "fast_path_skipped_suspect_pin") || !strings.Contains(logs.String(), "stale_probe") {
-		t.Fatalf("stale-pin skip was not logged distinctly: %s", logs.String())
+	if resolved.URI != file.FilePath || resolved.Provenance != ProbeProvenancePending {
+		t.Fatalf("resolved URI=%q provenance=%q, want the persisted pin on the fast path", resolved.URI, resolved.Provenance)
 	}
 }
 
