@@ -203,8 +203,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -746,8 +745,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "available_qualities": [
@@ -1471,8 +1469,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "available_qualities": [
@@ -1728,8 +1725,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "available_qualities": [
@@ -1981,8 +1977,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -2264,8 +2259,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "available_qualities": [
@@ -2709,8 +2703,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -3525,8 +3518,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -3773,8 +3765,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -4005,8 +3996,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
@@ -4345,8 +4335,7 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false,
-            "reason": "inventory_unavailable"
+            "bitmap_sidecar": false
           }
         },
         "transformations": [
