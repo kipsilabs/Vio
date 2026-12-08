@@ -36,7 +36,6 @@ import { PageMoreMenu, type PageMoreMenuItem } from "@/components/calm/PageMoreM
 import { PillSwitcher } from "@/components/calm/PillSwitcher";
 import { SelectAllHeader, SelectModeBar } from "@/components/calm/SelectModeBar";
 import { CollectionActionsMenu } from "@/components/collections/CollectionActionsMenu";
-import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
 import { DeleteCollectionDialog } from "@/components/collections/DeleteCollectionDialog";
 import { DeleteCollectionsDialog } from "@/components/collections/DeleteCollectionsDialog";
 import { HideCollectionDialog } from "@/components/collections/HideCollectionDialog";
@@ -296,7 +295,6 @@ export default function AdminCollections() {
   const deleteCollections = useDeleteAdminCollections();
   const setVisibility = useSetAdminCollectionVisibility();
   const sync = useScopeSync(SERVER_SCOPE);
-  const allowServer = useAllowServerCollectionDialog();
   const removeOne = useMutation({
     retry: false,
     mutationFn: (ref: { id: string; etag: string }) => SERVER_SCOPE.remove(ref),
@@ -962,11 +960,6 @@ export default function AdminCollections() {
                                       onAdd: (page) => navigate(addRowPath(collection.id, page)),
                                       disabledReason: visible ? undefined : showItFirst(),
                                     }}
-                                    onAllowForProfiles={
-                                      visible && allowServer.openFor
-                                        ? () => allowServer.openFor?.(collection)
-                                        : undefined
-                                    }
                                     onDelete={() => void prepareDelete(collection)}
                                   />
                                 )
@@ -1089,8 +1082,6 @@ export default function AdminCollections() {
           onClose={() => setStarterPacksOpen(false)}
         />
       ) : null}
-
-      {allowServer.dialog}
 
       <DeleteCollectionDialog
         open={pendingDelete !== null}

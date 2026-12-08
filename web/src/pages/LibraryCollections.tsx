@@ -1,13 +1,6 @@
-import { useMemo } from "react";
 import { Link } from "react-router";
 import { SquareKanban } from "lucide-react";
-import type {
-  Collection,
-  LibraryTabCollection,
-  LibraryTabGroup,
-  LibraryTabUngrouped,
-} from "@/api/types";
-import { useCollections } from "@/hooks/queries/collections";
+import type { LibraryTabCollection, LibraryTabGroup, LibraryTabUngrouped } from "@/api/types";
 import { useLibraryCollections } from "@/hooks/queries/libraryCollections";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { useT } from "@/i18n";
@@ -15,12 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CollectionPosterCard } from "@/components/collections/CollectionPosterCard";
-import {
-  CollectionAllowMenu,
-  useAllowCollectionDialog,
-  useAllowServerCollectionDialog,
-  type ServerCollectionTarget,
-} from "@/components/profiles/useAllowCollectionDialog";
 import { useUICustomization } from "@/hooks/useUICustomization";
 import { useProfiles } from "@/hooks/queries/profiles";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
@@ -37,17 +24,6 @@ export default function LibraryCollections({ libraryId }: LibraryCollectionsProp
   const t = useT();
   const { data, isLoading } = useLibraryCollections(libraryId);
   const actingAdmin = useIsActingAdmin();
-  const groups = data?.groups ?? [];
-  const hasUserCollections = groups.some(
-    (g) => g.kind === "user_collections" && g.collections.length > 0,
-  );
-  const allowServer = useAllowServerCollectionDialog();
-  const allowPersonal = useAllowCollectionDialog(hasUserCollections);
-  const { data: personalCollections } = useCollections(allowPersonal.openFor !== undefined);
-  const personalById = useMemo(
-    () => new Map((personalCollections ?? []).map((collection) => [collection.id, collection])),
-    [personalCollections],
-  );
   const { cardPresentation } = useUICustomization();
   const gridClasses = cardGridClasses(cardPresentation.poster_size);
 
@@ -66,6 +42,7 @@ export default function LibraryCollections({ libraryId }: LibraryCollectionsProp
     );
   }
 
+  const groups = data?.groups ?? [];
   const ungroupedData = data?.ungrouped ?? null;
   const ungrouped = ungroupedData?.collections ?? [];
 
@@ -121,7 +98,6 @@ export default function LibraryCollections({ libraryId }: LibraryCollectionsProp
               collections={item.collections}
               libraryId={libraryId}
               gridClasses={gridClasses}
-              onAllowServer={allowServer.openFor}
             />
           ) : (
             <GroupSection
@@ -129,15 +105,10 @@ export default function LibraryCollections({ libraryId }: LibraryCollectionsProp
               group={item.group}
               libraryId={libraryId}
               gridClasses={gridClasses}
-              onAllowServer={allowServer.openFor}
-              onAllowPersonal={allowPersonal.openFor}
-              personalById={personalById}
             />
           ),
         )}
       </div>
-      {allowServer.dialog}
-      {allowPersonal.dialog}
     </div>
   );
 }
@@ -171,28 +142,16 @@ function UngroupedGroupSection({
   collections,
   libraryId,
   gridClasses,
-  onAllowServer,
 }: {
   collections: LibraryTabCollection[];
   libraryId: number;
   gridClasses: string;
-  onAllowServer?: (collection: ServerCollectionTarget) => void;
 }) {
   return (
     <section>
       <div className={gridClasses}>
         {collections.map((c) => (
-          <CollectionPosterCard
-            key={c.id}
-            collection={c}
-            kind="regular"
-            libraryId={libraryId}
-            menu={
-              onAllowServer ? (
-                <CollectionAllowMenu name={c.title} onAllow={() => onAllowServer(c)} />
-              ) : undefined
-            }
-          />
+          <CollectionPosterCard key={c.id} collection={c} kind="regular" libraryId={libraryId} />
         ))}
       </div>
     </section>
@@ -203,16 +162,10 @@ function GroupSection({
   group,
   libraryId,
   gridClasses,
-  onAllowServer,
-  onAllowPersonal,
-  personalById,
 }: {
   group: LibraryTabGroup;
   libraryId: number;
   gridClasses: string;
-  onAllowServer?: (collection: ServerCollectionTarget) => void;
-  onAllowPersonal?: (collection: Collection) => void;
-  personalById: ReadonlyMap<string, Collection>;
 }) {
   useAppLanguage();
   const { data: profiles = [] } = useProfiles();
@@ -229,29 +182,15 @@ function GroupSection({
     <section>
       <h2 className="mb-3 text-lg font-semibold">{group.name}</h2>
       <div className={gridClasses}>
-        {group.collections.map((c) => {
-          let menu;
-          if (group.kind === "regular" && onAllowServer) {
-            menu = <CollectionAllowMenu name={c.title} onAllow={() => onAllowServer(c)} />;
-          } else if (group.kind === "user_collections" && onAllowPersonal) {
-            const personal = personalById.get(c.id);
-            if (personal) {
-              menu = (
-                <CollectionAllowMenu name={c.title} onAllow={() => onAllowPersonal(personal)} />
-              );
-            }
-          }
-          return (
-            <CollectionPosterCard
-              key={c.id}
-              collection={c}
-              kind={group.kind}
-              libraryId={libraryId}
-              ownerName={byline(c)}
-              menu={menu}
-            />
-          );
-        })}
+        {group.collections.map((c) => (
+          <CollectionPosterCard
+            key={c.id}
+            collection={c}
+            kind={group.kind}
+            libraryId={libraryId}
+            ownerName={byline(c)}
+          />
+        ))}
       </div>
     </section>
   );
