@@ -146,11 +146,12 @@ func TestSelectBurnInTargetVideoCodecPrefersRealtimeCodecs(t *testing.T) {
 	}
 }
 
-// TestToneMapBitmapGraphDropsRedundantScaleAtSourceHeight verifies the QSV
-// tone-map + bitmap burn-in graph maps straight to QSV without a full-frame
-// scale when the target already matches the source, while a real reduction
-// keeps its scale and the subtitle overlay still runs after the tone-map.
-func TestToneMapBitmapGraphDropsRedundantScaleAtSourceHeight(t *testing.T) {
+// TestToneMapBitmapGraphScalesBeforeToneMapAndCompositesAfter verifies the QSV
+// tone-map + bitmap burn-in graph scales on VAAPI before the OpenCL tone map,
+// returns the tone-mapped surface to QSV through the interop filter, and
+// composites the subtitle after the tone map without any VAAPI resize reading
+// the converted surface.
+func TestToneMapBitmapGraphScalesBeforeToneMapAndCompositesAfter(t *testing.T) {
 	base := TranscodeOpts{
 		InputPath: "/media/dv7-p7.mkv", OutputDir: t.TempDir(),
 		SourceVideoCodec: "hevc", SourceVideoProfile: "Main 10", SourceVideoBitDepth: 10,
@@ -164,23 +165,26 @@ func TestToneMapBitmapGraphDropsRedundantScaleAtSourceHeight(t *testing.T) {
 	}
 
 	graph := filterComplexArg(t, buildFFmpegArgs(base))
-	if strings.Contains(graph, "scale_vaapi=w=-2:h=2160") || strings.Contains(graph, "scale_vaapi=w=-2:h=min(2160") {
-		t.Fatalf("same-height tone-map bitmap graph still scales a full frame: %s", graph)
+	toneMapIndex := strings.Index(graph, "tonemap_opencl")
+	scaleIndex := strings.Index(graph, "scale_vaapi=w=-2:h=2160:format=p010")
+	if toneMapIndex < 0 || scaleIndex < 0 || scaleIndex > toneMapIndex {
+		t.Fatalf("same-height tone-map bitmap graph does not scale before the tone map: %s", graph)
 	}
 	if !strings.Contains(graph, "hwmap=derive_device=qsv:mode=read+write,format=qsv") {
-		t.Fatalf("same-height tone-map bitmap graph is missing the map-only QSV tail: %s", graph)
+		t.Fatalf("same-height tone-map bitmap graph is missing the QSV interop tail: %s", graph)
 	}
-	toneMapIndex := strings.Index(graph, "tonemap_opencl")
 	overlayIndex := strings.Index(graph, "overlay_opencl=eof_action=pass")
-	if toneMapIndex < 0 || overlayIndex < toneMapIndex {
+	if overlayIndex < toneMapIndex {
 		t.Fatalf("subtitle overlay must follow the tone-map: %s", graph)
 	}
 
 	reduced := base
 	reduced.TargetResolution = "1080p"
 	reducedGraph := filterComplexArg(t, buildFFmpegArgs(reduced))
-	if !strings.Contains(reducedGraph, "scale_opencl=w=-2:h=1080") {
-		t.Fatalf("1080p tone-map bitmap graph lost its real scale: %s", reducedGraph)
+	reducedToneMap := strings.Index(reducedGraph, "tonemap_opencl")
+	reducedScale := strings.Index(reducedGraph, "scale_vaapi=w=-2:h=1080:format=p010")
+	if reducedToneMap < 0 || reducedScale < 0 || reducedScale > reducedToneMap {
+		t.Fatalf("1080p tone-map bitmap graph does not scale before the tone map: %s", reducedGraph)
 	}
 }
 

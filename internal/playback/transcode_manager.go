@@ -1553,6 +1553,24 @@ func (m *TranscodeManager) MonitorLocalTranscodeExit(sessionID string, session *
 			return
 		}
 
+		// A GPU-composited subtitle path that failed at runtime falls back to CPU
+		// subtitles in the same session instead of ending it: the viewer is
+		// mid-playback, and a reconstructed session would re-probe the same GPU
+		// filter and fail again. classifyGenerationFailure matches the active
+		// filter from the stderr filter context.
+		if err := classifyGenerationFailure(session.WaitError(), session.opts, session.stderr.String()); errors.Is(err, ErrGPUCompositeFailed) {
+			session.mu.Lock()
+			session.opts.gpuCompositeFailed = true
+			session.opts.gpuTextSubtitleState = gpuTextSubtitleDisabled
+			session.mu.Unlock()
+			if _, _, restartErr := session.RestartSegment(context.Background(), session.LastRequestedSegment()); restartErr == nil {
+				return
+			} else {
+				slog.WarnContext(context.Background(), "CPU-subtitle fallback restart failed; tearing down the transcode",
+					"component", "playback", "playback_session_id", sessionID, "error", restartErr)
+			}
+		}
+
 		// ffmpeg crash — tear the session down; a client holding a valid token can
 		// reconstruct it on the next request. Pass the dead session so teardown is a
 		// compare-and-delete: a reconstruct that registered a successor under this id
