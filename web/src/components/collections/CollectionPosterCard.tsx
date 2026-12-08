@@ -32,7 +32,7 @@ export function CollectionPosterCard({
   meta?: ReactNode;
   /** One tag under the meta line (Shared, say). */
   tag?: ReactNode;
-  /** A ⋯ menu over the poster's top-right corner. */
+  /** A ⋯ menu over the poster's top-right corner, always visible. */
   menu?: ReactNode;
   /** A drag handle over the poster's top-left corner. */
   handle?: ReactNode;

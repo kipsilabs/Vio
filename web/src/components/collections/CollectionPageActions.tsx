@@ -1,16 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
-import {
-  House,
-  Library as LibraryIcon,
-  Lock,
-  MoreHorizontal,
-  Pencil,
-  ShieldCheck,
-} from "lucide-react";
+import { House, Library as LibraryIcon, Lock, MoreHorizontal, Pencil } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -100,20 +92,12 @@ export function ReadOnlyCollectionCallout({
 export function CollectionPageActions({
   access,
   libraryId,
-  title,
 }: {
   access: CollectionPageAccess;
   libraryId?: number;
-  title?: string;
 }) {
   if (access.kind === "read-only") {
-    return (
-      <AddToMyHomeActions
-        collection={access.collection}
-        libraryIds={access.libraryIds}
-        title={title}
-      />
-    );
+    return <AddToMyHomeActions collection={access.collection} libraryIds={access.libraryIds} />;
   }
   if (access.kind !== "manage") return null;
   return (
@@ -122,7 +106,6 @@ export function CollectionPageActions({
       id={access.id}
       snapshot={access.snapshot}
       libraryId={libraryId}
-      title={title}
     />
   );
 }
@@ -132,24 +115,19 @@ function ManageActions({
   id,
   snapshot,
   libraryId,
-  title,
 }: {
   scope: CollectionScope;
   id: string;
   snapshot?: EditorSnapshot;
   libraryId?: number;
-  title?: string;
 }) {
   const t = useT();
   const navigate = useNavigate();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const { data: libraries } = useAvailableUserLibraries();
   const sync = useScopeSync(scope);
-  const isServer = scope.kind === "server";
-  const allowServer = useAllowServerCollectionDialog(isServer);
   const view = snapshot?.view;
-  const canAllowServer =
-    isServer && view?.server?.visibility === "visible" && allowServer.openFor !== undefined;
+  const isServer = scope.kind === "server";
   // Sync answers 501 when the scope's storage can't import, so it needs the capability.
   const { data: personalCapabilities } = useCollectionCapabilities(!isServer);
   const { data: serverCapabilities } = useAdminCollectionCapabilities(isServer);
@@ -212,15 +190,7 @@ function ManageActions({
               {sync.isPending ? t("web.collections.actions.syncing") : syncNow()}
             </DropdownMenuItem>
           ) : null}
-          {canAllowServer ? (
-            <DropdownMenuItem
-              onSelect={() => allowServer.openFor?.({ id, title: view?.name ?? title ?? "" })}
-            >
-              <ShieldCheck aria-hidden />
-              {t("web.collections.actions.allowFor")}
-            </DropdownMenuItem>
-          ) : null}
-          {openIn.length > 0 || canSync || canAllowServer ? <DropdownMenuSeparator /> : null}
+          {openIn.length > 0 || canSync ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem
             variant="destructive"
             disabled={!snapshot || remove.isPending}
@@ -230,7 +200,6 @@ function ManageActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {allowServer.dialog}
       {snapshot ? (
         <ConfirmDialog
           open={confirmOpen}
@@ -256,16 +225,12 @@ function ManageActions({
 function AddToMyHomeActions({
   collection,
   libraryIds,
-  title,
 }: {
   collection: RowLinkCollection;
   libraryIds: readonly number[];
-  title?: string;
 }) {
   const t = useT();
   const userLibraries = useUserLibraries();
-  const allowServer = useAllowServerCollectionDialog();
-  const canAllowServer = collection.source === "library" && allowServer.openFor !== undefined;
   // Until the display preferences load, the list still holds hidden libraries.
   const libraries = (userLibraries.isLoading ? undefined : userLibraries.data) ?? [];
   let pages: ReadonlyArray<{ id: number; name: string }>;
@@ -283,7 +248,7 @@ function AddToMyHomeActions({
         <House aria-hidden />
         {addToMyHome()}
       </Link>
-      {pages.length > 0 || canAllowServer ? (
+      {pages.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -302,7 +267,7 @@ function AddToMyHomeActions({
                   {t("web.collections.pageActions.addToMyLibraryPage", { library: pages[0]!.name })}
                 </Link>
               </DropdownMenuItem>
-            ) : pages.length > 1 ? (
+            ) : (
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
                   <LibraryIcon aria-hidden />
@@ -316,22 +281,10 @@ function AddToMyHomeActions({
                   ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-            ) : null}
-            {canAllowServer ? (
-              <>
-                {pages.length > 0 ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem
-                  onSelect={() => allowServer.openFor?.({ id: collection.id, title: title ?? "" })}
-                >
-                  <ShieldCheck aria-hidden />
-                  {t("web.collections.actions.allowFor")}
-                </DropdownMenuItem>
-              </>
-            ) : null}
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {allowServer.dialog}
     </div>
   );
 }

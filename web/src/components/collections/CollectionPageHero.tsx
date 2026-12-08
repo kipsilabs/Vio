@@ -116,7 +116,7 @@ export function CollectionPageHero({
             {t("web.catalog.page.shuffle")}
           </button>
         ) : null}
-        <CollectionPageActions access={access} libraryId={libraryId} title={title} />
+        <CollectionPageActions access={access} libraryId={libraryId} />
       </div>
     </header>
   );
