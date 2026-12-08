@@ -271,6 +271,11 @@ type PlannerResultV3 struct {
 	// serve the request. It exists so the handler can log the stickiness
 	// decision where DeliveryChange logging already lives.
 	StickyDeliveryKept bool
+
+	// SettingsDependentRefusal marks a Terminal that a playback setting decided
+	// (4K transcoding, tone mapping). A caller that could not load the settings
+	// planned without them, so it reports such a refusal as temporary.
+	SettingsDependentRefusal bool
 	// RouteDowngrade names the server-side rule that kept a route the client's
 	// own claims would have allowed out of this plan (see
 	// RouteDowngradeUnverifiedContainerV3). Diagnostic only: it is logged next
@@ -378,7 +383,14 @@ func packagedDeliveryAllowListV3(allow []string) []string {
 	return intersection
 }
 
-func planPlaybackOnceV3(input PlannerInputV3) (result PlannerResultV3) {
+// planPlaybackOnceV3 chooses the route through the walk. The candidate remains
+// staged behind the shadow parity test until the track-change replan loop the
+// live matrix found on the candidate is fixed.
+func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
+	return planPlaybackWalkV3(input)
+}
+
+func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolint:funlen,gocyclo // retained for the shadow parity test
 	// Registered first so it runs last, after any rewrite of the result.
 	defer func() {
 		if result.Plan != nil {
@@ -1643,7 +1655,7 @@ func planVideoTranscodeUnavailableV3(input PlannerInputV3, subtitle SubtitlePoli
 	}
 	if !input.Settings.TranscodeEnabled {
 		if subtitleForcedAdaptation {
-			result := terminalPlannerResultV3("subtitle_conversion_unsupported", "The selected subtitle must be burned into the video, but transcoding is unavailable.", false)
+			result := terminalPlannerResultV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but transcoding is unavailable.", false)
 			return &result
 		}
 		// Attempt history already retired at least one source-preserving route,
@@ -1736,18 +1748,19 @@ func resolveTranscodeVideoTargetV3(input PlannerInputV3, source SourceDescriptor
 	}
 	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 && !toneMapRecipe.ok {
 		if subtitleForcedAdaptation {
-			result := terminalPlannerResultV3("subtitle_conversion_unsupported", "The selected subtitle must be burned into the video, but this HDR source cannot be re-encoded.", false)
+			result := settingsRefusalV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but this HDR source cannot be re-encoded.")
 			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 		}
 		result := hdrTranscodeUnsupportedTerminalV3(toneMapRecipe)
+		result.SettingsDependentRefusal = true
 		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 	}
 	if is4KSourceV3(input.EffectiveFile, source) && !input.Settings.Allow4KTranscode {
 		if subtitleForcedAdaptation {
-			result := terminalPlannerResultV3("subtitle_conversion_unsupported", "The selected subtitle must be burned into the video, but 4K transcoding is disabled.", false)
+			result := settingsRefusalV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but 4K transcoding is disabled.")
 			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 		}
-		result := terminalPlannerResultV3("no_alternate_version", TerminalMessage4KTranscodeDisabledV3, false)
+		result := settingsRefusalV3(TerminalNoAlternateVersionV3, TerminalMessage4KTranscodeDisabledV3)
 		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 	}
 	if hlsRegistry == nil {
@@ -1757,7 +1770,7 @@ func resolveTranscodeVideoTargetV3(input PlannerInputV3, source SourceDescriptor
 		// The lower version can still play a quality it serves at its own
 		// size, so a refusal it acts on beats one it does not.
 		if lowerVersionTakesTranscodeV3(input, source, quality) {
-			result := terminalPlannerResultV3("no_alternate_version", terminalMessageLowerVersionServesV3, false)
+			result := terminalPlannerResultV3(TerminalNoAlternateVersionV3, terminalMessageLowerVersionServesV3, false)
 			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 		}
 		result := terminalPlannerResultV3("conversion_tool_unavailable", "The required validated H.264/AAC conversion toolchain is unavailable.", true)
@@ -1853,7 +1866,7 @@ func resolveTranscodeVideoTargetV3(input PlannerInputV3, source SourceDescriptor
 	// transcodes the lower version instead, and replans this source without
 	// it if that fails.
 	if lowerVersionTakesTranscodeV3(input, source, quality) {
-		result := terminalPlannerResultV3("no_alternate_version", terminalMessageLowerVersionServesV3, false)
+		result := terminalPlannerResultV3(TerminalNoAlternateVersionV3, terminalMessageLowerVersionServesV3, false)
 		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
 	}
 	// The caller owns the base plan; this helper only selects the target and
