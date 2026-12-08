@@ -386,8 +386,12 @@ func packagedDeliveryAllowListV3(allow []string) []string {
 // planPlaybackOnceV3 chooses the route through the walk. The candidate remains
 // staged behind the shadow parity test until the track-change replan loop the
 // live matrix found on the candidate is fixed.
+// planPlaybackOnceV3 chooses the route through the candidate planner for the
+// cutover gate. The walk is kept as planPlaybackWalkV3 for the shadow parity
+// test.
 func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
-	return planPlaybackWalkV3(input)
+	input.Request = restrictRequestDeliveriesV3(input.Request, input.DeliveryAllowList)
+	return PlanPlaybackCandidateV3(input)
 }
 
 func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolint:funlen,gocyclo // retained for the shadow parity test
