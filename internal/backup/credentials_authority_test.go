@@ -118,6 +118,11 @@ func TestProfileComparisonCoversEveryField(t *testing.T) {
 	compared["allowedCollections"] = true
 	compared["directTitles"] = true
 	compared["collectionTitles"] = true
+	compared["allowedServerCollections"] = true
+	compared["allowedLiveServerCollections"] = true
+	compared["allowedServerDefs"] = true
+	compared["evaluatedSmartTitles"] = true
+	compared["smartEvalFailed"] = true
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[profileLimits]()) {
 		if !compared[f.Name] {
 			t.Errorf("profileLimits field %s maps to no profile field", f.Name)
@@ -142,6 +147,19 @@ func TestProfileComparisonCoversEveryField(t *testing.T) {
 		"allowedCollections": func(p *profileLimits) { p.allowedCollections = []string{"family-night"} },
 		"directTitles":       func(p *profileLimits) { p.directTitles = []string{"movie-r"} },
 		"collectionTitles":   func(p *profileLimits) { p.collectionTitles = []string{"movie-r"} },
+		"allowedServerCollections": func(p *profileLimits) {
+			p.allowedServerCollections = []string{"server-night"}
+		},
+		"allowedLiveServerCollections": func(p *profileLimits) {
+			p.allowedLiveServerCollections = []string{"server-night"}
+		},
+		"allowedServerDefs": func(p *profileLimits) {
+			p.allowedServerDefs = []string{"def"}
+		},
+		"evaluatedSmartTitles": func(p *profileLimits) {
+			p.evaluatedSmartTitles = []string{"collection:1:movie-r"}
+		},
+		"smartEvalFailed": func(p *profileLimits) { p.smartEvalFailed = true },
 	}
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[profileLimits]()) {
 		widen, ok := profileWidenings[f.Name]
