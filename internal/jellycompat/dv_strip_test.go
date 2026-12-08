@@ -88,6 +88,11 @@ func rangeProfileJSON(extraHEVC []map[string]any, unsupportedHEVC ...string) str
 
 var (
 	androidTVDVProfile8Disabled = []string{"DOVIInvalid", "DOVIWithEL", "DOVIWithELHDR10Plus", "DOVI", "DOVIWithHDR10", "DOVIWithHDR10Plus"}
+	androidTVSDRDisplay         = append(append([]string(nil), androidTVDVProfile8Disabled...), "HDR10Plus", "HDR10")
+	androidTVDolbyVisionDisplay = []string{"DOVIInvalid", "DOVIWithEL", "DOVIWithELHDR10Plus"}
+	// androidTVHDR10Display is what Jellyfin Android TV rejects on a display
+	// with HDR10 but neither Dolby Vision nor HDR10+.
+	androidTVHDR10Display = append(append([]string(nil), androidTVDVProfile8Disabled...), "HDR10Plus")
 )
 
 // newDVStripHandler serves one profile 8.1 version with tone mapping off,

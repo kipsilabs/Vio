@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/trickplay"
 )
 

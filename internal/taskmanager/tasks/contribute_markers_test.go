@@ -9,6 +9,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/markers"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/opslog"
 )
 
 type contribTestProgress struct{ data json.RawMessage }
@@ -269,3 +270,8 @@ func TestContributeMarkersTaskStopsAfterRepeatedShortRateLimits(t *testing.T) {
 		t.Fatalf("calls = %d, want %d before giving up", len(runner.calls), contributionMaxRateLimitWaits+1)
 	}
 }
+
+type contributionLogWriter struct{ entries []opslog.Entry }
+
+func (w *contributionLogWriter) Write(entry opslog.Entry) { w.entries = append(w.entries, entry) }
+func (*contributionLogWriter) Close() error               { return nil }

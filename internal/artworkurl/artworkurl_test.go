@@ -1,6 +1,7 @@
 package artworkurl
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
@@ -19,6 +20,15 @@ func TestSignerRejectsExpiryAndTamper(t *testing.T) {
 	if err := s.Verify("a.webp", exp.Unix(), sig, exp); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expiry err=%v", err)
 	}
+}
+
+type fakeDirect struct{}
+
+func (fakeDirect) DirectURL(_ context.Context, key string, ttl, _ time.Duration) (string, time.Time, error) {
+	if key == "missing" {
+		return "", time.Time{}, errors.New("unavailable")
+	}
+	return "https://example/" + key, time.Now().Add(ttl), nil
 }
 
 func TestSignerRejectsWrongSecretAndExpiryTamper(t *testing.T) {
@@ -100,6 +110,15 @@ func TestSignerMinimumLifetimeAndStableBuckets(t *testing.T) {
 			}
 		})
 	}
+}
+
+type ttlRecordingDirect struct{}
+
+func (ttlRecordingDirect) DirectURL(_ context.Context, key string, ttl, window time.Duration) (string, time.Time, error) {
+	if key == "missing" {
+		return "", time.Time{}, errors.New("unavailable")
+	}
+	return "https://example/" + key + "?ttl=" + ttl.String() + "&window=" + window.String(), time.Now().Add(ttl), nil
 }
 
 func TestSignedKeyAcceptsOnlyItsOwnValidURLs(t *testing.T) {

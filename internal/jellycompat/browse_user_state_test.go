@@ -68,6 +68,15 @@ func TestConfiguredBrowseStateSQLiteCountAndPage(t *testing.T) {
 	}
 }
 
+type configuredSeriesRepo struct {
+	episodeListSource
+	pages map[string][]string
+}
+
+func (r configuredSeriesRepo) ListAvailableIDsBySeriesPage(_ context.Context, id string, limit, offset int) ([]string, error) {
+	return slicePage(r.pages[id], offset, limit), nil
+}
+
 // countingSeriesRepo counts the series whose episodes are read.
 type countingSeriesRepo struct {
 	episodeListSource

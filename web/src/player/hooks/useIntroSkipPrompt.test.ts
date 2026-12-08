@@ -138,6 +138,7 @@ describe("useIntroSkipPrompt", () => {
 
   it.each([
     { innerEnd: 30, initialTime: 12 },
+    { innerEnd: 50, initialTime: 12 },
     { innerEnd: 50, initialTime: 25 },
   ])(
     "retains undo after skipping an intro containing another occurrence (%j)",

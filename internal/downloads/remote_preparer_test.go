@@ -40,6 +40,13 @@ func (p *recordingEncodePreparer) PrepareFile(_ context.Context, _ string, _ pla
 	return PreparedArtifact{OutputPath: outputPath, FileSize: 8}, nil
 }
 
+type staticDownloadSettings map[string]string
+
+// GetAll returns the fixed settings used by a preparer test.
+func (s staticDownloadSettings) GetAll(context.Context) (map[string]string, error) {
+	return s, nil
+}
+
 type failingDownloadSettings struct{ err error }
 
 func (s failingDownloadSettings) GetAll(context.Context) (map[string]string, error) {
