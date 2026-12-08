@@ -303,7 +303,15 @@ func appendSDRDeinterlaceFilter(args []string, start int, opts TranscodeOpts) []
 	// CPU roundtrip. The GPU-composited graphs never download: their scale_cuda
 	// format conversion follows the CUDA deinterlacer, as on the GPU-only scale
 	// graphs.
-	if opts.HWAccel == transcodeHWNVENC && opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0 && !nvencGPUOverlayActive(opts) && !nvencGPUTextSubtitleActive(opts) {
+	if opts.HWAccel == transcodeHWNVENC && opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0 &&
+		(!nvencGPUOverlayActive(opts) || (bitmapBurnInActive(opts) && opts.ToneMapMode == "")) &&
+		!nvencGPUTextSubtitleActive(opts) {
+		// A progressive source does not need a CPU deinterlace in the download
+		// path; CUDA deinterlacers pass progressive frames through, but CPU
+		// bwdif is wasted work there.
+		if opts.SourceVideoProgressive && opts.ToneMapMode == "" && bitmapBurnInActive(opts) {
+			return args
+		}
 		return insertDeinterlaceAfterHWDownload(args, start, opts, cpuDeinterlaceFilter)
 	}
 

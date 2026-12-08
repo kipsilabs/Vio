@@ -346,7 +346,7 @@ func TestRunImageCUDAHardwareToneMap(t *testing.T) {
 			toneMap:        &ToneMap{AllowSoftware: false, Source: tonemap.SourcePQ},
 			width:          300,
 			wantDecoder:    "hardware:nvenc",
-			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,tonemap_cuda=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0,scale_cuda=w=min(iw\\,1200):h=-2:interp_algo=bilinear:format=nv12,hwdownload,format=nv12"},
+			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,tonemap_cuda=tonemap=bt2390:peak=100:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0,scale_cuda=w=min(iw\\,1200):h=-2:interp_algo=bilinear:format=nv12,hwdownload,format=nv12"},
 			forbidParts:    []string{"tonemapx", "tonemap_vaapi", "procamp_vaapi", "DOVI_RPU_BUFFER"},
 		},
 		{
@@ -355,7 +355,7 @@ func TestRunImageCUDAHardwareToneMap(t *testing.T) {
 			filters:        jellyfinAll,
 			toneMap:        &ToneMap{AllowSoftware: false, Source: tonemap.SourceDolbyVision},
 			wantDecoder:    "hardware:nvenc",
-			wantGraphParts: []string{"tonemap_cuda=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=1,hwdownload,format=nv12"},
+			wantGraphParts: []string{"tonemap_cuda=tonemap=bt2390:peak=100:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=1,hwdownload,format=nv12"},
 			forbidParts:    []string{"scale_cuda"},
 		},
 		{
@@ -396,7 +396,7 @@ func TestRunImageCUDAHardwareToneMap(t *testing.T) {
 			filters:        jellyfinAll,
 			toneMap:        &ToneMap{AllowSoftware: false},
 			wantDecoder:    "hardware:nvenc",
-			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,tonemap_cuda=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0,hwdownload,format=nv12"},
+			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,tonemap_cuda=tonemap=bt2390:peak=100:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0,hwdownload,format=nv12"},
 		},
 	})
 }
@@ -427,7 +427,7 @@ func TestRunImageVAAPIQSVAndVideoToolboxToneMap(t *testing.T) {
 			toneMap:        &ToneMap{AllowSoftware: false, Source: tonemap.SourceHLG},
 			wantDecoder:    "hardware:vaapi",
 			wantArgs:       []string{"-init_hw_device", "vaapi=hw:/dev/dri/renderD128", "-init_hw_device", "opencl=ocl@hw", "-filter_hw_device", "hw"},
-			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc,scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,tonemap_opencl=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0,hwdownload,format=nv12"},
+			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc,scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,tonemap_opencl=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0:apply_dovi=0,hwdownload,format=nv12"},
 			forbidParts:    []string{"procamp_vaapi", "tonemap_vaapi"},
 		},
 		{
@@ -470,7 +470,7 @@ func TestRunImageVAAPIQSVAndVideoToolboxToneMap(t *testing.T) {
 			toneMap:        &ToneMap{AllowSoftware: true, Source: tonemap.SourceDolbyVision},
 			wantDecoder:    "hardware:videotoolbox",
 			wantArgs:       []string{"-hwaccel", "videotoolbox"},
-			wantGraphParts: []string{"tonemapx=tonemap=bt2390:peak=100:apply_dovi=1"},
+			wantGraphParts: []string{"tonemapx=tonemap=bt2390:peak=100:p=bt709:t=bt709:m=bt709:r=tv:format=yuv420p:apply_dovi=1"},
 			forbidParts:    []string{"scale_vt", "videotoolbox_vld"},
 		},
 		{
@@ -490,7 +490,7 @@ func TestRunImageVAAPIQSVAndVideoToolboxToneMap(t *testing.T) {
 			filters:        jellyfinAll,
 			toneMap:        &ToneMap{AllowSoftware: false},
 			wantDecoder:    "hardware:qsv",
-			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,tonemap_opencl=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0,hwdownload,format=nv12"},
+			wantGraphParts: []string{"setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,tonemap_opencl=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0:apply_dovi=0,hwdownload,format=nv12"},
 		},
 	})
 }

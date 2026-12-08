@@ -167,10 +167,10 @@ func TestPlanPlaybackV3CroppedRungKeepsEncoderHeight(t *testing.T) {
 			if result.TargetResolution != tc.wantResolution {
 				t.Errorf("encoder target = %q, want %q", result.TargetResolution, tc.wantResolution)
 			}
-			args := appendVideoFilterArgs(nil, TranscodeOpts{TargetResolution: result.TargetResolution})
+			args := appendVideoFilterArgs(nil, TranscodeOpts{TargetResolution: result.TargetResolution, SourceVideoProgressive: true})
 			var wantArgs []string
 			if tc.wantScale != "" {
-				wantArgs = []string{"-vf", tc.wantScale}
+				wantArgs = []string{"-vf", "bwdif=mode=send_frame:deint=interlaced," + tc.wantScale}
 			}
 			if !reflect.DeepEqual(args, wantArgs) {
 				t.Errorf("encoder filter args = %v, want %v", args, wantArgs)

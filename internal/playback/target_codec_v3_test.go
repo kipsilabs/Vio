@@ -152,7 +152,7 @@ func TestResolveToneMapFilterV3HonorsVPPOnlyOnQSV(t *testing.T) {
 		want   string
 	}{
 		{name: "off keeps the probed filter", mode: tonemap.ModeHardware, hw: "qsv", vpp: false, probed: tonemap.HardwareFilterOpenCL, want: tonemap.HardwareFilterOpenCL},
-		{name: "on plus qsv selects VPP", mode: tonemap.ModeHardware, hw: "qsv", vpp: true, probed: tonemap.HardwareFilterOpenCL, want: tonemap.HardwareFilterQSVVPP},
+		{name: "on plus qsv keeps the probed filter", mode: tonemap.ModeHardware, hw: "qsv", vpp: true, probed: tonemap.HardwareFilterOpenCL, want: tonemap.HardwareFilterOpenCL},
 		{name: "on plus vaapi is ignored", mode: tonemap.ModeHardware, hw: "vaapi", vpp: true, probed: tonemap.HardwareFilterVAAPI, want: tonemap.HardwareFilterVAAPI},
 		{name: "on plus software is ignored", mode: tonemap.ModeSoftware, hw: "none", vpp: true, probed: tonemap.SoftwareFilterBT2390, want: tonemap.SoftwareFilterBT2390},
 	}

@@ -110,7 +110,11 @@ func SoftwareFilterScaled(kind SourceKind, filterName string, height int) string
 func FilterListingHas(output []byte, name string) bool {
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
 		fields := bytes.Fields(line)
-		if len(fields) >= 3 && bytes.Contains(fields[2], []byte("->")) && strings.EqualFold(string(fields[1]), name) {
+		// FFmpeg prints capability flags, then the exact filter name, then the
+		// input->output shape. Matching the name token exactly keeps
+		// silo_tonemap_cuda from matching tonemap_cuda by substring, and still
+		// accepts listings whose shape column is abbreviated in fixtures.
+		if len(fields) >= 2 && strings.EqualFold(string(fields[1]), name) {
 			return true
 		}
 	}

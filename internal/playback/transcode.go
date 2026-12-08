@@ -94,8 +94,13 @@ type TranscodeOpts struct {
 	// deinterlace_vaapi, which copies every progressive frame through VPP and
 	// drops its reference frames.
 	SourceVideoProgressive bool
-	VideoBitstreamFilter   string // validated copy-mode BSF or DV81 rewrite marker; see validVideoBitstreamFilter
-	VideoSampleEntry       string // allowlisted copy-HLS sample entry: dvh1 or hvc1
+	// SourceVideoWidth and SourceVideoHeight are the catalog's coded size of
+	// the source's first video track, or zero when unknown. A CUDA-decoded
+	// NVENC transcode ends its graph at the output size they give.
+	SourceVideoWidth     int
+	SourceVideoHeight    int
+	VideoBitstreamFilter string // validated copy-mode BSF or DV81 rewrite marker; see validVideoBitstreamFilter
+	VideoSampleEntry     string // allowlisted copy-HLS sample entry: dvh1 or hvc1
 	// VideoRange is the HLS VIDEO-RANGE a copy remux's subtitle rendition
 	// variant names (CopyHLSVideoRange): "", PQ, or HLG.
 	VideoRange string
@@ -1272,7 +1277,11 @@ func ResolveToneMapExecutor(ctx context.Context, opts TranscodeOpts) (TranscodeO
 		return opts, fmt.Errorf("incomplete tone-map recipe")
 	}
 	backend := ResolveHWAccelWithFFmpegContext(ctx, opts.HWAccel, opts.FFmpegPath, opts.HWDevice)
-	capabilities, err := tonemap.Probe(ctx, ResolveFFmpegPath(opts.FFmpegPath), backend, opts.HWDevice)
+	probeDevice := opts.HWDevice
+	if strings.TrimSpace(probeDevice) == "" {
+		probeDevice = VerifiedHWDevice(backend)
+	}
+	capabilities, err := tonemap.Probe(ctx, ResolveFFmpegPath(opts.FFmpegPath), backend, probeDevice)
 	if err != nil {
 		return opts, fmt.Errorf("%w: probe tone-map executor: %w", ErrToneMapExecutorUnavailable, err)
 	}
@@ -2113,32 +2122,33 @@ func appendVideoToolboxRateControl(args []string, opts TranscodeOpts) []string {
 // prepare builder must always produce identical filter chains (a fix landing
 // in only one of them silently ships wrong cached artifacts).
 func appendVideoFilterArgs(args []string, opts TranscodeOpts) []string {
+	start := len(args)
 	if opts.ToneMapMode != "" {
 		return appendToneMapFilterArgs(args, opts)
 	}
 	switch {
 	case bitmapBurnInActive(opts):
-		return appendBitmapSubtitleBurnInArgs(args, opts)
+		args = appendBitmapSubtitleBurnInArgs(args, opts)
 	case opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0:
-		return appendSubtitleBurnInArgs(args, opts)
+		args = appendSubtitleBurnInArgs(args, opts)
 	case opts.HWAccel == "qsv" && opts.SoftwareVideoDecode:
-		return append(args, "-vf", qsvSoftwareDecodeFilter(opts.TargetResolution))
+		args = append(args, "-vf", qsvSoftwareDecodeFilter(opts.TargetResolution))
 	case opts.HWAccel == "vaapi" && opts.SoftwareVideoDecode:
-		return append(args, "-vf", vaapiSoftwareDecodeFilter(opts.TargetResolution))
+		args = append(args, "-vf", vaapiSoftwareDecodeFilter(opts.TargetResolution))
 	case opts.HWAccel == transcodeHWNVENC && opts.SoftwareVideoDecode:
-		return append(args, "-vf", nvencSoftwareDecodeFilter(opts.TargetResolution))
+		args = append(args, "-vf", nvencSoftwareDecodeFilter(opts.TargetResolution))
 	case opts.HWAccel == "qsv":
-		return append(args, "-vf", qsvScaleFilter(opts.TargetResolution))
+		args = append(args, "-vf", qsvScaleFilter(opts.TargetResolution))
 	case opts.HWAccel == "vaapi":
-		return append(args, "-vf", vaapiScaleFilter(opts.TargetResolution))
+		args = append(args, "-vf", vaapiScaleFilter(opts.TargetResolution))
 	case opts.HWAccel == transcodeHWNVENC:
-		return append(args, "-vf", nvencScaleFilter(opts.TargetResolution))
+		args = append(args, "-vf", nvencScaleFilter(opts.TargetResolution))
 	case opts.TargetResolution != "":
 		if scale := resolutionToScale(opts.TargetResolution); scale != "" {
-			return append(args, "-vf", scale)
+			args = append(args, "-vf", scale)
 		}
 	}
-	return args
+	return appendSDRDeinterlaceFilter(args, start, opts)
 }
 
 // appendToneMapFilterArgs selects the subtitle-aware or scale-only tone-map
@@ -2219,11 +2229,7 @@ func softwareToneMapScaledFilter(opts TranscodeOpts, filterName string) string {
 func toneMapScaleFilter(opts TranscodeOpts) string {
 	switch opts.ToneMapMode {
 	case tonemap.ModeSoftware:
-		filter := tonemap.SoftwareFilter(opts.ToneMapSourceKind, opts.ToneMapFilter)
-		if scale := resolutionToScale(opts.TargetResolution); scale != "" {
-			filter += "," + scale
-		}
-		return filter
+		return softwareToneMapScaledFilter(opts, opts.ToneMapFilter)
 	case tonemap.ModeHardware:
 		switch opts.HWAccel {
 		case transcodeHWQSV:

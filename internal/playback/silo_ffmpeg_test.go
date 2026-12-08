@@ -163,6 +163,7 @@ func TestSiloFFmpegNVENCGraphs(t *testing.T) {
 			HWAccel:                 transcodeHWNVENC,
 			SourceVideoCodec:        transcodeCodecH264,
 			SourceVideoBitDepth:     8,
+			SourceVideoProgressive:  false,
 			SubtitleBurnIn:          true,
 			SubtitleTrackIndex:      0,
 			SubtitleCodec:           "ass",
