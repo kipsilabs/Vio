@@ -5,8 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 )
+
+// ffmpegFilterSetupFailure is FFmpeg's graph-configuration error line, shared
+// with the bitmap subtitle composite classifier.
+const ffmpegFilterSetupFailure = "Error reinitializing filters!"
 
 // TranscodeStartFunc launches one FFmpeg attempt. StartTranscode is the
 // production implementation; callers substitute their own seams.

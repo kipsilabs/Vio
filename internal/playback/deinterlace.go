@@ -29,6 +29,13 @@ const (
 	cudaYADIFDeinterlaceFilterName = "yadif_cuda"
 	vaapiDeinterlaceFilterName     = "deinterlace_vaapi"
 
+	// FFmpeg argument/format constants shared with the Silo FFmpeg graph
+	// builders; upstream defines them in files this fork replaces.
+	HWAccelAuto              = "auto"
+	videoFilterOption        = "-vf"
+	videoFilterComplexOption = "-filter_complex"
+	ffmpegInputFormatLavfiV3 = "lavfi"
+
 	cudaBWDIFDeinterlaceFilter = cudaBWDIFDeinterlaceFilterName + "=mode=send_frame:deint=interlaced"
 	cudaYADIFDeinterlaceFilter = cudaYADIFDeinterlaceFilterName + "=mode=send_frame:deint=interlaced"
 	vaapiDeinterlaceFilter     = vaapiDeinterlaceFilterName + "=rate=frame:auto=1"

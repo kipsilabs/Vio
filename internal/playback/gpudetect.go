@@ -34,6 +34,7 @@ const (
 
 const (
 	ffmpegFlagHideBanner = "-hide_banner"
+	ffmpegFlagNoStdin    = "-nostdin"
 	pixelFormatYUV420P   = "yuv420p"
 	ffmpegFlagLogLevel   = "-loglevel"
 	ffmpegLogLevelError  = "error"

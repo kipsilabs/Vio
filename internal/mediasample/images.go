@@ -61,16 +61,14 @@ type Image struct {
 	JPEG    []byte  `json:"jpeg"`
 }
 
-// Best-effort tone-map chains used when no classified SourceKind is provided.
-// vaapiToneMap is retained only for unclassified Sheets; Images never use
-// procamp_vaapi or tonemap_vaapi.
+// Best-effort VAAPI tone-map chain used only for unclassified Sheets; Images
+// never use procamp_vaapi or tonemap_vaapi. Unclassified software chains live
+// in tonemap.UnclassifiedSoftwareConversionFilter.
 const (
-	softwareToneMapBT2390 = "tonemapx=tonemap=bt2390,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
-	softwareToneMapHable  = "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
-	vaapiToneMap          = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,procamp_vaapi=b=16:c=1,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709"
-	hwDownloadP010Filter  = "hwdownload,format=p010le"
-	imageFullRange        = sheetFullRange
-	imagePixelFormat      = "yuvj420p"
+	vaapiToneMap         = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,procamp_vaapi=b=16:c=1,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709"
+	hwDownloadP010Filter = "hwdownload,format=p010le"
+	imageFullRange       = sheetFullRange
+	imagePixelFormat     = "yuvj420p"
 )
 
 const maxImageWidth = 7680
@@ -199,10 +197,8 @@ func selectSoftwareToneMap(caps Capabilities) (string, *AttemptError) {
 		return tonemap.UnclassifiedSoftwareConversionFilter(tonemap.SoftwareFilterBT2390), nil
 	case !caps.HasFilter("zscale"):
 		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
-	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
-		return softwareToneMapBT2390, nil
 	case caps.HasFilter(tonemap.SoftwareFilterHable):
-		return softwareToneMapHable, nil
+		return tonemap.UnclassifiedSoftwareConversionFilter(tonemap.SoftwareFilterHable), nil
 	}
 	return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required silo_tonemap, tonemapx, or tonemap filter", ErrToneMapUnsupported)}
 }
@@ -213,13 +209,21 @@ func selectSoftwareToneMap(caps Capabilities) (string, *AttemptError) {
 // Vision RPUs), else the standard tonemap filter's Hable curve for standard
 // signals. Every chain needs sidedata.
 func selectSourceToneMap(caps Capabilities, kind tonemap.SourceKind) (string, *AttemptError) {
+	if !caps.HasFilter("sidedata") {
+		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required sidedata filter", ErrToneMapUnsupported)}
+	}
 	switch {
 	case caps.siloSoftwareToneMap:
 		return tonemap.SoftwareFilter(kind, tonemap.SoftwareFilterSilo), nil
 	case tonemap.IsSDRSource(kind):
+		if !caps.HasFilter("zscale") {
+			return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
+		}
 		return tonemap.SoftwareFilter(kind, ""), nil
-	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
+	case caps.softwareBT2390:
 		return tonemap.SoftwareFilter(kind, tonemap.SoftwareFilterBT2390), nil
+	case !caps.HasFilter("zscale"):
+		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
 	case kind != tonemap.SourceDolbyVision && caps.HasFilter(tonemap.SoftwareFilterHable):
 		return tonemap.SoftwareFilter(kind, tonemap.SoftwareFilterHable), nil
 	}
@@ -234,9 +238,14 @@ func selectImageSourceToneMap(caps Capabilities, kind tonemap.SourceKind) (strin
 	case caps.siloSoftwareToneMap:
 		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterSilo), nil
 	case tonemap.IsSDRSource(kind):
+		if !caps.HasFilter("zscale") {
+			return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
+		}
 		return tonemap.SoftwareConversionFilter(kind, ""), nil
-	case caps.HasFilter(tonemap.SoftwareFilterBT2390):
+	case caps.softwareBT2390:
 		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterBT2390), nil
+	case !caps.HasFilter("zscale"):
+		return "", &AttemptError{Reason: ReasonUnsupported, Err: fmt.Errorf("%w: configured FFmpeg lacks the required zscale filter", ErrToneMapUnsupported)}
 	case kind != tonemap.SourceDolbyVision && caps.HasFilter(tonemap.SoftwareFilterHable):
 		return tonemap.SoftwareConversionFilter(kind, tonemap.SoftwareFilterHable), nil
 	}
@@ -479,7 +488,8 @@ func buildImageArgs(req Request, attempt Attempt, hw hardwareDecode, plan imageT
 	}
 	args := []string{hideBanner, logLevelOption, errorLogLevel, "-max_pixels", strconv.Itoa(decodeMaxPixels)}
 	if req.Threads > 0 {
-		args = append(args, "-threads", strconv.Itoa(req.Threads))
+		threads := strconv.Itoa(req.Threads)
+		args = append(args, "-threads", threads, "-filter_threads", threads)
 	}
 	if attempt.Hardware {
 		if !SupportsHardwareImages(hw.Accel) {
