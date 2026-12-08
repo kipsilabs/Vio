@@ -42,3 +42,32 @@ func TestCandidatePlannerMatchesWalkOnFixtures(t *testing.T) {
 		})
 	}
 }
+
+// A plan for an adapted route must not claim the subtitle inventory was never
+// established. The walk sets that claim on its base plan and every adapted
+// route overwrites the subtitle claims with the resolved policy's; repeating
+// it after the route tells the client a transcode's menu is still unestablished.
+// The client answers that by polling the inventory and replanning the same
+// no-op selection on every poll, which the live matrix recorded as a
+// track_change loop after a seek.
+func TestAdaptedPlanDoesNotClaimUnestablishedSubtitleInventory(t *testing.T) {
+	input := hevcTranscodePlannerInputV3(false, false, false)
+	input.InventoryProvenance = "declared"
+	walk := planPlaybackWalkV3(input)
+	candidate := PlanPlaybackCandidateV3(input)
+	for name, result := range map[string]PlannerResultV3{"walk": walk, "candidate": candidate} {
+		if result.Plan == nil {
+			t.Fatalf("%s: %s", name, ExplainPlannerResultV3(result))
+		}
+		if result.Plan.Delivery == DeliveryOriginalHTTPV3 {
+			t.Fatalf("%s planned direct play; this test needs an adapted route", name)
+		}
+		if got := result.Plan.Claims.Subtitles.Reason; got == SubtitleReasonInventoryUnavailableV3 {
+			t.Fatalf("%s adapted plan claims %q; the client would poll the inventory and replan", name, got)
+		}
+	}
+	if walk.Plan.Claims.Subtitles.Reason != candidate.Plan.Claims.Subtitles.Reason {
+		t.Fatalf("subtitle claim: walk=%q candidate=%q",
+			walk.Plan.Claims.Subtitles.Reason, candidate.Plan.Claims.Subtitles.Reason)
+	}
+}
