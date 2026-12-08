@@ -183,11 +183,6 @@ type TranscodeOpts struct {
 	// preparedFileEncode marks a single-file download encode. Nothing waits on
 	// it in real time, so it trades encode speed for quality; HLS never sets it.
 	preparedFileEncode bool
-	// copyGroupPrefix is set for a keyframe-planned session's FFmpeg run: it
-	// cuts at every keyframe into <prefix>NNNNNN groups, with the segments'
-	// extension, that the session joins into the planned segments
-	// (copy_group_assembler.go). Derived per run, never frozen into a recipe.
-	copyGroupPrefix string
 	// nvencOverlayCUDAState snapshots whether this command build uses GPU
 	// overlay_cuda (0 = unset, 1 = disabled, 2 = enabled) so appendHWAccelArgs
 	// and appendVideoFilterArgs always agree within a single command build.

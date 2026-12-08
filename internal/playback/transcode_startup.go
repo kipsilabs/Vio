@@ -256,10 +256,6 @@ const ffmpegFormatNegotiationFailure = "Impossible to convert between the format
 // any other decoder rejection.
 const ffmpegAV1HardwareDecodeUnavailable = "doesn't support hardware accelerated AV1 decoding"
 
-// ffmpegAV1DecoderLogPrefix starts every line the native AV1 decoder logs,
-// such as "[av1 @ 0x5581c2a0] Your platform doesn't support ...".
-const ffmpegAV1DecoderLogPrefix = "[av1 @ "
-
 // ErrHardwareDecodeUnsupported marks an FFmpeg failure whose diagnostics say
 // the hardware decoder cannot decode the source. errors.Is finds it on the
 // startup errors TranscodeSession and PrepareFile return.
@@ -406,17 +402,6 @@ func HardwareDecodeRetryEligible(opts TranscodeOpts) bool {
 		opts.ToneMapMode == "" &&
 		!strings.EqualFold(opts.TargetCodecVideo, "copy") &&
 		isHardwareTranscodeBackend(opts.HWAccel)
-}
-
-// legacyDecodeRetryPipeline returns the CPU-decode fallback a startup outside
-// the automatic pipeline takes in place of its legacy retry, or a disabled
-// pipeline when policy allows no retry, the retry was taken, or cause is not a
-// hardware decoder rejection.
-func legacyDecodeRetryPipeline(policy TranscodeStartupRetry, pipeline *AutoTranscodePipeline, legacyRetryUsed bool, failed TranscodeOpts, cause error) *AutoTranscodePipeline {
-	if policy == TranscodeStartupRetryNone || pipeline.Enabled() || legacyRetryUsed {
-		return &AutoTranscodePipeline{base: failed}
-	}
-	return NewSoftwareDecodeRetryPipeline(failed, cause)
 }
 
 // legacyStartupRetry returns the single retry main takes outside the
