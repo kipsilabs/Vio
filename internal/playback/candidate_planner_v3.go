@@ -117,6 +117,9 @@ type candidatePlannerV3 struct {
 	transcodeStop *PlannerResultV3
 	// mkvQuirk records the Apple AVPlayer container correction when it fires.
 	mkvQuirk *AppliedQuirkV3
+	// sourcePreservingEncodeForced records that an encode took over a
+	// source-preserving quality, so the plan warns.
+	sourcePreservingEncodeForced bool
 }
 
 // PlanPlaybackCandidateV3 chooses a playable protocol-v3 route for one file from

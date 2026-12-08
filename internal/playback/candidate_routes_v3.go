@@ -244,7 +244,7 @@ func (p *candidatePlannerV3) transcodeCandidate(c candidateV3) (*PlannerResultV3
 	if !ok {
 		return nil, nil
 	}
-	result := &PlannerResultV3{SubtitleRendition: renditions.carried, SubtitleRenditionTracks: renditions.tracks, SubtitleRenditionSource: renditions.source, Plan: &plan, PlayMethod: PlayTranscode, TranscodeAudio: true, TargetVideoCodec: codec, TargetAudioCodec: audioCodecAACV3, SourceAudioChannels: stereoDownmixSourceChannelsV3(p.source.AudioChannels, setup.audioChannels, true), TargetAudioChannels: setup.audioChannels, TargetAudioBitrateKbps: setup.audioKbps, TargetResolution: quality.Label, TargetBitrateKbps: quality.BitrateKbps, SubtitleTrackIndex: sub.SelectedIndex, SubtitleTransportTrackIndex: sub.TransportIndex, SubtitleBurnIn: sub.RequiresBurn, SubtitleCodec: sub.Codec, DownloadedSubtitleID: sub.DownloadedSubtitleID}
+	result := &PlannerResultV3{SubtitleRendition: renditions.carried, SubtitleRenditionTracks: renditions.tracks, SubtitleRenditionSource: renditions.source, Plan: &plan, PlayMethod: PlayTranscode, TranscodeAudio: true, TargetVideoCodec: codec, TargetAudioCodec: audioCodecAACV3, SourceAudioChannels: stereoDownmixSourceChannelsV3(p.source.AudioChannels, setup.audioChannels, true), TargetAudioChannels: setup.audioChannels, TargetAudioBitrateKbps: setup.audioKbps, TargetResolution: quality.Label, TargetBitrateKbps: quality.BitrateKbps, SourceFrameRate: p.source.FrameRate, SourceHeight: p.source.Height, SubtitleTrackIndex: sub.SelectedIndex, SubtitleTransportTrackIndex: sub.TransportIndex, SubtitleBurnIn: sub.RequiresBurn, SubtitleCodec: sub.Codec, DownloadedSubtitleID: sub.DownloadedSubtitleID}
 	if tone := setup.tone; tone.ok {
 		result.ToneMapPolicy, result.ToneMapMode, result.ToneMapSourceKind = tone.policy, tone.mode, tone.resolution.Kind
 		result.ToneMapRecipeVersion, result.ToneMapPreflightRequired, result.ToneMapSourceRevision = TransformationHDRToSDRToneMapRecipeVersionV3, tone.resolution.PreflightRequired, tone.revision
@@ -255,6 +255,12 @@ func (p *candidatePlannerV3) transcodeCandidate(c candidateV3) (*PlannerResultV3
 func (p *candidatePlannerV3) encodePlan(setup *transcodeSetupV3, codec string, quality QualityResultV3) PlanV3 {
 	f := &p.video
 	plan := cloneRemuxPlanCandidateV3(f.base)
+	if p.sourcePreservingEncodeForced {
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+			Code:    "quality_source_requires_transcode",
+			Message: "This route must re-encode the source; the encode uses the source-class quality ladder rung instead of the source bitrate.",
+		})
+	}
 	plan.Delivery = DeliveryTranscodeHLSV3
 	plan.Stream = streamV3(StreamHLSV3, containerHLSV3, mimeHLSV3)
 	plan.EffectiveRecipe.VideoCodec = codec
@@ -351,6 +357,12 @@ func (p *candidatePlannerV3) transcodeGates() (*transcodeSetupV3, *PlannerResult
 // HEVC when the executor and the device both take it.
 func (p *candidatePlannerV3) sizeTranscode(setup *transcodeSetupV3, registry *TransformationRegistryV3) (*transcodeSetupV3, *PlannerResultV3) {
 	in, source, quality := p.input, p.source, p.video.quality
+	if quality.PreservesSource {
+		// A forced encode over a source-preserving quality keeps the
+		// source-class rung the resolver already chose, but must say the route
+		// re-encodes the source.
+		p.sourcePreservingEncodeForced = true
+	}
 	capKbps := optionalValueV3(in.Request.BandwidthCapKbps)
 	// An automatic encode spends no more than the best rung of its class,
 	// except on the local network with neither an estimate nor a cap.
