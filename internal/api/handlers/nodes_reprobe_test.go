@@ -246,22 +246,23 @@ func TestNodeReprobeTimeoutPrefersTheNodeAdvertisedBudget(t *testing.T) {
 	handler := NewNodeHandler(&stubNodeRepository{}, nil, nil, nil, nil, nil, "secret")
 	// Above the fallback, which is a floor: a node that says it needs less than
 	// the constant this handler is willing to spend does not shorten it.
-	advertised := playback.HWAccelInfo{ProbeRequestTimeoutMillis: 200_000}
+	advertised := playback.HWAccelInfo{ProbeRequestTimeoutMillis: 600_000}
 	payload, err := json.Marshal(advertised)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nodeReprobeFallbackTimeout >= 200*time.Second {
+	if nodeReprobeFallbackTimeout >= 600*time.Second {
 		t.Fatalf("fixture is inert: the fallback %s must stay under the advertised 200s", nodeReprobeFallbackTimeout)
 	}
-	if got := handler.nodeReprobeTimeout(&nodepool.Node{Capabilities: payload}); got != 200*time.Second {
-		t.Fatalf("timeout = %s, want the node-advertised 200s", got)
+	if got := handler.nodeReprobeTimeout(&nodepool.Node{Capabilities: payload}); got != 600*time.Second {
+		t.Fatalf("timeout = %s, want the node-advertised 600s", got)
 	}
-	if got := handler.nodeReprobeTimeout(&nodepool.Node{}); got != nodeReprobeFallbackTimeout {
-		t.Fatalf("timeout = %s, want the fallback %s for a node with no report", got, nodeReprobeFallbackTimeout)
+	noReport := playback.ColdCapabilityRequestTimeout(nil, "", "", nodeReprobeFallbackTimeout)
+	if got := handler.nodeReprobeTimeout(&nodepool.Node{}); got != noReport {
+		t.Fatalf("timeout = %s, want the no-report floor %s for a node with no report", got, noReport)
 	}
-	if got := handler.nodeReprobeTimeout(&nodepool.Node{Capabilities: json.RawMessage(`not json`)}); got != nodeReprobeFallbackTimeout {
-		t.Fatalf("timeout = %s, want the fallback for an unreadable report", got)
+	if got := handler.nodeReprobeTimeout(&nodepool.Node{Capabilities: json.RawMessage(`not json`)}); got != noReport {
+		t.Fatalf("timeout = %s, want the no-report floor %s for an unreadable report", got, noReport)
 	}
 }
 

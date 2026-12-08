@@ -30,6 +30,7 @@ var launchesOutsideFspath = map[string]string{
 	"internal/jellycompat/web_component.go:webInstallCommandRunner":                          "the web client installer's git and npm",
 	"internal/nodeinstall/launchd_darwin.go:launchctl":                                       "launchctl on the user's own LaunchAgent",
 	"internal/nodemetrics/nvidia.go:<package scope>":                                         "nvidia-smi",
+	"internal/playback/transcode.go:supportsScaleReference":                                  "FFmpeg scale filter probe on a lavfi test source",
 	"internal/playback/gpudetect.go:runFFmpegProbe":                                          "FFmpeg on lavfi test sources",
 	"internal/playback/gpudetect.go:runNVIDIASMIQuery":                                       "nvidia-smi",
 	"internal/playback/copy_manifest_origin.go:probeSegmentVideoPTS":                         "ffprobe of output segments on stdin (pipe:0)",
