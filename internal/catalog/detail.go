@@ -161,6 +161,16 @@ type ImageResolver interface {
 type ResolvedImageURL struct {
 	URL       string
 	ExpiresAt *time.Time
+	// Key is the artwork-store key the URL reads. It is empty for provider
+	// HTTP URLs, plugin URLs and app-relative assets.
+	Key string
+	// Exact reports that Key is the rung the request mapped to. It is false
+	// after a fallback to another published rung, and for a URL that is not an
+	// artwork-store object.
+	Exact bool
+	// LinkExpiresAt is when the issued link stops working, as the issuer gave
+	// it, whatever bound ExpiresAt carries. The zero time means unknown.
+	LinkExpiresAt time.Time
 }
 
 type expiringImageResolver interface {
