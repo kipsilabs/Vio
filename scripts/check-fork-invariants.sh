@@ -128,6 +128,12 @@ grep -q 'type=raw,value=dev' .github/workflows/docker.yml \
   && pass "docker workflow publishes :dev for default branch" \
   || reject "docker workflow missing :dev tag for default branch"
 
+grep -q 'type=raw,value=edge' .github/workflows/docker.yml \
+  && grep -q 'branch == .edge.' .github/workflows/docker.yml \
+  && grep -q -- '- edge' .github/workflows/ci.yml \
+  && pass "edge lane publishes :edge and runs CI on the branch" \
+  || reject "edge lane lost its :edge tag or its CI branch trigger"
+
 grep -q 'ghcr.io/kipsilabs/vio:dev' docker-compose.yml \
   && pass "docker-compose defaults to vio:dev" \
   || reject "docker-compose default image overwritten from vio:dev"

@@ -4,7 +4,7 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main, apiv2]
+    branches: [main, apiv2, edge]
   release:
     types: [published]
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
       built_at: ${{ steps.identity.outputs.built_at }}
       image_version: ${{ steps.identity.outputs.image_version }}
       is_stable: ${{ steps.identity.outputs.is_stable }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'release' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.head_branch == 'apiv2'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'release' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.head_branch == 'apiv2' || github.event.workflow_run.head_branch == 'edge'))
     steps:
       - name: Resolve build identity
         id: identity
@@ -315,6 +315,7 @@ jobs:
             type=raw,value=${{ github.event.release.tag_name }},enable=${{ vars.ENABLE_OMNIBUS != 'true' && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') }}
             type=raw,value=build-${{ needs.prepare.outputs.build_number }},enable=${{ vars.ENABLE_OMNIBUS != 'true' && github.event_name != 'release' && (github.event.workflow_run.head_branch == github.event.repository.default_branch || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)) && needs.prepare.outputs.build_number != '' }}
             type=raw,value=apiv2,enable=${{ vars.ENABLE_OMNIBUS != 'true' && (github.event.workflow_run.head_branch == 'apiv2' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'apiv2')) }}
+            type=raw,value=edge,enable=${{ vars.ENABLE_OMNIBUS != 'true' && (github.event.workflow_run.head_branch == 'edge' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'edge')) }}
             type=raw,value=${{ github.event.workflow_run.head_sha || github.sha }},enable=${{ vars.ENABLE_OMNIBUS != 'true' }}
             type=raw,value=${{ github.event.workflow_run.head_sha || github.sha }}-base
 
@@ -344,6 +345,9 @@ jobs:
             fi
             if [[ "${EVENT_NAME}" != "release" && "${TARGET_BRANCH}" == "${DEFAULT_BRANCH}" ]]; then
               docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:dev"
+            fi
+            if [[ "${TARGET_BRANCH}" == "edge" ]]; then
+              docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:edge"
             fi
             if [[ "${IS_STABLE}" == "true" || "${PUBLISH_LATEST}" == "true" ]]; then
               docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:latest"
@@ -412,6 +416,7 @@ jobs:
             type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') }}
             type=raw,value=build-${{ needs.prepare.outputs.build_number }},enable=${{ github.event_name != 'release' && (github.event.workflow_run.head_branch == github.event.repository.default_branch || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)) && needs.prepare.outputs.build_number != '' }}
             type=raw,value=apiv2,enable=${{ github.event.workflow_run.head_branch == 'apiv2' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'apiv2') }}
+            type=raw,value=edge,enable=${{ github.event.workflow_run.head_branch == 'edge' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'edge') }}
             type=raw,value=${{ (github.event.workflow_run.head_sha || github.sha) }}
 
       - name: Create and push manifest list
@@ -437,6 +442,9 @@ jobs:
           fi
           if [[ "${EVENT_NAME}" != "release" && "${TARGET_BRANCH}" == "${DEFAULT_BRANCH}" ]]; then
             docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:dev"
+          fi
+          if [[ "${TARGET_BRANCH}" == "edge" ]]; then
+            docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:edge"
           fi
           if [[ "${IS_STABLE}" == "true" || "${PUBLISH_LATEST}" == "true" ]]; then
             docker buildx imagetools inspect "${REGISTRY}/${IMAGE_LC}:latest"

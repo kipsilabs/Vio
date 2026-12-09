@@ -8,6 +8,10 @@ on:
       # Integration branch for the API v2 program (#135). Stacked PRs merge
       # here first; the merge commits need the same gate as main.
       - apiv2
+      # Integration branch for the upstream adoption program. Grouped ports
+      # merge here first and publish the :edge image; the branch only reaches
+      # main through a validated promotion.
+      - edge
   workflow_dispatch:
   schedule:
     - cron: '23 4 * * 1'

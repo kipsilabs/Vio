@@ -37,6 +37,13 @@ that before it ships.
 
 ### Upstream work deliberately not adopted
 
+These were parked when a merge-time decision had to be made. The adoption
+program above brings them back in scope: the candidate planner and the
+copy-group rework are E4 and E8, signed node sources and per-node keys are E5,
+the UDP direct-connections path is E8, and the start-ready pipeline and TrueHD
+remux are E4. The notes below record why the fork did not take them in a merge,
+not a permanent refusal.
+
 - The candidate-list V3 planner rework (#3946/#3948) is not carried: the fork keeps
   `internal/playback/plan_v3.go`. Files it introduced (`candidate_planner_v3.go`,
   `candidate_routes_v3.go`, `candidate_video_v3.go`, `plan_refusal_v3.go`) are not
@@ -94,6 +101,43 @@ that before it ships.
   it. Carrying the field through needs a contract addition, not a local mapper
   edit.
 
+## Upstream adoption program (:edge)
+
+Upstream work is no longer parked: everything upstream ships is adopted, either
+wired into the fork's shape or synced into the fork's version of a file when the
+two conflict. Vio stays virtual-library-first and keeps working traditional
+libraries, so a port is only done when both paths work on the adopted code.
+
+The integration lane is the `edge` branch: grouped ports merge there, CI runs on
+every push, and the image workflow publishes `:edge` alongside the commit SHA.
+`main` keeps `:dev`, `:latest` and `build-N`, and only receives what a matrix
+run has validated. Promotion is a merge of `edge` into `main`, never a direct
+push of an unvalidated group.
+
+Each group is one or more pull requests against `edge`, gated by CI and by the
+playback matrix before it merges. The group boundaries exist so a failure can
+be attributed and reverted; they are not a licence to defer.
+
+| Group | Surface | Upstream work it carries | Fork assets the port must keep |
+| --- | --- | --- | --- |
+| E1 | Lane | `edge` branch, `:edge` image, CI trigger, invariant pin, promotion checklist | `:dev`/`:latest`/`build-N` stay on `main` |
+| E2 | API and web generation | `internal/api/handlers`, `internal/apiv2`, `contracts/`, `web/`, catalog reads, jellycompat parity | The 321-file virtual-library surface, `season_source` requests, collections defaults, Vio client identity headers, jellycompat virtual playback wiring |
+| E3 | Artwork and avatars | `#5928` artwork link lifetime, `#6026` Jellyfin image cache, `#6031` versioned avatars, storage sweep | Fork artwork sweep fix (`#5916`), local-art rule, per-slot locks |
+| E4 | Playback engine | Session rework (`#5269` and the 15 stacked PRs), admin insights and history, start-ready pipeline, TrueHD remux (`#5502`), copy groups (`#1770`/`#4400`/`#4434`/`#2515`) | Vio ladder/HEVC/output-check planner, virtual playback dispatch and relay, MULTi audio selection, subtitle font extraction, copy seek anchors |
+| E5 | Node runtime | Thin nodes and admission (`#5446`/`#4504`), signed node sources and loopback relay (`#4337`/`#4338`), per-node worker keys | `CatalogPathAuthorizer`, `virtual://` dispatch, shared-secret fallback until keys exist on every node |
+| E6 | Audiobookshelf | ABS 2.38 (`#5802`), socket.io v3 from `#6025`, `#6033` test removal | The fork's single-process `abssocket` until the endpoint is ported |
+| E7 | Scanner and ingest | Scanner probe and subtitle-disposition changes, downloads progressive fields, episode order and custom seasons backend wiring | Virtual sources, ingest classification, probe bounds |
+| E8 | Feature surfaces | Media issues routes, episode-order and custom-seasons admin API, MDBList browser, collection episode cards, per-dynamic-range subtitle brightness (`#5994`), ChatGPT listing (`#6032`), UDP direct-connections client (`#5469`), candidate-list planner (`#3946`/`#3948`) | Virtual library settings and collection defaults |
+
+E2 comes first because E3, E4's HTTP surface, E7's endpoints and every E8
+feature are wired through the handler and v2 generation it replaces. E4 and E5
+can start on the engine side while E2 is in review, and E6 is independent
+enough to run in parallel. Group status is tracked in the pull requests against
+`edge`; this table records the boundary, not a schedule.
+
+The per-sync sections below stay as the historical record of what each merge
+window kept. Their deferral notes now name the group that adopts the work.
+
 ## Merge procedure
 
 1. `git fetch upstream` and review every commit: subjects plus `git show
@@ -147,7 +191,8 @@ that before it ships.
 
 The 2026-11-27 sync merges upstream's non-playback work and keeps the fork's
 playback engine. Upstream's playback/session rework is **not adopted at this
-base**; it is deferred as a project, not dropped by accident.
+base**; it is deferred as a project, not dropped by accident. The adoption
+program above now owns it (E4, E5 and E8).
 
 Deferred upstream projects:
 
