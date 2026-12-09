@@ -23,6 +23,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/ctxerr"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/sections/recipes"
 	"github.com/Silo-Server/silo-server/internal/settingsresolve"
@@ -144,6 +145,10 @@ type Fetcher struct {
 	// CollectionCards builds the cards of a row of collections. Nil shows
 	// such rows empty.
 	CollectionCards CollectionCardSource
+
+	// RatingSources tells which optional ratings clients are shown, so a row
+	// skips a default or own sort by a hidden one. Nil shows only IMDb and TMDB.
+	RatingSources *ratingsources.Policy
 
 	candidateCacheMu sync.Mutex
 	candidateCache   *editorialCandidateCache
@@ -1434,7 +1439,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 	// sort applies here — a viewer's personal override is honored on the
 	// collection's own browse page.
 	queryAccess := collectionRailQueryAccess(filter, libraryID, libraryIDs)
-	membership, err := catalog.ResolveLibraryCollectionMembership(collection, queryAccess)
+	membership, err := catalog.ResolveLibraryCollectionMembership(collection, queryAccess, catalog.LibraryCollectionRatingSelection(ctx, f.RatingSources, collection))
 	if err != nil {
 		// The stored query no longer parses or validates, e.g. a legacy
 		// per-profile rule. Like jellycompat, list nothing rather than fail

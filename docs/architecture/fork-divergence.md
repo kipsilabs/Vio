@@ -463,3 +463,18 @@ for this window: `go build ./...` in the vips image, the `internal/metadata`,
 `scripts/check-fork-invariants.sh` (its whole-tree gofmt gate still reports the
 pre-existing `internal/playback/session.go`, which main already ships and CI's
 lint accepts).
+
+## Edge adoption: E2a catalog reads
+
+The first E2a pull request ports upstream `#5842`'s catalog read rules: the
+collection page read (`LibraryCollectionPage`), `ListVisibleByIDs`,
+`CustomRowItems` and the hidden-rating order rules (`rating_sorts.go`,
+`CollectionOwnOrder`, `CollectionDefaultOrder`, `isHiddenOwnFallback`). The
+native resolver, section rails and custom filter/genre rows now consult the
+rating-source policy (`Dependencies.RatingSources`), which `cmd/silo` builds
+once and shares with the section fetcher and collection service.
+
+Deferred with E2b/E2 parity: `#5842`'s Jellyfin collection listing and Play all
+order. `internal/jellycompat` still has no `RatingSources` dependency, so its
+`EffectiveCollectionSort` and smart-member readers keep the pre-port shape until
+the handler parity pass.
