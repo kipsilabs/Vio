@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -182,6 +183,9 @@ type CatalogResolver struct {
 	seekAnchors *seekAnchorCache
 	// letterIndexes serves the A-Z bar; see letterIndexCache.
 	letterIndexes *letterIndexCache
+	// ratingPolicy tells which optional ratings clients are shown, so a saved,
+	// default or own sort by a hidden one is skipped. Nil shows only IMDb and TMDB.
+	ratingPolicy *ratingsources.Policy
 }
 
 // WatchlistPromoter moves a profile's watchlist entries for titles the
@@ -451,11 +455,17 @@ func (r *CatalogResolver) previewQuerySource(ctx context.Context, req CatalogReq
 	if req.SnapshotAt != nil {
 		snapshot = *req.SnapshotAt
 	}
+	newExecutor := func() *QueryExecutor {
+		if req.rowSource != nil {
+			return req.rowSource.Executor(r.itemRepo.pool, &snapshot)
+		}
+		return r.queryExecutorForScope(req.Query.MediaScope, &snapshot)
+	}
 	var executor previewExecutor
-	if r.previewExecutorForScope != nil {
+	if r.previewExecutorForScope != nil && req.rowSource == nil {
 		executor = r.previewExecutorForScope(req.Query.MediaScope, &snapshot)
 	} else {
-		executor = r.queryExecutorForScope(req.Query.MediaScope, &snapshot)
+		executor = newExecutor()
 	}
 
 	// Push NamePrefix into the SQL WHERE clause so the database can use
@@ -467,7 +477,7 @@ func (r *CatalogResolver) previewQuerySource(ctx context.Context, req CatalogReq
 		if err := r.requireQueryStore(ctx, req.Query, access); err != nil {
 			return nil, err
 		}
-		pager := r.queryExecutorForScope(req.Query.MediaScope, &snapshot)
+		pager := newExecutor()
 		pager.GroupByWork = req.GroupByWork
 		if req.SnapshotAt != nil {
 			// The client pins this snapshot for the whole browse, so its
@@ -589,14 +599,25 @@ func (r *CatalogResolver) resolveSectionSource(ctx context.Context, req CatalogR
 		if section.Scope == "library" && section.LibraryID != nil {
 			def.LibraryIDs = []int{*section.LibraryID}
 		}
-		return r.resolveQuerySource(ctx, CatalogRequest{
+		// The rail lists this row through the same plan, so a sort by a hidden
+		// rating orders both by date added.
+		rowAccess := stripCatalogUserScope(access)
+		plan, err := planCustomRowQuery(r.ratingSelection(ctx, def.Sort), def, rowAccess)
+		if err != nil {
+			return nil, err
+		}
+		rowReq := CatalogRequest{
 			Source:       CatalogSourceQuery,
-			Query:        def,
+			Query:        plan.Def,
 			Limit:        req.Limit,
 			Offset:       req.Offset,
 			CursorPaging: req.CursorPaging, GroupByWork: req.GroupByWork, After: req.After, Seek: req.Seek,
 			SkipTotal: req.SkipTotal,
-		}, stripCatalogUserScope(access))
+		}
+		if plan.HasSource() {
+			rowReq.rowSource = &plan
+		}
+		return r.resolveQuerySource(ctx, rowReq, rowAccess)
 	default:
 		return resolveRowBackedSectionSource(ctx, req, section)
 	}
@@ -797,6 +818,7 @@ func (r *CatalogResolver) resolveLibraryCollectionSource(ctx context.Context, re
 
 	return r.resolveCollectionWithEffectiveSort(
 		ctx, req, access, userstore.CollectionKindLibrary, collection.ID, collection.SortConfig,
+		collectionOwnSort(collection.CollectionType, collection.QueryDefinition),
 		func(req CatalogRequest) (*CatalogResult, error) {
 			return r.resolveLibraryCollectionItems(ctx, req, access, collection, collectionRepo)
 		},
@@ -810,7 +832,7 @@ func (r *CatalogResolver) resolveLibraryCollectionItems(
 	collection *models.LibraryCollection,
 	collectionRepo *LibraryCollectionRepository,
 ) (*CatalogResult, error) {
-	membership, err := catalogLibraryCollectionMembership(collection, access)
+	membership, err := r.catalogLibraryCollectionMembership(ctx, collection, access)
 	if err != nil {
 		return nil, err
 	}
@@ -871,6 +893,7 @@ func (r *CatalogResolver) resolveUserCollectionSource(ctx context.Context, req C
 
 	return r.resolveCollectionWithEffectiveSort(
 		ctx, req, access, userstore.CollectionKindUser, collection.ID, []byte(collection.SortConfig),
+		collectionOwnSort(collection.CollectionType, []byte(collection.QueryDefinition)),
 		func(req CatalogRequest) (*CatalogResult, error) {
 			return r.resolveUserCollectionItems(ctx, req, access, store, collection)
 		},
@@ -887,6 +910,7 @@ func (r *CatalogResolver) resolveCollectionWithEffectiveSort(
 	access AccessFilter,
 	kind, collectionID string,
 	sortConfig []byte,
+	ownSort QuerySort,
 	resolve func(CatalogRequest) (*CatalogResult, error),
 ) (*CatalogResult, error) {
 	// A sort in the request is the viewer's live choice and always wins; only
@@ -898,7 +922,7 @@ func (r *CatalogResolver) resolveCollectionWithEffectiveSort(
 		req.Query.Sort = *req.ResolvedSort
 		req.UseSourceOrder = req.Query.Sort.Field == ""
 	case req.UseSourceOrder:
-		if qs, ok := r.EffectiveCollectionSort(ctx, access, kind, collectionID, sortConfig); ok {
+		if qs, ok := r.EffectiveCollectionSort(ctx, access, kind, collectionID, sortConfig, ownSort); ok {
 			req.Query.Sort = qs
 			req.UseSourceOrder = false
 		}
@@ -2224,8 +2248,8 @@ func bytesTrimSpace(raw []byte) []byte {
 
 // catalogLibraryCollectionMembership resolves how the catalog lists a library
 // collection's members for the viewer, within the libraries access allows.
-func catalogLibraryCollectionMembership(collection *models.LibraryCollection, access AccessFilter) (LibraryCollectionMembership, error) {
-	membership, err := ResolveLibraryCollectionMembership(collection, access)
+func (r *CatalogResolver) catalogLibraryCollectionMembership(ctx context.Context, collection *models.LibraryCollection, access AccessFilter) (LibraryCollectionMembership, error) {
+	membership, err := ResolveLibraryCollectionMembership(collection, access, LibraryCollectionRatingSelection(ctx, r.ratingPolicy, collection))
 	if err != nil {
 		return LibraryCollectionMembership{}, fmt.Errorf("%w: library collection query_definition: %w", ErrInvalidCatalogRequest, err)
 	}
@@ -2381,7 +2405,7 @@ func (r *CatalogResolver) loadCollectionSource(ctx context.Context, req CatalogR
 		if err != nil || collection.Visibility != LibraryCollectionVisibilityVisible {
 			return "", nil, ErrCatalogSourceNotFound
 		}
-		membership, err := catalogLibraryCollectionMembership(collection, access)
+		membership, err := r.catalogLibraryCollectionMembership(ctx, collection, access)
 		if err != nil {
 			return "", nil, err
 		}
