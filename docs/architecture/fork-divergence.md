@@ -129,6 +129,12 @@ be attributed and reverted; they are not a licence to defer.
 | E7 | Scanner and ingest | Scanner probe and subtitle-disposition changes, downloads progressive fields, episode order and custom seasons backend wiring | Virtual sources, ingest classification, probe bounds |
 | E8 | Feature surfaces | Media issues routes, episode-order and custom-seasons admin API, MDBList browser, collection episode cards, per-dynamic-range subtitle brightness (`#5994`), ChatGPT listing (`#6032`), UDP direct-connections client (`#5469`), candidate-list planner (`#3946`/`#3948`) | Virtual library settings and collection defaults |
 
+A group that touches playback — the engine, the planner, jellycompat playback
+wiring, transcoding, streaming, sessions, or the virtual playback dispatch —
+needs the full playback matrix against its gate image before it merges. A
+partial run, or a run of the API-only cells, does not validate it. The same
+holds for the `:edge` build that carries such a change.
+
 E2 comes first because E3, E4's HTTP surface, E7's endpoints and every E8
 feature are wired through the handler and v2 generation it replaces. E4 and E5
 can start on the engine side while E2 is in review, and E6 is independent
