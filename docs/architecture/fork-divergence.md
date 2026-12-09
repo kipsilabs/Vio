@@ -240,8 +240,10 @@ generation:
   `EpisodeProviderNumberSQL`, `SpanningFilesSQL`, `EpisodeNamedByFileSQL`.
 - `internal/catalog/episode_lookup_upstream.go`: `RefreshSeriesAirDates`,
   `GetBySeriesAndFileNumber`, `GetBySeriesAndProviderNumber`.
-- `internal/catalog/reattribute/move_pairs.go`, and
-  `CreateFolderInput.EpisodeOrderProvider` in `folder_repo.go`.
+- `CreateFolderInput.EpisodeOrderProvider` in `folder_repo.go`. The
+  `MovePairs` helper was ported into `internal/catalog/reattribute/move_pairs.go`
+  at the time; the 2026-12-09 second window brings upstream's own `MovePairs`
+  and `HasUserStateSQL` in `reattribute.go`, and the ported file is gone.
 - The fork's MDBList client is kept; upstream rewrote it for the
   personal-collections stack. `mdblist.AccountList` and
   `collectionutil.MDBListMaxEntries` are ported so the adopted watch-sync code
@@ -360,3 +362,39 @@ it on top of the fork handler/web layer, not merging upstream again. The
 focused verification for this window: `go build ./...` in the vips image, the
 `internal/directconn`, `internal/metadata` and `internal/audiobooks/abssocket`
 suites, and `scripts/check-fork-invariants.sh`.
+
+### 2026-12-09 second window
+
+Upstream `82d2a3b42` (5 commits after `76be4b251`) is merged selectively.
+
+Adopted:
+
+- `#6038`: an Identify that corrects a match starts its merge and artwork pass
+  from the stored item without the previous match's unlocked provider artwork,
+  and clears the previous title's localized text and artwork inside the
+  identity transaction.
+- `#6040`: an Identify prepares the request again before each later language
+  pass, so a pass reads the corrected provider IDs instead of writing the
+  previous match's IDs back.
+- `#6041`: a correction that re-anchors a series deletes the previous show's
+  unlinked episodes and prunes the seasons they empty, and clears the previous
+  show's text, IDs, ratings, numbering, provider artwork and localizations
+  inside the identity transaction. This also brings upstream's `MovePairs` and
+  `HasUserStateSQL` into `internal/catalog/reattribute`, replacing the ported
+  `move_pairs.go`.
+- `#6044`: the `8.1.3-silo4` FFmpeg tarball pin in both Dockerfiles.
+
+Deferred:
+
+- `#6031` (versioned avatar uploads and long cache headers): the avatar
+  handlers, profile settings sync, router, `/api/v2` contract and artwork cache
+  sit on the deferred handler/apiv2/web surface, alongside `#6033`'s cache
+  headers.
+
+The metadata fixes build on the artwork slot-lock refactor adopted on
+2026-12-03 and applied without changing the fork's local-art rule. Verification
+for this window: `go build ./...` in the vips image, the `internal/metadata`,
+`internal/catalog` and `internal/catalog/reattribute` suites, and
+`scripts/check-fork-invariants.sh` (its whole-tree gofmt gate still reports the
+pre-existing `internal/playback/session.go`, which main already ships and CI's
+lint accepts).
