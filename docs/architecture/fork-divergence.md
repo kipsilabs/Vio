@@ -242,8 +242,10 @@ generation:
   `GetBySeriesAndFileNumber`, `GetBySeriesAndProviderNumber`.
 - `CreateFolderInput.EpisodeOrderProvider` in `folder_repo.go`. The
   `MovePairs` helper was ported into `internal/catalog/reattribute/move_pairs.go`
-  at the time; the 2026-12-09 second window brings upstream's own `MovePairs`
-  and `HasUserStateSQL` in `reattribute.go`, and the ported file is gone.
+  and stays there; the 2026-12-09 second window brings only upstream's
+  `HasUserStateSQL` into `reattribute.go`, because the ported `MovePairs` is
+  behavior-identical and keeping it avoids deleting a Go file on a
+  metadata-only branch, which forces the lint job into whole-tree analysis.
 - The fork's MDBList client is kept; upstream rewrote it for the
   personal-collections stack. `mdblist.AccountList` and
   `collectionutil.MDBListMaxEntries` are ported so the adopted watch-sync code
@@ -379,17 +381,17 @@ Adopted:
 - `#6041`: a correction that re-anchors a series deletes the previous show's
   unlinked episodes and prunes the seasons they empty, and clears the previous
   show's text, IDs, ratings, numbering, provider artwork and localizations
-  inside the identity transaction. This also brings upstream's `MovePairs` and
-  `HasUserStateSQL` into `internal/catalog/reattribute`, replacing the ported
-  `move_pairs.go`.
+  inside the identity transaction. This also brings upstream's
+  `HasUserStateSQL` into `internal/catalog/reattribute`; `MovePairs` stays in
+  the fork's ported `move_pairs.go` (see the 2026-11-30 section).
 - `#6044`: the `8.1.3-silo4` FFmpeg tarball pin in both Dockerfiles.
 
 Deferred:
 
 - `#6031` (versioned avatar uploads and long cache headers): the avatar
   handlers, profile settings sync, router, `/api/v2` contract and artwork cache
-  sit on the deferred handler/apiv2/web surface, alongside `#6033`'s cache
-  headers.
+  sit on the deferred handler/apiv2/web surface, alongside the long cache
+  headers deferred with `#5928` and `#6026`.
 
 The metadata fixes build on the artwork slot-lock refactor adopted on
 2026-12-03 and applied without changing the fork's local-art rule. Verification
