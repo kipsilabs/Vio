@@ -161,7 +161,10 @@ jobs:
 
       - name: Download validated frontend bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: github.event_name == 'workflow_run'
+        # The trusted CI uploads this bundle only for main and apiv2. An edge
+        # run has none, so the image build falls back to the Dockerfile's own
+        # frontend stage (see Resolve frontend build context).
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.head_branch != 'edge'
         with:
           name: frontend-dist-${{ github.event.workflow_run.head_sha || github.sha }}
           path: web/dist
@@ -228,6 +231,22 @@ jobs:
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha || github.sha }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.image_version }}
 
+      - name: Resolve frontend build context
+        id: frontend_context
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+        run: |
+          # A named context replaces the Dockerfile's frontend_dist stage. Use
+          # one only when a prebuilt web/dist exists: main, apiv2, releases and
+          # manual builds download or build the bundle, edge does not, so the
+          # image build runs the Dockerfile's own frontend stage instead.
+          if [[ "${EVENT_NAME}" == "workflow_run" && "${TARGET_BRANCH}" == "edge" ]]; then
+            echo "contexts=" >> "$GITHUB_OUTPUT"
+          else
+            echo "contexts=frontend_dist=./web/dist" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -240,7 +259,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           build-contexts: |
-            frontend_dist=./web/dist
+            ${{ steps.frontend_context.outputs.contexts }}
           build-args: |
             BUILD_REVISION=${{ github.event.workflow_run.head_sha || github.sha }}
             BUILD_DIRTY=false
