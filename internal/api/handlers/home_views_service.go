@@ -156,6 +156,7 @@ func (h *SectionHandler) homeSectionRow(ctx context.Context, s sections.Resolved
 			IsCustom:    row.IsCustom,
 			Customized:  row.Customized,
 			Items:       []sectionItemResponse{},
+			Collections: row.Collections,
 			HasMore:     hasMore,
 		}
 	}

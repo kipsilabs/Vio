@@ -1782,6 +1782,7 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminCatalogMatchHintsFixtureCases()...)
 	cases = append(cases, deviceLoginBindingFixtureCases()...)
 	cases = append(cases, adminDashboardLayoutFixtureCases()...)
+	cases = append(cases, catalogItemCollectionsFixtureCases()...)
 	cases = append(cases, directConnectionsFixtureCases()...)
 	return append(cases,
 		fixtureCase{name: "get_admin_plugin_capabilities_ok", operationID: "getAdminPluginCapabilities",
@@ -2215,6 +2216,7 @@ func fixtureDeps() Dependencies {
 	deps.LibraryCollections = &fakeLibraryViews{collections: []handlers.ItemCollectionView{{
 		ID: "oscar-winners", Title: "Oscar Winners", PosterURL: "https://cdn.example.invalid/oscar-winners.jpg", ItemCount: 12,
 	}}}
+	deps.ItemCollections = fixtureItemCollections{}
 	home := &fakeHome{}
 	deps.Calendar = home
 	deps.HomeDismissals = home
