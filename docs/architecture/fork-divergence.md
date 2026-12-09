@@ -327,3 +327,36 @@ backup, nodecontrol, nodesource and auth changes, and the ABS compatibility
 spec scripts.
 
 
+
+## 2026-12-09 sync: adopted and deferred
+
+Upstream `76be4b251` (7 commits after `b121178c`) is merged selectively.
+
+Adopted:
+
+- `#5916`: the artwork storage sweep keeps artwork that is being re-cached.
+- `#6025`: the shunpike v0.2.0 engine, peerhttp3 transport and direct-connection
+  tests. `cmd/silo/main.go` now registers an API replica presence and uses a
+  deadline Redis client for the engine lease; the fork's virtual-library wiring
+  in the same file is kept.
+
+Kept on the fork, therefore deferred with their surfaces:
+
+- `#6025`'s socket.io v3 migration and `#6033`'s abssocket test removal: the fork
+  keeps its custom single-process `internal/audiobooks/abssocket` on socket.io
+  v2, which is part of the deferred Audiobookshelf 2.38 rework (`#5802`). The
+  `internal/compat/zishang520-webtransport-go` module and the v2 dependency
+  stay until that endpoint is ported.
+- `#5994` (per-dynamic-range subtitle brightness): the settings contract, key
+  and web surface move with the deferred web layer.
+- `#5928` (artwork link lifetime and long cache headers) and `#6026` (Jellyfin
+  image caching): the handler, apiv2, jellycompat and artwork-serve surface is
+  deferred.
+- `#6032` (ChatGPT provider listing): the web surface is deferred.
+
+The merge commit records upstream as its second parent, so these commits are
+ancestors but their changes are not in the tree. Re-adopting one means porting
+it on top of the fork handler/web layer, not merging upstream again. The
+focused verification for this window: `go build ./...` in the vips image, the
+`internal/directconn`, `internal/metadata` and `internal/audiobooks/abssocket`
+suites, and `scripts/check-fork-invariants.sh`.
