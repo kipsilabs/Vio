@@ -32,6 +32,7 @@ import (
 	"github.com/aws/smithy-go/middleware"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
 )
 
@@ -429,17 +430,24 @@ func (c *Client) PresignGetURL(ctx context.Context, bucket, key string, expiry t
 // keep hitting. A zero window issues a fresh URL, as PresignGetURL does.
 //
 // A presigned URL is signed at the window start and stays valid for window
-// plus expiry, so it outlives now by at least expiry; SigV4's seven-day limit
-// shortens the window, never the expiry. The WAF rule fixes a Cloudflare
-// token's lifetime from its timestamp, so the window is capped to a quarter of
-// the token TTL and the URL stays valid for at least three quarters of it.
+// plus expiry, so it outlives now by at least expiry; for a window that holds
+// a link for the 72-hour Window, expiry is first capped by
+// artworkkey.WindowGrace. SigV4's seven-day limit shortens the window, never
+// the expiry. The WAF rule fixes a Cloudflare token's lifetime from its
+// timestamp, so the window is capped to the larger of the token TTL minus
+// expiry and a quarter of the token TTL, so a token URL stays valid for at
+// least the smaller of expiry and three quarters of the token TTL.
 func (c *Client) PresignGetURLAt(ctx context.Context, bucket, key string, now time.Time, expiry, window time.Duration) (string, time.Time, error) {
 	objectKey := c.prefixedKey(key)
 	if c.publicEndpoint != "" {
 		switch c.urlAuth {
 		case URLAuthCloudflareToken:
 			tokenTTL := time.Duration(c.tokenTTL) * time.Second
-			issued := now.Truncate(min(window, tokenTTL/4))
+			// The window is the larger of the token lifetime minus the expiry the
+			// caller needs and a quarter of the lifetime, so a link keeps the
+			// expiry when the token lifetime allows it and the window does not
+			// collapse just above that lifetime. A zero window issues at now.
+			issued := now.Truncate(min(window, max(tokenTTL-c.EffectivePresignTTL(expiry), tokenTTL/4)))
 			return c.cloudflareTokenURL(objectKey, issued), issued.Add(tokenTTL), nil
 		case URLAuthPublic:
 			u, err := c.PublicURL(bucket, key)
@@ -450,6 +458,8 @@ func (c *Client) PresignGetURLAt(ctx context.Context, bucket, key string, now ti
 		}
 	}
 
+	// A link held for the Window ends within the retention of replaced art.
+	expiry = artworkkey.WindowGrace(window, expiry)
 	window = max(0, min(window, maxPresignLifetime-expiry))
 	issued := now.Truncate(window)
 	lifetime := window + expiry
