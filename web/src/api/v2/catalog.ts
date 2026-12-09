@@ -19,6 +19,7 @@ import type {
   ResolvedSection,
   Season,
   SeasonUserData,
+  SectionCollectionCard,
   SectionItem,
   SectionItemUpcomingEvent,
   ServerVisibleUserCollection,
@@ -103,6 +104,23 @@ export function catalogItemFromV2(item: CatalogItemV2): CatalogCardItem {
   };
 }
 
+/** A v2 collection card, as rows of collections and a title's "Also in" row carry it. */
+export function sectionCollectionCardFromV2(
+  card: components["schemas"]["SectionCollectionCard"],
+): SectionCollectionCard {
+  return {
+    id: card.id,
+    source: card.source,
+    title: card.title,
+    poster_url: card.poster_url,
+    poster_thumbhash: card.poster_thumbhash,
+    poster_is_collage: card.poster_is_collage,
+    item_count: card.item_count,
+    ...(card.library_id !== undefined && { library_id: Number(card.library_id) }),
+    ...(card.creator_profile_id && { creator_profile_id: card.creator_profile_id }),
+  };
+}
+
 export function sectionFromV2(section: SectionV2): ResolvedSection {
   return {
     id: section.id,
@@ -114,6 +132,9 @@ export function sectionFromV2(section: SectionV2): ResolvedSection {
     is_custom: section.is_custom,
     customized: section.customized,
     items: section.items.map(catalogItemFromV2),
+    ...(section.collections !== undefined && {
+      collections: section.collections.map(sectionCollectionCardFromV2),
+    }),
     ...sectionTitleKey(section),
   };
 }
