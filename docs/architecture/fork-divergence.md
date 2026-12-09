@@ -142,17 +142,19 @@ window kept. Their deferral notes now name the group that adopts the work.
 
 1. Every group pull request targets `edge`, never `main`. CI runs on the pull
    request and on every push to `edge`.
-2. Before promotion, deploy the `:edge` image to the prod stack through the
-   Dockhand API (the `silo` stack in the `Unraid` environment) and run the
-   playback matrix against it. The Dockhand stack is authoritative: deploy
-   through the API, never from a copied compose file, so the running stack and
-   Dockhand's view cannot drift. Restore the validated main image the same way.
-   The run has to cover the fork's virtual playback path and a traditional
-   library; one without the other does not validate a promotion.
+2. The prod stack runs the `:edge` image. A gate deploys the image under test
+   to the prod stack through the Dockhand API (the `silo` stack in the `Unraid`
+   environment), runs the playback matrix against it, and then returns the
+   stack to `:edge` — never to a branch build or a main build unless the user
+   asks for that image specifically. When a new `:edge` build lands, the stack
+   is updated to it. The Dockhand stack is authoritative: deploy through the
+   API, never from a copied compose file, so the running stack and Dockhand's
+   view cannot drift. The run has to cover the fork's virtual playback path and
+   a traditional library; one without the other does not validate a promotion.
 3. Promote with a merge commit from `edge` into `main`, never a squash: the
    group history names what landed and what a revert would remove.
-4. After promotion the main image and matrix gate run again, and production
-   moves only to that validated main build.
+4. Promotion does not move the prod stack: it keeps tracking `:edge`. Main
+   builds stay published as the rollback and release line.
 5. `:latest` is never published from `edge`, and `:edge` is not a supported
    release tag.
 
