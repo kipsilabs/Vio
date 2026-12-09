@@ -33,7 +33,7 @@ import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import ExtrasSection from "./components/ExtrasSection";
-import CollectionsSection from "./components/CollectionsSection";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import QualityBadges from "./components/QualityBadges";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
@@ -60,11 +60,14 @@ import { hasMachineTranslation } from "./components/machineTranslation";
 
 export default function MovieContent({
   item,
+  libraryId,
   showAdvisoryAge,
   onStaleVersion,
   onSelectedFileIdChange,
 }: {
   item: ItemDetail & { type: "movie" };
+  /** The page's ?libraryId= scope. */
+  libraryId?: number;
   showAdvisoryAge?: boolean;
   onStaleVersion?: (fileId: number) => void;
   /**
@@ -561,7 +564,7 @@ export default function MovieContent({
         </DetailSection>
       )}
 
-      <CollectionsSection collections={item.collections} />
+      <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 
       {/* More Like This */}
       {similarLoading ? (

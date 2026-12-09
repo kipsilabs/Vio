@@ -29,7 +29,7 @@ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import ExtrasSection from "./components/ExtrasSection";
-import CollectionsSection from "./components/CollectionsSection";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
 import MediaUserActionBar from "./components/MediaUserActionBar";
@@ -330,7 +330,7 @@ export default function SeriesContent({
         </DetailSection>
       )}
 
-      <CollectionsSection collections={item.collections} />
+      <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 
       {similarLoading ? (
         <RecommendationGridSkeleton />
