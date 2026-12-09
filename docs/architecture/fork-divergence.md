@@ -138,6 +138,20 @@ enough to run in parallel. Group status is tracked in the pull requests against
 The per-sync sections below stay as the historical record of what each merge
 window kept. Their deferral notes now name the group that adopts the work.
 
+### Promoting edge to main
+
+1. Every group pull request targets `edge`, never `main`. CI runs on the pull
+   request and on every push to `edge`.
+2. Before promotion, deploy the `:edge` image and run the playback matrix
+   against it. The run has to cover the fork's virtual playback path and a
+   traditional library; one without the other does not validate a promotion.
+3. Promote with a merge commit from `edge` into `main`, never a squash: the
+   group history names what landed and what a revert would remove.
+4. After promotion the main image and matrix gate run again, and production
+   moves only to that validated main build.
+5. `:latest` is never published from `edge`, and `:edge` is not a supported
+   release tag.
+
 ## Merge procedure
 
 1. `git fetch upstream` and review every commit: subjects plus `git show
