@@ -520,6 +520,10 @@ type Dependencies struct {
 	// CatalogItems answers item, season, and episode reads
 	// (*handlers.CatalogResourceHandler).
 	CatalogItems CatalogItemService
+	// ItemCollections answers a title page's "Also in" row
+	// (*handlers.ItemCollections). Nil makes listCatalogItemCollections answer
+	// dependency_unavailable.
+	ItemCollections ItemCollectionService
 	// CatalogVersionsCheck answers the batched versions liveness probe
 	// (*handlers.CatalogResourceHandler). A nil seam makes only
 	// checkCatalogVersions answer dependency_unavailable.

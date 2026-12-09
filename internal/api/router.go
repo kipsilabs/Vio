@@ -3077,6 +3077,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	var sectionHandler *handlers.SectionHandler
 	var libraryCollectionHandler *handlers.LibraryCollectionHandler
 	var libraryCollectionGroupHandler *handlers.LibraryCollectionGroupHandler
+	var itemCollections *handlers.ItemCollections
 	libraryCollectionService := deps.CollectionService
 	if deps.DB != nil {
 		sectionRepo := sections.NewRepository(deps.DB)
@@ -3230,10 +3231,19 @@ func newChiRouter(deps Dependencies) chi.Router {
 			deps.DB,
 		)
 		// Rows of collections show cards built with the same per-viewer rules
-		// the collection lists use.
-		sectionFetcher.CollectionCards = &handlers.CollectionRowCards{
+		// the collection lists use. A title's page reads the same cards for its
+		// "Also in" row.
+		collectionRowCards := &handlers.CollectionRowCards{
 			Library:  libraryCollectionHandler,
 			Personal: collectionHandler,
+		}
+		sectionFetcher.CollectionCards = collectionRowCards
+		itemCollections = &handlers.ItemCollections{Cards: collectionRowCards, Items: itemRepo}
+		if catalogResolver != nil {
+			itemCollections.BoxSets = catalogResolver
+		}
+		if catalogHandler != nil {
+			itemCollections.Browser = catalogHandler
 		}
 		refresher := &catalog.SmartCountRefresher{
 			Pool:     deps.DB,
@@ -3578,6 +3588,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		}
 	}
 	v2deps := v2Dependencies(deps, authMiddleware, viewerAccessMiddleware, actingAdmin, metadataCurationAccess, markerEditAccess, settingsRepo)
+	v2deps.ItemCollections = itemCollections
 	v2deps.CompatConnectInfo = compatConnectInfoHandler
 	// Server identity is public discovery data, so it reads through the raw
 	// settings repo: a SECRET_KEY rotation must not change who the server is.
