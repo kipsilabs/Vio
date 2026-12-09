@@ -3229,6 +3229,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			libraryCollectionRepo,
 			deps.DB,
 		)
+		// Rows of collections show cards built with the same per-viewer rules
+		// the collection lists use.
+		sectionFetcher.CollectionCards = &handlers.CollectionRowCards{
+			Library:  libraryCollectionHandler,
+			Personal: collectionHandler,
+		}
 		refresher := &catalog.SmartCountRefresher{
 			Pool:     deps.DB,
 			Executor: &catalog.QueryExecutor{Pool: deps.DB},

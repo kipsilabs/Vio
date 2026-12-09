@@ -26,6 +26,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -3040,6 +3041,58 @@ func (h *LibraryCollectionHandler) presignURLCtx(ctx context.Context, path strin
 		return h.detailSvc.PresignURL(ctx, path, variant)
 	}
 	return ""
+}
+
+// collectionBackdropWidths are the resized variants stored beside an original
+// collection backdrop, widest first. A collection page shows the widest.
+var collectionBackdropWidths = []int{1280, 300}
+
+// presignBackdropURLCtx resolves a collection backdrop at the widest variant
+// stored for it: a collection page draws it across the full page width, where
+// the card thumbnail would be stretched several times over.
+func (h *LibraryCollectionHandler) presignBackdropURLCtx(ctx context.Context, path string) string {
+	return h.presignArtworkCtx(ctx, path, collectionBackdropPath)
+}
+
+// collectionBackdropPath asks for the wide variant only for a key in a
+// backdrop directory, where it is stored. A backdrop may be any stored
+// artwork reference, such as the collection's own poster key, whose ladder
+// has no rung that wide; those keep the card thumbnail every key has.
+func collectionBackdropPath(path string) string {
+	if artworkkey.ImageTypeOf(path, "") != artworkkey.ImageBackdrop {
+		return cardThumbnailPath(path)
+	}
+	return catalog.BackdropVariantPath(path, "w"+strconv.Itoa(collectionBackdropWidths[0]))
+}
+
+func (h *LibraryCollectionHandler) presignArtworkCtx(ctx context.Context, path string, variantOf func(string) string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "/") {
+		return catalog.ImageURLOrEmpty(path)
+	}
+	if h.ArtworkResolver == nil {
+		return ""
+	}
+	key := variantOf(path)
+	return h.ArtworkResolver.ResolveURLs(ctx, []string{key})[key].URL
+}
+
+// filterCanAccessLibrary is viewerCanAccessLibrary for the viewer filter
+// describes. A filter built from the request (AccessFilterFromContext)
+// carries the scope's library lists, so both answer alike for it.
+func filterCanAccessLibrary(filter catalog.AccessFilter, libraryID int) bool {
+	return libraryInScope(filter.AllowedLibraryIDs, filter.DisabledLibraryIDs, libraryID)
+}
+
+// libraryInScope applies a viewer's library lists: an allow list names every
+// library it may open; without one, every library but the disabled ones.
+func libraryInScope(allowed, disabled []int, libraryID int) bool {
+	if allowed == nil {
+		return !slices.Contains(disabled, libraryID)
+	}
+	return slices.Contains(allowed, libraryID)
 }
 
 func (h *LibraryCollectionHandler) presignGPURLCtx(ctx context.Context, path string) string {
