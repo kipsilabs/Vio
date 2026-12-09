@@ -80,8 +80,8 @@ func TestArtworkRejectsInvalidSignaturesBeforeStorage(t *testing.T) {
 	store := &artworkReadFailure{}
 	h := NewHandler(Dependencies{ArtworkStore: store, ArtworkSigner: signer})
 	valid, _ := signer.Sign("nested/original.rev.webp", time.Now())
-	// A revisioned URL holds for a UTC day plus the TTL.
-	expired, _ := signer.Sign("nested/original.rev.webp", time.Now().Add(-26*time.Hour))
+	// A revisioned URL holds for its 72-hour window plus the TTL.
+	expired, _ := signer.Sign("nested/original.rev.webp", time.Now().Add(-74*time.Hour))
 	traversal, _ := signer.Sign("nested/../original.rev.webp", time.Now())
 	for name, u := range map[string]string{
 		"missing query":     Prefix + "/artwork/nested/original.rev.webp",
