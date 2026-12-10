@@ -579,6 +579,8 @@ func registerAll(reg *Registry) {
 	registerIssues(reg)
 	registerAdminIssues(reg)
 	registerAdminIssueTrackers(reg)
+	registerAdminEpisodeOrder(reg)
+	registerAdminCustomSeasons(reg)
 	registerAdminNotificationPush(reg)
 	registerAdminNotificationDiscord(reg)
 	registerNotificationRelay(reg)

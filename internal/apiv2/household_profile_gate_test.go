@@ -261,6 +261,11 @@ const (
 // with the reason it may keep account scope.
 var householdGateExemptOperations = map[string]string{
 	"createPersonalAPIKey":             exemptAccount,
+	"getAdminEpisodeOrder":             exemptAdminCuration,
+	"setAdminEpisodeOrder":             exemptAdminCuration,
+	"getAdminCustomSeasons":            exemptAdminCuration,
+	"setAdminCustomSeasons":            exemptAdminCuration,
+	"uploadAdminCustomSeasonPoster":    exemptAdminCuration,
 	"applyAdminItemMatch":              exemptAdminCuration,
 	"getAdminItemMatchHints":           exemptAdminCuration,
 	"cancelAdminMetadataTranslation":   exemptAdminCuration,

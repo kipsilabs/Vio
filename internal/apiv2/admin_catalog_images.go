@@ -226,3 +226,24 @@ type CurrentImages struct {
 	LogoURL     string `json:"logo_url,omitempty" doc:"Stored artwork reference (storage key, plugin path, or URL), not a fetchable URL; not validated as a URI"`
 	StillURL    string `json:"still_url,omitempty" doc:"Stored episode title-card reference; absent when the item has no title card; not validated as a URI"`
 }
+
+// readUploadedImage reads an upload form's image part, at most
+// metadata.MaxUploadedImageBytes, and closes it.
+func readUploadedImage(image huma.FormFile) ([]byte, *Problem) {
+	if !image.IsSet {
+		return nil, validationProblem("body.image", codeRequired, detailImageFileRequired)
+	}
+	defer func() { _ = image.Close() }()
+	tooLarge := NewProblem(TypePayloadTooLarge, "The image exceeds 10 MiB.")
+	if image.Size > metadata.MaxUploadedImageBytes {
+		return nil, tooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(image, metadata.MaxUploadedImageBytes+1))
+	if err != nil {
+		return nil, NewProblem(TypeInternalError, "Could not read the image.")
+	}
+	if len(data) > metadata.MaxUploadedImageBytes {
+		return nil, tooLarge
+	}
+	return data, nil
+}

@@ -29,6 +29,15 @@ func (f *fakeAdminItemMetadata) CreateItemMetadataRefresh(_ context.Context, id 
 	f.id, f.mode, f.userID = id, mode, userID
 	return &models.AdminJob{ID: "item-refresh-1", JobType: adminjob.JobTypeItemRefresh, Status: adminjob.StatusQueued, CreatedByUserID: userID, RequestedAt: fixedTime()}, nil
 }
+func (f *fakeAdminItemMetadata) ResolveItemMetadataRefresh(_ context.Context, id string, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error) {
+	f.id, f.mode = id, mode
+	return &adminjob.ItemRefreshRequest{RequestedContentID: id, Mode: mode}, nil
+}
+func (f *fakeAdminItemMetadata) QueueItemMetadataRefresh(_ context.Context, payload *adminjob.ItemRefreshRequest, userID int) (*models.AdminJob, error) {
+	f.calls++
+	f.id, f.userID = payload.RequestedContentID, userID
+	return &models.AdminJob{ID: "item-refresh-1", JobType: adminjob.JobTypeItemRefresh, Status: adminjob.StatusQueued, CreatedByUserID: userID, RequestedAt: fixedTime()}, nil
+}
 func (f *fakeAdminItemMetadata) UpdateCatalogItemMetadata(_ context.Context, id string, req handlers.UpdateItemMetadataRequest, cleared []string) (*catalogsvc.ItemDetail, error) {
 	f.calls++
 	f.id, f.update, f.clear = id, req, cleared

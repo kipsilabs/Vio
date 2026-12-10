@@ -551,6 +551,15 @@ type Dependencies struct {
 	Issues IssueService
 	// IssueTrackers manages issue tracker connections (internal/issues).
 	IssueTrackers IssueTrackerService
+	// AdminEpisodeOrders reads and saves a series' episode order
+	// (metadata.MetadataService).
+	AdminEpisodeOrders AdminEpisodeOrderService
+	// AdminCustomSeasons arranges a series' seasons
+	// (metadata.MetadataService).
+	AdminCustomSeasons AdminCustomSeasonsService
+	// AdminImagePresigner signs stored images for admin reads
+	// (*catalog.DetailService).
+	AdminImagePresigner AdminImagePresigner
 	// LiteraryWorks answers literary works (*handlers.LiteraryWorkHandler).
 	LiteraryWorks LiteraryWorkService
 	// BoxSets answers box set search and detail (*handlers.CatalogHandler).
