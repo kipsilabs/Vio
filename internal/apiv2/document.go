@@ -576,6 +576,7 @@ func registerAll(reg *Registry) {
 	registerExternalSignIn(reg)
 	registerNotificationInbox(reg)
 	registerNotificationSeries(reg)
+	registerIssues(reg)
 	registerAdminNotificationPush(reg)
 	registerAdminNotificationDiscord(reg)
 	registerNotificationRelay(reg)
