@@ -13287,6 +13287,8 @@ func (h *PlaybackHandler) freezeExecutableRecipeV3(_ context.Context, file *mode
 		recipe.SourceVideoCodec = sourceMetadata.VideoCodec
 		recipe.SourceVideoProfile = sourceMetadata.VideoProfile
 		recipe.SourceVideoBitDepth = sourceMetadata.VideoBitDepth
+		recipe.SourceVideoWidth = sourceMetadata.VideoWidth
+		recipe.SourceVideoHeight = sourceMetadata.VideoHeight
 		recipe.SoftwareVideoDecode = sourceMetadata.SoftwareVideoDecode
 		if result.Plan != nil && result.Plan.EffectiveRecipe.SoftwareVideoDecode {
 			// The plan, not the source facts, is authoritative for a reactive
