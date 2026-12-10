@@ -409,3 +409,15 @@ func previewIDs(v ItemCollectionsView) []string {
 	}
 	return ids
 }
+
+// episodeCardContextOf renders the series and numbers an episode card
+// carries, "<series id> <series title> S<season>E<episode>".
+func episodeCardContextOf(c CollectionItemView) string {
+	num := func(n *int) string {
+		if n == nil {
+			return "?"
+		}
+		return strconv.Itoa(*n)
+	}
+	return c.SeriesID + " " + c.SeriesTitle + " S" + num(c.SeasonNumber) + "E" + num(c.EpisodeNumber)
+}
