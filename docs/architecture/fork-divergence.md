@@ -486,3 +486,38 @@ Deferred with E2b/E2 parity: `#5842`'s Jellyfin collection listing and Play all
 order. `internal/jellycompat` still has no `RatingSources` dependency, so its
 `EffectiveCollectionSort` and smart-member readers keep the pre-port shape until
 the handler parity pass.
+
+## E4 adoption slices
+
+E4 replaces the deferred playback engine. It ships as mergeable slices, each
+one pull request off `edge`, each validated by the FULL playback matrix
+(`--full --cells all`) against its branch image before merge. A slice that
+regresses after merge is reverted on GitHub, re-gated, and the next slice
+continues from the reverted edge.
+
+Order and boundary:
+
+1. E4.1 session and history schema: adopt upstream's session/history store and
+   its migrations, and port the fork's virtual session fields onto them. The
+   rest of E4 builds on this schema.
+2. E4.2 start-ready pipeline: replace `transcode_startup.go`,
+   `prepare_file.go` and `prepare_progress.go` with upstream's contract, and
+   re-derive the fork's readiness and hardware-fallback tests on it.
+3. E4.3 admin insights and playback history: #5279, #5321 and #5301 on the
+   E4.1 store, with their `/api/v2` surfaces and admin views.
+4. E4.4 copy groups and TrueHD remux: the copy-group assembler
+   (`copy_fmp4.go`, `copy_group_assembler.go`), the fork's seek-anchor
+   behaviour re-derived on it, then #5502.
+5. E4.5 candidate-list planner: #3946/#3948, retiring the fork's
+   `plan_v3.go` planner once the slices above are in.
+
+Decisions:
+
+- The fork's V3 planner, virtual playback dispatch and relay, MULTi audio
+  selection and subtitle-font extraction stay until the slice that touches
+  them, and that slice re-derives their tests on the adopted code. No slice
+  deletes one of those behaviours without a replacement test.
+- Slices merge on a green gate, not on a schedule; a merge that regresses is
+  reverted, not patched forward in place.
+- The full matrix runs on every slice, including E4.3: its session/history
+  reads sit on the same store the playback paths write.
