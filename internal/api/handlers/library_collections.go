@@ -84,8 +84,11 @@ type LibraryCollectionHandler struct {
 	// hand-picked and imported personal collections opted into a library
 	// tab and remembers the counts between reads; nil counts on every read.
 	PersonalMemberCounts *catalog.PersonalCollectionMemberCounts
-	itemCollectionIndex  itemCollectionIndex
-	ArtworkRepair        ArtworkRepairEnqueuer
+	// EpisodeRepo gives episode cards their series and numbers; nil leaves
+	// them out.
+	EpisodeRepo         *catalog.EpisodeRepository
+	itemCollectionIndex itemCollectionIndex
+	ArtworkRepair       ArtworkRepairEnqueuer
 }
 
 var errLibraryCollectionInUse = catalog.ErrLibraryCollectionInUse
@@ -2752,6 +2755,21 @@ func (e smartCollectionQueryError) Unwrap() error {
 
 func (h *LibraryCollectionHandler) toItemListResponse(r *http.Request, item *models.MediaItem) itemListResponse {
 	return h.itemListResponseOf(r.Context(), item)
+}
+
+// itemListResponsesOf renders the cards of items in order, looking up the
+// series and numbers of the episodes among them in one query.
+func (h *LibraryCollectionHandler) itemListResponsesOf(ctx context.Context, items []*models.MediaItem) []itemListResponse {
+	episodes := listEpisodeCardMetadata(ctx, h.EpisodeRepo, items)
+	out := make([]itemListResponse, 0, len(items))
+	for _, item := range items {
+		resp := h.itemListResponseOf(ctx, item)
+		if meta, ok := episodes[item.ContentID]; ok {
+			setEpisodeCardIdentity(&resp, meta)
+		}
+		out = append(out, resp)
+	}
+	return out
 }
 
 func (h *LibraryCollectionHandler) itemListResponseOf(ctx context.Context, item *models.MediaItem) itemListResponse {

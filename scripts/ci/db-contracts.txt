@@ -1187,6 +1187,10 @@
 # Server collections show a restricted viewer only the members it can open, and
 # leave out a collection whose members it can open none of (#2828).
 ./internal/api/handlers TestServerCollectionCountsFollowTheViewerDB
+./internal/api/handlers TestItemCollectionsDB
+./internal/api/handlers TestItemCollectionsPreviewDB
+./internal/api/handlers TestItemCollectionsPreviewLibraryDB
+./internal/api/handlers TestLibraryCollectionEpisodeCardsNameTheirSeriesDB
 ./internal/sections TestRowOfCollectionsReferencesItsCollectionsPostgres
 
 # A scan that adds or removes titles refreshes the stored counts of the smart

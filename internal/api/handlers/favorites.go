@@ -1164,11 +1164,14 @@ func resolveItemsByIDs(h *PersonalDataHandler, ctx context.Context, viewer Perso
 					}
 					parent := parentByID[ep.SeriesID]
 					resp := itemListResponse{
-						ContentID:  ep.ContentID,
-						Type:       "episode",
-						Title:      ep.DisplayTitle(),
-						RatingIMDB: ep.RatingIMDB,
-						Overview:   ep.Overview,
+						ContentID:     ep.ContentID,
+						Type:          itemTypeEpisode,
+						Title:         ep.DisplayTitle(),
+						SeriesID:      ep.SeriesID,
+						SeasonNumber:  new(ep.SeasonNumber),
+						EpisodeNumber: new(ep.EpisodeNumber),
+						RatingIMDB:    ep.RatingIMDB,
+						Overview:      ep.Overview,
 					}
 					// Use episode still as backdrop, fall back to parent series images.
 					if ep.StillPath != "" {
