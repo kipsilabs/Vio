@@ -1646,6 +1646,9 @@
 ./internal/plugins TestNotifyPluginUpdateSkipsAPluginUninstalledMeanwhileDB
 ./internal/plugins TestUpdateToAvailableVersionRefusesAnOfferWhoseRepositoryGoesMeanwhileDB
 ./internal/scanner TestScanFolderAudiobookReportsFailuresAndProtectedFilesDB
+# A scan stores each audiobook part's precise duration, audio details and
+# chapter end, and re-probes rows recorded before them.
+./internal/scanner TestAudiobookScanStoresFileDetailsDB
 ./internal/scanner TestScanFolderBookLibrariesReportCatalogChangesDB
 ./internal/scanner TestScanFolderCountsPodcastEpisodes
 ./internal/backup TestScrubKeepsTheBorrowChoiceWithItsServerDB

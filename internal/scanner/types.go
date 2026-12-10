@@ -73,6 +73,12 @@ type ProbeData struct {
 	// compares it with the catalog row's declared file size to detect a
 	// provider serving a different release under the row's URL.
 	FormatSize int64
+	// PreciseDuration is the fractional length in seconds of an audio-only
+	// file (0 otherwise), the value Duration truncates.
+	PreciseDuration float64
+	// AudioDetails is what the probe read about an audio-only file beyond
+	// the flat fields; nil for a file with a video stream.
+	AudioDetails *models.AudioFileDetails
 }
 
 // VideoTrackInfo describes a probed video track.

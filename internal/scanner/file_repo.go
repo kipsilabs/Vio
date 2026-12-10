@@ -90,7 +90,7 @@ const fileColumns = `id, content_id, episode_id, extra_id, season_number, episod
 	base_title, base_year, base_type, identity_confidence, identity_json,
 	file_path, file_size, file_modified_at, file_hash,
 	codec_video, codec_audio, resolution, audio_channels, hdr, container,
-	duration, bitrate, video_tracks, audio_tracks, subtitle_tracks, external_subtitles, chapters, marker_thumbnails,
+	duration, precise_duration, audio_details, bitrate, video_tracks, audio_tracks, subtitle_tracks, external_subtitles, chapters, marker_thumbnails,
 	chapter_thumbnail_retry_after, chapter_thumbnail_failure_count, chapter_thumbnail_last_error,
 	intro_start, intro_end, credits_start, credits_end, recap_start, recap_end, preview_start, preview_end, marker_segments, markers_source, markers_confidence,
 	intro_markers_source, intro_markers_provider, intro_markers_confidence, intro_markers_algorithm, intro_markers_detected_at,
@@ -125,7 +125,7 @@ const mfFileColumns = `mf.id, mf.content_id, mf.episode_id, mf.extra_id, mf.seas
 	mf.base_title, mf.base_year, mf.base_type, mf.identity_confidence, mf.identity_json,
 	mf.file_path, mf.file_size, mf.file_modified_at, mf.file_hash,
 	mf.codec_video, mf.codec_audio, mf.resolution, mf.audio_channels, mf.hdr, mf.container,
-	mf.duration, mf.bitrate, mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.chapters, mf.marker_thumbnails,
+	mf.duration, mf.precise_duration, mf.audio_details, mf.bitrate, mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.chapters, mf.marker_thumbnails,
 	mf.chapter_thumbnail_retry_after, mf.chapter_thumbnail_failure_count, mf.chapter_thumbnail_last_error,
 	mf.intro_start, mf.intro_end, mf.credits_start, mf.credits_end, mf.recap_start, mf.recap_end, mf.preview_start, mf.preview_end, mf.marker_segments, mf.markers_source, mf.markers_confidence,
 	mf.intro_markers_source, mf.intro_markers_provider, mf.intro_markers_confidence, mf.intro_markers_algorithm, mf.intro_markers_detected_at,
@@ -169,6 +169,8 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 	var audioChannels *int
 	var hdr *bool
 	var duration, bitrate *int
+	var preciseDuration *float64
+	var audioDetailsJSON []byte
 	var chapterThumbnailFailureCount *int
 	var markersConfidence, introMarkersConfidence, creditsMarkersConfidence *float64
 	var recapMarkersConfidence, previewMarkersConfidence *float64
@@ -217,6 +219,8 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 		&hdr,
 		&container,
 		&duration,
+		&preciseDuration,
+		&audioDetailsJSON,
 		&bitrate,
 		&videoTracksJSON,
 		&audioTracksJSON,
@@ -400,6 +404,15 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 	if duration != nil {
 		f.Duration = *duration
 	}
+	if preciseDuration != nil {
+		f.PreciseDuration = *preciseDuration
+	}
+	if len(audioDetailsJSON) > 0 {
+		f.AudioDetails = &models.AudioFileDetails{}
+		if err := json.Unmarshal(audioDetailsJSON, f.AudioDetails); err != nil {
+			return nil, fmt.Errorf("unmarshaling audio_details: %w", err)
+		}
+	}
 	if bitrate != nil {
 		f.Bitrate = *bitrate
 	}
@@ -549,6 +562,8 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 		var audioChannels *int
 		var hdr *bool
 		var duration, bitrate *int
+		var preciseDuration *float64
+		var audioDetailsJSON []byte
 		var chapterThumbnailFailureCount *int
 		var markersConfidence, introMarkersConfidence, creditsMarkersConfidence *float64
 		var recapMarkersConfidence, previewMarkersConfidence *float64
@@ -597,6 +612,8 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 			&hdr,
 			&container,
 			&duration,
+			&preciseDuration,
+			&audioDetailsJSON,
 			&bitrate,
 			&videoTracksJSON,
 			&audioTracksJSON,
@@ -745,6 +762,15 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 		}
 		if duration != nil {
 			f.Duration = *duration
+		}
+		if preciseDuration != nil {
+			f.PreciseDuration = *preciseDuration
+		}
+		if len(audioDetailsJSON) > 0 {
+			f.AudioDetails = &models.AudioFileDetails{}
+			if err := json.Unmarshal(audioDetailsJSON, f.AudioDetails); err != nil {
+				return nil, fmt.Errorf("unmarshaling audio_details: %w", err)
+			}
 		}
 		if bitrate != nil {
 			f.Bitrate = *bitrate
@@ -1133,6 +1159,10 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 	if err != nil {
 		return nil, fmt.Errorf("marshaling chapters: %w", err)
 	}
+	audioDetailsJSON, err := serializeJSONB(mf.AudioDetails)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling audio_details: %w", err)
+	}
 
 	// Convert empty strings to nil for nullable text columns.
 	var contentID *string
@@ -1170,7 +1200,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		presentation_kind, presentation_group_key, presentation_part_index, presentation_part_total,
 		multi_episode_start, multi_episode_end,
 		probe_source, probe_updated_at, probe_failed_at, probe_version, missing_since,
-		first_seen_scan_run_id, virtual_owner_installation_id
+		first_seen_scan_run_id, virtual_owner_installation_id,
+		precise_duration, audio_details
 	) VALUES (
 		$1, $2, $3, $4, $5,
 		$6, $7, $8, $9, $10,
@@ -1182,7 +1213,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		$39, $40, $41, $42, $43, $44,
 		$45, $46, $47, $48,
 		$49, $50,
-		$51, $52, $53, $54, $55, $56, $57
+		$51, $52, $53, $54, $55, $56, $57,
+		$58, $59
 	)
 	ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO UPDATE SET
 		content_id = CASE
@@ -1222,6 +1254,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		hdr = EXCLUDED.hdr,
 		container = EXCLUDED.container,
 		duration = EXCLUDED.duration,
+		precise_duration = EXCLUDED.precise_duration,
+		audio_details = EXCLUDED.audio_details,
 		bitrate = EXCLUDED.bitrate,
 		video_tracks = EXCLUDED.video_tracks,
 		audio_tracks = EXCLUDED.audio_tracks,
@@ -1345,6 +1379,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		mf.MissingSince,
 		nilIfEmpty(scanbatch.RunID(ctx)),
 		virtualOwnerInstallationValue(mf),
+		nilIfZeroFloat(mf.PreciseDuration),
+		audioDetailsJSON,
 	)
 	if _, ok := queryer.(*fileUpsertCapture); ok {
 		return nil, nil
@@ -6599,6 +6635,15 @@ func nilIfEmpty(s string) *string {
 }
 
 // nilIfZero returns nil if the int is zero, otherwise a pointer to it.
+// nilIfZeroFloat returns nil for a zero or non-positive value, otherwise a
+// pointer to it.
+func nilIfZeroFloat(n float64) *float64 {
+	if n <= 0 {
+		return nil
+	}
+	return &n
+}
+
 func nilIfZero(n int) *int {
 	if n == 0 {
 		return nil
