@@ -2119,7 +2119,7 @@ func appendVideoToolboxRateControl(args []string, opts TranscodeOpts) []string {
 func appendVideoFilterArgs(args []string, opts TranscodeOpts) []string {
 	start := len(args)
 	if opts.ToneMapMode != "" {
-		return appendToneMapFilterArgs(args, opts)
+		return pinNVENCOutputSize(appendToneMapFilterArgs(args, opts), start, opts)
 	}
 	switch {
 	case bitmapBurnInActive(opts):
@@ -2143,7 +2143,7 @@ func appendVideoFilterArgs(args []string, opts TranscodeOpts) []string {
 			args = append(args, "-vf", scale)
 		}
 	}
-	return appendSDRDeinterlaceFilter(args, start, opts)
+	return pinNVENCOutputSize(appendSDRDeinterlaceFilter(args, start, opts), start, opts)
 }
 
 // appendToneMapFilterArgs selects the subtitle-aware or scale-only tone-map
