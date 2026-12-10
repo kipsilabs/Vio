@@ -553,3 +553,18 @@ Decision: E4.1 lands as one coordinated branch that adopts upstream's session
 store and lifecycle, re-derives the fork's virtual-session fields, probes and
 replacement tests on it, and keeps the virtual playback dispatch and relay
 wired throughout. It is gated by the full matrix like every other slice.
+
+Status after starting that branch: upstream's `session.go` carries none of the
+fork's virtual-session state. The fork-only surface is 41 methods plus the
+`VirtualSource*` fields and the armed-probe bookkeeping — the virtual source
+binding, probe pending/outcome/verified-inventory transitions, replacement
+arming, auto-fallback and the binding-scoped row updates. Copying upstream's
+session over the fork's leaves the virtual handlers and their tests without
+their methods, so the port is a re-derivation, not a merge.
+
+Choice: the session engine replacement stays parked as its own project; the
+lane keeps adopting portable E4 pieces onto the fork engine (the shared
+manifest writer, the recipe source fields, the NVENC pin, the download
+source fields all landed this way). A later pass that replaces the engine
+must bring the 41 virtual methods and their tests with it, and is gated by
+the full matrix before it merges.
