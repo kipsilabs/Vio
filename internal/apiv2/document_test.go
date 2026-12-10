@@ -451,6 +451,7 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 		"deleteIssueTrackerConnection", "testIssueTrackerConnection",
 		"getAdminEpisodeOrder", "setAdminEpisodeOrder", "getAdminCustomSeasons",
 		"setAdminCustomSeasons", "uploadAdminCustomSeasonPoster",
+		"listMyMDBListLists",
 		"listCatalogItemCollections",
 		"listLibraryMetadataTranslationJobs", "listNotInterested", "listNotificationSeries", "listSeasonalThemes",
 		"markNotInterested", "muteNotificationSeries", "queryCatalogLetters", "resetAdminRecommendationEmbeddings",

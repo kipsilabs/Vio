@@ -577,6 +577,7 @@ func registerAll(reg *Registry) {
 	registerNotificationInbox(reg)
 	registerNotificationSeries(reg)
 	registerIssues(reg)
+	registerMyMDBListLists(reg)
 	registerAdminIssues(reg)
 	registerAdminIssueTrackers(reg)
 	registerAdminEpisodeOrder(reg)
