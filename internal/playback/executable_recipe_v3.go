@@ -29,11 +29,17 @@ type ExecutableRecipeV3 struct {
 	// SourceFrameRate and SourceHeight keep a rebuilt transcode's GOP aligned
 	// with the real source cadence and let the filter chain detect a no-op
 	// scale. Zero is the historical 30 fps / unknown-height behavior.
-	SourceFrameRate             float64                `json:"source_frame_rate,omitempty"`
-	SourceHeight                int                    `json:"source_height,omitempty"`
-	SourceVideoCodec            string                 `json:"source_video_codec,omitempty"`
-	SourceVideoProfile          string                 `json:"source_video_profile,omitempty"`
-	SourceVideoBitDepth         int                    `json:"source_video_bit_depth,omitempty"`
+	SourceFrameRate     float64 `json:"source_frame_rate,omitempty"`
+	SourceHeight        int     `json:"source_height,omitempty"`
+	SourceVideoCodec    string  `json:"source_video_codec,omitempty"`
+	SourceVideoProfile  string  `json:"source_video_profile,omitempty"`
+	SourceVideoBitDepth int     `json:"source_video_bit_depth,omitempty"`
+	// SourceVideoWidth and SourceVideoHeight are the catalog's coded size.
+	// They freeze the source facts a rebuilt transcode needs to pin a
+	// hardware encoder's output size, so an initial execution and a thawed
+	// re-execution of one session build the same FFmpeg graph.
+	SourceVideoWidth            int                    `json:"source_video_width,omitempty"`
+	SourceVideoHeight           int                    `json:"source_video_height,omitempty"`
 	SourceAudioChannels         int                    `json:"source_audio_channels,omitempty"`
 	SoftwareVideoDecode         bool                   `json:"software_video_decode,omitempty"`
 	SourceDurationSeconds       float64                `json:"source_duration_seconds,omitempty"`
@@ -105,6 +111,8 @@ func FreezeExecutableRecipeV3(result PlannerResultV3) ExecutableRecipeV3 {
 		SourceVideoCodec:              sourceMetadata.VideoCodec,
 		SourceVideoProfile:            sourceMetadata.VideoProfile,
 		SourceVideoBitDepth:           sourceMetadata.VideoBitDepth,
+		SourceVideoWidth:              sourceMetadata.VideoWidth,
+		SourceVideoHeight:             sourceMetadata.VideoHeight,
 		SourceAudioChannels:           result.SourceAudioChannels,
 		SoftwareVideoDecode:           sourceMetadata.SoftwareVideoDecode,
 		SourceDurationSeconds:         sourceMetadata.DurationSeconds,
@@ -228,6 +236,8 @@ func (r ExecutableRecipeV3) PlannerResult(plan *PlanV3) PlannerResultV3 {
 			VideoCodec:                 r.SourceVideoCodec,
 			VideoProfile:               r.SourceVideoProfile,
 			VideoBitDepth:              r.SourceVideoBitDepth,
+			VideoWidth:                 r.SourceVideoWidth,
+			VideoHeight:                r.SourceVideoHeight,
 			SoftwareVideoDecode:        r.SoftwareVideoDecode,
 			DurationSeconds:            r.SourceDurationSeconds,
 			ToneMapSourceKind:          r.ToneMapSourceKind,
