@@ -7,13 +7,21 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
-func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID string, mode adminjob.ItemRefreshMode, userID int) (*models.AdminJob, error) {
+// ResolveItemMetadataRefresh works out what an item metadata refresh of
+// contentID in mode would scan and refresh, without queueing it. A caller
+// that stores something before queueing resolves first, so a refresh that
+// cannot run fails before anything is stored. A reset of one season or
+// episode of a series with its own episode order answers
+// metadata.ErrResetReorderedChild.
+func (h *AdminHandler) ResolveItemMetadataRefresh(ctx context.Context, contentID string, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error) {
 	if h == nil || h.JobRepo == nil || h.ItemRefreshResolver == nil {
 		return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Item refresh jobs are not configured")
 	}
@@ -23,7 +31,9 @@ func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID 
 	if mode == "" {
 		mode = adminjob.ItemRefreshModeQuick
 	}
-	if mode != adminjob.ItemRefreshModeQuick && mode != adminjob.ItemRefreshModeComplete {
+	switch mode {
+	case adminjob.ItemRefreshModeQuick, adminjob.ItemRefreshModeComplete, adminjob.ItemRefreshModeReset:
+	default:
 		return nil, apiError(http.StatusBadRequest, "bad_request", "Invalid refresh mode")
 	}
 	payload, err := h.ItemRefreshResolver.ResolveWithMode(ctx, contentID, mode)
@@ -37,8 +47,26 @@ func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID 
 			}
 			return nil, apiError(scopeErr.StatusCode, code, scopeErr.Message)
 		}
+		if errors.Is(err, metadata.ErrResetReorderedChild) {
+			return nil, err
+		}
 		slog.ErrorContext(ctx, "admin: resolve item refresh scope failed", "component", "api", "content_id", contentID, "error", err)
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to resolve item refresh scope")
+	}
+	return payload, nil
+}
+
+// QueueItemMetadataRefresh queues the refresh ResolveItemMetadataRefresh
+// resolved, as userID.
+func (h *AdminHandler) QueueItemMetadataRefresh(ctx context.Context, payload *adminjob.ItemRefreshRequest, userID int) (*models.AdminJob, error) {
+	if h == nil || h.JobRepo == nil {
+		return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Item refresh jobs are not configured")
+	}
+	contentID := payload.RequestedContentID
+	// The job runs later, possibly on another node, so the curator's scope
+	// travels in its payload rather than on this request's context.
+	if scope, ok := access.MetadataCurationScopeFrom(ctx); ok {
+		payload.CurationScope = &scope
 	}
 
 	job, err := h.JobRepo.Create(ctx, adminjob.CreateJobInput{
@@ -60,6 +88,16 @@ func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID 
 
 // UpdateCatalogItemMetadata applies req's set fields and NULLs the fields
 // named in cleared (see catalog.ClearableMetadataFields).
+// CreateItemMetadataRefresh resolves and queues an item metadata refresh in
+// one call, for the routes that do not store anything first.
+func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID string, mode adminjob.ItemRefreshMode, userID int) (*models.AdminJob, error) {
+	payload, err := h.ResolveItemMetadataRefresh(ctx, contentID, mode)
+	if err != nil {
+		return nil, err
+	}
+	return h.QueueItemMetadataRefresh(ctx, payload, userID)
+}
+
 func (h *AdminHandler) UpdateCatalogItemMetadata(ctx context.Context, contentID string, req UpdateItemMetadataRequest, cleared []string) (*catalog.ItemDetail, error) {
 	if h == nil || h.DetailSvc == nil {
 		return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Catalog metadata is not configured")
