@@ -521,3 +521,20 @@ Decisions:
   reverted, not patched forward in place.
 - The full matrix runs on every slice, including E4.3: its session/history
   reads sit on the same store the playback paths write.
+
+### E4.1 scoping decision
+
+The session/history schema E4.1 depends on is already in the fork; every
+upstream migration for playback sessions, admin history, analytics and daily
+metrics exists here. The slice is therefore the session code alone.
+
+A file-drop port is not viable: upstream's `past_end_segment.go`,
+`stream_end_recorder.go`, `keyframes/hevc.go` and the segment helpers compile
+only against upstream's session internals (session `streamEnd`, the fMP4 box
+helpers, the keyframe index fields). `paused_timeout.go` is the one file that
+compiles alone, and it is inert without the rest of that session.
+
+Decision: E4.1 lands as one coordinated branch that adopts upstream's session
+store and lifecycle, re-derives the fork's virtual-session fields, probes and
+replacement tests on it, and keeps the virtual playback dispatch and relay
+wired throughout. It is gated by the full matrix like every other slice.
