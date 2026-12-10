@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // narratorSuffixRE matches a trailing "read by X" / "(Read by X)" /
@@ -102,13 +103,15 @@ type parsedAudiobook struct {
 // For single-file .m4b audiobooks there is exactly one entry; for
 // multi-file folders (Task 7) there is one per file.
 type parsedAudiobookFile struct {
-	Path          string
-	Chapters      []ChapterInfo
-	Duration      int    // seconds
-	Bitrate       int    // kbps
-	CodecAudio    string // aac, mp3, opus, flac
-	Container     string // m4b, mp3, mka, ...
-	AudioChannels int
+	Path            string
+	Chapters        []ChapterInfo
+	Duration        int                      // seconds
+	PreciseDuration float64                  // fractional seconds, from the probe
+	AudioDetails    *models.AudioFileDetails // per-file audio details, from the probe
+	Bitrate         int                      // kbps
+	CodecAudio      string                   // aac, mp3, opus, flac
+	Container       string                   // m4b, mp3, mka, ...
+	AudioChannels   int
 	// Size and ModifiedAt are captured before probing so the persisted row
 	// can be checked against them after the probe: a file replaced mid-scan
 	// must not store old probe facts under the new file's identity.
@@ -173,7 +176,7 @@ func parseAudiobookParts(ctx context.Context, ffprobePath, folderPath string, au
 			book.UnreadableParts = append(book.UnreadableParts, path)
 			continue
 		}
-		probed, err := ProbeFile(ctx, ffprobePath, path)
+		probed, err := ProbeAudioFile(ctx, ffprobePath, path)
 		if err != nil {
 			if !IsProbeRejection(ctx, path, err) {
 				return nil, fmt.Errorf("probe audiobook file %s: %w", path, err)
@@ -187,15 +190,17 @@ func parseAudiobookParts(ctx context.Context, ffprobePath, folderPath string, au
 		parts = append(parts, probedAudiobookPart{
 			tags: probed.FormatTags,
 			file: parsedAudiobookFile{
-				Path:          path,
-				Chapters:      probed.Chapters,
-				Duration:      probed.Duration,
-				Bitrate:       probed.Bitrate,
-				CodecAudio:    probed.CodecAudio,
-				Container:     probed.Container,
-				AudioChannels: probed.AudioChannels,
-				Size:          size,
-				ModifiedAt:    modTime,
+				Path:            path,
+				Chapters:        probed.Chapters,
+				Duration:        probed.Duration,
+				PreciseDuration: probed.PreciseDuration,
+				AudioDetails:    probed.AudioDetails,
+				Bitrate:         probed.Bitrate,
+				CodecAudio:      probed.CodecAudio,
+				Container:       probed.Container,
+				AudioChannels:   probed.AudioChannels,
+				Size:            size,
+				ModifiedAt:      modTime,
 			},
 		})
 	}
@@ -253,11 +258,15 @@ func parseAudiobookParts(ctx context.Context, ffprobePath, folderPath string, au
 		file := p.file
 		if len(audioFiles) > 1 && len(file.Chapters) == 0 {
 			stem := strings.TrimSuffix(filepath.Base(file.Path), filepath.Ext(file.Path))
+			end := float64(file.Duration)
+			if file.PreciseDuration > 0 {
+				end = file.PreciseDuration
+			}
 			file.Chapters = []ChapterInfo{{
 				Index:        i,
 				Title:        fspath.Display(stem),
 				StartSeconds: 0,
-				EndSeconds:   float64(file.Duration),
+				EndSeconds:   end,
 			}}
 		}
 		book.Files[i] = file

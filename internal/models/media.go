@@ -102,6 +102,8 @@ type MediaFile struct {
 	HDR                          bool
 	Container                    string             // mkv, mp4
 	Duration                     int                // seconds
+	PreciseDuration              float64            // fractional seconds (precise_duration); 0 when not recorded
+	AudioDetails                 *AudioFileDetails  // audio-only probe details (audio_details); nil when not recorded
 	Bitrate                      int                // kbps
 	VideoTracks                  []VideoTrack       // JSONB
 	AudioTracks                  []AudioTrack       // JSONB
@@ -315,13 +317,20 @@ type AudioOnlyProbeFacts struct {
 	HasNonImageVideoTracks bool
 }
 
-func isImageVideoCodec(codec string) bool {
+// IsImageVideoCodec reports whether codec names a still-image stream that
+// audio containers embed for cover or chapter artwork.
+func IsImageVideoCodec(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case mediaCodecMJPEG, "jpeg", "png", "webp", "gif", "bmp":
 		return true
 	default:
 		return false
 	}
+}
+
+// IsAudioBaseType reports whether baseType names a known audio media kind.
+func IsAudioBaseType(baseType string) bool {
+	return baseType == mediaBaseTypeAudiobook || baseType == mediaBaseTypePodcast
 }
 
 // HasLegacyAttachedPictureVideo reports the stale shape in which every video
@@ -333,12 +342,12 @@ func (f AudioOnlyProbeFacts) HasLegacyAttachedPictureVideo() bool {
 		return false
 	}
 	if !f.HasVideoTracks {
-		return isImageVideoCodec(f.CodecVideo)
+		return IsImageVideoCodec(f.CodecVideo)
 	}
 	if f.HasNonImageVideoTracks {
 		return false
 	}
-	return strings.TrimSpace(f.CodecVideo) == "" || isImageVideoCodec(f.CodecVideo)
+	return strings.TrimSpace(f.CodecVideo) == "" || IsImageVideoCodec(f.CodecVideo)
 }
 
 // IsAudioOnly reports whether these facts contain positive evidence for known
@@ -362,7 +371,7 @@ func (f *MediaFile) AudioOnlyProbeFacts() AudioOnlyProbeFacts {
 		HasAudioTracks: len(f.AudioTracks) > 0,
 	}
 	for _, track := range f.VideoTracks {
-		if !isImageVideoCodec(track.Codec) {
+		if !IsImageVideoCodec(track.Codec) {
 			facts.HasNonImageVideoTracks = true
 			break
 		}
