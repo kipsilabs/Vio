@@ -511,6 +511,14 @@ Order and boundary:
 5. E4.5 candidate-list planner: #3946/#3948, retiring the fork's
    `plan_v3.go` planner once the slices above are in.
 
+Note on the NVENC output-size pin (tried, reverted as #583): the upstream
+helper pins a CUDA decoded graph's output size only when the source video
+facts are known, and the fork's frozen recipe does not carry those facts, so
+the initial execution and the thawed re-execution of one session diverged
+(`TestNVENCSDRBaseInitialAndThawedRecipeUseIdenticalFFmpegArgs`). The pin
+returns with the recipe-metadata part of E4.2, after the frozen recipe carries
+the source width, height and decode choice; until then it stays out.
+
 Decisions:
 
 - The fork's V3 planner, virtual playback dispatch and relay, MULTi audio
