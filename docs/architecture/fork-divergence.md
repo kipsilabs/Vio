@@ -519,6 +519,13 @@ the initial execution and the thawed re-execution of one session diverged
 returns with the recipe-metadata part of E4.2, after the frozen recipe carries
 the source width, height and decode choice; until then it stays out.
 
+Other upstream playback files were checked for a portable slice and stay out:
+`transport_generation.go` duplicates the fork's `sgen` segment-generation
+fencing, which already answers a stale playlist request; `past_end_segment.go`,
+`stream_end_recorder.go`, `segment_recovery.go` and `keyframes/hevc.go` compile
+only against upstream's session internals. The portable pieces that did land
+are the shared manifest writer and the NVENC pin with its recipe fields.
+
 Decisions:
 
 - The fork's V3 planner, virtual playback dispatch and relay, MULTi audio
