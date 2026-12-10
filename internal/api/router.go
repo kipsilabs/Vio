@@ -49,6 +49,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/intromarkers"
 	"github.com/Silo-Server/silo-server/internal/invitations"
+	"github.com/Silo-Server/silo-server/internal/issues"
 	"github.com/Silo-Server/silo-server/internal/keptsub"
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
 	"github.com/Silo-Server/silo-server/internal/literaryworks"
@@ -3615,6 +3616,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if deps.OpsLogRepo != nil {
 		v2deps.AdminOperationalLogs = deps.OpsLogRepo
+	}
+	if deps.DB != nil && itemRepo != nil {
+		// Reported issues read through the catalog's access filter. Playback
+		// context needs a session snapshot the fork does not wire yet.
+		v2deps.Issues = issues.NewService(issues.NewStore(deps.DB), itemRepo, nil)
 	}
 	if deps.ActivityLogRepo != nil {
 		v2deps.AdminAuditLogs = deps.ActivityLogRepo

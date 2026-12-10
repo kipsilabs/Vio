@@ -442,6 +442,8 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 		"drainAdminNode", "getAdminAICapabilities", "getAdminChatGPTConnection", "getAdminJob",
 		"getAdminNodeCapabilities", "getHomeCapabilities", "getLibraryJob", "getNotInterested",
 		"getNotInterestedCapability", "getProgressCapabilities", "ignoreUnmatchedItem", "listAdminChatGPTModels",
+		"listIssueReports", "createIssueReport", "getIssueStatus", "withdrawIssueReport",
+		"getIssueReport", "addIssueReportComment", "reopenIssueReport", "resolveIssueReport",
 		"listCatalogItemCollections",
 		"listLibraryMetadataTranslationJobs", "listNotInterested", "listNotificationSeries", "listSeasonalThemes",
 		"markNotInterested", "muteNotificationSeries", "queryCatalogLetters", "resetAdminRecommendationEmbeddings",

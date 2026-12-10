@@ -547,6 +547,8 @@ type Dependencies struct {
 	// People answers person search, detail, and refresh
 	// (*handlers.PeopleHandler).
 	People PeopleService
+	// Issues is reported issues (internal/issues).
+	Issues IssueService
 	// LiteraryWorks answers literary works (*handlers.LiteraryWorkHandler).
 	LiteraryWorks LiteraryWorkService
 	// BoxSets answers box set search and detail (*handlers.CatalogHandler).
