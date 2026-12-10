@@ -6962,7 +6962,7 @@
       "conditions": [],
       "conditional": false,
       "request_kind": "none",
-      "response_media_kind": "binary",
+      "response_media_kind": "unknown",
       "delegates_to": "",
       "streams": true,
       "upgrades_websocket": false,
