@@ -258138,8 +258138,19 @@
           "source_video_codec": {
             "type": "string"
           },
+          "source_video_height": {
+            "format": "int64",
+            "type": "integer"
+          },
           "source_video_profile": {
             "type": "string"
+          },
+          "source_video_progressive": {
+            "type": "boolean"
+          },
+          "source_video_width": {
+            "format": "int64",
+            "type": "integer"
           },
           "target_audio_bitrate_kbps": {
             "format": "int64",
