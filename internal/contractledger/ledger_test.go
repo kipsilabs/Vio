@@ -548,6 +548,11 @@ func TestConcurrencyMarkingIsRestricted(t *testing.T) {
 // is empty today; the reconcile test refuses an unmapped guarded operation
 // that is not listed here.
 var guardedWithoutLegacyRow = map[string]string{
+	"updateAdminIssue":             "V2-only issue administration (v1 is frozen): the issue's revision is its ETag.",
+	"deleteAdminIssue":             "V2-only issue deletion (v1 is frozen): guarded by the issue's revision.",
+	"updateAdminIssueSettings":     "V2-only issue settings (v1 is frozen): the settings row's revision is its ETag.",
+	"updateIssueTrackerConnection": "V2-only issue tracker connection (v1 is frozen): the connection's revision is its ETag.",
+	"deleteIssueTrackerConnection": "V2-only issue tracker disconnect (v1 is frozen): guarded by the connection's revision.",
 	"updateRequestRoute":           "V2-only request routing rule: the rule's revision from request_editor_revision_seq is its ETag.",
 	"deleteRequestRoute":           "V2-only request routing rule: deletion is guarded by the rule's revision.",
 	"updateAdminRequestGroupLimit": "V2-only access-group request limit: the limit's revision from request_editor_revision_seq is its ETag; a group with none saved is revision zero.",
@@ -938,6 +943,15 @@ var mutationWithoutLegacyRow = map[string]string{
 	"linkAccountIdentityWithCredentials":       "V2-only directory (LDAP) linking: v1 had no account linking. Each call checks the local password and asks the directory again, and a replay after success is refused with 409 (local_password_required once linking turned local sign-in off, already_linked for a break-glass account) instead of linking twice; it is non-retryable.",
 	"cancelDeviceLogin":                        "V2-only device sign-in withdrawal: v1 had no cancel. It moves only a pending or approved-but-uncollected request to canceled, so a replay converges on the same state and reports it.",
 	"signInWithNetworkIdentity":                "V2-only network identity sign-in: v1 had no overlay sign-in. Each call asks the provider about the request's overlay peer and opens a new login session, so a replay opens another session like a repeated login; it is non-retryable.",
+	"createIssueTrackerConnection":             "V2-only issue tracker connection (v1 is frozen): each create stores credentials and assigns an id, so a replay would connect the tracker twice.",
+	"updateIssueTrackerConnection":             "V2-only issue tracker connection edit (v1 is frozen): it can replace stored credentials, so replaying it after another edit must not happen automatically.",
+	"deleteIssueTrackerConnection":             "V2-only issue tracker disconnect (v1 is frozen): deleting a deleted connection answers 404 and changes nothing, so a replay converges.",
+	"testIssueTrackerConnection":               "V2-only issue tracker connection test (v1 is frozen): it calls the tracker's API, which may rate-limit, so an uncertain result is not retried automatically.",
+	"replyAdminIssue":                          "V2-only issue reply (v1 is frozen): a replay appends a duplicate message, so a client must not retry it automatically.",
+	"forwardAdminIssue":                        "V2-only forward of an issue to its tracker (v1 is frozen): a replay forwards it again, so a client must not retry it automatically.",
+	"updateAdminIssue":                         "V2-only issue administration (v1 is frozen): the write is guarded by the issue's revision, and replaying the same revision after success answers a conflict rather than applying twice.",
+	"deleteAdminIssue":                         "V2-only issue deletion (v1 is frozen): deleting a deleted issue changes nothing, so a replay converges.",
+	"updateAdminIssueSettings":                 "V2-only issue settings (v1 is frozen): the write is guarded by the settings revision, so a replay of the same revision is refused rather than applied twice.",
 	"createIssueReport":                        "V2-only issue reporting (v1 is frozen). Each call files a new report, so a replay would file a duplicate; a client must not retry it automatically.",
 	"addIssueReportComment":                    "V2-only issue comment (v1 is frozen). A replay appends a duplicate comment, so a client must not retry it automatically.",
 	"resolveIssueReport":                       "V2-only issue resolution (v1 is frozen). Resolving a resolved report changes no row, so a replay converges on the same state.",

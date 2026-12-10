@@ -549,6 +549,8 @@ type Dependencies struct {
 	People PeopleService
 	// Issues is reported issues (internal/issues).
 	Issues IssueService
+	// IssueTrackers manages issue tracker connections (internal/issues).
+	IssueTrackers IssueTrackerService
 	// LiteraryWorks answers literary works (*handlers.LiteraryWorkHandler).
 	LiteraryWorks LiteraryWorkService
 	// BoxSets answers box set search and detail (*handlers.CatalogHandler).
