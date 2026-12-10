@@ -3620,7 +3620,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.DB != nil && itemRepo != nil {
 		// Reported issues read through the catalog's access filter. Playback
 		// context needs a session snapshot the fork does not wire yet.
-		v2deps.Issues = issues.NewService(issues.NewStore(deps.DB), itemRepo, nil)
+		issuesStore := issues.NewStore(deps.DB)
+		v2deps.Issues = issues.NewService(issuesStore, itemRepo, nil)
+		if deps.PluginService != nil {
+			v2deps.IssueTrackers = issues.NewTrackers(issuesStore, deps.SecretCipher,
+				issueTrackerPlugins{svc: deps.PluginService},
+				issueRequestServers{repo: mediarequests.NewRepository(deps.DB, deps.SecretCipher), pool: deps.DB})
+		}
 	}
 	if deps.ActivityLogRepo != nil {
 		v2deps.AdminAuditLogs = deps.ActivityLogRepo

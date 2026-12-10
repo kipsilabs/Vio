@@ -1,0 +1,80 @@
+package api
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/issues"
+	"github.com/Silo-Server/silo-server/internal/plugins"
+	"github.com/Silo-Server/silo-server/internal/pluginsettings"
+	mediarequests "github.com/Silo-Server/silo-server/internal/requests"
+)
+
+// issueTrackerPlugins adapts plugins.Service to issues.TrackerPlugins.
+type issueTrackerPlugins struct {
+	svc *plugins.Service
+}
+
+var _ issues.TrackerPlugins = issueTrackerPlugins{}
+
+func issueTrackerInfoOf(t plugins.IssueTracker) issues.TrackerInfo {
+	public, secrets := plugins.ConfigSchemaFieldSets(t.ConnectionSchema)
+	return issues.TrackerInfo{PluginID: t.PluginID, CapabilityID: t.CapabilityID, DisplayName: t.DisplayName,
+		Description: t.Description, Descriptor: t.Descriptor, ConnectionSchema: t.ConnectionSchema,
+		Fields: pluginsettings.Fields{Public: public, Secret: secrets}}
+}
+
+func (a issueTrackerPlugins) Trackers(ctx context.Context) ([]issues.TrackerInfo, error) {
+	trackers, err := a.svc.IssueTrackers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]issues.TrackerInfo, 0, len(trackers))
+	for _, t := range trackers {
+		out = append(out, issueTrackerInfoOf(t))
+	}
+	return out, nil
+}
+
+func (a issueTrackerPlugins) Tracker(ctx context.Context, pluginID, capabilityID string) (issues.TrackerInfo, error) {
+	t, err := a.svc.IssueTrackerByPluginID(ctx, pluginID, capabilityID)
+	if errors.Is(err, plugins.ErrIssueTrackerUnavailable) {
+		return issues.TrackerInfo{}, issues.ErrTrackerUnavailable
+	}
+	if err != nil {
+		return issues.TrackerInfo{}, err
+	}
+	return issueTrackerInfoOf(t), nil
+}
+
+func (a issueTrackerPlugins) Client(ctx context.Context, pluginID, capabilityID string) (issues.TrackerClient, error) {
+	return a.svc.IssueTrackerClient(ctx, pluginID, capabilityID)
+}
+
+// issueRequestServers lets a tracker connection borrow a request server's URL
+// and key, naming the plugin the server is bound to.
+type issueRequestServers struct {
+	repo *mediarequests.Repository
+	pool *pgxpool.Pool
+}
+
+func (r issueRequestServers) RequestServer(ctx context.Context, id string) (issues.BorrowedServer, error) {
+	integration, err := r.repo.GetIntegration(ctx, id)
+	if errors.Is(err, mediarequests.ErrNotFound) {
+		return issues.BorrowedServer{}, issues.ErrNoRequestServer
+	}
+	if err != nil {
+		return issues.BorrowedServer{}, err
+	}
+	out := issues.BorrowedServer{BaseURL: integration.BaseURL, APIKey: integration.APIKeyRef, Enabled: integration.Enabled,
+		Revision: integration.Revision}
+	if integration.InstallationID != nil {
+		if err := r.pool.QueryRow(ctx, `SELECT plugin_id FROM plugin_installations WHERE id = $1`, *integration.InstallationID).
+			Scan(&out.PluginID); err != nil {
+			return issues.BorrowedServer{}, err
+		}
+	}
+	return out, nil
+}
