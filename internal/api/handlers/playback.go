@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3446,44 +3444,11 @@ func (h *PlaybackHandler) HandleGetTranscodeManifest(w http.ResponseWriter, r *h
 	writeTranscodeManifestResponse(w, r, manifest)
 }
 
-// writeTranscodeManifestResponse emits an HLS playlist body. A full VOD
-// playlist repeats the same long segment-URI template for every entry, so the
-// uncompressed body is 140 KB or more and every reload pays for it. When the
-// client advertises gzip we compress the identical bytes and mark the response
-// so a shared cache keeps the variants apart; the no-store/Pragma semantics and
-// Content-Type are unchanged, so a client that does not accept gzip still gets
-// the byte-for-byte playlist it always did.
+// writeTranscodeManifestResponse emits an HLS playlist body through the
+// shared writer, which gzips a large playlist for a client that accepts it and
+// states the exact length either way.
 func writeTranscodeManifestResponse(w http.ResponseWriter, r *http.Request, manifest []byte) {
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	// no-transform keeps proxies and CDNs from re-encoding the playlist,
-	// which drops the Content-Length below (Cloudflare does).
-	w.Header().Set("Cache-Control", "no-store, no-transform, max-age=0")
-	w.Header().Set("Pragma", "no-cache")
-	// Advertise the encoding negotiation even when this particular request did
-	// not ask for gzip, so a cache never serves one variant under the other's key.
-	w.Header().Set("Vary", "Accept-Encoding")
-	if r != nil && acceptsGzipEncoding(r.Header.Get("Accept-Encoding")) {
-		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
-		if _, err := gz.Write(manifest); err == nil {
-			if err := gz.Close(); err == nil {
-				w.Header().Set("Content-Encoding", "gzip")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(buf.Bytes())
-				return
-			}
-		}
-		// Compression failed mid-stream with nothing written yet; fall through
-		// and serve the identical identity body rather than a broken response.
-	}
-	// The playlist is complete in memory, so state its length. Without it a
-	// playlist past net/http's small write buffer goes out chunked, and a
-	// player that opens HLS sources with a ranged byte reader (AetherEngine
-	// on Apple platforms) takes the length-less 200 for a non-seekable stream
-	// and misreads the playlist as media.
-	w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(manifest)
+	playback.WriteHLSManifest(w, r, manifest)
 }
 
 // acceptsGzipEncoding reports whether an Accept-Encoding header lists gzip
