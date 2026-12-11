@@ -68,7 +68,7 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	contentID := chi.URLParam(r, "libraryItemId")
-	inoStr := chi.URLParam(r, "ino")
+	inoStr := chi.URLParam(r, jsonKeyIno)
 
 	access, err := h.accessFilterForAuth(r.Context(), a)
 	if err != nil {

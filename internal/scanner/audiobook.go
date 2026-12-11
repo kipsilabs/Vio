@@ -267,6 +267,9 @@ func parseAudiobookParts(ctx context.Context, ffprobePath, folderPath string, au
 				Title:        fspath.Display(stem),
 				StartSeconds: 0,
 				EndSeconds:   end,
+				// Mark it apart from a container chapter so the ABS surface
+				// reports only chapters a file really embeds.
+				Source: chapterSourceSynthesized,
 			}}
 		}
 		book.Files[i] = file

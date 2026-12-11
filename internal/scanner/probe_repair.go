@@ -135,6 +135,11 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 // chapterSourceEmbedded marks a chapter read from the file's container.
 const chapterSourceEmbedded = "embedded"
 
+// chapterSourceSynthesized marks the chapter the scanner adds to each part of
+// a multipart book from its file name. It is not in the container, so it must
+// not be reported as an embedded chapter.
+const chapterSourceSynthesized = "synthesized"
+
 // carryUnprobedChapters keeps chapters a reprobe cannot reproduce. The
 // audiobook scanner synthesizes one chapter per part of a multipart book from
 // the file name; those are not in the container, so playback's repair probe
