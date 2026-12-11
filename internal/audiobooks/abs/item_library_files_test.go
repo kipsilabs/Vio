@@ -142,6 +142,39 @@ func TestItemDetailReportsLibraryCounts(t *testing.T) {
 	}
 }
 
+// The item detail carries the book's root path and timestamps: a folder for a
+// multipart book, the file for a loose single-file book.
+func TestItemDetailReadsTheRootPath(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(t.TempDir(), "The Book")
+	writeBookFile(t, filepath.Join(root, "01.mp3"), "audio")
+	writeBookFile(t, filepath.Join(root, "02.mp3"), "audio")
+	files := []*models.MediaFile{
+		{FilePath: filepath.Join(root, "01.mp3"), ObservedRootPath: root},
+		{FilePath: filepath.Join(root, "02.mp3"), ObservedRootPath: root},
+	}
+	item := &models.MediaItem{ContentID: "book-root", Title: "The Book", Type: "audiobook"}
+	detail := siloItemToLibraryItemDetail(item, files, AudiobookLibrary{}, "https://silo.example")
+	if detail.Path != filepath.ToSlash(root) || detail.RelPath != "The Book" || detail.IsFile {
+		t.Errorf("root = %q rel=%q isFile=%v, want the book folder", detail.Path, detail.RelPath, detail.IsFile)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.MtimeMs != info.ModTime().UnixMilli() {
+		t.Errorf("MtimeMs = %d, want the folder's %d", detail.MtimeMs, info.ModTime().UnixMilli())
+	}
+
+	loose := filepath.Join(t.TempDir(), "Loose Book.m4b")
+	writeBookFile(t, loose, "audio")
+	looseDetail := siloItemToLibraryItemDetail(item, []*models.MediaFile{{FilePath: loose, ObservedRootPath: loose}}, AudiobookLibrary{}, "https://silo.example")
+	if looseDetail.Path != filepath.ToSlash(loose) || looseDetail.RelPath != "Loose Book.m4b" || !looseDetail.IsFile {
+		t.Errorf("loose root = %q rel=%q isFile=%v, want the file", looseDetail.Path, looseDetail.RelPath, looseDetail.IsFile)
+	}
+}
+
 func TestBuildLibraryFilesIsEmptyWithoutFiles(t *testing.T) {
 	t.Parallel()
 	if files := buildLibraryFiles("/library/book", nil, nil, 0); len(files) != 0 {

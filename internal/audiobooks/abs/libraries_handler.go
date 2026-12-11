@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -847,6 +849,17 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 		year = strconv.Itoa(item.Year)
 	}
 	root := itemRootPath(files)
+	if root != "" {
+		// ABS reads the item's path and timestamps from its root: the book
+		// folder, or the file of a loose single-file book.
+		if info, statErr := fspath.Stat(root); statErr == nil {
+			base.Path = filepath.ToSlash(root)
+			base.RelPath = filepath.Base(root)
+			base.IsFile = info.Mode().IsRegular()
+			mtime := info.ModTime().UnixMilli()
+			base.MtimeMs, base.CtimeMs, base.BirthtimeMs = mtime, mtime, mtime
+		}
+	}
 	audioFiles := buildAudioFiles(item.ContentID, root, files, item.Title, year, now)
 	tracks := buildTracks(item.ContentID, baseURL, audioFiles)
 
