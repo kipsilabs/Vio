@@ -72,6 +72,7 @@ type AdminAccountCapabilitiesOutputBody struct {
 	ProfileManagement    bool `json:"profile_management" doc:"Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child"`
 	HomeDismissals       bool `json:"home_dismissals" doc:"Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem can read and change one profile's home dismissals"`
 	TitleAllowances      bool `json:"title_allowances" doc:"Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections"`
+	ProfileAvatarWrites  bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar"`
 }
 
 type AdminAccountPolicyInput struct {
@@ -271,6 +272,8 @@ func registerAdminAccounts(reg *Registry) {
 		_, dismissals := reg.deps.HomeDismissals.(AdminHomeDismissalLister)
 		out.Body.HomeDismissals = out.Body.Available && reg.deps.ViewerAccess != nil && dismissals
 		out.Body.TitleAllowances = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.TitleAllowances != nil
+		avatars, _ := reg.deps.Profiles.(interface{ AvatarUploadEnabled() bool })
+		out.Body.ProfileAvatarWrites = out.Body.Available && avatars != nil && avatars.AvatarUploadEnabled()
 		if resets := reg.deps.PasswordResets; resets != nil {
 			caps := resets.PasswordResetCapabilities(ctx)
 			out.Body.PasswordResetLink, out.Body.PasswordResetEmail = caps.Link, caps.Email
@@ -535,6 +538,7 @@ func registerAdminUserAPIKeys(reg *Registry) {
 
 	registerAdminHomeDismissals(reg)
 	registerAdminTitleAllowances(reg)
+	registerAdminProfileAvatars(reg)
 }
 
 func (c AdminAccountCapabilitiesOutputBody) capabilityState() string {

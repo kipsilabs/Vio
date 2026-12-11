@@ -347,6 +347,10 @@ func (h *ProfileHandler) GetProfile(ctx context.Context, userID int, profileID s
 	return h.toProfileResponse(ctx, store, *profile), nil
 }
 
+// AvatarUploadEnabled reports whether an avatar store is configured, so
+// avatar uploads can succeed.
+func (h *ProfileHandler) AvatarUploadEnabled() bool { return h.AvatarStore != nil }
+
 // checkAccountAdmin applies the Owner rules to an administrator's profile
 // write on an account (accountAdmin): only the Owner may change the Owner's
 // or another admin's profiles. A primary profile's PIN guards that account's

@@ -590,21 +590,27 @@ type ProfileAvatarUploadInput struct {
 // refused a part outside the declared image types (422 at avatar); the
 // service re-checks the type and the 10 MiB file limit.
 func (reg *Registry) uploadProfileAvatar(ctx context.Context, in *ProfileAvatarUploadInput) (*ProfileOutput, error) {
-	if reg.deps.Profiles == nil {
-		return nil, unavailable("profile")
-	}
 	claims := claimsFrom(ctx)
 	if claims == nil {
 		return nil, NewProblem(TypeAuthenticationRequired, "Authentication is required.")
 	}
-	form := in.RawBody.Data()
+	return reg.putProfileAvatar(ctx, claims.UserID, string(in.ID), in.RawBody.Data())
+}
+
+// putProfileAvatar validates one multipart form and uploads it for a profile
+// on account userID. The self-service route passes the caller's account; an
+// administrator passes the target profile's account after the Owner rules.
+func (reg *Registry) putProfileAvatar(ctx context.Context, userID int, profileID string, form *ProfileAvatarForm) (*ProfileOutput, error) {
+	if reg.deps.Profiles == nil {
+		return nil, unavailable("profile")
+	}
 	if form == nil || !form.Avatar.IsSet || form.Avatar.File == nil {
 		return nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
 			WithErrors(ProblemError{Location: locationAvatarPart, Code: codeRequired, Detail: "The avatar part is required."})
 	}
 	defer func() { _ = form.Avatar.Close() }()
 	view, err := reg.deps.Profiles.UploadAvatar(ctx, handlers.ProfileAvatarUpload{
-		UserID: claims.UserID, ProfileID: string(in.ID), ContentType: form.Avatar.ContentType, File: form.Avatar.File,
+		UserID: userID, ProfileID: profileID, ContentType: form.Avatar.ContentType, File: form.Avatar.File,
 	})
 	if err != nil {
 		return nil, avatarProblem(err)
