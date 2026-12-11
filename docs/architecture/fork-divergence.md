@@ -38,18 +38,18 @@ that before it ships.
 ### Upstream work deliberately not adopted
 
 These were parked when a merge-time decision had to be made. The adoption
-program above brings them back in scope: the candidate planner and the
-copy-group rework are E4 and E8, signed node sources and per-node keys are E5,
-the UDP direct-connections path is E8, and the start-ready pipeline and TrueHD
-remux are E4. The notes below record why the fork did not take them in a merge,
-not a permanent refusal.
+program above brings them back in scope: the copy-group rework and the
+start-ready pipeline are E4, signed node sources and per-node keys are E5, and
+the UDP direct-connections path is E8. The notes below record why the fork did
+not take them in a merge, not a permanent refusal.
 
-- The candidate-list V3 planner rework (#3946/#3948) is not carried: the fork keeps
-  `internal/playback/plan_v3.go`. Files it introduced (`candidate_planner_v3.go`,
-  `candidate_routes_v3.go`, `candidate_video_v3.go`, `plan_refusal_v3.go`) are not
-  in the tree. Portable pieces that were kept: the remux range-refusal helper and
-  transport feature, the HLS copied-AAC (`aac_adtstoasc`) path, and the detached
-  terminal-scrobble helpers.
+- The candidate-list V3 planner rework (#3946/#3948) is carried: the candidate
+  planner (`candidate_planner_v3.go`, `candidate_routes_v3.go`,
+  `candidate_video_v3.go`, `plan_refusal_v3.go`) is the production route through
+  `planPlaybackOnceV3`. `planPlaybackWalkV3` stays in `internal/playback/plan_v3.go`
+  for the shadow parity test. Portable pieces that were kept: the remux
+  range-refusal helper and transport feature, the HLS copied-AAC
+  (`aac_adtstoasc`) path, and the detached terminal-scrobble helpers.
 - Upstream-added tests whose subject the fork does not implement were dropped;
   tests for surfaces upstream retired with `/api/v1` were removed with them.
 - Signed node source grants and the core loopback relay (#4337/#4338) are not
@@ -87,10 +87,9 @@ not a permanent refusal.
   `internal/streamtelemetry`, `internal/streamtoken`, `cmd/silo/main.go`,
   `go.mod`'s QUIC dependency) exist only to serve that surface, so taking them
   alone would add dormant code and dependencies without a working path.
-- The TrueHD progressive-MP4 remux fix (#5502) is deferred with the playback
-  planner. It corrects `candidate_video_v3.go`/`plan_v3.go` in upstream's
-  planner shape, which the fork does not carry; revisit it when the fork adopts
-  that planner.
+- The TrueHD progressive-MP4 remux fix (#5502) is adopted in the candidate
+  planner and the walk: both convert TrueHD on the progressive route, where
+  FFmpeg's MP4 muxer refuses a stream copy.
 
 ### Known gaps
 
@@ -127,7 +126,7 @@ be attributed and reverted; they are not a licence to defer.
 | E5 | Node runtime | Thin nodes and admission (`#5446`/`#4504`), signed node sources and loopback relay (`#4337`/`#4338`), per-node worker keys | `CatalogPathAuthorizer`, `virtual://` dispatch, shared-secret fallback until keys exist on every node |
 | E6 | Audiobookshelf | ABS 2.38 (`#5802`), socket.io v3 from `#6025`, `#6033` test removal | The fork's single-process `abssocket` until the endpoint is ported |
 | E7 | Scanner and ingest | Scanner probe and subtitle-disposition changes, downloads progressive fields, episode order and custom seasons backend wiring | Virtual sources, ingest classification, probe bounds |
-| E8 | Feature surfaces | Media issues routes, episode-order and custom-seasons admin API, MDBList browser, collection episode cards, per-dynamic-range subtitle brightness (`#5994`), ChatGPT listing (`#6032`), UDP direct-connections client (`#5469`), candidate-list planner (`#3946`/`#3948`) | Virtual library settings and collection defaults |
+| E8 | Feature surfaces | Media issues routes, episode-order and custom-seasons admin API, MDBList browser, collection episode cards, per-dynamic-range subtitle brightness (`#5994`), ChatGPT listing (`#6032`), UDP direct-connections client (`#5469`) | Virtual library settings and collection defaults |
 
 A group that touches playback — the engine, the planner, jellycompat playback
 wiring, transcoding, streaming, sessions, or the virtual playback dispatch —
@@ -505,11 +504,12 @@ Order and boundary:
    re-derive the fork's readiness and hardware-fallback tests on it.
 3. E4.3 admin insights and playback history: #5279, #5321 and #5301 on the
    E4.1 store, with their `/api/v2` surfaces and admin views.
-4. E4.4 copy groups and TrueHD remux: the copy-group assembler
-   (`copy_fmp4.go`, `copy_group_assembler.go`), the fork's seek-anchor
-   behaviour re-derived on it, then #5502.
-5. E4.5 candidate-list planner: #3946/#3948, retiring the fork's
-   `plan_v3.go` planner once the slices above are in.
+4. E4.4 copy groups: the copy-group assembler (`copy_fmp4.go`,
+   `copy_group_assembler.go`) and the fork's seek-anchor behaviour re-derived
+   on it. The TrueHD remux fix (#5502) landed ahead of it in #600.
+5. E4.5 candidate-list planner (#3946/#3948): adopted. The candidate planner
+   is the production route; `planPlaybackWalkV3` stays in `plan_v3.go` for the
+   shadow parity test.
 
 Note on the NVENC output-size pin (tried, reverted as #583): the upstream
 helper pins a CUDA decoded graph's output size only when the source video
