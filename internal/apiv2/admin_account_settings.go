@@ -46,7 +46,7 @@ type AdminAccountSettingsOutput struct {
 func (in AdminAccountSettingInput) identity() handlers.SettingIdentityRequest {
 	return handlers.SettingIdentityRequest{Key: in.Key, Scope: in.Scope, ProfileID: string(in.ProfileID), ClientFamily: in.ClientFamily, DeviceID: in.DeviceID, LibraryID: string(in.LibraryID), SeriesID: in.SeriesID}
 }
-func (reg *Registry) adminAccountSettingTarget(ctx context.Context, raw ID) (int, *Problem) {
+func (reg *Registry) adminAccountSettingTarget(ctx context.Context, raw ID, write bool) (int, *Problem) {
 	svc, p := reg.adminAccounts()
 	if p != nil {
 		return 0, p
@@ -58,15 +58,21 @@ func (reg *Registry) adminAccountSettingTarget(ctx context.Context, raw ID) (int
 	if p != nil {
 		return 0, p
 	}
-	if _, err := svc.GetAdminAccount(ctx, id); err != nil {
+	view, err := svc.GetAdminAccount(ctx, id)
+	if err != nil {
 		return 0, adminAccountError(err)
+	}
+	if write {
+		if p := reg.adminOwnerRule(ctx, svc, view); p != nil {
+			return 0, p
+		}
 	}
 	return id, nil
 }
 func registerAdminAccountSettings(reg *Registry) {
 	cursors := NewCursors(reg.deps.CursorSecret)
 	Register(reg, adminAccountOperation(http.MethodGet, "/{id}/settings/values", "listAdminUserSettingValues", false), func(ctx context.Context, in *AdminAccountSettingsInput) (*AdminAccountSettingsOutput, error) {
-		id, p := reg.adminAccountSettingTarget(ctx, in.ID)
+		id, p := reg.adminAccountSettingTarget(ctx, in.ID, false)
 		if p != nil {
 			return nil, p
 		}
@@ -105,7 +111,7 @@ func registerAdminAccountSettings(reg *Registry) {
 	put := adminAccountOperation(http.MethodPut, "/{id}/settings/values/{key}", "setAdminUserSettingValue", false)
 	put.RetrySafety = RetrySafetyNaturalIdempotent
 	Register(reg, put, func(ctx context.Context, in *AdminAccountSettingWriteInput) (*SettingValueOutput, error) {
-		id, p := reg.adminAccountSettingTarget(ctx, in.ID)
+		id, p := reg.adminAccountSettingTarget(ctx, in.ID, true)
 		if p != nil {
 			return nil, p
 		}
@@ -123,7 +129,7 @@ func registerAdminAccountSettings(reg *Registry) {
 	del.RetrySafety = RetrySafetyNaturalIdempotent
 	del.DefaultStatus = 204
 	Register(reg, del, func(ctx context.Context, in *AdminAccountSettingInput) (*struct{}, error) {
-		id, p := reg.adminAccountSettingTarget(ctx, in.ID)
+		id, p := reg.adminAccountSettingTarget(ctx, in.ID, true)
 		if p != nil {
 			return nil, p
 		}

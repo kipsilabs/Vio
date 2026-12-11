@@ -1,5 +1,5 @@
 {
-  "revision": "cb135c32c19f2a6606a1a50a14a48f8d3b045cb732e1bb630519430dbc4c6c4b",
+  "revision": "f964b9eaaff83f8c3a3733dbdabcdef6a20aa30e79ea9de0088b16c5b121cb0c",
   "state": "available",
   "allowed": true,
   "available": true,
@@ -24,6 +24,7 @@
   "title_allowances": false,
   "profile_avatar_writes": false,
   "settings_effective": false,
+  "settings_batch": false,
   "navigation_shortcuts": true,
   "plugin_settings": false
 }

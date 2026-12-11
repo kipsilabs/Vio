@@ -566,6 +566,7 @@ GET /api/v2/admin/users/{id}/settings/plugins	non-media
 GET /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
+PUT /api/v2/admin/users/{id}/settings/values/batch	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media
 PUT /api/v2/admin/users/{id}/settings/values/{key}	non-media
@@ -1689,6 +1690,7 @@ GET /api/v2/admin/users/{id}/settings/plugins	non-media
 GET /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
+PUT /api/v2/admin/users/{id}/settings/values/batch	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media
 PUT /api/v2/admin/users/{id}/settings/values/{key}	non-media

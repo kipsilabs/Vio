@@ -6772,6 +6772,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/admin/users/{id}/settings/values/batch": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Store and clear several setting values on an account at once.
+     * @description Every entry is validated as setAdminUserSettingValue or deleteAdminUserSettingValue would validate it, then all are written in one transaction: a refused entry is 422 validation_failed located at body.entries[i], and nothing is written. Entries addressing a profile, library or setting that does not exist are refused the same way. Clearing a value that is not stored changes nothing, so the batch can be repeated. A store that cannot write the batch atomically answers 501 capability_unsupported instead of writing part of it. Answers each addressed value after the batch, in entry order, as listSettingValues reports a value. Only the server Owner may change the Owner's or another admin account's settings (403 permission_denied otherwise).
+     */
+    put: operations["updateAdminUserSettingValues"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/admin/users/{id}/settings/values/effective": {
     parameters: {
       query?: never;
@@ -14755,6 +14775,8 @@ export interface components {
       request_usage: boolean;
       /** @description Opaque revision of this document */
       revision: string;
+      /** @description Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction */
+      settings_batch: boolean;
       /** @description Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy */
       settings_effective: boolean;
       /**
@@ -23350,6 +23372,62 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       started_at: string;
+    };
+    AdminSettingBatch: {
+      /** @description The values to store or clear, applied together or not at all; no two entries may change the same stored value */
+      entries: components["schemas"]["AdminSettingBatchEntry"][];
+    };
+    AdminSettingBatchEntry: {
+      /**
+       * @description The client family of a profile_client value; required at that scope and refused at every other
+       * @example tv
+       * @enum {string}
+       */
+      client_family?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+      /**
+       * @description true clears the value at this identity so it inherits again; clearing a value that is not stored changes nothing
+       * @example false
+       */
+      delete?: boolean;
+      /**
+       * @description The device of a profile_device value; required at that scope and refused at every other
+       * @example tv-1
+       */
+      device_id?: string;
+      /**
+       * @description The setting key, as defined in the settings contract
+       * @example ui.theme
+       */
+      key: string;
+      /**
+       * @description The library of a profile_library value; required at that scope and refused at every other
+       * @example 3
+       */
+      library_id?: string;
+      /**
+       * @description The account's profile the value belongs to; required for every scope but account, and refused at account scope
+       * @example p-owner
+       */
+      profile_id?: string;
+      /**
+       * @description The scope the value is stored at
+       * @example profile
+       * @enum {string}
+       */
+      scope:
+        | "account"
+        | "profile"
+        | "profile_client"
+        | "profile_device"
+        | "profile_library"
+        | "profile_series";
+      /**
+       * @description The series of a profile_series value; required at that scope and refused at every other
+       * @example tv:12345
+       */
+      series_id?: string;
+      /** @description The value to store, validated and normalized against the key's value_schema; required unless delete is true, and absent when it is */
+      value?: unknown;
     };
     AdminSettingReadOutputBody: {
       key: string;
@@ -101850,6 +101928,153 @@ export interface operations {
       };
       /** @description Internal Server Error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  updateAdminUserSettingValues: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+      };
+      path: {
+        /** @description The account */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminSettingBatch"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueCollection"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
         headers: {
           [name: string]: unknown;
         };
