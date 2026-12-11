@@ -533,6 +533,26 @@ Decisions:
 - The full matrix runs on every slice, including E4.3: its session/history
   reads sit on the same store the playback paths write.
 
+### E6 scoping decision
+
+The fork's ABS listener covers the client playback and library surfaces:
+library browse, item detail with audio files, tracks, chapters and sidecar
+`libraryFiles`, play sessions, bookmarks, collections, playlists, feeds,
+shares, stats, progress, sign-in and API-key sign-in. The 2.38 work that
+remains is one coordinated surface rather than merge-time slices:
+
+- the admin and edit routes (accounts, backups, cron, libraries,
+  notifications, server settings, and author, series and cover edits) need an
+  admin service and a catalog editor the fork does not have, and must keep the
+  fork's Owner rules and library access;
+- socket.io v3 (`#6025`) migrates the fork's single-process `abssocket`; its
+  origin, polling-preflight and revocation behaviours must be re-derived and
+  tested on the fork's server.
+
+Neither is a file-drop port; each lands as a branch with its own tests. The
+client-surface slices (item files, sidecars, ebook, API-key sign-in) already
+landed.
+
 ### E4.1 scoping decision
 
 The session/history schema E4.1 depends on is already in the fork; every
