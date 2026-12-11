@@ -382,6 +382,9 @@ type Dependencies struct {
 	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
 	// are then refused.
 	APIKeys APIKeyAuthenticator
+	// AdminAPIKeys lists the API keys for the admin routes. Optional; the
+	// route answers 503 when nil.
+	AdminAPIKeys AdminAPIKeys
 	// CoverResolver translates a raw silo poster path (e.g.
 	// "local/audiobooks/.../original.webp") into a fully-qualified URL
 	// the ABS client can fetch. Optional; when nil, /api/items/{id}/cover
@@ -681,6 +684,8 @@ func (h *Handler) mountRoutes(r chi.Router) {
 		for _, prefix := range []string{"/abs/api", "/api"} {
 			// Current user object.
 			r.Get(prefix+"/me", h.handleMe)
+			// Admin: every account's API keys.
+			r.Get(prefix+"/api-keys", h.handleListAPIKeys)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)
