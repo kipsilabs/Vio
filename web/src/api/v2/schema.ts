@@ -6429,6 +6429,50 @@ export interface paths {
     patch: operations["updateAdminUserProfile"];
     trace?: never;
   };
+  "/api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List what one profile hid from its Continue Watching and Next Up.
+     * @description The dismissals that hide cards from the profile's home, newest first: Continue Watching cards while the item has not been played since (playing it again ends the dismissal), Next Up card dismissals (each hides its card only while that episode is still the show's next one), and the shows the profile dropped, which leave both rows until the profile watches an episode again. Ended dismissals and drops are left out. Each row's surface and item_id are what undismissAdminUserProfileHomeItem takes to restore it. The list is complete, never paged. 404 not_found when the account does not exist or the profile does not belong to it. A read: open to every acting administrator, no Owner rule applies.
+     */
+    get: operations["listAdminUserProfileHomeDismissals"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Hide a card from one profile's Continue Watching or Next Up.
+     * @description Takes the dismissHomeItem body and applies it to the profile, as dismissHomeItem does for the acting profile: repeating it refreshes the dismissal, and dismissing an episode or series drops the whole show from both rows until the profile watches it again or the dismissal is undone, and sends the drop to the profile's watch providers that sync dropped shows. A dropped show the profile cannot see is 404 not_found, as is a profile that does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     */
+    put: operations["dismissAdminUserProfileHomeItem"];
+    post?: never;
+    /**
+     * Show a card one profile dismissed again.
+     * @description As undismissHomeItem does for the acting profile: an item that was not dismissed is left as is, and for an episode or series the show is undropped. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     */
+    delete: operations["undismissAdminUserProfileHomeItem"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/admin/users/{id}/profiles/{profile_id}/sections": {
     parameters: {
       query?: never;
@@ -14445,6 +14489,8 @@ export interface components {
       default_profile: boolean;
       exact_identity_filter: boolean;
       guarded_configuration: boolean;
+      /** @description Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem can read and change one profile's home dismissals */
+      home_dismissals: boolean;
       /** @description Whether administrators can inspect and revoke a user's login sessions; separate from playback sessions and device registrations */
       login_sessions: boolean;
       /** @description Whether transferAdminUserOwnership can make another enabled admin the server Owner */
@@ -21862,6 +21908,40 @@ export interface components {
        */
       write_bytes?: number;
     };
+    AdminProfileHomeDismissal: {
+      /**
+       * Format: date-time
+       * @description When the card was dismissed or the series dropped
+       * @example 2026-01-02T03:04:05.678Z
+       */
+      dismissed_at: string;
+      /**
+       * @description The profile dropped this series: none of its cards show in Continue Watching or Next Up until the profile watches an episode again or the drop is undone
+       * @example false
+       */
+      dropped_series: boolean;
+      /**
+       * @description Content id of the dismissed card, or of the dropped series
+       * @example movie:heat-1995
+       */
+      item_id: string;
+      /**
+       * Format: date-time
+       * @description Continue Watching only: the progress stamp the dismissal holds for. Playing the item again ends the dismissal
+       */
+      progress_updated_at?: string;
+      /**
+       * @description The series a Next Up card belongs to, or the dropped series; absent for a Continue Watching card of a movie
+       * @example series:severance
+       */
+      series_id?: string;
+      /**
+       * @description The home surface the dismissal hides the card from; with item_id, the path undismissAdminUserProfileHomeItem takes. A dropped series leaves both rows and names next_up; undismissing it with either surface undrops it
+       * @example continue_watching
+       * @enum {string}
+       */
+      surface: "continue_watching" | "next_up";
+    };
     AdminRateLimitAuthEndpoint: {
       /** Format: int64 */
       burst: number;
@@ -26674,6 +26754,12 @@ export interface components {
     CollectionAdminPolicyVersion: {
       /** @description The page's items; empty, never null */
       items: components["schemas"]["AdminPolicyVersion"][];
+      /** @description Cursor state; absent for bounded unpaginated collections */
+      page?: components["schemas"]["PageInfo"];
+    };
+    CollectionAdminProfileHomeDismissal: {
+      /** @description The page's items; empty, never null */
+      items: components["schemas"]["AdminProfileHomeDismissal"][];
       /** @description Cursor state; absent for bounded unpaginated collections */
       page?: components["schemas"]["PageInfo"];
     };
@@ -98532,6 +98618,368 @@ export interface operations {
       };
       /** @description Unsupported Media Type */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  listAdminUserProfileHomeDismissals: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+      };
+      path: {
+        /** @description The account */
+        id: string;
+        /** @description A profile of the account */
+        profile_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CollectionAdminProfileHomeDismissal"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  dismissAdminUserProfileHomeItem: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+      };
+      path: {
+        /** @description The account */
+        id: string;
+        /** @description Content identifier of the card */
+        item_id: string;
+        /** @description A profile of the account */
+        profile_id: string;
+        /** @description The home surface the item is hidden from */
+        surface: "continue_watching" | "next_up";
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["HomeDismissal"];
+      };
+    };
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  undismissAdminUserProfileHomeItem: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+      };
+      path: {
+        /** @description The account */
+        id: string;
+        /** @description Content identifier of the card */
+        item_id: string;
+        /** @description A profile of the account */
+        profile_id: string;
+        /** @description The home surface the item is hidden from */
+        surface: "continue_watching" | "next_up";
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
         headers: {
           [name: string]: unknown;
         };
