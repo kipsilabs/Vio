@@ -52,15 +52,12 @@ not take them in a merge, not a permanent refusal.
   (`aac_adtstoasc`) path, and the detached terminal-scrobble helpers.
 - Upstream-added tests whose subject the fork does not implement were dropped;
   tests for surfaces upstream retired with `/api/v1` were removed with them.
-- Signed node source grants and the core loopback relay (#4337/#4338) are not
-  adopted. The fork keeps `CatalogPathAuthorizer`
+- Signed node source grants and the core loopback relay (#4337/#4338) are
+  adopted: `internal/nodesource` mints and opens grants and runs the loopback
+  relay, and trickplay, chapter thumbnails, downloads and media samples consume
+  relayed inputs through it. The fork keeps `CatalogPathAuthorizer`
   (`internal/transcodenode/path_authorizer.go`) and its direct `virtual://`
-  dispatch: a transcode node approves its input against the catalog, and
-  virtual sources arrive as pre-resolved relay URLs. Upstream's
-  `internal/nodesource` grant minting, grant-open endpoint, and loopback relay
-  are not wired into the fork's node runtime. Adopting them (per-node keys,
-  thin nodes, core-authoritative source access) is a separate project, not a
-  merge-time change.
+  dispatch as well. Per-node keys and thin nodes remain deferred (next note).
 - The copy-group rework (#1770/#4400/#4434/#2515) is deferred. The fork keeps
   its copy planner — `copySegmentPlan.seekTarget`/`segmentSeekPosition`,
   `StartSegmentNumber`, `StreamOriginSeconds`, and `CopySeekAnchorResolved` —
@@ -80,13 +77,12 @@ not take them in a merge, not a permanent refusal.
   `prepare_progress.go`) and its tests are the ones to keep on a merge:
   upstream's rework there changes when a transcode is declared ready and how a
   hardware start falls back, and the fork's tests pin the older contract.
-- The direct-connections UDP path (#5469) is deferred as a whole. Its client
-  surface is `/api/v2` operations and a `web/` settings section, and its
-  playback changes land in `internal/playback` and `internal/proxy`, all
-  deferred. The pieces outside those packages (`internal/directconn`,
-  `internal/streamtelemetry`, `internal/streamtoken`, `cmd/silo/main.go`,
-  `go.mod`'s QUIC dependency) exist only to serve that surface, so taking them
-  alone would add dormant code and dependencies without a working path.
+- Direct connections (#5469) are adopted: `internal/directconn` runs the UDP
+  engine, `internal/apiv2/direct_connections.go` serves the admin capabilities
+  and status operations, the web admin section configures it, and
+  `internal/streamtelemetry` and `internal/streamtoken` serve the session
+  surface. `cmd/silo/main.go` starts the engine and `go.mod` carries the QUIC
+  dependency.
 - The TrueHD progressive-MP4 remux fix (#5502) is adopted in the candidate
   planner and the walk: both convert TrueHD on the progressive route, where
   FFmpeg's MP4 muxer refuses a stream copy.
