@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/downloads"
+	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
@@ -103,6 +106,13 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if fileIdx < 0 {
+		// The item's libraryFiles also list sidecars (cover, ebook,
+		// metadata) under a path-derived ino. Serve one when the ino names it
+		// and the file is still in the book folder's listing.
+		if entry, ok := h.sidecarFileForIno(files, inoStr); ok {
+			h.serveSidecarFile(w, r, a, entry)
+			return
+		}
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
@@ -128,6 +138,56 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 		// ServeDirectPlay has already written an error response; just log.
 		return
 	}
+}
+
+// sidecarFileForIno resolves a path-derived ino to a non-audio file the
+// item's libraryFiles list, never to a path outside the book's folder.
+func (h *Handler) sidecarFileForIno(files []*models.MediaFile, ino string) (folderEntry, bool) {
+	root := itemRootPath(files)
+	if root == "" {
+		return folderEntry{}, false
+	}
+	entries, err := listBookFolder(root, files)
+	if err != nil && len(entries) == 0 {
+		return folderEntry{}, false
+	}
+	for _, entry := range entries {
+		if absFileType(entry.Path) == fileTypeAudio {
+			continue
+		}
+		if inoForPath(entry.Path) == ino {
+			return entry, true
+		}
+	}
+	return folderEntry{}, false
+}
+
+// serveSidecarFile streams or downloads one sidecar of a book. The caller has
+// already authorized the item; a download additionally checks the account's
+// download permission, as the audio download route does.
+func (h *Handler) serveSidecarFile(w http.ResponseWriter, r *http.Request, a ctxAuth, entry folderEntry) {
+	f, err := fspath.Open(entry.Path)
+	if err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	name := filepath.Base(entry.Path)
+	if strings.HasSuffix(r.URL.Path, "/download") {
+		if err := h.checkDownload(r.Context(), a.UserID); err != nil {
+			http.Error(w, "download not allowed", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Disposition", "attachment; filename=\""+strings.ReplaceAll(name, "\"", "\\\"")+"\"")
+	} else if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
 // serveFileDownload serves the /download variant through Silo's native direct
