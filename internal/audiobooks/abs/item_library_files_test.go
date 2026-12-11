@@ -175,6 +175,48 @@ func TestItemDetailReadsTheRootPath(t *testing.T) {
 	}
 }
 
+// The item detail attaches the first ebook sidecar, and the ebook route can
+// resolve it by its path-derived ino.
+func TestItemDetailAttachesTheEbookSidecar(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	audio := filepath.Join(root, "01.mp3")
+	ebook := filepath.Join(root, "book.epub")
+	writeBookFile(t, audio, "audio")
+	writeBookFile(t, ebook, "ebook")
+	files := []*models.MediaFile{{FilePath: audio, ObservedRootPath: root, FileSize: 5}}
+	item := &models.MediaItem{ContentID: "book-ebook", Title: "Book", Type: "audiobook"}
+	detail := siloItemToLibraryItemDetail(item, files, AudiobookLibrary{}, "https://silo.example")
+	if detail.Media.EbookFile == nil {
+		t.Fatal("EbookFile is nil, want the sidecar")
+	}
+	if got := detail.Media.EbookFile; got.Ino != inoForPath(ebook) || got.EbookFormat != "epub" ||
+		got.Metadata.Filename != "book.epub" || got.Metadata.Size == 0 {
+		t.Errorf("EbookFile = %+v", got)
+	}
+	if entry, ok := ebookEntryForIno(files, inoForPath(ebook)); !ok || entry.Path != ebook {
+		t.Errorf("ebookEntryForIno = %+v/%v, want the epub", entry, ok)
+	}
+	if _, ok := ebookEntryForIno(files, inoForPath(audio)); ok {
+		t.Error("audio ino resolved as an ebook")
+	}
+}
+
+func TestEbookContentType(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{
+		"a.epub": "application/epub+zip",
+		"a.pdf":  "application/pdf",
+		"a.cbz":  "application/vnd.comicbook+zip",
+		"a.mobi": "application/octet-stream",
+	} {
+		if got := ebookContentType(path); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestBuildLibraryFilesIsEmptyWithoutFiles(t *testing.T) {
 	t.Parallel()
 	if files := buildLibraryFiles("/library/book", nil, nil, 0); len(files) != 0 {
