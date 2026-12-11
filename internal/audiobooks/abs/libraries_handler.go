@@ -875,6 +875,7 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 		slog.Debug("abs item detail: book folder not readable", "component", "audiobooks", "item", item.ContentID, "err", err)
 	}
 	libraryFiles := buildLibraryFiles(root, audioFiles, listing, base.AddedAt)
+	base.Media.EbookFile = ebookFileFor(listing, base.AddedAt)
 	var mediaSize, totalSize int64
 	for _, af := range audioFiles {
 		mediaSize += af.Metadata.Size

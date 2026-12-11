@@ -106,6 +106,48 @@ func setItemRoot(li *LibraryItem, root string) {
 	li.MtimeMs, li.CtimeMs, li.BirthtimeMs = mtime, mtime, mtime
 }
 
+// ebookFileFor is the item's attached ebook: the first ebook sidecar in the
+// book folder, or nil when it has none. ABS readers open it through
+// /items/{id}/ebook/{ino}.
+func ebookFileFor(listing []folderEntry, addedAt int64) *EbookFile {
+	for _, entry := range listing {
+		if absFileType(entry.Path) != "ebook" {
+			continue
+		}
+		format := strings.TrimPrefix(strings.ToLower(filepath.Ext(entry.Path)), ".")
+		ebook := &EbookFile{
+			Ino:         inoForPath(entry.Path),
+			EbookFormat: format,
+			AddedAt:     addedAt,
+			UpdatedAt:   addedAt,
+		}
+		ebook.Metadata.Filename = filepath.Base(entry.Path)
+		ebook.Metadata.Ext = filepath.Ext(entry.Path)
+		ebook.Metadata.Size = entry.Size
+		return ebook
+	}
+	return nil
+}
+
+// ebookEntryForIno resolves an ebook sidecar by its path-derived ino from the
+// item's own folder listing.
+func ebookEntryForIno(files []*models.MediaFile, ino string) (folderEntry, bool) {
+	root := itemRootPath(files)
+	if root == "" {
+		return folderEntry{}, false
+	}
+	listing, err := listBookFolder(root, files)
+	if err != nil && len(listing) == 0 {
+		return folderEntry{}, false
+	}
+	for _, entry := range listing {
+		if absFileType(entry.Path) == "ebook" && inoForPath(entry.Path) == ino {
+			return entry, true
+		}
+	}
+	return folderEntry{}, false
+}
+
 // listBookFolder lists the regular files belonging to one indexed book under
 // root: its indexed audio files plus its non-audio sidecars (covers, ebooks,
 // metadata). It honors fspath encoding, skips dot files/folders, @eaDir,

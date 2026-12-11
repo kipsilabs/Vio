@@ -3,9 +3,13 @@ package abs
 import (
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/Silo-Server/silo-server/internal/fspath"
 )
 
 // extras_handlers.go bundles the ABS endpoints that don't fit naturally
@@ -180,17 +184,62 @@ func (h *Handler) handleSetEpisodeProgress(w http.ResponseWriter, r *http.Reques
 // ---------------------------------------------------------------------------
 
 // handleEbookFile — GET /items/{id}/ebook/{fileid}
-// Streams an ebook file (epub / pdf / mobi / cbz). silo's audiobook
-// scanner does not yet enumerate ebook files; until it does this returns
-// 404. The shape was intentionally chosen over 501 because the ABS web
-// reader treats 404 as "no ebook available for this item" and degrades
-// cleanly; 501 surfaces an alarming error banner.
-// The route is enrolled in stream telemetry but attaches nothing: this handler
-// unconditionally 404s, and a rejected request creates no logical activity. When
-// it grows a real body, attach an abs transfer here — the wiring is already in
-// place, only the Attach call and the *http.Request parameter are missing.
-func (h *Handler) handleEbookFile(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "ebook not available", http.StatusNotFound)
+// Streams an ebook sidecar (epub / pdf / mobi / cbz) the item's folder
+// listing reports. An item without one, or an ino that names another file,
+// is 404, which the ABS web reader treats as "no ebook available".
+func (h *Handler) handleEbookFile(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	contentID := chi.URLParam(r, "id")
+	fileID := chi.URLParam(r, "fileid")
+	access, err := h.accessFilterForAuth(r.Context(), a)
+	if err != nil {
+		http.Error(w, "resolve access: "+err.Error(), http.StatusForbidden)
+		return
+	}
+	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
+	if err != nil || len(files) == 0 {
+		http.Error(w, "item not found", http.StatusNotFound)
+		return
+	}
+	entry, ok := ebookEntryForIno(files, fileID)
+	if !ok {
+		http.Error(w, "ebook not available", http.StatusNotFound)
+		return
+	}
+	f, err := fspath.Open(entry.Path)
+	if err != nil {
+		http.Error(w, "ebook not available", http.StatusNotFound)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "ebook not available", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", ebookContentType(entry.Path))
+	http.ServeContent(w, r, filepath.Base(entry.Path), info.ModTime(), f)
+}
+
+// ebookContentType is the media type an ebook sidecar is served with; an
+// unknown extension falls back to binary.
+func ebookContentType(p string) string {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".epub":
+		return "application/epub+zip"
+	case ".pdf":
+		return "application/pdf"
+	case ".cbz":
+		return "application/vnd.comicbook+zip"
+	case ".cbr":
+		return "application/vnd.comicbook-rar"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // handleEbookStatus — PATCH /items/{id}/ebook/{fileid}/status
