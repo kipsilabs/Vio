@@ -343,6 +343,8 @@ export const v2Operations = {
     "listAdminUserProfileSectionOverrides",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings":
     "getAdminUserProfileSectionSettings",
+  "GET /api/v2/admin/users/{id}/settings/plugins": "listAdminUserPluginSettings",
+  "GET /api/v2/admin/users/{id}/settings/plugins/{installation_id}": "getAdminUserPluginSettings",
   "GET /api/v2/admin/users/{id}/settings/values": "listAdminUserSettingValues",
   "GET /api/v2/admin/users/{id}/settings/values/effective": "listAdminUserEffectiveSettings",
   "GET /api/v2/admin/users/{id}/watch-summary": "getAdminUserWatchSummary",
@@ -1019,6 +1021,8 @@ export const v2Operations = {
     "replaceAdminUserProfileSectionOverrides",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item":
     "updateAdminUserProfileNavigationShortcut",
+  "PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}":
+    "updateAdminUserPluginSettings",
   "PUT /api/v2/admin/users/{id}/settings/values/{key}": "setAdminUserSettingValue",
   "PUT /api/v2/audio-prefs/{series_id}": "updateAudioPreference",
   "PUT /api/v2/collections/groups/order": "reorderCollectionGroups",
