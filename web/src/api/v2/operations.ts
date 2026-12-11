@@ -48,6 +48,10 @@ export const v2Operations = {
   "DELETE /api/v2/admin/users/{id}": "deleteAdminUser",
   "DELETE /api/v2/admin/users/{id}/identities/{identity_id}": "deleteAdminUserIdentity",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}": "deleteAdminUserProfile",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}":
+    "disallowAdminUserProfileCollection",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
+    "disallowAdminUserProfileTitle",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "undismissAdminUserProfileHomeItem",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
@@ -318,6 +322,8 @@ export const v2Operations = {
   "GET /api/v2/admin/users/policy-defaults": "getAdminUserPolicyDefaults",
   "GET /api/v2/admin/users/{id}": "getAdminUser",
   "GET /api/v2/admin/users/{id}/api-keys": "listAdminUserAPIKeys",
+  "GET /api/v2/admin/users/{id}/catalog/items/{item_id}/title-allowances":
+    "listAdminUserTitleAllowanceProfiles",
   "GET /api/v2/admin/users/{id}/devices": "listAdminUserDevices",
   "GET /api/v2/admin/users/{id}/download-subscriptions": "listAdminUserDownloadSubscriptions",
   "GET /api/v2/admin/users/{id}/downloads": "listAdminUserDownloads",
@@ -326,6 +332,10 @@ export const v2Operations = {
   "GET /api/v2/admin/users/{id}/ips": "listAdminUserIPs",
   "GET /api/v2/admin/users/{id}/profiles": "listAdminUserProfiles",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}": "getAdminUserProfile",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections":
+    "listAdminUserProfileAllowedCollections",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles":
+    "listAdminUserProfileAllowedTitles",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals":
     "listAdminUserProfileHomeDismissals",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
@@ -812,6 +822,8 @@ export const v2Operations = {
   "POST /api/v2/admin/users/{id}/impersonate": "impersonateAdminUser",
   "POST /api/v2/admin/users/{id}/password-reset": "createAdminUserPasswordReset",
   "POST /api/v2/admin/users/{id}/profiles": "createAdminUserProfile",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/copy-collection":
+    "allowAdminUserProfileCollectionTitles",
   "POST /api/v2/admin/users/{id}/transfer-ownership": "transferAdminUserOwnership",
   "POST /api/v2/api-keys": "createPersonalAPIKey",
   "POST /api/v2/auth/device/approve": "approveDeviceLogin",
@@ -994,6 +1006,10 @@ export const v2Operations = {
   "PUT /api/v2/admin/subtitle-providers/{provider}": "updateAdminSubtitleProviderConfiguration",
   "PUT /api/v2/admin/tasks/{key}/triggers": "updateAdminTaskSchedule",
   "PUT /api/v2/admin/users/{id}": "updateAdminUser",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}":
+    "allowAdminUserProfileCollection",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
+    "allowAdminUserProfileTitle",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "dismissAdminUserProfileHomeItem",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
