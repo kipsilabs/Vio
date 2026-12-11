@@ -74,6 +74,7 @@ type AdminAccountCapabilitiesOutputBody struct {
 	TitleAllowances      bool `json:"title_allowances" doc:"Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections"`
 	ProfileAvatarWrites  bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar"`
 	SettingsEffective    bool `json:"settings_effective" doc:"Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy"`
+	SettingsBatch        bool `json:"settings_batch" doc:"Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction"`
 	NavigationShortcuts  bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut"`
 	PluginSettings       bool `json:"plugin_settings" doc:"Whether the admin plugin-settings operations can read and replace an account's plugin values"`
 }
@@ -279,6 +280,8 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.ProfileAvatarWrites = out.Body.Available && avatars != nil && avatars.AvatarUploadEnabled()
 		_, effective := reg.deps.AdminAccountSettings.(adminAccountSettingsEffective)
 		out.Body.SettingsEffective = out.Body.Available && reg.deps.ViewerAccess != nil && effective
+		_, batch := reg.deps.AdminAccountSettings.(adminAccountSettingsBatch)
+		out.Body.SettingsBatch = out.Body.Available && batch
 		out.Body.NavigationShortcuts = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.SettingValues != nil
 		_, plugins := reg.deps.PluginSettings.(adminPluginSettings)
 		out.Body.PluginSettings = out.Body.Available && plugins
@@ -548,6 +551,7 @@ func registerAdminUserAPIKeys(reg *Registry) {
 	registerAdminTitleAllowances(reg)
 	registerAdminProfileAvatars(reg)
 	registerAdminAccountSettingsEffective(reg)
+	registerAdminAccountSettingsBatch(reg)
 	registerAdminProfileNavigationShortcut(reg)
 	registerAdminAccountPluginSettings(reg)
 }

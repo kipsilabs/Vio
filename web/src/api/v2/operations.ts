@@ -1023,6 +1023,7 @@ export const v2Operations = {
     "updateAdminUserProfileNavigationShortcut",
   "PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}":
     "updateAdminUserPluginSettings",
+  "PUT /api/v2/admin/users/{id}/settings/values/batch": "updateAdminUserSettingValues",
   "PUT /api/v2/admin/users/{id}/settings/values/{key}": "setAdminUserSettingValue",
   "PUT /api/v2/audio-prefs/{series_id}": "updateAudioPreference",
   "PUT /api/v2/collections/groups/order": "reorderCollectionGroups",
