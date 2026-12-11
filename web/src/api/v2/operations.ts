@@ -344,6 +344,7 @@ export const v2Operations = {
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings":
     "getAdminUserProfileSectionSettings",
   "GET /api/v2/admin/users/{id}/settings/values": "listAdminUserSettingValues",
+  "GET /api/v2/admin/users/{id}/settings/values/effective": "listAdminUserEffectiveSettings",
   "GET /api/v2/admin/users/{id}/watch-summary": "getAdminUserWatchSummary",
   "GET /api/v2/admin/users/{user_id}/login-sessions": "listAdminUserLoginSessions",
   "GET /api/v2/admin/virtual-items": "listAdminVirtualItems",

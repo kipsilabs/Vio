@@ -102,6 +102,9 @@ type EffectiveSettingsQuery struct {
 	LibraryIDs      []int
 	SeriesIDs       []string
 	VerifyProfile   func(profile *userstore.Profile) error
+	// Admin marks an administrator resolving another account's settings with
+	// a scope the caller resolved. The read registers no device sighting.
+	Admin bool
 }
 
 // settingMutationResult is a completed write: the stored row, and for an
@@ -880,7 +883,7 @@ func (h *SettingValuesHandler) resolveEffective(
 	// override. Only for the caller's own device on the caller's own profile:
 	// a read that names another device or profile is a household parent
 	// inspecting it, not evidence the profile is holding the device.
-	if rc.ProfileID == strings.TrimSpace(q.ActiveProfileID) && rc.DeviceID == q.Device.DeviceID {
+	if !q.Admin && rc.ProfileID == strings.TrimSpace(q.ActiveProfileID) && rc.DeviceID == q.Device.DeviceID {
 		h.DeviceSightings.Record(ctx, store, rc.ProfileID, q.Device)
 	}
 	return h.effectiveResponses(ctx, resolved), nil
@@ -1138,6 +1141,17 @@ func (h *SettingValuesHandler) ResolveEffectiveSettings(ctx context.Context, use
 
 // ResolveEffectiveSettingContexts resolves the query's keys under several
 // content contexts at once.
+// ResolveAdminEffectiveSettings resolves the effective values of the query's
+// keys for another account, under a scope the caller resolved (the target
+// profile's, or the account's own). It registers no device sighting.
+func (h *SettingValuesHandler) ResolveAdminEffectiveSettings(ctx context.Context, userID int, q EffectiveSettingsQuery, scope *access.Scope) ([]EffectiveSettingValueView, error) {
+	if scope != nil {
+		ctx = access.SetScope(ctx, *scope)
+	}
+	q.Admin = true
+	return h.ResolveEffectiveSettings(ctx, userID, q)
+}
+
 func (h *SettingValuesHandler) ResolveEffectiveSettingContexts(ctx context.Context, userID int, q EffectiveSettingsQuery, contexts []EffectiveContextRequest) ([]EffectiveSettingContextView, error) {
 	store, apiErr := h.storeOf(ctx, userID)
 	if apiErr != nil {
