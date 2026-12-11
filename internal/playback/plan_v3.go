@@ -877,7 +877,9 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 		// so the video stays a copy instead of falling through to a transcode.
 		progressiveChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, source.AudioChannels)
 		hlsChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, source.AudioChannels)
-		progressiveCodecAudioOK := noAudioTrack || deliverySupportsAudioClaimV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, audioClaims, audioOK)
+		progressiveDecodesAudio := deliverySupportsAudioClaimV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, audioClaims, audioOK)
+		progressiveFitsMP4 := progressiveCopyFitsMP4V3(source.AudioCodec)
+		progressiveCodecAudioOK := noAudioTrack || progressiveFitsMP4 && progressiveDecodesAudio
 		hlsCodecAudioOK := noAudioTrack || hlsNativeAudioCodecV3(source.AudioCodec) &&
 			deliverySupportsAudioClaimV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, audioClaims, audioOK)
 		// AAC frames in Matroska use a millisecond packet clock while each frame
@@ -982,7 +984,10 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 			progressivePlan.DecisionReason = decisionReasonContainerNormalizationV3
 			progressiveAudioChannels := 0
 			if progressiveTranscodeAudio && progressiveAudioConvertOK {
-				progressiveAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassProgressiveV3, source.AudioChannels, progressiveChannelLimited)
+				// A codec the client decodes but MP4 cannot carry keeps its
+				// surround, as many channels as a ceiling allows.
+				progressiveAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassProgressiveV3, source.AudioChannels,
+					progressiveChannelLimited || progressiveDecodesAudio && !progressiveFitsMP4)
 				progressivePlan.EffectiveRecipe.AudioCodec = audioCodecAACV3
 				progressivePlan.EffectiveRecipe.AudioChannels = intPointerV3(progressiveAudioChannels)
 				progressivePlan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(progressiveAudioChannels)
@@ -3103,6 +3108,14 @@ func HLSCopyFitsMPEGTS(videoCodec, audioCodec string) bool {
 // into an HLS delivery. The allowlist follows the HLS authoring spec (AAC,
 // AC-3, E-AC-3, MP3); everything else — DTS, TrueHD, PCM, Opus — must be
 // converted even when the client can decode it in a progressive container.
+// progressiveCopyFitsMP4V3 reports whether a progressive remux, which always
+// writes MP4, can stream-copy an audio codec. FFmpeg's MP4 muxer refuses a
+// TrueHD copy as experimental (exit 88), so TrueHD is converted even when the
+// client decodes it.
+func progressiveCopyFitsMP4V3(codec string) bool {
+	return normalizeCodecV3(codec) != audioCodecTrueHD
+}
+
 func hlsNativeAudioCodecV3(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "aac", "ac3", "eac3", "mp3":
