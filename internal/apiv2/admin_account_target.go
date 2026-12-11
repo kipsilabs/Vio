@@ -121,6 +121,13 @@ func (reg *Registry) adminProfileTarget(ctx context.Context, rawID ID, profileID
 	return adminTarget{UserID: view.User.ID, ProfileID: profileID, Scope: scope}, nil
 }
 
+// adminResolveAccountScope resolves account userID's own viewer scope, with
+// no profile: its access group and account overrides, as a request from the
+// account that names no profile resolves.
+func (reg *Registry) adminResolveAccountScope(ctx context.Context, userID int) (access.Scope, *Problem) {
+	return reg.adminResolve(ctx, userID, "", false)
+}
+
 // adminResolve resolves profileID's viewer scope on account userID (the
 // account's own with no profile) without its PIN: the administrator acts on
 // the profile's behalf and never proves its PIN.
