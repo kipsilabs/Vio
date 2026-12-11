@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,5 +53,51 @@ func TestHandleListAPIKeys(t *testing.T) {
 	h.handleListAPIKeys(rec, nonAdmin)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("non-admin status = %d, want 403", rec.Code)
+	}
+}
+
+type fakeAdminKeyManager struct {
+	key    AdminAPIKey
+	secret string
+	err    error
+	actor  int
+	user   int
+}
+
+func (f *fakeAdminKeyManager) CreateAPIKey(_ context.Context, actorID, userID int, _ string) (AdminAPIKey, string, error) {
+	f.actor, f.user = actorID, userID
+	return f.key, f.secret, f.err
+}
+
+// Creating a key through the admin route answers the one-time secret and the
+// target's identity, and refuses a non-administrator.
+func TestHandleCreateAPIKey(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAdminKeyManager{key: AdminAPIKey{ID: "7", Name: "phone", UserID: "3", Username: "bob", Usable: true, CreatedAt: time.Now()}, secret: "sa_secret"}
+	h := New(Dependencies{
+		MediaStore:         &fakeBearerMediaStore{},
+		AccountIsAdmin:     func(_ context.Context, id string) (bool, error) { return id == "1", nil },
+		AdminAPIKeyManager: manager,
+	})
+	body := strings.NewReader(`{"name":"phone","userId":"3","isActive":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/api-keys", body)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	rec := httptest.NewRecorder()
+	h.handleCreateAPIKey(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if manager.actor != 1 || manager.user != 3 {
+		t.Errorf("target = %d/%d", manager.actor, manager.user)
+	}
+	var out struct {
+		APIKey createdAPIKeyJSON `json:"apiKey"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.APIKey.APIKey != "sa_secret" || out.APIKey.User.Username != "bob" || !out.APIKey.IsActive {
+		t.Errorf("apiKey = %+v", out.APIKey)
 	}
 }

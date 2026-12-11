@@ -75,8 +75,9 @@ type ABSHandlerDeps struct {
 	UserStores       userstore.UserStoreProvider
 	// AdminAPIKeyLister and AdminUserLister back the ABS admin API-key
 	// list. Both are required; nil leaves the route unavailable.
-	AdminAPIKeyLister ABSAdminAPIKeyLister
-	AdminUserLister   ABSAdminAccountLister
+	AdminAPIKeyLister  ABSAdminAPIKeyLister
+	AdminAPIKeyCreator ABSAdminAPIKeyCreator
+	AdminUserLister    ABSAdminAccountLister
 }
 
 // absSocketTokenValidator refuses a Socket.io connection whose access token
@@ -195,13 +196,17 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		absAPIKeys = NewABSAPIKeyAuthenticator(deps.APIKeyValidator, deps.APIKeyUserLoader, deps.UserStores)
 	}
 	var absAdminAPIKeys abs.AdminAPIKeys
+	var absAdminAPIKeyManager abs.AdminAPIKeyManager
 	if deps.AdminAPIKeyLister != nil && deps.AdminUserLister != nil {
-		absAdminAPIKeys = NewABSAdminAPIKeys(deps.AdminAPIKeyLister, deps.AdminUserLister)
+		svc := NewABSAdminAPIKeys(deps.AdminAPIKeyLister, deps.AdminAPIKeyCreator, deps.AdminUserLister)
+		absAdminAPIKeys = svc
+		absAdminAPIKeyManager = svc
 	}
 	h := abs.New(abs.Dependencies{
 		MediaStore:           mediaStore,
 		APIKeys:              absAPIKeys,
 		AdminAPIKeys:         absAdminAPIKeys,
+		AdminAPIKeyManager:   absAdminAPIKeyManager,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,

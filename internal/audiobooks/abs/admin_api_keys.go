@@ -2,8 +2,11 @@ package abs
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -160,4 +163,117 @@ func (h *Handler) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, apiKeyJSON(k))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apiKeys": out})
+}
+
+// AdminError is a refusal from a Silo admin service: the status and the
+// message the ABS route answers with.
+type AdminError struct {
+	Status  int
+	Message string
+}
+
+func (e *AdminError) Error() string { return e.Message }
+
+// adminErrorStatus returns err's status when it is an AdminError.
+func adminErrorStatus(err error) (int, string, bool) {
+	var ae *AdminError
+	if errors.As(err, &ae) {
+		return ae.Status, ae.Message, true
+	}
+	return 0, "", false
+}
+
+// readJSONObject decodes a request body into a JSON object.
+func readJSONObject(r *http.Request) (map[string]any, error) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// AdminAPIKeyManager creates API keys for the admin routes.
+type AdminAPIKeyManager interface {
+	// CreateAPIKey mints an unscoped account key named name on account
+	// userID for actorID, and returns it with its secret.
+	CreateAPIKey(ctx context.Context, actorID, userID int, name string) (AdminAPIKey, string, error)
+}
+
+// createdAPIKeyJSON is the key POST /api/api-keys answers with, its secret
+// first and only this once.
+type createdAPIKeyJSON struct {
+	APIKey          string   `json:"apiKey"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	ExpiresAt       *string  `json:"expiresAt"`
+	UserID          string   `json:"userId"`
+	IsActive        bool     `json:"isActive"`
+	CreatedByUserID string   `json:"createdByUserId"`
+	UpdatedAt       string   `json:"updatedAt"`
+	CreatedAt       string   `json:"createdAt"`
+	User            *keyUser `json:"user"`
+}
+
+// handleCreateAPIKey — POST /api/api-keys (admin)
+func (h *Handler) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
+	if !ok {
+		return
+	}
+	if h.deps.AdminAPIKeyManager == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	body, err := readJSONObject(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	name, _ := body["name"].(string)
+	userID, _ := body["userId"].(string)
+	if name == "" || userID == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if v, present := body["expiresIn"]; present && v != nil {
+		// Silo keys never expire.
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if active, present := body["isActive"].(bool); present && !active {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	target, err := strconv.Atoi(userID)
+	if err != nil || target <= 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	caller, err := strconv.Atoi(a.UserID)
+	if err != nil || caller <= 0 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	key, secret, err := h.deps.AdminAPIKeyManager.CreateAPIKey(r.Context(), caller, target, name)
+	if err != nil {
+		status, message, ok := adminErrorStatus(err)
+		if !ok {
+			adminFailed(w, r, "create api key", err)
+			return
+		}
+		http.Error(w, message, status)
+		return
+	}
+	created := key.CreatedAt.UTC().Format(absISOTime)
+	writeJSON(w, http.StatusOK, map[string]any{"apiKey": createdAPIKeyJSON{
+		APIKey:          secret,
+		ID:              key.ID,
+		Name:            key.Name,
+		UserID:          key.UserID,
+		IsActive:        key.Usable,
+		CreatedByUserID: a.UserID,
+		UpdatedAt:       created,
+		CreatedAt:       created,
+		User:            &keyUser{ID: key.UserID, Username: key.Username, Type: key.UserType()},
+	}})
 }
