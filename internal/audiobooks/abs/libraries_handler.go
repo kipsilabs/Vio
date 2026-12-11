@@ -714,7 +714,7 @@ func siloItemToLibraryItem(item *models.MediaItem, lib AudiobookLibrary, baseURL
 			NumTracks:     0, // populated by item-detail handler
 			Tags:          []string{},
 		},
-		LibraryFiles: []map[string]any{}, // populated by item-detail handler
+		LibraryFiles: []LibraryFile{}, // populated by item-detail handler
 		LastScan:     addedAtMs,
 		ScanVersion:  ServerVersion,
 		AddedAt:      addedAtMs,
@@ -846,7 +846,8 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 	if item.Year > 0 {
 		year = strconv.Itoa(item.Year)
 	}
-	audioFiles := buildAudioFiles(item.ContentID, itemRootPath(files), files, item.Title, year, now)
+	root := itemRootPath(files)
+	audioFiles := buildAudioFiles(item.ContentID, root, files, item.Title, year, now)
 	tracks := buildTracks(item.ContentID, baseURL, audioFiles)
 
 	// media.duration is the summed track duration (real ABS: sum of audio file
@@ -863,21 +864,20 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 
 	chapters := buildChapters(item.Title, audioFiles)
 
-	// libraryFiles + summed size mirror real ABS toOldJSONExpanded. Each entry
-	// is the real-ABS library file shape (ino + file metadata + fileType).
-	nowMs := now.UnixMilli()
-	libraryFiles := make([]map[string]any, 0, len(audioFiles))
-	var totalSize int64
+	// libraryFiles + summed size mirror real ABS toOldJSONExpanded: the book's
+	// audio files plus the sidecars in its folder (cover, ebook, metadata).
+	var listing []folderEntry
+	var err error
+	if listing, err = listBookFolder(root, files); err != nil {
+		slog.Debug("abs item detail: book folder not readable", "component", "audiobooks", "item", item.ContentID, "err", err)
+	}
+	libraryFiles := buildLibraryFiles(root, audioFiles, listing, base.AddedAt)
+	var mediaSize, totalSize int64
 	for _, af := range audioFiles {
-		totalSize += af.Metadata.Size
-		libraryFiles = append(libraryFiles, map[string]any{
-			jsonKeyIno:        af.Ino,
-			"metadata":        af.Metadata,
-			"isSupplementary": false,
-			"addedAt":         nowMs,
-			"updatedAt":       nowMs,
-			"fileType":        "audio",
-		})
+		mediaSize += af.Metadata.Size
+	}
+	for _, lf := range libraryFiles {
+		totalSize += lf.Metadata.Size
 	}
 
 	base.Media.AudioFiles = audioFiles
@@ -885,7 +885,7 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 	base.Media.Chapters = chapters
 	base.Media.NumTracks = len(tracks)
 	base.Media.Duration = totalDuration
-	base.Media.Size = totalSize
+	base.Media.Size = mediaSize
 	base.NumTracks = len(tracks)
 	base.LibraryFiles = libraryFiles
 	base.Size = totalSize

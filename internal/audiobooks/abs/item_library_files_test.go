@@ -1,0 +1,121 @@
+package abs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Silo-Server/silo-server/internal/models"
+)
+
+func writeBookFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listBookFolder lists the book's indexed audio and its sidecars, and leaves
+// out partial downloads, hidden files, extras folders and another book that
+// happens to sit below the same root.
+func TestListBookFolderKeepsOnlyTheBookAndItsSidecars(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	first := filepath.Join(root, "01.mp3")
+	second := filepath.Join(root, "Disc 1", "02.mp3")
+	writeBookFile(t, first, "audio")
+	writeBookFile(t, second, "audio")
+	writeBookFile(t, filepath.Join(root, "cover.jpg"), "image")
+	writeBookFile(t, filepath.Join(root, "book.epub"), "ebook")
+	writeBookFile(t, filepath.Join(root, "notes.txt"), "text")
+	writeBookFile(t, filepath.Join(root, "partial.part"), "partial")
+	writeBookFile(t, filepath.Join(root, ".hidden"), "hidden")
+	writeBookFile(t, filepath.Join(root, "Extras", "bonus.mp3"), "audio")
+	writeBookFile(t, filepath.Join(root, "Other Book", "01.mp3"), "audio")
+	writeBookFile(t, filepath.Join(root, "Other Book", "cover.jpg"), "image")
+
+	files := []*models.MediaFile{{FilePath: first}, {FilePath: second}}
+	entries, err := listBookFolder(root, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[filepath.Base(e.Path)] = true
+	}
+	for _, want := range []string{"01.mp3", "02.mp3", "cover.jpg", "book.epub", "notes.txt"} {
+		if !got[want] {
+			t.Errorf("listing is missing %q: %v", want, got)
+		}
+	}
+	for _, unwanted := range []string{"partial.part", ".hidden", "bonus.mp3"} {
+		if got[unwanted] {
+			t.Errorf("listing includes %q: %v", unwanted, got)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("listing = %v, want the two parts and three sidecars", got)
+	}
+}
+
+func TestBuildLibraryFilesAddsSidecarTypes(t *testing.T) {
+	t.Parallel()
+
+	root := "/library/Ada Lab/The Book"
+	modified := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	audio := AudioFile{
+		Ino:       "111",
+		Metadata:  fileMetadataFor(root, root+"/01.mp3", 10, modified),
+		AddedAt:   1000,
+		UpdatedAt: 1000,
+	}
+	listing := []folderEntry{
+		{Path: root + "/01.mp3", Size: 10, ModTime: modified},
+		{Path: root + "/cover.jpg", Size: 20, ModTime: modified},
+		{Path: root + "/book.epub", Size: 30, ModTime: modified},
+		{Path: root + "/notes.txt", Size: 4, ModTime: modified},
+		{Path: root + "/metadata.json", Size: 5, ModTime: modified},
+	}
+	files := buildLibraryFiles(root, []AudioFile{audio}, listing, 1234)
+	byRel := map[string]LibraryFile{}
+	for _, f := range files {
+		byRel[f.Metadata.RelPath] = f
+	}
+	if got := byRel["01.mp3"]; got.FileType != fileTypeAudio || got.Ino != "111" {
+		t.Errorf("audio file = %+v, want the audio file's own ino and type", got)
+	}
+	want := map[string]string{
+		"cover.jpg":     "image",
+		"book.epub":     "ebook",
+		"notes.txt":     "text",
+		"metadata.json": fileTypeMetadata,
+	}
+	for rel, kind := range want {
+		got, ok := byRel[rel]
+		if !ok {
+			t.Errorf("%s missing from %v", rel, byRel)
+			continue
+		}
+		if got.FileType != kind || got.AddedAt != 1234 || got.Metadata.Size == 0 {
+			t.Errorf("%s = %+v, want type %q and the item's added time", rel, got, kind)
+		}
+		if got.Ino != inoForPath(root+"/"+rel) {
+			t.Errorf("%s ino = %q, want the path-derived ino", rel, got.Ino)
+		}
+	}
+	if len(files) != 5 {
+		t.Errorf("got %d library files, want 5", len(files))
+	}
+}
+
+func TestBuildLibraryFilesIsEmptyWithoutFiles(t *testing.T) {
+	t.Parallel()
+	if files := buildLibraryFiles("/library/book", nil, nil, 0); len(files) != 0 {
+		t.Fatalf("library files = %+v, want none", files)
+	}
+}

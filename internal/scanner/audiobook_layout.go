@@ -39,8 +39,14 @@ func isAudiobookDiscDirName(name string) bool {
 	return audiobookDiscNumber(name) > 0
 }
 
-func isAudiobookExtrasDirName(name string) bool {
+// IsAudiobookExtrasDirName reports whether name is an audiobook extras folder
+// (Bonus, Extras, Sample, etc.) that the scanner excludes from books.
+func IsAudiobookExtrasDirName(name string) bool {
 	return audiobookExtrasDirNames[strings.ToLower(strings.TrimSpace(name))]
+}
+
+func isAudiobookExtrasDirName(name string) bool {
+	return IsAudiobookExtrasDirName(name)
 }
 
 // audiobookDiscNumber returns a disc folder's number, or 0 for any other name
