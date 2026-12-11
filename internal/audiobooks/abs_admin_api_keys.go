@@ -2,9 +2,11 @@ package audiobooks
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -14,18 +16,23 @@ type ABSAdminAPIKeyLister interface {
 	ListAll(ctx context.Context) ([]*models.APIKeyMetadataWithUser, error)
 }
 
+type ABSAdminAPIKeyCreator interface {
+	CreateAsActor(ctx context.Context, actorID, userID int, label string, scopes []string) (*models.APIKey, error)
+}
+
 type ABSAdminAccountLister interface {
 	List(ctx context.Context) ([]*models.User, error)
 }
 
 // ABSAdminAPIKeys lists Silo API keys in Audiobookshelf's shape.
 type ABSAdminAPIKeys struct {
-	keys  ABSAdminAPIKeyLister
-	users ABSAdminAccountLister
+	keys    ABSAdminAPIKeyLister
+	creator ABSAdminAPIKeyCreator
+	users   ABSAdminAccountLister
 }
 
-func NewABSAdminAPIKeys(keys ABSAdminAPIKeyLister, users ABSAdminAccountLister) *ABSAdminAPIKeys {
-	return &ABSAdminAPIKeys{keys: keys, users: users}
+func NewABSAdminAPIKeys(keys ABSAdminAPIKeyLister, creator ABSAdminAPIKeyCreator, users ABSAdminAccountLister) *ABSAdminAPIKeys {
+	return &ABSAdminAPIKeys{keys: keys, creator: creator, users: users}
 }
 
 // ListAPIKeys returns every key, newest first. A key is usable on the ABS
@@ -61,4 +68,34 @@ func (a *ABSAdminAPIKeys) ListAPIKeys(ctx context.Context) ([]abs.AdminAPIKey, e
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// CreateAPIKey mints an unscoped account key for userID, applying Silo's
+// Owner rules, and returns it with its secret.
+func (a *ABSAdminAPIKeys) CreateAPIKey(ctx context.Context, actorID, userID int, name string) (abs.AdminAPIKey, string, error) {
+	key, err := a.creator.CreateAsActor(ctx, actorID, userID, name, nil)
+	switch {
+	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
+		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 403, Message: "Only the server owner can change this account"}
+	case errors.Is(err, auth.ErrNotFound):
+		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 400, Message: "Account not found"}
+	case err != nil:
+		return abs.AdminAPIKey{}, "", err
+	}
+	out := abs.AdminAPIKey{
+		ID: strconv.FormatInt(key.ID, 10), Name: key.Label, UserID: strconv.Itoa(key.UserID),
+		Usable: true, CreatedAt: key.CreatedAt,
+	}
+	users, listErr := a.users.List(ctx)
+	if listErr == nil {
+		for _, user := range users {
+			if user.ID == key.UserID {
+				out.Username = user.Username
+				out.UserAdmin = user.Role == models.RoleAdmin
+				out.UserOwner = user.IsOwner
+				break
+			}
+		}
+	}
+	return out, key.Key, nil
 }

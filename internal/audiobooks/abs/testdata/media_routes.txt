@@ -1,5 +1,6 @@
 # fixture 1
 GET /abs/api/api-keys	non-media
+POST /abs/api/api-keys	non-media
 POST /abs/api/auth/logout	non-media
 POST /abs/api/auth/refresh	non-media
 POST /abs/api/authorize	non-media
@@ -90,6 +91,7 @@ GET /abs/ping	non-media
 GET /abs/public/session/{sid}/track/{idx}	media	playback	viewer_egress	true	true
 HEAD /abs/public/session/{sid}/track/{idx}	media	playback	viewer_egress	true	true
 GET /api/api-keys	non-media
+POST /api/api-keys	non-media
 GET /api/auth-settings	non-media
 POST /api/auth/refresh	non-media
 POST /api/authorize	non-media
@@ -186,6 +188,7 @@ HEAD /public/session/{sid}/track/{idx}	media	playback	viewer_egress	true	true
 GET /status	non-media
 # fixture 2
 GET /abs/api/api-keys	non-media
+POST /abs/api/api-keys	non-media
 POST /abs/api/auth/logout	non-media
 POST /abs/api/auth/refresh	non-media
 POST /abs/api/authorize	non-media
@@ -276,6 +279,7 @@ GET /abs/ping	non-media
 GET /abs/public/session/{sid}/track/{idx}	media	playback	viewer_egress	true	true
 HEAD /abs/public/session/{sid}/track/{idx}	media	playback	viewer_egress	true	true
 GET /api/api-keys	non-media
+POST /api/api-keys	non-media
 GET /api/auth-settings	non-media
 POST /api/auth/refresh	non-media
 POST /api/authorize	non-media
