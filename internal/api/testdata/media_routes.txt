@@ -561,6 +561,7 @@ DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media
@@ -1680,6 +1681,7 @@ DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media

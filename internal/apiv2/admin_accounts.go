@@ -74,6 +74,7 @@ type AdminAccountCapabilitiesOutputBody struct {
 	TitleAllowances      bool `json:"title_allowances" doc:"Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections"`
 	ProfileAvatarWrites  bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar"`
 	SettingsEffective    bool `json:"settings_effective" doc:"Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy"`
+	NavigationShortcuts  bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut"`
 }
 
 type AdminAccountPolicyInput struct {
@@ -277,6 +278,7 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.ProfileAvatarWrites = out.Body.Available && avatars != nil && avatars.AvatarUploadEnabled()
 		_, effective := reg.deps.AdminAccountSettings.(adminAccountSettingsEffective)
 		out.Body.SettingsEffective = out.Body.Available && reg.deps.ViewerAccess != nil && effective
+		out.Body.NavigationShortcuts = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.SettingValues != nil
 		if resets := reg.deps.PasswordResets; resets != nil {
 			caps := resets.PasswordResetCapabilities(ctx)
 			out.Body.PasswordResetLink, out.Body.PasswordResetEmail = caps.Link, caps.Email
@@ -543,6 +545,7 @@ func registerAdminUserAPIKeys(reg *Registry) {
 	registerAdminTitleAllowances(reg)
 	registerAdminProfileAvatars(reg)
 	registerAdminAccountSettingsEffective(reg)
+	registerAdminProfileNavigationShortcut(reg)
 }
 
 func (c AdminAccountCapabilitiesOutputBody) capabilityState() string {

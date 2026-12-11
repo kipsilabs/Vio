@@ -141,6 +141,7 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-titles") ||
 			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-collections") ||
 			strings.Contains(op.Path, "/profiles/{profile_id}/avatar") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/settings/") ||
 			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/title-allowances") ||
 			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/settings/values/effective")
 		if op.OperationID != "exportProfile" && op.OperationID != "importProfile" && op.OperationID != "getProfileExportCapability" && !strings.HasPrefix(op.OperationID, "getAdminBackup") && !strings.HasPrefix(op.OperationID, "listAdminBackup") && !strings.HasPrefix(op.OperationID, "previewAdminBackup") && !strings.HasPrefix(op.OperationID, "createAdminBackup") && !strings.HasPrefix(op.OperationID, "completeAdminBackup") && !strings.HasPrefix(op.OperationID, "putAdminBackup") && !strings.HasPrefix(op.OperationID, "deleteAdminBackup") && !strings.HasPrefix(op.OperationID, "startAdminBackup") && !strings.HasPrefix(op.OperationID, "acknowledgeAdminBackup") && !strings.HasSuffix(op.OperationID, "AdminUserProfile") && op.OperationID != "testAdminBackupS3" && !adminProfileOp {
