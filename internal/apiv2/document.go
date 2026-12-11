@@ -137,7 +137,10 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 		// An admin-on-profile home operation addresses the profile in its
 		// path and never takes the caller's profile proof: the administrator
 		// acts on the target profile's behalf without proving its PIN.
-		adminProfileOp := strings.Contains(op.Path, "/profiles/{profile_id}/home/")
+		adminProfileOp := strings.Contains(op.Path, "/profiles/{profile_id}/home/") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-titles") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-collections") ||
+			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/title-allowances")
 		if op.OperationID != "exportProfile" && op.OperationID != "importProfile" && op.OperationID != "getProfileExportCapability" && !strings.HasPrefix(op.OperationID, "getAdminBackup") && !strings.HasPrefix(op.OperationID, "listAdminBackup") && !strings.HasPrefix(op.OperationID, "previewAdminBackup") && !strings.HasPrefix(op.OperationID, "createAdminBackup") && !strings.HasPrefix(op.OperationID, "completeAdminBackup") && !strings.HasPrefix(op.OperationID, "putAdminBackup") && !strings.HasPrefix(op.OperationID, "deleteAdminBackup") && !strings.HasPrefix(op.OperationID, "startAdminBackup") && !strings.HasPrefix(op.OperationID, "acknowledgeAdminBackup") && !strings.HasSuffix(op.OperationID, "AdminUserProfile") && op.OperationID != "testAdminBackupS3" && !adminProfileOp {
 			op.Parameters = append(op.Parameters, profileTokenHeaderParam())
 		}
