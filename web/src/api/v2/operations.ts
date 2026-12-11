@@ -1017,6 +1017,8 @@ export const v2Operations = {
     "dismissAdminUserProfileHomeItem",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
     "replaceAdminUserProfileSectionOverrides",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item":
+    "updateAdminUserProfileNavigationShortcut",
   "PUT /api/v2/admin/users/{id}/settings/values/{key}": "setAdminUserSettingValue",
   "PUT /api/v2/audio-prefs/{series_id}": "updateAudioPreference",
   "PUT /api/v2/collections/groups/order": "reorderCollectionGroups",
