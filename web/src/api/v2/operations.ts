@@ -52,6 +52,7 @@ export const v2Operations = {
     "disallowAdminUserProfileCollection",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
     "disallowAdminUserProfileTitle",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/avatar": "deleteAdminUserProfileAvatar",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "undismissAdminUserProfileHomeItem",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
@@ -1010,6 +1011,7 @@ export const v2Operations = {
     "allowAdminUserProfileCollection",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
     "allowAdminUserProfileTitle",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/avatar": "uploadAdminUserProfileAvatar",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "dismissAdminUserProfileHomeItem",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
