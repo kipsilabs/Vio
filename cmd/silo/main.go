@@ -4095,11 +4095,14 @@ func main() {
 				Stores:      userStoreProvider,
 				PINAttempts: deps.ProfilePINAttempts,
 			},
-			AccessResolver: audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
-			Recs:           recommendations.NewRepo(deps.DB),
-			Detail:         absDetailSvc,
-			SessionMgr:     sessionMgr,
-			SessionSyncer:  deps.SessionSyncer,
+			AccessResolver:   audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
+			Recs:             recommendations.NewRepo(deps.DB),
+			Detail:           absDetailSvc,
+			SessionMgr:       sessionMgr,
+			SessionSyncer:    deps.SessionSyncer,
+			APIKeyValidator:  auth.NewAPIKeyRepository(deps.DB),
+			APIKeyUserLoader: absUserRepo,
+			UserStores:       userStoreProvider,
 		}
 		absH := audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.

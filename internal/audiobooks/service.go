@@ -13,6 +13,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/scanner"
 	"github.com/Silo-Server/silo-server/internal/serversettings"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -66,6 +67,12 @@ type ABSHandlerDeps struct {
 	Detail        *catalog.DetailService
 	SessionMgr    *playback.SessionManager
 	SessionSyncer abs.PlaybackSessionSyncer
+	// APIKeyValidator, APIKeyUserLoader and UserStores let an unscoped
+	// account API key sign in to the ABS listener. All three are required;
+	// nil leaves API-key sign-in unavailable.
+	APIKeyValidator  ABSAPIKeyValidator
+	APIKeyUserLoader ABSAPIKeyUserLoader
+	UserStores       userstore.UserStoreProvider
 }
 
 // absSocketTokenValidator refuses a Socket.io connection whose access token
@@ -179,8 +186,13 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		socketServer = abssocket.New(secretFn, absSocketTokenValidator(tokenStore, profileVerifier), nil, nil)
 	}
 
+	var absAPIKeys abs.APIKeyAuthenticator
+	if deps.APIKeyValidator != nil && deps.APIKeyUserLoader != nil && deps.UserStores != nil {
+		absAPIKeys = NewABSAPIKeyAuthenticator(deps.APIKeyValidator, deps.APIKeyUserLoader, deps.UserStores)
+	}
 	h := abs.New(abs.Dependencies{
 		MediaStore:           mediaStore,
+		APIKeys:              absAPIKeys,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,

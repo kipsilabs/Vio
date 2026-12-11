@@ -224,6 +224,9 @@ type Principal struct {
 	// sign-out everywhere revokes it, so the sign-in's tokens are stored
 	// only while it is live.
 	LoginSessionID string
+	// APIKeyID is the Silo API key the request authenticated with; 0 for a
+	// signed-in ABS token.
+	APIKeyID int64
 }
 
 // Sign-in refusals for a profile's PIN. "username#profile" names the profile
@@ -394,6 +397,10 @@ type Dependencies struct {
 	// (demoRestricted); a nil DemoSettings means demo mode cannot be on.
 	DemoSettings   DemoSettingsReader
 	AccountIsAdmin func(ctx context.Context, userID string) (bool, error)
+	// APIKeys authenticates a Silo API key presented as an ABS bearer, the
+	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
+	// are then refused.
+	APIKeys APIKeyAuthenticator
 	// CoverResolver translates a raw silo poster path (e.g.
 	// "local/audiobooks/.../original.webp") into a fully-qualified URL
 	// the ABS client can fetch. Optional; when nil, /api/items/{id}/cover
@@ -740,6 +747,9 @@ type ctxAuth struct {
 	PINRevision *int64
 	JTI         string
 	Token       string // raw bearer token
+	// APIKeyID is the Silo API key the request authenticated with; 0 for an
+	// ABS token.
+	APIKeyID int64
 }
 
 // absAuthFrom extracts ABS auth from the request context. Returns (zero, false)
@@ -807,6 +817,10 @@ func (h *Handler) bearerAuth(next http.Handler) http.Handler {
 		if raw == "" {
 			slog.DebugContext(r.Context(), "abs bearerAuth: no token", "component", "audiobooks", "path", r.URL.Path, "remote", r.RemoteAddr)
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		if isAPIKey(raw) {
+			h.apiKeyAuth(w, r, raw, next)
 			return
 		}
 		if h.deps.Config == nil || h.deps.TokenStore == nil {
