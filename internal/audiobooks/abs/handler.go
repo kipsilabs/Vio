@@ -210,22 +210,6 @@ type TokenSource struct {
 	LoginSessionID string
 }
 
-// Principal is who an ABS sign-in authenticated.
-type Principal struct {
-	UserID string
-	// ProfileID is empty only for an account that has no profiles.
-	ProfileID   string
-	DisplayName string
-	// PINRevision is the profile's PIN revision, read before its PIN was
-	// checked. Tokens carry it so a later PIN change ends them (see
-	// ProfileVerifier).
-	PINRevision int64
-	// LoginSessionID is the login session the credential check opened. A
-	// sign-out everywhere revokes it, so the sign-in's tokens are stored
-	// only while it is live.
-	LoginSessionID string
-}
-
 // Sign-in refusals for a profile's PIN. "username#profile" names the profile
 // and "password#pin" carries its PIN, as on the Jellyfin-compatible listener.
 var (
@@ -394,6 +378,10 @@ type Dependencies struct {
 	// (demoRestricted); a nil DemoSettings means demo mode cannot be on.
 	DemoSettings   DemoSettingsReader
 	AccountIsAdmin func(ctx context.Context, userID string) (bool, error)
+	// APIKeys authenticates a Silo API key presented as an ABS bearer, the
+	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
+	// are then refused.
+	APIKeys APIKeyAuthenticator
 	// CoverResolver translates a raw silo poster path (e.g.
 	// "local/audiobooks/.../original.webp") into a fully-qualified URL
 	// the ABS client can fetch. Optional; when nil, /api/items/{id}/cover
@@ -733,22 +721,6 @@ func (h *Handler) mountRoutes(r chi.Router) {
 type ctxKey struct{}
 
 // ctxAuth carries the decoded ABS JWT claims for the lifetime of a request.
-type ctxAuth struct {
-	UserID    string
-	ProfileID string
-	// PINRevision is the token's pin_rev claim; nil when it has none.
-	PINRevision *int64
-	JTI         string
-	Token       string // raw bearer token
-}
-
-// absAuthFrom extracts ABS auth from the request context. Returns (zero, false)
-// when bearerAuth middleware hasn't run (unauthenticated routes).
-func absAuthFrom(r *http.Request) (ctxAuth, bool) {
-	a, ok := r.Context().Value(ctxKey{}).(ctxAuth)
-	return a, ok
-}
-
 func (h *Handler) accessFilterForAuth(ctx context.Context, a ctxAuth) (catalog.AccessFilter, error) {
 	if h.deps.AccessResolver != nil {
 		return h.deps.AccessResolver.ResolveABSAccess(ctx, a.UserID, a.ProfileID)
@@ -807,6 +779,10 @@ func (h *Handler) bearerAuth(next http.Handler) http.Handler {
 		if raw == "" {
 			slog.DebugContext(r.Context(), "abs bearerAuth: no token", "component", "audiobooks", "path", r.URL.Path, "remote", r.RemoteAddr)
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		if isAPIKey(raw) {
+			h.apiKeyAuth(w, r, raw, next)
 			return
 		}
 		if h.deps.Config == nil || h.deps.TokenStore == nil {
