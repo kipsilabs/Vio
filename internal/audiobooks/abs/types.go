@@ -132,6 +132,18 @@ type AudioTrack struct {
 	ContentURL       string            `json:"contentUrl"`
 }
 
+// LibraryFile is ABS LibraryFile.toJSON: one file in the item's folder.
+// isSupplementary is null for files the scanner never classified, which is
+// every file ABS lists for a book.
+type LibraryFile struct {
+	Ino             string       `json:"ino"`
+	Metadata        FileMetadata `json:"metadata"`
+	IsSupplementary *bool        `json:"isSupplementary"`
+	AddedAt         int64        `json:"addedAt"`
+	UpdatedAt       int64        `json:"updatedAt"`
+	FileType        string       `json:"fileType"`
+}
+
 // Metadata is the book-level metadata block. Authors / Narrators / Series
 // match the ABS spec: arrays of references (or strings for Narrators).
 // Genres and Tags intentionally do NOT use omitempty — strict 3rd-party
@@ -285,7 +297,7 @@ type LibraryItem struct {
 	LastScan         int64              `json:"lastScan"`
 	ScanVersion      string             `json:"scanVersion"`
 	Media            LibraryItemMedia   `json:"media"`
-	LibraryFiles     []map[string]any   `json:"libraryFiles"`
+	LibraryFiles     []LibraryFile      `json:"libraryFiles"`
 	Size             int64              `json:"size"`
 	NumTracks        int                `json:"numTracks,omitempty"`
 	AddedAt          int64              `json:"addedAt"`
