@@ -386,9 +386,6 @@ func packagedDeliveryAllowListV3(allow []string) []string {
 	return intersection
 }
 
-// planPlaybackOnceV3 chooses the route through the walk. The candidate remains
-// staged behind the shadow parity test until the track-change replan loop the
-// live matrix found on the candidate is fixed.
 // planPlaybackOnceV3 chooses the route through the candidate planner. The walk
 // is kept as planPlaybackWalkV3 for the shadow parity test.
 func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
