@@ -884,9 +884,13 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 	base.Media.Tracks = tracks
 	base.Media.Chapters = chapters
 	base.Media.NumTracks = len(tracks)
+	base.Media.NumAudioFiles = len(audioFiles)
+	base.Media.NumChapters = len(chapters)
 	base.Media.Duration = totalDuration
 	base.Media.Size = mediaSize
 	base.NumTracks = len(tracks)
+	base.NumFiles = len(libraryFiles)
+	base.IsMissing = len(files) == 0
 	base.LibraryFiles = libraryFiles
 	base.Size = totalSize
 	return base

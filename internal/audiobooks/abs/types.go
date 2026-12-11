@@ -203,6 +203,8 @@ type LibraryItemMedia struct {
 	Tracks        []AudioTrack `json:"tracks"`
 	Chapters      []ChapterABS `json:"chapters"`
 	NumTracks     int          `json:"numTracks"`
+	NumAudioFiles int          `json:"numAudioFiles"`
+	NumChapters   int          `json:"numChapters"`
 	// Size is the summed byte size of the media (real ABS
 	// Book.toOldJSONExpanded media.size). 0 when the catalog has no per-file
 	// byte sizes; populated by the detail builder.
@@ -300,6 +302,7 @@ type LibraryItem struct {
 	LibraryFiles     []LibraryFile      `json:"libraryFiles"`
 	Size             int64              `json:"size"`
 	NumTracks        int                `json:"numTracks,omitempty"`
+	NumFiles         int                `json:"numFiles"`
 	AddedAt          int64              `json:"addedAt"`
 	UpdatedAt        int64              `json:"updatedAt"`
 	CollapsedSeries  *CollapsedSeriesV1 `json:"collapsedSeries,omitempty"`

@@ -113,6 +113,35 @@ func TestBuildLibraryFilesAddsSidecarTypes(t *testing.T) {
 	}
 }
 
+func TestItemDetailReportsLibraryCounts(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	first := root + "/01.mp3"
+	second := root + "/02.mp3"
+	writeBookFile(t, first, "audio")
+	writeBookFile(t, second, "audio")
+	writeBookFile(t, root+"/cover.jpg", "image")
+	files := []*models.MediaFile{
+		{FilePath: first, ObservedRootPath: root, FileSize: 5, Duration: 30},
+		{FilePath: second, ObservedRootPath: root, FileSize: 5, Duration: 30},
+	}
+	item := &models.MediaItem{ContentID: "book-counts", Title: "Book", Type: "audiobook"}
+	detail := siloItemToLibraryItemDetail(item, files, AudiobookLibrary{}, "https://silo.example")
+	if detail.Media.NumAudioFiles != 2 || detail.Media.NumTracks != 2 {
+		t.Errorf("media counts = %d audio / %d tracks, want 2/2", detail.Media.NumAudioFiles, detail.Media.NumTracks)
+	}
+	if detail.Media.NumChapters != 2 || len(detail.Media.Chapters) != 2 {
+		t.Errorf("chapters = %d/%d, want one per file", detail.Media.NumChapters, len(detail.Media.Chapters))
+	}
+	if detail.NumFiles != 3 || len(detail.LibraryFiles) != 3 {
+		t.Errorf("library files = %d/%d, want two parts and a cover", detail.NumFiles, len(detail.LibraryFiles))
+	}
+	if detail.IsMissing {
+		t.Error("IsMissing = true for an item with files")
+	}
+}
+
 func TestBuildLibraryFilesIsEmptyWithoutFiles(t *testing.T) {
 	t.Parallel()
 	if files := buildLibraryFiles("/library/book", nil, nil, 0); len(files) != 0 {
