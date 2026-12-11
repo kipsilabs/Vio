@@ -847,6 +847,9 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 		year = strconv.Itoa(item.Year)
 	}
 	root := itemRootPath(files)
+	// ABS reads the item's path and timestamps from its root: the book
+	// folder, or the file of a loose single-file book.
+	setItemRoot(&base, root)
 	audioFiles := buildAudioFiles(item.ContentID, root, files, item.Title, year, now)
 	tracks := buildTracks(item.ContentID, baseURL, audioFiles)
 

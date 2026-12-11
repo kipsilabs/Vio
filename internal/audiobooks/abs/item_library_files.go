@@ -88,6 +88,24 @@ var absIgnoredExtensions = map[string]bool{
 // downloads fail explicitly instead of streaming an incomplete archive.
 var errItemFolderTooLarge = errors.New("item folder exceeds file limit")
 
+// setItemRoot fills the item's root path, its base name, whether it is a
+// file, and the root's timestamps from the item's folder or loose file. An
+// unreadable root leaves the fields at their defaults.
+func setItemRoot(li *LibraryItem, root string) {
+	if root == "" {
+		return
+	}
+	info, err := fspath.Stat(root)
+	if err != nil {
+		return
+	}
+	li.Path = filepath.ToSlash(root)
+	li.RelPath = filepath.Base(root)
+	li.IsFile = info.Mode().IsRegular()
+	mtime := info.ModTime().UnixMilli()
+	li.MtimeMs, li.CtimeMs, li.BirthtimeMs = mtime, mtime, mtime
+}
+
 // listBookFolder lists the regular files belonging to one indexed book under
 // root: its indexed audio files plus its non-audio sidecars (covers, ebooks,
 // metadata). It honors fspath encoding, skips dot files/folders, @eaDir,
