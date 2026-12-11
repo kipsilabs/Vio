@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -709,7 +708,7 @@ func siloItemToLibraryItem(item *models.MediaItem, lib AudiobookLibrary, baseURL
 			Metadata:      meta,
 			Duration:      duration,
 			CoverPath:     coverPath,
-			AudioFiles:    []AudioTrack{},
+			AudioFiles:    []AudioFile{},
 			Tracks:        []AudioTrack{},
 			Chapters:      []ChapterABS{},
 			NumTracks:     0, // populated by item-detail handler
@@ -842,34 +841,38 @@ func audiobookDurationSeconds(item *models.MediaItem) float64 {
 func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFile, lib AudiobookLibrary, baseURL string) LibraryItem {
 	base := siloItemToLibraryItem(item, lib, baseURL)
 
-	tracks := siloFilesToAudioTracks(item.ContentID, files, baseURL, "")
+	now := time.Now().UTC()
+	year := ""
+	if item.Year > 0 {
+		year = strconv.Itoa(item.Year)
+	}
+	audioFiles := buildAudioFiles(item.ContentID, itemRootPath(files), files, item.Title, year, now)
+	tracks := buildTracks(item.ContentID, baseURL, audioFiles)
 
 	// media.duration is the summed track duration (real ABS: sum of audio file
 	// durations), NOT the item's Runtime — Runtime is often stale/mis-scanned
 	// (e.g. 222s for a 3.7h book), which desyncs the player's scrubber. Fall
 	// back to Runtime only when there are no tracks to sum.
 	totalDuration := float64(0)
-	for _, t := range tracks {
-		totalDuration += t.Duration
+	for _, af := range audioFiles {
+		totalDuration += af.Duration
 	}
 	if totalDuration == 0 {
 		totalDuration = base.Media.Duration
 	}
 
-	chapters := buildSiloChapters(files)
+	chapters := buildChapters(item.Title, audioFiles)
 
 	// libraryFiles + summed size mirror real ABS toOldJSONExpanded. Each entry
 	// is the real-ABS library file shape (ino + file metadata + fileType).
-	nowMs := time.Now().UnixMilli()
-	libraryFiles := make([]map[string]any, 0, len(tracks))
+	nowMs := now.UnixMilli()
+	libraryFiles := make([]map[string]any, 0, len(audioFiles))
 	var totalSize int64
-	for _, t := range tracks {
-		if t.Metadata != nil {
-			totalSize += t.Metadata.Size
-		}
+	for _, af := range audioFiles {
+		totalSize += af.Metadata.Size
 		libraryFiles = append(libraryFiles, map[string]any{
-			"ino":             t.Ino,
-			"metadata":        t.Metadata,
+			jsonKeyIno:        af.Ino,
+			"metadata":        af.Metadata,
 			"isSupplementary": false,
 			"addedAt":         nowMs,
 			"updatedAt":       nowMs,
@@ -877,7 +880,7 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 		})
 	}
 
-	base.Media.AudioFiles = tracks
+	base.Media.AudioFiles = audioFiles
 	base.Media.Tracks = tracks
 	base.Media.Chapters = chapters
 	base.Media.NumTracks = len(tracks)
@@ -887,82 +890,6 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 	base.LibraryFiles = libraryFiles
 	base.Size = totalSize
 	return base
-}
-
-// siloFilesToAudioTracks converts silo MediaFile rows into ABS AudioTrack
-// entries for the item-detail response. token may be empty (item-detail
-// doesn't embed auth tokens; the ABS client initiates playback via /play).
-func siloFilesToAudioTracks(contentID string, files []*models.MediaFile, baseURL, token string) []AudioTrack {
-	tracks := make([]AudioTrack, 0, len(files))
-	startOffset := float64(0)
-	nowMs := time.Now().UnixMilli()
-
-	for i, f := range files {
-		ino := trackInoFor(contentID, i)
-		ext := strings.ToLower(filepath.Ext(f.FilePath))
-		format := strings.TrimPrefix(ext, ".")
-		mimeType := audioContentType(ext)
-		if mimeType == "" {
-			mimeType = "audio/mpeg"
-		}
-		filename := filepath.Base(f.FilePath)
-		wireIndex := i + 1
-
-		contentURL := baseURL + "/abs/api/items/" + contentID + "/file/" + ino
-		if token != "" {
-			contentURL += "?token=" + token
-		}
-
-		duration := float64(f.Duration)
-		bitRate := f.Bitrate * 1000
-		if bitRate == 0 {
-			bitRate = 128000
-		}
-		channels := f.AudioChannels
-		if channels == 0 {
-			channels = 2
-		}
-		channelLayout := "stereo"
-		if channels > 2 {
-			channelLayout = "surround"
-		}
-
-		tracks = append(tracks, AudioTrack{
-			Index: wireIndex,
-			Ino:   ino,
-			Metadata: &AudioTrackMetadata{
-				Filename:    filename,
-				Ext:         ext,
-				Path:        f.FilePath,
-				RelPath:     filename,
-				Size:        f.FileSize,
-				MtimeMs:     nowMs,
-				CtimeMs:     nowMs,
-				BirthtimeMs: nowMs,
-			},
-			AddedAt:          nowMs,
-			UpdatedAt:        nowMs,
-			ManuallyVerified: false,
-			Exclude:          false,
-			Format:           format,
-			Duration:         duration,
-			BitRate:          bitRate,
-			Language:         nil,
-			Codec:            f.CodecAudio,
-			TimeBase:         "1/14112000",
-			Channels:         channels,
-			ChannelLayout:    channelLayout,
-			Chapters:         []ChapterABS{},
-			EmbeddedCoverArt: nil,
-			MetaTags:         map[string]string{},
-			MimeType:         mimeType,
-			Title:            filename,
-			StartOffset:      startOffset,
-			ContentURL:       contentURL,
-		})
-		startOffset += duration
-	}
-	return tracks
 }
 
 // slugify produces a stable ID-from-name, identical to the plugin's translate.go

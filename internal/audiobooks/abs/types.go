@@ -13,6 +13,10 @@ const (
 	ServerSourceTag    = "silo"
 )
 
+// jsonKeyIno is the wire key and route parameter for a file's inode-shaped
+// identifier.
+const jsonKeyIno = "ino"
+
 // AuthorObj is the ABS-shaped author reference. ABS clients filter by id;
 // some screens render only name.
 type AuthorObj struct {
@@ -36,6 +40,11 @@ type ChapterABS struct {
 	Title string  `json:"title"`
 }
 
+// FileMetadata is the file-level metadata block nested inside each AudioFile
+// and LibraryFile. The mobile downloader reads filename/ext to name the local
+// copy, size to budget storage, and the mtime fields for cache invalidation.
+type FileMetadata = AudioTrackMetadata
+
 // AudioTrackMetadata is the file-level metadata block nested inside each
 // AudioTrack. The mobile downloader reads filename/ext to name the local
 // copy, size to budget storage, and the mtime fields for cache invalidation.
@@ -48,6 +57,36 @@ type AudioTrackMetadata struct {
 	MtimeMs     int64  `json:"mtimeMs"`
 	CtimeMs     int64  `json:"ctimeMs"`
 	BirthtimeMs int64  `json:"birthtimeMs"`
+}
+
+// AudioFile is ABS AudioFile.toJSON: the file-level entry media.audioFiles
+// carries, without the placement fields a track adds. Every key is always
+// present; chapters and metaTags are [] and {} when empty, never null.
+type AudioFile struct {
+	Index                int               `json:"index"`
+	Ino                  string            `json:"ino"`
+	Metadata             FileMetadata      `json:"metadata"`
+	AddedAt              int64             `json:"addedAt"`
+	UpdatedAt            int64             `json:"updatedAt"`
+	TrackNumFromMeta     *int              `json:"trackNumFromMeta"`
+	DiscNumFromMeta      *int              `json:"discNumFromMeta"`
+	TrackNumFromFilename *int              `json:"trackNumFromFilename"`
+	DiscNumFromFilename  *int              `json:"discNumFromFilename"`
+	ManuallyVerified     bool              `json:"manuallyVerified"`
+	Exclude              bool              `json:"exclude"`
+	Error                *string           `json:"error"`
+	Format               string            `json:"format"`
+	Duration             float64           `json:"duration"`
+	BitRate              int64             `json:"bitRate"`
+	Language             *string           `json:"language"`
+	Codec                *string           `json:"codec"`
+	TimeBase             string            `json:"timeBase"`
+	Channels             int               `json:"channels"`
+	ChannelLayout        *string           `json:"channelLayout"`
+	Chapters             []ChapterABS      `json:"chapters"`
+	EmbeddedCoverArt     *string           `json:"embeddedCoverArt"`
+	MetaTags             map[string]string `json:"metaTags"`
+	MimeType             string            `json:"mimeType"`
 }
 
 // AudioTrack is a single playable file as the ABS mobile client expects to
@@ -148,7 +187,7 @@ type LibraryItemMedia struct {
 	Metadata      Metadata     `json:"metadata"`
 	Duration      float64      `json:"duration"`
 	CoverPath     string       `json:"coverPath"`
-	AudioFiles    []AudioTrack `json:"audioFiles"`
+	AudioFiles    []AudioFile  `json:"audioFiles"`
 	Tracks        []AudioTrack `json:"tracks"`
 	Chapters      []ChapterABS `json:"chapters"`
 	NumTracks     int          `json:"numTracks"`
