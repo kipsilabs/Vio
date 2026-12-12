@@ -10,21 +10,29 @@ import (
 	"time"
 )
 
+// adminAccountsStub answers the operations a test does not exercise.
+type adminAccountsStub struct{}
+
+func (adminAccountsStub) CreateAccount(context.Context, string, NewAccount) (AdminAccount, error) {
+	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
+}
+
+func (adminAccountsStub) UpdateAccount(context.Context, string, string, AccountUpdate) error {
+	return &AdminError{Status: 501, Message: "not implemented"}
+}
+
+func (adminAccountsStub) DeleteAccount(context.Context, string, string) error {
+	return &AdminError{Status: 501, Message: "not implemented"}
+}
+
 type fakeAdminAccounts struct {
+	adminAccountsStub
 	accounts []AdminAccount
 	err      error
 }
 
 func (f fakeAdminAccounts) ListAccounts(context.Context) ([]AdminAccount, error) {
 	return f.accounts, f.err
-}
-
-func (f fakeAdminAccounts) CreateAccount(context.Context, string, NewAccount) (AdminAccount, error) {
-	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
-}
-
-func (f fakeAdminAccounts) DeleteAccount(context.Context, string, string) error {
-	return &AdminError{Status: 501, Message: "not implemented"}
 }
 
 func (f fakeAdminAccounts) GetAccount(_ context.Context, userID string) (AdminAccount, error) {
@@ -115,12 +123,14 @@ func TestHandleGetUser(t *testing.T) {
 }
 
 type fakeAdminAccountDelete struct {
+	adminAccountsStub
 	actor string
 	user  string
 	err   error
 }
 
 type fakeAdminAccountCreate struct {
+	adminAccountsStub
 	acct  AdminAccount
 	in    NewAccount
 	actor string
@@ -132,10 +142,6 @@ func (f *fakeAdminAccountCreate) ListAccounts(context.Context) ([]AdminAccount, 
 func (f *fakeAdminAccountCreate) GetAccount(context.Context, string) (AdminAccount, error) {
 	return f.acct, nil
 }
-func (f *fakeAdminAccountCreate) DeleteAccount(context.Context, string, string) error {
-	return &AdminError{Status: 501, Message: "not implemented"}
-}
-
 func (f *fakeAdminAccountCreate) CreateAccount(_ context.Context, actorID string, in NewAccount) (AdminAccount, error) {
 	f.actor, f.in = actorID, in
 	return f.acct, nil
@@ -146,9 +152,6 @@ func (f *fakeAdminAccountDelete) ListAccounts(context.Context) ([]AdminAccount, 
 }
 func (f *fakeAdminAccountDelete) GetAccount(context.Context, string) (AdminAccount, error) {
 	return AdminAccount{}, &AdminError{Status: 404, Message: "User not found"}
-}
-func (f *fakeAdminAccountDelete) CreateAccount(context.Context, string, NewAccount) (AdminAccount, error) {
-	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
 }
 func (f *fakeAdminAccountDelete) DeleteAccount(_ context.Context, actorID, userID string) error {
 	f.actor, f.user = actorID, userID
@@ -214,5 +217,90 @@ func TestHandleDeleteUser(t *testing.T) {
 	h.handleDeleteUser(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("refused status = %d, want 403", rec.Code)
+	}
+}
+
+type fakeAdminAccountUpdate struct {
+	adminAccountsStub
+	acct  AdminAccount
+	actor string
+	user  string
+	in    AccountUpdate
+	err   error
+}
+
+func (f *fakeAdminAccountUpdate) ListAccounts(context.Context) ([]AdminAccount, error) {
+	return []AdminAccount{f.acct}, nil
+}
+
+func (f *fakeAdminAccountUpdate) GetAccount(context.Context, string) (AdminAccount, error) {
+	return f.acct, nil
+}
+
+func (f *fakeAdminAccountUpdate) UpdateAccount(_ context.Context, actorID, userID string, in AccountUpdate) error {
+	f.actor, f.user, f.in = actorID, userID, in
+	if f.err != nil {
+		return f.err
+	}
+	if in.Username != nil {
+		f.acct.Username = *in.Username
+	}
+	if in.Enabled != nil {
+		f.acct.Enabled = *in.Enabled
+	}
+	if in.Admin != nil {
+		f.acct.Admin = *in.Admin
+	}
+	return nil
+}
+
+// Updating a user passes the changed fields to the service, answers the
+// updated object, refuses the root type, and ignores the Owner's type.
+func TestHandleUpdateUser(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeAdminAccountUpdate{acct: AdminAccount{ID: "2", Username: "kid", Enabled: true, CreatedAt: time.Now()}}
+	h := New(Dependencies{
+		MediaStore:     &fakeBearerMediaStore{},
+		AccountIsAdmin: func(context.Context, string) (bool, error) { return true, nil },
+		AdminAccounts:  svc,
+	})
+	call := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/users/2", strings.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+		req = withChiParam(req, "id", "2")
+		rec := httptest.NewRecorder()
+		h.handleUpdateUser(rec, req)
+		return rec
+	}
+
+	rec := call(`{"username":"kiddo","isActive":false,"type":"admin"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if svc.actor != "1" || svc.user != "2" || svc.in.Username == nil || *svc.in.Username != "kiddo" ||
+		svc.in.Enabled == nil || *svc.in.Enabled || svc.in.Admin == nil || !*svc.in.Admin {
+		t.Errorf("update = actor %q user %q in %+v", svc.actor, svc.user, svc.in)
+	}
+	var body struct {
+		Success bool               `json:"success"`
+		User    absUserAccountJSON `json:"user"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Success || body.User.Username != "kiddo" || body.User.Type != "admin" || body.User.IsActive {
+		t.Errorf("body = %+v", body)
+	}
+
+	svc.in = AccountUpdate{}
+	if rec := call(`{"type":"root"}`); rec.Code != http.StatusBadRequest || svc.in.Admin != nil {
+		t.Errorf("root type status = %d, update = %+v", rec.Code, svc.in)
+	}
+
+	svc.acct.Owner = true
+	svc.in = AccountUpdate{}
+	if rec := call(`{"type":"user"}`); rec.Code != http.StatusOK || svc.in.Admin != nil {
+		t.Errorf("owner type status = %d, update = %+v", rec.Code, svc.in)
 	}
 }

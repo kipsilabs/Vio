@@ -49,14 +49,21 @@ func TestABSAdminAccountsGet(t *testing.T) {
 }
 
 type fakeAdminAccountCreator struct {
-	id    int
-	input auth.CreateAccountInput
-	actor int
-	err   error
+	id        int
+	updatedID int
+	input     auth.CreateAccountInput
+	update    models.UpdateUserInput
+	actor     int
+	err       error
 }
 
 func (f *fakeAdminAccountCreator) DeleteAdminAccount(context.Context, int, int64, int64) error {
 	return f.err
+}
+
+func (f *fakeAdminAccountCreator) UpdateAdminAccount(_ context.Context, id int, _, _ int64, input models.UpdateUserInput) (int64, error) {
+	f.updatedID, f.update = id, input
+	return int64(id), f.err
 }
 
 func (f *fakeAdminAccountCreator) CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error) {
@@ -99,5 +106,27 @@ func TestABSAdminAccountsDelete(t *testing.T) {
 	var adminErr *abs.AdminError
 	if err := svc.DeleteAccount(context.Background(), "1", "5"); !errors.As(err, &adminErr) || adminErr.Status != 403 {
 		t.Fatalf("refusal = %v, want 403", err)
+	}
+}
+
+// UpdateAccount maps the ABS change onto Silo's account input.
+func TestABSAdminAccountsUpdate(t *testing.T) {
+	t.Parallel()
+
+	creator := &fakeAdminAccountCreator{}
+	svc := NewABSAdminAccounts(fakeAdminUserList{users: []*models.User{{ID: 2, Username: "kid"}}}).SetCreator(creator)
+	username, email := "kiddo", "kid@example.com"
+	admin, enabled := false, false
+	if err := svc.UpdateAccount(context.Background(), "1", "2", abs.AccountUpdate{
+		Username: &username, Email: &email, Admin: &admin, Enabled: &enabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	update := creator.update
+	if creator.updatedID != 2 || update.Username == nil || *update.Username != "kiddo" ||
+		update.Email == nil || *update.Email != "kid@example.com" ||
+		update.Role == nil || *update.Role != models.RoleUser ||
+		update.Enabled == nil || *update.Enabled {
+		t.Errorf("update = %+v", update)
 	}
 }
