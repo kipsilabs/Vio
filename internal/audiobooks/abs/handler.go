@@ -63,6 +63,9 @@ type MediaStore interface {
 	// ServerStats returns the server's audiobook totals for the admin stats
 	// route: live audio bytes, distinct books and audio files.
 	ServerStats(ctx context.Context) (ServerStatsTotals, error)
+	// ServerYearStats returns the admin year report's raw numbers for the
+	// window [from, before).
+	ServerYearStats(ctx context.Context, from, before time.Time) (ServerYearStats, error)
 	// GetMediaFilesForAudiobooks batch-fetches the presentation files of many
 	// books in one query, keyed by content_id, for the batch item read.
 	GetMediaFilesForAudiobooks(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error)

@@ -33,6 +33,10 @@ func (noopMediaStore) ServerStats(context.Context) (ServerStatsTotals, error) {
 	return ServerStatsTotals{}, nil
 }
 
+func (noopMediaStore) ServerYearStats(context.Context, time.Time, time.Time) (ServerYearStats, error) {
+	return ServerYearStats{}, nil
+}
+
 func (noopMediaStore) ListContinueSeries(context.Context, int64, string, string, int, catalog.AccessFilter) ([]*models.MediaItem, int, error) {
 	return nil, 0, nil
 }
