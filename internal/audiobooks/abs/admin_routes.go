@@ -17,4 +17,5 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
 	// Server-wide totals.
 	r.Get(prefix+"/stats/server", h.handleServerStats)
+	r.Get(prefix+"/stats/year/{year}", h.handleServerYearStats)
 }
