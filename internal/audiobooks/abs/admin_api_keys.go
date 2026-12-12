@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // absISOTime is Audiobookshelf's browser time format.
@@ -197,6 +199,8 @@ type AdminAPIKeyManager interface {
 	// CreateAPIKey mints an unscoped account key named name on account
 	// userID for actorID, and returns it with its secret.
 	CreateAPIKey(ctx context.Context, actorID, userID int, name string) (AdminAPIKey, string, error)
+	// DeleteAPIKey deletes the key, applying Silo's Owner rules.
+	DeleteAPIKey(ctx context.Context, actorID int, id int64) error
 }
 
 // createdAPIKeyJSON is the key POST /api/api-keys answers with, its secret
@@ -276,4 +280,36 @@ func (h *Handler) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:       created,
 		User:            &keyUser{ID: key.UserID, Username: key.Username, Type: key.UserType()},
 	}})
+}
+
+// handleDeleteAPIKey — DELETE /api/api-keys/{id} (admin)
+func (h *Handler) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
+	if !ok {
+		return
+	}
+	if h.deps.AdminAPIKeyManager == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	caller, err := strconv.Atoi(a.UserID)
+	if err != nil || caller <= 0 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if err := h.deps.AdminAPIKeyManager.DeleteAPIKey(r.Context(), caller, id); err != nil {
+		status, message, ok := adminErrorStatus(err)
+		if !ok {
+			adminFailed(w, r, "delete api key", err)
+			return
+		}
+		http.Error(w, message, status)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }

@@ -2,8 +2,10 @@ package audiobooks
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -83,5 +85,47 @@ func TestABSAdminAPIKeysCreate(t *testing.T) {
 	}
 	if key.ID != "7" || key.Username != "bob" || key.UserType() != "user" || secret != "sa_secret" {
 		t.Errorf("created = %+v secret=%q", key, secret)
+	}
+}
+
+type fakeAdminKeyDeleter struct {
+	key    *models.APIKeyMetadata
+	gotID  int64
+	err    error
+	delErr error
+}
+
+func (f *fakeAdminKeyDeleter) GetMetadataByID(_ context.Context, id int64) (*models.APIKeyMetadata, error) {
+	return f.key, f.err
+}
+func (f *fakeAdminKeyDeleter) DeleteByAdmin(_ context.Context, id int64) error {
+	f.gotID = id
+	return f.delErr
+}
+
+// Deleting a key applies the Owner rules to the key's account.
+func TestABSAdminAPIKeysDelete(t *testing.T) {
+	t.Parallel()
+
+	users := fakeAdminUserList{users: []*models.User{
+		{ID: 1, IsOwner: true},
+		{ID: 2, Role: models.RoleAdmin},
+		{ID: 3},
+	}}
+	deleter := &fakeAdminKeyDeleter{key: &models.APIKeyMetadata{ID: 7, UserID: 3}}
+	svc := NewABSAdminAPIKeys(fakeAdminKeyList{}, &fakeAdminKeyCreator{}, users).SetDeleter(deleter)
+	if err := svc.DeleteAPIKey(context.Background(), 1, 7); err != nil {
+		t.Fatalf("owner delete: %v", err)
+	}
+	if deleter.gotID != 7 {
+		t.Errorf("deleted id = %d, want 7", deleter.gotID)
+	}
+
+	// A non-owner administrator cannot delete another admin's key.
+	deleter = &fakeAdminKeyDeleter{key: &models.APIKeyMetadata{ID: 8, UserID: 2}}
+	svc = NewABSAdminAPIKeys(fakeAdminKeyList{}, &fakeAdminKeyCreator{}, users).SetDeleter(deleter)
+	var adminErr *abs.AdminError
+	if err := svc.DeleteAPIKey(context.Background(), 3, 8); !errors.As(err, &adminErr) || adminErr.Status != 403 {
+		t.Fatalf("non-owner delete err = %v, want 403", err)
 	}
 }

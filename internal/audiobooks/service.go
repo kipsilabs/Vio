@@ -77,6 +77,7 @@ type ABSHandlerDeps struct {
 	// list. Both are required; nil leaves the route unavailable.
 	AdminAPIKeyLister  ABSAdminAPIKeyLister
 	AdminAPIKeyCreator ABSAdminAPIKeyCreator
+	AdminAPIKeyDeleter ABSAdminAPIKeyDeleter
 	AdminUserLister    ABSAdminAccountLister
 }
 
@@ -199,6 +200,9 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 	var absAdminAPIKeyManager abs.AdminAPIKeyManager
 	if deps.AdminAPIKeyLister != nil && deps.AdminUserLister != nil {
 		svc := NewABSAdminAPIKeys(deps.AdminAPIKeyLister, deps.AdminAPIKeyCreator, deps.AdminUserLister)
+		if deps.AdminAPIKeyDeleter != nil {
+			svc.SetDeleter(deps.AdminAPIKeyDeleter)
+		}
 		absAdminAPIKeys = svc
 		absAdminAPIKeyManager = svc
 	}

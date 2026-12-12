@@ -690,6 +690,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// Admin: every account's API keys.
 			r.Get(prefix+"/api-keys", h.handleListAPIKeys)
 			r.Post(prefix+"/api-keys", h.handleCreateAPIKey)
+			r.Delete(prefix+"/api-keys/{id}", h.handleDeleteAPIKey)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)
