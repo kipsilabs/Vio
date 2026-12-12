@@ -100,6 +100,7 @@ POST /abs/api/session/local-all	non-media
 PATCH /abs/api/session/{sid}	non-media
 POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
+GET /abs/api/sessions/open	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -215,6 +216,7 @@ POST /api/session/local-all	non-media
 PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
+GET /api/sessions/open	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
@@ -336,6 +338,7 @@ POST /abs/api/session/local-all	non-media
 PATCH /abs/api/session/{sid}	non-media
 POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
+GET /abs/api/sessions/open	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -451,6 +454,7 @@ POST /api/session/local-all	non-media
 PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
+GET /api/sessions/open	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
