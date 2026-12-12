@@ -40,6 +40,12 @@ type ProgressStore interface {
 	// SetHideFromContinue toggles the hide_from_continue flag on a
 	// progress row. Idempotent — succeeds even when no row matches.
 	SetHideFromContinue(ctx context.Context, userID, profileID, contentID string, hide bool) error
+	// SetSeriesHiddenFromContinue hides or shows one series on the caller's
+	// Continue Series shelf. changed reports whether a row was written.
+	SetSeriesHiddenFromContinue(ctx context.Context, userID, profileID, seriesID string, hide bool) (bool, error)
+	// ListHiddenSeries returns the series ids the caller removed from the
+	// Continue Series shelf.
+	ListHiddenSeries(ctx context.Context, userID, profileID string) ([]string, error)
 	// DeleteProgress removes the progress row for (userID, profileID, contentID).
 	// Idempotent — succeeds even when no row matches. Used by the ABS
 	// "Reset Progress" affordance: DELETE /api/me/progress/{libraryItemId}.
