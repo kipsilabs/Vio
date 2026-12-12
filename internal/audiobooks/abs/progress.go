@@ -268,6 +268,9 @@ func (h *Handler) handleGetItemProgress(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, progressRowToABS(*p))
 }
 
+// absKeyData is the payload member of a published progress event.
+const absKeyData = "data"
+
 // progressBody is the JSON body for POST/PATCH /api/me/progress/{libraryItemId}.
 // All fields are optional — only present fields update the row (PATCH semantics).
 //
@@ -277,6 +280,12 @@ func (h *Handler) handleGetItemProgress(w http.ResponseWriter, r *http.Request) 
 // the client write succeeds and the user isn't shown a sync error. They will
 // flow into a dedicated ebook progress column when the ebook scanner lands.
 type progressBody struct {
+	// LibraryItemID names the book of a batch entry; the single-item route
+	// takes it from the path.
+	LibraryItemID string `json:"libraryItemId"`
+	// EpisodeID marks a podcast episode, which a book library cannot store;
+	// the single-item route ignores it and the batch skips such an entry.
+	EpisodeID     *string  `json:"episodeId"`
 	CurrentTime   *float64 `json:"currentTime"`
 	Duration      *float64 `json:"duration"`
 	IsFinished    *bool    `json:"isFinished"`
@@ -320,9 +329,23 @@ func (h *Handler) handleSetItemProgress(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	updated, err := h.applyProgress(r.Context(), a, contentID, body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	payload := progressRowToABS(*updated)
+	h.publish(a.UserID, "user_item_progress_updated", map[string]any{absKeyData: payload})
+	writeJSON(w, http.StatusOK, payload)
+}
+
+// applyProgress merges body over the caller's stored row for contentID and
+// writes it, answering the row a fresh read reports. Every field is optional,
+// so a partial body keeps the stored values (PATCH semantics).
+func (h *Handler) applyProgress(ctx context.Context, a ctxAuth, contentID string, body progressBody) (*ProgressRow, error) {
 	// Read existing row to merge (PATCH semantics).
 	var cur ProgressRow
-	if existing, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID); err == nil && existing != nil {
+	if existing, err := h.deps.ProgressStore.GetProgress(ctx, a.UserID, a.ProfileID, contentID); err == nil && existing != nil {
 		cur = *existing
 	}
 
@@ -336,7 +359,7 @@ func (h *Handler) handleSetItemProgress(w http.ResponseWriter, r *http.Request) 
 		IsFinished:      cur.IsFinished,
 		UpdatedAt:       time.Now(),
 		// UpsertProgress keeps the stored flag; carry it so the fallback
-		// reply below reports the same value a fresh read would.
+		// reply reports the same value a fresh read would.
 		HideFromContinue: cur.HideFromContinue,
 	}
 	if body.CurrentTime != nil {
@@ -351,21 +374,74 @@ func (h *Handler) handleSetItemProgress(w http.ResponseWriter, r *http.Request) 
 	if body.IsFinished != nil {
 		next.IsFinished = *body.IsFinished
 	}
-	if err := h.deps.ProgressStore.UpsertProgress(r.Context(), next); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	if err := h.deps.ProgressStore.UpsertProgress(ctx, next); err != nil {
+		return nil, err
 	}
+	updated, err := h.deps.ProgressStore.GetProgress(ctx, a.UserID, a.ProfileID, contentID)
+	if err == nil && updated != nil {
+		return updated, nil
+	}
+	// Best-effort: answer the in-memory merged row rather than failing.
+	return &next, nil
+}
 
-	updated, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID)
-	if err != nil || updated == nil {
-		// Best-effort: return the in-memory merged row rather than failing.
-		h.publish(a.UserID, "user_item_progress_updated", map[string]any{"data": progressRowToABS(next)})
-		writeJSON(w, http.StatusOK, progressRowToABS(next))
+// handleBatchUpdateProgress — PATCH /me/progress/batch/update
+// Applies each payload of the array body to the book its libraryItemId names,
+// like MeController.batchUpdateMediaProgress: an entry that names no visible
+// book or a podcast episode is skipped, and the reply is 200 "OK". An empty or
+// missing array is 400.
+func (h *Handler) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	payload := progressRowToABS(*updated)
-	h.publish(a.UserID, "user_item_progress_updated", map[string]any{"data": payload})
-	writeJSON(w, http.StatusOK, payload)
+	var bodies []progressBody
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&bodies); err != nil || len(bodies) == 0 {
+		http.Error(w, "Missing request payload", http.StatusBadRequest)
+		return
+	}
+	if h.deps.ProgressStore == nil {
+		http.Error(w, "progress store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	ids := make([]string, 0, len(bodies))
+	seen := make(map[string]struct{}, len(bodies))
+	for _, body := range bodies {
+		if body.EpisodeID != nil && *body.EpisodeID != "" {
+			continue
+		}
+		if body.LibraryItemID == "" {
+			continue
+		}
+		if _, dup := seen[body.LibraryItemID]; dup {
+			continue
+		}
+		seen[body.LibraryItemID] = struct{}{}
+		ids = append(ids, body.LibraryItemID)
+	}
+	visible, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
+	if err != nil {
+		http.Error(w, "lookup items: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for _, body := range bodies {
+		if body.EpisodeID != nil && *body.EpisodeID != "" || visible[body.LibraryItemID] == nil {
+			continue
+		}
+		row, err := h.applyProgress(r.Context(), a, body.LibraryItemID, body)
+		if err != nil {
+			slog.WarnContext(r.Context(), "abs batch progress update failed", "component", "audiobooks", "content_id", body.LibraryItemID, "err", err)
+			continue
+		}
+		h.publish(a.UserID, "user_item_progress_updated", map[string]any{absKeyData: progressRowToABS(*row)})
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, "OK")
 }
 
 // syncPayload is the JSON body for PATCH /abs/api/session/{sid}/sync.

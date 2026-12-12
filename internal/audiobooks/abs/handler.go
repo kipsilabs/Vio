@@ -598,6 +598,8 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Patch(prefix+"/me/progress/{libraryItemId}", h.handleSetItemProgress)
 			// DELETE /me/progress/{id}       — clear progress (Reset Progress)
 			r.Delete(prefix+"/me/progress/{libraryItemId}", h.handleDeleteItemProgress)
+			// PATCH /me/progress/batch/update — apply many progress payloads.
+			r.Patch(prefix+"/me/progress/batch/update", h.handleBatchUpdateProgress)
 			// PATCH /me/progress/{id}/{episodeId} — podcast episode
 			// progress; audiobook-only catalog, so this is a stub.
 			r.Patch(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleSetEpisodeProgress)
