@@ -357,6 +357,59 @@ func (s *ABSPlaybackSessionStore) AggregateStats(ctx context.Context, userID, pr
 	return out, nil
 }
 
+// ListClosedSessionsForItem is ListClosedSessions scoped to one book.
+func (s *ABSPlaybackSessionStore) ListClosedSessionsForItem(ctx context.Context, userID, profileID, contentID string, limit, offset int) ([]abs.ABSPlaybackSession, int, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("abs_playback_session_store: invalid user id %q: %w", userID, err)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var total int
+	if err := s.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM abs_playback_sessions
+		WHERE user_id = $1 AND profile_id = $2 AND content_id = $3 AND closed_at IS NOT NULL`,
+		uid, profileID, contentID,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("abs_playback_session_store: list closed for item count: %w", err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, user_id, profile_id, content_id,
+		       time_listening_seconds, current_position_seconds, closed_at
+		FROM abs_playback_sessions
+		WHERE user_id = $1 AND profile_id = $2 AND content_id = $3 AND closed_at IS NOT NULL
+		ORDER BY started_at DESC
+		LIMIT $4 OFFSET $5`,
+		uid, profileID, contentID, limit, offset,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("abs_playback_session_store: list closed for item: %w", err)
+	}
+	defer rows.Close()
+	out := make([]abs.ABSPlaybackSession, 0, limit)
+	for rows.Next() {
+		var sess abs.ABSPlaybackSession
+		var scanUID int
+		var scanProfile string
+		var closedAt *time.Time
+		if err := rows.Scan(&sess.ID, &scanUID, &scanProfile, &sess.ContentID, &sess.TimeListeningSeconds, &sess.CurrentPositionSeconds, &closedAt); err != nil {
+			return nil, 0, fmt.Errorf("abs_playback_session_store: list closed for item scan: %w", err)
+		}
+		sess.UserID = strconv.Itoa(scanUID)
+		sess.ProfileID = scanProfile
+		sess.ClosedAt = closedAt
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("abs_playback_session_store: list closed for item rows: %w", err)
+	}
+	return out, total, nil
+}
+
 func (s *ABSPlaybackSessionStore) ListClosedSessions(ctx context.Context, userID, profileID string, limit, offset int) ([]abs.ABSPlaybackSession, int, error) {
 	uid, err := strconv.Atoi(userID)
 	if err != nil {
