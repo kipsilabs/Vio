@@ -13,11 +13,16 @@ import (
 
 type openSessionsStore struct {
 	fakePlaybackSessionStore
-	rows []AdminOpenSession
+	rows  []AdminOpenSession
+	total int
 }
 
 func (s *openSessionsStore) ListOpenSessions(context.Context, time.Time) ([]AdminOpenSession, error) {
 	return s.rows, nil
+}
+
+func (s *openSessionsStore) ListAllListeningSessions(context.Context, int, int) ([]AdminOpenSession, int, error) {
+	return s.rows, s.total, nil
 }
 
 // The admin open-session listing names each play's user and book, and hides
@@ -72,5 +77,54 @@ func TestHandleOpenSessions(t *testing.T) {
 	empty.handleOpenSessions(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no store status = %d, want 503", rec.Code)
+	}
+}
+
+// The admin session list pages every account's sessions and names each user.
+func TestHandleListSessions(t *testing.T) {
+	t.Parallel()
+
+	store := &openSessionsStore{
+		rows: []AdminOpenSession{{
+			ABSPlaybackSession: ABSPlaybackSession{ID: "s1", UserID: "2", ProfileID: "p1", ContentID: "b1", TimeListeningSeconds: 60, StartedAt: time.Now()},
+			Username:           "kid",
+		}},
+		total: 11,
+	}
+	h := New(Dependencies{
+		MediaStore:           &stubMediaStore{known: map[string]*models.MediaItem{"b1": nil}},
+		PlaybackSessionStore: store,
+		AccountIsAdmin:       func(_ context.Context, id string) (bool, error) { return id == "1", nil },
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions?page=1", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	rec := httptest.NewRecorder()
+	h.handleListSessions(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Total        int              `json:"total"`
+		NumPages     int              `json:"numPages"`
+		ItemsPerPage int              `json:"itemsPerPage"`
+		Sessions     []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 11 || body.NumPages != 2 || body.ItemsPerPage != 10 {
+		t.Errorf("page = %+v", body)
+	}
+	user, _ := body.Sessions[0]["user"].(map[string]any)
+	if len(body.Sessions) != 1 || user["username"] != "kid" {
+		t.Errorf("sessions = %+v", body.Sessions)
+	}
+
+	nonAdmin := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	nonAdmin = nonAdmin.WithContext(context.WithValue(nonAdmin.Context(), ctxKey{}, ctxAuth{UserID: "2"}))
+	rec = httptest.NewRecorder()
+	h.handleListSessions(rec, nonAdmin)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("non-admin status = %d, want 404", rec.Code)
 	}
 }

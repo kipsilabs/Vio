@@ -44,10 +44,10 @@ func TestABSListOpenSessionsDB(t *testing.T) {
 	})
 	now := time.Now()
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO abs_playback_sessions (id, user_id, profile_id, content_id, started_at, last_sync_at, closed_at) VALUES
-			($1, $4, 'p', $5, $6, $6, NULL),
-			($2, $4, 'p', $5, $6 - interval '48 hours', $6 - interval '48 hours', NULL),
-			($3, $4, 'p', $5, $6, $6, $6)`,
+		INSERT INTO abs_playback_sessions (id, user_id, profile_id, content_id, started_at, last_sync_at, closed_at, time_listening_seconds) VALUES
+			($1, $4, 'p', $5, $6, $6, NULL, 60),
+			($2, $4, 'p', $5, $6 - interval '48 hours', $6 - interval '48 hours', NULL, 60),
+			($3, $4, 'p', $5, $6, $6, $6, 60)`,
 		name+"-open", name+"-idle", name+"-closed", userID, book, now,
 	); err != nil {
 		t.Fatalf("seed sessions: %v", err)
@@ -60,5 +60,18 @@ func TestABSListOpenSessionsDB(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].ID != name+"-open" || sessions[0].Username != name {
 		t.Fatalf("sessions = %+v", sessions)
+	}
+
+	all, total, err := store.ListAllListeningSessions(ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("ListAllListeningSessions: %v", err)
+	}
+	if total != 3 || len(all) != 3 || all[2].ID != name+"-idle" {
+		t.Fatalf("all sessions = %+v total = %d", all, total)
+	}
+	for _, s := range all {
+		if s.Username != name {
+			t.Errorf("session %s user = %q", s.ID, s.Username)
+		}
 	}
 }
