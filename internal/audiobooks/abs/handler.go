@@ -75,6 +75,9 @@ type MediaStore interface {
 	// ListRecentlyAdded returns the most recently added audiobooks for the
 	// Home tab's recently-added shelf.
 	ListRecentlyAdded(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	// ListContinueSeries returns, for up to limit series the profile has
+	// started but not finished and not hidden, the next book to listen to.
+	ListContinueSeries(ctx context.Context, libraryID int64, userID, profileID string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, int, error)
 	// ListDiscover returns a randomized sampling of audiobooks for the
 	// Home tab's discover shelf (helps new users browse the library).
 	ListDiscover(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)

@@ -522,6 +522,11 @@ func (h *Handler) handlePersonalized(w http.ResponseWriter, r *http.Request) {
 		shelves[0]["total"] = len(items)
 	}
 
+	if items, total, err := h.deps.MediaStore.ListContinueSeries(r.Context(), lib.ID, a.UserID, a.ProfileID, shelfLimit, access); err == nil && len(items) > 0 {
+		shelves[1]["entities"] = minifiedSlice(items, lib, baseURL)
+		shelves[1]["total"] = total
+	}
+
 	if items, err := h.deps.MediaStore.ListRecentlyAdded(r.Context(), lib.ID, shelfLimit, access); err == nil && len(items) > 0 {
 		shelves[2]["entities"] = minifiedSlice(items, lib, baseURL)
 		shelves[2]["total"] = len(items)
