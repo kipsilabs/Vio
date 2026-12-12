@@ -25,6 +25,10 @@ func (adminAccountsStub) DeleteAccount(context.Context, string, string) error {
 	return &AdminError{Status: 501, Message: "not implemented"}
 }
 
+func (adminAccountsStub) PrimaryProfileID(context.Context, string) (string, error) {
+	return "", nil
+}
+
 type fakeAdminAccounts struct {
 	adminAccountsStub
 	accounts []AdminAccount

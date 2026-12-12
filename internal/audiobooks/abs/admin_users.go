@@ -44,6 +44,9 @@ type AdminAccounts interface {
 	UpdateAccount(ctx context.Context, actorID, userID string, in AccountUpdate) error
 	// DeleteAccount deletes an account as actorID, applying the Owner rules.
 	DeleteAccount(ctx context.Context, actorID, userID string) error
+	// PrimaryProfileID returns the account's primary profile, or "" for an
+	// account that has none.
+	PrimaryProfileID(ctx context.Context, userID string) (string, error)
 }
 
 // AccountUpdate is the change Audiobookshelf's PATCH /api/users/{id} applies.
