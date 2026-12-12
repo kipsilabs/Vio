@@ -42,3 +42,17 @@ func (a *ABSAdminAccounts) ListAccounts(ctx context.Context) ([]abs.AdminAccount
 	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].CreatedAt.Before(accounts[j].CreatedAt) })
 	return accounts, nil
 }
+
+// GetAccount returns one account, or a 404 AdminError.
+func (a *ABSAdminAccounts) GetAccount(ctx context.Context, userID string) (abs.AdminAccount, error) {
+	accounts, err := a.ListAccounts(ctx)
+	if err != nil {
+		return abs.AdminAccount{}, err
+	}
+	for _, account := range accounts {
+		if account.ID == userID {
+			return account, nil
+		}
+	}
+	return abs.AdminAccount{}, &abs.AdminError{Status: 404, Message: "User not found"}
+}

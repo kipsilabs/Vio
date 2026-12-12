@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // AdminAccount is a Silo login account as the ABS user routes report it. An
@@ -27,6 +29,8 @@ func (a AdminAccount) absType() string {
 type AdminAccounts interface {
 	// ListAccounts returns every login account, oldest first.
 	ListAccounts(ctx context.Context) ([]AdminAccount, error)
+	// GetAccount returns one account, or an AdminError with status 404.
+	GetAccount(ctx context.Context, userID string) (AdminAccount, error)
 }
 
 // absUserPermissions is the user object's permissions block, in
@@ -116,4 +120,32 @@ func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		users = append(users, accountUserJSON(acct))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// handleGetUser — GET /api/users/{id} (admin)
+func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
+		return
+	}
+	if h.deps.AdminAccounts == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	acct, err := h.deps.AdminAccounts.GetAccount(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		status, message, ok := adminErrorStatus(err)
+		if !ok {
+			adminFailed(w, r, "get user", err)
+			return
+		}
+		http.Error(w, message, status)
+		return
+	}
+	user := accountUserJSON(acct)
+	// The full object carries these keys; this build has no per-account
+	// progress or bookmark rows for them yet.
+	progress := []map[string]any{}
+	bookmarks := []map[string]any{}
+	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
+	writeJSON(w, http.StatusOK, user)
 }
