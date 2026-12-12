@@ -1,7 +1,6 @@
 package abs
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -98,48 +97,6 @@ func (h *Handler) countUserPlaylists(r *http.Request) int {
 		return 0
 	}
 	return len(rows)
-}
-
-// buildFilterData populates the filter sheet payload from the same store
-// queries /libraries/{id}/authors and /libraries/{id}/series use. Caps at
-// 5000 per kind to keep the response bounded; libraries larger than that
-// will paginate via the dedicated /authors and /series endpoints.
-//
-// Narrators / genres / publishers / languages / tags are left as empty
-// arrays for now — Phase 1 will populate them once the catalog has the
-// aggregations indexed. iOS tolerates empty filter dropdowns gracefully.
-//
-// The two fetch/convert blocks deliberately stay un-abstracted: they target
-// different store methods (ListLibraryAuthors / ListLibrarySeries) and
-// produce different output types (AuthorObj / SeriesObj). A generic helper
-// would need closures at each call site that are longer than the inlined
-// code; the structural parallelism is the cheapest form here.
-func (h *Handler) buildFilterData(ctx context.Context, lib AudiobookLibrary, access catalog.AccessFilter) map[string]any {
-	const fetchCap = 5000
-
-	authorObjs := []AuthorObj{}
-	if rows, _, err := h.deps.MediaStore.ListLibraryAuthors(ctx, lib.ID, fetchCap, 0, "name", false, access); err == nil {
-		for _, a := range rows {
-			authorObjs = append(authorObjs, AuthorObj{ID: a.ID, Name: a.Name})
-		}
-	}
-
-	seriesObjs := []SeriesObj{}
-	if rows, _, err := h.deps.MediaStore.ListLibrarySeries(ctx, lib.ID, fetchCap, 0, access); err == nil {
-		for _, s := range rows {
-			seriesObjs = append(seriesObjs, SeriesObj{ID: s.ID, Name: s.Name})
-		}
-	}
-
-	return map[string]any{
-		"authors":    authorObjs,
-		"series":     seriesObjs,
-		"narrators":  []string{},
-		"genres":     []string{},
-		"publishers": []string{},
-		"languages":  []string{},
-		"tags":       []string{},
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ package audiobooks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -166,5 +167,45 @@ func TestABSAuthorsLeaveOutABookJustAddedToADisabledLibraryDB(t *testing.T) {
 	}
 	if listed() {
 		t.Error("author of a book in a disabled library still listed on the next request")
+	}
+}
+
+// TestABSLibraryNarratorsDB covers the narrator list: each narrator with the
+// number of books they read, in name order, bounded by the requested limit and
+// scoped to the caller's libraries.
+func TestABSLibraryNarratorsDB(t *testing.T) {
+	f := seedABSItemsFixture(t)
+	ctx := t.Context()
+	store := f.store
+
+	rows, err := store.ListLibraryNarrators(ctx, int64(f.folderID), 0, catalog.AccessFilter{})
+	if err != nil {
+		t.Fatalf("ListLibraryNarrators: %v", err)
+	}
+	if len(rows) != 1 || rows[0].NumBooks != 2 || rows[0].Name != fmt.Sprintf("Ottoline Quill %d", f.suffix) {
+		t.Fatalf("narrators = %+v", rows)
+	}
+
+	limited, err := store.ListLibraryNarrators(ctx, int64(f.folderID), 1, catalog.AccessFilter{})
+	if err != nil || len(limited) != 1 {
+		t.Fatalf("limited narrators = %+v err = %v", limited, err)
+	}
+
+	var hidden int
+	if err := store.Pool.QueryRow(ctx, `INSERT INTO media_folders (type, name, enabled) VALUES ('audiobooks', $1, true) RETURNING id`, f.delta+"-hidden").Scan(&hidden); err != nil {
+		t.Fatalf("seed hidden library: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.Pool.Exec(context.Background(), `DELETE FROM media_folders WHERE id = $1`, hidden)
+	})
+	if _, err := store.Pool.Exec(ctx, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, f.alpha, hidden); err != nil {
+		t.Fatalf("add book to hidden library: %v", err)
+	}
+	scoped, err := store.ListLibraryNarrators(ctx, int64(f.folderID), 0, catalog.AccessFilter{DisabledLibraryIDs: []int{hidden}})
+	if err != nil {
+		t.Fatalf("ListLibraryNarrators with disabled library: %v", err)
+	}
+	if len(scoped) != 0 {
+		t.Errorf("narrator of a book in a disabled library still listed: %+v", scoped)
 	}
 }

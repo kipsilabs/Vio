@@ -78,6 +78,9 @@ type MediaStore interface {
 	// ListDiscover returns a randomized sampling of audiobooks for the
 	// Home tab's discover shelf (helps new users browse the library).
 	ListDiscover(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	// ListLibraryNarrators returns the book library's narrators with the
+	// number of books they read. limit <= 0 returns every narrator.
+	ListLibraryNarrators(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]NarratorSummary, error)
 	// ListLibraryAuthors returns one page of distinct audiobook authors (from a
 	// precomputed materialized view) plus the total author count. sortBy is one
 	// of "name" (default), "addedAt", or "numBooks"; limit<=0 returns all.
@@ -705,6 +708,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/libraries/{libraryId}/authors", h.handleLibraryAuthors)
 			r.Get(prefix+"/libraries/{libraryId}/series", h.handleLibrarySeries)
 			r.Get(prefix+"/libraries/{libraryId}/series/{seriesId}", h.handleLibrarySeriesDetail)
+			r.Get(prefix+"/libraries/{libraryId}/narrators", h.handleLibraryNarrators)
 			r.Get(prefix+"/libraries/{libraryId}/search", h.handleLibrarySearch)
 			r.Get(prefix+"/libraries/{libraryId}/personalized", h.handlePersonalized)
 			// Filter menu, statistics and episode download queue.

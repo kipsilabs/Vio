@@ -39,6 +39,7 @@ GET /abs/api/libraries/{libraryId}/collections	non-media
 GET /abs/api/libraries/{libraryId}/episode-downloads	non-media
 GET /abs/api/libraries/{libraryId}/filterdata	non-media
 GET /abs/api/libraries/{libraryId}/items	non-media
+GET /abs/api/libraries/{libraryId}/narrators	non-media
 GET /abs/api/libraries/{libraryId}/personalized	non-media
 GET /abs/api/libraries/{libraryId}/playlists	non-media
 GET /abs/api/libraries/{libraryId}/recent-episodes	non-media
@@ -146,6 +147,7 @@ GET /api/libraries/{libraryId}/collections	non-media
 GET /api/libraries/{libraryId}/episode-downloads	non-media
 GET /api/libraries/{libraryId}/filterdata	non-media
 GET /api/libraries/{libraryId}/items	non-media
+GET /api/libraries/{libraryId}/narrators	non-media
 GET /api/libraries/{libraryId}/personalized	non-media
 GET /api/libraries/{libraryId}/playlists	non-media
 GET /api/libraries/{libraryId}/recent-episodes	non-media
@@ -259,6 +261,7 @@ GET /abs/api/libraries/{libraryId}/collections	non-media
 GET /abs/api/libraries/{libraryId}/episode-downloads	non-media
 GET /abs/api/libraries/{libraryId}/filterdata	non-media
 GET /abs/api/libraries/{libraryId}/items	non-media
+GET /abs/api/libraries/{libraryId}/narrators	non-media
 GET /abs/api/libraries/{libraryId}/personalized	non-media
 GET /abs/api/libraries/{libraryId}/playlists	non-media
 GET /abs/api/libraries/{libraryId}/recent-episodes	non-media
@@ -366,6 +369,7 @@ GET /api/libraries/{libraryId}/collections	non-media
 GET /api/libraries/{libraryId}/episode-downloads	non-media
 GET /api/libraries/{libraryId}/filterdata	non-media
 GET /api/libraries/{libraryId}/items	non-media
+GET /api/libraries/{libraryId}/narrators	non-media
 GET /api/libraries/{libraryId}/personalized	non-media
 GET /api/libraries/{libraryId}/playlists	non-media
 GET /api/libraries/{libraryId}/recent-episodes	non-media
