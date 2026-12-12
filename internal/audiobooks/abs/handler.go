@@ -648,6 +648,8 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/me/listening-stats", h.handleListeningStats)
 			r.Get(prefix+"/me/listening-sessions", h.handleListeningSessions)
 			r.Get(prefix+"/me/listening-sessions/{sid}", h.handleListeningSessionDetail)
+			r.Get(prefix+"/me/item/listening-sessions/{libraryItemId}", h.handleItemListeningSessions)
+			r.Get(prefix+"/me/item/listening-sessions/{libraryItemId}/{episodeId}", h.handleItemListeningSessionsEpisode)
 			r.Get(prefix+"/authors/{id}", h.handleAuthorDetail)
 			r.Get(prefix+"/series/{id}", h.handleSeriesDetail)
 			r.Get(prefix+"/me/progress/{itemId}/remove-from-continue-listening", h.handleRemoveFromContinueListening)
