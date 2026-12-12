@@ -55,6 +55,23 @@ func TestCollectionBookForms(t *testing.T) {
 		t.Errorf("books = %+v", body.Books)
 	}
 
+	rec = dispatchABSWithParams(http.MethodPost, "/api/collections/c1/batch/remove", params, []byte(`{"books":["b1","missing"]}`), "1", "p1", h.handleBatchRemoveCollectionBooks)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch remove status = %d: %s", rec.Code, rec.Body.String())
+	}
+	items, err = coll.ListCollectionItems(context.Background(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].LibraryItemID != "b2" {
+		t.Errorf("items after remove = %+v", items)
+	}
+
+	rec = dispatchABSWithParams(http.MethodPost, "/api/collections/c1/batch/remove", params, []byte(`{"books":[]}`), "1", "p1", h.handleBatchRemoveCollectionBooks)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty batch remove status = %d, want 400", rec.Code)
+	}
+
 	rec = dispatchABSWithParams(http.MethodPost, "/api/collections/c1/batch/add", params, []byte(`{"books":["missing"]}`), "1", "p1", h.handleBatchAddCollectionBooks)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("no valid book status = %d, want 400", rec.Code)
