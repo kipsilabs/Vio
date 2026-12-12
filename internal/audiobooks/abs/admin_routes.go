@@ -15,6 +15,8 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	r.Post(prefix+"/users", h.handleCreateUser)
 	r.Patch(prefix+"/users/{id}", h.handleUpdateUser)
 	r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
+	r.Get(prefix+"/users/{id}/listening-sessions", h.handleUserListeningSessions)
+	r.Get(prefix+"/users/{id}/listening-stats", h.handleUserListeningStats)
 	// Every account's sessions, and the ones still open.
 	r.Get(prefix+"/sessions", h.handleListSessions)
 	r.Get(prefix+"/sessions/open", h.handleOpenSessions)

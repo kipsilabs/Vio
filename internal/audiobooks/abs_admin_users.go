@@ -9,11 +9,13 @@ import (
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 // Refusals shared by the ABS admin account and key adapters.
 const (
 	adminAccountNotFoundMessage = "Account not found"
+	adminUserNotFoundMessage    = "User not found"
 	adminOwnerRefusalMessage    = "Only the server owner can change this account"
 )
 
@@ -21,6 +23,7 @@ const (
 type ABSAdminAccounts struct {
 	users   ABSAdminAccountLister
 	creator ABSAdminAccountCreator
+	stores  userstore.UserStoreProvider
 }
 
 // ABSAdminAccountCreator creates, updates and deletes accounts through
@@ -40,6 +43,38 @@ func NewABSAdminAccounts(users ABSAdminAccountLister) *ABSAdminAccounts {
 func (a *ABSAdminAccounts) SetCreator(creator ABSAdminAccountCreator) *ABSAdminAccounts {
 	a.creator = creator
 	return a
+}
+
+// SetUserStores wires the profile lookup the account activity routes need.
+func (a *ABSAdminAccounts) SetUserStores(stores userstore.UserStoreProvider) *ABSAdminAccounts {
+	a.stores = stores
+	return a
+}
+
+// PrimaryProfileID returns the account's primary profile, or "" for an
+// account that has none.
+func (a *ABSAdminAccounts) PrimaryProfileID(ctx context.Context, userID string) (string, error) {
+	if a.stores == nil {
+		return "", errors.New("profile lookup is not configured")
+	}
+	id, err := strconv.Atoi(userID)
+	if err != nil || id <= 0 {
+		return "", &abs.AdminError{Status: 404, Message: adminUserNotFoundMessage}
+	}
+	store, err := a.stores.ForUser(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	profiles, err := store.ListProfiles(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, profile := range profiles {
+		if profile.IsPrimary {
+			return profile.ID, nil
+		}
+	}
+	return "", nil
 }
 
 // ListAccounts returns every account, oldest first.

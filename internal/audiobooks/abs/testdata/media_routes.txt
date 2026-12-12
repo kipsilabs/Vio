@@ -112,6 +112,8 @@ POST /abs/api/users	non-media
 DELETE /abs/api/users/{id}	non-media
 GET /abs/api/users/{id}	non-media
 PATCH /abs/api/users/{id}	non-media
+GET /abs/api/users/{id}/listening-sessions	non-media
+GET /abs/api/users/{id}/listening-stats	non-media
 GET /abs/auth-settings	non-media
 GET /abs/healthcheck	non-media
 GET /abs/init	non-media
@@ -230,6 +232,8 @@ POST /api/users	non-media
 DELETE /api/users/{id}	non-media
 GET /api/users/{id}	non-media
 PATCH /api/users/{id}	non-media
+GET /api/users/{id}/listening-sessions	non-media
+GET /api/users/{id}/listening-stats	non-media
 POST /auth/refresh	non-media
 GET /feed/{slug}	non-media
 GET /feed/{slug}.xml	non-media
@@ -356,6 +360,8 @@ POST /abs/api/users	non-media
 DELETE /abs/api/users/{id}	non-media
 GET /abs/api/users/{id}	non-media
 PATCH /abs/api/users/{id}	non-media
+GET /abs/api/users/{id}/listening-sessions	non-media
+GET /abs/api/users/{id}/listening-stats	non-media
 GET /abs/auth-settings	non-media
 GET /abs/healthcheck	non-media
 GET /abs/init	non-media
@@ -474,6 +480,8 @@ POST /api/users	non-media
 DELETE /api/users/{id}	non-media
 GET /api/users/{id}	non-media
 PATCH /api/users/{id}	non-media
+GET /api/users/{id}/listening-sessions	non-media
+GET /api/users/{id}/listening-stats	non-media
 POST /auth/refresh	non-media
 GET /feed/{slug}	non-media
 GET /feed/{slug}.xml	non-media

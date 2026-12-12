@@ -203,6 +203,9 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		if deps.AdminAccountCreator != nil {
 			svc.SetCreator(deps.AdminAccountCreator)
 		}
+		if deps.UserStores != nil {
+			svc.SetUserStores(deps.UserStores)
+		}
 		absAdminAccounts = svc
 	}
 	var absAdminAPIKeys abs.AdminAPIKeys
