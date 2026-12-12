@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -18,6 +19,7 @@ type libraryExtrasStore struct {
 	items       int
 	authors     []AuthorSummary
 	series      []SeriesSummary
+	narrators   []NarratorSummary
 	seriesID    string
 	seriesErr   error
 	foundSeries Series
@@ -39,6 +41,10 @@ func (s *libraryExtrasStore) ListLibrarySeries(context.Context, int64, int, int,
 	return s.series, len(s.series), nil
 }
 
+func (s *libraryExtrasStore) ListLibraryNarrators(context.Context, int64, int, catalog.AccessFilter) ([]NarratorSummary, error) {
+	return s.narrators, nil
+}
+
 func (s *libraryExtrasStore) GetSeriesByName(_ context.Context, id string, _ catalog.AccessFilter) (Series, error) {
 	s.seriesID = id
 	return s.foundSeries, s.seriesErr
@@ -56,9 +62,10 @@ func TestLibraryExtrasRoutes(t *testing.T) {
 	t.Parallel()
 
 	store := &libraryExtrasStore{
-		items:   42,
-		authors: []AuthorSummary{{ID: "a1", Name: "Ada"}},
-		series:  []SeriesSummary{{ID: "s1", Name: "Dune"}},
+		items:     42,
+		authors:   []AuthorSummary{{ID: "a1", Name: "Ada"}},
+		series:    []SeriesSummary{{ID: "s1", Name: "Dune"}},
+		narrators: []NarratorSummary{{Name: "Ada Reader", NumBooks: 3}},
 	}
 	h := New(Dependencies{MediaStore: store})
 
@@ -68,13 +75,15 @@ func TestLibraryExtrasRoutes(t *testing.T) {
 		t.Fatalf("filterdata status = %d: %s", rec.Code, rec.Body.String())
 	}
 	var filter struct {
-		Authors []AuthorObj `json:"authors"`
-		Series  []SeriesObj `json:"series"`
+		Authors   []AuthorObj `json:"authors"`
+		Series    []SeriesObj `json:"series"`
+		Narrators []string    `json:"narrators"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &filter); err != nil {
 		t.Fatal(err)
 	}
-	if len(filter.Authors) != 1 || filter.Authors[0].Name != "Ada" || len(filter.Series) != 1 || filter.Series[0].Name != "Dune" {
+	if len(filter.Authors) != 1 || filter.Authors[0].Name != "Ada" || len(filter.Series) != 1 || filter.Series[0].Name != "Dune" ||
+		len(filter.Narrators) != 1 || filter.Narrators[0] != "Ada Reader" {
 		t.Errorf("filterdata = %+v", filter)
 	}
 
@@ -117,5 +126,41 @@ func TestLibrarySeriesDetail(t *testing.T) {
 	h.handleLibrarySeriesDetail(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("failed lookup status = %d, want 500", rec.Code)
+	}
+}
+
+// The narrator list carries each narrator with their book count and the
+// filter value the client sends back.
+func TestLibraryNarrators(t *testing.T) {
+	t.Parallel()
+
+	h := New(Dependencies{MediaStore: &libraryExtrasStore{narrators: []NarratorSummary{
+		{Name: "Ada Reader", NumBooks: 3},
+	}}})
+	rec := httptest.NewRecorder()
+	h.handleLibraryNarrators(rec, libraryExtrasRequest("/api/libraries/7/narrators", "7"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Narrators []struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			NumBooks int    `json:"numBooks"`
+		} `json:"narrators"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Narrators) != 1 || body.Narrators[0].Name != "Ada Reader" || body.Narrators[0].NumBooks != 3 ||
+		body.Narrators[0].ID != narratorFilterID("Ada Reader") {
+		t.Errorf("narrators = %+v", body.Narrators)
+	}
+	decoded, err := url.QueryUnescape(body.Narrators[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := ParseFilter(string(FilterNarrators) + "." + decoded); !ok || f.Value != "Ada Reader" {
+		t.Errorf("narrator id does not parse as a filter: %+v", f)
 	}
 }

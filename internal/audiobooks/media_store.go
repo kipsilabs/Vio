@@ -878,6 +878,55 @@ func (s *ABSMediaStore) GetMediaFiles(ctx context.Context, contentID string, acc
 	return catalog.FilterMediaFilesByAccess(files, access), nil
 }
 
+// ListLibraryNarrators returns each narrator of the library's audiobooks with
+// the number of books they read, in name order. It reads the people rows
+// directly: the catalog keeps no narrator count view, and a library's
+// narrators are far fewer than its books. limit <= 0 returns every narrator.
+func (s *ABSMediaStore) ListLibraryNarrators(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]abs.NarratorSummary, error) {
+	if s.Pool == nil {
+		return nil, nil
+	}
+	conditions := []string{`mi.type = 'audiobook'`}
+	args := []any{}
+	argIdx := 1
+	if libraryID != 0 {
+		conditions = append(conditions, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM media_item_libraries mil
+			WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $%d
+		)`, argIdx))
+		args = append(args, int(libraryID))
+		argIdx++
+	}
+	appendAudiobookAccessConditions("mi", access, &conditions, &args, &argIdx)
+	dataSQL := `
+		SELECT p.name, COUNT(DISTINCT mi.content_id) AS num_books
+		FROM media_items mi
+		JOIN item_people ip ON ip.content_id = mi.content_id AND ip.kind = ` + strconv.Itoa(int(models.PersonKindNarrator)) + `
+		JOIN people p ON p.id = ip.person_id
+		WHERE ` + strings.Join(conditions, " AND ") + `
+		GROUP BY p.id, p.name
+		ORDER BY LOWER(p.name), p.id`
+	dataArgs := append([]any(nil), args...)
+	if limit > 0 {
+		dataSQL += fmt.Sprintf(` LIMIT $%d`, argIdx)
+		dataArgs = append(dataArgs, limit)
+	}
+	rows, err := s.Pool.Query(ctx, dataSQL, dataArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("abs_media_store: list narrators: %w", err)
+	}
+	defer rows.Close()
+	out := make([]abs.NarratorSummary, 0, 16)
+	for rows.Next() {
+		var n abs.NarratorSummary
+		if err := rows.Scan(&n.Name, &n.NumBooks); err != nil {
+			return nil, fmt.Errorf("abs_media_store: scan narrator: %w", err)
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // GetMediaFilesForAudiobooks batch-fetches the presentation files of many
 // books in one query, keyed by content_id, and drops ids the caller cannot
 // see or that are not audiobooks.
