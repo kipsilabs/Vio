@@ -388,6 +388,9 @@ type Dependencies struct {
 	// AdminAPIKeyManager creates API keys for the admin routes. Optional;
 	// the route answers 503 when nil.
 	AdminAPIKeyManager AdminAPIKeyManager
+	// AdminAccounts lists login accounts for the admin user routes. Optional;
+	// the route answers 503 when nil.
+	AdminAccounts AdminAccounts
 	// CoverResolver translates a raw silo poster path (e.g.
 	// "local/audiobooks/.../original.webp") into a fully-qualified URL
 	// the ABS client can fetch. Optional; when nil, /api/items/{id}/cover
@@ -691,6 +694,8 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/api-keys", h.handleListAPIKeys)
 			r.Post(prefix+"/api-keys", h.handleCreateAPIKey)
 			r.Delete(prefix+"/api-keys/{id}", h.handleDeleteAPIKey)
+			// Admin: every login account.
+			r.Get(prefix+"/users", h.handleListUsers)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)

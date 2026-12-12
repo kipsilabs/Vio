@@ -196,6 +196,10 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 	if deps.APIKeyValidator != nil && deps.APIKeyUserLoader != nil && deps.UserStores != nil {
 		absAPIKeys = NewABSAPIKeyAuthenticator(deps.APIKeyValidator, deps.APIKeyUserLoader, deps.UserStores)
 	}
+	var absAdminAccounts abs.AdminAccounts
+	if deps.AdminUserLister != nil {
+		absAdminAccounts = NewABSAdminAccounts(deps.AdminUserLister)
+	}
 	var absAdminAPIKeys abs.AdminAPIKeys
 	var absAdminAPIKeyManager abs.AdminAPIKeyManager
 	if deps.AdminAPIKeyLister != nil && deps.AdminUserLister != nil {
@@ -211,6 +215,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		APIKeys:              absAPIKeys,
 		AdminAPIKeys:         absAdminAPIKeys,
 		AdminAPIKeyManager:   absAdminAPIKeyManager,
+		AdminAccounts:        absAdminAccounts,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,
