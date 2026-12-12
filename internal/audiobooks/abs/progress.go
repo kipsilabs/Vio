@@ -79,6 +79,10 @@ type ABSPlaybackSessionStore interface {
 	// ListOpenSessions returns every account's play that is still open and
 	// synced after idleSince, with the account's username.
 	ListOpenSessions(ctx context.Context, idleSince time.Time) ([]AdminOpenSession, error)
+	// ListAllListeningSessions returns every account's sessions with listening
+	// time, open or closed, most recently synced first, how many match, and
+	// each account's username.
+	ListAllListeningSessions(ctx context.Context, limit, offset int) ([]AdminOpenSession, int, error)
 	// ListClosedSessionsForItem is ListClosedSessions scoped to one book.
 	ListClosedSessionsForItem(ctx context.Context, userID, profileID, contentID string, limit, offset int) ([]ABSPlaybackSession, int, error)
 	// UpdateReportedPlay applies a live report of a play a client reports
