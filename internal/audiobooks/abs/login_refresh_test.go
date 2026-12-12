@@ -29,6 +29,10 @@ func (noopMediaStore) GetAudiobooksByIDs(context.Context, []string, catalog.Acce
 func (noopMediaStore) ListAudiobooks(context.Context, int64, int, int, catalog.AccessFilter, ItemsQuery) ([]*models.MediaItem, int, error) {
 	return nil, 0, nil
 }
+func (noopMediaStore) GetMediaFilesForAudiobooks(context.Context, []string, catalog.AccessFilter) (map[string][]*models.MediaFile, error) {
+	return map[string][]*models.MediaFile{}, nil
+}
+
 func (noopMediaStore) GetMediaFiles(context.Context, string, catalog.AccessFilter) ([]*models.MediaFile, error) {
 	return nil, nil
 }
