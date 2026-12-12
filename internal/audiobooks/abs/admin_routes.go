@@ -18,6 +18,8 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	// Every account's sessions, and the ones still open.
 	r.Get(prefix+"/sessions", h.handleListSessions)
 	r.Get(prefix+"/sessions/open", h.handleOpenSessions)
+	r.Delete(prefix+"/sessions/{id}", h.handleDeleteSession)
+	r.Post(prefix+"/sessions/batch/delete", h.handleBatchDeleteSessions)
 	// Server-wide totals.
 	r.Get(prefix+"/stats/server", h.handleServerStats)
 	r.Get(prefix+"/stats/year/{year}", h.handleServerYearStats)

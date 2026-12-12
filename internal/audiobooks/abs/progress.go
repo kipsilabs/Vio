@@ -83,6 +83,9 @@ type ABSPlaybackSessionStore interface {
 	// time, open or closed, most recently synced first, how many match, and
 	// each account's username.
 	ListAllListeningSessions(ctx context.Context, limit, offset int) ([]AdminOpenSession, int, error)
+	// DeletePlaybackSessions deletes the session rows and returns them, so the
+	// caller can stop the open plays' transcodes.
+	DeletePlaybackSessions(ctx context.Context, ids []string) ([]ABSPlaybackSession, error)
 	// ListClosedSessionsForItem is ListClosedSessions scoped to one book.
 	ListClosedSessionsForItem(ctx context.Context, userID, profileID, contentID string, limit, offset int) ([]ABSPlaybackSession, int, error)
 	// UpdateReportedPlay applies a live report of a play a client reports

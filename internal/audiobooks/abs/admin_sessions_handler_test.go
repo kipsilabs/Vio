@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +14,31 @@ import (
 
 type openSessionsStore struct {
 	fakePlaybackSessionStore
-	rows  []AdminOpenSession
-	total int
+	rows    []AdminOpenSession
+	total   int
+	deleted []string
+}
+
+func (s *openSessionsStore) GetPlaybackSession(_ context.Context, id string) (ABSPlaybackSession, error) {
+	for _, r := range s.rows {
+		if r.ID == id {
+			return r.ABSPlaybackSession, nil
+		}
+	}
+	return ABSPlaybackSession{}, ErrNotFound
+}
+
+func (s *openSessionsStore) DeletePlaybackSessions(_ context.Context, ids []string) ([]ABSPlaybackSession, error) {
+	s.deleted = append(s.deleted, ids...)
+	out := make([]ABSPlaybackSession, 0, len(ids))
+	for _, id := range ids {
+		for _, r := range s.rows {
+			if r.ID == id {
+				out = append(out, r.ABSPlaybackSession)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *openSessionsStore) ListOpenSessions(context.Context, time.Time) ([]AdminOpenSession, error) {
@@ -126,5 +150,60 @@ func TestHandleListSessions(t *testing.T) {
 	h.handleListSessions(rec, nonAdmin)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("non-admin status = %d, want 404", rec.Code)
+	}
+}
+
+// Deleting one session or a batch removes exactly those ids, and an empty
+// batch is refused.
+func TestDeleteSessions(t *testing.T) {
+	t.Parallel()
+
+	store := &openSessionsStore{rows: []AdminOpenSession{
+		{ABSPlaybackSession: ABSPlaybackSession{ID: "s1", UserID: "2", ContentID: "b1"}, Username: "kid"},
+		{ABSPlaybackSession: ABSPlaybackSession{ID: "s2", UserID: "2", ContentID: "b1"}, Username: "kid"},
+	}}
+	h := New(Dependencies{
+		MediaStore:           &stubMediaStore{known: map[string]*models.MediaItem{"b1": nil}},
+		PlaybackSessionStore: store,
+		AccountIsAdmin:       func(_ context.Context, id string) (bool, error) { return id == "1", nil },
+	})
+	admin := func(method, path, sessionID, body string) *httptest.ResponseRecorder {
+		var reader *strings.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		var req *http.Request
+		if reader != nil {
+			req = httptest.NewRequest(method, path, reader)
+		} else {
+			req = httptest.NewRequest(method, path, nil)
+		}
+		req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+		if sessionID != "" {
+			req = withChiParam(req, "id", sessionID)
+		}
+		rec := httptest.NewRecorder()
+		if method == http.MethodDelete {
+			h.handleDeleteSession(rec, req)
+		} else {
+			h.handleBatchDeleteSessions(rec, req)
+		}
+		return rec
+	}
+
+	if rec := admin(http.MethodDelete, "/api/sessions/s1", "s1", ""); rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(store.deleted) != 1 || store.deleted[0] != "s1" {
+		t.Errorf("deleted = %+v", store.deleted)
+	}
+	if rec := admin(http.MethodDelete, "/api/sessions/nope", "nope", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown session status = %d, want 404", rec.Code)
+	}
+	if rec := admin(http.MethodPost, "/api/sessions/batch/delete", "", `{"sessions":["s1","s2"]}`); rec.Code != http.StatusOK || len(store.deleted) != 3 {
+		t.Errorf("batch delete = %d deleted %+v", rec.Code, store.deleted)
+	}
+	if rec := admin(http.MethodPost, "/api/sessions/batch/delete", "", `{"sessions":[]}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("empty batch status = %d, want 400", rec.Code)
 	}
 }

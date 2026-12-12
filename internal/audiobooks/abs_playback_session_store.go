@@ -440,6 +440,40 @@ func (s *ABSPlaybackSessionStore) ListAllListeningSessions(ctx context.Context, 
 	return out, total, nil
 }
 
+// DeletePlaybackSessions deletes the session rows and returns them.
+func (s *ABSPlaybackSessionStore) DeletePlaybackSessions(ctx context.Context, ids []string) ([]abs.ABSPlaybackSession, error) {
+	if len(ids) == 0 {
+		return []abs.ABSPlaybackSession{}, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		DELETE FROM abs_playback_sessions WHERE id = ANY($1::text[])
+		RETURNING id, user_id, profile_id, content_id,
+		          time_listening_seconds, current_position_seconds, closed_at`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("abs_playback_session_store: delete sessions: %w", err)
+	}
+	defer rows.Close()
+	out := make([]abs.ABSPlaybackSession, 0, len(ids))
+	for rows.Next() {
+		var sess abs.ABSPlaybackSession
+		var scanUID int
+		var scanProfile string
+		var closedAt *time.Time
+		if err := rows.Scan(&sess.ID, &scanUID, &scanProfile, &sess.ContentID,
+			&sess.TimeListeningSeconds, &sess.CurrentPositionSeconds, &closedAt); err != nil {
+			return nil, fmt.Errorf("abs_playback_session_store: delete sessions scan: %w", err)
+		}
+		sess.UserID = strconv.Itoa(scanUID)
+		sess.ProfileID = scanProfile
+		sess.ClosedAt = closedAt
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("abs_playback_session_store: delete sessions rows: %w", err)
+	}
+	return out, nil
+}
+
 // ListClosedSessionsForItem is ListClosedSessions scoped to one book.
 func (s *ABSPlaybackSessionStore) ListClosedSessionsForItem(ctx context.Context, userID, profileID, contentID string, limit, offset int) ([]abs.ABSPlaybackSession, int, error) {
 	uid, err := strconv.Atoi(userID)
