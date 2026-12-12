@@ -14,6 +14,16 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalog"
 )
 
+// mountBookmarkRoutes registers the bookmark writes and reads under prefix.
+// POST/PATCH both upsert; DELETE is idempotent.
+func (h *Handler) mountBookmarkRoutes(r chi.Router, prefix string) {
+	r.Post(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_created"))
+	r.Patch(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_updated"))
+	r.Delete(prefix+"/me/item/{itemId}/bookmark/{time}", h.handleDeleteBookmark)
+	r.Get(prefix+"/me/bookmarks", h.handleMyBookmarks)
+	r.Get(prefix+"/me/bookmarks/{libraryItemId}", h.handleMyItemBookmarks)
+}
+
 // absKeyBookmarks is the response member holding a bookmark list.
 const absKeyBookmarks = "bookmarks"
 
