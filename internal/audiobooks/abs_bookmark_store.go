@@ -70,6 +70,40 @@ func (s *ABSBookmarkStore) List(ctx context.Context, userID, profileID, itemID s
 	return out, nil
 }
 
+// ListForUser returns every bookmark of (user, profile), ordered by
+// creation. Empty slice (never nil) when none exist.
+func (s *ABSBookmarkStore) ListForUser(ctx context.Context, userID, profileID string) ([]abs.Bookmark, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, fmt.Errorf("abs_bookmark_store: invalid user id %q: %w", userID, err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, library_item_id, time_seconds, title, created_at, updated_at
+		FROM abs_bookmarks
+		WHERE user_id = $1
+		  AND COALESCE(profile_id, '00000000-0000-0000-0000-000000000000'::uuid)
+		      = COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+		ORDER BY created_at, library_item_id, time_seconds`,
+		uid, profileArg(profileID),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("abs_bookmark_store: list for user: %w", err)
+	}
+	defer rows.Close()
+	out := make([]abs.Bookmark, 0)
+	for rows.Next() {
+		var b abs.Bookmark
+		if err := rows.Scan(&b.ID, &b.LibraryItemID, &b.Time, &b.Title, &b.CreatedAt, &b.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("abs_bookmark_store: list for user scan: %w", err)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("abs_bookmark_store: list for user rows: %w", err)
+	}
+	return out, nil
+}
+
 // Upsert inserts a new bookmark or updates the title at the exact
 // (user, profile, item, time) tuple. ID is generated on insert and
 // preserved on update.

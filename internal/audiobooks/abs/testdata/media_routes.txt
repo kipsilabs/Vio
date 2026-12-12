@@ -46,6 +46,8 @@ GET /abs/api/libraries/{libraryId}/stats	non-media
 POST /abs/api/login	non-media
 POST /abs/api/logout	non-media
 GET /abs/api/me	non-media
+GET /abs/api/me/bookmarks	non-media
+GET /abs/api/me/bookmarks/{libraryItemId}	non-media
 GET /abs/api/me/ereader-devices	non-media
 PATCH /abs/api/me/item/{itemId}/bookmark	non-media
 POST /abs/api/me/item/{itemId}/bookmark	non-media
@@ -147,6 +149,8 @@ GET /api/libraries/{libraryId}/stats	non-media
 POST /api/login	non-media
 POST /api/logout	non-media
 GET /api/me	non-media
+GET /api/me/bookmarks	non-media
+GET /api/me/bookmarks/{libraryItemId}	non-media
 GET /api/me/ereader-devices	non-media
 PATCH /api/me/item/{itemId}/bookmark	non-media
 POST /api/me/item/{itemId}/bookmark	non-media
@@ -254,6 +258,8 @@ GET /abs/api/libraries/{libraryId}/stats	non-media
 POST /abs/api/login	non-media
 POST /abs/api/logout	non-media
 GET /abs/api/me	non-media
+GET /abs/api/me/bookmarks	non-media
+GET /abs/api/me/bookmarks/{libraryItemId}	non-media
 GET /abs/api/me/ereader-devices	non-media
 PATCH /abs/api/me/item/{itemId}/bookmark	non-media
 POST /abs/api/me/item/{itemId}/bookmark	non-media
@@ -355,6 +361,8 @@ GET /api/libraries/{libraryId}/stats	non-media
 POST /api/login	non-media
 POST /api/logout	non-media
 GET /api/me	non-media
+GET /api/me/bookmarks	non-media
+GET /api/me/bookmarks/{libraryItemId}	non-media
 GET /api/me/ereader-devices	non-media
 PATCH /api/me/item/{itemId}/bookmark	non-media
 POST /api/me/item/{itemId}/bookmark	non-media

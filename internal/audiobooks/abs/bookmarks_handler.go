@@ -1,6 +1,7 @@
 package abs
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,7 +10,12 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/Silo-Server/silo-server/internal/catalog"
 )
+
+// absKeyBookmarks is the response member holding a bookmark list.
+const absKeyBookmarks = "bookmarks"
 
 // bookmarkBody is the JSON body for POST and PATCH
 // /me/item/{itemId}/bookmark. Time is a pointer so we can distinguish
@@ -179,4 +185,100 @@ func writeBookmarkList(w http.ResponseWriter, r *http.Request, h *Handler, userI
 		out = append(out, bookmarkToABS(b))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleMyBookmarks — GET /me/bookmarks
+// (MeController.getAllBookmarks): every bookmark of the caller for books the
+// caller may see, so a removed or hidden book cannot surface through it.
+func (h *Handler) handleMyBookmarks(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	bookmarks, err := h.accessibleBookmarks(r.Context(), a, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs bookmark list failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "list bookmarks failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{absKeyBookmarks: bookmarks})
+}
+
+// accessibleBookmarks returns the caller's bookmarks for books the caller may
+// see, in store order.
+func (h *Handler) accessibleBookmarks(ctx context.Context, a ctxAuth, access catalog.AccessFilter) ([]map[string]any, error) {
+	out := []map[string]any{}
+	if h.deps.BookmarkStore == nil {
+		return out, nil
+	}
+	rows, err := h.deps.BookmarkStore.ListForUser(ctx, a.UserID, a.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, b := range rows {
+		if _, dup := seen[b.LibraryItemID]; !dup {
+			seen[b.LibraryItemID] = struct{}{}
+			ids = append(ids, b.LibraryItemID)
+		}
+	}
+	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(ctx, ids, access)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range rows {
+		if byID[b.LibraryItemID] == nil {
+			continue
+		}
+		out = append(out, bookmarkToABS(b))
+	}
+	return out, nil
+}
+
+// handleMyItemBookmarks — GET /me/bookmarks/{libraryItemId}
+// (MeController.getBookmarksForLibraryItem). An unknown or inaccessible book
+// is 404 rather than an empty list, so the route is not an existence oracle.
+func (h *Handler) handleMyItemBookmarks(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "libraryItemId")
+	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), id, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs bookmark item lookup failed", "component", "audiobooks", "err", err, "user", a.UserID, "item", id)
+		http.Error(w, "item lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if item == nil {
+		http.Error(w, "item not found", http.StatusNotFound)
+		return
+	}
+	out := []map[string]any{}
+	if h.deps.BookmarkStore != nil {
+		rows, err := h.deps.BookmarkStore.List(r.Context(), a.UserID, a.ProfileID, id)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "abs bookmark list failed", "component", "audiobooks", "err", err, "user", a.UserID, "item", id)
+			http.Error(w, "list bookmarks failed", http.StatusInternalServerError)
+			return
+		}
+		for _, b := range rows {
+			out = append(out, bookmarkToABS(b))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{absKeyBookmarks: out})
 }

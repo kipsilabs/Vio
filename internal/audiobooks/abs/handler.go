@@ -615,6 +615,9 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Post(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_created"))
 			r.Patch(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_updated"))
 			r.Delete(prefix+"/me/item/{itemId}/bookmark/{time}", h.handleDeleteBookmark)
+			// Bookmark reads, by user and by book.
+			r.Get(prefix+"/me/bookmarks", h.handleMyBookmarks)
+			r.Get(prefix+"/me/bookmarks/{libraryItemId}", h.handleMyItemBookmarks)
 			// Collections — owner-gated CRUD with cross-user public reads.
 			r.Get(prefix+"/collections", h.handleListCollections)
 			// Per-library collections list — bookshelf "Collections" tab
