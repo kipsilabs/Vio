@@ -64,6 +64,28 @@ func (m *memBookmarkStore) List(_ context.Context, userID, profileID, itemID str
 	return out, nil
 }
 
+func (m *memBookmarkStore) ListForUser(_ context.Context, userID, profileID string) ([]Bookmark, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prefix := userID + "|" + profileID + "|"
+	out := make([]Bookmark, 0)
+	for k, b := range m.rows {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		if out[i].LibraryItemID != out[j].LibraryItemID {
+			return out[i].LibraryItemID < out[j].LibraryItemID
+		}
+		return out[i].Time < out[j].Time
+	})
+	return out, nil
+}
+
 func (m *memBookmarkStore) Upsert(_ context.Context, userID, profileID, itemID string, t float64, title string) (Bookmark, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -266,5 +288,68 @@ func TestProfileIsolation_BookmarksScopedPerProfile(t *testing.T) {
 	}
 	if list[0]["title"] != "b" {
 		t.Errorf("profile B saw profile A's bookmark: %v", list[0])
+	}
+}
+
+// The bookmark reads answer the caller's rows across books, hide a book the
+// caller may not see, and refuse a hidden or unknown book by id.
+func TestBookmarkReads(t *testing.T) {
+	t.Parallel()
+
+	hb := newBookmarksHarness(t, "book-1")
+	profile := "00000000-0000-0000-0000-0000000000aa"
+	for _, row := range []struct {
+		item  string
+		time  float64
+		title string
+	}{{"book-1", 1, "one"}, {"book-1", 2, "two"}, {"hidden", 3, "gone"}} {
+		if _, err := hb.Book.Upsert(context.Background(), "1", profile, row.item, row.time, row.title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := hb.Book.Upsert(context.Background(), "1", "00000000-0000-0000-0000-0000000000bb", "book-1", 9, "other"); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me/bookmarks", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1", ProfileID: profile}))
+	rec := httptest.NewRecorder()
+	hb.H.handleMyBookmarks(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Bookmarks []map[string]any `json:"bookmarks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Bookmarks) != 2 || body.Bookmarks[0]["title"] != "one" || body.Bookmarks[1]["title"] != "two" {
+		t.Errorf("bookmarks = %+v", body.Bookmarks)
+	}
+
+	itemReq := func(id string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/me/bookmarks/"+id, nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("libraryItemId", id)
+		ctx := context.WithValue(r.Context(), chi.RouteCtxKey, rctx)
+		ctx = context.WithValue(ctx, ctxKey{}, ctxAuth{UserID: "1", ProfileID: profile})
+		rec := httptest.NewRecorder()
+		hb.H.handleMyItemBookmarks(rec, r.WithContext(ctx))
+		return rec
+	}
+	rec = itemReq("book-1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("item status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body.Bookmarks = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Bookmarks) != 2 {
+		t.Errorf("item bookmarks = %+v", body.Bookmarks)
+	}
+	if rec := itemReq("hidden"); rec.Code != http.StatusNotFound {
+		t.Errorf("hidden item status = %d, want 404", rec.Code)
 	}
 }
