@@ -55,6 +55,12 @@ func (h *Handler) handleListeningSessions(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	h.writeListeningSessionsPage(w, r, a, sessions, total, itemsPerPage, page)
+}
+
+// writeListeningSessionsPage hydrates the sessions' books and writes the
+// PlaybackSession page both listening-session routes answer.
+func (h *Handler) writeListeningSessionsPage(w http.ResponseWriter, r *http.Request, a ctxAuth, sessions []ABSPlaybackSession, total, itemsPerPage, page int) {
 	// Best-effort batch hydration of mediaMetadata/displayTitle/displayAuthor
 	// for every session's content item. A lookup failure (deleted item,
 	// access revoked, store error) must never crash the response — the
@@ -85,6 +91,52 @@ func (h *Handler) handleListeningSessions(w http.ResponseWriter, r *http.Request
 		out = append(out, sessionToABS(s, items[s.ContentID], baseURL))
 	}
 	writeJSON(w, http.StatusOK, listeningSessionsEnvelope(out, total, itemsPerPage, page))
+}
+
+// handleItemListeningSessions — GET /me/item/listening-sessions/{libraryItemId}
+// (MeController.getItemListeningSessions). An unknown or inaccessible book is
+// 404; otherwise the caller's closed sessions for that book, paged like the
+// account-wide list.
+func (h *Handler) handleItemListeningSessions(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := chi.URLParam(r, "libraryItemId")
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), id, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs item listening sessions: lookup failed", "component", "audiobooks", "err", err, "item", id)
+		http.Error(w, "item lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if item == nil {
+		http.Error(w, "item not found", http.StatusNotFound)
+		return
+	}
+	itemsPerPage, page := readPagedQuery(r, 10)
+	if h.deps.PlaybackSessionStore == nil {
+		writeJSON(w, http.StatusOK, listeningSessionsEnvelope([]map[string]any{}, 0, itemsPerPage, page))
+		return
+	}
+	sessions, total, err := h.deps.PlaybackSessionStore.ListClosedSessionsForItem(r.Context(), a.UserID, a.ProfileID, id, itemsPerPage, page*itemsPerPage)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs item listening sessions failed", "component", "audiobooks", "err", err, "user", a.UserID, "item", id)
+		http.Error(w, "sessions unavailable", http.StatusInternalServerError)
+		return
+	}
+	h.writeListeningSessionsPage(w, r, a, sessions, total, itemsPerPage, page)
+}
+
+// handleItemListeningSessionsEpisode — GET
+// /me/item/listening-sessions/{libraryItemId}/{episodeId}. A book library has
+// no episodes, so the route answers 404.
+func (h *Handler) handleItemListeningSessionsEpisode(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "not found", http.StatusNotFound)
 }
 
 // handleListeningSessionDetail — GET /me/listening-sessions/{sid}

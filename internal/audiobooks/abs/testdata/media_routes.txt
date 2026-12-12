@@ -54,6 +54,8 @@ GET /abs/api/me	non-media
 GET /abs/api/me/bookmarks	non-media
 GET /abs/api/me/bookmarks/{libraryItemId}	non-media
 GET /abs/api/me/ereader-devices	non-media
+GET /abs/api/me/item/listening-sessions/{libraryItemId}	non-media
+GET /abs/api/me/item/listening-sessions/{libraryItemId}/{episodeId}	non-media
 PATCH /abs/api/me/item/{itemId}/bookmark	non-media
 POST /abs/api/me/item/{itemId}/bookmark	non-media
 DELETE /abs/api/me/item/{itemId}/bookmark/{time}	non-media
@@ -163,6 +165,8 @@ GET /api/me	non-media
 GET /api/me/bookmarks	non-media
 GET /api/me/bookmarks/{libraryItemId}	non-media
 GET /api/me/ereader-devices	non-media
+GET /api/me/item/listening-sessions/{libraryItemId}	non-media
+GET /api/me/item/listening-sessions/{libraryItemId}/{episodeId}	non-media
 PATCH /api/me/item/{itemId}/bookmark	non-media
 POST /api/me/item/{itemId}/bookmark	non-media
 DELETE /api/me/item/{itemId}/bookmark/{time}	non-media
@@ -278,6 +282,8 @@ GET /abs/api/me	non-media
 GET /abs/api/me/bookmarks	non-media
 GET /abs/api/me/bookmarks/{libraryItemId}	non-media
 GET /abs/api/me/ereader-devices	non-media
+GET /abs/api/me/item/listening-sessions/{libraryItemId}	non-media
+GET /abs/api/me/item/listening-sessions/{libraryItemId}/{episodeId}	non-media
 PATCH /abs/api/me/item/{itemId}/bookmark	non-media
 POST /abs/api/me/item/{itemId}/bookmark	non-media
 DELETE /abs/api/me/item/{itemId}/bookmark/{time}	non-media
@@ -387,6 +393,8 @@ GET /api/me	non-media
 GET /api/me/bookmarks	non-media
 GET /api/me/bookmarks/{libraryItemId}	non-media
 GET /api/me/ereader-devices	non-media
+GET /api/me/item/listening-sessions/{libraryItemId}	non-media
+GET /api/me/item/listening-sessions/{libraryItemId}/{episodeId}	non-media
 PATCH /api/me/item/{itemId}/bookmark	non-media
 POST /api/me/item/{itemId}/bookmark	non-media
 DELETE /api/me/item/{itemId}/bookmark/{time}	non-media
