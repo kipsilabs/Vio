@@ -244,6 +244,64 @@ func (s *ABSProgressStore) DeleteProgress(ctx context.Context, userID, profileID
 	return nil
 }
 
+// SetSeriesHiddenFromContinue hides or shows one series on the caller's
+// Continue Series shelf. changed reports whether the row was written.
+func (s *ABSProgressStore) SetSeriesHiddenFromContinue(ctx context.Context, userID, profileID, seriesID string, hide bool) (bool, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return false, fmt.Errorf("abs_progress_store: invalid user id %q: %w", userID, err)
+	}
+	if hide {
+		tag, err := s.Pool.Exec(ctx, `
+			INSERT INTO abs_hidden_continue_series (user_id, profile_id, series_id)
+			VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING`,
+			uid, profileID, seriesID,
+		)
+		if err != nil {
+			return false, fmt.Errorf("abs_progress_store: hide series: %w", err)
+		}
+		return tag.RowsAffected() > 0, nil
+	}
+	tag, err := s.Pool.Exec(ctx, `
+		DELETE FROM abs_hidden_continue_series
+		WHERE user_id = $1 AND profile_id = $2 AND series_id = $3`,
+		uid, profileID, seriesID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("abs_progress_store: show series: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ListHiddenSeries returns the series ids the caller removed from the
+// Continue Series shelf, most recently hidden first.
+func (s *ABSProgressStore) ListHiddenSeries(ctx context.Context, userID, profileID string) ([]string, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, fmt.Errorf("abs_progress_store: invalid user id %q: %w", userID, err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT series_id FROM abs_hidden_continue_series
+		WHERE user_id = $1 AND profile_id = $2
+		ORDER BY hidden_at DESC, series_id`,
+		uid, profileID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("abs_progress_store: list hidden series: %w", err)
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var seriesID string
+		if err := rows.Scan(&seriesID); err != nil {
+			return nil, fmt.Errorf("abs_progress_store: list hidden series scan: %w", err)
+		}
+		out = append(out, seriesID)
+	}
+	return out, rows.Err()
+}
+
 // SetHideFromContinue sets the hide_from_continue flag for the given
 // progress row. Idempotent on missing-row.
 func (s *ABSProgressStore) SetHideFromContinue(ctx context.Context, userID, profileID, contentID string, hide bool) error {

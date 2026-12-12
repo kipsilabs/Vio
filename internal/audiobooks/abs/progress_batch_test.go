@@ -45,6 +45,14 @@ func (s *batchProgressStore) DeleteProgress(context.Context, string, string, str
 	return nil
 }
 
+func (s *batchProgressStore) SetSeriesHiddenFromContinue(context.Context, string, string, string, bool) (bool, error) {
+	return true, nil
+}
+
+func (s *batchProgressStore) ListHiddenSeries(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 // The batch update applies each entry that names a visible book, keeps the
 // stored fields an entry leaves out, and skips an episode or an unknown book.
 func TestHandleBatchUpdateProgress(t *testing.T) {
