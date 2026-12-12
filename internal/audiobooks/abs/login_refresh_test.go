@@ -29,6 +29,10 @@ func (noopMediaStore) GetAudiobooksByIDs(context.Context, []string, catalog.Acce
 func (noopMediaStore) ListAudiobooks(context.Context, int64, int, int, catalog.AccessFilter, ItemsQuery) ([]*models.MediaItem, int, error) {
 	return nil, 0, nil
 }
+func (noopMediaStore) ListContinueSeries(context.Context, int64, string, string, int, catalog.AccessFilter) ([]*models.MediaItem, int, error) {
+	return nil, 0, nil
+}
+
 func (noopMediaStore) ListLibraryNarrators(context.Context, int64, int, catalog.AccessFilter) ([]NarratorSummary, error) {
 	return nil, nil
 }

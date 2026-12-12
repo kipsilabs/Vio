@@ -16,13 +16,15 @@ import (
 // libraryExtrasStore serves the library reads the extras routes make.
 type libraryExtrasStore struct {
 	noopMediaStore
-	items       int
-	authors     []AuthorSummary
-	series      []SeriesSummary
-	narrators   []NarratorSummary
-	seriesID    string
-	seriesErr   error
-	foundSeries Series
+	items          int
+	authors        []AuthorSummary
+	series         []SeriesSummary
+	narrators      []NarratorSummary
+	continueSeries []*models.MediaItem
+	continueTotal  int
+	seriesID       string
+	seriesErr      error
+	foundSeries    Series
 }
 
 func (s *libraryExtrasStore) ListAudiobookLibraries(context.Context, catalog.AccessFilter) ([]AudiobookLibrary, error) {
@@ -39,6 +41,10 @@ func (s *libraryExtrasStore) ListLibraryAuthors(context.Context, int64, int, int
 
 func (s *libraryExtrasStore) ListLibrarySeries(context.Context, int64, int, int, catalog.AccessFilter) ([]SeriesSummary, int, error) {
 	return s.series, len(s.series), nil
+}
+
+func (s *libraryExtrasStore) ListContinueSeries(context.Context, int64, string, string, int, catalog.AccessFilter) ([]*models.MediaItem, int, error) {
+	return s.continueSeries, s.continueTotal, nil
 }
 
 func (s *libraryExtrasStore) ListLibraryNarrators(context.Context, int64, int, catalog.AccessFilter) ([]NarratorSummary, error) {
@@ -163,4 +169,39 @@ func TestLibraryNarrators(t *testing.T) {
 	if f, ok := ParseFilter(string(FilterNarrators) + "." + decoded); !ok || f.Value != "Ada Reader" {
 		t.Errorf("narrator id does not parse as a filter: %+v", f)
 	}
+}
+
+// The personalized shelf carries the next book of each started series, with
+// the series total the store reports.
+func TestPersonalizedContinueSeries(t *testing.T) {
+	t.Parallel()
+
+	store := &libraryExtrasStore{
+		continueSeries: []*models.MediaItem{{ContentID: "b2", Title: "Two", Type: "audiobook"}},
+		continueTotal:  4,
+	}
+	h := New(Dependencies{MediaStore: store})
+	rec := httptest.NewRecorder()
+	h.handlePersonalized(rec, libraryExtrasRequest("/api/libraries/7/personalized", "7"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var shelves []struct {
+		ID       string           `json:"id"`
+		Entities []map[string]any `json:"entities"`
+		Total    int              `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &shelves); err != nil {
+		t.Fatal(err)
+	}
+	for _, shelf := range shelves {
+		if shelf.ID != "continue-series" {
+			continue
+		}
+		if shelf.Total != 4 || len(shelf.Entities) != 1 || shelf.Entities[0]["id"] != "b2" {
+			t.Errorf("continue-series = %+v", shelf)
+		}
+		return
+	}
+	t.Fatalf("no continue-series shelf in %+v", shelves)
 }

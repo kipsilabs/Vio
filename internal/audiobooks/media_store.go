@@ -1136,6 +1136,97 @@ func (s *ABSMediaStore) ListContinueListening(ctx context.Context, userID, profi
 	return s.listAudiobookIDs(ctx, sql, args, access, libraryID)
 }
 
+// ListContinueSeries returns, for up to limit series the profile has started
+// but not finished, the next book to listen to. A series the profile removed
+// from Continue Series is left out, as is one whose started book the profile
+// is still inside (Continue Listening covers it). The newest series activity
+// comes first.
+func (s *ABSMediaStore) ListContinueSeries(ctx context.Context, libraryID int64, userID, profileID string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, int, error) {
+	if s.Pool == nil || userID == "" {
+		return []*models.MediaItem{}, 0, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("abs_media_store: continue series: invalid user_id %q: %w", userID, err)
+	}
+	args := []any{uid, profileID, limit}
+	conditions := []string{`mi.type = 'audiobook'`}
+	argIdx := 4
+	if libraryID != 0 {
+		conditions = append(conditions, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM media_item_libraries mil
+			WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $%d
+		)`, argIdx))
+		args = append(args, int(libraryID))
+		argIdx++
+	}
+	appendAudiobookAccessConditions("mi", access, &conditions, &args, &argIdx)
+	sql := `
+		WITH wp AS MATERIALIZED (
+			SELECT media_item_id, position_seconds, completed, updated_at
+			FROM user_watch_progress WHERE user_id = $1 AND profile_id = $2
+		), touched AS (
+			SELECT DISTINCT LOWER(asx.series_name) AS skey
+			FROM wp JOIN audiobook_series asx ON asx.content_id = wp.media_item_id
+			WHERE wp.completed
+			  AND LOWER(asx.series_name) NOT IN (
+				  SELECT series_id FROM abs_hidden_continue_series WHERE user_id = $1 AND profile_id = $2)
+		), books AS MATERIALIZED (
+			SELECT t.skey, asx.series_name, asx.series_index, mi.content_id,
+			       LOWER(mi.title) AS title_key,
+			       COALESCE(wp.completed, FALSE) AS completed,
+			       COALESCE(wp.position_seconds, 0) AS position,
+			       wp.updated_at
+			FROM touched t
+			JOIN audiobook_series asx ON LOWER(asx.series_name) = t.skey
+			JOIN media_items mi ON mi.content_id = asx.content_id
+			LEFT JOIN wp ON wp.media_item_id = mi.content_id
+			WHERE ` + strings.Join(conditions, " AND ") + `
+		), series AS (
+			SELECT skey, MIN(series_name) AS name, MAX(updated_at) AS recent
+			FROM books GROUP BY skey
+			HAVING bool_or(completed) AND bool_or(NOT completed) AND NOT bool_or(NOT completed AND position > 0)
+		)
+		SELECT nb.content_id, COUNT(*) OVER ()::int
+		FROM series s
+		JOIN LATERAL (
+			SELECT b.content_id, b.series_index FROM books b
+			WHERE b.skey = s.skey AND NOT b.completed
+			ORDER BY b.series_index ASC NULLS LAST, b.title_key, b.content_id
+			LIMIT 1
+		) nb ON TRUE
+		ORDER BY s.recent DESC NULLS LAST, s.skey
+		LIMIT $3`
+	rows, err := s.Pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("abs_media_store: continue series: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0, limit)
+	total := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id, &total); err != nil {
+			return nil, 0, fmt.Errorf("abs_media_store: scan continue series: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("abs_media_store: iterate continue series: %w", err)
+	}
+	if len(ids) == 0 {
+		return []*models.MediaItem{}, 0, nil
+	}
+	items, err := s.loadListing(ctx, ids, access, libraryID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
 // ListRecentlyAdded returns the most recently added audiobooks. Added-at
 // for audiobooks comes from MIN(first_seen_at) in media_item_libraries.
 func (s *ABSMediaStore) ListRecentlyAdded(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error) {
