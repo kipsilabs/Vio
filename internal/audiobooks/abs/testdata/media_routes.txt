@@ -58,6 +58,7 @@ GET /abs/api/me/listening-sessions	non-media
 GET /abs/api/me/listening-sessions/{sid}	non-media
 GET /abs/api/me/listening-stats	non-media
 GET /abs/api/me/progress	non-media
+PATCH /abs/api/me/progress/batch/update	non-media
 GET /abs/api/me/progress/{itemId}/readd-to-continue-listening	non-media
 GET /abs/api/me/progress/{itemId}/remove-from-continue-listening	non-media
 DELETE /abs/api/me/progress/{libraryItemId}	non-media
@@ -162,6 +163,7 @@ GET /api/me/listening-sessions	non-media
 GET /api/me/listening-sessions/{sid}	non-media
 GET /api/me/listening-stats	non-media
 GET /api/me/progress	non-media
+PATCH /api/me/progress/batch/update	non-media
 GET /api/me/progress/{itemId}/readd-to-continue-listening	non-media
 GET /api/me/progress/{itemId}/remove-from-continue-listening	non-media
 DELETE /api/me/progress/{libraryItemId}	non-media
@@ -272,6 +274,7 @@ GET /abs/api/me/listening-sessions	non-media
 GET /abs/api/me/listening-sessions/{sid}	non-media
 GET /abs/api/me/listening-stats	non-media
 GET /abs/api/me/progress	non-media
+PATCH /abs/api/me/progress/batch/update	non-media
 GET /abs/api/me/progress/{itemId}/readd-to-continue-listening	non-media
 GET /abs/api/me/progress/{itemId}/remove-from-continue-listening	non-media
 DELETE /abs/api/me/progress/{libraryItemId}	non-media
@@ -376,6 +379,7 @@ GET /api/me/listening-sessions	non-media
 GET /api/me/listening-sessions/{sid}	non-media
 GET /api/me/listening-stats	non-media
 GET /api/me/progress	non-media
+PATCH /api/me/progress/batch/update	non-media
 GET /api/me/progress/{itemId}/readd-to-continue-listening	non-media
 GET /api/me/progress/{itemId}/remove-from-continue-listening	non-media
 DELETE /api/me/progress/{libraryItemId}	non-media
