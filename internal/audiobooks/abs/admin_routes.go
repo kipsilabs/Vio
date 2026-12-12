@@ -1,0 +1,20 @@
+package abs
+
+import "github.com/go-chi/chi/v5"
+
+// mountAdminRoutes registers the administrator-only reads and writes under
+// prefix. Each handler applies its own acting-administrator check.
+func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
+	// Every account's API keys.
+	r.Get(prefix+"/api-keys", h.handleListAPIKeys)
+	r.Post(prefix+"/api-keys", h.handleCreateAPIKey)
+	r.Delete(prefix+"/api-keys/{id}", h.handleDeleteAPIKey)
+	// Every login account.
+	r.Get(prefix+"/users", h.handleListUsers)
+	r.Get(prefix+"/users/{id}", h.handleGetUser)
+	r.Post(prefix+"/users", h.handleCreateUser)
+	r.Patch(prefix+"/users/{id}", h.handleUpdateUser)
+	r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
+	// Server-wide totals.
+	r.Get(prefix+"/stats/server", h.handleServerStats)
+}

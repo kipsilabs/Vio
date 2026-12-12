@@ -694,18 +694,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 		for _, prefix := range []string{"/abs/api", "/api"} {
 			// Current user object.
 			r.Get(prefix+"/me", h.handleMe)
-			// Admin: every account's API keys.
-			r.Get(prefix+"/api-keys", h.handleListAPIKeys)
-			r.Post(prefix+"/api-keys", h.handleCreateAPIKey)
-			r.Delete(prefix+"/api-keys/{id}", h.handleDeleteAPIKey)
-			// Admin: every login account.
-			r.Get(prefix+"/users", h.handleListUsers)
-			r.Get(prefix+"/users/{id}", h.handleGetUser)
-			r.Post(prefix+"/users", h.handleCreateUser)
-			r.Patch(prefix+"/users/{id}", h.handleUpdateUser)
-			r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
-			// Admin: server-wide totals.
-			r.Get(prefix+"/stats/server", h.handleServerStats)
+			h.mountAdminRoutes(r, prefix)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)
