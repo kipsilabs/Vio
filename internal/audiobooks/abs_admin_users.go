@@ -27,6 +27,7 @@ type ABSAdminAccounts struct {
 // administration. *handlers.AdminHandler implements it.
 type ABSAdminAccountCreator interface {
 	CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error)
+	DeleteAdminAccount(ctx context.Context, id int, revision, groupRevision int64) error
 }
 
 func NewABSAdminAccounts(users ABSAdminAccountLister) *ABSAdminAccounts {
@@ -118,4 +119,37 @@ func (a *ABSAdminAccounts) CreateAccount(ctx context.Context, actorID string, in
 		return abs.AdminAccount{}, err
 	}
 	return a.GetAccount(ctx, strconv.Itoa(id))
+}
+
+// DeleteAccount deletes a login account as actorID.
+func (a *ABSAdminAccounts) DeleteAccount(ctx context.Context, actorID, userID string) error {
+	if a.creator == nil {
+		return errors.New("account deletion is not configured")
+	}
+	actor, err := strconv.Atoi(actorID)
+	if err != nil || actor <= 0 {
+		return &abs.AdminError{Status: 401, Message: adminAccountNotFoundMessage}
+	}
+	id, err := strconv.Atoi(userID)
+	if err != nil || id <= 0 {
+		return &abs.AdminError{Status: 404, Message: "User not found"}
+	}
+	ctx = auth.WithClaims(ctx, &auth.Claims{UserID: actor, TokenType: auth.TokenTypeAccess})
+	err = a.creator.DeleteAdminAccount(ctx, id, -1, -1)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
+		return &abs.AdminError{Status: 403, Message: adminOwnerRefusalMessage}
+	case errors.Is(err, auth.ErrNotFound):
+		return &abs.AdminError{Status: 404, Message: "User not found"}
+	}
+	var statusErr interface {
+		AdminStatus() (int, string)
+	}
+	if errors.As(err, &statusErr) {
+		status, message := statusErr.AdminStatus()
+		return &abs.AdminError{Status: status, Message: message}
+	}
+	return err
 }

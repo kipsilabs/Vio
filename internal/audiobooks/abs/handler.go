@@ -698,6 +698,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/users", h.handleListUsers)
 			r.Get(prefix+"/users/{id}", h.handleGetUser)
 			r.Post(prefix+"/users", h.handleCreateUser)
+			r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)

@@ -33,6 +33,8 @@ type AdminAccounts interface {
 	GetAccount(ctx context.Context, userID string) (AdminAccount, error)
 	// CreateAccount creates an account as actorID and returns it.
 	CreateAccount(ctx context.Context, actorID string, in NewAccount) (AdminAccount, error)
+	// DeleteAccount deletes an account as actorID, applying the Owner rules.
+	DeleteAccount(ctx context.Context, actorID, userID string) error
 }
 
 // NewAccount is an account Audiobookshelf's POST /api/users creates.
@@ -227,4 +229,26 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	bookmarks := []map[string]any{}
 	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
 	writeJSON(w, http.StatusOK, user)
+}
+
+// handleDeleteUser — DELETE /api/users/{id} (admin)
+func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
+	if !ok {
+		return
+	}
+	if h.deps.AdminAccounts == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	if err := h.deps.AdminAccounts.DeleteAccount(r.Context(), a.UserID, chi.URLParam(r, "id")); err != nil {
+		status, message, ok := adminErrorStatus(err)
+		if !ok {
+			adminFailed(w, r, "delete user", err)
+			return
+		}
+		http.Error(w, message, status)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
