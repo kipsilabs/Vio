@@ -101,6 +101,7 @@ func (h *Handler) mountCollectionRoutes(r chi.Router, prefix string) {
 	r.Post(prefix+"/collections/{id}/book/{bookId}", h.handleAddCollectionBook)
 	r.Delete(prefix+"/collections/{id}/book/{bookId}", h.handleRemoveCollectionBook)
 	r.Post(prefix+"/collections/{id}/batch/add", h.handleBatchAddCollectionBooks)
+	r.Post(prefix+"/collections/{id}/batch/remove", h.handleBatchRemoveCollectionBooks)
 }
 
 // collectionFullShape renders a Collection in full-shape, hydrating
@@ -471,6 +472,72 @@ func (h *Handler) handleBatchAddCollectionBooks(w http.ResponseWriter, r *http.R
 	for _, bookID := range valid {
 		if err := h.deps.CollectionStore.AddCollectionItem(r.Context(), id, bookID); err != nil {
 			slog.ErrorContext(r.Context(), "abs collection batch add-item failed", "component", "audiobooks", "err", err, "id", id, "book", bookID)
+			http.Error(w, "collection persist failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	persisted, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
+	if err != nil {
+		persisted = c
+	}
+	writeJSON(w, http.StatusOK, h.collectionFullShape(r, persisted, access))
+}
+
+// handleBatchRemoveCollectionBooks — POST /collections/{id}/batch/remove with
+// body {books: [ids]}. Removing a book the collection does not hold is a no-op,
+// as the single-book remove is idempotent. The answer is the parent
+// collection's full shape.
+func (h *Handler) handleBatchRemoveCollectionBooks(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.deps.CollectionStore == nil {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	id := chiURLID(r)
+	c, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
+	if errors.Is(err, ErrNotFound) || (err == nil && !sameABSPrincipal(a, c.UserID, c.ProfileID)) {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs collection get-for-batch-remove failed", "component", "audiobooks", "err", err, "id", id)
+		http.Error(w, "collection get failed", http.StatusInternalServerError)
+		return
+	}
+	var body struct {
+		Books []string `json:"books"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	books := make([]string, 0, len(body.Books))
+	seen := make(map[string]struct{}, len(body.Books))
+	for _, bookID := range body.Books {
+		if bookID == "" {
+			continue
+		}
+		if _, dup := seen[bookID]; dup {
+			continue
+		}
+		seen[bookID] = struct{}{}
+		books = append(books, bookID)
+	}
+	if len(books) == 0 {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	for _, bookID := range books {
+		if err := h.deps.CollectionStore.RemoveCollectionItem(r.Context(), id, bookID); err != nil {
+			slog.ErrorContext(r.Context(), "abs collection batch remove-item failed", "component", "audiobooks", "err", err, "id", id, "book", bookID)
 			http.Error(w, "collection persist failed", http.StatusInternalServerError)
 			return
 		}
