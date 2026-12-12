@@ -1,9 +1,12 @@
 package abs
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -120,4 +123,81 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		"itemsPerPage": itemsPerPage,
 		"sessions":     out,
 	})
+}
+
+// handleDeleteSession — DELETE /sessions/{id} (admin)
+// SessionController.deleteSession: removes the session record. An open play's
+// native session is finished too, as Audiobookshelf stops it before removing
+// the row. An unknown id is 404.
+func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusNotFound); !ok {
+		return
+	}
+	if h.deps.PlaybackSessionStore == nil {
+		http.Error(w, "sessions unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	sess, err := h.deps.PlaybackSessionStore.GetPlaybackSession(r.Context(), id)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if err := h.deletePlaybackSessions(r.Context(), []string{id}); err != nil {
+		slog.ErrorContext(r.Context(), "abs delete session failed", "component", "audiobooks", "err", err, "session", id)
+		http.Error(w, "delete failed", http.StatusInternalServerError)
+		return
+	}
+	h.stopNativePlaybackSession(r.Context(), &sess)
+	writeJSON(w, http.StatusOK, map[string]any{absKeySuccess: true})
+}
+
+// handleBatchDeleteSessions — POST /sessions/batch/delete (admin)
+// SessionController.batchDelete: body {"sessions": [ids]}, a non-empty array
+// of session id strings. Open plays' native sessions are finished too.
+func (h *Handler) handleBatchDeleteSessions(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusNotFound); !ok {
+		return
+	}
+	if h.deps.PlaybackSessionStore == nil {
+		http.Error(w, "sessions unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	body, err := readJSONObject(r)
+	if err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	raw, _ := body["sessions"].([]any)
+	ids := make([]string, 0, len(raw))
+	for _, value := range raw {
+		if id, ok := value.(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		http.Error(w, `Invalid request body. "sessions" array of session id strings is required.`, http.StatusBadRequest)
+		return
+	}
+	if err := h.deletePlaybackSessions(r.Context(), ids); err != nil {
+		slog.ErrorContext(r.Context(), "abs batch delete sessions failed", "component", "audiobooks", "err", err)
+		http.Error(w, "Failed to remove sessions", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{absKeySuccess: true})
+}
+
+// deletePlaybackSessions removes the session rows and finishes the native
+// session of each play that was still open.
+func (h *Handler) deletePlaybackSessions(ctx context.Context, ids []string) error {
+	deleted, err := h.deps.PlaybackSessionStore.DeletePlaybackSessions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range deleted {
+		if deleted[i].ClosedAt == nil {
+			h.stopNativePlaybackSession(ctx, &deleted[i])
+		}
+	}
+	return nil
 }

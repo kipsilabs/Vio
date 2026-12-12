@@ -62,6 +62,10 @@ func (f *fakePlaybackSessionStore) ListAllListeningSessions(context.Context, int
 	return nil, 0, nil
 }
 
+func (f *fakePlaybackSessionStore) DeletePlaybackSessions(context.Context, []string) ([]ABSPlaybackSession, error) {
+	return nil, nil
+}
+
 func (f *fakePlaybackSessionStore) ListClosedSessionsForItem(context.Context, string, string, string, int, int) ([]ABSPlaybackSession, int, error) {
 	return nil, 0, nil
 }

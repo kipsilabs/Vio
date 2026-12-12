@@ -74,4 +74,15 @@ func TestABSListOpenSessionsDB(t *testing.T) {
 			t.Errorf("session %s user = %q", s.ID, s.Username)
 		}
 	}
+
+	deleted, err := store.DeletePlaybackSessions(ctx, []string{name + "-closed"})
+	if err != nil {
+		t.Fatalf("DeletePlaybackSessions: %v", err)
+	}
+	if len(deleted) != 1 || deleted[0].ID != name+"-closed" || deleted[0].ClosedAt == nil {
+		t.Fatalf("deleted = %+v", deleted)
+	}
+	if _, total, err := store.ListAllListeningSessions(ctx, 10, 0); err != nil || total != 2 {
+		t.Fatalf("after delete total = %d err = %v", total, err)
+	}
 }

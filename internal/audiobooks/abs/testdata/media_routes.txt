@@ -101,7 +101,9 @@ PATCH /abs/api/session/{sid}	non-media
 POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
 GET /abs/api/sessions	non-media
+POST /abs/api/sessions/batch/delete	non-media
 GET /abs/api/sessions/open	non-media
+DELETE /abs/api/sessions/{id}	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -218,7 +220,9 @@ PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
 GET /api/sessions	non-media
+POST /api/sessions/batch/delete	non-media
 GET /api/sessions/open	non-media
+DELETE /api/sessions/{id}	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
@@ -341,7 +345,9 @@ PATCH /abs/api/session/{sid}	non-media
 POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
 GET /abs/api/sessions	non-media
+POST /abs/api/sessions/batch/delete	non-media
 GET /abs/api/sessions/open	non-media
+DELETE /abs/api/sessions/{id}	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -458,7 +464,9 @@ PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
 GET /api/sessions	non-media
+POST /api/sessions/batch/delete	non-media
 GET /api/sessions/open	non-media
+DELETE /api/sessions/{id}	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
