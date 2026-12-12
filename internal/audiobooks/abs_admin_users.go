@@ -2,20 +2,42 @@ package audiobooks
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strconv"
 
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
+)
+
+// Refusals shared by the ABS admin account and key adapters.
+const (
+	adminAccountNotFoundMessage = "Account not found"
+	adminOwnerRefusalMessage    = "Only the server owner can change this account"
 )
 
 // ABSAdminAccounts lists Silo accounts in Audiobookshelf's shape.
 type ABSAdminAccounts struct {
-	users ABSAdminAccountLister
+	users   ABSAdminAccountLister
+	creator ABSAdminAccountCreator
+}
+
+// ABSAdminAccountCreator creates accounts through Silo's account
+// administration. *handlers.AdminHandler implements it.
+type ABSAdminAccountCreator interface {
+	CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error)
 }
 
 func NewABSAdminAccounts(users ABSAdminAccountLister) *ABSAdminAccounts {
 	return &ABSAdminAccounts{users: users}
+}
+
+// SetCreator wires account creation.
+func (a *ABSAdminAccounts) SetCreator(creator ABSAdminAccountCreator) *ABSAdminAccounts {
+	a.creator = creator
+	return a
 }
 
 // ListAccounts returns every account, oldest first.
@@ -55,4 +77,43 @@ func (a *ABSAdminAccounts) GetAccount(ctx context.Context, userID string) (abs.A
 		}
 	}
 	return abs.AdminAccount{}, &abs.AdminError{Status: 404, Message: "User not found"}
+}
+
+// CreateAccount creates a login account as actorID and returns it.
+func (a *ABSAdminAccounts) CreateAccount(ctx context.Context, actorID string, in abs.NewAccount) (abs.AdminAccount, error) {
+	if a.creator == nil {
+		return abs.AdminAccount{}, errors.New("account creation is not configured")
+	}
+	actor, err := strconv.Atoi(actorID)
+	if err != nil || actor <= 0 {
+		return abs.AdminAccount{}, &abs.AdminError{Status: 401, Message: adminAccountNotFoundMessage}
+	}
+	ctx = auth.WithClaims(ctx, &auth.Claims{UserID: actor, TokenType: auth.TokenTypeAccess})
+	role := models.RoleUser
+	if in.Admin {
+		role = models.RoleAdmin
+	}
+	id, err := a.creator.CreateAdminAccount(ctx, auth.CreateAccountInput{
+		User: models.CreateUserInput{
+			Username:        in.Username,
+			Email:           in.Email,
+			Password:        in.Password,
+			Role:            role,
+			LibraryIDs:      in.LibraryIDs,
+			DownloadAllowed: in.DownloadAllowed,
+		},
+		DefaultProfile: auth.DefaultProfileOptions{Enabled: true, Name: in.Username},
+	})
+	switch {
+	case err == nil:
+	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
+		return abs.AdminAccount{}, &abs.AdminError{Status: 403, Message: adminOwnerRefusalMessage}
+	default:
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return abs.AdminAccount{}, &abs.AdminError{Status: apiErr.Status, Message: apiErr.Message}
+		}
+		return abs.AdminAccount{}, err
+	}
+	return a.GetAccount(ctx, strconv.Itoa(id))
 }

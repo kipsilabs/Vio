@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -44,5 +45,43 @@ func TestABSAdminAccountsGet(t *testing.T) {
 	var adminErr *abs.AdminError
 	if _, err := svc.GetAccount(context.Background(), "9"); !errors.As(err, &adminErr) || adminErr.Status != 404 {
 		t.Fatalf("missing account err = %v, want 404", err)
+	}
+}
+
+type fakeAdminAccountCreator struct {
+	id    int
+	input auth.CreateAccountInput
+	actor int
+	err   error
+}
+
+func (f *fakeAdminAccountCreator) CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error) {
+	f.input = input
+	if claims := auth.ClaimsFromContext(ctx); claims != nil {
+		f.actor = claims.UserID
+	}
+	return f.id, f.err
+}
+
+// CreateAccount maps the ABS body to Silo's account input and returns the new
+// account.
+func TestABSAdminAccountsCreate(t *testing.T) {
+	t.Parallel()
+
+	creator := &fakeAdminAccountCreator{id: 6}
+	users := fakeAdminUserList{users: []*models.User{{ID: 6, Username: "ada", Role: models.RoleAdmin, Enabled: true}}}
+	svc := NewABSAdminAccounts(users).SetCreator(creator)
+	acct, err := svc.CreateAccount(context.Background(), "1", abs.NewAccount{
+		Username: "ada", Email: "ada@example.com", Password: "correct horse", Admin: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creator.actor != 1 || creator.input.User.Username != "ada" || creator.input.User.Role != models.RoleAdmin ||
+		creator.input.User.Email != "ada@example.com" || !creator.input.DefaultProfile.Enabled {
+		t.Errorf("creator = actor %d input %+v", creator.actor, creator.input)
+	}
+	if acct.ID != "6" || acct.Username != "ada" || !acct.Admin {
+		t.Errorf("account = %+v", acct)
 	}
 }
