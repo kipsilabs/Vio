@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -109,9 +108,12 @@ func (a *ABSAdminAccounts) CreateAccount(ctx context.Context, actorID string, in
 	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
 		return abs.AdminAccount{}, &abs.AdminError{Status: 403, Message: adminOwnerRefusalMessage}
 	default:
-		var apiErr *handlers.APIError
-		if errors.As(err, &apiErr) {
-			return abs.AdminAccount{}, &abs.AdminError{Status: apiErr.Status, Message: apiErr.Message}
+		var statusErr interface {
+			AdminStatus() (int, string)
+		}
+		if errors.As(err, &statusErr) {
+			status, message := statusErr.AdminStatus()
+			return abs.AdminAccount{}, &abs.AdminError{Status: status, Message: message}
 		}
 		return abs.AdminAccount{}, err
 	}
