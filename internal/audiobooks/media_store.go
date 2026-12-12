@@ -878,6 +878,40 @@ func (s *ABSMediaStore) GetMediaFiles(ctx context.Context, contentID string, acc
 	return catalog.FilterMediaFilesByAccess(files, access), nil
 }
 
+// GetMediaFilesForAudiobooks batch-fetches the presentation files of many
+// books in one query, keyed by content_id, and drops ids the caller cannot
+// see or that are not audiobooks.
+func (s *ABSMediaStore) GetMediaFilesForAudiobooks(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error) {
+	out := make(map[string][]*models.MediaFile, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return out, nil
+	}
+	items, err := s.Items.GetByIDsWithAccess(ctx, contentIDs, access)
+	if err != nil {
+		return nil, fmt.Errorf("abs_media_store: check media file access: %w", err)
+	}
+	allowed := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item != nil && item.Type == "audiobook" {
+			allowed[item.ContentID] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return out, nil
+	}
+	filesByID, err := s.Files.GetByContentIDsPresentation(ctx, contentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("abs_media_store: get media files: %w", err)
+	}
+	for id, files := range filesByID {
+		if _, ok := allowed[id]; !ok {
+			continue
+		}
+		out[id] = catalog.FilterMediaFilesByAccess(files, access)
+	}
+	return out, nil
+}
+
 // ListAudiobookLibraries returns media_folder rows where type='audiobooks'
 // (the canonical silo type for the audiobooks sub-plan).
 func (s *ABSMediaStore) ListAudiobookLibraries(ctx context.Context, access catalog.AccessFilter) ([]abs.AudiobookLibrary, error) {

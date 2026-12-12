@@ -5471,6 +5471,38 @@ func (r *FileRepository) GetByContentIDPresentation(ctx context.Context, content
 	return files, nil
 }
 
+// GetByContentIDsPresentation returns the live files of many content ids in
+// one query, each id in GetByContentIDPresentation's presentation order.
+func (r *FileRepository) GetByContentIDsPresentation(ctx context.Context, contentIDs []string) (map[string][]*models.MediaFile, error) {
+	out := make(map[string][]*models.MediaFile, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return out, nil
+	}
+	query := `SELECT ` + fileColumns + ` FROM media_files
+		WHERE content_id = ANY($1) AND missing_since IS NULL
+		ORDER BY COALESCE(presentation_part_index, 2147483647), file_path ASC, id ASC`
+	rows, err := r.pool.Query(ctx, query, contentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("querying presentation files by content_ids: %w", err)
+	}
+	defer rows.Close()
+	files, err := scanMediaFiles(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if f == nil || f.ContentID == "" {
+			continue
+		}
+		out[f.ContentID] = append(out[f.ContentID], f)
+	}
+	for id, group := range out {
+		sortPresentationFiles(group)
+		out[id] = group
+	}
+	return out, nil
+}
+
 // sortPresentationFiles orders multipart rows for one content ID: indexed rows
 // by part index, then legacy rows without one by natural file path. The SQL
 // ordering already places the null-index group last, so this only fixes the

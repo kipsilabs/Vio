@@ -60,6 +60,9 @@ type MediaStore interface {
 	// counts the folded entries.
 	ListAudiobooksCollapsed(ctx context.Context, libraryID int64, limit, offset int, access catalog.AccessFilter, q ItemsQuery) ([]CollapsedAudiobook, int, error)
 	GetMediaFiles(ctx context.Context, contentID string, access catalog.AccessFilter) ([]*models.MediaFile, error)
+	// GetMediaFilesForAudiobooks batch-fetches the presentation files of many
+	// books in one query, keyed by content_id, for the batch item read.
+	GetMediaFilesForAudiobooks(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error)
 	// ListAudiobookLibraries returns media_folder rows with type='audiobooks'.
 	ListAudiobookLibraries(ctx context.Context, access catalog.AccessFilter) ([]AudiobookLibrary, error)
 	// SearchAudiobooks does a fuzzy title/author/narrator match for the ABS
@@ -717,10 +720,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/libraries/{libraryId}/filterdata", h.handleLibraryFilterData)
 			r.Get(prefix+"/libraries/{libraryId}/stats", h.handleLibraryStats)
 			r.Get(prefix+"/libraries/{libraryId}/episode-downloads", h.handleEpisodeDownloads)
-			// Single item detail.
-			r.Get(prefix+"/items/{id}", h.handleItem)
-			// Similar items (optional Recommender; empty list when nil).
-			r.Get(prefix+"/items/{id}/similar", h.handleSimilarItems)
+			h.mountItemRoutes(r, prefix)
 		}
 	})
 

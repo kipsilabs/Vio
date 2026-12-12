@@ -20,6 +20,7 @@ POST /abs/api/feeds/item/{itemId}/open	non-media
 POST /abs/api/feeds/{id}/close	non-media
 GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
+POST /abs/api/items/batch/get	non-media
 GET /abs/api/items/{id}	non-media
 GET /abs/api/items/{id}/cover	non-media
 GET /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
@@ -123,6 +124,7 @@ POST /api/feeds/item/{itemId}/open	non-media
 POST /api/feeds/{id}/close	non-media
 GET /api/healthcheck	non-media
 GET /api/init	non-media
+POST /api/items/batch/get	non-media
 GET /api/items/{id}	non-media
 GET /api/items/{id}/cover	non-media
 GET /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
@@ -232,6 +234,7 @@ POST /abs/api/feeds/item/{itemId}/open	non-media
 POST /abs/api/feeds/{id}/close	non-media
 GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
+POST /abs/api/items/batch/get	non-media
 GET /abs/api/items/{id}	non-media
 GET /abs/api/items/{id}/cover	non-media
 GET /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
@@ -335,6 +338,7 @@ POST /api/feeds/item/{itemId}/open	non-media
 POST /api/feeds/{id}/close	non-media
 GET /api/healthcheck	non-media
 GET /api/init	non-media
+POST /api/items/batch/get	non-media
 GET /api/items/{id}	non-media
 GET /api/items/{id}/cover	non-media
 GET /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
