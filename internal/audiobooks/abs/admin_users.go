@@ -31,6 +31,23 @@ type AdminAccounts interface {
 	ListAccounts(ctx context.Context) ([]AdminAccount, error)
 	// GetAccount returns one account, or an AdminError with status 404.
 	GetAccount(ctx context.Context, userID string) (AdminAccount, error)
+	// CreateAccount creates an account as actorID and returns it.
+	CreateAccount(ctx context.Context, actorID string, in NewAccount) (AdminAccount, error)
+}
+
+// NewAccount is an account Audiobookshelf's POST /api/users creates.
+type NewAccount struct {
+	Username string
+	// Email is empty when the request named none.
+	Email    string
+	Password string
+	Admin    bool
+	// DownloadAllowed is the account's download policy; nil leaves it
+	// inherited.
+	DownloadAllowed *bool
+	// LibraryIDs is the account's library allowance; nil leaves every
+	// library open.
+	LibraryIDs []int
 }
 
 // absUserPermissions is the user object's permissions block, in
@@ -144,6 +161,68 @@ func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	user := accountUserJSON(acct)
 	// The full object carries these keys; this build has no per-account
 	// progress or bookmark rows for them yet.
+	progress := []map[string]any{}
+	bookmarks := []map[string]any{}
+	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
+	writeJSON(w, http.StatusOK, user)
+}
+
+// handleCreateUser — POST /api/users (admin)
+func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
+	if !ok {
+		return
+	}
+	if h.deps.AdminAccounts == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	body, err := readJSONObject(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	username, _ := body["username"].(string)
+	password, _ := body["password"].(string)
+	if username == "" || password == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	switch typ, _ := body["type"].(string); typ {
+	case "", absTypeUser, absTypeAdmin:
+	case "root":
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	default:
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if disabled, _ := body["isActive"].(bool); !disabled {
+		// isActive is true by default; an explicit false would need a
+		// disabled create, which Silo's account provisioner does not offer.
+		if _, present := body["isActive"]; present {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+	}
+	in := NewAccount{Username: username, Password: password}
+	if email, _ := body["email"].(string); email != "" {
+		in.Email = email
+	}
+	if typ, _ := body["type"].(string); typ == "admin" {
+		in.Admin = true
+	}
+	acct, err := h.deps.AdminAccounts.CreateAccount(r.Context(), a.UserID, in)
+	if err != nil {
+		status, message, ok := adminErrorStatus(err)
+		if !ok {
+			adminFailed(w, r, "create user", err)
+			return
+		}
+		http.Error(w, message, status)
+		return
+	}
+	user := accountUserJSON(acct)
 	progress := []map[string]any{}
 	bookmarks := []map[string]any{}
 	user.MediaProgress, user.Bookmarks = &progress, &bookmarks

@@ -4095,18 +4095,19 @@ func main() {
 				Stores:      userStoreProvider,
 				PINAttempts: deps.ProfilePINAttempts,
 			},
-			AccessResolver:     audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
-			Recs:               recommendations.NewRepo(deps.DB),
-			Detail:             absDetailSvc,
-			SessionMgr:         sessionMgr,
-			SessionSyncer:      deps.SessionSyncer,
-			APIKeyValidator:    auth.NewAPIKeyRepository(deps.DB),
-			APIKeyUserLoader:   absUserRepo,
-			UserStores:         userStoreProvider,
-			AdminAPIKeyLister:  auth.NewAPIKeyRepository(deps.DB),
-			AdminAPIKeyCreator: auth.NewAPIKeyRepository(deps.DB),
-			AdminAPIKeyDeleter: auth.NewAPIKeyRepository(deps.DB),
-			AdminUserLister:    absUserRepo,
+			AccessResolver:      audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
+			Recs:                recommendations.NewRepo(deps.DB),
+			Detail:              absDetailSvc,
+			SessionMgr:          sessionMgr,
+			SessionSyncer:       deps.SessionSyncer,
+			APIKeyValidator:     auth.NewAPIKeyRepository(deps.DB),
+			APIKeyUserLoader:    absUserRepo,
+			UserStores:          userStoreProvider,
+			AdminAPIKeyLister:   auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyCreator:  auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyDeleter:  auth.NewAPIKeyRepository(deps.DB),
+			AdminUserLister:     absUserRepo,
+			AdminAccountCreator: absAccountCreator{handler: handlers.NewAdminHandler(absUserRepo, deps.DB, userStoreProvider)},
 		}
 		absH := audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.
@@ -5940,3 +5941,30 @@ func (a *audiobooksSettingsAdapter) GetString(ctx context.Context, key string) (
 func directConnectionListener(result tcpcongestion.Result) directconn.Listener {
 	return directconn.Listener{Listener: result.Listener, Requested: result.Requested, Granted: result.Granted, State: result.State, Reason: result.Reason, Errno: result.Errno, SendBuffer: directconn.SendBuffer{Requested: result.SendBuffer.Requested, Granted: result.SendBuffer.Granted, State: result.SendBuffer.State, Reason: result.SendBuffer.Reason, Errno: result.SendBuffer.Errno}}
 }
+
+// absAccountCreator adapts the admin handler for the ABS admin user routes.
+// It keeps the HTTP status of an account refusal, which the ABS adapter maps
+// to its own AdminError without importing the handler package.
+type absAccountCreator struct {
+	handler *handlers.AdminHandler
+}
+
+func (c absAccountCreator) CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error) {
+	id, err := c.handler.CreateAdminAccount(ctx, input)
+	if err != nil {
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return 0, absAccountStatusError{status: apiErr.Status, message: apiErr.Message}
+		}
+	}
+	return id, err
+}
+
+type absAccountStatusError struct {
+	status  int
+	message string
+}
+
+func (e absAccountStatusError) Error() string { return e.message }
+
+func (e absAccountStatusError) AdminStatus() (int, string) { return e.status, e.message }

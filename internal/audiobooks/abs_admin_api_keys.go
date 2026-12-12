@@ -88,9 +88,9 @@ func (a *ABSAdminAPIKeys) CreateAPIKey(ctx context.Context, actorID, userID int,
 	key, err := a.creator.CreateAsActor(ctx, actorID, userID, name, nil)
 	switch {
 	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
-		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 403, Message: "Only the server owner can change this account"}
+		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 403, Message: adminOwnerRefusalMessage}
 	case errors.Is(err, auth.ErrNotFound):
-		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 400, Message: "Account not found"}
+		return abs.AdminAPIKey{}, "", &abs.AdminError{Status: 400, Message: adminAccountNotFoundMessage}
 	case err != nil:
 		return abs.AdminAPIKey{}, "", err
 	}
@@ -142,14 +142,14 @@ func (a *ABSAdminAPIKeys) DeleteAPIKey(ctx context.Context, actorID int, id int6
 		}
 	}
 	if actor == nil {
-		return &abs.AdminError{Status: 401, Message: "Account not found"}
+		return &abs.AdminError{Status: 401, Message: adminAccountNotFoundMessage}
 	}
 	if target == nil {
 		return &abs.AdminError{Status: 404, Message: keyLookupNotFoundMessage}
 	}
 	switch err := auth.CheckOwnerTarget(auth.OwnerActor{ID: actor.ID, IsOwner: actor.IsOwner}, target); {
 	case errors.Is(err, auth.ErrOwnerProtected), errors.Is(err, auth.ErrAdminProtected):
-		return &abs.AdminError{Status: 403, Message: "Only the server owner can change this account"}
+		return &abs.AdminError{Status: 403, Message: adminOwnerRefusalMessage}
 	case err != nil:
 		return err
 	}

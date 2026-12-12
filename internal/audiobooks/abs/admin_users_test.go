@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,6 +17,10 @@ type fakeAdminAccounts struct {
 
 func (f fakeAdminAccounts) ListAccounts(context.Context) ([]AdminAccount, error) {
 	return f.accounts, f.err
+}
+
+func (f fakeAdminAccounts) CreateAccount(context.Context, string, NewAccount) (AdminAccount, error) {
+	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
 }
 
 func (f fakeAdminAccounts) GetAccount(_ context.Context, userID string) (AdminAccount, error) {
@@ -102,5 +107,53 @@ func TestHandleGetUser(t *testing.T) {
 	h.handleGetUser(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("missing user status = %d, want 404", rec.Code)
+	}
+}
+
+type fakeAdminAccountCreate struct {
+	acct  AdminAccount
+	in    NewAccount
+	actor string
+}
+
+func (f *fakeAdminAccountCreate) ListAccounts(context.Context) ([]AdminAccount, error) {
+	return []AdminAccount{f.acct}, nil
+}
+func (f *fakeAdminAccountCreate) GetAccount(context.Context, string) (AdminAccount, error) {
+	return f.acct, nil
+}
+func (f *fakeAdminAccountCreate) CreateAccount(_ context.Context, actorID string, in NewAccount) (AdminAccount, error) {
+	f.actor, f.in = actorID, in
+	return f.acct, nil
+}
+
+// Creating a user through the admin route sends the account to the service
+// and answers the new user object.
+func TestHandleCreateUser(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeAdminAccountCreate{acct: AdminAccount{ID: "5", Username: "ada", Enabled: true, CreatedAt: time.Now()}}
+	h := New(Dependencies{
+		MediaStore:     &fakeBearerMediaStore{},
+		AccountIsAdmin: func(context.Context, string) (bool, error) { return true, nil },
+		AdminAccounts:  svc,
+	})
+	body := strings.NewReader(`{"username":"ada","password":"correct horse","email":"ada@example.com","type":"admin"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/users", body)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	rec := httptest.NewRecorder()
+	h.handleCreateUser(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if svc.actor != "1" || svc.in.Username != "ada" || !svc.in.Admin || svc.in.Email != "ada@example.com" {
+		t.Errorf("create = actor %q in %+v", svc.actor, svc.in)
+	}
+	var user absUserAccountJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &user); err != nil {
+		t.Fatal(err)
+	}
+	if user.ID != "5" || user.Username != "ada" {
+		t.Errorf("user = %+v", user)
 	}
 }
