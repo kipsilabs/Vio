@@ -85,6 +85,24 @@ func (h *Handler) handleCreateCollection(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, h.collectionFullShape(r, persisted, access))
 }
 
+// mountCollectionRoutes registers the collection reads and owner-gated writes
+// under prefix.
+func (h *Handler) mountCollectionRoutes(r chi.Router, prefix string) {
+	r.Get(prefix+"/collections", h.handleListCollections)
+	// Per-library collections list — bookshelf "Collections" tab hits this.
+	// Paged envelope with full-shape entries (books[] included) so the cover
+	// stack renders.
+	r.Get(prefix+"/libraries/{libraryId}/collections", h.handleListLibraryCollections)
+	r.Post(prefix+"/collections", h.handleCreateCollection)
+	r.Get(prefix+"/collections/{id}", h.handleGetCollection)
+	r.Patch(prefix+"/collections/{id}", h.handleUpdateCollection)
+	r.Delete(prefix+"/collections/{id}", h.handleDeleteCollection)
+	r.Post(prefix+"/collections/{id}/book", h.handleAddCollectionBook)
+	r.Post(prefix+"/collections/{id}/book/{bookId}", h.handleAddCollectionBook)
+	r.Delete(prefix+"/collections/{id}/book/{bookId}", h.handleRemoveCollectionBook)
+	r.Post(prefix+"/collections/{id}/batch/add", h.handleBatchAddCollectionBooks)
+}
+
 // collectionFullShape renders a Collection in full-shape, hydrating
 // books[] via MediaStore. Errors during hydration degrade to bare
 // {id, libraryId} entries so the response always reflects DB truth.
@@ -338,8 +356,16 @@ func (h *Handler) handleAddCollectionBook(w http.ResponseWriter, r *http.Request
 	id := chiURLID(r)
 	bookID := chi.URLParam(r, "bookId")
 	if bookID == "" {
-		http.Error(w, "bookId required", http.StatusBadRequest)
-		return
+		// The web client posts the book in the body: POST /collections/{id}/book
+		// with {"id": "..."}.
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.ID == "" {
+			http.Error(w, "bookId required", http.StatusBadRequest)
+			return
+		}
+		bookID = body.ID
 	}
 
 	c, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
@@ -367,6 +393,88 @@ func (h *Handler) handleAddCollectionBook(w http.ResponseWriter, r *http.Request
 	}
 
 	// Re-fetch to surface updated_at bump.
+	persisted, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
+	if err != nil {
+		persisted = c
+	}
+	writeJSON(w, http.StatusOK, h.collectionFullShape(r, persisted, access))
+}
+
+// handleBatchAddCollectionBooks — POST /collections/{id}/batch/add with body
+// {books: [ids]}. Books the caller cannot see are left out, as
+// Audiobookshelf leaves them out; when none is valid the request is 400. The
+// answer is the parent collection's full shape.
+func (h *Handler) handleBatchAddCollectionBooks(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.deps.CollectionStore == nil {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	id := chiURLID(r)
+	c, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
+	if errors.Is(err, ErrNotFound) || (err == nil && !sameABSPrincipal(a, c.UserID, c.ProfileID)) {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs collection get-for-batch-add failed", "component", "audiobooks", "err", err, "id", id)
+		http.Error(w, "collection get failed", http.StatusInternalServerError)
+		return
+	}
+	var body struct {
+		Books []string `json:"books"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	books := make([]string, 0, len(body.Books))
+	seen := make(map[string]struct{}, len(body.Books))
+	for _, bookID := range body.Books {
+		if bookID == "" {
+			continue
+		}
+		if _, dup := seen[bookID]; dup {
+			continue
+		}
+		seen[bookID] = struct{}{}
+		books = append(books, bookID)
+	}
+	if len(books) == 0 {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	visible, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), books, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs collection batch add: lookup failed", "component", "audiobooks", "err", err)
+		http.Error(w, "item lookup failed", http.StatusInternalServerError)
+		return
+	}
+	valid := make([]string, 0, len(books))
+	for _, bookID := range books {
+		if visible[bookID] != nil {
+			valid = append(valid, bookID)
+		}
+	}
+	if len(valid) == 0 {
+		http.Error(w, "Invalid request body. No valid books", http.StatusBadRequest)
+		return
+	}
+	for _, bookID := range valid {
+		if err := h.deps.CollectionStore.AddCollectionItem(r.Context(), id, bookID); err != nil {
+			slog.ErrorContext(r.Context(), "abs collection batch add-item failed", "component", "audiobooks", "err", err, "id", id, "book", bookID)
+			http.Error(w, "collection persist failed", http.StatusInternalServerError)
+			return
+		}
+	}
 	persisted, err := h.deps.CollectionStore.GetCollection(r.Context(), id)
 	if err != nil {
 		persisted = c

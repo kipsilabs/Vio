@@ -617,18 +617,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// POST  /session/local-all      — batch-sync offline-recorded sessions
 			r.Post(prefix+"/session/local-all", h.handleSyncLocalSessions)
 			h.mountBookmarkRoutes(r, prefix)
-			// Collections — owner-gated CRUD with cross-user public reads.
-			r.Get(prefix+"/collections", h.handleListCollections)
-			// Per-library collections list — bookshelf "Collections" tab
-			// hits this. Paged envelope with full-shape entries (books[]
-			// included) so the cover stack renders.
-			r.Get(prefix+"/libraries/{libraryId}/collections", h.handleListLibraryCollections)
-			r.Post(prefix+"/collections", h.handleCreateCollection)
-			r.Get(prefix+"/collections/{id}", h.handleGetCollection)
-			r.Patch(prefix+"/collections/{id}", h.handleUpdateCollection)
-			r.Delete(prefix+"/collections/{id}", h.handleDeleteCollection)
-			r.Post(prefix+"/collections/{id}/book/{bookId}", h.handleAddCollectionBook)
-			r.Delete(prefix+"/collections/{id}/book/{bookId}", h.handleRemoveCollectionBook)
+			h.mountCollectionRoutes(r, prefix)
 			// Playlists — owner-gated CRUD with cross-user public reads,
 			// realtime events on every mutation, batch endpoints.
 			r.Get(prefix+"/playlists", h.handleListPlaylists)
