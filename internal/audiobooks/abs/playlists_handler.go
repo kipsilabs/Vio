@@ -11,6 +11,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // playlistBody is the JSON body for POST and PATCH /playlists[/{id}].
@@ -113,6 +114,89 @@ func (h *Handler) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		persisted = p
 	}
 
+	h.publish(a.UserID, "playlist_added", map[string]any{"id": p.ID, "name": p.Name})
+	writeJSON(w, http.StatusOK, h.playlistFullShape(r, persisted, access))
+}
+
+// handleCreatePlaylistFromCollection — POST /playlists/collection/{collectionId}
+// Creates a playlist of the caller's with the collection's name, description
+// and the books of it the caller may see, in collection order. Reading the
+// collection is the only permission needed, as in Audiobookshelf; an unknown
+// or inaccessible collection is 404 and one with no visible book is 400.
+func (h *Handler) handleCreatePlaylistFromCollection(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.deps.PlaylistStore == nil || h.deps.CollectionStore == nil {
+		http.Error(w, "Collection not found", http.StatusNotFound)
+		return
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	c, err := h.deps.CollectionStore.GetCollection(r.Context(), chi.URLParam(r, "collectionId"))
+	if errors.Is(err, ErrNotFound) || (err == nil && !sameABSPrincipal(a, c.UserID, c.ProfileID) && !c.IsPublic) {
+		http.Error(w, "Collection not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs playlist from collection: get failed", "component", "audiobooks", "err", err)
+		http.Error(w, "collection get failed", http.StatusInternalServerError)
+		return
+	}
+	rows, err := h.deps.CollectionStore.ListCollectionItems(r.Context(), c.ID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs playlist from collection: items failed", "component", "audiobooks", "err", err)
+		http.Error(w, "collection items failed", http.StatusInternalServerError)
+		return
+	}
+	ids := make([]string, 0, len(rows))
+	for _, it := range rows {
+		ids = append(ids, it.LibraryItemID)
+	}
+	visible := map[string]*models.MediaItem{}
+	if len(ids) > 0 {
+		visible, err = h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "abs playlist from collection: books failed", "component", "audiobooks", "err", err)
+			http.Error(w, "item lookup failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	books := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if visible[id] != nil {
+			books = append(books, id)
+		}
+	}
+	if len(books) == 0 {
+		http.Error(w, "Collection has no books", http.StatusBadRequest)
+		return
+	}
+	p := Playlist{
+		ID:          ulid.Make().String(),
+		UserID:      a.UserID,
+		ProfileID:   a.ProfileID,
+		Name:        c.Name,
+		Description: c.Description,
+	}
+	if err := h.deps.PlaylistStore.CreatePlaylist(r.Context(), p); err != nil {
+		slog.ErrorContext(r.Context(), "abs playlist from collection failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "Failed to create playlist", http.StatusInternalServerError)
+		return
+	}
+	for _, id := range books {
+		if err := h.deps.PlaylistStore.AddPlaylistItem(r.Context(), p.ID, id, ""); err != nil {
+			slog.ErrorContext(r.Context(), "abs playlist from collection: add item failed", "component", "audiobooks", "err", err, "id", id)
+		}
+	}
+	persisted, err := h.deps.PlaylistStore.GetPlaylist(r.Context(), p.ID)
+	if err != nil {
+		persisted = p
+	}
 	h.publish(a.UserID, "playlist_added", map[string]any{"id": p.ID, "name": p.Name})
 	writeJSON(w, http.StatusOK, h.playlistFullShape(r, persisted, access))
 }

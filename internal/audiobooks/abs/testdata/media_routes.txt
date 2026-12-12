@@ -84,6 +84,7 @@ GET /abs/api/me/stats/year/{year}	non-media
 GET /abs/api/ping	non-media
 GET /abs/api/playlists	non-media
 POST /abs/api/playlists	non-media
+POST /abs/api/playlists/collection/{collectionId}	non-media
 DELETE /abs/api/playlists/{id}	non-media
 GET /abs/api/playlists/{id}	non-media
 PATCH /abs/api/playlists/{id}	non-media
@@ -205,6 +206,7 @@ GET /api/me/stats/year/{year}	non-media
 GET /api/ping	non-media
 GET /api/playlists	non-media
 POST /api/playlists	non-media
+POST /api/playlists/collection/{collectionId}	non-media
 DELETE /api/playlists/{id}	non-media
 GET /api/playlists/{id}	non-media
 PATCH /api/playlists/{id}	non-media
@@ -332,6 +334,7 @@ GET /abs/api/me/stats/year/{year}	non-media
 GET /abs/api/ping	non-media
 GET /abs/api/playlists	non-media
 POST /abs/api/playlists	non-media
+POST /abs/api/playlists/collection/{collectionId}	non-media
 DELETE /abs/api/playlists/{id}	non-media
 GET /abs/api/playlists/{id}	non-media
 PATCH /abs/api/playlists/{id}	non-media
@@ -453,6 +456,7 @@ GET /api/me/stats/year/{year}	non-media
 GET /api/ping	non-media
 GET /api/playlists	non-media
 POST /api/playlists	non-media
+POST /api/playlists/collection/{collectionId}	non-media
 DELETE /api/playlists/{id}	non-media
 GET /api/playlists/{id}	non-media
 PATCH /api/playlists/{id}	non-media

@@ -638,6 +638,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// `{results: [...]}` with full-shape entries.
 			r.Get(prefix+"/libraries/{libraryId}/playlists", h.handleListLibraryPlaylists)
 			r.Post(prefix+"/playlists", h.handleCreatePlaylist)
+			r.Post(prefix+"/playlists/collection/{collectionId}", h.handleCreatePlaylistFromCollection)
 			r.Get(prefix+"/playlists/{id}", h.handleGetPlaylist)
 			r.Patch(prefix+"/playlists/{id}", h.handleUpdatePlaylist)
 			r.Delete(prefix+"/playlists/{id}", h.handleDeletePlaylist)
