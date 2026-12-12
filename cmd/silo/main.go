@@ -5960,6 +5960,17 @@ func (c absAccountCreator) CreateAdminAccount(ctx context.Context, input auth.Cr
 	return id, err
 }
 
+func (c absAccountCreator) DeleteAdminAccount(ctx context.Context, id int, revision, groupRevision int64) error {
+	err := c.handler.DeleteAdminAccount(ctx, id, revision, groupRevision)
+	if err != nil {
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return absAccountStatusError{status: apiErr.Status, message: apiErr.Message}
+		}
+	}
+	return err
+}
+
 type absAccountStatusError struct {
 	status  int
 	message string

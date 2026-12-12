@@ -55,6 +55,10 @@ type fakeAdminAccountCreator struct {
 	err   error
 }
 
+func (f *fakeAdminAccountCreator) DeleteAdminAccount(context.Context, int, int64, int64) error {
+	return f.err
+}
+
 func (f *fakeAdminAccountCreator) CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error) {
 	f.input = input
 	if claims := auth.ClaimsFromContext(ctx); claims != nil {
@@ -83,5 +87,17 @@ func TestABSAdminAccountsCreate(t *testing.T) {
 	}
 	if acct.ID != "6" || acct.Username != "ada" || !acct.Admin {
 		t.Errorf("account = %+v", acct)
+	}
+}
+
+// DeleteAccount maps the target and the service's Owner refusal.
+func TestABSAdminAccountsDelete(t *testing.T) {
+	t.Parallel()
+
+	creator := &fakeAdminAccountCreator{err: auth.ErrOwnerProtected}
+	svc := NewABSAdminAccounts(fakeAdminUserList{}).SetCreator(creator)
+	var adminErr *abs.AdminError
+	if err := svc.DeleteAccount(context.Background(), "1", "5"); !errors.As(err, &adminErr) || adminErr.Status != 403 {
+		t.Fatalf("refusal = %v, want 403", err)
 	}
 }

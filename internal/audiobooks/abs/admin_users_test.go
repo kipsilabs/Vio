@@ -23,6 +23,10 @@ func (f fakeAdminAccounts) CreateAccount(context.Context, string, NewAccount) (A
 	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
 }
 
+func (f fakeAdminAccounts) DeleteAccount(context.Context, string, string) error {
+	return &AdminError{Status: 501, Message: "not implemented"}
+}
+
 func (f fakeAdminAccounts) GetAccount(_ context.Context, userID string) (AdminAccount, error) {
 	if f.err != nil {
 		return AdminAccount{}, f.err
@@ -110,6 +114,12 @@ func TestHandleGetUser(t *testing.T) {
 	}
 }
 
+type fakeAdminAccountDelete struct {
+	actor string
+	user  string
+	err   error
+}
+
 type fakeAdminAccountCreate struct {
 	acct  AdminAccount
 	in    NewAccount
@@ -122,9 +132,27 @@ func (f *fakeAdminAccountCreate) ListAccounts(context.Context) ([]AdminAccount, 
 func (f *fakeAdminAccountCreate) GetAccount(context.Context, string) (AdminAccount, error) {
 	return f.acct, nil
 }
+func (f *fakeAdminAccountCreate) DeleteAccount(context.Context, string, string) error {
+	return &AdminError{Status: 501, Message: "not implemented"}
+}
+
 func (f *fakeAdminAccountCreate) CreateAccount(_ context.Context, actorID string, in NewAccount) (AdminAccount, error) {
 	f.actor, f.in = actorID, in
 	return f.acct, nil
+}
+
+func (f *fakeAdminAccountDelete) ListAccounts(context.Context) ([]AdminAccount, error) {
+	return nil, nil
+}
+func (f *fakeAdminAccountDelete) GetAccount(context.Context, string) (AdminAccount, error) {
+	return AdminAccount{}, &AdminError{Status: 404, Message: "User not found"}
+}
+func (f *fakeAdminAccountDelete) CreateAccount(context.Context, string, NewAccount) (AdminAccount, error) {
+	return AdminAccount{}, &AdminError{Status: 501, Message: "not implemented"}
+}
+func (f *fakeAdminAccountDelete) DeleteAccount(_ context.Context, actorID, userID string) error {
+	f.actor, f.user = actorID, userID
+	return f.err
 }
 
 // Creating a user through the admin route sends the account to the service
@@ -155,5 +183,36 @@ func TestHandleCreateUser(t *testing.T) {
 	}
 	if user.ID != "5" || user.Username != "ada" {
 		t.Errorf("user = %+v", user)
+	}
+}
+
+// Deleting a user parses the path id, passes the actor and target to the
+// service, and maps an Owner refusal.
+func TestHandleDeleteUser(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeAdminAccountDelete{}
+	h := New(Dependencies{
+		MediaStore:     &fakeBearerMediaStore{},
+		AccountIsAdmin: func(context.Context, string) (bool, error) { return true, nil },
+		AdminAccounts:  svc,
+	})
+	req := httptest.NewRequest(http.MethodDelete, "/api/users/5", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	req = withChiParam(req, "id", "5")
+	rec := httptest.NewRecorder()
+	h.handleDeleteUser(rec, req)
+	if rec.Code != http.StatusOK || svc.actor != "1" || svc.user != "5" {
+		t.Fatalf("status = %d actor = %q user = %q", rec.Code, svc.actor, svc.user)
+	}
+
+	svc.err = &AdminError{Status: 403, Message: "nope"}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/users/5", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	req = withChiParam(req, "id", "5")
+	h.handleDeleteUser(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("refused status = %d, want 403", rec.Code)
 	}
 }
