@@ -4105,6 +4105,7 @@ func main() {
 			UserStores:         userStoreProvider,
 			AdminAPIKeyLister:  auth.NewAPIKeyRepository(deps.DB),
 			AdminAPIKeyCreator: auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyDeleter: auth.NewAPIKeyRepository(deps.DB),
 			AdminUserLister:    absUserRepo,
 		}
 		absH := audiobooksService.BuildABSHandler(absHDeps)

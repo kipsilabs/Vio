@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 type fakeAdminAPIKeys struct {
@@ -69,6 +71,8 @@ func (f *fakeAdminKeyManager) CreateAPIKey(_ context.Context, actorID, userID in
 	return f.key, f.secret, f.err
 }
 
+func (f *fakeAdminKeyManager) DeleteAPIKey(context.Context, int, int64) error { return nil }
+
 // Creating a key through the admin route answers the one-time secret and the
 // target's identity, and refuses a non-administrator.
 func TestHandleCreateAPIKey(t *testing.T) {
@@ -100,4 +104,52 @@ func TestHandleCreateAPIKey(t *testing.T) {
 	if out.APIKey.APIKey != "sa_secret" || out.APIKey.User.Username != "bob" || !out.APIKey.IsActive {
 		t.Errorf("apiKey = %+v", out.APIKey)
 	}
+}
+
+type fakeAdminKeyManagerDelete struct {
+	fakeAdminKeyManager
+	id  int64
+	err error
+}
+
+func (f *fakeAdminKeyManagerDelete) DeleteAPIKey(_ context.Context, _ int, id int64) error {
+	f.id = id
+	return f.err
+}
+
+// Deleting through the admin route parses the id, maps an Owner refusal and
+// answers 200 on success.
+func TestHandleDeleteAPIKey(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAdminKeyManagerDelete{}
+	h := New(Dependencies{
+		MediaStore:         &fakeBearerMediaStore{},
+		AccountIsAdmin:     func(context.Context, string) (bool, error) { return true, nil },
+		AdminAPIKeyManager: manager,
+	})
+	req := httptest.NewRequest(http.MethodDelete, "/api/api-keys/7", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	req = withChiParam(req, "id", "7")
+	rec := httptest.NewRecorder()
+	h.handleDeleteAPIKey(rec, req)
+	if rec.Code != http.StatusOK || manager.id != 7 {
+		t.Fatalf("status = %d id = %d", rec.Code, manager.id)
+	}
+
+	manager.err = &AdminError{Status: 403, Message: "nope"}
+	req = httptest.NewRequest(http.MethodDelete, "/api/api-keys/7", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1"}))
+	req = withChiParam(req, "id", "7")
+	rec = httptest.NewRecorder()
+	h.handleDeleteAPIKey(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("refused status = %d, want 403", rec.Code)
+	}
+}
+
+func withChiParam(r *http.Request, key, value string) *http.Request {
+	ctx := chi.NewRouteContext()
+	ctx.URLParams.Add(key, value)
+	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, ctx))
 }
