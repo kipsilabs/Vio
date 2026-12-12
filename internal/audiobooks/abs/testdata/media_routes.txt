@@ -86,6 +86,7 @@ POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
 GET /abs/api/status	non-media
 GET /abs/api/users	non-media
+GET /abs/api/users/{id}	non-media
 GET /abs/auth-settings	non-media
 GET /abs/healthcheck	non-media
 GET /abs/init	non-media
@@ -178,6 +179,7 @@ PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
 GET /api/users	non-media
+GET /api/users/{id}	non-media
 POST /auth/refresh	non-media
 GET /feed/{slug}	non-media
 GET /feed/{slug}.xml	non-media
@@ -278,6 +280,7 @@ POST /abs/api/session/{sid}/close	non-media
 POST /abs/api/session/{sid}/sync	non-media
 GET /abs/api/status	non-media
 GET /abs/api/users	non-media
+GET /abs/api/users/{id}	non-media
 GET /abs/auth-settings	non-media
 GET /abs/healthcheck	non-media
 GET /abs/init	non-media
@@ -370,6 +373,7 @@ PATCH /api/session/{sid}	non-media
 POST /api/session/{sid}/close	non-media
 POST /api/session/{sid}/sync	non-media
 GET /api/users	non-media
+GET /api/users/{id}	non-media
 POST /auth/refresh	non-media
 GET /feed/{slug}	non-media
 GET /feed/{slug}.xml	non-media

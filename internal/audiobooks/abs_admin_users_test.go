@@ -2,9 +2,11 @@ package audiobooks
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -27,5 +29,20 @@ func TestABSAdminAccountsList(t *testing.T) {
 	}
 	if !accounts[0].Owner || accounts[2].Admin == false || accounts[1].Admin || accounts[1].Owner {
 		t.Errorf("authority = %+v / %+v / %+v", accounts[0], accounts[1], accounts[2])
+	}
+}
+
+// GetAccount returns one account and a 404 for an unknown id.
+func TestABSAdminAccountsGet(t *testing.T) {
+	t.Parallel()
+
+	svc := NewABSAdminAccounts(fakeAdminUserList{users: []*models.User{{ID: 2, Username: "kid"}}})
+	account, err := svc.GetAccount(context.Background(), "2")
+	if err != nil || account.Username != "kid" {
+		t.Fatalf("account = %+v err = %v", account, err)
+	}
+	var adminErr *abs.AdminError
+	if _, err := svc.GetAccount(context.Background(), "9"); !errors.As(err, &adminErr) || adminErr.Status != 404 {
+		t.Fatalf("missing account err = %v, want 404", err)
 	}
 }
