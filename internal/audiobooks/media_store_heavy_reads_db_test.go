@@ -205,7 +205,9 @@ func TestABSLibraryNarratorsDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListLibraryNarrators with disabled library: %v", err)
 	}
-	if len(scoped) != 0 {
-		t.Errorf("narrator of a book in a disabled library still listed: %+v", scoped)
+	// Bravo still carries the narrator; the hidden library's alpha must not
+	// count towards their books.
+	if len(scoped) != 1 || scoped[0].NumBooks != 1 {
+		t.Errorf("narrators with a disabled library = %+v", scoped)
 	}
 }
