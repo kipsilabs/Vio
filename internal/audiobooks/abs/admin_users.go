@@ -8,6 +8,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// Response keys the ABS user routes share with the rest of the surface.
+const (
+	absKeySuccess = "success"
+	absKeyUser    = "user"
+)
+
 // AdminAccount is a Silo login account as the ABS user routes report it. An
 // Audiobookshelf user is a Silo account acting as its primary profile; the
 // fields this list needs are the account's own.
@@ -33,8 +39,23 @@ type AdminAccounts interface {
 	GetAccount(ctx context.Context, userID string) (AdminAccount, error)
 	// CreateAccount creates an account as actorID and returns it.
 	CreateAccount(ctx context.Context, actorID string, in NewAccount) (AdminAccount, error)
+	// UpdateAccount applies in to one account as actorID, applying the Owner
+	// rules.
+	UpdateAccount(ctx context.Context, actorID, userID string, in AccountUpdate) error
 	// DeleteAccount deletes an account as actorID, applying the Owner rules.
 	DeleteAccount(ctx context.Context, actorID, userID string) error
+}
+
+// AccountUpdate is the change Audiobookshelf's PATCH /api/users/{id} applies.
+// A nil field is left alone.
+type AccountUpdate struct {
+	Username *string
+	Email    *string
+	Password *string
+	// Admin sets the account role when non-nil.
+	Admin *bool
+	// Enabled sets the active state when non-nil.
+	Enabled *bool
 }
 
 // NewAccount is an account Audiobookshelf's POST /api/users creates.
@@ -120,6 +141,17 @@ func accountUserJSON(acct AdminAccount) absUserAccountJSON {
 	return user
 }
 
+// fullAccountUserJSON is the user object of one account: the list form plus
+// the keys the detail and update routes report. This build has no
+// per-account progress or bookmark rows, so both lists are empty.
+func fullAccountUserJSON(acct AdminAccount) absUserAccountJSON {
+	user := accountUserJSON(acct)
+	progress := []map[string]any{}
+	bookmarks := []map[string]any{}
+	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
+	return user
+}
+
 // handleListUsers — GET /api/users (admin)
 func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
@@ -152,21 +184,20 @@ func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := h.deps.AdminAccounts.GetAccount(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		status, message, ok := adminErrorStatus(err)
-		if !ok {
-			adminFailed(w, r, "get user", err)
-			return
-		}
+		writeAccountError(w, r, "get user", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fullAccountUserJSON(acct))
+}
+
+// writeAccountError answers a failed account operation: an AdminError with its
+// status, anything else as a failed admin request.
+func writeAccountError(w http.ResponseWriter, r *http.Request, action string, err error) {
+	if status, message, ok := adminErrorStatus(err); ok {
 		http.Error(w, message, status)
 		return
 	}
-	user := accountUserJSON(acct)
-	// The full object carries these keys; this build has no per-account
-	// progress or bookmark rows for them yet.
-	progress := []map[string]any{}
-	bookmarks := []map[string]any{}
-	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
-	writeJSON(w, http.StatusOK, user)
+	adminFailed(w, r, action, err)
 }
 
 // handleCreateUser — POST /api/users (admin)
@@ -216,19 +247,10 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := h.deps.AdminAccounts.CreateAccount(r.Context(), a.UserID, in)
 	if err != nil {
-		status, message, ok := adminErrorStatus(err)
-		if !ok {
-			adminFailed(w, r, "create user", err)
-			return
-		}
-		http.Error(w, message, status)
+		writeAccountError(w, r, "create user", err)
 		return
 	}
-	user := accountUserJSON(acct)
-	progress := []map[string]any{}
-	bookmarks := []map[string]any{}
-	user.MediaProgress, user.Bookmarks = &progress, &bookmarks
-	writeJSON(w, http.StatusOK, user)
+	writeJSON(w, http.StatusOK, fullAccountUserJSON(acct))
 }
 
 // handleDeleteUser — DELETE /api/users/{id} (admin)
@@ -242,13 +264,67 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.AdminAccounts.DeleteAccount(r.Context(), a.UserID, chi.URLParam(r, "id")); err != nil {
-		status, message, ok := adminErrorStatus(err)
-		if !ok {
-			adminFailed(w, r, "delete user", err)
-			return
-		}
-		http.Error(w, message, status)
+		writeAccountError(w, r, "delete user", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// handleUpdateUser — PATCH /api/users/{id} (admin)
+// UserController.update under Silo's account rules: only the Owner changes
+// another admin account or grants the admin role, and the Owner is never
+// demoted, disabled or deleted. The root type cannot be granted, and the
+// Owner's own type change is ignored, as in Audiobookshelf.
+func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
+	if !ok {
+		return
+	}
+	if h.deps.AdminAccounts == nil {
+		http.Error(w, "not available", http.StatusServiceUnavailable)
+		return
+	}
+	target, err := h.deps.AdminAccounts.GetAccount(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeAccountError(w, r, "get user", err)
+		return
+	}
+	body, err := readJSONObject(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	update := AccountUpdate{}
+	if value, ok := body["username"].(string); ok && value != "" {
+		update.Username = &value
+	}
+	if value, ok := body["email"].(string); ok && value != "" {
+		update.Email = &value
+	}
+	if value, ok := body["password"].(string); ok && value != "" {
+		update.Password = &value
+	}
+	if enabled, ok := body["isActive"].(bool); ok {
+		update.Enabled = &enabled
+	}
+	if typ, ok := body["type"].(string); ok && !target.Owner {
+		admin := typ == absTypeAdmin
+		switch typ {
+		case absTypeAdmin, absTypeUser:
+			update.Admin = &admin
+		default:
+			// root is the server Owner, which a role change cannot grant.
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+	}
+	if err := h.deps.AdminAccounts.UpdateAccount(r.Context(), a.UserID, target.ID, update); err != nil {
+		writeAccountError(w, r, "update user", err)
+		return
+	}
+	if target, err = h.deps.AdminAccounts.GetAccount(r.Context(), target.ID); err != nil {
+		writeAccountError(w, r, "get user", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{absKeySuccess: true, absKeyUser: fullAccountUserJSON(target)})
 }
