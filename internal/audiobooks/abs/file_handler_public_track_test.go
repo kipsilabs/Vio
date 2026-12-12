@@ -54,6 +54,10 @@ func (f *fakePlaybackSessionStore) ListClosedSessions(_ context.Context, userID,
 	return nil, 0, nil
 }
 
+func (f *fakePlaybackSessionStore) ListOpenSessions(context.Context, time.Time) ([]AdminOpenSession, error) {
+	return nil, nil
+}
+
 func (f *fakePlaybackSessionStore) ListClosedSessionsForItem(context.Context, string, string, string, int, int) ([]ABSPlaybackSession, int, error) {
 	return nil, 0, nil
 }

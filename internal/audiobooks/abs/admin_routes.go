@@ -15,6 +15,8 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	r.Post(prefix+"/users", h.handleCreateUser)
 	r.Patch(prefix+"/users/{id}", h.handleUpdateUser)
 	r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
+	// Every account's open play sessions.
+	r.Get(prefix+"/sessions/open", h.handleOpenSessions)
 	// Server-wide totals.
 	r.Get(prefix+"/stats/server", h.handleServerStats)
 	r.Get(prefix+"/stats/year/{year}", h.handleServerYearStats)

@@ -47,6 +47,7 @@
 ./internal/audiobooks TestABSLibraryNarratorsDB
 ./internal/audiobooks TestABSContinueSeriesDB
 ./internal/audiobooks TestABSServerYearStatsDB
+./internal/audiobooks TestABSListOpenSessionsDB
 ./internal/api/handlers TestAdminStatsLeaveOutFilesAndItemsHeldByRemovalGraceDB
 ./internal/sections TestRuleRowsReadTheViewersWatchStatePostgres
 ./internal/sections TestSmartCollectionRowWithDisplayFilterReadsTheViewersWatchStatePostgres

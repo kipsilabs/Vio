@@ -76,6 +76,9 @@ type ABSPlaybackSessionStore interface {
 	// ListClosedSessions returns paginated closed sessions for (user, profile)
 	// ordered by started_at DESC. Returns (rows, totalRowCount, error).
 	ListClosedSessions(ctx context.Context, userID, profileID string, limit, offset int) ([]ABSPlaybackSession, int, error)
+	// ListOpenSessions returns every account's play that is still open and
+	// synced after idleSince, with the account's username.
+	ListOpenSessions(ctx context.Context, idleSince time.Time) ([]AdminOpenSession, error)
 	// ListClosedSessionsForItem is ListClosedSessions scoped to one book.
 	ListClosedSessionsForItem(ctx context.Context, userID, profileID, contentID string, limit, offset int) ([]ABSPlaybackSession, int, error)
 	// UpdateReportedPlay applies a live report of a play a client reports
