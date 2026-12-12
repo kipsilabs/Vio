@@ -1136,6 +1136,30 @@ func (s *ABSMediaStore) ListContinueListening(ctx context.Context, userID, profi
 	return s.listAudiobookIDs(ctx, sql, args, access, libraryID)
 }
 
+// ServerStats returns the server's audiobook totals: live audio file bytes,
+// distinct books and audio file count. Virtual placeholder rows are left out,
+// as they carry no media of their own.
+func (s *ABSMediaStore) ServerStats(ctx context.Context) (abs.ServerStatsTotals, error) {
+	if s.Pool == nil {
+		return abs.ServerStatsTotals{}, nil
+	}
+	var out abs.ServerStatsTotals
+	err := s.Pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(mf.file_size), 0),
+		       COUNT(DISTINCT mi.content_id),
+		       COUNT(*)
+		FROM media_files mf
+		JOIN media_items mi ON mi.content_id = mf.content_id
+		WHERE mi.type = 'audiobook'
+		  AND mf.missing_since IS NULL
+		  AND COALESCE(mf.container, '') <> 'virtual'`).
+		Scan(&out.TotalSize, &out.NumItems, &out.NumAudioFiles)
+	if err != nil {
+		return abs.ServerStatsTotals{}, fmt.Errorf("abs_media_store: server stats: %w", err)
+	}
+	return out, nil
+}
+
 // ListContinueSeries returns, for up to limit series the profile has started
 // but not finished, the next book to listen to. A series the profile removed
 // from Continue Series is left out, as is one whose started book the profile

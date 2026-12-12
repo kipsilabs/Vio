@@ -60,6 +60,9 @@ type MediaStore interface {
 	// counts the folded entries.
 	ListAudiobooksCollapsed(ctx context.Context, libraryID int64, limit, offset int, access catalog.AccessFilter, q ItemsQuery) ([]CollapsedAudiobook, int, error)
 	GetMediaFiles(ctx context.Context, contentID string, access catalog.AccessFilter) ([]*models.MediaFile, error)
+	// ServerStats returns the server's audiobook totals for the admin stats
+	// route: live audio bytes, distinct books and audio files.
+	ServerStats(ctx context.Context) (ServerStatsTotals, error)
 	// GetMediaFilesForAudiobooks batch-fetches the presentation files of many
 	// books in one query, keyed by content_id, for the batch item read.
 	GetMediaFilesForAudiobooks(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error)
@@ -701,6 +704,8 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Post(prefix+"/users", h.handleCreateUser)
 			r.Patch(prefix+"/users/{id}", h.handleUpdateUser)
 			r.Delete(prefix+"/users/{id}", h.handleDeleteUser)
+			// Admin: server-wide totals.
+			r.Get(prefix+"/stats/server", h.handleServerStats)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)
