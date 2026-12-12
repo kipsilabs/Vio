@@ -12,6 +12,8 @@ POST /abs/api/collections	non-media
 DELETE /abs/api/collections/{id}	non-media
 GET /abs/api/collections/{id}	non-media
 PATCH /abs/api/collections/{id}	non-media
+POST /abs/api/collections/{id}/batch/add	non-media
+POST /abs/api/collections/{id}/book	non-media
 DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
@@ -117,6 +119,8 @@ POST /api/collections	non-media
 DELETE /api/collections/{id}	non-media
 GET /api/collections/{id}	non-media
 PATCH /api/collections/{id}	non-media
+POST /api/collections/{id}/batch/add	non-media
+POST /api/collections/{id}/book	non-media
 DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
 POST /api/emails/send-ebook-to-device	non-media
@@ -228,6 +232,8 @@ POST /abs/api/collections	non-media
 DELETE /abs/api/collections/{id}	non-media
 GET /abs/api/collections/{id}	non-media
 PATCH /abs/api/collections/{id}	non-media
+POST /abs/api/collections/{id}/batch/add	non-media
+POST /abs/api/collections/{id}/book	non-media
 DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
@@ -333,6 +339,8 @@ POST /api/collections	non-media
 DELETE /api/collections/{id}	non-media
 GET /api/collections/{id}	non-media
 PATCH /api/collections/{id}	non-media
+POST /api/collections/{id}/batch/add	non-media
+POST /api/collections/{id}/book	non-media
 DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
 POST /api/emails/send-ebook-to-device	non-media
