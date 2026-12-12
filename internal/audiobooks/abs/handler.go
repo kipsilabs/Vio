@@ -713,8 +713,13 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// Author / series / search / personalized — stubbed.
 			r.Get(prefix+"/libraries/{libraryId}/authors", h.handleLibraryAuthors)
 			r.Get(prefix+"/libraries/{libraryId}/series", h.handleLibrarySeries)
+			r.Get(prefix+"/libraries/{libraryId}/series/{seriesId}", h.handleLibrarySeriesDetail)
 			r.Get(prefix+"/libraries/{libraryId}/search", h.handleLibrarySearch)
 			r.Get(prefix+"/libraries/{libraryId}/personalized", h.handlePersonalized)
+			// Filter menu, statistics and episode download queue.
+			r.Get(prefix+"/libraries/{libraryId}/filterdata", h.handleLibraryFilterData)
+			r.Get(prefix+"/libraries/{libraryId}/stats", h.handleLibraryStats)
+			r.Get(prefix+"/libraries/{libraryId}/episode-downloads", h.handleEpisodeDownloads)
 			// Single item detail.
 			r.Get(prefix+"/items/{id}", h.handleItem)
 			// Similar items (optional Recommender; empty list when nil).
