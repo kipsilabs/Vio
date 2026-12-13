@@ -401,3 +401,90 @@ func TestPublicShareTrack(t *testing.T) {
 		t.Errorf("out of range status = %d, want 404", rec.Code)
 	}
 }
+
+// allowingDownloads reports every account may download.
+type allowingDownloads struct{}
+
+func (allowingDownloads) CheckDownloadAllowed(context.Context, int) error { return nil }
+
+func (allowingDownloads) ServeDirect(context.Context, http.ResponseWriter, *http.Request, int, int, string, catalog.AccessFilter) error {
+	return nil
+}
+
+// A downloadable share streams a multi-file book as a zip; a share that
+// forbids downloads is 403, and a request without the session cookie is 404.
+func TestPublicShareDownload(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	first, second := dir+"/part1.mp3", dir+"/part2.mp3"
+	if err := os.WriteFile(first, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeShareStore()
+	if err := store.CreateShare(context.Background(), MediaItemShare{
+		ID: "sh1", Slug: "slug-1", MediaItemID: "b1", UserID: "1", IsDownloadable: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutShareSession(context.Background(), ShareSession{ID: "sess-1", ShareID: "sh1"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Dependencies{
+		MediaStore: &filesStore{
+			stubMediaStore: stubMediaStore{known: map[string]*models.MediaItem{"b1": nil}},
+			files: []*models.MediaFile{
+				{ID: 1, FilePath: first, FileSize: 3},
+				{ID: 2, FilePath: second, FileSize: 3},
+			},
+		},
+		ShareStore: store,
+	})
+	h.SetDownloads(allowingDownloads{})
+	call := func(cookie string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/share/slug-1/download", nil)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: shareSessionCookie, Value: cookie})
+		}
+		req = withChiParam(req, "slug", "slug-1")
+		rec := httptest.NewRecorder()
+		h.handlePublicShareDownload(rec, req)
+		return rec
+	}
+
+	rec := call("sess-1")
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "PK") {
+		t.Fatalf("download = %d %q", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Errorf("content type = %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "audiobook.zip") {
+		t.Errorf("disposition = %q", cd)
+	}
+
+	notDownloadable := newFakeShareStore()
+	if err := notDownloadable.CreateShare(context.Background(), MediaItemShare{ID: "sh2", Slug: "slug-2", MediaItemID: "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := notDownloadable.PutShareSession(context.Background(), ShareSession{ID: "sess-2", ShareID: "sh2"}); err != nil {
+		t.Fatal(err)
+	}
+	h2 := New(Dependencies{MediaStore: &filesStore{}, ShareStore: notDownloadable})
+	h2.SetDownloads(allowingDownloads{})
+	req := httptest.NewRequest(http.MethodGet, "/api/public/share/slug-2/download", nil)
+	req.AddCookie(&http.Cookie{Name: shareSessionCookie, Value: "sess-2"})
+	req = withChiParam(req, "slug", "slug-2")
+	rec = httptest.NewRecorder()
+	h2.handlePublicShareDownload(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("not downloadable status = %d, want 403", rec.Code)
+	}
+
+	if rec := call(""); rec.Code != http.StatusNotFound {
+		t.Errorf("no cookie status = %d, want 404", rec.Code)
+	}
+}
