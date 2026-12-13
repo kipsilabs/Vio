@@ -574,16 +574,15 @@ list are adopted on the fork's stores. The ABS listener on its own port answers
 `/ping`, `/status` and `/healthcheck` as 2.35, and its Socket.io endpoint
 completes an Engine.IO 4 handshake, so the modern clients are served.
 
-The advertised ABS version still reads 2.35.0, not upstream's 2.38.0: 2.38
-clients add the sign-in Sessions page, which calls `GET /api/me/sessions` and
-`DELETE /api/me/sessions/{id}`. Those list and end a caller's sign-ins, and the
-fork's `abs_sessions` table stores one row per token (access and refresh JWTs
-separately, keyed by token hash, with the JTI as the device id): there is no
-row per sign-in, so neither route can be answered without a sign-in id on the
-token rows — a migration plus the issuance, rotation and sign-out-everywhere
-paths that write it. That column is the prerequisite for `/me/sessions`, and
-only then can the version say 2.38; advertising it first would send clients to
-a screen the server cannot serve.
+The advertised ABS version is 2.38.0, matching upstream: the sign-in Sessions
+page's routes are served. `abs_sessions` stores one row per token, so a
+migration adds `sign_in_id`: the issuance path allocates one per sign-in and
+writes it to the access and refresh token minted together, and a rotation
+carries the id over from the token it replaces. `GET /api/me/sessions` lists a
+caller's live sign-ins from their refresh tokens, marking the one its token
+belongs to, and `DELETE /api/me/sessions/{id}` revokes every token of one of
+the caller's sign-ins. Rows minted before the migration each carry their own
+id; they expire normally and the next rotation groups their pair.
 
 What remains is the public half of shares and the surfaces that need a new
 scope rather than a handler:

@@ -50,6 +50,7 @@
 ./internal/audiobooks TestABSListOpenSessionsDB
 ./internal/audiobooks TestABSShareStoreDB
 ./internal/audiobooks TestABSRSSFeedEntityScopeDB
+./internal/audiobooks TestABSSignInGroupsDB
 ./internal/api/handlers TestAdminStatsLeaveOutFilesAndItemsHeldByRemovalGraceDB
 ./internal/sections TestRuleRowsReadTheViewersWatchStatePostgres
 ./internal/sections TestSmartCollectionRowWithDisplayFilterReadsTheViewersWatchStatePostgres

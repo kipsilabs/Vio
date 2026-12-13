@@ -80,6 +80,8 @@ POST /abs/api/me/progress/{libraryItemId}	non-media
 PATCH /abs/api/me/progress/{libraryItemId}/{episodeId}	non-media
 GET /abs/api/me/series/{id}/readd-to-continue-listening	non-media
 GET /abs/api/me/series/{id}/remove-from-continue-listening	non-media
+GET /abs/api/me/sessions	non-media
+DELETE /abs/api/me/sessions/{id}	non-media
 GET /abs/api/me/smart-collections	non-media
 POST /abs/api/me/smart-collections	non-media
 DELETE /abs/api/me/smart-collections/{id}	non-media
@@ -221,6 +223,8 @@ POST /api/me/progress/{libraryItemId}	non-media
 PATCH /api/me/progress/{libraryItemId}/{episodeId}	non-media
 GET /api/me/series/{id}/readd-to-continue-listening	non-media
 GET /api/me/series/{id}/remove-from-continue-listening	non-media
+GET /api/me/sessions	non-media
+DELETE /api/me/sessions/{id}	non-media
 GET /api/me/smart-collections	non-media
 POST /api/me/smart-collections	non-media
 DELETE /api/me/smart-collections/{id}	non-media
@@ -368,6 +372,8 @@ POST /abs/api/me/progress/{libraryItemId}	non-media
 PATCH /abs/api/me/progress/{libraryItemId}/{episodeId}	non-media
 GET /abs/api/me/series/{id}/readd-to-continue-listening	non-media
 GET /abs/api/me/series/{id}/remove-from-continue-listening	non-media
+GET /abs/api/me/sessions	non-media
+DELETE /abs/api/me/sessions/{id}	non-media
 GET /abs/api/me/smart-collections	non-media
 POST /abs/api/me/smart-collections	non-media
 DELETE /abs/api/me/smart-collections/{id}	non-media
@@ -509,6 +515,8 @@ POST /api/me/progress/{libraryItemId}	non-media
 PATCH /api/me/progress/{libraryItemId}/{episodeId}	non-media
 GET /api/me/series/{id}/readd-to-continue-listening	non-media
 GET /api/me/series/{id}/remove-from-continue-listening	non-media
+GET /api/me/sessions	non-media
+DELETE /api/me/sessions/{id}	non-media
 GET /api/me/smart-collections	non-media
 POST /api/me/smart-collections	non-media
 DELETE /api/me/smart-collections/{id}	non-media

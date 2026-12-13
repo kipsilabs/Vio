@@ -9,7 +9,7 @@ const (
 	VirtualLibraryName = "Audiobooks"
 	VirtualFolderID    = "main"
 	LibraryMediaType   = "book"
-	ServerVersion      = "2.35.0"
+	ServerVersion      = "2.38.0"
 	ServerSourceTag    = "silo"
 )
 

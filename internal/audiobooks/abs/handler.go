@@ -210,6 +210,29 @@ type ABSToken struct {
 	JTI       string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
+	// SignInID groups the tokens of one device sign-in: the access and
+	// refresh token minted together and every rotation of them.
+	SignInID int64
+}
+
+// SignIn is one of a caller's device sign-ins, as the ABS sessions routes
+// list it.
+type SignIn struct {
+	ID        int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	Current   bool
+}
+
+// SignInStore lists and ends a caller's sign-ins. A TokenStore may implement
+// it; when it does not, the sessions routes answer empty and 404.
+type SignInStore interface {
+	// ListSignIns returns the caller's live sign-ins, newest first, marking
+	// the one the caller's current token belongs to.
+	ListSignIns(ctx context.Context, userID, profileID, currentJTI string) ([]SignIn, error)
+	// EndSignIn revokes every live token of one of the caller's sign-ins,
+	// reporting whether it belonged to the caller.
+	EndSignIn(ctx context.Context, userID, profileID string, id int64) (bool, error)
 }
 
 // TokenSource is the credential a request mints tokens from, which
