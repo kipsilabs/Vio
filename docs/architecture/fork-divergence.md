@@ -577,9 +577,13 @@ completes an Engine.IO 4 handshake, so the modern clients are served.
 The advertised ABS version still reads 2.35.0, not upstream's 2.38.0: 2.38
 clients add the sign-in Sessions page, which calls `GET /api/me/sessions` and
 `DELETE /api/me/sessions/{id}`. Those list and end a caller's sign-ins, and the
-fork's ABS token rows do not carry the login session they were minted from, so
-the routes need that column before the version can be raised. Advertising 2.38
-first would send clients to a screen the server cannot serve.
+fork's `abs_sessions` table stores one row per token (access and refresh JWTs
+separately, keyed by token hash, with the JTI as the device id): there is no
+row per sign-in, so neither route can be answered without a sign-in id on the
+token rows — a migration plus the issuance, rotation and sign-out-everywhere
+paths that write it. That column is the prerequisite for `/me/sessions`, and
+only then can the version say 2.38; advertising it first would send clients to
+a screen the server cannot serve.
 
 What remains is the public half of shares and the surfaces that need a new
 scope rather than a handler:
