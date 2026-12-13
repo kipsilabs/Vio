@@ -545,9 +545,13 @@ remains is one coordinated surface rather than merge-time slices:
   notifications, server settings, and author, series and cover edits) need an
   admin service and a catalog editor the fork does not have, and must keep the
   fork's Owner rules and library access;
-- socket.io v3 (`#6025`) migrates the fork's single-process `abssocket`; its
-  origin, polling-preflight and revocation behaviours must be re-derived and
-  tested on the fork's server;
+- socket.io: the fork's `abssocket` is built on
+  `github.com/zishang520/socket.io/v2`, which speaks the modern socket.io
+  protocol (Engine.IO 4) that Audiobookshelf's current clients use, so the
+  upstream `#6025` work is not a protocol migration here. What remains is
+  cross-replica fan-out — the hub is in-process unless an external adapter is
+  injected — and an end-to-end check against a real client, which needs the
+  ABS listener's address outside the deploy script's scope;
 - `PATCH /me/password` landed with its own auth service carrying the settings
   store, because the listener's sign-in service has none and cannot read the
   password policy. The route is limited to the account's primary profile
