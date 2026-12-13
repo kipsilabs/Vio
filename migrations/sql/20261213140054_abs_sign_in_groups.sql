@@ -4,7 +4,9 @@
 -- share one id. abs_sessions stores tokens, so the group is a column the
 -- issuance path writes and rotation carries over.
 --
--- Rows that predate this migration each gets its own id: nothing recorded
+-- The column defaults to the next sequence value, so a row inserted outside
+-- the issuance path (a test fixture, a repair) still gets a group of its own.
+-- Rows that predate this migration each get their own id: nothing recorded
 -- which tokens were minted together. They keep working and expire normally;
 -- the next refresh rotation puts the pair under the id it carries.
 
@@ -13,14 +15,8 @@
 CREATE SEQUENCE IF NOT EXISTS public.abs_sign_in_seq;
 
 ALTER TABLE public.abs_sessions
-    ADD COLUMN IF NOT EXISTS sign_in_id bigint;
-
-UPDATE public.abs_sessions
-SET sign_in_id = nextval('public.abs_sign_in_seq')
-WHERE sign_in_id IS NULL;
-
-ALTER TABLE public.abs_sessions
-    ALTER COLUMN sign_in_id SET NOT NULL;
+    ADD COLUMN IF NOT EXISTS sign_in_id bigint NOT NULL
+        DEFAULT nextval('public.abs_sign_in_seq');
 
 CREATE INDEX IF NOT EXISTS idx_abs_sessions_sign_in
     ON public.abs_sessions (sign_in_id);
