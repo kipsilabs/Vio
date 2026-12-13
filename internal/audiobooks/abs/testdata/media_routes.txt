@@ -19,7 +19,9 @@ DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
 GET /abs/api/feeds	non-media
+POST /abs/api/feeds/collection/{collectionId}/open	non-media
 POST /abs/api/feeds/item/{itemId}/open	non-media
+POST /abs/api/feeds/series/{seriesId}/open	non-media
 POST /abs/api/feeds/{id}/close	non-media
 GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
@@ -149,7 +151,9 @@ DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
 POST /api/emails/send-ebook-to-device	non-media
 GET /api/feeds	non-media
+POST /api/feeds/collection/{collectionId}/open	non-media
 POST /api/feeds/item/{itemId}/open	non-media
+POST /api/feeds/series/{seriesId}/open	non-media
 POST /api/feeds/{id}/close	non-media
 GET /api/healthcheck	non-media
 GET /api/init	non-media
@@ -285,7 +289,9 @@ DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
 GET /abs/api/feeds	non-media
+POST /abs/api/feeds/collection/{collectionId}/open	non-media
 POST /abs/api/feeds/item/{itemId}/open	non-media
+POST /abs/api/feeds/series/{seriesId}/open	non-media
 POST /abs/api/feeds/{id}/close	non-media
 GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
@@ -415,7 +421,9 @@ DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
 POST /api/emails/send-ebook-to-device	non-media
 GET /api/feeds	non-media
+POST /api/feeds/collection/{collectionId}/open	non-media
 POST /api/feeds/item/{itemId}/open	non-media
+POST /api/feeds/series/{seriesId}/open	non-media
 POST /api/feeds/{id}/close	non-media
 GET /api/healthcheck	non-media
 GET /api/init	non-media

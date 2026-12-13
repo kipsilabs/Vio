@@ -668,9 +668,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/series/{id}", h.handleSeriesDetail)
 			r.Get(prefix+"/me/progress/{itemId}/remove-from-continue-listening", h.handleRemoveFromContinueListening)
 			r.Get(prefix+"/me/progress/{itemId}/readd-to-continue-listening", h.handleReaddToContinueListening)
-			r.Get(prefix+"/feeds", h.handleListRSSFeeds)
-			r.Post(prefix+"/feeds/item/{itemId}/open", h.handleOpenItemFeed)
-			r.Post(prefix+"/feeds/{id}/close", h.handleCloseFeed)
+			h.mountFeedRoutes(r, prefix)
 			// Year-in-review stats — AudioBooth's "Year Stats" widget on the
 			// profile screen. Synthesized from AggregateStats today.
 			r.Get(prefix+"/me/stats/year/{year}", h.handleYearStats)
