@@ -96,6 +96,7 @@ DELETE /abs/api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /abs/api/podcasts/feed	non-media
 GET /abs/api/public/share/{slug}	non-media
 GET /abs/api/public/share/{slug}/cover	non-media
+GET /abs/api/public/share/{slug}/download	non-media
 PATCH /abs/api/public/share/{slug}/progress	non-media
 GET /abs/api/public/share/{slug}/track/{index}	non-media
 HEAD /abs/api/public/share/{slug}/track/{index}	non-media
@@ -225,6 +226,7 @@ DELETE /api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /api/podcasts/feed	non-media
 GET /api/public/share/{slug}	non-media
 GET /api/public/share/{slug}/cover	non-media
+GET /api/public/share/{slug}/download	non-media
 PATCH /api/public/share/{slug}/progress	non-media
 GET /api/public/share/{slug}/track/{index}	non-media
 HEAD /api/public/share/{slug}/track/{index}	non-media
@@ -360,6 +362,7 @@ DELETE /abs/api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /abs/api/podcasts/feed	non-media
 GET /abs/api/public/share/{slug}	non-media
 GET /abs/api/public/share/{slug}/cover	non-media
+GET /abs/api/public/share/{slug}/download	non-media
 PATCH /abs/api/public/share/{slug}/progress	non-media
 GET /abs/api/public/share/{slug}/track/{index}	non-media
 HEAD /abs/api/public/share/{slug}/track/{index}	non-media
@@ -489,6 +492,7 @@ DELETE /api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /api/podcasts/feed	non-media
 GET /api/public/share/{slug}	non-media
 GET /api/public/share/{slug}/cover	non-media
+GET /api/public/share/{slug}/download	non-media
 PATCH /api/public/share/{slug}/progress	non-media
 GET /api/public/share/{slug}/track/{index}	non-media
 HEAD /api/public/share/{slug}/track/{index}	non-media

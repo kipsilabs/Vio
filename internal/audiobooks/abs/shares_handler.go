@@ -1,14 +1,17 @@
 package abs
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -542,4 +545,118 @@ func (h *Handler) handlePublicShareProgress(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePublicShareDownload — GET /public/share/{slug}/download
+// The shared book, when the share allows downloads and its owner may download
+// under Silo's rules: a single-file book streams that file through the
+// download service, and a multi-file book streams a zip of its files. Refusals
+// are 403 with Audiobookshelf's message, and a request without the share's
+// session cookie is 404.
+func (h *Handler) handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
+	if h.deps.ShareStore == nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	c, err := r.Cookie(shareSessionCookie)
+	if err != nil || c.Value == "" {
+		http.Error(w, "Share session not set", http.StatusNotFound)
+		return
+	}
+	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	if err != nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	if !share.IsDownloadable {
+		http.Error(w, "Download is not allowed for this item", http.StatusForbidden)
+		return
+	}
+	if err := h.checkDownload(r.Context(), share.UserID); err != nil {
+		http.Error(w, "Download is not allowed for this item", http.StatusForbidden)
+		return
+	}
+	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
+	if err != nil || sess.ShareID != share.ID {
+		http.Error(w, "Share session not found", http.StatusNotFound)
+		return
+	}
+	access, ok, err := h.shareOwnerAccess(r.Context(), share)
+	if err != nil {
+		shareFailure(w, r, "share owner access", err)
+		return
+	}
+	if !ok {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), share.MediaItemID, access)
+	if err != nil {
+		shareFailure(w, r, "share item lookup", err)
+		return
+	}
+	if item == nil {
+		http.Error(w, "Library item not found", http.StatusNotFound)
+		return
+	}
+	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), share.MediaItemID, access)
+	if err != nil {
+		shareFailure(w, r, "share download files", err)
+		return
+	}
+	if len(files) == 0 {
+		http.Error(w, "Library item not found", http.StatusNotFound)
+		return
+	}
+	if len(files) == 1 {
+		owner := ctxAuth{UserID: share.UserID, ProfileID: share.ProfileID}
+		h.serveFileDownload(w, r, owner, files[0].ID, access)
+		return
+	}
+
+	name := shareDownloadName(item.Title)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.zip"; filename*=UTF-8''`+url.PathEscape(name+".zip"))
+	zw := zip.NewWriter(w)
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+		src, err := os.Open(f.FilePath)
+		if err != nil {
+			slog.WarnContext(r.Context(), "abs share download: open failed", "component", "audiobooks", "err", err, "item", share.MediaItemID)
+			break
+		}
+		entry, err := zw.CreateHeader(&zip.FileHeader{
+			Name:   fmt.Sprintf("%02d - %s", i+1, filepath.Base(f.FilePath)),
+			Method: zip.Store,
+		})
+		if err == nil {
+			_, err = io.Copy(entry, src)
+		}
+		_ = src.Close()
+		if err != nil {
+			slog.WarnContext(r.Context(), "abs share download: copy failed", "component", "audiobooks", "err", err, "item", share.MediaItemID)
+			break
+		}
+	}
+	if err := zw.Close(); err != nil {
+		slog.WarnContext(r.Context(), "abs share download: finish zip failed", "component", "audiobooks", "err", err)
+	}
+}
+
+// shareDownloadName turns a book title into a zip file name: separators and
+// control characters become spaces, and an empty title becomes "audiobook".
+func shareDownloadName(title string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 32 || r == '/' || r == '\\' || r == '"' || r == ':' {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(title))
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return "audiobook"
+	}
+	return cleaned
 }
