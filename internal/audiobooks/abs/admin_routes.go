@@ -22,6 +22,10 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	r.Get(prefix+"/sessions/open", h.handleOpenSessions)
 	r.Delete(prefix+"/sessions/{id}", h.handleDeleteSession)
 	r.Post(prefix+"/sessions/batch/delete", h.handleBatchDeleteSessions)
+	// Metadata providers (Silo's plugin providers, read-only here).
+	r.Get(prefix+"/custom-metadata-providers", h.handleListCustomProviders)
+	r.Post(prefix+"/custom-metadata-providers", h.handleCreateCustomProvider)
+	r.Delete(prefix+"/custom-metadata-providers/{id}", h.handleDeleteCustomProvider)
 	// Public media item share links.
 	r.Post(prefix+"/share/mediaitem", h.handleCreateShare)
 	r.Delete(prefix+"/share/mediaitem/{id}", h.handleDeleteShare)

@@ -2,8 +2,11 @@ package abs
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -236,4 +239,71 @@ func (h *Handler) mountSearchRoutes(r chi.Router, prefix string) {
 	r.Get(prefix+"/search/covers", h.handleSearchCovers)
 	r.Get(prefix+"/search/authors", h.handleSearchAuthor)
 	r.Get(prefix+"/search/chapters", h.handleSearchChapters)
+}
+
+// customProviderJSON is a provider in Audiobookshelf's
+// CustomMetadataProvider toClientJson shape.
+type customProviderJSON struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+	Slug      string `json:"slug"`
+}
+
+// handleListCustomProviders — GET /custom-metadata-providers (admin)
+// Silo's metadata providers are plugins, so the list shows them read-only:
+// adding or removing a provider is installing or removing a plugin.
+func (h *Handler) handleListCustomProviders(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
+		return
+	}
+	out := make([]customProviderJSON, 0)
+	for _, p := range h.bookProviders(r.Context()) {
+		out = append(out, customProviderJSON{ID: p.Slug, Name: p.Name, MediaType: LibraryMediaType, Slug: p.Slug})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+}
+
+// handleCreateCustomProvider — POST /custom-metadata-providers (admin)
+// The body is validated, then refused: Silo has no HTTP metadata endpoints to
+// register.
+func (h *Handler) handleCreateCustomProvider(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
+		return
+	}
+	var body struct {
+		Name      any `json:"name"`
+		URL       any `json:"url"`
+		MediaType any `json:"mediaType"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	name, _ := body.Name.(string)
+	rawURL, _ := body.URL.(string)
+	mediaType, _ := body.MediaType.(string)
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(mediaType) == "" || strings.TrimSpace(rawURL) == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		http.Error(w, "Invalid url", http.StatusBadRequest)
+		return
+	}
+	http.Error(w, "forbidden", http.StatusForbidden)
+}
+
+// handleDeleteCustomProvider — DELETE /custom-metadata-providers/{id} (admin)
+// 403 for one of Silo's providers, 404 for an unknown one.
+func (h *Handler) handleDeleteCustomProvider(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	for _, p := range h.bookProviders(r.Context()) {
+		if p.Slug == id {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
+	http.Error(w, "provider not found", http.StatusNotFound)
 }
