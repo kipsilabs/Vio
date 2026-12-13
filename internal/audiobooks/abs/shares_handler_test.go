@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -15,13 +16,41 @@ import (
 type fakeShareStore struct {
 	bySlug    map[string]MediaItemShare
 	byItem    map[string]MediaItemShare
+	sessions  map[string]ShareSession
 	created   []MediaItemShare
 	deleted   []string
 	createErr error
 }
 
 func newFakeShareStore() *fakeShareStore {
-	return &fakeShareStore{bySlug: map[string]MediaItemShare{}, byItem: map[string]MediaItemShare{}}
+	return &fakeShareStore{
+		bySlug:   map[string]MediaItemShare{},
+		byItem:   map[string]MediaItemShare{},
+		sessions: map[string]ShareSession{},
+	}
+}
+
+func (s *fakeShareStore) PutShareSession(_ context.Context, session ShareSession) error {
+	s.sessions[session.ID] = session
+	return nil
+}
+
+func (s *fakeShareStore) GetShareSession(_ context.Context, id string) (ShareSession, error) {
+	session, ok := s.sessions[id]
+	if !ok {
+		return ShareSession{}, ErrNotFound
+	}
+	return session, nil
+}
+
+func (s *fakeShareStore) UpdateShareSessionTime(_ context.Context, id string, currentTime float64) error {
+	session, ok := s.sessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	session.CurrentTime = currentTime
+	s.sessions[id] = session
+	return nil
 }
 
 func (s *fakeShareStore) CreateShare(_ context.Context, share MediaItemShare) error {
@@ -177,5 +206,125 @@ func TestPublicShareCover(t *testing.T) {
 	}
 	if rec := call("missing"); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown slug status = %d, want 404", rec.Code)
+	}
+}
+
+// The share page lists the share and a fresh listener session, and remembers
+// that session on the next visit.
+func TestPublicSharePage(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeShareStore()
+	if err := store.CreateShare(context.Background(), MediaItemShare{
+		ID: "sh1", Slug: "slug-1", MediaItemID: "b1", MediaItemType: "book",
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Dependencies{
+		MediaStore: &stubMediaStore{known: map[string]*models.MediaItem{"b1": nil}},
+		ShareStore: store,
+	})
+	call := func(cookie string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/share/slug-1", nil)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: shareSessionCookie, Value: cookie})
+		}
+		req = withChiParam(req, "slug", "slug-1")
+		rec := httptest.NewRecorder()
+		h.handlePublicShare(rec, req)
+		return rec
+	}
+
+	rec := call("")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var cookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == shareSessionCookie {
+			cookie = c
+		}
+	}
+	if cookie == nil || cookie.Value == "" {
+		t.Fatal("no share session cookie")
+	}
+	var body struct {
+		Slug            string         `json:"slug"`
+		MediaItemID     string         `json:"mediaItemId"`
+		PlaybackSession map[string]any `json:"playbackSession"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Slug != "slug-1" || body.MediaItemID != "b1" || body.PlaybackSession["id"] != cookie.Value {
+		t.Errorf("page = %+v", body)
+	}
+	if _, ok := store.sessions[cookie.Value]; !ok {
+		t.Error("session not stored")
+	}
+
+	rec = call(cookie.Value)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second status = %d", rec.Code)
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == shareSessionCookie {
+			t.Errorf("second visit re-issued the cookie: %q", c.Value)
+		}
+	}
+	if rec := call("unknown"); rec.Code != http.StatusOK {
+		// An unknown cookie starts a fresh session rather than 404.
+		t.Errorf("unknown cookie status = %d", rec.Code)
+	}
+
+	nobody := New(Dependencies{MediaStore: &stubMediaStore{}, ShareStore: store})
+	req := httptest.NewRequest(http.MethodGet, "/api/public/share/missing", nil)
+	req = withChiParam(req, "slug", "missing")
+	r2 := httptest.NewRecorder()
+	nobody.handlePublicShare(r2, req)
+	if r2.Code != http.StatusNotFound {
+		t.Errorf("unknown share status = %d, want 404", r2.Code)
+	}
+}
+
+// Recording a position updates the listener's session, clamped to the book;
+// a bad value or a missing cookie is refused.
+func TestPublicShareProgress(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeShareStore()
+	if err := store.CreateShare(context.Background(), MediaItemShare{ID: "sh1", Slug: "slug-1", MediaItemID: "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutShareSession(context.Background(), ShareSession{ID: "sess-1", ShareID: "sh1", Duration: 100}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Dependencies{MediaStore: &stubMediaStore{}, ShareStore: store})
+	call := func(cookie, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/public/share/slug-1/progress", strings.NewReader(body))
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: shareSessionCookie, Value: cookie})
+		}
+		req = withChiParam(req, "slug", "slug-1")
+		rec := httptest.NewRecorder()
+		h.handlePublicShareProgress(rec, req)
+		return rec
+	}
+
+	if rec := call("sess-1", `{"currentTime":42}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := store.sessions["sess-1"].CurrentTime; got != 42 {
+		t.Errorf("current time = %v, want 42", got)
+	}
+	if rec := call("sess-1", `{"currentTime":5000}`); rec.Code != http.StatusNoContent || store.sessions["sess-1"].CurrentTime != 100 {
+		t.Errorf("clamped = %d %v", rec.Code, store.sessions["sess-1"].CurrentTime)
+	}
+	if rec := call("", `{"currentTime":1}`); rec.Code != http.StatusNotFound {
+		t.Errorf("no cookie status = %d, want 404", rec.Code)
+	}
+	if rec := call("sess-1", `{"currentTime":-1}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("negative status = %d, want 400", rec.Code)
 	}
 }
