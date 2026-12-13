@@ -133,3 +133,49 @@ func TestShareRoutes(t *testing.T) {
 		t.Errorf("store failure status = %d, want 500", rec.Code)
 	}
 }
+
+// posterStore answers one book's poster path.
+type posterStore struct {
+	stubMediaStore
+	paths map[string]string
+}
+
+func (s *posterStore) AudiobookPosterPath(_ context.Context, contentID string) (string, error) {
+	if path, ok := s.paths[contentID]; ok {
+		return path, nil
+	}
+	return "", ErrNotFound
+}
+
+// A share's cover redirects to the shared book's cover, and an unknown slug or
+// a book without one is 404.
+func TestPublicShareCover(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeShareStore()
+	if err := store.CreateShare(context.Background(), MediaItemShare{ID: "sh1", Slug: "slug-1", MediaItemID: "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Dependencies{
+		MediaStore: &posterStore{paths: map[string]string{"b1": "local/b1.jpg"}},
+		ShareStore: store,
+		CoverResolver: func(_ context.Context, path, _ string) string {
+			return "https://cdn.example/" + path
+		},
+	})
+	call := func(slug string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/share/"+slug+"/cover", nil)
+		req = withChiParam(req, "slug", slug)
+		rec := httptest.NewRecorder()
+		h.handlePublicShareCover(rec, req)
+		return rec
+	}
+
+	rec := call("slug-1")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://cdn.example/local/b1.jpg" {
+		t.Fatalf("cover = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := call("missing"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown slug status = %d, want 404", rec.Code)
+	}
+}

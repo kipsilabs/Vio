@@ -173,3 +173,20 @@ func shareFailure(w http.ResponseWriter, r *http.Request, what string, err error
 	slog.ErrorContext(r.Context(), "abs share request failed", "component", "audiobooks", "step", what, "err", err)
 	http.Error(w, "Internal server error", http.StatusInternalServerError)
 }
+
+// handlePublicShareCover — GET /public/share/{slug}/cover
+// Serves the shared book's cover to anyone holding the link, through the same
+// unauthenticated redirect the item cover uses. An unknown or expired share is
+// 404.
+func (h *Handler) handlePublicShareCover(w http.ResponseWriter, r *http.Request) {
+	if h.deps.ShareStore == nil {
+		http.NotFound(w, r)
+		return
+	}
+	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.serveAudiobookCover(w, r, share.MediaItemID)
+}

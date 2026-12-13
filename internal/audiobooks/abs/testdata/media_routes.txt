@@ -94,6 +94,7 @@ POST /abs/api/playlists/{id}/item	non-media
 DELETE /abs/api/playlists/{id}/item/{libraryItemId}	non-media
 DELETE /abs/api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /abs/api/podcasts/feed	non-media
+GET /abs/api/public/share/{slug}/cover	non-media
 GET /abs/api/search/podcast	non-media
 GET /abs/api/series/{id}	non-media
 POST /abs/api/session/local	non-media
@@ -218,6 +219,7 @@ POST /api/playlists/{id}/item	non-media
 DELETE /api/playlists/{id}/item/{libraryItemId}	non-media
 DELETE /api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /api/podcasts/feed	non-media
+GET /api/public/share/{slug}/cover	non-media
 GET /api/search/podcast	non-media
 GET /api/series/{id}	non-media
 POST /api/session/local	non-media
@@ -348,6 +350,7 @@ POST /abs/api/playlists/{id}/item	non-media
 DELETE /abs/api/playlists/{id}/item/{libraryItemId}	non-media
 DELETE /abs/api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /abs/api/podcasts/feed	non-media
+GET /abs/api/public/share/{slug}/cover	non-media
 GET /abs/api/search/podcast	non-media
 GET /abs/api/series/{id}	non-media
 POST /abs/api/session/local	non-media
@@ -472,6 +475,7 @@ POST /api/playlists/{id}/item	non-media
 DELETE /api/playlists/{id}/item/{libraryItemId}	non-media
 DELETE /api/playlists/{id}/item/{libraryItemId}/{episodeId}	non-media
 POST /api/podcasts/feed	non-media
+GET /api/public/share/{slug}/cover	non-media
 GET /api/search/podcast	non-media
 GET /api/series/{id}	non-media
 POST /api/session/local	non-media
