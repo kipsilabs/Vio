@@ -65,14 +65,27 @@ not take them in a merge, not a permanent refusal.
   (`copy_fmp4.go`, `copy_group_assembler.go`, `copy_keyframe_resume_test.go`)
   are not carried. The deferral preserves the fork's segment numbering and
   seek-anchor behavior; porting the assembler is a separate project.
-- The per-node worker key handshake is not adopted either; the fork keeps the
-  shared `auth.jwt_secret` for worker calls. `nodeauth.Sign` and `SignWith`
-  therefore send an unsigned request when no key is configured instead of
-  refusing it, and `nodepool.TranscodePool.HasKey` treats every node as
-  signable while no key check is wired. Do not reintroduce a hard failure
-  there: it would leave every transcode node filtered out of route planning on
-  a deployment without node keys. Node result headers keep the fork's
-  `X-Vio-*` names (see `internal/downloadprepare`).
+- The per-node worker key machinery exists but is not wired: the credential
+  registry (`nodepool.KeyRegistry`), key issuance (`Repository.IssueNodeKey`)
+  and the keyring it offers (`Keyring(sharedSecret)`) are present, while
+  `api.Dependencies.NodeKeys` and `NodeKeyRegistry` are declared and read
+  nowhere, and every worker call signs through a local `sharedSecretKeyring`
+  adapter in its own package (`internal/api/handlers`, `internal/jellycompat`,
+  `internal/subtitles/subsync`, `playback.TranscodeManager`). A keyring's
+  transcode lookup answers `ErrNoNodeKey` for a node without one, so switching
+  any call site to the registry before the whole fleet has keys would break
+  the calls that still sign with the shared secret. Adopting per-node keys is
+  therefore one change that (a) builds and refreshes the registry at startup,
+  (b) hands one keyring to every signing site at once, and (c) issues keys to
+  every node, with the registry's transcode lookup falling back to the shared
+  secret for a node without one. Until then the shared `auth.jwt_secret`
+  signs worker calls, `nodeauth.Sign`/`SignWith` send an unsigned request when
+  no secret is configured instead of refusing, and `TranscodePool.HasKey`
+  treats every node as signable while no key check is wired. Do not
+  reintroduce a hard failure there: it would leave every transcode node
+  filtered out of route planning on a deployment without node keys. Node
+  result headers keep the fork's `X-Vio-*` names (see
+  `internal/downloadprepare`).
 - The fork's start-ready pipeline (`transcode_startup.go`, `prepare_file.go`,
   `prepare_progress.go`) and its tests are the ones to keep on a merge:
   upstream's rework there changes when a transcode is declared ready and how a
