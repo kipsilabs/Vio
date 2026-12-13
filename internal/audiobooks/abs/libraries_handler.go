@@ -202,6 +202,14 @@ func (h *Handler) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 // Cover and stub endpoints for authors / series / search / personalized
 // ---------------------------------------------------------------------------
 
+// mountPublicAssetRoutes registers the unauthenticated image routes under
+// prefix: a book's cover, an author's photo, and a shared book's cover.
+func (h *Handler) mountPublicAssetRoutes(r chi.Router, prefix string) {
+	r.Get(prefix+"/items/{id}/cover", h.handleItemCover)
+	r.Get(prefix+"/authors/{id}/image", h.handleAuthorImage)
+	r.Get(prefix+"/public/share/{slug}/cover", h.handlePublicShareCover)
+}
+
 // handleItemCover — GET /abs/api/items/{id}/cover (unauthenticated)
 //
 // Returns the audiobook's cover image. Currently redirects to silo's native
@@ -212,6 +220,13 @@ func (h *Handler) handleItemCover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
+	h.serveAudiobookCover(w, r, contentID)
+}
+
+// serveAudiobookCover redirects to the cover of one audiobook, or answers 404
+// when it has none. The image routes are unauthenticated; a share's cover
+// reaches the same book through its share link.
+func (h *Handler) serveAudiobookCover(w http.ResponseWriter, r *http.Request, contentID string) {
 	// Reads only the poster column: this route runs once per cover on every
 	// bookshelf page.
 	target, err := h.deps.MediaStore.AudiobookPosterPath(r.Context(), contentID)

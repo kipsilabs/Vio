@@ -551,8 +551,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 	// without auth (getDoesServerImagesRequireToken returns false for our
 	// version), so mounting these outside bearerAuth avoids 401s.
 	for _, prefix := range []string{"/abs/api", "/api"} {
-		r.Get(prefix+"/items/{id}/cover", h.handleItemCover)
-		r.Get(prefix+"/authors/{id}/image", h.handleAuthorImage)
+		h.mountPublicAssetRoutes(r, prefix)
 	}
 
 	// Session-scoped audio streaming (ABS v2.22.0+ DirectPlay). The Android
