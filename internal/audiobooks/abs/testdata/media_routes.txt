@@ -65,6 +65,7 @@ GET /abs/api/me/items-in-progress	non-media
 GET /abs/api/me/listening-sessions	non-media
 GET /abs/api/me/listening-sessions/{sid}	non-media
 GET /abs/api/me/listening-stats	non-media
+PATCH /abs/api/me/password	non-media
 GET /abs/api/me/progress	non-media
 PATCH /abs/api/me/progress/batch/update	non-media
 GET /abs/api/me/progress/{itemId}/readd-to-continue-listening	non-media
@@ -197,6 +198,7 @@ GET /api/me/items-in-progress	non-media
 GET /api/me/listening-sessions	non-media
 GET /api/me/listening-sessions/{sid}	non-media
 GET /api/me/listening-stats	non-media
+PATCH /api/me/password	non-media
 GET /api/me/progress	non-media
 PATCH /api/me/progress/batch/update	non-media
 GET /api/me/progress/{itemId}/readd-to-continue-listening	non-media
@@ -335,6 +337,7 @@ GET /abs/api/me/items-in-progress	non-media
 GET /abs/api/me/listening-sessions	non-media
 GET /abs/api/me/listening-sessions/{sid}	non-media
 GET /abs/api/me/listening-stats	non-media
+PATCH /abs/api/me/password	non-media
 GET /abs/api/me/progress	non-media
 PATCH /abs/api/me/progress/batch/update	non-media
 GET /abs/api/me/progress/{itemId}/readd-to-continue-listening	non-media
@@ -467,6 +470,7 @@ GET /api/me/items-in-progress	non-media
 GET /api/me/listening-sessions	non-media
 GET /api/me/listening-sessions/{sid}	non-media
 GET /api/me/listening-stats	non-media
+PATCH /api/me/password	non-media
 GET /api/me/progress	non-media
 PATCH /api/me/progress/batch/update	non-media
 GET /api/me/progress/{itemId}/readd-to-continue-listening	non-media

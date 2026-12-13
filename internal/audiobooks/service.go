@@ -53,8 +53,10 @@ type ABSHandlerDeps struct {
 	DemoSettings abs.DemoSettingsReader
 	// Auth signs ABS clients in and rechecks each token's profile. Nil
 	// leaves standalone login unavailable.
-	Auth           *SiloCredValidator
-	AccessResolver abs.AccessResolver
+	Auth *SiloCredValidator
+	// PasswordChanger backs PATCH /me/password. Nil leaves the route 403.
+	PasswordChanger abs.PasswordChanger
+	AccessResolver  abs.AccessResolver
 	// Recs is the recommendations repository used to power the
 	// /items/{id}/similar endpoint via embedding nearest-neighbor search.
 	// Optional; when nil, ABSRecommender falls back to the shared-genre
@@ -229,6 +231,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		AdminAPIKeys:         absAdminAPIKeys,
 		AdminAPIKeyManager:   absAdminAPIKeyManager,
 		AdminAccounts:        absAdminAccounts,
+		PasswordChanger:      deps.PasswordChanger,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,

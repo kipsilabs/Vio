@@ -548,12 +548,12 @@ remains is one coordinated surface rather than merge-time slices:
 - socket.io v3 (`#6025`) migrates the fork's single-process `abssocket`; its
   origin, polling-preflight and revocation behaviours must be re-derived and
   tested on the fork's server;
-- `PATCH /me/password` needs a password changer on the settings-aware auth
-  service: the auth service the ABS listener builds carries no settings store,
-  so it cannot read the password policy, and the route also has to decide
-  whether a password change revokes the account's ABS token rows, which no
-  session callback covers today. Porting the handler alone would either reject
-  every change or leave a client signed in after its password changed.
+- `PATCH /me/password` landed with its own auth service carrying the settings
+  store, because the listener's sign-in service has none and cannot read the
+  password policy. The route is limited to the account's primary profile
+  signed in with a session token, and shares the sign-in rate limit. A
+  password change keeps existing sessions and ABS tokens, as Silo's own route
+  does; revoking them is a product decision, not a port.
 
 Neither is a file-drop port; each lands as a branch with its own tests. The
 client-surface slices (item files, sidecars, ebook, API-key sign-in) already

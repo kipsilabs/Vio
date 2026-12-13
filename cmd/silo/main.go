@@ -4068,6 +4068,17 @@ func main() {
 			nil, // user store: not needed here
 		)
 		absAuthSvc.SetSignInAttempts(deps.SignInAttempts)
+		// The self-service password change reads the server's password policy,
+		// so it gets its own service carrying the settings store.
+		absPasswordSvc := auth.NewService(
+			auth.NewLocalProvider(absUserRepo, absSessionRepo),
+			absJWTService,
+			absSessionRepo,
+			absUserRepo,
+			nil,
+			settingsRepo,
+			nil,
+		)
 		// Audiobookshelf compatibility (beta) signs in local accounts only:
 		// its sessions refresh without the provider re-check, so directory
 		// users are not routed to their provider here.
@@ -4085,10 +4096,11 @@ func main() {
 		}
 		absScopeResolver := newViewerResolver(absUserRepo, nil)
 		absHDeps := audiobooks.ABSHandlerDeps{
-			Pool:     deps.DB,
-			Items:    absItemRepo,
-			Files:    deps.FileRepo,
-			Settings: settingsRepo,
+			Pool:            deps.DB,
+			Items:           absItemRepo,
+			Files:           deps.FileRepo,
+			Settings:        settingsRepo,
+			PasswordChanger: audiobooks.NewABSPasswordChanger(absPasswordSvc),
 			Auth: &audiobooks.SiloCredValidator{
 				Auth:        absAuthSvc,
 				Pool:        deps.DB,
