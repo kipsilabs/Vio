@@ -1920,7 +1920,9 @@ func (m *TranscodeManager) RemoteOutputBound(ctx context.Context, transportID, t
 	if err != nil {
 		return false, fmt.Errorf("build output-bound read: %w", err)
 	}
-	if err := nodeauth.SignTranscode(req, transcodeNodeURL, nil); err != nil {
+	// A remote node authenticates with the shared worker secret, as the
+	// delete below does; a nil keyring here refused every read.
+	if err := nodeauth.Sign(req, transcodeNodeURL, m.jwtSecret()); err != nil {
 		return false, fmt.Errorf("sign output-bound read: %w", err)
 	}
 	resp, err := telemetry.DoTrustedNode(remoteTranscodeControlClient, req, "output_bound")
