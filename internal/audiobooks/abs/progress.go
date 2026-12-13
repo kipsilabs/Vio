@@ -47,6 +47,8 @@ func (h *Handler) mountProgressRoutes(r chi.Router, prefix string) {
 	// POST  /session/local-all      — batch-sync offline-recorded sessions
 	r.Post(prefix+"/session/local-all", h.handleSyncLocalSessions)
 	r.Patch(prefix+"/me/password", h.handleChangePassword)
+	r.Get(prefix+"/me/sessions", h.handleMySessions)
+	r.Delete(prefix+"/me/sessions/{id}", h.handleDeleteMySession)
 }
 
 // ---------------------------------------------------------------------------

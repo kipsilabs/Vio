@@ -68,6 +68,12 @@ func (s *ABSSessionStore) IssueTokens(ctx context.Context, from abs.TokenSource,
 		if !enabled {
 			return abs.ErrNotFound
 		}
+		// The sign-in a rotation extends is read before the source token is
+		// revoked, so a refresh keeps its group.
+		signInID, err := signInIDForIssue(ctx, tx, uid, from)
+		if err != nil {
+			return err
+		}
 		live, err := tokenSourceLive(ctx, tx, uid, from)
 		if err != nil {
 			return err
@@ -78,8 +84,8 @@ func (s *ABSSessionStore) IssueTokens(ctx context.Context, from abs.TokenSource,
 		for _, tok := range tokens {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO abs_sessions
-				  (user_id, profile_id, token_hash, token_type, expires_at, device_id, device_name, client_name, client_version, last_seen_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+				  (user_id, profile_id, token_hash, token_type, expires_at, device_id, device_name, client_name, client_version, last_seen_at, sign_in_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
 				ON CONFLICT (token_hash) DO NOTHING`,
 				uid,
 				tok.ProfileID,
@@ -90,12 +96,35 @@ func (s *ABSSessionStore) IssueTokens(ctx context.Context, from abs.TokenSource,
 				"",      // device_name: unknown at login time
 				"abs-compat",
 				"",
+				signInID,
 			); err != nil {
 				return fmt.Errorf("abs_session_store: insert token: %w", err)
 			}
 		}
 		return nil
 	})
+}
+
+// signInIDForIssue returns the sign-in id new tokens join: the group of the
+// token they rotate, or a fresh one for a new sign-in.
+func signInIDForIssue(ctx context.Context, tx pgx.Tx, uid int, from abs.TokenSource) (int64, error) {
+	if from.JTI != "" {
+		var signInID int64
+		err := tx.QueryRow(ctx, `
+			SELECT sign_in_id FROM abs_sessions
+			WHERE token_hash = $1 AND user_id = $2`, absTokenHash(from.JTI), uid).Scan(&signInID)
+		switch {
+		case err == nil:
+			return signInID, nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return 0, fmt.Errorf("abs_session_store: read sign-in id: %w", err)
+		}
+	}
+	var signInID int64
+	if err := tx.QueryRow(ctx, `SELECT nextval('abs_sign_in_seq')`).Scan(&signInID); err != nil {
+		return 0, fmt.Errorf("abs_session_store: allocate sign-in id: %w", err)
+	}
+	return signInID, nil
 }
 
 // tokenSourceLive reports whether the credential new tokens for uid are
@@ -142,10 +171,10 @@ func (s *ABSSessionStore) GetTokenByJTI(ctx context.Context, jti string) (abs.AB
 		tok       abs.ABSToken
 	)
 	row := s.Pool.QueryRow(ctx, `
-		SELECT user_id, profile_id, token_type, expires_at, revoked_at
+		SELECT user_id, profile_id, token_type, expires_at, revoked_at, sign_in_id
 		FROM abs_sessions
 		WHERE token_hash = $1`, absTokenHash(jti))
-	err := row.Scan(&uid, &profileID, &tok.Type, &expiresAt, &tok.RevokedAt)
+	err := row.Scan(&uid, &profileID, &tok.Type, &expiresAt, &tok.RevokedAt, &tok.SignInID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return abs.ABSToken{}, abs.ErrNotFound
 	}
@@ -215,3 +244,61 @@ func absTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// ListSignIns returns the caller's live sign-ins, newest first, marking the
+// one its current token belongs to. A sign-in is listed once, by its most
+// recently touched token pair.
+func (s *ABSSessionStore) ListSignIns(ctx context.Context, userID, profileID, currentJTI string) ([]abs.SignIn, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, fmt.Errorf("abs_session_store: invalid user id %q: %w", userID, err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT s.sign_in_id, MIN(s.created_at), MAX(s.last_seen_at),
+		       EXISTS (SELECT 1 FROM abs_sessions c
+		               WHERE c.sign_in_id = s.sign_in_id AND c.token_hash = $3)
+		FROM abs_sessions s
+		WHERE s.user_id = $1
+		  AND COALESCE(s.profile_id, '') = $2
+		  AND s.token_type = 'refresh'
+		  AND s.revoked_at IS NULL
+		GROUP BY s.sign_in_id
+		ORDER BY MAX(s.last_seen_at) DESC, s.sign_in_id`,
+		uid, profileID, absTokenHash(currentJTI))
+	if err != nil {
+		return nil, fmt.Errorf("abs_session_store: list sign-ins: %w", err)
+	}
+	defer rows.Close()
+	out := make([]abs.SignIn, 0)
+	for rows.Next() {
+		var signIn abs.SignIn
+		if err := rows.Scan(&signIn.ID, &signIn.CreatedAt, &signIn.UpdatedAt, &signIn.Current); err != nil {
+			return nil, fmt.Errorf("abs_session_store: list sign-ins scan: %w", err)
+		}
+		out = append(out, signIn)
+	}
+	return out, rows.Err()
+}
+
+// EndSignIn revokes every live token of one of the caller's sign-ins,
+// reporting whether it belonged to the caller.
+func (s *ABSSessionStore) EndSignIn(ctx context.Context, userID, profileID string, id int64) (bool, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return false, fmt.Errorf("abs_session_store: invalid user id %q: %w", userID, err)
+	}
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE abs_sessions SET revoked_at = now()
+		WHERE user_id = $1
+		  AND COALESCE(profile_id, '') = $2
+		  AND sign_in_id = $3
+		  AND revoked_at IS NULL`,
+		uid, profileID, id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("abs_session_store: end sign-in: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+var _ abs.SignInStore = (*ABSSessionStore)(nil)
