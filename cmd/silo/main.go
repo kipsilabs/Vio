@@ -216,7 +216,7 @@ func resolveNodeIdentity() string {
 // contract. budget takes the node because the device set is a per-node
 // property: an hw_device override is exactly a node that probes a different
 // matrix from the one the cluster setting describes.
-func nodeCapabilityFetcher(jwtSecret string, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
+func nodeCapabilityFetcher(keys nodeauth.Keyring, jwtSecret string, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
 	client := &http.Client{}
 	return func(ctx context.Context, node *nodepool.Node) ([]byte, string, error) {
 		if node == nil {
@@ -224,7 +224,11 @@ func nodeCapabilityFetcher(jwtSecret string, budget func(*nodepool.Node) time.Du
 		}
 		ctx, cancel := context.WithTimeout(ctx, budget(node))
 		defer cancel()
-		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, nodeauth.TargetProxy, sharedSecretKeyring(jwtSecret))
+		keyring := keys
+		if keyring == nil {
+			keyring = sharedSecretKeyring(jwtSecret)
+		}
+		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, nodeauth.TargetProxy, keyring)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1731,6 +1735,16 @@ func main() {
 
 		deps.ProxyPool = proxyPool
 		deps.TranscodePool = transcodePool
+		// The credential registry holds every stream node's key, so worker
+		// calls sign with a node's own key where one is issued and fall back
+		// to the shared secret for a node without one.
+		keyRegistry := nodepool.NewKeyRegistry(nodeRepo, dataCipher)
+		if err := keyRegistry.Refresh(appCtx); err != nil {
+			slog.Warn("load stream node keys failed; signing with the shared secret", "error", err)
+		}
+		keyRegistry.Start(appCtx)
+		deps.NodeKeyRegistry = keyRegistry
+		deps.NodeKeys = keyRegistry.SharedFallbackKeyring(func() string { return cfg.Auth.JWTSecret })
 		planner := nodepool.NewPlanner(proxyPool, transcodePool)
 		deps.NodePlanner = planner
 
@@ -1748,7 +1762,7 @@ func main() {
 			}()
 		})
 		capabilityBudget := nodeCapabilityProbeBudget(configWatcher.Config)
-		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(cfg.Auth.JWTSecret, capabilityBudget))
+		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(deps.NodeKeys, cfg.Auth.JWTSecret, capabilityBudget))
 		// The sweep's backstop is derived from the same budget, so it can never
 		// be the deadline that fires first on a node with many devices.
 		healthChecker.SetCapabilityFetchBudget(capabilityBudget)
@@ -4420,6 +4434,7 @@ func main() {
 			NodeID:               deps.NodeID,
 			StreamTelemetry:      streamTelemetryRegistry,
 			NodePlanner:          deps.NodePlanner,
+			NodeKeys:             deps.NodeKeys,
 			EventBus:             eventBus,
 			JWTSecret:            cfg.Auth.JWTSecret,
 			RecWorker:            recWorker,

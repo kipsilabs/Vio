@@ -55,15 +55,17 @@ type localRunner func(ctx context.Context, req mediasample.Request) (mediasample
 type sampler struct {
 	settings     SettingsReader
 	nodes        NodeSource
+	keys         nodeauth.Keyring
 	remote       remoteRunner
 	local        localRunner
 	reservations *nodepool.Reservations
 }
 
-func newSampler(settings SettingsReader, nodes NodeSource, ffmpegPath func() string) *sampler {
+func newSampler(settings SettingsReader, nodes NodeSource, ffmpegPath func() string, keys nodeauth.Keyring) *sampler {
 	return &sampler{
 		settings:     settings,
 		nodes:        nodes,
+		keys:         keys,
 		remote:       mediasample.RemoteClient{},
 		reservations: &nodepool.Reservations{},
 		local: func(ctx context.Context, req mediasample.Request) (mediasample.Result, error) {
@@ -134,7 +136,11 @@ func (s *sampler) run(ctx context.Context, reqs []mediasample.Request, done func
 func (s *sampler) runRemote(ctx context.Context, endpoint, secret string, req mediasample.Request) (mediasample.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteRequestTimeout)
 	defer cancel()
-	return s.remote.Run(ctx, endpoint, sharedSecretKeyring(secret), req)
+	keyring := s.keys
+	if keyring == nil {
+		keyring = sharedSecretKeyring(secret)
+	}
+	return s.remote.Run(ctx, endpoint, keyring, req)
 }
 
 // runLocal runs reqs here, appending their results to those already done.

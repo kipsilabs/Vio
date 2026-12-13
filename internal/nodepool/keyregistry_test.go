@@ -369,3 +369,37 @@ func TestKeyringReloadsAfterANodeRefusesItsSignature(t *testing.T) {
 		}
 	})
 }
+
+// The fallback keyring signs a keyed node with its own key and everything
+// else with the shared secret, so a partly keyed fleet keeps working.
+func TestSharedFallbackKeyringSignsKeylessNodesWithTheSharedSecret(t *testing.T) {
+	keyed, key := keyedRow(t, 1, "http://gpu-1")
+	rows := &fakeCredentialRows{}
+	rows.set(keyed,
+		credentialRow(2, NodeTypeTranscode, "http://gpu-2"),
+		credentialRow(3, NodeTypeProxy, "http://proxy-3"))
+	registry, _ := newTestKeyRegistry(t, rows)
+	keys := registry.SharedFallbackKeyring(func() string { return "shared" })
+
+	for _, tc := range []struct {
+		name   string
+		target nodeauth.Target
+		url    string
+		want   string
+	}{
+		{"keyed transcode node", nodeauth.TargetTranscode, "http://gpu-1", key},
+		{"keyless transcode node", nodeauth.TargetTranscode, "http://gpu-2", "shared"},
+		{"unknown transcode node", nodeauth.TargetTranscode, "http://gpu-9", "shared"},
+		{"proxy", nodeauth.TargetProxy, "http://proxy-3", "shared"},
+	} {
+		got, err := keys.KeyFor(tc.target, tc.url)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: key = %q err = %v, want %q", tc.name, got, err, tc.want)
+		}
+	}
+
+	noSecret := registry.SharedFallbackKeyring(nil)
+	if _, err := noSecret.KeyFor(nodeauth.TargetTranscode, "http://gpu-2"); !errors.Is(err, nodeauth.ErrNoSecret) {
+		t.Errorf("keyless node without a shared secret: err = %v, want ErrNoSecret", err)
+	}
+}

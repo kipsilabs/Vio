@@ -28,6 +28,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/remotestream"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
@@ -69,6 +70,9 @@ type StreamHandler struct {
 	// Session from the recipe card after a server restart instead of 404-ing.
 	// May be nil (tests / minimal setups) — reconstruct is then simply off.
 	TM *playback.TranscodeManager
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys nodeauth.Keyring
 	// JWTSecret verifies the stream token carried on the serve URL (?st=), which
 	// is the reconstruction descriptor for direct/remux after a restart. Empty
 	// disables token-based reconstruct (tests / minimal setups).

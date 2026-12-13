@@ -1055,7 +1055,7 @@ func (h *PlaybackHandler) lookupRemoteCapabilitiesV3(ctx context.Context, nodeUR
 		// learns describes the node as it was when the request left.
 		invalidations := h.nodeCapabilityInvalidationsV3(nodeURL)
 		requestCtx, cancel := context.WithTimeout(ctx, h.remoteToneMapProbeTimeoutV3(nodeURL))
-		info, err = fetchRemoteTranscodeCapabilities(requestCtx, nodeURL, h.JWTSecret)
+		info, err = fetchRemoteTranscodeCapabilities(requestCtx, nodeURL, h.NodeKeys, h.JWTSecret)
 		cancel()
 		nodepool.ReportConnectFailure(h.NodePlanner, nodeURL, err)
 		completedAt = time.Now()

@@ -59,6 +59,15 @@ func (k sharedSecretKeyring) KeyFor(nodeauth.Target, string) (string, error) {
 	return string(k), nil
 }
 
+// nodeKeyring signs with per-node keys when the deployment has them and with
+// the shared secret otherwise.
+func nodeKeyring(keys nodeauth.Keyring, secret string) nodeauth.Keyring {
+	if keys != nil {
+		return keys
+	}
+	return sharedSecretKeyring(secret)
+}
+
 // SessionManagerInterface defines the operations the PlaybackHandler needs
 // on the session manager.
 type SessionManagerInterface interface {
@@ -466,7 +475,10 @@ type PlaybackHandler struct {
 		SessionStarted(keptsub.PrefetchRequest)
 		SessionEnded(string)
 	}
-	NodePlanner     nodepool.SessionPlanner   // optional; enables proxy/transcode node selection
+	NodePlanner nodepool.SessionPlanner // optional; enables proxy/transcode node selection
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys        nodeauth.Keyring
 	JWTSecret       string                    // needed for signing stream tokens
 	StreamTelemetry *streamtelemetry.Registry // local observation-only telemetry
 	// StreamDeny revokes a session's stream tokens before they expire (see
@@ -4275,7 +4287,7 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 	fullSize := transcodeproxy.FullRepresentationSize(resp)
 	if isMediaSegment && generation != "" && r.Method == http.MethodGet &&
 		sw.CompletedFullResponse(fullSize) {
-		if ackErr := transcodeproxy.Acknowledge(r.Context(), transcodeproxy.NodeClient(), transcodeNodeURL, path, sharedSecretKeyring(h.JWTSecret), generation); ackErr != nil {
+		if ackErr := transcodeproxy.Acknowledge(r.Context(), transcodeproxy.NodeClient(), transcodeNodeURL, path, nodeKeyring(h.NodeKeys, h.JWTSecret), generation); ackErr != nil {
 			slog.WarnContext(r.Context(), "acknowledge transcode segment completion", "component", "api", "error", ackErr, "playback_session_id", sessionID)
 		}
 	}

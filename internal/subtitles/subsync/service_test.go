@@ -213,7 +213,7 @@ func newFixture(t *testing.T, truth subtitles.Timing, settings settingsMap, layo
 		files: fakeFiles{file}, artifacts: f.artifacts, settings: settings, notifier: f.notifier, node: "test", now: time.Now,
 		inline: true,
 	}
-	f.svc.sampler = newSampler(settings, nil, func() string { return "ffmpeg" })
+	f.svc.sampler = newSampler(settings, nil, func() string { return "ffmpeg" }, nil)
 	f.svc.sampler.local = func(_ context.Context, req mediasample.Request) (mediasample.Result, error) {
 		f.decodes++
 		f.center = append(f.center, req.Audio.Speech.CenterChannel)

@@ -2100,8 +2100,8 @@ func (h *PlaybackHandler) transcodeRecoveryEpoch(nodeURL string) uint64 {
 	return pool.RecoveryEpoch(nodeURL)
 }
 
-func fetchRemoteTranscodeCapabilities(ctx context.Context, nodeURL, jwtSecret string) (playback.HWAccelInfo, error) {
-	info, status, err := transcodenode.FetchHWCapabilities(ctx, transcodeproxy.NodeClient(), nodeURL, nodeauth.TargetProxy, sharedSecretKeyring(jwtSecret))
+func fetchRemoteTranscodeCapabilities(ctx context.Context, nodeURL string, keys nodeauth.Keyring, jwtSecret string) (playback.HWAccelInfo, error) {
+	info, status, err := transcodenode.FetchHWCapabilities(ctx, transcodeproxy.NodeClient(), nodeURL, nodeauth.TargetProxy, nodeKeyring(keys, jwtSecret))
 	if err != nil {
 		return playback.HWAccelInfo{}, err
 	}
