@@ -56,7 +56,9 @@ type ABSHandlerDeps struct {
 	Auth *SiloCredValidator
 	// PasswordChanger backs PATCH /me/password. Nil leaves the route 403.
 	PasswordChanger abs.PasswordChanger
-	AccessResolver  abs.AccessResolver
+	// MetadataSearcher backs the metadata search routes. Nil finds nothing.
+	MetadataSearcher abs.MetadataSearcher
+	AccessResolver   abs.AccessResolver
 	// Recs is the recommendations repository used to power the
 	// /items/{id}/similar endpoint via embedding nearest-neighbor search.
 	// Optional; when nil, ABSRecommender falls back to the shared-genre
@@ -232,6 +234,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		AdminAPIKeyManager:   absAdminAPIKeyManager,
 		AdminAccounts:        absAdminAccounts,
 		PasswordChanger:      deps.PasswordChanger,
+		MetadataSearcher:     deps.MetadataSearcher,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,

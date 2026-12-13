@@ -5912,6 +5912,29 @@ func mergedImageThumbhash(previousPath, previousThumbhash, nextPath, nextThumbha
 }
 
 // SearchProviders runs only the search phase and returns results for the UI.
+// ProviderOption is a configured metadata provider's slug and display name.
+type ProviderOption struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// ProviderOptions lists the configured search providers for a content level,
+// highest priority first.
+func (s *MetadataService) ProviderOptions(ctx context.Context, contentType string) ([]ProviderOption, error) {
+	chain, err := s.resolveChainCached(ctx, 0, providerChainContentLevel(contentType))
+	if err != nil {
+		return nil, fmt.Errorf("resolving provider chain: %w", err)
+	}
+	out := make([]ProviderOption, 0, len(chain))
+	for _, p := range chain {
+		if _, ok := p.(SearchProvider); !ok {
+			continue
+		}
+		out = append(out, ProviderOption{Slug: p.Slug(), Name: p.Name()})
+	}
+	return out, nil
+}
+
 func (s *MetadataService) SearchProviders(ctx context.Context, query SearchQuery, folderID int) ([]SearchResult, error) {
 	if strings.TrimSpace(query.Language) == "" && folderID > 0 {
 		query.Language = s.resolveFolderLanguage(ctx, folderID)

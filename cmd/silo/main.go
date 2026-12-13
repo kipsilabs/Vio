@@ -4121,6 +4121,9 @@ func main() {
 			AdminUserLister:     absUserRepo,
 			AdminAccountCreator: absAccountCreator{handler: handlers.NewAdminHandler(absUserRepo, deps.DB, userStoreProvider)},
 		}
+		if metadataService != nil {
+			absHDeps.MetadataSearcher = audiobooks.NewABSMetadataSearcher(metadataService)
+		}
 		absH := audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.
 		absH.SetStreamTelemetry(streamTelemetryRegistry)

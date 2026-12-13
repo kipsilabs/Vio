@@ -397,6 +397,9 @@ type Dependencies struct {
 	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
 	// are then refused.
 	APIKeys APIKeyAuthenticator
+	// MetadataSearcher looks books up with Silo's metadata providers for the
+	// search dialog. Optional; a nil searcher finds nothing.
+	MetadataSearcher MetadataSearcher
 	// PasswordChanger replaces an account's password on the self-service
 	// route. Optional; the route answers 403 when nil.
 	PasswordChanger PasswordChanger
@@ -605,6 +608,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 		r.Use(h.bearerAuth)
 		for _, prefix := range []string{"/abs/api", "/api"} {
 			h.mountProgressRoutes(r, prefix)
+			h.mountSearchRoutes(r, prefix)
 			h.mountBookmarkRoutes(r, prefix)
 			h.mountCollectionRoutes(r, prefix)
 			// Playlists — owner-gated CRUD with cross-user public reads,
