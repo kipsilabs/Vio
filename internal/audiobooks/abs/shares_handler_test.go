@@ -6,10 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -326,5 +330,74 @@ func TestPublicShareProgress(t *testing.T) {
 	}
 	if rec := call("sess-1", `{"currentTime":-1}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("negative status = %d, want 400", rec.Code)
+	}
+}
+
+// withChiParams puts several route params on one request.
+func withChiParams(r *http.Request, params map[string]string) *http.Request {
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+}
+
+// filesStore answers one book's files.
+type filesStore struct {
+	stubMediaStore
+	files []*models.MediaFile
+}
+
+func (s *filesStore) GetMediaFiles(context.Context, string, catalog.AccessFilter) ([]*models.MediaFile, error) {
+	return s.files, nil
+}
+
+// A share streams the book's file through the listener's session cookie; a
+// missing cookie or an out-of-range track is 404.
+func TestPublicShareTrack(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := dir + "/part1.mp3"
+	if err := os.WriteFile(path, []byte("audio-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeShareStore()
+	if err := store.CreateShare(context.Background(), MediaItemShare{ID: "sh1", Slug: "slug-1", MediaItemID: "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutShareSession(context.Background(), ShareSession{ID: "sess-1", ShareID: "sh1", Duration: 100}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Dependencies{
+		MediaStore: &filesStore{files: []*models.MediaFile{{ID: 1, FilePath: path, FileSize: 11}}},
+		ShareStore: store,
+	})
+	call := func(cookie, index string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/share/slug-1/track/"+index, nil)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: shareSessionCookie, Value: cookie})
+		}
+		req = withChiParams(req, map[string]string{"slug": "slug-1", "index": index})
+		rec := httptest.NewRecorder()
+		h.handlePublicShareTrack(rec, req)
+		return rec
+	}
+
+	rec := call("sess-1", "1")
+	if rec.Code != http.StatusOK || rec.Body.String() != "audio-bytes" {
+		t.Fatalf("track = %d %q", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "audio/mpeg" {
+		t.Errorf("content type = %q", ct)
+	}
+	if rec := call("", "1"); rec.Code != http.StatusNotFound {
+		t.Errorf("no cookie status = %d, want 404", rec.Code)
+	}
+	if rec := call("other", "1"); rec.Code != http.StatusNotFound {
+		t.Errorf("other session status = %d, want 404", rec.Code)
+	}
+	if rec := call("sess-1", "2"); rec.Code != http.StatusNotFound {
+		t.Errorf("out of range status = %d, want 404", rec.Code)
 	}
 }
