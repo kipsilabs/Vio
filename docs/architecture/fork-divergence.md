@@ -567,8 +567,19 @@ Status after the admin and stats slices: the account and API-key routes (list,
 read, create, update, delete), the session routes (list every account, open
 sessions, delete one or a batch), the server and year stats, one account's
 listening activity, the collection batch add and remove, playlists made from a
-collection, Continue Series (shelf and hide), narrators, and share-link
-management are adopted on the fork's stores.
+collection, Continue Series (shelf and hide), narrators, share links (creation,
+the public page, streaming, progress and download), collection and series RSS
+feeds, provider-backed search, the password change and the metadata provider
+list are adopted on the fork's stores. The ABS listener on its own port answers
+`/ping`, `/status` and `/healthcheck` as 2.35, and its Socket.io endpoint
+completes an Engine.IO 4 handshake, so the modern clients are served.
+
+The advertised ABS version still reads 2.35.0, not upstream's 2.38.0: 2.38
+clients add the sign-in Sessions page, which calls `GET /api/me/sessions` and
+`DELETE /api/me/sessions/{id}`. Those list and end a caller's sign-ins, and the
+fork's ABS token rows do not carry the login session they were minted from, so
+the routes need that column before the version can be raised. Advertising 2.38
+first would send clients to a screen the server cannot serve.
 
 What remains is the public half of shares and the surfaces that need a new
 scope rather than a handler:
