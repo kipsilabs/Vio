@@ -397,6 +397,9 @@ type Dependencies struct {
 	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
 	// are then refused.
 	APIKeys APIKeyAuthenticator
+	// PasswordChanger replaces an account's password on the self-service
+	// route. Optional; the route answers 403 when nil.
+	PasswordChanger PasswordChanger
 	// ShareStore persists public media item share links. Optional; the share
 	// routes answer 503/404 when nil.
 	ShareStore ShareStore
@@ -601,35 +604,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.bearerAuth)
 		for _, prefix := range []string{"/abs/api", "/api"} {
-			// GET  /me/progress              — all audiobook progress for the caller
-			r.Get(prefix+"/me/progress", h.handleGetMyProgress)
-			// GET  /me/progress/{id}         — progress for one item
-			r.Get(prefix+"/me/progress/{libraryItemId}", h.handleGetItemProgress)
-			// POST /me/progress/{id}         — set / update progress (ABS PATCH semantics)
-			r.Post(prefix+"/me/progress/{libraryItemId}", h.handleSetItemProgress)
-			// PATCH alias — AudioBooth and the canonical ABS server use
-			// PATCH for the same write; route both methods to the handler.
-			r.Patch(prefix+"/me/progress/{libraryItemId}", h.handleSetItemProgress)
-			// DELETE /me/progress/{id}       — clear progress (Reset Progress)
-			r.Delete(prefix+"/me/progress/{libraryItemId}", h.handleDeleteItemProgress)
-			// PATCH /me/progress/batch/update — apply many progress payloads.
-			r.Patch(prefix+"/me/progress/batch/update", h.handleBatchUpdateProgress)
-			// PATCH /me/progress/{id}/{episodeId} — podcast episode
-			// progress; audiobook-only catalog, so this is a stub.
-			r.Patch(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleSetEpisodeProgress)
-			// POST  /session/{sid}/sync      — real ABS heartbeat path
-			// (SessionController.sync). The official ABS mobile/web clients
-			// POST here; missing it means playback progress never syncs.
-			r.Post(prefix+"/session/{sid}/sync", h.handleSessionSync)
-			// PATCH /session/{sid}           — silo-native heartbeat alias
-			// (kept additive for silo's own clients).
-			r.Patch(prefix+"/session/{sid}", h.handleSessionSync)
-			// POST  /session/{sid}/close     — finalize the play session
-			r.Post(prefix+"/session/{sid}/close", h.handleSessionClose)
-			// POST  /session/local          — sync one offline-recorded session
-			r.Post(prefix+"/session/local", h.handleSyncLocalSession)
-			// POST  /session/local-all      — batch-sync offline-recorded sessions
-			r.Post(prefix+"/session/local-all", h.handleSyncLocalSessions)
+			h.mountProgressRoutes(r, prefix)
 			h.mountBookmarkRoutes(r, prefix)
 			h.mountCollectionRoutes(r, prefix)
 			// Playlists — owner-gated CRUD with cross-user public reads,
