@@ -65,26 +65,19 @@ not take them in a merge, not a permanent refusal.
   (`copy_fmp4.go`, `copy_group_assembler.go`, `copy_keyframe_resume_test.go`)
   are not carried. The deferral preserves the fork's segment numbering and
   seek-anchor behavior; porting the assembler is a separate project.
-- The per-node worker key machinery exists but is not wired: the credential
-  registry (`nodepool.KeyRegistry`), key issuance (`Repository.IssueNodeKey`)
-  and the keyring it offers (`Keyring(sharedSecret)`) are present, while
-  `api.Dependencies.NodeKeys` and `NodeKeyRegistry` are declared and read
-  nowhere, and every worker call signs through a local `sharedSecretKeyring`
-  adapter in its own package (`internal/api/handlers`, `internal/jellycompat`,
-  `internal/subtitles/subsync`, `playback.TranscodeManager`). A keyring's
-  transcode lookup answers `ErrNoNodeKey` for a node without one, so switching
-  any call site to the registry before the whole fleet has keys would break
-  the calls that still sign with the shared secret. Adopting per-node keys is
-  therefore one change that (a) builds and refreshes the registry at startup,
-  (b) hands one keyring to every signing site at once, and (c) issues keys to
-  every node, with the registry's transcode lookup falling back to the shared
-  secret for a node without one. Until then the shared `auth.jwt_secret`
-  signs worker calls, `nodeauth.Sign`/`SignWith` send an unsigned request when
-  no secret is configured instead of refusing, and `TranscodePool.HasKey`
-  treats every node as signable while no key check is wired. Do not
-  reintroduce a hard failure there: it would leave every transcode node
-  filtered out of route planning on a deployment without node keys. Node
-  result headers keep the fork's `X-Vio-*` names (see
+- Per-node worker keys are adopted: the credential registry is built at
+  startup, refreshed on the minute and on node changes, and one keyring signs
+  every worker call — native playback and stream handlers, the
+  Jellyfin-compatible manifest and segment relays, the subtitle-sync sampler
+  and the node capability fetches. A node with an issued key signs with it; a
+  node without one, or one the registry has not loaded yet, falls back to the
+  shared `auth.jwt_secret`, so a partly keyed fleet behaves as before.
+  Issuing a key (`Repository.IssueNodeKey`, an administrator action) makes it
+  effective within one registry refresh. What remains is operational: issue
+  keys across the fleet, then optionally wire `TranscodePool.SetKeyCheck` so a
+  keyless transcode node takes no new work. Until every node has a key that
+  check stays unwired on purpose: it would filter keyless nodes out of route
+  planning. Node result headers keep the fork's `X-Vio-*` names (see
   `internal/downloadprepare`).
 - The fork's start-ready pipeline (`transcode_startup.go`, `prepare_file.go`,
   `prepare_progress.go`) and its tests are the ones to keep on a merge:
@@ -132,7 +125,7 @@ be attributed and reverted; they are not a licence to defer.
 | E2 | API and web generation | `internal/api/handlers`, `internal/apiv2`, `contracts/`, `web/`, catalog reads, jellycompat parity | The 321-file virtual-library surface, `season_source` requests, collections defaults, Vio client identity headers, jellycompat virtual playback wiring |
 | E3 | Artwork and avatars | `#5928` artwork link lifetime, `#6026` Jellyfin image cache, `#6031` versioned avatars, storage sweep | Fork artwork sweep fix (`#5916`), local-art rule, per-slot locks |
 | E4 | Playback engine | Session rework (`#5269` and the 15 stacked PRs), admin insights and history, start-ready pipeline, TrueHD remux (`#5502`), copy groups (`#1770`/`#4400`/`#4434`/`#2515`) | Vio ladder/HEVC/output-check planner, virtual playback dispatch and relay, MULTi audio selection, subtitle font extraction, copy seek anchors |
-| E5 | Node runtime | Thin nodes and admission (`#5446`/`#4504`), signed node sources and loopback relay (`#4337`/`#4338`), per-node worker keys | `CatalogPathAuthorizer`, `virtual://` dispatch, shared-secret fallback until keys exist on every node |
+| E5 | Node runtime | Thin nodes and admission (`#5446`/`#4504`), signed node sources and loopback relay (`#4337`/`#4338`), per-node worker keys | `CatalogPathAuthorizer`, `virtual://` dispatch; per-node keys adopted, with the shared-secret fallback for keyless nodes |
 | E6 | Audiobookshelf | ABS 2.38 (`#5802`), socket.io v3 from `#6025`, `#6033` test removal | The fork's single-process `abssocket` until the endpoint is ported |
 | E7 | Scanner and ingest | Scanner probe and subtitle-disposition changes, downloads progressive fields, episode order and custom seasons backend wiring | Virtual sources, ingest classification, probe bounds |
 | E8 | Feature surfaces | Media issues routes, episode-order and custom-seasons admin API, MDBList browser, collection episode cards, per-dynamic-range subtitle brightness (`#5994`), ChatGPT listing (`#6032`), UDP direct-connections client (`#5469`) | Virtual library settings and collection defaults |
