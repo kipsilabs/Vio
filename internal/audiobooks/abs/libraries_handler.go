@@ -208,6 +208,8 @@ func (h *Handler) mountPublicAssetRoutes(r chi.Router, prefix string) {
 	r.Get(prefix+"/items/{id}/cover", h.handleItemCover)
 	r.Get(prefix+"/authors/{id}/image", h.handleAuthorImage)
 	r.Get(prefix+"/public/share/{slug}", h.handlePublicShare)
+	r.Get(prefix+"/public/share/{slug}/track/{index}", h.handlePublicShareTrack)
+	r.Head(prefix+"/public/share/{slug}/track/{index}", h.handlePublicShareTrack)
 	r.Patch(prefix+"/public/share/{slug}/progress", h.handlePublicShareProgress)
 	r.Get(prefix+"/public/share/{slug}/cover", h.handlePublicShareCover)
 }

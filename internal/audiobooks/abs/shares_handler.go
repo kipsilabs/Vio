@@ -19,6 +19,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
 // shareCreateBody is the body of POST /api/share/mediaitem. Fields are
@@ -445,6 +446,62 @@ func (h *Handler) publicShareJSON(r *http.Request, share MediaItemShare, sess Sh
 		page.ExpiresAt = &expires
 	}
 	return page
+}
+
+// handlePublicShareTrack — GET/HEAD /public/share/{slug}/track/{index}
+// Streams one file of the shared book to a listener whose share session
+// cookie names this share. The cookie is the capability: without it, or with
+// a session of another share, the route is 404. Indexes follow the page's
+// track list.
+func (h *Handler) handlePublicShareTrack(w http.ResponseWriter, r *http.Request) {
+	if h.deps.ShareStore == nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	c, err := r.Cookie(shareSessionCookie)
+	if err != nil || c.Value == "" {
+		http.Error(w, "Share session not set", http.StatusNotFound)
+		return
+	}
+	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	if err != nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
+	if err != nil || sess.ShareID != share.ID {
+		http.Error(w, "Share session not found", http.StatusNotFound)
+		return
+	}
+	index, err := strconv.Atoi(chi.URLParam(r, "index"))
+	if err != nil || index < 1 {
+		http.Error(w, "Track not found", http.StatusNotFound)
+		return
+	}
+	access, ok, err := h.shareOwnerAccess(r.Context(), share)
+	if err != nil {
+		shareFailure(w, r, "share owner access", err)
+		return
+	}
+	if !ok {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), share.MediaItemID, access)
+	if err != nil {
+		shareFailure(w, r, "share track files", err)
+		return
+	}
+	if index > len(files) || files[index-1] == nil {
+		http.Error(w, "Track not found", http.StatusNotFound)
+		return
+	}
+	mediaFile := files[index-1]
+	ext := strings.ToLower(filepath.Ext(mediaFile.FilePath))
+	if ct := audioContentType(ext); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 
 // handlePublicShareProgress — PATCH /public/share/{slug}/progress
