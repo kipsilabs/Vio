@@ -16,6 +16,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/mediaartifact"
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
 )
 
@@ -103,11 +104,14 @@ type Deps struct {
 	Subtitles  *subtitles.Manager
 	Rows       subtitleRows
 	// External stores sidecar timing corrections.
-	External   externalRows
-	Files      mediaFiles
-	Artifacts  *mediaartifact.Store
-	Settings   SettingsReader
-	Nodes      NodeSource
+	External  externalRows
+	Files     mediaFiles
+	Artifacts *mediaartifact.Store
+	Settings  SettingsReader
+	Nodes     NodeSource
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared auth secret.
+	NodeKeys   nodeauth.Keyring
 	FFmpegPath func() string
 	Notifier   Notifier
 	// Node names this server in artifact failure records.
@@ -143,7 +147,7 @@ func NewService(d Deps) *Service {
 	s := &Service{
 		jobs: d.Jobs, rows: d.Rows, content: d.Subtitles, external: d.External, readFile: fspath.ReadFile,
 		files: d.Files, artifacts: d.Artifacts,
-		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath),
+		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath, d.NodeKeys),
 		notifier: d.Notifier, node: d.Node, now: time.Now,
 	}
 	if s.node == "" {

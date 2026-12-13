@@ -9,6 +9,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/buildinfo"
 	"github.com/Silo-Server/silo-server/internal/logredact"
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodemetrics"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -33,9 +34,12 @@ type playbackSettings func() (ffmpegPath, hwAccel, hwDevice string)
 type SystemHandler struct {
 	transcodePool *nodepool.TranscodePool
 	jwtSecret     string
-	playback      playbackSettings
-	buildInfo     buildinfo.Info
-	resources     resourceSampler
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys  nodeauth.Keyring
+	playback  playbackSettings
+	buildInfo buildinfo.Info
+	resources resourceSampler
 }
 
 // NewSystemHandler creates a SystemHandler. playback supplies the current
@@ -242,7 +246,7 @@ func (h *SystemHandler) HandleBuildInfo(w http.ResponseWriter, _ *http.Request) 
 func (h *SystemHandler) fetchRemoteHWAccel(ctx context.Context, node *nodepool.Node) (playback.HWAccelInfo, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, h.remoteInventoryTimeout(node))
 	defer cancel()
-	return fetchRemoteTranscodeCapabilities(requestCtx, node.URL, h.jwtSecret)
+	return fetchRemoteTranscodeCapabilities(requestCtx, node.URL, h.NodeKeys, h.jwtSecret)
 }
 
 // remoteInventoryTimeout bounds one node's inventory fetch by that node's own

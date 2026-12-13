@@ -2269,6 +2269,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			if deps.Config != nil {
 				streamHandler.JWTSecret = deps.Config.Auth.JWTSecret
 			}
+			streamHandler.NodeKeys = deps.NodeKeys
 			streamHandler.AdminStore = playbackAdminStore
 			streamHandler.EventsHub = deps.EventsHub
 			streamHandler.SessionSyncer = deps.SessionSyncer
@@ -2364,6 +2365,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.Config != nil && deps.Config.Auth.JWTSecret != "" {
 			playbackHandler.JWTSecret = deps.Config.Auth.JWTSecret
 		}
+		playbackHandler.NodeKeys = deps.NodeKeys
 		// Hand proxy nodes the recipes they serve header-authenticated sessions
 		// from, so an attempt that negotiated authorized media origins egresses
 		// from the pool instead of this server. Nil-safe: without Redis the
@@ -4057,13 +4059,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.Config != nil {
 		systemJWTSecret = deps.Config.Auth.JWTSecret
 	}
-	v2deps.AdminHardwareAcceleration = handlers.NewSystemHandler(deps.TranscodePool, systemJWTSecret, func() (string, string, string) {
+	systemHandler := handlers.NewSystemHandler(deps.TranscodePool, systemJWTSecret, func() (string, string, string) {
 		cfg := deps.CurrentConfig()
 		if cfg == nil {
 			return "", "", ""
 		}
 		return cfg.Playback.FFmpegPath, cfg.Playback.HWAccel, cfg.Playback.HWDevice
 	})
+	systemHandler.NodeKeys = deps.NodeKeys
+	v2deps.AdminHardwareAcceleration = systemHandler
 	v2deps.AdminTelemetryParity = &handlers.StreamTelemetryParityHandler{Registry: deps.StreamTelemetry, ViewCache: deps.StreamTelemetryViewCache, Pool: deps.DB, Redis: deps.RedisClient}
 	v2deps.AdminFilesystem = handlers.NewFilesystemHandler()
 	if deps.APIUsage != nil {

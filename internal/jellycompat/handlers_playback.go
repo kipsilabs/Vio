@@ -366,14 +366,17 @@ type PlaybackHandler struct {
 	storeProvider                  userstore.UserStoreProvider
 	ScopeResolver                  ScopeResolver
 	NodePlanner                    nodepool.SessionPlanner
-	JWTSecret                      string
-	signalsNotifier                signalsChangedNotifier
-	FFmpegPath                     string
-	HWAccel                        string
-	TranscodeDir                   string
-	SubtitleCache                  *playback.SubtitleCache
-	SegmentRetentionSeconds        func() int
-	PlaybackConfig                 func() config.PlaybackConfig
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys                nodeauth.Keyring
+	JWTSecret               string
+	signalsNotifier         signalsChangedNotifier
+	FFmpegPath              string
+	HWAccel                 string
+	TranscodeDir            string
+	SubtitleCache           *playback.SubtitleCache
+	SegmentRetentionSeconds func() int
+	PlaybackConfig          func() config.PlaybackConfig
 	// tm is the shared transcode-session lifecycle (live map, reconstruct) — the
 	// same type the native handler uses, so jellycompat gets the reconstruct cap
 	// and node-affinity rule for free. The reconstruction recipe is carried in the
@@ -647,7 +650,7 @@ func (h *PlaybackHandler) remoteToneMapCapabilities(ctx context.Context, nodeURL
 }
 
 func (h *PlaybackHandler) remoteToneMapCapabilityInfo(ctx context.Context, nodeURL string) (playback.HWAccelInfo, error) {
-	info, status, err := transcodenode.FetchHWCapabilities(ctx, transcodeproxy.NodeClient(), nodeURL, nodeauth.TargetProxy, sharedSecretKeyring(h.JWTSecret))
+	info, status, err := transcodenode.FetchHWCapabilities(ctx, transcodeproxy.NodeClient(), nodeURL, nodeauth.TargetProxy, h.nodeKeys())
 	if err != nil {
 		nodepool.ReportConnectFailure(h.NodePlanner, nodeURL, err)
 		return playback.HWAccelInfo{}, err

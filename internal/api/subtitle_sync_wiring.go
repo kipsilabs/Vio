@@ -34,6 +34,7 @@ func newSubtitleSyncService(
 		Settings:   settings,
 		FFmpegPath: func() string { return deps.CurrentConfig().Playback.FFmpegPath },
 		Node:       node,
+		NodeKeys:   deps.NodeKeys,
 	}
 	if deps.TranscodePool != nil {
 		d.Nodes = deps.TranscodePool
