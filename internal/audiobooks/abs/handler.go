@@ -397,6 +397,9 @@ type Dependencies struct {
 	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
 	// are then refused.
 	APIKeys APIKeyAuthenticator
+	// ShareStore persists public media item share links. Optional; the share
+	// routes answer 503/404 when nil.
+	ShareStore ShareStore
 	// AdminAPIKeys lists the API keys for the admin routes. Optional; the
 	// route answers 503 when nil.
 	AdminAPIKeys AdminAPIKeys

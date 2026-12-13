@@ -22,6 +22,9 @@ func (h *Handler) mountAdminRoutes(r chi.Router, prefix string) {
 	r.Get(prefix+"/sessions/open", h.handleOpenSessions)
 	r.Delete(prefix+"/sessions/{id}", h.handleDeleteSession)
 	r.Post(prefix+"/sessions/batch/delete", h.handleBatchDeleteSessions)
+	// Public media item share links.
+	r.Post(prefix+"/share/mediaitem", h.handleCreateShare)
+	r.Delete(prefix+"/share/mediaitem/{id}", h.handleDeleteShare)
 	// Server-wide totals.
 	r.Get(prefix+"/stats/server", h.handleServerStats)
 	r.Get(prefix+"/stats/year/{year}", h.handleServerYearStats)

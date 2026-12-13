@@ -134,6 +134,11 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		bookmarkStore = &ABSBookmarkStore{Pool: deps.Pool}
 	}
 
+	var shareStore abs.ShareStore
+	if deps.Pool != nil {
+		shareStore = &ABSShareStore{Pool: deps.Pool}
+	}
+
 	var collectionStore abs.CollectionStore
 	if deps.Pool != nil {
 		collectionStore = &ABSCollectionStore{Pool: deps.Pool}
@@ -235,6 +240,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		ProgressStore:        progressStore,
 		PlaybackSessionStore: playbackSessionStore,
 		BookmarkStore:        bookmarkStore,
+		ShareStore:           shareStore,
 		CollectionStore:      collectionStore,
 		PlaylistStore:        playlistStore,
 		SmartCollectionStore: smartCollectionStore,

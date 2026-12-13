@@ -105,6 +105,8 @@ GET /abs/api/sessions	non-media
 POST /abs/api/sessions/batch/delete	non-media
 GET /abs/api/sessions/open	non-media
 DELETE /abs/api/sessions/{id}	non-media
+POST /abs/api/share/mediaitem	non-media
+DELETE /abs/api/share/mediaitem/{id}	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -227,6 +229,8 @@ GET /api/sessions	non-media
 POST /api/sessions/batch/delete	non-media
 GET /api/sessions/open	non-media
 DELETE /api/sessions/{id}	non-media
+POST /api/share/mediaitem	non-media
+DELETE /api/share/mediaitem/{id}	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
@@ -355,6 +359,8 @@ GET /abs/api/sessions	non-media
 POST /abs/api/sessions/batch/delete	non-media
 GET /abs/api/sessions/open	non-media
 DELETE /abs/api/sessions/{id}	non-media
+POST /abs/api/share/mediaitem	non-media
+DELETE /abs/api/share/mediaitem/{id}	non-media
 GET /abs/api/stats/server	non-media
 GET /abs/api/stats/year/{year}	non-media
 GET /abs/api/status	non-media
@@ -477,6 +483,8 @@ GET /api/sessions	non-media
 POST /api/sessions/batch/delete	non-media
 GET /api/sessions/open	non-media
 DELETE /api/sessions/{id}	non-media
+POST /api/share/mediaitem	non-media
+DELETE /api/share/mediaitem/{id}	non-media
 GET /api/stats/server	non-media
 GET /api/stats/year/{year}	non-media
 GET /api/users	non-media
