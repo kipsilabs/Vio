@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -98,5 +99,59 @@ func TestMetadataSearchRoutes(t *testing.T) {
 	rec = call(h.handleSearchChapters, "/api/search/chapters?asin=1234567890")
 	if rec.Code != http.StatusOK || !json.Valid(rec.Body.Bytes()) {
 		t.Errorf("chapters = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// The custom-provider list shows Silo's plugin providers read-only: adding one
+// is refused after validation, and removing one of Silo's is refused.
+func TestCustomMetadataProviders(t *testing.T) {
+	t.Parallel()
+
+	h := New(Dependencies{
+		MediaStore:       noopMediaStore{},
+		AccountIsAdmin:   func(_ context.Context, id string) (bool, error) { return id == "1", nil },
+		MetadataSearcher: fakeSearcher{providers: []MetadataProviderInfo{{Slug: "audible", Name: "Audible"}}},
+	})
+	call := func(method, target, body string, fn http.HandlerFunc, id string) *httptest.ResponseRecorder {
+		var req *http.Request
+		if body != "" {
+			req = httptest.NewRequest(method, target, strings.NewReader(body))
+		} else {
+			req = httptest.NewRequest(method, target, nil)
+		}
+		req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{UserID: "1", ProfileID: "p1"}))
+		if id != "" {
+			req = withChiParam(req, "id", id)
+		}
+		rec := httptest.NewRecorder()
+		fn(rec, req)
+		return rec
+	}
+
+	rec := call(http.MethodGet, "/api/custom-metadata-providers", "", h.handleListCustomProviders, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	var list struct {
+		Providers []customProviderJSON `json:"providers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Providers) != 1 || list.Providers[0].Slug != "audible" {
+		t.Errorf("providers = %+v err = %v", list, err)
+	}
+
+	if rec := call(http.MethodPost, "/api/custom-metadata-providers", `{"name":"","url":"","mediaType":""}`, h.handleCreateCustomProvider, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid body status = %d, want 400", rec.Code)
+	}
+	if rec := call(http.MethodPost, "/api/custom-metadata-providers", `{"name":"Mine","url":"notaurl","mediaType":"book"}`, h.handleCreateCustomProvider, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid url status = %d, want 400", rec.Code)
+	}
+	if rec := call(http.MethodPost, "/api/custom-metadata-providers", `{"name":"Mine","url":"https://example.com","mediaType":"book"}`, h.handleCreateCustomProvider, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("valid create status = %d, want 403", rec.Code)
+	}
+	if rec := call(http.MethodDelete, "/api/custom-metadata-providers/audible", "", h.handleDeleteCustomProvider, "audible"); rec.Code != http.StatusForbidden {
+		t.Errorf("known delete status = %d, want 403", rec.Code)
+	}
+	if rec := call(http.MethodDelete, "/api/custom-metadata-providers/other", "", h.handleDeleteCustomProvider, "other"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown delete status = %d, want 404", rec.Code)
 	}
 }

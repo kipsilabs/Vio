@@ -17,6 +17,9 @@ POST /abs/api/collections/{id}/batch/remove	non-media
 POST /abs/api/collections/{id}/book	non-media
 DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
+GET /abs/api/custom-metadata-providers	non-media
+POST /abs/api/custom-metadata-providers	non-media
+DELETE /abs/api/custom-metadata-providers/{id}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
 GET /abs/api/feeds	non-media
 POST /abs/api/feeds/collection/{collectionId}/open	non-media
@@ -155,6 +158,9 @@ POST /api/collections/{id}/batch/remove	non-media
 POST /api/collections/{id}/book	non-media
 DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
+GET /api/custom-metadata-providers	non-media
+POST /api/custom-metadata-providers	non-media
+DELETE /api/custom-metadata-providers/{id}	non-media
 POST /api/emails/send-ebook-to-device	non-media
 GET /api/feeds	non-media
 POST /api/feeds/collection/{collectionId}/open	non-media
@@ -299,6 +305,9 @@ POST /abs/api/collections/{id}/batch/remove	non-media
 POST /abs/api/collections/{id}/book	non-media
 DELETE /abs/api/collections/{id}/book/{bookId}	non-media
 POST /abs/api/collections/{id}/book/{bookId}	non-media
+GET /abs/api/custom-metadata-providers	non-media
+POST /abs/api/custom-metadata-providers	non-media
+DELETE /abs/api/custom-metadata-providers/{id}	non-media
 POST /abs/api/emails/send-ebook-to-device	non-media
 GET /abs/api/feeds	non-media
 POST /abs/api/feeds/collection/{collectionId}/open	non-media
@@ -437,6 +446,9 @@ POST /api/collections/{id}/batch/remove	non-media
 POST /api/collections/{id}/book	non-media
 DELETE /api/collections/{id}/book/{bookId}	non-media
 POST /api/collections/{id}/book/{bookId}	non-media
+GET /api/custom-metadata-providers	non-media
+POST /api/custom-metadata-providers	non-media
+DELETE /api/custom-metadata-providers/{id}	non-media
 POST /api/emails/send-ebook-to-device	non-media
 GET /api/feeds	non-media
 POST /api/feeds/collection/{collectionId}/open	non-media
