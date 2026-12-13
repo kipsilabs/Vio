@@ -559,6 +559,28 @@ Neither is a file-drop port; each lands as a branch with its own tests. The
 client-surface slices (item files, sidecars, ebook, API-key sign-in) already
 landed.
 
+Status after the admin and stats slices: the account and API-key routes (list,
+read, create, update, delete), the session routes (list every account, open
+sessions, delete one or a batch), the server and year stats, one account's
+listening activity, the collection batch add and remove, playlists made from a
+collection, Continue Series (shelf and hide), narrators, and share-link
+management are adopted on the fork's stores.
+
+What remains is the public half of shares and the surfaces that need a new
+scope rather than a handler:
+
+- `/public/share/{slug}` and its track, cover, download and progress routes
+  serve a shared book to anyone holding the link. They need the share session
+  cookie and an unauthenticated stream path bounded by the share's own expiry
+  and download flag; the management routes already store the share.
+- Collections and series RSS feeds (`/feeds/collection/{id}/open`,
+  `/feeds/series/{id}/open`) need a scope the feed table does not carry yet:
+  it is keyed by one book, and a collection or series feed has no single book.
+- The provider-backed metadata search routes and custom metadata providers
+  depend on the plugin catalog's provider registry, not on the ABS listener's
+  stores.
+- socket.io v3 and `PATCH /me/password` stay as described above.
+
 ### E4.1 scoping decision
 
 The session/history schema E4.1 depends on is already in the fork; every
