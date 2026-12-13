@@ -109,3 +109,55 @@ func (s *ABSShareStore) DeleteShare(ctx context.Context, id string) (bool, error
 	}
 	return tag.RowsAffected() > 0, nil
 }
+
+// PutShareSession creates or replaces a listener session.
+func (s *ABSShareStore) PutShareSession(ctx context.Context, session abs.ShareSession) error {
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO abs_media_item_share_sessions
+		  (id, share_id, current_time_seconds, start_time_seconds, duration_seconds, ip_address, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (id) DO UPDATE
+		   SET current_time_seconds = EXCLUDED.current_time_seconds,
+		       start_time_seconds = EXCLUDED.start_time_seconds,
+		       duration_seconds = EXCLUDED.duration_seconds,
+		       ip_address = EXCLUDED.ip_address,
+		       updated_at = EXCLUDED.updated_at`,
+		session.ID, session.ShareID, session.CurrentTime, session.StartTime,
+		session.Duration, session.IPAddress, session.CreatedAt, session.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("abs_share_store: put session: %w", err)
+	}
+	return nil
+}
+
+// GetShareSession returns a live session, or abs.ErrNotFound when it is
+// absent or has not been used for abs.ShareSessionTTL.
+func (s *ABSShareStore) GetShareSession(ctx context.Context, id string) (abs.ShareSession, error) {
+	row := s.Pool.QueryRow(ctx, `
+		SELECT id, share_id, current_time_seconds, start_time_seconds, duration_seconds,
+		       ip_address, created_at, updated_at
+		FROM abs_media_item_share_sessions
+		WHERE id = $1 AND updated_at > now() - $2::interval`, id, abs.ShareSessionTTL.String())
+	var session abs.ShareSession
+	if err := row.Scan(&session.ID, &session.ShareID, &session.CurrentTime, &session.StartTime,
+		&session.Duration, &session.IPAddress, &session.CreatedAt, &session.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return abs.ShareSession{}, abs.ErrNotFound
+		}
+		return abs.ShareSession{}, fmt.Errorf("abs_share_store: get session: %w", err)
+	}
+	return session, nil
+}
+
+// UpdateShareSessionTime records the listener's position.
+func (s *ABSShareStore) UpdateShareSessionTime(ctx context.Context, id string, currentTime float64) error {
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE abs_media_item_share_sessions
+		SET current_time_seconds = $2, updated_at = now()
+		WHERE id = $1`, id, currentTime)
+	if err != nil {
+		return fmt.Errorf("abs_share_store: update session time: %w", err)
+	}
+	return nil
+}

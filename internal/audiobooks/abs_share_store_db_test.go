@@ -77,6 +77,30 @@ func TestABSShareStoreDB(t *testing.T) {
 		t.Fatalf("SharesForItems = %+v err = %v", byItem, err)
 	}
 
+	session := abs.ShareSession{
+		ID: name + "-sess", ShareID: share.ID, Duration: 100,
+		IPAddress: "203.0.113.5", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.PutShareSession(ctx, session); err != nil {
+		t.Fatalf("PutShareSession: %v", err)
+	}
+	got, err := store.GetShareSession(ctx, session.ID)
+	if err != nil || got.ShareID != share.ID || got.Duration != 100 {
+		t.Fatalf("GetShareSession = %+v err = %v", got, err)
+	}
+	if err := store.UpdateShareSessionTime(ctx, session.ID, 42); err != nil {
+		t.Fatalf("UpdateShareSessionTime: %v", err)
+	}
+	if got, err := store.GetShareSession(ctx, session.ID); err != nil || got.CurrentTime != 42 {
+		t.Fatalf("after update = %+v err = %v", got, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE abs_media_item_share_sessions SET updated_at = now() - interval '25 hours' WHERE id = $1`, session.ID); err != nil {
+		t.Fatalf("age session: %v", err)
+	}
+	if _, err := store.GetShareSession(ctx, session.ID); !errors.Is(err, abs.ErrNotFound) {
+		t.Fatalf("stale session err = %v, want ErrNotFound", err)
+	}
+
 	removed, err := store.DeleteShare(ctx, share.ID)
 	if err != nil || !removed {
 		t.Fatalf("DeleteShare = %v err = %v", removed, err)

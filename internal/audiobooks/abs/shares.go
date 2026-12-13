@@ -12,7 +12,12 @@ var ErrItemAlreadyShared = errors.New("item is already shared")
 // ErrSlugInUse: another share already uses the slug.
 var ErrSlugInUse = errors.New("share slug is already in use")
 
-// ShareStore persists media item share links (abs_media_item_shares).
+// ShareSessionTTL is how long a listener's share session lasts without a
+// request (a day, as Audiobookshelf's closeStaleOpenShareSessions).
+const ShareSessionTTL = 24 * time.Hour
+
+// ShareStore persists media item share links (abs_media_item_shares) and the
+// sessions of their listeners (abs_media_item_share_sessions).
 // An expired share is never returned: Audiobookshelf drops a share when it
 // expires.
 type ShareStore interface {
@@ -26,6 +31,27 @@ type ShareStore interface {
 	SharesForItems(ctx context.Context, contentIDs []string) (map[string]MediaItemShare, error)
 	// DeleteShare removes a share, reporting whether it existed.
 	DeleteShare(ctx context.Context, id string) (bool, error)
+	// PutShareSession creates or replaces the session s.ID.
+	PutShareSession(ctx context.Context, s ShareSession) error
+	// GetShareSession returns ErrNotFound when the session is absent or stale.
+	GetShareSession(ctx context.Context, id string) (ShareSession, error)
+	// UpdateShareSessionTime records the listener's position.
+	UpdateShareSessionTime(ctx context.Context, id string, currentTime float64) error
+}
+
+// ShareSession mirrors an abs_media_item_share_sessions row: the playback
+// session of one share listener, named by the share_session_id cookie.
+type ShareSession struct {
+	ID          string
+	ShareID     string
+	CurrentTime float64
+	StartTime   float64
+	// Duration is the book's length when the session started; a recorded
+	// position never passes it.
+	Duration  float64
+	IPAddress string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // MediaItemShare mirrors an abs_media_item_shares row.

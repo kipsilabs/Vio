@@ -1,18 +1,24 @@
 package abs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // shareCreateBody is the body of POST /api/share/mediaitem. Fields are
@@ -189,4 +195,294 @@ func (h *Handler) handlePublicShareCover(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.serveAudiobookCover(w, r, share.MediaItemID)
+}
+
+// shareSessionCookie names a listener's session on one share.
+const shareSessionCookie = "share_session_id"
+
+// shareRoutePrefix is the public share path the request arrived on, so the
+// cookie and the track URLs stay on the same prefix.
+func shareRoutePrefix(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, "/abs/") {
+		return "/abs/public/share/"
+	}
+	return "/public/share/"
+}
+
+// shareOwnerAccess resolves what the share's owner may read, so the link
+// serves the same books the owner sees. It reports false when the owner is
+// gone.
+func (h *Handler) shareOwnerAccess(ctx context.Context, share MediaItemShare) (catalog.AccessFilter, bool, error) {
+	if h.deps.AccessResolver == nil {
+		return emptyAccessFilter(), true, nil
+	}
+	access, _, err := h.deps.AccessResolver.ResolveABSOwnerAccess(ctx, share.UserID, share.ProfileID)
+	if errors.Is(err, ErrOwnerUnavailable) {
+		return catalog.AccessFilter{}, false, nil
+	}
+	if err != nil {
+		return catalog.AccessFilter{}, false, err
+	}
+	return access, true, nil
+}
+
+// handlePublicShare — GET /public/share/{slug}
+// The share as Audiobookshelf's ShareManager.findBySlug lists it, with the
+// listener's playback session: the share, the book's metadata and tracks, and
+// the position a session cookie remembers. An unknown or expired share is 404;
+// a new listener gets a session cookie good for a day.
+func (h *Handler) handlePublicShare(w http.ResponseWriter, r *http.Request) {
+	if h.deps.ShareStore == nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	slug := chi.URLParam(r, "slug")
+	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), slug)
+	if err != nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	access, ok, err := h.shareOwnerAccess(r.Context(), share)
+	if err != nil {
+		shareFailure(w, r, "share owner access", err)
+		return
+	}
+	if !ok {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), share.MediaItemID, access)
+	if err != nil {
+		shareFailure(w, r, "share item lookup", err)
+		return
+	}
+	if item == nil {
+		http.Error(w, "Media item not found", http.StatusNotFound)
+		return
+	}
+
+	sess, found := h.shareSession(r.Context(), r, share)
+	if !found {
+		now := time.Now()
+		sess = ShareSession{
+			ID:        uuid.NewString(),
+			ShareID:   share.ID,
+			Duration:  float64(item.AudiobookDurationSeconds),
+			IPAddress: clientIP(r),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := h.deps.ShareStore.PutShareSession(r.Context(), sess); err != nil {
+			shareFailure(w, r, "share session create", err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure follows the request scheme
+			Name:     shareSessionCookie,
+			Value:    sess.ID,
+			Path:     shareRoutePrefix(r) + url.PathEscape(share.Slug),
+			Expires:  now.Add(30 * 24 * time.Hour),
+			HttpOnly: true,
+			Secure:   refreshCookieSecure(r),
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, h.publicShareJSON(r, share, sess, item, access))
+}
+
+// shareSession returns the cookie's live session when it belongs to this
+// share.
+func (h *Handler) shareSession(ctx context.Context, r *http.Request, share MediaItemShare) (ShareSession, bool) {
+	c, err := r.Cookie(shareSessionCookie)
+	if err != nil || c.Value == "" {
+		return ShareSession{}, false
+	}
+	sess, err := h.deps.ShareStore.GetShareSession(ctx, c.Value)
+	if err != nil || sess.ShareID != share.ID {
+		return ShareSession{}, false
+	}
+	return sess, true
+}
+
+// shareTrack is one track of a share's playback session: the file streamed
+// from the share's track route.
+type shareTrack struct {
+	Index       int                `json:"index"`
+	StartOffset float64            `json:"startOffset"`
+	Duration    float64            `json:"duration"`
+	Title       string             `json:"title"`
+	ContentURL  string             `json:"contentUrl"`
+	MimeType    string             `json:"mimeType"`
+	Codec       *string            `json:"codec"`
+	Metadata    shareTrackMetadata `json:"metadata"`
+}
+
+// shareTrackMetadata is one track's file metadata block.
+type shareTrackMetadata struct {
+	Filename string `json:"filename"`
+	Ext      string `json:"ext"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+}
+
+// sharePlaybackSession is a listener's PlaybackSession.toJSONForClient: no
+// user, the share's tracks, and no library item.
+type sharePlaybackSession struct {
+	ID               string         `json:"id"`
+	UserID           any            `json:"userId"`
+	LibraryID        string         `json:"libraryId"`
+	LibraryItemID    string         `json:"libraryItemId"`
+	BookID           string         `json:"bookId"`
+	EpisodeID        any            `json:"episodeId"`
+	MediaType        string         `json:"mediaType"`
+	MediaMetadata    map[string]any `json:"mediaMetadata"`
+	Chapters         []any          `json:"chapters"`
+	DisplayTitle     string         `json:"displayTitle"`
+	DisplayAuthor    string         `json:"displayAuthor"`
+	CoverPath        string         `json:"coverPath"`
+	Duration         float64        `json:"duration"`
+	PlayMethod       int            `json:"playMethod"`
+	MediaPlayer      string         `json:"mediaPlayer"`
+	DeviceInfo       any            `json:"deviceInfo"`
+	AudioTracks      []shareTrack   `json:"audioTracks"`
+	StartTime        float64        `json:"startTime"`
+	CurrentTime      float64        `json:"currentTime"`
+	StartedAt        int64          `json:"startedAt"`
+	UpdatedAt        int64          `json:"updatedAt"`
+	LibraryItem      any            `json:"libraryItem"`
+	CoverAspectRatio int            `json:"coverAspectRatio"`
+}
+
+// publicSharePage is the share as ShareManager.findBySlug lists it, with the
+// listener's playback session.
+type publicSharePage struct {
+	ID              string               `json:"id"`
+	MediaItemID     string               `json:"mediaItemId"`
+	MediaItemType   string               `json:"mediaItemType"`
+	Slug            string               `json:"slug"`
+	IsDownloadable  bool                 `json:"isDownloadable"`
+	CreatedAt       string               `json:"createdAt"`
+	UpdatedAt       string               `json:"updatedAt"`
+	ExpiresAt       *string              `json:"expiresAt"`
+	PlaybackSession sharePlaybackSession `json:"playbackSession"`
+}
+
+// publicShareJSON builds the share page payload: the share and the listener's
+// playback session with the book's tracks, whose URLs point at the share's
+// track route.
+func (h *Handler) publicShareJSON(r *http.Request, share MediaItemShare, sess ShareSession, item *models.MediaItem, access catalog.AccessFilter) publicSharePage {
+	baseURL := h.absBaseURL(r)
+	metadata := buildSiloPlayMediaMetadata(item)
+	authorName, _ := metadata["authorName"].(string)
+
+	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), item.ContentID, access)
+	if err != nil {
+		slog.WarnContext(r.Context(), "abs share page: file lookup failed", "component", "audiobooks", "err", err, "item", item.ContentID)
+		files = nil
+	}
+	trackBase := shareRoutePrefix(r) + url.PathEscape(share.Slug) + "/track/"
+	tracks := make([]shareTrack, 0, len(files))
+	offset := 0.0
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+		duration := fileDuration(f)
+		ext := filepath.Ext(f.FilePath)
+		tracks = append(tracks, shareTrack{
+			Index:       i + 1,
+			StartOffset: offset,
+			Duration:    duration,
+			Title:       filepath.Base(f.FilePath),
+			ContentURL:  trackBase + strconv.Itoa(i+1),
+			MimeType:    absAudioMimeType(ext),
+			Codec:       optString(f.CodecAudio),
+			Metadata: shareTrackMetadata{
+				Filename: filepath.Base(f.FilePath),
+				Ext:      strings.TrimPrefix(ext, "."),
+				Path:     f.FilePath,
+				Size:     f.FileSize,
+			},
+		})
+		offset += duration
+	}
+
+	updatedAt := sess.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = sess.CreatedAt
+	}
+	page := publicSharePage{
+		ID:             share.ID,
+		MediaItemID:    share.MediaItemID,
+		MediaItemType:  share.MediaItemType,
+		Slug:           share.Slug,
+		IsDownloadable: share.IsDownloadable,
+		CreatedAt:      absDate(share.CreatedAt),
+		UpdatedAt:      absDate(share.UpdatedAt),
+		PlaybackSession: sharePlaybackSession{
+			ID:               sess.ID,
+			LibraryID:        VirtualLibraryID,
+			LibraryItemID:    item.ContentID,
+			BookID:           item.ContentID,
+			MediaType:        LibraryMediaType,
+			MediaMetadata:    metadata,
+			Chapters:         []any{},
+			DisplayTitle:     item.Title,
+			DisplayAuthor:    authorName,
+			CoverPath:        baseURL + "/api/items/" + item.ContentID + "/cover",
+			Duration:         sess.Duration,
+			MediaPlayer:      "web-share",
+			AudioTracks:      tracks,
+			StartTime:        sess.StartTime,
+			CurrentTime:      sess.CurrentTime,
+			StartedAt:        sess.CreatedAt.UnixMilli(),
+			UpdatedAt:        updatedAt.UnixMilli(),
+			CoverAspectRatio: 1,
+		},
+	}
+	if share.ExpiresAt != nil {
+		expires := absDate(*share.ExpiresAt)
+		page.ExpiresAt = &expires
+	}
+	return page
+}
+
+// handlePublicShareProgress — PATCH /public/share/{slug}/progress
+// Records the listener's position on their session, clamped to the book's
+// length. A request without the share's session cookie is 404, as
+// Audiobookshelf answers.
+func (h *Handler) handlePublicShareProgress(w http.ResponseWriter, r *http.Request) {
+	if h.deps.ShareStore == nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	c, err := r.Cookie(shareSessionCookie)
+	if err != nil || c.Value == "" {
+		http.Error(w, "Share session not set", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		CurrentTime any `json:"currentTime"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	current, ok := body.CurrentTime.(float64)
+	if !ok || math.IsNaN(current) || math.IsInf(current, 0) || current < 0 {
+		http.Error(w, "Invalid current time", http.StatusBadRequest)
+		return
+	}
+	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	if err != nil {
+		http.Error(w, "Share not found", http.StatusNotFound)
+		return
+	}
+	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
+	if err != nil || sess.ShareID != share.ID {
+		http.Error(w, "Share session not found", http.StatusNotFound)
+		return
+	}
+	if err := h.deps.ShareStore.UpdateShareSessionTime(r.Context(), sess.ID, min(current, sess.Duration)); err != nil {
+		shareFailure(w, r, "share session update", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
