@@ -249,6 +249,11 @@ export function useEffectiveSettings(options?: {
     profileId,
   });
 
+  // The server answers this read only for the profile the request acts as
+  // (X-Profile-Id), so it also waits until one is chosen: right after sign-in
+  // the sole-profile bootstrap or "Who's watching?" picks it a moment later.
+  const hasActiveProfile = activeProfileId() !== null;
+
   return useQuery({
     queryKey: effectiveSettingsQueryKey({ keys, libraryIds, seriesIds, deviceId, profileId }),
     queryFn: () => {
@@ -259,7 +264,7 @@ export function useEffectiveSettings(options?: {
       }
       return loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId });
     },
-    enabled: (options?.enabled ?? true) && authReady,
+    enabled: (options?.enabled ?? true) && authReady && hasActiveProfile,
     staleTime: 5 * 60 * 1000,
   });
 }
