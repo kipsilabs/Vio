@@ -53,8 +53,7 @@ func (h *Handler) handleStandaloneLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ip := clientIP(r)
-	if !h.deps.LoginLimiter.allow(ip) {
+	if !h.deps.LoginLimiter.allowRequest(r) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many login attempts; try again shortly", http.StatusTooManyRequests)
 		return

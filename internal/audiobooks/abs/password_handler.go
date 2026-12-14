@@ -48,7 +48,7 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if !h.deps.LoginLimiter.allow(clientIP(r)) {
+	if !h.deps.LoginLimiter.allowRequest(r) {
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return
 	}
