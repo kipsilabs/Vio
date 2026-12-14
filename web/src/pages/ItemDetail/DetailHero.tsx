@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -95,7 +95,10 @@ export default function DetailHero({
     onError: onPosterError,
   } = useImageLoaded(posterUrl);
   const showTitleArt = useShowTitleArt();
-  const titleLogoUrl = showTitleArt ? logoUrl : undefined;
+  // A logo that failed to load; the title then falls back to text, as on the
+  // home hero.
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
+  const titleLogoUrl = showTitleArt && logoUrl !== failedLogoUrl ? logoUrl : undefined;
   // Until the profile's choice is known, a title with a logo reserves the logo
   // box without fetching the art or drawing the text.
   const holdTitle = showTitleArt === undefined && Boolean(logoUrl);
@@ -257,6 +260,7 @@ export default function DetailHero({
                       alt=""
                       decoding="async"
                       className="mb-4 h-20 w-full max-w-[420px] object-contain object-left lg:h-28 lg:max-w-[480px]"
+                      onError={() => setFailedLogoUrl(titleLogoUrl)}
                     />
                   </>
                 ) : holdTitle ? (
