@@ -1172,8 +1172,17 @@ var buildFFmpegArgsEmitsRecipeTokensCases = []ffmpegArgsTokenCase{
 		},
 		want: []string{"-force_key_frames expr:gte(t,n_forced*2)", "-g 60 -keyint_min 60", "-forced_idr 1"},
 	},
+	{
+		name: "NVENC promotes forced segment keyframes to IDR",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", OutputDir: "/tmp/out", SessionID: "session-nvenc-idr", SourceVideoCodec: "vp9",
+			TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2, HWAccel: "nvenc",
+			SourceVideoProgressive: true,
+		},
+		want:   []string{"-force_key_frames expr:gte(t,n_forced*2)", "-g 60 -keyint_min 60", "-forced-idr 1"},
+		forbid: []string{"-forced_idr"},
+	},
 	nonQSVForcedIDR("vaapi"),
-	nonQSVForcedIDR("nvenc"),
 	nonQSVForcedIDR("none"),
 	{
 		name: "VAAPI scaling uses hardware filter",
