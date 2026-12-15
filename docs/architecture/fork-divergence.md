@@ -136,6 +136,29 @@ needs the full playback matrix against its gate image before it merges. A
 partial run, or a run of the API-only cells, does not validate it. The same
 holds for the `:edge` build that carries such a change.
 
+### Playback matrix: the stationary frame-gap flake
+
+The `pr-sub` and `pr-audio` cells intermittently reported a stationary
+`worst_frame_gap_ms` of ~1,000-1,300 ms against a 67 ms baseline between
+2026-12-13 and 2026-12-15. The failing runs had ~20 presented frames and 3-4
+stalls in the 20 s window; passing runs have ~480 frames and no stalls.
+
+A bisect over edge images found no introducing commit. The Dec-10 baseline
+image (`16e75635`) and the merges before it (#642, #652, #657, #658, #660) all
+read 67 ms, and so does the image that failed earlier: `47c2b86c4` (#661) read
+1,017 ms during the 2026-12-14 control and 67 ms today, and the current head
+read 1,016-1,259 ms in the full runs before this note and 67 ms in a full
+14-cell run afterwards. The same image cannot be both, so the gap is a
+sampling condition, not a code regression: a background Chrome tab throttles
+`requestVideoFrameCallback`, which the sampler uses, collapsing the frame
+count and inflating the gap. The matrix driver now brings the cell's tab to
+the front and prints `vis=` at cell start, so a hidden tab is visible in the
+log.
+
+Treat a stationary gap whose frame count collapses (tens instead of hundreds)
+as this sampling failure and re-run the cell with the tab foregrounded; do not
+revert a merge on it. A gap with a normal frame count is a real pacing result.
+
 E2 comes first because E3, E4's HTTP surface, E7's endpoints and every E8
 feature are wired through the handler and v2 generation it replaces. E4 and E5
 can start on the engine side while E2 is in review, and E6 is independent
