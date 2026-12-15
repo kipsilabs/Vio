@@ -147,6 +147,10 @@ func (r *LibraryCollectionRepository) TouchCollectionItem(ctx context.Context, c
 const libraryCollectionScopedItemCount = `COALESCE(COUNT(DISTINCT lci.media_item_id) FILTER (WHERE EXISTS (
 	         SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)), 0)`
 
+// libraryCollectionColumns selects one collection per lc row (with its
+// scope_lcl). The member count and library IDs are per-collection subqueries,
+// not joins plus GROUP BY: joining items and libraries multiplied every
+// collection into items x libraries rows before aggregating them back.
 const libraryCollectionColumns = `lc.id, lc.library_id, lc.slug, lc.title, lc.description,
 	lc.collection_type, lc.visibility, COALESCE(scope_lcl.sort_order, lc.sort_order), scope_lcl.group_id, lc.featured, lc.poster_url,
 	lc.backdrop_url, lc.poster_thumbhash, lc.backdrop_thumbhash, lc.poster_auto_generated, lc.poster_from_template,
@@ -154,10 +158,11 @@ const libraryCollectionColumns = `lc.id, lc.library_id, lc.slug, lc.title, lc.de
 	lc.management_mode, lc.management_source, lc.management_key, lc.last_sync_status,
 	lc.last_sync_message, lc.last_sync_at, lc.sync_schedule, lc.next_sync_at,
 	CASE WHEN lc.collection_type = 'smart' THEN lc.item_count_cached
-	     ELSE COALESCE(COUNT(DISTINCT lci.media_item_id) FILTER (WHERE EXISTS (
-	         SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)), 0) END,
+	     ELSE (SELECT COUNT(*) FROM library_collection_items lci
+	           WHERE lci.collection_id = lc.id
+	             AND EXISTS (SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)) END,
 	lc.created_at, lc.updated_at,
-	COALESCE(ARRAY_AGG(DISTINCT lcl.library_id) FILTER (WHERE lcl.library_id IS NOT NULL), ARRAY[]::integer[])`
+	ARRAY(SELECT lcl.library_id FROM library_collection_libraries lcl WHERE lcl.collection_id = lc.id ORDER BY lcl.library_id)`
 
 const libraryCollectionScopeFallbackJoin = `LEFT JOIN LATERAL (
 	SELECT group_id, sort_order
@@ -538,10 +543,7 @@ func (r *LibraryCollectionRepository) GetByID(ctx context.Context, id string) (*
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.id = $1
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
 	`, libraryCollectionColumns, libraryCollectionScopeFallbackJoin)
 
 	return scanLibraryCollection(r.pool.QueryRow(ctx, query, id))
@@ -568,12 +570,9 @@ func (r *LibraryCollectionRepository) GetByManagementKey(ctx context.Context, mo
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.management_mode = $1
 		  AND lc.management_source = $2
 		  AND lc.management_key = $3
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
 	`, libraryCollectionColumns, libraryCollectionScopeFallbackJoin)
 
 	return scanLibraryCollection(r.pool.QueryRow(ctx, query, mode, source, key))
@@ -607,11 +606,8 @@ func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *in
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE %s
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
-		ORDER BY lc.featured DESC, COALESCE(scope_lcl.sort_order, lc.sort_order) ASC, lc.title ASC
+		ORDER BY lc.featured DESC, COALESCE(scope_lcl.sort_order, lc.sort_order) ASC, lc.title ASC, lc.id ASC
 	`, libraryCollectionColumns, scopeJoin, strings.Join(conditions, " AND "))
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -634,10 +630,7 @@ func (r *LibraryCollectionRepository) ListVisibleByIDs(ctx context.Context, ids 
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.visibility = 'visible' AND lc.id = ANY($1::text[])
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
 	`, libraryCollectionColumns, libraryCollectionScopeFallbackJoin)
 
 	rows, err := r.pool.Query(ctx, query, ids)
@@ -664,15 +657,12 @@ func (r *LibraryCollectionRepository) ListContainingItem(ctx context.Context, me
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.visibility = 'visible'
 		  AND lc.id IN (
 			SELECT member.collection_id
 			FROM library_collection_items member
 			WHERE member.media_item_id = $1
 		  )
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
 		ORDER BY lower(lc.title) ASC, lc.title ASC, lc.id ASC
 	`, columns, libraryCollectionScopeFallbackJoin)
 
@@ -1659,12 +1649,9 @@ func (r *LibraryCollectionRepository) ListByGroup(ctx context.Context, libraryID
 		FROM library_collections lc
 		JOIN library_collection_libraries scope_lcl
 		  ON scope_lcl.collection_id = lc.id AND scope_lcl.library_id = $1
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.visibility = 'visible'
 		  AND scope_lcl.group_id IS NOT DISTINCT FROM $2
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
-		ORDER BY scope_lcl.sort_order ASC, lc.title ASC
+		ORDER BY scope_lcl.sort_order ASC, lc.title ASC, lc.id ASC
 	`, libraryCollectionColumns), libraryID, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("listing collections by group: %w", err)
@@ -1987,13 +1974,10 @@ func (r *LibraryCollectionRepository) ListDueForSync(ctx context.Context) ([]*mo
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN library_collection_items lci ON lci.collection_id = lc.id
-		LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
 		WHERE lc.sync_schedule IS NOT NULL
 		  AND lc.next_sync_at IS NOT NULL
 		  AND lc.next_sync_at <= NOW()
 		  AND lc.collection_type IN ('mdblist', 'tmdb')
-		GROUP BY lc.id, scope_lcl.group_id, scope_lcl.sort_order
 		ORDER BY lc.next_sync_at ASC
 	`, libraryCollectionColumns, libraryCollectionScopeFallbackJoin)
 
