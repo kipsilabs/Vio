@@ -89,72 +89,45 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 	if err != nil || store == nil {
 		return store, err
 	}
+	return p.track(store, userID), nil
+}
+
+// BindSession forwards the wrapped provider's session binding and gives the
+// bound store the same tracking ForUser gives its stores, so every hook still
+// runs. It reports false when the wrapped provider cannot bind.
+func (p *interestTrackingProvider) BindSession(pool *pgxpool.Pool, conn *pgx.Conn, userID int) (userstore.UserStore, bool) {
+	binder, ok := p.inner.(userstore.SessionBinder)
+	if !ok {
+		return nil, false
+	}
+	store, ok := binder.BindSession(pool, conn, userID)
+	if !ok || store == nil {
+		return nil, false
+	}
+	return p.track(store, userID), true
+}
+
+// track wraps one of the provider's stores with the interest hooks and the
+// capabilities the backing store has.
+func (p *interestTrackingProvider) track(store userstore.UserStore, userID int) userstore.UserStore {
 	tracked := &interestTrackingStore{UserStore: store, userID: userID, system: p.system, updater: p.system.Interest}
 	// Preserve the interface upgrades callers probe for. These are conditional
 	// on the backing store: advertising a capability it does not have would
 	// send callers down a fast path that can only fail.
 	registry, hasDevices := store.(userstore.DeviceRegistry)
 	rollup, hasRollup := store.(userstore.SeriesEpisodeRollupStore)
-	profiles, hasProfiles := store.(userstore.DeviceProfileRegistry)
-	completion, hasCompletion := store.(userstore.EpisodeParentCompletionStore)
 	var wrapped userstore.UserStore = tracked
 	switch {
-	case hasDevices && hasRollup && hasCompletion:
-		inner := &interestTrackingStoreWithDevicesAndRollup{
-			interestTrackingStore: tracked, DeviceRegistry: registry, SeriesEpisodeRollupStore: rollup,
-		}
-		if hasProfiles {
-			inner.DeviceProfileRegistry = profiles
-		}
-		wrapped = &interestTrackingStoreWithDevicesRollupAndCompletion{
-			interestTrackingStoreWithDevicesAndRollup: inner,
-			EpisodeParentCompletionStore:              completion,
-		}
-	case hasDevices && hasCompletion:
-		inner := &interestTrackingStoreWithDevices{
-			interestTrackingStore: tracked, DeviceRegistry: registry,
-		}
-		if hasProfiles {
-			inner.DeviceProfileRegistry = profiles
-		}
-		wrapped = &interestTrackingStoreWithDevicesAndCompletion{
-			interestTrackingStoreWithDevices: inner,
-			EpisodeParentCompletionStore:     completion,
-		}
-	case hasRollup && hasCompletion:
-		wrapped = &interestTrackingStoreWithRollupAndCompletion{
-			interestTrackingStoreWithRollup: &interestTrackingStoreWithRollup{
-				interestTrackingStore: tracked, SeriesEpisodeRollupStore: rollup,
-			},
-			EpisodeParentCompletionStore: completion,
-		}
-	case hasCompletion:
-		wrapped = &interestTrackingStoreWithCompletion{
-			interestTrackingStore: tracked, EpisodeParentCompletionStore: completion,
-		}
 	case hasDevices && hasRollup:
-		res := &interestTrackingStoreWithDevicesAndRollup{
+		wrapped = &interestTrackingStoreWithDevicesAndRollup{
 			interestTrackingStore:    tracked,
 			DeviceRegistry:           registry,
 			SeriesEpisodeRollupStore: rollup,
 		}
-		if hasProfiles {
-			res.DeviceProfileRegistry = profiles
-		}
-		wrapped = res
 	case hasDevices:
-		res := &interestTrackingStoreWithDevices{
+		wrapped = &interestTrackingStoreWithDevices{
 			interestTrackingStore: tracked,
 			DeviceRegistry:        registry,
-		}
-		if hasProfiles {
-			res.DeviceProfileRegistry = profiles
-		}
-		wrapped = res
-	case hasProfiles:
-		wrapped = &interestTrackingStoreWithProfiles{
-			interestTrackingStore: tracked,
-			DeviceProfileRegistry: profiles,
 		}
 	case hasRollup:
 		wrapped = &interestTrackingStoreWithRollup{
@@ -162,7 +135,7 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 			SeriesEpisodeRollupStore: rollup,
 		}
 	}
-	return preserveDeviceSettings(wrapped, store), nil
+	return preserveDeviceSettings(wrapped, store)
 }
 
 func (p *interestTrackingProvider) Close() error {
@@ -196,12 +169,6 @@ func (s *interestTrackingStore) SaveOnboardingProgress(ctx context.Context, stat
 type interestTrackingStoreWithDevices struct {
 	*interestTrackingStore
 	userstore.DeviceRegistry
-	userstore.DeviceProfileRegistry
-}
-
-type interestTrackingStoreWithProfiles struct {
-	*interestTrackingStore
-	userstore.DeviceProfileRegistry
 }
 
 // interestTrackingStoreWithRollup adds the series-rollup capability only when
@@ -220,64 +187,35 @@ type interestTrackingStoreWithRollup struct {
 type interestTrackingStoreWithDevicesAndRollup struct {
 	*interestTrackingStore
 	userstore.DeviceRegistry
-	userstore.DeviceProfileRegistry
 	userstore.SeriesEpisodeRollupStore
-}
-
-// Completion reads also need catalog tables, so preserve this capability only
-// for supporting backends while retaining all mutation hooks on the base wrapper.
-type interestTrackingStoreWithCompletion struct {
-	*interestTrackingStore
-	userstore.EpisodeParentCompletionStore
-}
-
-type interestTrackingStoreWithDevicesAndCompletion struct {
-	*interestTrackingStoreWithDevices
-	userstore.EpisodeParentCompletionStore
-}
-
-type interestTrackingStoreWithRollupAndCompletion struct {
-	*interestTrackingStoreWithRollup
-	userstore.EpisodeParentCompletionStore
-}
-
-type interestTrackingStoreWithDevicesRollupAndCompletion struct {
-	*interestTrackingStoreWithDevicesAndRollup
-	userstore.EpisodeParentCompletionStore
 }
 
 var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStore)(nil)
 var _ userstore.SettingMutationTransactioner = (*interestTrackingStore)(nil)
 var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.SettingMutationTransactioner = (*interestTrackingStoreWithDevices)(nil)
-var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStoreWithProfiles)(nil)
-var _ userstore.SettingMutationTransactioner = (*interestTrackingStoreWithProfiles)(nil)
 
 // Optional store capabilities must survive the decorator. Embedding the
 // UserStore interface promotes only that interface's methods, so each of these
 // needs an explicit forward below; the assertions make a missing one a compile
 // error instead of a silent production slowdown.
 //
-// SeriesEpisodeRollupStore and EpisodeParentCompletionStore are conditional
-// on the backing store, so they live on the wrapper types above rather than
-// being forwarded unconditionally.
+// SeriesEpisodeRollupStore is conditional on the backing store, so it lives
+// on the wrapper types above rather than being forwarded unconditionally.
 var _ userstore.WatchedBatchWriter = (*interestTrackingStore)(nil)
 var _ userstore.ItemViewerStateQueuer = (*interestTrackingStore)(nil)
 var _ userstore.VisibleHistoryAdder = (*interestTrackingStore)(nil)
 var _ userstore.HistoryVisibilityStore = (*interestTrackingStore)(nil)
-var _ userstore.NextUpStateStore = (*interestTrackingStore)(nil)
 var _ userstore.WatchedBatchWriter = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.VisibleHistoryAdder = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.HistoryVisibilityStore = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.ItemUserFlagStore = (*interestTrackingStore)(nil)
+var _ userstore.CollectionItemsAppender = (*interestTrackingStore)(nil)
+var _ userstore.CollectionSortPreferenceLister = (*interestTrackingStore)(nil)
+var _ userstore.AudioPreferenceBatchReader = (*interestTrackingStore)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithRollup)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithDevicesAndRollup)(nil)
 var _ userstore.DeviceRegistry = (*interestTrackingStoreWithDevicesAndRollup)(nil)
-
-var _ userstore.EpisodeParentCompletionStore = (*interestTrackingStoreWithCompletion)(nil)
-var _ userstore.EpisodeParentCompletionStore = (*interestTrackingStoreWithDevicesAndCompletion)(nil)
-var _ userstore.EpisodeParentCompletionStore = (*interestTrackingStoreWithRollupAndCompletion)(nil)
-var _ userstore.EpisodeParentCompletionStore = (*interestTrackingStoreWithDevicesRollupAndCompletion)(nil)
 
 // WithPreferenceSettingsTransaction preserves the optional atomic-settings
 // capability of the wrapped store. Preference writes do not affect interest
@@ -293,6 +231,26 @@ func (s *interestTrackingStore) WithPreferenceSettingsTransaction(
 		return fmt.Errorf("wrapped user store does not support atomic preference settings synchronization")
 	}
 	return transactioner.WithPreferenceSettingsTransaction(ctx, fn)
+}
+
+// AppendCollectionItems preserves the wrapped store's batch collection add.
+// Collection membership does not affect notification interests.
+func (s *interestTrackingStore) AppendCollectionItems(ctx context.Context, collectionID string, mediaItemIDs []string) ([]string, error) {
+	appender, ok := s.UserStore.(userstore.CollectionItemsAppender)
+	if !ok {
+		return nil, errors.New("wrapped user store does not support adding several collection items at once")
+	}
+	return appender.AppendCollectionItems(ctx, collectionID, mediaItemIDs)
+}
+
+// ListCollectionSortPreferences preserves the wrapped store's sort
+// preference list.
+func (s *interestTrackingStore) ListCollectionSortPreferences(ctx context.Context, profileID string) ([]userstore.CollectionSortPreference, error) {
+	lister, ok := s.UserStore.(userstore.CollectionSortPreferenceLister)
+	if !ok {
+		return nil, errors.New("wrapped user store does not list collection sort preferences")
+	}
+	return lister.ListCollectionSortPreferences(ctx, profileID)
 }
 
 // CompareAndSetSettingValue preserves the semantic-document CAS capability of
@@ -368,7 +326,7 @@ func (s *interestTrackingStore) currentProgressState(ctx context.Context, profil
 }
 
 func progressStateFromValues(position, duration float64, thresholds userstore.ProgressThresholds) progressState {
-	completed := duration > 0 && position/duration > userstore.WatchedFraction(thresholds.WatchedPct)
+	completed := thresholds.Watched(position, duration)
 	return progressState{
 		exists:     true,
 		inProgress: !completed && position > 0,
@@ -430,6 +388,15 @@ func (s *interestTrackingStore) DeleteHomeDismissal(ctx context.Context, profile
 // staleness horizon; retention then removes it.
 func (s *interestTrackingStore) RemoveFromWatchlist(ctx context.Context, profileID, mediaItemID string) (bool, error) {
 	removed, err := s.UserStore.RemoveFromWatchlist(ctx, profileID, mediaItemID)
+	return s.afterWatchlistRemoval(ctx, profileID, mediaItemID, removed, err)
+}
+
+func (s *interestTrackingStore) RemoveObservedWatchlistEntry(ctx context.Context, profileID, mediaItemID, version string) (bool, error) {
+	removed, err := s.UserStore.RemoveObservedWatchlistEntry(ctx, profileID, mediaItemID, version)
+	return s.afterWatchlistRemoval(ctx, profileID, mediaItemID, removed, err)
+}
+
+func (s *interestTrackingStore) afterWatchlistRemoval(ctx context.Context, profileID, mediaItemID string, removed bool, err error) (bool, error) {
 	if err == nil && removed && s.system != nil && s.system.pool != nil {
 		if forgetErr := watchlist.ForgetPromotion(ctx, s.system.pool, s.userID, profileID, mediaItemID); forgetErr != nil {
 			slog.WarnContext(ctx, "forget watchlist promotion failed", "component", "notifications",
@@ -591,7 +558,11 @@ func (s *interestTrackingStore) AddHistoryIfMissing(ctx context.Context, entry u
 }
 
 func (s *interestTrackingStore) RemoveHistoryItems(ctx context.Context, profileID string, mediaItemIDs []string, removedAt time.Time) error {
-	err := s.UserStore.RemoveHistoryItems(ctx, profileID, mediaItemIDs, removedAt)
+	return s.RemoveHistoryWithBookmarks(ctx, profileID, mediaItemIDs, mediaItemIDs, removedAt)
+}
+
+func (s *interestTrackingStore) RemoveHistoryWithBookmarks(ctx context.Context, profileID string, mediaItemIDs, partyIDs []string, removedAt time.Time) error {
+	err := s.UserStore.RemoveHistoryWithBookmarks(ctx, profileID, mediaItemIDs, partyIDs, removedAt)
 	if err == nil {
 		for _, mediaItemID := range mediaItemIDs {
 			s.updater.QueueItemMutation(s.userID, profileID, mediaItemID)
@@ -690,28 +661,6 @@ func (s *interestTrackingStore) VisibleHistoryTimestamps(ctx context.Context, pr
 	return visibility.VisibleHistoryTimestamps(ctx, profileID, mediaItemIDs, at)
 }
 
-// ListNextUpStatePage forwards the Next Up state page walk. The catalog's Next
-// Up repository type-asserts NextUpStateStore and treats a store without the
-// capability as a hard error, so a missing forward breaks Next Up sections in
-// production rather than degrading to a fallback.
-func (s *interestTrackingStore) ListNextUpStatePage(ctx context.Context, profileID string, cursor *userstore.NextUpStateCursor, limit int) (userstore.NextUpStatePage, error) {
-	state, ok := s.UserStore.(userstore.NextUpStateStore)
-	if !ok {
-		return userstore.NextUpStatePage{}, errors.New("wrapped user store does not implement userstore.NextUpStateStore")
-	}
-	return state.ListNextUpStatePage(ctx, profileID, cursor, limit)
-}
-
-// ListNextUpStateForItems forwards the by-item Next Up state read; see
-// ListNextUpStatePage.
-func (s *interestTrackingStore) ListNextUpStateForItems(ctx context.Context, profileID string, mediaItemIDs []string) ([]userstore.NextUpStateEntry, error) {
-	state, ok := s.UserStore.(userstore.NextUpStateStore)
-	if !ok {
-		return nil, errors.New("wrapped user store does not implement userstore.NextUpStateStore")
-	}
-	return state.ListNextUpStateForItems(ctx, profileID, mediaItemIDs)
-}
-
 // ItemUserFlags forwards the one-statement list and played read, reporting
 // false when the backing store has none so callers make the per-table reads.
 func (s *interestTrackingStore) ItemUserFlags(ctx context.Context, profileID string, mediaItemIDs, playedIDs []string) (map[string]userstore.ItemUserFlags, bool, error) {
@@ -720,6 +669,16 @@ func (s *interestTrackingStore) ItemUserFlags(ctx context.Context, profileID str
 		return nil, false, nil
 	}
 	return reader.ItemUserFlags(ctx, profileID, mediaItemIDs, playedIDs)
+}
+
+// ListAudioPreferences forwards the batched audio preference read, reporting
+// false when the backing store has none so callers read each preference.
+func (s *interestTrackingStore) ListAudioPreferences(ctx context.Context, profileID string, seriesIDs []string) (map[string]*userstore.AudioPreference, bool, error) {
+	reader, ok := s.UserStore.(userstore.AudioPreferenceBatchReader)
+	if !ok {
+		return nil, false, nil
+	}
+	return reader.ListAudioPreferences(ctx, profileID, seriesIDs)
 }
 
 func (s *interestTrackingStore) DeleteHistoryBySource(ctx context.Context, profileID string, mediaItemIDs []string, source userstore.WatchHistorySource) error {
@@ -744,6 +703,27 @@ func (s *interestTrackingStore) DeleteProfile(ctx context.Context, id string) ([
 	return collectionIDs, err
 }
 
+var _ userstore.DeferredProfileDeleter = (*interestTrackingStore)(nil)
+
+// DeleteProfileDeferred deletes the profile row as DeleteProfileAudited does,
+// but returns the notification purge instead of running it, so a caller that
+// holds a lock can run it after release. It uses the wrapped store's audited
+// delete when it has one (a nil audit records nothing), else its DeleteProfile
+// whatever audit is.
+func (s *interestTrackingStore) DeleteProfileDeferred(ctx context.Context, id string, audit func(pgx.Tx, *userstore.Profile) error) ([]string, func(context.Context), error) {
+	var collectionIDs []string
+	var err error
+	if deleter, ok := s.UserStore.(userstore.AuditedProfileDeleter); ok {
+		collectionIDs, err = deleter.DeleteProfileAudited(ctx, id, audit)
+	} else {
+		collectionIDs, err = s.UserStore.DeleteProfile(ctx, id)
+	}
+	if err != nil {
+		return collectionIDs, nil, err
+	}
+	return collectionIDs, func(ctx context.Context) { s.purgeProfile(ctx, id) }, nil
+}
+
 func (s *interestTrackingStore) purgeProfile(ctx context.Context, id string) {
 	purgeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -766,6 +746,62 @@ func (s *interestTrackingStore) DeleteProfileAudited(ctx context.Context, id str
 	return collectionIDs, err
 }
 
+// RecordProfileAvatarSourceSHA256 forwards to the wrapped store; a backend
+// that keeps no avatar hashes records nothing.
+func (s *interestTrackingStore) RecordProfileAvatarSourceSHA256(ctx context.Context, id, avatar, sha string) (bool, error) {
+	recorder, ok := s.UserStore.(userstore.ProfileAvatarHashRecorder)
+	if !ok {
+		return false, nil
+	}
+	return recorder.RecordProfileAvatarSourceSHA256(ctx, id, avatar, sha)
+}
+
+// ReadProfileSet forwards to the wrapped store; a backend that cannot apply
+// a profile set answers userstore.ErrProfileSetUnsupported.
+func (s *interestTrackingStore) ReadProfileSet(ctx context.Context) (userstore.ProfileSetSnapshot, error) {
+	inner, ok := s.UserStore.(userstore.ProfileSetStore)
+	if !ok {
+		return userstore.ProfileSetSnapshot{}, userstore.ErrProfileSetUnsupported
+	}
+	return inner.ReadProfileSet(ctx)
+}
+
+// WithProfileSetTransaction forwards to the wrapped store and, once the set
+// commits, purges the notification state of every profile it removed, as
+// DeleteProfile does for one.
+func (s *interestTrackingStore) WithProfileSetTransaction(ctx context.Context, deleteIDs []string, fn func(userstore.ProfileSetWriter) error) error {
+	inner, ok := s.UserStore.(userstore.ProfileSetStore)
+	if !ok {
+		return userstore.ErrProfileSetUnsupported
+	}
+	var deleted []string
+	err := inner.WithProfileSetTransaction(ctx, deleteIDs, func(w userstore.ProfileSetWriter) error {
+		deleted = nil
+		return fn(&deletionRecordingWriter{ProfileSetWriter: w, deleted: &deleted})
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range deleted {
+		s.purgeProfile(ctx, id)
+	}
+	return nil
+}
+
+// deletionRecordingWriter records the profiles a profile set deletes.
+type deletionRecordingWriter struct {
+	userstore.ProfileSetWriter
+	deleted *[]string
+}
+
+func (w *deletionRecordingWriter) DeleteProfile(ctx context.Context, id string) ([]string, error) {
+	collections, err := w.ProfileSetWriter.DeleteProfile(ctx, id)
+	if err == nil {
+		*w.deleted = append(*w.deleted, id)
+	}
+	return collections, err
+}
+
 // Preserve the optional device settings capability without claiming support
 // on backends that cannot page or atomically clear devices. Keep the existing
 // concrete decorator so its other optional capabilities survive as well.
@@ -775,26 +811,6 @@ func preserveDeviceSettings(wrapped, inner userstore.UserStore) userstore.UserSt
 		return wrapped
 	}
 	switch w := wrapped.(type) {
-	case *interestTrackingStoreWithDevicesRollupAndCompletion:
-		return &struct {
-			*interestTrackingStoreWithDevicesRollupAndCompletion
-			userstore.DeviceSettingsStore
-		}{w, devices}
-	case *interestTrackingStoreWithDevicesAndCompletion:
-		return &struct {
-			*interestTrackingStoreWithDevicesAndCompletion
-			userstore.DeviceSettingsStore
-		}{w, devices}
-	case *interestTrackingStoreWithRollupAndCompletion:
-		return &struct {
-			*interestTrackingStoreWithRollupAndCompletion
-			userstore.DeviceSettingsStore
-		}{w, devices}
-	case *interestTrackingStoreWithCompletion:
-		return &struct {
-			*interestTrackingStoreWithCompletion
-			userstore.DeviceSettingsStore
-		}{w, devices}
 	case *interestTrackingStoreWithDevicesAndRollup:
 		return &struct {
 			*interestTrackingStoreWithDevicesAndRollup
@@ -833,12 +849,12 @@ func (p *interestTrackingProvider) StoresAccountsIn(pool *pgxpool.Pool) bool {
 	return ok && provider.StoresAccountsIn(pool)
 }
 
-func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
+func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, filter userstore.AdminSettingValueFilter, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
 	pager, ok := s.UserStore.(userstore.AdminSettingValuePager)
 	if !ok {
 		return nil, false, fmt.Errorf("administrator setting pagination is unsupported")
 	}
-	return pager.ListAdminSettingValuesPage(ctx, after, limit)
+	return pager.ListAdminSettingValuesPage(ctx, filter, after, limit)
 }
 
 // ApplyJellycompatProgress preserves the atomic leaf edit through the production
@@ -867,5 +883,13 @@ func (s *interestTrackingStore) ApplyJellycompatParent(ctx context.Context, prof
 	}
 	s.queueTargetMutations(profileID, edit.Targets)
 	s.updater.QueueItemMutation(s.userID, profileID, edit.MediaItemID)
+	return nil
+}
+
+// FlushPartyHistory preserves the SQLite store's private picker read barrier.
+func (s *interestTrackingStore) FlushPartyHistory(ctx context.Context, profileID string) error {
+	if flusher, ok := s.UserStore.(userstore.PartyHistoryFlusher); ok {
+		return flusher.FlushPartyHistory(ctx, profileID)
+	}
 	return nil
 }

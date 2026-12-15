@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -16,31 +15,6 @@ type Profile = userstore.Profile
 
 // UpdateProfileInput is an alias for the canonical type in userstore.
 type UpdateProfileInput = userstore.UpdateProfileInput
-
-// VerifyPIN checks a plaintext PIN against the bcrypt hash stored for a profile.
-func VerifyPIN(ctx context.Context, db *sql.DB, profileID, pin string) (bool, error) {
-	var pinHash string
-	err := db.QueryRowContext(ctx, "SELECT pin_hash FROM profiles WHERE id = ?", profileID).Scan(&pinHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("profile %s not found", profileID)
-	}
-	if err != nil {
-		return false, fmt.Errorf("querying PIN hash for profile %s: %w", profileID, err)
-	}
-	if pinHash == "" {
-		return false, fmt.Errorf("profile %s has no PIN set", profileID)
-	}
-	permit, err := passwordhash.AdmitAhead(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer permit.Release()
-	ok, err := permit.Matches([]byte(pinHash), []byte(pin))
-	if err != nil {
-		return false, fmt.Errorf("comparing PIN for profile %s: %w", profileID, err)
-	}
-	return ok, nil
-}
 
 // CreateProfile inserts a new profile into the profiles table.
 // The Profile.ID field must be set before calling this function; if empty,
@@ -152,7 +126,7 @@ func ListProfiles(db *sql.DB) ([]Profile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing profiles: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	var profiles []Profile
 	for rows.Next() {
@@ -324,6 +298,10 @@ func updateProfile(exec preferenceSettingsExecutor, id string, u UpdateProfileIn
 // progress and history, preferences, settings and personal collections
 // (plus their items), matching the Postgres store.
 func DeleteProfile(ctx context.Context, db *sql.DB, id string) ([]string, error) {
+	return deleteProfile(ctx, db, id, false)
+}
+
+func deleteProfile(ctx context.Context, db *sql.DB, id string, queueParty bool) ([]string, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction for profile delete: %w", err)
@@ -414,6 +392,14 @@ func DeleteProfile(ctx context.Context, db *sql.DB, id string) ([]string, error)
 		return nil, fmt.Errorf("profile %s not found", id)
 	}
 
+	if queueParty {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watch_party_cleanup WHERE profile_id=?`, id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO watch_party_cleanup(profile_id,cutoff_ns) VALUES(?,0)`, id); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

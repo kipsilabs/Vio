@@ -19,11 +19,6 @@ type PresenceMatch struct {
 	Available       bool
 	ContentID       string
 	MatchedProvider string
-	// SeasonNumberingSource is the catalog's persisted season-numbering
-	// provenance ("tvdb", "tmdb"), or empty when the item's imports did not
-	// record one. It is independent of MatchedProvider, which only names the
-	// external ID that found the item.
-	SeasonNumberingSource string
 }
 
 type PresenceResolver interface {
@@ -124,12 +119,11 @@ func (p *CatalogPresence) Lookup(ctx context.Context, mediaType MediaType, candi
 			continue
 		}
 		out[id] = PresenceMatch{
-			Available:             true,
-			ContentID:             row.MediaID,
-			MatchedProvider:       row.MatchedProvider,
-			SeasonNumberingSource: row.SeasonNumberingSource,
+			Available:       true,
+			ContentID:       row.MediaID,
+			MatchedProvider: row.MatchedProvider,
 		}
-		if row.MatchedProvider != SeasonSourceTMDB && p.tmdbBackfill != nil {
+		if row.MatchedProvider != "tmdb" && p.tmdbBackfill != nil && presenceBackfillAllowed(ctx) {
 			if err := p.tmdbBackfill.AttachTMDBID(ctx, row.MediaID, string(mediaType), id); err != nil {
 				slog.WarnContext(ctx, "requests: failed to backfill tmdb id from presence lookup", "component", "requests",
 					"content_id", row.MediaID,

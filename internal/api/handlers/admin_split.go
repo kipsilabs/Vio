@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/catalog/filesplit"
 	"github.com/Silo-Server/silo-server/internal/catalog/reattribute"
@@ -49,6 +48,15 @@ type AdminSplitHandler struct {
 	folderRepo   *catalog.FolderRepository
 	overrideRepo *scanner.MediaIdentityOverrideRepository
 	recsStaler   metadata.RecommendationStaler // may be nil
+	eventBus     cache.EventBus                // may be nil
+}
+
+// SetEventBus installs the bus that tells other API nodes which items a split
+// or merge changed, so their cached home rows drop them.
+func (h *AdminSplitHandler) SetEventBus(bus cache.EventBus) {
+	if h != nil {
+		h.eventBus = bus
+	}
 }
 
 // SetRecommendationStaler installs what marks recommendations stale after a
@@ -113,10 +121,6 @@ type splitItemResponse struct {
 	Reattribution   *reattribute.Report `json:"reattribution"`
 }
 
-type mergeItemRequest struct {
-	Into string `json:"into"`
-}
-
 // splitFile remains a local alias so the HTTP layer and the automatic repair
 // path share the same transactional file-move primitive.
 type splitFile = filesplit.File
@@ -128,75 +132,6 @@ type itemFileResponse struct {
 	ObservedRootPath string `json:"observed_root_path"`
 	SeasonNumber     int    `json:"season_number,omitempty"`
 	EpisodeNumber    int    `json:"episode_number,omitempty"`
-}
-
-// HandleListItemFiles handles GET /admin/items/{id}/files. It backs the split
-// dialog: the raw media_files rows of an item, grouped client-side by folder.
-func (h *AdminSplitHandler) HandleListItemFiles(w http.ResponseWriter, r *http.Request) {
-	contentID := chi.URLParam(r, "id")
-	if contentID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	if _, err := h.items.GetByID(r.Context(), contentID); err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "Item not found")
-		return
-	}
-	files, err := h.loadItemFiles(r.Context(), contentID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "admin split: listing item files", "component", "api", "content_id", contentID, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load item files")
-		return
-	}
-	resp := make([]itemFileResponse, 0, len(files))
-	for _, f := range files {
-		resp = append(resp, itemFileResponse{
-			ID:               f.ID,
-			LibraryID:        f.MediaFolderID,
-			FilePath:         f.FilePath,
-			ObservedRootPath: f.ObservedRootPath,
-			SeasonNumber:     f.SeasonNumber,
-			EpisodeNumber:    f.EpisodeNumber,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": resp})
-}
-
-// HandleSplitItem handles POST /admin/items/{id}/split.
-func (h *AdminSplitHandler) HandleSplitItem(w http.ResponseWriter, r *http.Request) {
-	sourceID := chi.URLParam(r, "id")
-	if sourceID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	var req splitItemRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	out, err := h.SplitAdminItem(r.Context(), sourceID, req)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, withoutForeignHistory(r.Context(), out))
-}
-
-// withoutForeignHistory drops the ambiguous-history samples, which name other
-// accounts' profiles and watch times, unless the caller is the acting admin.
-// The v1 route also admits delegated metadata curators (v2 split is
-// admin-only); they keep the counts. An undecidable caller gets no samples.
-func withoutForeignHistory(ctx context.Context, out AdminSplitResult) AdminSplitResult {
-	if out.Reattribution == nil || len(out.Reattribution.AmbiguousHistory) == 0 {
-		return out
-	}
-	if acting, err := middleware.ActingAdmin(ctx); err == nil && acting {
-		return out
-	}
-	report := *out.Reattribution
-	report.AmbiguousHistory = nil
-	out.Reattribution = &report
-	return out
 }
 
 type AdminSplitRequest = splitItemRequest
@@ -257,6 +192,86 @@ func (h *AdminSplitHandler) SplitAdminItem(ctx context.Context, sourceID string,
 		return AdminSplitResult{}, apiError(http.StatusBadRequest, "bad_request", err.Error())
 	}
 
+	req.FileIDs = splitFileIDs(moved)
+	return h.moveSplit(ctx, sourceItem, target, req, mode, 0)
+}
+
+func prepareSplit(ctx context.Context, tx pgx.Tx, sourceItem *models.MediaItem, target *splitTarget, req AdminSplitRequest, matchFolder int) ([]splitFile, error) {
+	sourceID := sourceItem.ContentID
+	// Reload under file locks: scanner upserts may change folders without
+	// changing content_id. Every later scope decision and write uses these rows.
+	// Files lock before their parent items, the order scanner writers use
+	// (episode linking updates a series' files, then the series row); the
+	// reverse order deadlocks with them.
+	if matchFolder != 0 {
+		// Lock in file ID order before locking the parents, including the
+		// files that must remain playable on the source until commit.
+		if _, err := tx.Exec(ctx, `SELECT id FROM media_files WHERE content_id=$1 ORDER BY id FOR UPDATE`, sourceID); err != nil {
+			return nil, err
+		}
+	}
+	moved, err := loadSelectedSplitFiles(ctx, tx, sourceID, req.FileIDs)
+	if err != nil {
+		return nil, err
+	}
+	itemTypes, err := catalog.LockMetadataCurationItems(ctx, tx, sourceID, target.contentID)
+	if err != nil {
+		return nil, err
+	}
+	if itemTypes[sourceID] != sourceItem.Type {
+		return nil, apiError(http.StatusBadRequest, "bad_request", "Source item changed; retry the split")
+	}
+	// A new target keeps the chosen provider IDs, and later refreshes merge it
+	// onto any item already holding them, so those items must be in scope too.
+	if target.created {
+		ids := contentid.ProviderIDs{Tmdb: target.providerIDs["tmdb"], Imdb: target.providerIDs["imdb"], Tvdb: target.providerIDs["tvdb"]}
+		if err := catalog.LockMetadataCurationIdentity(ctx, tx, sourceItem.Type, "", ids, sourceID, target.contentID); err != nil {
+			return nil, err
+		}
+	}
+	if len(moved) != len(req.FileIDs) {
+		return nil, apiError(http.StatusBadRequest, "bad_request", "Selected files changed; retry the split")
+	}
+	var total int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM media_files WHERE content_id = $1`, sourceID).Scan(&total); err != nil {
+		return nil, err
+	}
+	if len(moved) == total {
+		return nil, apiError(http.StatusBadRequest, "bad_request",
+			"Selection covers every file; use match/apply to re-identify the whole item instead of splitting it")
+	}
+	if err := access.AuthorizeMetadataCurationLibraries(ctx, distinctFolderIDs(moved)); err != nil {
+		return nil, err
+	}
+	if req.Target.Unmatched && strings.TrimSpace(req.Target.ContentID) == "" && len(normalizeMatchProviderIDs(req.Target.ProviderIDs)) == 0 && target.contentID != contentid.ForLocal(moved[0].FilePath) {
+		return nil, apiError(http.StatusBadRequest, "bad_request", "Selected file path changed; retry the split")
+	}
+	if matchFolder != 0 {
+		if err := checkMatchSelection(ctx, tx, sourceID, matchFolder, moved); err != nil {
+			return nil, err
+		}
+	}
+	if target.matchPlugin != "" {
+		if err := checkMatchProvider(ctx, tx, sourceID, matchFolder, target); err != nil {
+			return nil, err
+		}
+	}
+	target.created, err = ensureSplitTarget(ctx, tx, *target, sourceItem, itemTypes)
+	if err != nil {
+		return nil, err
+	}
+	if matchFolder != 0 && !target.created {
+		if err := checkMatchOwner(ctx, tx, *target); err != nil {
+			return nil, err
+		}
+	}
+	return moved, nil
+}
+
+// moveSplit commits the same file, history and ownership changes for Split
+// and for a correction that separates one library from a shared series.
+func (h *AdminSplitHandler) moveSplit(ctx context.Context, sourceItem *models.MediaItem, target splitTarget, req AdminSplitRequest, mode reattribute.HistoryMode, matchFolder int) (AdminSplitResult, error) {
+	sourceID := sourceItem.ContentID
 	// Everything transactional happens here; a dry run rolls back at the end.
 	tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -265,55 +280,31 @@ func (h *AdminSplitHandler) SplitAdminItem(ctx context.Context, sourceID string,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Reload under file locks: scanner upserts may change folders without
-	// changing content_id. Every later scope decision and write uses these rows.
-	// Files lock before their parent items, the order scanner writers use
-	// (episode linking updates a series' files, then the series row); the
-	// reverse order deadlocks with them.
-	moved, err = loadSelectedSplitFiles(ctx, tx, sourceID, req.FileIDs)
-	if err != nil {
-		return AdminSplitResult{}, splitTransactionError(ctx, err)
-	}
-	itemTypes, err := catalog.LockMetadataCurationItems(ctx, tx, sourceID, target.contentID)
-	if err != nil {
-		return AdminSplitResult{}, splitTransactionError(ctx, err)
-	}
-	if itemTypes[sourceID] != sourceItem.Type {
-		return AdminSplitResult{}, apiError(http.StatusBadRequest, "bad_request", "Source item changed; retry the split")
-	}
-	if len(moved) != len(seen) {
-		return AdminSplitResult{}, apiError(http.StatusBadRequest, "bad_request", "Selected files changed; retry the split")
-	}
-	var total int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM media_files WHERE content_id = $1`, sourceID).Scan(&total); err != nil {
-		return AdminSplitResult{}, splitTransactionError(ctx, err)
-	}
-	if len(moved) == total {
-		return AdminSplitResult{}, apiError(http.StatusBadRequest, "bad_request",
-			"Selection covers every file; use match/apply to re-identify the whole item instead of splitting it")
-	}
-	if err := access.AuthorizeMetadataCurationLibraries(ctx, distinctFolderIDs(moved)); err != nil {
-		return AdminSplitResult{}, splitTransactionError(ctx, err)
-	}
-	if req.Target.Unmatched && strings.TrimSpace(req.Target.ContentID) == "" && len(normalizeMatchProviderIDs(req.Target.ProviderIDs)) == 0 && target.contentID != contentid.ForLocal(moved[0].FilePath) {
-		return AdminSplitResult{}, apiError(http.StatusBadRequest, "bad_request", "Selected file path changed; retry the split")
-	}
-	target.created, err = ensureSplitTarget(ctx, tx, target, sourceItem, itemTypes)
+	moved, err := prepareSplit(ctx, tx, sourceItem, &target, req, matchFolder)
 	if err != nil {
 		return AdminSplitResult{}, splitTransactionError(ctx, err)
 	}
 	moveResult, err := filesplit.Move(ctx, tx, filesplit.Options{
-		FromContentID: sourceID,
-		ToContentID:   target.contentID,
-		ItemType:      sourceItem.Type,
-		Files:         moved,
-		HistoryMode:   mode,
+		FromContentID:      sourceID,
+		ToContentID:        target.contentID,
+		ItemType:           sourceItem.Type,
+		Files:              moved,
+		HistoryMode:        mode,
+		MatchLocalEpisodes: matchFolder != 0,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "admin split: moving files", "component", "api", "target", target.contentID, "error", err)
 		return AdminSplitResult{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to move files")
 	}
 
+	if matchFolder != 0 {
+		if err := moveMatchClaims(ctx, tx, sourceID, target, matchFolder); err != nil {
+			return AdminSplitResult{}, splitTransactionError(ctx, err)
+		}
+		if err := metadata.RecordMatchRefreshTx(ctx, tx, target.contentID, matchFolder); err != nil {
+			return AdminSplitResult{}, splitTransactionError(ctx, err)
+		}
+	}
 	rootOverrides, fileOverrides := []string{}, []string{}
 	persistOverride := req.PersistOverride == nil || *req.PersistOverride
 	if persistOverride && target.hasForcedIdentity() {
@@ -344,7 +335,17 @@ func (h *AdminSplitHandler) SplitAdminItem(ctx context.Context, sourceID string,
 			"progress_moved", report.ProgressMoved,
 		)
 		metadata.MarkRecommendationsStale(ctx, h.recsStaler, metadata.MovedStateTargets(report, target.contentID, episodePairs)...)
-		h.runPostSplitFollowUps(ctx, sourceID, target, moved)
+		// The source can lose its last file in a library, so a cached row
+		// for that library may list a title it no longer holds.
+		publishCatalogItemChanged(ctx, h.eventBus, sourceID, target.contentID)
+		if matchFolder != 0 {
+			// Apply runs Identify synchronously and returns the resulting ID.
+			// Refresh only the source here, after it has lost this library.
+			target.providerIDs = nil
+			h.runPostSplitFollowUps(ctx, sourceID, target, nil)
+		} else {
+			h.runPostSplitFollowUps(ctx, sourceID, target, moved)
+		}
 	}
 
 	return AdminSplitResult{
@@ -360,29 +361,6 @@ func (h *AdminSplitHandler) SplitAdminItem(ctx context.Context, sourceID string,
 	}, nil
 }
 
-// HandleMergeItem handles POST /admin/items/{id}/merge.
-func (h *AdminSplitHandler) HandleMergeItem(w http.ResponseWriter, r *http.Request) {
-	sourceID := chi.URLParam(r, "id")
-	if sourceID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	if h.merger == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Merge is not available")
-		return
-	}
-	var req mergeItemRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	out, err := h.MergeAdminItem(r.Context(), sourceID, req.Into)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"merged_into": out})
-}
 func (h *AdminSplitHandler) MergeAdminItem(ctx context.Context, sourceID, into string) (string, error) {
 	if h == nil || h.merger == nil {
 		return "", apiError(http.StatusInternalServerError, "internal_error", "Merge is not available")
@@ -407,16 +385,22 @@ func (h *AdminSplitHandler) MergeAdminItem(ctx context.Context, sourceID, into s
 		"source_content_id", sourceID,
 		"target_content_id", into,
 	)
+	// The source item is gone; cached rows that list it must not keep it.
+	publishCatalogItemChanged(ctx, h.eventBus, sourceID, into)
 	if h.refresher != nil {
 		if err := h.refresher.RefreshItem(context.WithoutCancel(ctx), into); err != nil {
 			slog.WarnContext(ctx, "admin merge: target refresh failed", "component", "api", "content_id", into, "error", err)
 		}
+		// A row rebuilt during the refresh holds the target's old values.
+		publishCatalogItemChanged(ctx, h.eventBus, into)
 	}
 	return into, nil
 }
 
 // splitTarget is the resolved destination of a split.
 type splitTarget struct {
+	matchPlugin string
+	relatedIDs  map[string]string
 	contentID   string
 	created     bool
 	itemType    string
@@ -503,14 +487,6 @@ func (h *AdminSplitHandler) resolveSplitTarget(
 	return target, nil
 }
 
-// deriveEpisodePairs maps moved files' current episode ids onto the target
-// series' deterministic episode ids by parsed season/episode number. Only
-// possible when the target id is provider-anchored; local targets get no
-// episode-level reattribution (state stays behind, reported to the operator).
-func deriveEpisodePairs(sourceItem *models.MediaItem, moved []splitFile, targetContentID string) []reattribute.IDPair {
-	return filesplit.DeriveEpisodePairs(sourceItem.Type, moved, targetContentID)
-}
-
 func (h *AdminSplitHandler) loadItemFiles(ctx context.Context, contentID string) ([]splitFile, error) {
 	rows, err := h.pool.Query(ctx, `
 		SELECT id, COALESCE(content_id, ''), media_folder_id, file_path,
@@ -519,7 +495,7 @@ func (h *AdminSplitHandler) loadItemFiles(ctx context.Context, contentID string)
 		       COALESCE(group_key_version, 1),
 		       COALESCE(content_group_key, ''),
 		       COALESCE(base_type, ''),
-		       COALESCE(season_number, 0),
+		       COALESCE(season_number, -1),
 		       COALESCE(episode_number, 0),
 		       COALESCE(episode_id, '')
 		FROM media_files
@@ -537,7 +513,7 @@ func loadSelectedSplitFiles(ctx context.Context, tx pgx.Tx, sourceID string, ids
 		SELECT id, COALESCE(content_id, ''), media_folder_id, file_path,
 		       COALESCE(canonical_root_path, ''), COALESCE(observed_root_path, ''),
 		       COALESCE(group_key_version, 1), COALESCE(content_group_key, ''),
-		       COALESCE(base_type, ''), COALESCE(season_number, 0),
+		       COALESCE(base_type, ''), COALESCE(season_number, -1),
 		       COALESCE(episode_number, 0), COALESCE(episode_id, '')
 		FROM media_files WHERE content_id = $1 AND id = ANY($2::bigint[])
 		ORDER BY id FOR UPDATE`, sourceID, ids)
@@ -734,19 +710,27 @@ func (h *AdminSplitHandler) runPostSplitFollowUps(origin context.Context, source
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(origin), 10*time.Minute)
 		defer cancel()
 
+		// Identify can rebind the target onto an existing item and write the
+		// metadata there.
+		identifiedID := ""
 		if h.metadata != nil && len(target.providerIDs) > 0 {
 			folderIDStr := ""
 			if len(folderIDs) == 1 {
 				folderIDStr = fmt.Sprintf("%d", folderIDs[0])
 			}
-			if _, err := h.metadata.Process(ctx, metadata.ProcessRequest{
+			result, err := h.metadata.Process(ctx, metadata.ProcessRequest{
 				ContentID:   target.contentID,
 				ProviderIDs: target.providerIDs,
 				FolderID:    folderIDStr,
 				Mode:        metadata.ModeIdentify,
-			}); err != nil {
+			})
+			if err != nil {
 				slog.Warn("admin split: target identify failed (will retry via refresh debt)",
 					"content_id", target.contentID, "error", err)
+			}
+			// Identify reports a committed rebind even if a later write failed.
+			if result != nil {
+				identifiedID = result.ContentID
 			}
 		}
 		if h.refresher != nil {
@@ -769,6 +753,9 @@ func (h *AdminSplitHandler) runPostSplitFollowUps(origin context.Context, source
 				}
 			}
 		}
+		// A row rebuilt while these ran holds the items' values from before
+		// the identify and refresh.
+		publishCatalogItemChanged(ctx, h.eventBus, sourceID, target.contentID, identifiedID)
 	}()
 }
 
@@ -795,6 +782,9 @@ func splitTransactionError(ctx context.Context, err error) error {
 	}
 	if errors.Is(err, access.ErrMetadataCurationScope) {
 		return metadataCurationForbidden()
+	}
+	if errors.Is(err, metadata.ErrMatchRefreshPending) {
+		return apiError(http.StatusConflict, "conflict", "Another library is still matching this series. Retry when it finishes.")
 	}
 	slog.ErrorContext(ctx, "admin split: preparing split", "component", "api", "error", err)
 	return apiError(http.StatusInternalServerError, "internal_error", "Failed to prepare split")

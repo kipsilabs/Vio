@@ -2,86 +2,58 @@ package apiv2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
+	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
+
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/pluginhost"
+	"github.com/Silo-Server/silo-server/internal/plugins"
 )
 
-type iconSessionService struct {
-	*fakeSessionService
-	icon string
+type iconAssetService struct{ file string }
+
+func (iconAssetService) RouteDescriptors(context.Context, int) ([]*pluginv1.HttpRouteDescriptor, error) {
+	return []*pluginv1.HttpRouteDescriptor{{Method: http.MethodGet, Path: "/assets/*", Access: "public", StaticAsset: true}}, nil
 }
 
-func (s iconSessionService) DiscoverProviders(context.Context) (auth.ProviderDiscovery, error) {
-	return auth.ProviderDiscovery{Providers: []auth.LoginProviderInfo{{ID: "provider", IconURL: s.icon, InstallationID: 3}}}, nil
+func (s iconAssetService) ResolveAssetPath(context.Context, int, string) (string, error) {
+	return s.file, nil
 }
-func TestAuthProviderIconProjection(t *testing.T) {
-	const icon = "/api/v2/plugin-content/plugins/3/assets/brand%20icon.svg?size=2#logo"
-	deps := pilotDeps(nil, nil)
-	service := &iconSessionService{fakeSessionService: new(fakeSessionService)}
-	deps.Sessions = service
-	deps.PluginContent = &contentFixture{}
-	var lookup AuthProviderIconPublic
-	deps.AuthProviderIconPublic = func(ctx context.Context, id int, route string) (bool, error) {
-		return lookup(ctx, id, route)
+
+func (iconAssetService) HTTPRoutesClient(context.Context, int, string) (*pluginhost.HTTPRoutesClient, error) {
+	return nil, errors.New("static assets need no plugin client")
+}
+
+// An advertised login icon must be a URL the plugin-content proxy serves; the
+// proxy refuses escaped dots that the icon check decodes away.
+func TestAuthProviderIconIsServedByPluginContent(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "icon.svg")
+	if err := os.WriteFile(file, []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	h := NewHandler(deps)
-	deps.AuthProviderIconPublic = nil
-	withoutLookup := NewHandler(deps)
-	for _, tc := range []struct {
-		name, icon, want string
-		public           bool
-		err              error
-		missing          bool
-		lookup           bool
-	}{
-		{name: "public", icon: icon, want: icon, public: true, lookup: true},
-		{name: "legacy projected", icon: "/api/v1/plugins/3/assets/brand%20icon.svg?size=2#logo", want: icon, public: true, lookup: true},
-		{name: "legacy private", icon: "/api/v1/plugins/3/assets/brand%20icon.svg?size=2#logo", lookup: true},
-		{name: "legacy other installation", icon: "/api/v1/plugins/4/assets/icon.svg"},
-		{name: "private", icon: icon, lookup: true},
-		{name: "descriptor error", icon: icon, err: errors.New("unavailable"), lookup: true},
-		{name: "missing seam", icon: icon, missing: true},
-		{name: "external", icon: "https://provider.example.test/api/v2/plugin-content/plugins/3/assets/icon.svg", want: "https://provider.example.test/api/v2/plugin-content/plugins/3/assets/icon.svg"},
-		{name: "relative external", icon: "//provider.example.test/icon.svg", want: "//provider.example.test/icon.svg"},
-		{name: "malformed external", icon: "https://bad host.example.test/icon.svg"},
-		{name: "other installation", icon: "/api/v2/plugin-content/plugins/4/assets/icon.svg"},
-		{name: "traversal", icon: "/api/v2/plugin-content/plugins/3/assets/%2e%2e/private.svg"},
-		{name: "nonasset", icon: "/api/v2/plugin-content/plugins/3/admin"},
-		{name: "invalid escape", icon: "/api/v2/plugin-content/plugins/3/assets/%zz"},
+	proxy := plugins.NewHTTPProxyWithTypedResolver(iconAssetService{file: file}, nil)
+	content := plugins.NewContentHandler(proxy, nil, nil)
+	reg := &Registry{deps: Dependencies{AuthProviderIconPublic: proxy.PublicGETRoute, PluginContent: content}}
+
+	for _, iconURL := range []string{
+		plugins.ContentPrefix + "/plugins/3/assets/icon.svg",
+		plugins.ContentPrefix + "/plugins/3/assets/icon%2Esvg",
+		legacyPluginAssets + "3/assets/icon%2Esvg",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service.icon = tc.icon
-			calls := 0
-			if !tc.missing {
-				lookup = func(_ context.Context, id int, route string) (bool, error) {
-					calls++
-					if id != 3 || route != "/assets/brand icon.svg" {
-						t.Fatalf("lookup %d %s", id, route)
-					}
-					return tc.public, tc.err
-				}
-			}
-			handler := h
-			if tc.missing {
-				handler = withoutLookup
-			}
-			rec := do(t, handler, "GET", Prefix+"/auth/providers", "", nil)
-			var out AuthProviderCollectionOutput
-			if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {
-				t.Fatal(err)
-			}
-			if rec.Code != 200 || len(out.Body.Items) != 1 || out.Body.Items[0].IconURL != tc.want {
-				t.Fatalf("%d %s", rec.Code, rec.Body)
-			}
-			if (calls > 0) != tc.lookup {
-				t.Fatalf("lookup calls=%d", calls)
-			}
-			if discovery, _ := service.DiscoverProviders(context.Background()); discovery.Providers[0].IconURL != tc.icon {
-				t.Fatal("shared provider metadata changed")
-			}
-		})
+		got := reg.authProviderIcon(t.Context(), auth.LoginProviderInfo{InstallationID: 3, IconURL: iconURL})
+		if got == "" {
+			t.Fatalf("authProviderIcon(%q) dropped the icon", iconURL)
+		}
+		rec := httptest.NewRecorder()
+		content.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, got, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("authProviderIcon(%q) = %q, which the proxy answers %d", iconURL, got, rec.Code)
+		}
 	}
 }

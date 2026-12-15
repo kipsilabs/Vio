@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -59,7 +60,7 @@ type FeatureStatus struct {
 	// and in_watchlist on discovery results and title detail. It follows
 	// RequestsEnabled because the operations answer 409 capability_disabled
 	// while requests are off.
-	WatchlistTitlesSupported bool `json:"watchlist_titles_supported" doc:"Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled; the entries are kept."`
+	WatchlistTitlesSupported bool `json:"watchlist_titles_supported" doc:"Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled, and for a profile blocked from requests, when they answer 403; the entries are kept."`
 	// WatchlistRequests is the effective watchlist-requests setting for the
 	// viewer.
 	WatchlistRequests bool `json:"watchlist_requests" doc:"Whether adding a title the library doesn't have to the watchlist also requests it (or follows its request) for this viewer: requests and watchlist requests are on for the server, the profile has not opted out, and the viewer may request."`
@@ -129,8 +130,8 @@ type WatchProviderSettings struct {
 	SyncWatchlistRemovalsEnabled bool           `json:"sync_watchlist_removals_enabled"`
 	SyncWatchlistOrderEnabled    bool           `json:"sync_watchlist_order_enabled"`
 	ScrobbleEnabled              bool           `json:"scrobble_enabled"`
-	ImportRatingsEnabled         bool           `json:"import_ratings_enabled" doc:"Import the provider's movie and series ratings as stars (1-2 is 1 star, 9-10 is 5 stars)."`
-	ExportRatingsEnabled         bool           `json:"export_ratings_enabled" doc:"Send the profile's star ratings to the provider (stars times two) and clear removed ones."`
+	ImportRatingsEnabled         bool           `json:"import_ratings_enabled" doc:"Import the provider's movie and series ratings, 1 to 10, unchanged."`
+	ExportRatingsEnabled         bool           `json:"export_ratings_enabled" doc:"Send the profile's ratings, 1 to 10, to the provider unchanged and clear removed ones."`
 	SyncDroppedEnabled           bool           `json:"sync_dropped_enabled" doc:"Sync dropped shows both ways: dismissing a show, or one of its episodes, from Home drops the show on the provider, shows dropped on the provider are hidden from Continue Watching and the profile-wide Next Up (a single series' Next Up still lists them), and watching a dropped show again undrops it on both sides."`
 	ConnectionSettings           map[string]any `json:"connection_settings" doc:"The value of every setting in the provider's connection_settings, keyed by setting key: true or false for a boolean setting. A setting the profile has not changed has its default. Empty when the provider declares none."`
 }
@@ -214,7 +215,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		return o
 	}
-	Register(reg, op(http.MethodGet, "/requests/status", "getRequestStatus", "Get request capabilities for the current viewer."), func(ctx context.Context, _ *CapabilityInput) (*RequestFeatureStatusOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/requests/status", "getRequestStatus", "Get request capabilities for the current viewer."), grantedRequests), func(ctx context.Context, _ *CapabilityInput) (*RequestFeatureStatusOutput, error) {
 		if requests == nil {
 			return &RequestFeatureStatusOutput{Body: FeatureStatus{Capability: Capability{State: StateNotConfigured}}}, nil
 		}
@@ -224,19 +225,30 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		status, err := requests.GetFeatureStatus(ctx, viewer)
 		if err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		allowed := false
 		if status.RequestsEnabled {
 			allowed, err = requests.RequestCapabilityAllowed(ctx, viewer)
 			if err != nil {
-				return nil, requestProblem(ctx, err)
+				return nil, requestProblem(err)
 			}
 		}
-		return &RequestFeatureStatusOutput{Body: FeatureStatus{Capability: Capability{State: enabledCapabilityState(status.RequestsEnabled), Allowed: &allowed}, RequestsEnabled: status.RequestsEnabled, RatingRestrictionsEnforced: status.RatingRestrictionsEnforced, FollowSupported: true, SeasonRequestsSupported: true, MissingSeasonsRequestable: status.MissingSeasonsRequestable, DownloadProgressSupported: true, DiscoverRowsSupported: true, RemoveFailedSupported: true,
-			WatchlistTitlesSupported: status.RequestsEnabled && reg.deps.WatchlistTitles != nil && reg.deps.WatchlistRequests != nil, WatchlistRequests: status.WatchlistRequests && allowed}}, nil
+		return &RequestFeatureStatusOutput{Body: FeatureStatus{
+			Capability:                 Capability{State: enabledCapabilityState(status.RequestsEnabled), Allowed: &allowed},
+			RequestsEnabled:            status.RequestsEnabled,
+			RatingRestrictionsEnforced: status.RatingRestrictionsEnforced,
+			FollowSupported:            reg.memberPermitted(ctx, "getRequestStatus follow_supported"),
+			SeasonRequestsSupported:    true,
+			MissingSeasonsRequestable:  status.MissingSeasonsRequestable,
+			DownloadProgressSupported:  true,
+			DiscoverRowsSupported:      true,
+			RemoveFailedSupported:      reg.memberPermitted(ctx, "getRequestStatus remove_failed_supported"),
+			WatchlistTitlesSupported:   status.RequestsEnabled && !status.ProfileRequestsBlocked && reg.deps.WatchlistTitles != nil && reg.deps.WatchlistRequests != nil,
+			WatchlistRequests:          status.WatchlistRequests && allowed && viewer.GrantedAppKeyID == "",
+		}}, nil
 	})
-	Register(reg, op(http.MethodPost, "/requests/{id}/cancel", "cancelRequest", "Cancel an accessible request."), func(ctx context.Context, in *RequestCancelInput) (*MediaRequestOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/requests/{id}/cancel", "cancelRequest", "Cancel an accessible request."), grantedOwnRequest), func(ctx context.Context, in *RequestCancelInput) (*MediaRequestOutput, error) {
 		if requests == nil {
 			return nil, unavailable("requests")
 		}
@@ -246,13 +258,13 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		result, err := requests.Cancel(ctx, viewer, string(in.ID), in.Body.Reason)
 		if err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		return &MediaRequestOutput{Body: mediaRequestOf(result, viewer)}, nil
 	})
 	remove := op(http.MethodDelete, "/requests/{id}", "removeFailedRequest", "Delete an accessible failed request that delivered nothing. Answers 409 when the request is no longer failed (an admin retried it, or the library completed it) or delivered a copy before failing.")
 	remove.DefaultStatus = http.StatusNoContent
-	Register(reg, remove, func(ctx context.Context, in *RequestRemoveInput) (*struct{}, error) {
+	Register(reg, withOrigins(remove, grantedRefusedRequestFlow), func(ctx context.Context, in *RequestRemoveInput) (*struct{}, error) {
 		if requests == nil {
 			return nil, unavailable("requests")
 		}
@@ -261,7 +273,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 			return nil, p
 		}
 		if err := requests.RemoveFailed(ctx, viewer, string(in.ID)); err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		return nil, nil
 	})
@@ -271,7 +283,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		return claimsFrom(ctx).UserID, profileFrom(ctx), nil
 	}
-	Register(reg, op(http.MethodGet, "/watch-providers", "listWatchProviders", "List watch providers and their capabilities."), func(ctx context.Context, _ *struct{}) (*WatchProviderCollectionOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/watch-providers", "listWatchProviders", "List watch providers and their capabilities."), grantedRefusedExternalReads), func(ctx context.Context, _ *struct{}) (*WatchProviderCollectionOutput, error) {
 		if _, _, err := scope(ctx); err != nil {
 			return nil, err
 		}
@@ -297,14 +309,14 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		return &WatchProviderConnectionOutput{Body: body}, nil
 	}
-	Register(reg, op(http.MethodGet, "/watch-providers/{provider}/connection", opGetWatchProviderConnection, "Get the active profile's connection."), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderConnectionOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/watch-providers/{provider}/connection", opGetWatchProviderConnection, "Get the active profile's connection."), grantedRefusedExternalReads), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderConnectionOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return connection(ctx, u, p, in.Provider)
 	})
-	Register(reg, op(http.MethodGet, "/watch-providers/{provider}/connection/settings", opGetWatchProviderSettings, "Read persisted watch-provider preferences and their update validator."), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderSettingsOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/watch-providers/{provider}/connection/settings", opGetWatchProviderSettings, "Read persisted watch-provider preferences and their update validator."), grantedRefusedExternalReads), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderSettingsOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -320,7 +332,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 	})
 	update := op(http.MethodPatch, "/watch-providers/{provider}/connection", opUpdateWatchProviderConnection, "Update watch-provider synchronization preferences.")
 	update.Guarded = true
-	Register(reg, update, func(ctx context.Context, in *WatchProviderUpdateInput) (*WatchProviderSettingsOutput, error) {
+	Register(reg, withOrigins(update, grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderUpdateInput) (*WatchProviderSettingsOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -358,7 +370,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 
 	del := op(http.MethodDelete, "/watch-providers/{provider}/connection", "deleteWatchProviderConnection", "Disconnect the active profile from a watch provider.")
 	del.DefaultStatus = http.StatusNoContent
-	Register(reg, del, func(ctx context.Context, in *WatchProviderInput) (*struct{}, error) {
+	Register(reg, withOrigins(del, grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderInput) (*struct{}, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -368,7 +380,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		return nil, nil
 	})
-	Register(reg, op(http.MethodPost, "/watch-providers/{provider}/auth/device-code", "startWatchProviderDeviceAuth", "Start device authorization with a watch provider."), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderDeviceAuthOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/watch-providers/{provider}/auth/device-code", "startWatchProviderDeviceAuth", "Start device authorization with a watch provider."), grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderDeviceAuthOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -379,17 +391,31 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		return &WatchProviderDeviceAuthOutput{Body: WatchProviderDeviceAuth{ID(s.ID), s.Provider, s.UserCode, s.VerificationURL, s.IntervalSeconds, NewInstant(s.ExpiresAt)}}, nil
 	})
-	Register(reg, op(http.MethodPost, "/watch-providers/{provider}/auth/poll", "pollWatchProviderDeviceAuth", "Poll device authorization. Concurrent polls are not durably coalesced."), func(ctx context.Context, in *WatchProviderPollInput) (*WatchProviderConnectionOutput, error) {
+	poll := op(http.MethodPost, "/watch-providers/{provider}/auth/poll", "pollWatchProviderDeviceAuth", "Poll device authorization. Concurrent polls are not durably coalesced.")
+	poll.Description = "Refusals, by problem type: 409 conflict (the person has not approved the code yet); 410 device_login_expired (the code expired, or was already used and the connection no longer exists); 403 not_permitted (the person declined it on the provider's site). Polling a session that already completed answers the connection again, so retrying after a lost answer is safe."
+	poll.Errors = append(poll.Errors, http.StatusGone)
+	Register(reg, withOrigins(poll, grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderPollInput) (*WatchProviderConnectionOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if _, err = providers.PollDeviceAuth(ctx, u, p, in.Provider, in.Body.AuthSessionID); err != nil {
+			if errors.Is(err, watchsync.ErrAuthSessionCompleted) {
+				// A retry after a lost success answer: report the connection
+				// that poll created rather than fail.
+				out, connErr := connection(ctx, u, p, in.Provider)
+				if connErr != nil {
+					return nil, connErr
+				}
+				if out.Body.Connected {
+					return out, nil
+				}
+			}
 			return nil, watchProviderProblem(err)
 		}
 		return connection(ctx, u, p, in.Provider)
 	})
-	Register(reg, op(http.MethodPost, "/watch-providers/{provider}/auth/api-key", "connectWatchProviderAPIKey", "Connect a watch provider with a supplied API key."), func(ctx context.Context, in *WatchProviderAPIKeyInput) (*WatchProviderConnectionOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/watch-providers/{provider}/auth/api-key", "connectWatchProviderAPIKey", "Connect a watch provider with a supplied API key."), grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderAPIKeyInput) (*WatchProviderConnectionOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -401,7 +427,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 	})
 	sync := op(http.MethodPost, "/watch-providers/{provider}/sync", "triggerWatchProviderSync", "Request a manual sync, subject to the provider cooldown.")
 	sync.DefaultStatus = http.StatusAccepted
-	Register(reg, sync, func(ctx context.Context, in *WatchProviderInput) (*WatchProviderSyncOutput, error) {
+	Register(reg, withOrigins(sync, grantedRefusedLeaves), func(ctx context.Context, in *WatchProviderInput) (*WatchProviderSyncOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -415,7 +441,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		out.Body.RetryAfterSeconds = result.RetryAfterSeconds
 		return out, nil
 	})
-	Register(reg, op(http.MethodGet, "/watch-providers/{provider}/sync-runs", "listWatchProviderSyncRuns", "List a bounded window of the profile's recent sync runs."), func(ctx context.Context, in *WatchProviderRunsInput) (*WatchProviderRunsOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/watch-providers/{provider}/sync-runs", "listWatchProviderSyncRuns", "List a bounded window of the profile's recent sync runs."), grantedRefusedExternalReads), func(ctx context.Context, in *WatchProviderRunsInput) (*WatchProviderRunsOutput, error) {
 		u, p, err := scope(ctx)
 		if err != nil {
 			return nil, err
@@ -441,7 +467,15 @@ func lifecycleViewer(ctx context.Context) (mediarequests.Viewer, *Problem) {
 	if err != nil {
 		return mediarequests.Viewer{}, serviceProblem(err)
 	}
-	return mediarequests.Viewer{UserID: claimsFrom(ctx).UserID, ProfileID: profileFrom(ctx), IsAdmin: isAdmin}, nil
+	claims := claimsFrom(ctx)
+	viewer := mediarequests.Viewer{UserID: claims.UserID, ProfileID: strings.TrimSpace(profileFrom(ctx)), IsAdmin: isAdmin}
+	if claims.IsGrantedApp() {
+		if claims.GrantedAppKeyID == "" {
+			return mediarequests.Viewer{}, NewProblem(TypePermissionDenied, handlers.SessionNotAllowedDetail)
+		}
+		viewer.GrantedAppKeyID, viewer.GrantedAppName = claims.GrantedAppKeyID, claims.GrantedAppName
+	}
+	return viewer, nil
 }
 func watchProviderProblem(err error) *Problem {
 	if errors.Is(err, watchsync.ErrSettingsCleanupUnavailable) {
@@ -457,8 +491,19 @@ func watchProviderProblem(err error) *Problem {
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, watchsync.ErrConnectionNotFound) || errors.Is(err, watchsync.ErrAuthSessionMismatch) {
 		return NewProblem(TypeNotFound, "Watch-provider connection or authorization session not found.")
 	}
-	if errors.Is(err, watchsync.ErrAuthSessionCompleted) || errors.Is(err, watchsync.ErrAuthSessionExpired) || watchsync.IsDeviceAuthPending(err) {
-		return NewProblem(TypeConflict, err.Error())
+	// Each device-authorization outcome has its own type, so a client can
+	// say what to do next in the viewer's language.
+	if watchsync.IsDeviceAuthPending(err) {
+		return NewProblem(TypeConflict, "Authorization isn't finished yet. Approve the code on the watch provider's site, then try again.")
+	}
+	if errors.Is(err, watchsync.ErrAuthSessionExpired) {
+		return NewProblem(TypeDeviceLoginExpired, "The authorization code expired. Start connecting again.")
+	}
+	if errors.Is(err, watchsync.ErrAuthSessionCompleted) {
+		return NewProblem(TypeDeviceLoginExpired, "This authorization code was already used. Start connecting again.")
+	}
+	if errors.Is(err, watchsync.ErrDeviceAuthDenied) {
+		return NewProblem(TypeNotPermitted, "The authorization was declined on the watch provider's site.")
 	}
 	if _, ok := errors.AsType[watchsync.ProviderCapabilityError](err); ok {
 		return NewProblem(TypeCapabilityUnsupported, "The watch provider does not support this operation.")
@@ -700,5 +745,3 @@ func watchProviderConnectionSettingsOf(settings []watchsync.ConnectionSetting) [
 	}
 	return out
 }
-
-var requestLifecycleOperationIDs = []string{"getRequestStatus", "cancelRequest", "listWatchProviders", opGetWatchProviderConnection, opGetWatchProviderSettings, opUpdateWatchProviderConnection, "deleteWatchProviderConnection", "startWatchProviderDeviceAuth", "pollWatchProviderDeviceAuth", "connectWatchProviderAPIKey", "triggerWatchProviderSync", "listWatchProviderSyncRuns"}

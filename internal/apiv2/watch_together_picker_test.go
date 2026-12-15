@@ -1,13 +1,14 @@
 package apiv2
 
 import (
+	"bytes"
 	"context"
-	"net/http"
-	"strings"
+	"encoding/json"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/watchtogether"
 )
 
@@ -43,41 +44,28 @@ func (f *fakePicker) RoomPicker(_ context.Context, room string, user int, profil
 	}, nil
 }
 
-func TestWatchTogetherPicker(t *testing.T) {
-	f := new(fakePicker)
-	deps := pilotDeps(nil, nil)
-	deps.WatchTogetherPicker = f
-	deps.CatalogAccess = &fakeCatalog{}
-	h := NewHandler(deps)
-	path := Prefix + "/watch-together/rooms/room/picker"
-	requireProblem(t, do(t, h, http.MethodGet, path, "", nil), TypeAuthenticationRequired)
-	requireProblem(t, do(t, h, http.MethodGet, path, "", profileOwner()), TypePermissionDenied)
-	if f.calls != 0 {
-		t.Fatal("dispatched without proof")
+// Shared progress is the caller's private bookmark. It must not recreate the
+// previous room's roster or use a member's solo progress as a fallback.
+func TestWatchTogetherHistoryHasExactEpisodeAndNoPriorRoster(t *testing.T) {
+	position := 72.5
+	rows := watchTogetherPickerEntriesOf([]watchtogether.PickerViewEntry{{
+		Item: &catalogpkg.ItemDetail{
+			ContentID: "episode-2", Type: "episode", SeriesID: "series-1", Title: "Second",
+			SeasonNumber: new(1), EpisodeNumber: new(2),
+		},
+		ResumePositionSeconds: &position,
+		DurationSeconds:       new(240.0),
+	}}, ratingsources.Selection{})
+	encoded, err := json.Marshal(WatchTogetherPicker{SharedHistory: &rows})
+	if err != nil {
+		t.Fatal(err)
 	}
-	proof := with(profileOwner(), "X-Room-Token", "room-proof")
-	rec := do(t, h, http.MethodGet, path, "", proof)
-	out := rec.Body.String()
-	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || f.room != "room" || f.user != 1 || f.profile != "p-owner" || f.filter.UserID != 1 {
-		t.Fatalf("%d %s %+v", rec.Code, out, f)
-	}
-	for _, want := range []string{`"content_id":"severance"`, `"title":"Severance"`, `"display_name":"Owner"`, `"position_seconds":600`, `"next_up":{"content_id":"sev-s2e4"`, `"member_count":2`, `"content_id":"arrival"`} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %s in %s", want, out)
+	for _, field := range []string{
+		`"shared_history":[{`, `"content_id":"episode-2"`, `"series_id":"series-1"`,
+		`"resume_position_seconds":72.5`, `"duration_seconds":240`, `"members":[]`,
+	} {
+		if !bytes.Contains(encoded, []byte(field)) {
+			t.Fatalf("missing %s in %s", field, encoded)
 		}
 	}
-	if strings.Count(out, `"item":{`) != 2 {
-		t.Fatalf("an entry without a visible item leaked: %s", out)
-	}
-	for _, tc := range []struct {
-		err    error
-		status int
-	}{{watchtogether.ErrRoomNotFound, 404}, {watchtogether.ErrRoomClosed, 409}} {
-		f.err = tc.err
-		if rec := do(t, h, http.MethodGet, path, "", proof); rec.Code != tc.status {
-			t.Fatalf("%v: %d %s", tc.err, rec.Code, rec.Body.String())
-		}
-	}
-	deps.WatchTogetherPicker = nil
-	requireProblem(t, do(t, NewHandler(deps), http.MethodGet, path, "", proof), TypeDependencyUnavailable)
 }

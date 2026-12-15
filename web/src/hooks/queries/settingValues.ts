@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isProfileRequestContextCurrent, type ProfileRequestContextSnapshot } from "@/api/client";
 import { v2, V2ProblemError, type V2Query, type V2Result } from "@/api/v2/request";
 import type { paths } from "@/api/v2/schema";
-import { useOptionalAuth } from "@/hooks/useAuth";
 import { storage } from "@/utils/storage";
 import {
   SETTING_DEFINITIONS,
@@ -12,8 +11,10 @@ import {
   type SettingKey,
 } from "@/lib/settingsContract";
 import { useEventChannel } from "@/components/realtimeEventsContext";
+import { useOptionalAuth } from "@/hooks/useAuth";
 import type { ShortcutTarget } from "@/lib/uiCustomization";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
+import { invalidateAdminDeviceOverrideCounts } from "./admin/userKeys";
 import { deviceKeys, libraryKeys, sectionKeys, settingsKeys } from "./keys";
 import { refreshLocalizedMediaQueries } from "./mediaSurfaceRefresh";
 import { refusedOffline, settingWriteOptions } from "./settingWriteOffline";
@@ -144,33 +145,6 @@ function activeProfileId() {
 }
 
 /**
- * Whether a read resolves in the app's default context: the signed-in profile,
- * this browser's device, and no library/series content context.
- *
- * Reads in this context all share one broad cache entry (`*` for the keys
- * component) and one request. The shell mounts many small settings hooks — the
- * theme, date/time, customization, overlay, seek and playback preferences — and
- * each used to ask the effective endpoint for its own handful of keys, so a
- * single page load fanned out into a dozen near-identical GETs. One batch for
- * all remote keys in the default context costs one request and serves every one
- * of them; each hook still selects only its own keys from the map.
- *
- * A named device, a named profile, or a content context resolves a genuinely
- * different answer, so it keeps its own keyed entry and its own request.
- */
-function usesDefaultResolveContext(options?: {
-  libraryIds?: readonly number[];
-  seriesIds?: readonly string[];
-  deviceId?: string;
-  profileId?: string;
-}) {
-  const { libraryIds, seriesIds, deviceId, profileId } = options ?? {};
-  if (libraryIds?.length || seriesIds?.length) return false;
-  if (deviceId) return false;
-  return (profileId ?? activeProfileId()) === activeProfileId();
-}
-
-/**
  * The cache key one useEffectiveSettings call resolves under. Exported so a
  * store that layers optimistic updates on top of an effective read (sidebar
  * pins) can target the exact entry that read populated.
@@ -183,12 +157,6 @@ export function effectiveSettingsQueryKey(options?: {
   profileId?: string;
 }) {
   const { keys, libraryIds, seriesIds, deviceId, profileId } = options ?? {};
-  const defaultContext = usesDefaultResolveContext({
-    libraryIds,
-    seriesIds,
-    deviceId,
-    profileId,
-  });
   return [
     ...settingsKeys.all,
     "values",
@@ -199,10 +167,7 @@ export function effectiveSettingsQueryKey(options?: {
     // serve one device's settings as another's.
     profileId ?? activeProfileId(),
     deviceId ?? "",
-    // The default context ignores the caller's subset: every such read shares
-    // the all-keys entry. A content or named-identity read keeps its keys so a
-    // series view and a device screen cannot collide.
-    !defaultContext && keys ? [...keys].sort().join(",") : "*",
+    keys ? [...keys].sort().join(",") : "*",
     libraryIds ? [...libraryIds].sort().join(",") : "",
     seriesIds ? [...seriesIds].sort().join(",") : "",
   ] as const;
@@ -214,10 +179,7 @@ export function effectiveSettingsQueryKey(options?: {
  *
  * Batched on purpose: a settings screen wants every key at once and a series
  * view wants several keys for one series, and the server answers either in one
- * read. Every read in the default profile/device context omits `keys` and asks
- * for the whole remote set, so all shell and home consumers share one cache
- * entry and one request; each still selects only its own keys from the map.
- * Passing no keys returns every remote setting.
+ * read. Passing no keys returns every remote setting.
  */
 export function useEffectiveSettings(options?: {
   keys?: readonly SettingKey[];
@@ -234,37 +196,21 @@ export function useEffectiveSettings(options?: {
   const seriesIds = options?.seriesIds;
   const deviceId = options?.deviceId;
   const profileId = options?.profileId;
-  // Effective settings are an authenticated read (see useProfiles): wait for
-  // the auth provider to finish restoring a stored session so the first
-  // request already carries a token rather than answering 401 pre-bootstrap.
-  const auth = useOptionalAuth();
-  const authReady = auth === null || (!auth.loading && !auth.setupLoading && auth.user !== null);
-  // Mirror the key's context decision in the request: a default-context read
-  // asks for every key, which is what the shared entry holds. A keyed context
-  // still names its keys.
-  const defaultContext = usesDefaultResolveContext({
-    libraryIds,
-    seriesIds,
-    deviceId,
-    profileId,
-  });
-
   // The server answers this read only for the profile the request acts as
-  // (X-Profile-Id), so it also waits until one is chosen: right after sign-in
-  // the sole-profile bootstrap or "Who's watching?" picks it a moment later.
+  // (X-Profile-Id), so it waits until one is chosen: right after sign-in the
+  // sole-profile bootstrap or "Who's watching?" picks it a moment later.
+  // Subscribing to the auth context re-renders every reader when that happens;
+  // the header itself comes from storage, so the gate reads the same source.
+  useOptionalAuth();
   const hasActiveProfile = activeProfileId() !== null;
 
   return useQuery({
     queryKey: effectiveSettingsQueryKey({ keys, libraryIds, seriesIds, deviceId, profileId }),
-    queryFn: () => {
-      // A default-context read shares the all-keys cache entry, so it asks for
-      // the whole remote set rather than the caller's subset.
-      if (defaultContext || !keys?.length) {
-        return fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId });
-      }
-      return loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId });
-    },
-    enabled: (options?.enabled ?? true) && authReady && hasActiveProfile,
+    queryFn: () =>
+      keys?.length
+        ? loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId })
+        : fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId }),
+    enabled: hasActiveProfile && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   });
 }
@@ -586,20 +532,42 @@ function refreshForSettingChange(queryClient: ReturnType<typeof useQueryClient>,
  */
 const ADMIN_DEFAULT_SETTLE_MS = 11_000;
 
+/**
+ * How long to gather device-level change events before refreshing the device
+ * lists once. A device reset sends one event per cleared key, all at once, and
+ * each Admin › Devices read walks every account's store; refreshing per event
+ * would start one such read per key.
+ */
+const DEVICE_COUNT_SETTLE_MS = 250;
+
 /** Refreshes the reads a setting write changes, as useSetSettingValue does. */
 export function invalidateSettingValueQueries(
   queryClient: ReturnType<typeof useQueryClient>,
   identity: SettingIdentity,
   key: SettingKey,
 ) {
-  const invalidations: Promise<unknown>[] = [refreshForSettingChange(queryClient, key)];
-  // A device-scoped write changes that device's "how many things differ"
-  // count, which the device list shows. Without this the badge stays stale
-  // until the list's own staleTime expires.
-  if (identity.scope === "profile_device") {
-    invalidations.push(queryClient.invalidateQueries({ queryKey: deviceKeys.all }));
-  }
-  return Promise.all(invalidations).then(() => undefined);
+  return Promise.all([
+    refreshForSettingChange(queryClient, key),
+    refreshDeviceCountsForScope(queryClient, identity.scope),
+  ]).then(() => undefined);
+}
+
+/**
+ * A device-scoped change alters that device's "how many things differ" count,
+ * which the device list shows, and its override count, which an admin's device
+ * lists show. Without this the badges stay stale until the lists' own
+ * staleTime expires. Used for this tab's writes and for the change events other
+ * tabs and devices cause.
+ */
+function refreshDeviceCountsForScope(
+  queryClient: ReturnType<typeof useQueryClient>,
+  scope: SettingScope | "default" | undefined,
+) {
+  if (scope !== "profile_device") return Promise.resolve();
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: deviceKeys.all }),
+    invalidateAdminDeviceOverrideCounts(queryClient),
+  ]).then(() => undefined);
 }
 
 /** Write one value at one scope. */
@@ -785,15 +753,9 @@ export function settingsCapabilitiesSupportAtomicShortcuts(
 }
 
 export function useSettingsCapabilities(options?: { enabled?: boolean }) {
-  // Capabilities are an authenticated read that shell-level components
-  // subscribe to before the auth provider finishes restoring a stored session
-  // (see useProfiles). Wait for auth to settle so the first request already
-  // carries a token instead of answering 401 and refetching after bootstrap.
-  const auth = useOptionalAuth();
-  const authReady = auth === null || (!auth.loading && !auth.setupLoading && auth.user !== null);
   return useQuery({
     queryKey: [...settingsKeys.all, "capabilities"] as const,
-    enabled: (options?.enabled ?? true) && authReady,
+    enabled: options?.enabled ?? true,
     queryFn: async (): Promise<SettingsCapabilities> => {
       const capabilities = await v2("GET /api/v2/settings/contract/capabilities");
       // The server's flag describes the v1 header. Report replay only when
@@ -826,18 +788,21 @@ interface UserSettingsChangedPayload {
  * queries stale and let react-query refetch the ones a mounted screen is
  * actually reading. Nothing is written into the cache from the socket.
  *
- * A burst (a settings screen saving several keys, or a profile sync writing a
- * batch) costs one refetch, not one per event: invalidateQueries only marks
- * the entries stale and react-query coalesces the resulting fetches per key.
+ * In a burst (a settings screen saving several keys, a profile sync writing a
+ * batch, a device reset) each event restarts the mounted value reads, which
+ * read one profile and are cheap. The device lists, which can read every
+ * account, refresh once per burst instead (DEVICE_COUNT_SETTLE_MS).
  */
 export function useSettingValuesRealtime() {
   const qc = useQueryClient();
   const settleTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const deviceRefreshPending = useRef(false);
   useEffect(() => {
     const timers = settleTimers.current;
     return () => {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      deviceRefreshPending.current = false;
     };
   }, []);
 
@@ -856,6 +821,15 @@ export function useSettingValuesRealtime() {
 
         const key = event.data?.key;
         void refreshForSettingChange(qc, key);
+        if (event.data?.scope === "profile_device" && !deviceRefreshPending.current) {
+          deviceRefreshPending.current = true;
+          const timer = setTimeout(() => {
+            settleTimers.current.delete(timer);
+            deviceRefreshPending.current = false;
+            void refreshDeviceCountsForScope(qc, "profile_device");
+          }, DEVICE_COUNT_SETTLE_MS);
+          settleTimers.current.add(timer);
+        }
         if (event.data?.scope === "default") {
           const timer = setTimeout(() => {
             settleTimers.current.delete(timer);

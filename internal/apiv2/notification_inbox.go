@@ -29,6 +29,7 @@ type NotificationInboxService interface {
 	ListNotifiedSeries(context.Context, int, string) ([]notifications.NotifiedSeries, error)
 	MuteNotificationSeries(context.Context, int, string, string) error
 	UnmuteNotificationSeries(context.Context, int, string, string) error
+	SetNotificationSeriesMuted(context.Context, int, string, []string, bool) (map[string]notifications.SeriesMuteOutcome, error)
 }
 
 // NotificationItem preserves event-specific reason data while normalizing IDs
@@ -55,7 +56,7 @@ type NotificationItem struct {
 // NotificationReasonFlags is a delivery's event-specific reason data: the
 // stored reason_flags object, carried as written. Its keys depend on the
 // delivery type, so the contract declares only an object.
-type NotificationReasonFlags []byte //nolint:recvcheck // encoding/json requires a value MarshalJSON and a pointer UnmarshalJSON.
+type NotificationReasonFlags []byte
 
 func (v NotificationReasonFlags) MarshalJSON() ([]byte, error) {
 	if len(v) == 0 {
@@ -146,11 +147,8 @@ func notificationPreferencesOf(p notifications.Preferences) NotificationPreferen
 
 type NotificationPreferencesOutput struct{ Body NotificationPreferences }
 type NotificationPreferencesPatch struct {
-	Enabled                *bool `json:"enabled,omitempty"`
-	NotifyFavorites        *bool `json:"notify_favorites,omitempty"`
-	NotifyWatchlist        *bool `json:"notify_watchlist,omitempty"`
-	NotifyContinueWatching *bool `json:"notify_continue_watching,omitempty"`
-	NotifyNextUp           *bool `json:"notify_next_up,omitempty"`
+	Enabled      *bool `json:"enabled,omitempty"`
+	NotifyNextUp *bool `json:"notify_next_up,omitempty"`
 }
 type NotificationPreferencesInput struct {
 	RawBody []byte
@@ -202,7 +200,7 @@ type NotificationPushDisplayOutput struct{ Body NotificationPushDisplay }
 func registerNotificationInbox(reg *Registry) {
 	display := notificationOperation(http.MethodGet, "/push/apple/display/{delivery_id}", notificationApplePushDisplayOperation)
 	display.Summary = "Read compact display metadata for an Apple push notification."
-	Register(reg, display, func(ctx context.Context, in *NotificationPushDisplayInput) (*NotificationPushDisplayOutput, error) {
+	Register(reg, withOrigins(display, grantedInbox), func(ctx context.Context, in *NotificationPushDisplayInput) (*NotificationPushDisplayOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -214,7 +212,7 @@ func registerNotificationInbox(reg *Registry) {
 		return &NotificationPushDisplayOutput{Body: NotificationPushDisplay{DeliveryID: ID(view.DeliveryID), Title: view.Title, Body: view.Body, ThreadID: view.ThreadID, Category: view.Category, URL: view.URL}}, nil
 	})
 	cursors := NewCursors(reg.deps.CursorSecret)
-	Register(reg, notificationOperation(http.MethodGet, "/capabilities", "getNotificationCapabilities"), func(ctx context.Context, _ *CapabilityInput) (*NotificationCapabilitiesOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "/capabilities", "getNotificationCapabilities"), grantedCapability), func(ctx context.Context, _ *CapabilityInput) (*NotificationCapabilitiesOutput, error) {
 		svc := reg.deps.NotificationInbox
 		if svc == nil {
 			body := notificationCapabilitiesOf(handlers.NotificationCapabilitiesView{})
@@ -224,9 +222,14 @@ func registerNotificationInbox(reg *Registry) {
 		body := notificationCapabilitiesOf(svc.NotificationCapabilities(ctx))
 		body.Series.Available = reg.deps.PersonalLists != nil
 		body.Series.Mute = body.Series.Available
+		body.Series.BulkMute = body.Series.Available
+		if destinations := reg.deps.NotificationPluginDestinations; destinations != nil && destinations.Available() {
+			kinds, err := destinations.Channels(ctx)
+			body.PluginDestinations = NotificationPluginDestinationCapability{Available: err == nil && len(kinds) > 0, MaxPerProfile: notifications.PluginDestinationMaxPerProfile}
+		}
 		return &NotificationCapabilitiesOutput{Body: body}, nil
 	})
-	Register(reg, notificationOperation(http.MethodGet, "", "listNotifications"), func(ctx context.Context, in *NotificationListInput) (*NotificationListOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "", "listNotifications"), grantedInbox), func(ctx context.Context, in *NotificationListInput) (*NotificationListOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -265,7 +268,7 @@ func registerNotificationInbox(reg *Registry) {
 		out.Body.ReadCutoff = cutoff
 		return out, nil
 	})
-	Register(reg, notificationOperation(http.MethodGet, "/sync", "syncNotifications"), func(ctx context.Context, in *NotificationSyncInput) (*NotificationSyncOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "/sync", "syncNotifications"), grantedInbox), func(ctx context.Context, in *NotificationSyncInput) (*NotificationSyncOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -309,7 +312,7 @@ func registerNotificationInbox(reg *Registry) {
 		out.Body.InitialSnapshot = since == nil
 		return out, nil
 	})
-	Register(reg, notificationOperation(http.MethodGet, "/unread-count", "getNotificationUnreadCount"), func(ctx context.Context, _ *struct{}) (*NotificationCountOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "/unread-count", "getNotificationUnreadCount"), grantedInbox), func(ctx context.Context, _ *struct{}) (*NotificationCountOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -322,7 +325,7 @@ func registerNotificationInbox(reg *Registry) {
 		out.Body.Count = count
 		return out, nil
 	})
-	Register(reg, notificationOperation(http.MethodGet, "/{id}", "getNotification"), func(ctx context.Context, in *NotificationItemInput) (*NotificationItemOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "/{id}", "getNotification"), grantedInbox), func(ctx context.Context, in *NotificationItemInput) (*NotificationItemOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -335,7 +338,7 @@ func registerNotificationInbox(reg *Registry) {
 	})
 	one := notificationOperation(http.MethodPost, "/{id}/read", "markNotificationRead")
 	one.DefaultStatus = 204
-	Register(reg, one, func(ctx context.Context, in *NotificationItemInput) (*struct{}, error) {
+	Register(reg, withOrigins(one, grantedInbox), func(ctx context.Context, in *NotificationItemInput) (*struct{}, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -347,7 +350,7 @@ func registerNotificationInbox(reg *Registry) {
 	})
 	all := notificationOperation(http.MethodPost, "/read-all", "markNotificationsRead")
 	all.DefaultStatus = 204
-	Register(reg, all, func(ctx context.Context, in *NotificationReadAllInput) (*struct{}, error) {
+	Register(reg, withOrigins(all, grantedInbox), func(ctx context.Context, in *NotificationReadAllInput) (*struct{}, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -361,7 +364,7 @@ func registerNotificationInbox(reg *Registry) {
 		}
 		return &struct{}{}, nil
 	})
-	Register(reg, notificationOperation(http.MethodGet, "/preferences", "getNotificationPreferences"), func(ctx context.Context, _ *struct{}) (*NotificationPreferencesOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodGet, "/preferences", "getNotificationPreferences"), grantedSettingsRead), func(ctx context.Context, _ *struct{}) (*NotificationPreferencesOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -372,7 +375,7 @@ func registerNotificationInbox(reg *Registry) {
 		}
 		return &NotificationPreferencesOutput{Body: notificationPreferencesOf(prefs)}, nil
 	})
-	Register(reg, notificationOperation(http.MethodPut, "/preferences", "updateNotificationPreferences"), func(ctx context.Context, in *NotificationPreferencesInput) (*NotificationPreferencesOutput, error) {
+	Register(reg, withOrigins(notificationOperation(http.MethodPut, "/preferences", "updateNotificationPreferences"), grantedRefusedNotifyPrefs), func(ctx context.Context, in *NotificationPreferencesInput) (*NotificationPreferencesOutput, error) {
 		svc, p := reg.notificationInbox()
 		if p != nil {
 			return nil, p
@@ -396,28 +399,32 @@ func registerNotificationInbox(reg *Registry) {
 }
 
 // Only the extension display operation admits a display token. Reuse the
-// bridge's session/profile validation and both limiter positions, including
-// the pre-auth budget protecting the long-lived token's session lookup.
-func notificationDisplayGateChain(deps Dependencies) ([]func(http.Handler) http.Handler, string) {
+// bridge's session/profile validation and charge each request to the limiter
+// once: the display-token path before the long-lived token's session lookup,
+// the access-token path after RequireAuth. A credential that does not validate
+// is refused before any limiter, as on every other authenticated operation.
+func notificationDisplayGateChain(deps Dependencies, origins OriginDecisions) ([]func(http.Handler) http.Handler, string) {
 	if deps.Auth == nil {
 		return nil, "auth"
 	}
 	if deps.ViewerAccess == nil {
 		return nil, "viewer access"
 	}
-	postAuth := func(next http.Handler) http.Handler {
-		h := deps.ViewerAccess.RequireViewerAccess(apimw.RequireProfile(next))
+	viewer := func(next http.Handler) http.Handler {
+		return deps.ViewerAccess.RequireViewerAccess(apimw.RequireProfile(next))
+	}
+	limited := func(next http.Handler) http.Handler {
+		h := viewer(next)
 		if deps.RateLimit != nil {
 			h = deps.RateLimit(h)
 		}
 		return h
 	}
-	fallback := func(next http.Handler) http.Handler { return deps.Auth.RequireAuth(postAuth(next)) }
-	chain := make([]func(http.Handler) http.Handler, 0, 2)
-	if deps.RateLimit != nil {
-		chain = append(chain, deps.RateLimit)
-	}
-	return append(chain, deps.Auth.RequireApplePushDisplayAuth(fallback, deps.RateLimit, postAuth)), ""
+	// A login session's bearer is judged by the operation's origin
+	// decisions as on every other route; the display token is not a login
+	// session and carries no session kind.
+	fallback := func(next http.Handler) http.Handler { return deps.Auth.RequireAuth(originGate(origins)(limited(next))) }
+	return []func(http.Handler) http.Handler{deps.Auth.RequireApplePushDisplayAuth(fallback, deps.RateLimit, viewer)}, ""
 }
 
 // NotificationCapabilities is the v2 projection of configured notification channels.
@@ -431,6 +438,9 @@ type NotificationCapabilities struct {
 	Email       NotificationAccountChannelCapability `json:"email"`
 	Discord     NotificationAccountChannelCapability `json:"discord"`
 	Series      NotificationSeriesCapability         `json:"series"`
+	// PluginDestinations is filled from the plugin destination seam, not
+	// the shared bridge view, so the frozen v1 capability stays unchanged.
+	PluginDestinations NotificationPluginDestinationCapability `json:"plugin_destinations"`
 }
 
 // NotificationSeriesCapability reports listNotificationSeries and the series
@@ -438,6 +448,7 @@ type NotificationCapabilities struct {
 type NotificationSeriesCapability struct {
 	Available bool `json:"available" doc:"GET /notifications/series lists the series whose new episodes can notify the profile"`
 	Mute      bool `json:"mute" doc:"PUT and DELETE /notifications/series/{series_id}/mute mute and unmute one series, and list entries carry muted"`
+	BulkMute  bool `json:"bulk_mute" doc:"POST /notifications/series/mute and /notifications/series/unmute mute and unmute many series at once, and GET /notifications/series accepts status=muted"`
 }
 type NotificationInAppCapability struct {
 	Enabled bool `json:"enabled"`
@@ -475,5 +486,5 @@ func notificationCapabilitiesOf(v handlers.NotificationCapabilitiesView) Notific
 	}
 }
 func (c NotificationCapabilities) capabilityState() string {
-	return enabledCapabilityState(c.InApp.Enabled || c.ApplePush.Available || c.AndroidPush.Available || c.WebPush.Available || c.Webhooks.Available || c.Email.Available || c.Discord.Available)
+	return enabledCapabilityState(c.InApp.Enabled || c.ApplePush.Available || c.AndroidPush.Available || c.WebPush.Available || c.Webhooks.Available || c.Email.Available || c.Discord.Available || c.PluginDestinations.Available)
 }

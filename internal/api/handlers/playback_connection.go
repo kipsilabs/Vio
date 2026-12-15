@@ -30,7 +30,7 @@ func connectionDeviceV3(header string) string {
 
 func (h *PlaybackHandler) PlaybackConnection(ctx context.Context, device string, reset bool) (connectionstore.State, error) {
 	device = connectionDeviceV3(device)
-	key, label := connectionstore.Key(ctx, h.JWTSecret)
+	key, label := connectionstore.Key(ctx, h.JWTSecret, connectionstore.ClassRegular, "")
 	state := connectionstore.State{Connection: label}
 	if reset {
 		return state, h.Connections.Clear(ctx, apimw.GetUserID(ctx), device, key)
@@ -41,9 +41,11 @@ func (h *PlaybackHandler) PlaybackConnection(ctx context.Context, device string,
 	}
 	state.Probe, state.PlaybackSample, state.LearnedLimit = c.Probe, c.PlaybackSample, c.LearnedLimit
 	// Both readings are returned for display whatever their age; only those
-	// within the reading lifetime count toward the budget.
+	// within the reading lifetime count toward the budget and retest schedule.
+	settings := h.playbackConfig()
 	probe, sample := h.currentReadings(state.Probe, state.PlaybackSample)
 	state.AutoBudgetKbps = connectionstore.Budget(probe, sample, state.LearnedLimit, requestBitrateCapV3(ctx))
+	state.RetestAfter = connectionstore.RetestAfter(probe, state.LearnedLimit, h.bandwidthProbeTargetKbps(ctx), !settings.AutomaticBandwidthProbeOff)
 	return state, nil
 }
 
@@ -66,22 +68,46 @@ func (h *PlaybackHandler) currentReadings(probe *connectionstore.Probe, sample *
 // a seek replay keeps the stored request. A request that ignores the learned
 // limit gets none, because a Cast start sends ignore and no estimate on
 // purpose: the sender's reading is not the receiver's link. Nothing is
-// recorded.
-func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.StartRequestV3) error {
-	if !isNativeAPIV2(r.Context()) || !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) ||
+// recorded. key is the connection the reading is read under; empty applies none.
+func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.StartRequestV3, key string) error {
+	_, _, err := h.applyConnectionReadingRow(r, req, key)
+	return err
+}
+
+// applyConnectionReadingRow is applyConnectionReading returning the fetched
+// connection row (and whether a lookup ran) so applyLearnedLimitWithRow can
+// reuse its learned limit without a second playback_connections query.
+func (h *PlaybackHandler) applyConnectionReadingRow(r *http.Request, req *playback.StartRequestV3, key string) (*connectionstore.AdminConnection, bool, error) {
+	if !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) ||
 		req.QualityPreference != playback.QualityAutoV3 || req.BandwidthEstimateKbps != nil || req.LearnedLimit == playback.LearnedLimitIgnoreV3 {
-		return nil
+		return nil, false, nil
 	}
-	key, _ := connectionstore.Key(r.Context(), h.JWTSecret)
 	device, _ := r.Context().Value(playbackConnectionDeviceContextKey{}).(string)
 	c, err := h.Connections.Connection(r.Context(), apimw.GetUserID(r.Context()), connectionDeviceV3(device), key)
-	if err != nil || c == nil {
-		return err
+	if err != nil {
+		return nil, false, err
+	}
+	if c == nil {
+		return nil, true, nil
 	}
 	if kbps := connectionstore.Reading(h.currentReadings(c.Probe, c.PlaybackSample)); kbps > 0 {
 		req.BandwidthEstimateKbps, req.BandwidthEstimateSource = &kbps, playback.BandwidthEstimateProbeV3
 	}
-	return nil
+	return c, true, nil
+}
+
+// clearKeysV3 is the connections a clear removes the limit of: record first,
+// then each clearAlso key, each once. A key that is empty or repeats an earlier
+// one is skipped, so a regular start whose two host classes share one key
+// clears it once.
+func clearKeysV3(record string, clearAlso ...string) []string {
+	var keys []string
+	for _, key := range append([]string{record}, clearAlso...) {
+		if key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // applyLearnedLimit plans Auto under the device's learned limit and returns the
@@ -91,11 +117,21 @@ func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.
 // the stored start request instead, and this function may have rewritten that
 // request's estimate to the limit, so recording it would renew the limit.
 // outputBound, called only when the request would record, says the stall it
-// reports was paced by the server's transcode rather than the link: the request
-// still plans under its estimate, but the device learns no limit from it. nil
-// means no transcode is playing.
-func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.StartRequestV3, clientSent bool, outputBound func() bool) (*playback.BandwidthLimitV3, error) {
-	if !isNativeAPIV2(r.Context()) || !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) {
+// reports was paced by the server's transcode rather than the link (see
+// transcodeOutputBoundV3): the request still plans under its estimate, but the
+// device learns no limit from it. nil means no transcode is playing.
+//
+// key is the connection the limit is read under. record is the connection a
+// clear or an observed rebuffer is written under: the connection of the plan
+// that was buffering, which a replan takes from its session. A clear also
+// removes the limit of clearAlso, the connection the plan may be served over
+// instead. An empty key or record applies or writes nothing.
+func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.StartRequestV3, clientSent bool, key, record string, outputBound func() bool, clearAlso ...string) (*playback.BandwidthLimitV3, error) {
+	return h.applyLearnedLimitWithRow(r, req, clientSent, key, record, outputBound, nil, false, clearAlso...)
+}
+
+func (h *PlaybackHandler) applyLearnedLimitWithRow(r *http.Request, req *playback.StartRequestV3, clientSent bool, key, record string, outputBound func() bool, prefetched *connectionstore.AdminConnection, hasPrefetched bool, clearAlso ...string) (*playback.BandwidthLimitV3, error) {
+	if !playback.HasFeatureV3(req.ClientFeatures, playback.FeatureBufferingQualityV1) {
 		return nil, nil
 	}
 	if observed := req.ObservedThroughputKbps; observed != nil && req.BandwidthEstimateKbps != nil && *observed < *req.BandwidthEstimateKbps {
@@ -103,7 +139,6 @@ func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.Start
 		// down from it: that throughput is what the link carried.
 		req.BandwidthEstimateKbps = new(*observed)
 	}
-	key, _ := connectionstore.Key(r.Context(), h.JWTSecret)
 	user := apimw.GetUserID(r.Context())
 	device, _ := r.Context().Value(playbackConnectionDeviceContextKey{}).(string)
 	device = connectionDeviceV3(device)
@@ -111,29 +146,46 @@ func (h *PlaybackHandler) applyLearnedLimit(r *http.Request, req *playback.Start
 		if !clientSent {
 			return nil, nil
 		}
-		return nil, h.Connections.Clear(r.Context(), user, device, key)
+		for _, cleared := range clearKeysV3(record, clearAlso...) {
+			if err := h.Connections.Clear(r.Context(), user, device, cleared); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
 	}
 	if req.LearnedLimit == playback.LearnedLimitIgnoreV3 {
 		return nil, nil
 	}
+	wrote := false
 	if clientSent && req.BandwidthEstimateSource == playback.BandwidthEstimateObservedRebufferV3 && req.BandwidthEstimateKbps != nil && req.QualityPreference == playback.QualityAutoV3 {
 		switch {
-		case device == "" || key == "":
+		case device == "" || record == "":
 			// Observe stores nothing without a device and a connection, so
 			// the replan need not wait on a node to ask.
 		case outputBound != nil && outputBound():
 			slog.InfoContext(r.Context(), "learned limit not recorded: the server paced playback, or whether it did is unknown", "component", "playback",
 				"estimate_kbps", *req.BandwidthEstimateKbps)
 		default:
-			if err := h.Connections.Observe(r.Context(), user, device, key, *req.BandwidthEstimateKbps); err != nil {
+			if err := h.Connections.Observe(r.Context(), user, device, record, *req.BandwidthEstimateKbps); err != nil {
 				return nil, err
 			}
+			wrote = true
 		}
 	}
 	if req.QualityPreference != playback.QualityAutoV3 {
 		return nil, nil
 	}
-	limit, err := h.Connections.Get(r.Context(), user, device, key)
+	var (
+		limit *connectionstore.Limit
+		err   error
+	)
+	if hasPrefetched && !wrote {
+		if prefetched != nil {
+			limit = prefetched.LearnedLimit
+		}
+	} else {
+		limit, err = h.Connections.Get(r.Context(), user, device, key)
+	}
 	if err != nil || limit == nil {
 		return nil, err
 	}
@@ -234,30 +286,7 @@ func withoutObservedEstimateV3(req playback.StartRequestV3) playback.StartReques
 	return req
 }
 
-// An Auto budget, whatever set it (a speed test, the connection's reading, a
-// viewer's bitrate cap, a stall, or a learned limit), first tries a lower
-// original of the same edition: it costs the server nothing and keeps its
-// picture. Of the versions within the budget it tries those that keep the
-// source's dynamic range first, so an HDR source stays HDR when a lower HDR
-// version plays as it is, then the highest bitrate. Candidate planning proves
-// that the client can copy the video, including HDR, audio and subtitle
-// constraints; a matching bitrate alone is insufficient.
-func (h *PlaybackHandler) lowerBufferedVersion(r *http.Request, req playback.StartRequestV3, base *models.MediaFile, audio int, settings playback.PlannerSettingsV3) (*models.MediaFile, playback.StartRequestV3, int) {
-	return h.lowerBufferedVersionForIntent(r, req, base, audio, settings, nil)
-}
-
-// lowerBufferedVersionForIntent is lowerBufferedVersion for a replan with the
-// attempt's desired tracks: a candidate gets the viewer's chosen audio and
-// subtitle, not a remap of what base happens to be playing.
-//
-// An explicit version pick keeps its own row: a bandwidth estimate may lower
-// the encode of the file the viewer chose, but moving them to a different
-// resolution is the same silent substitution the alternate-version hunt is not
-// allowed to make for a pick. Auto quality on an auto file keeps the swap.
-func (h *PlaybackHandler) lowerBufferedVersionForIntent(r *http.Request, req playback.StartRequestV3, base *models.MediaFile, audio int, settings playback.PlannerSettingsV3, desired *playback.DesiredTracksV3) (*models.MediaFile, playback.StartRequestV3, int) {
-	if req.QualityPreference != playback.QualityAutoV3 || req.BandwidthEstimateKbps == nil || !startAllowsAlternateFileV3(req) {
-		return base, req, audio
-	}
+func bufferedVersionBudgetV3(req playback.StartRequestV3) int {
 	var budget int
 	if req.BandwidthEstimateKbps != nil {
 		budget = playback.StreamBudgetKbpsV3(*req.BandwidthEstimateKbps)
@@ -267,6 +296,26 @@ func (h *PlaybackHandler) lowerBufferedVersionForIntent(r *http.Request, req pla
 			budget = *req.BandwidthCapKbps
 		}
 	}
+	return budget
+}
+
+// An Auto budget, whatever set it (a speed test, the connection's reading, a
+// viewer's bitrate cap, a stall, or a learned limit), first tries a lower
+// original of the same edition: it costs the server nothing and keeps its
+// picture. Of the versions within the budget it tries those that keep the
+// source's dynamic range first, so an HDR source stays HDR when a lower HDR
+// version plays as it is, then the highest bitrate. Candidate planning proves
+// that the client can copy the video, including HDR, audio and subtitle
+// constraints; a matching bitrate alone is insufficient.
+// The mounted file supplies the bitrate and track context. The requested
+// edition anchors discovery when playback is already on an alias. Carry an
+// audio refusal into the ordinary fallback search in the same pass.
+func (h *PlaybackHandler) lowerBufferedVersion(r *http.Request, req playback.StartRequestV3, base, edition *models.MediaFile, audio int, p *planningV3) (*models.MediaFile, playback.StartRequestV3, int) {
+	p.audioLanguage = ""
+	if req.QualityPreference != playback.QualityAutoV3 || !req.AllowsAlternateVersions() {
+		return base, req, audio
+	}
+	budget := bufferedVersionBudgetV3(req)
 	if budget <= 0 {
 		return base, req, audio
 	}
@@ -279,8 +328,12 @@ func (h *PlaybackHandler) lowerBufferedVersionForIntent(r *http.Request, req pla
 		return base, req, audio
 	}
 	filter := requestAccessFilter(r)
-	alternates, err := h.findAlternateFiles(r.Context(), base, filter)
+	alternates, err := h.findAlternateFiles(r.Context(), edition, filter)
 	if err != nil {
+		return base, req, audio
+	}
+	if edition.ID != base.ID && !slices.ContainsFunc(alternates, func(candidate *models.MediaFile) bool { return candidate.ID == base.ID }) {
+		// The mounted alias no longer shares the requested timeline.
 		return base, req, audio
 	}
 	type fittingVersion struct {
@@ -312,14 +365,25 @@ func (h *PlaybackHandler) lowerBufferedVersionForIntent(r *http.Request, req pla
 	})
 	for _, version := range fitting {
 		candidate := version.file
-		next, nextAudio, ok := h.bufferedCandidateTracksV3(r, req, base, candidate, audio, desired)
+		next, nextAudio, ok := h.bufferedCandidateTracksV3(r, req, base, candidate, audio, p.desired)
 		if !ok {
 			continue
 		}
 		if err := preflightPlaybackFile(r.Context(), candidate, h.MissingMarker, h.EventsHub); err != nil {
 			continue
 		}
-		result, _ := h.planPlaybackWithCapabilitiesV3(r.Context(), playback.PlannerInputV3{Request: next, RequestedFile: base, EffectiveFile: candidate, AudioTrackIndex: nextAudio, Settings: settings, ServerBitrateCapKbps: serverBitrateCapV3(r.Context()), Registry: h.transformationRegistryV3(r.Context()), DVRPUStrippable: h.lazyDVRPUStrippableV3(r.Context(), candidate), Now: time.Now(), AdditionalSubtitles: h.downloadedSubtitleInventoryV3(r.Context(), candidate)})
+		if p.preferredAudio != nil {
+			nextAudio = h.alternateStartAudioV3(r.Context(), *p, next, candidate)
+		}
+		if p.audioLanguage != "" && fallbackAudioLanguageV3(candidate, nextAudio) != p.audioLanguage {
+			continue
+		}
+		result, _ := h.planPlaybackWithCapabilitiesV3(r.Context(), h.plannerInputV3(r.Context(), planningV3{plannerRequestedFile: base, settings: p.settings}, next, candidate, nextAudio))
+		if result.Terminal != nil && result.Terminal.Reason == playback.TerminalAudioTranscodingDisabledV3 {
+			// As in ordinary fallback, a smaller copy must keep the selected
+			// language when it replaces a route that cannot convert audio.
+			p.audioLanguage = p.selectedAudioLanguage(base, audio)
+		}
 		if result.Plan != nil && result.Plan.Delivery != playback.DeliveryTranscodeHLSV3 {
 			return candidate, next, nextAudio
 		}
@@ -356,9 +420,16 @@ func isHDRRangeV3(dynamicRange string) bool {
 	return dynamicRange != "" && dynamicRange != playback.DynamicRangeSDRV3
 }
 
-func (h *PlaybackHandler) ReportPlaybackProbe(ctx context.Context, device string, result connectionstore.ProbeResult) error {
-	key, _ := connectionstore.Key(ctx, h.JWTSecret)
-	return h.Connections.ReportProbe(ctx, apimw.GetUserID(ctx), connectionDeviceV3(device), key, result)
+// ReportPlaybackProbe stores a device's speed test under the connection its
+// receipt names. receipt is the Silo-Connection-Receipt value the client got
+// with the probe bytes; probeResultKeyV3 says which results need one.
+func (h *PlaybackHandler) ReportPlaybackProbe(ctx context.Context, device string, result connectionstore.ProbeResult, receipt string) error {
+	user, device := apimw.GetUserID(ctx), connectionDeviceV3(device)
+	key, err := h.probeResultKeyV3(ctx, user, device, receipt)
+	if err != nil {
+		return err
+	}
+	return h.Connections.ReportProbe(ctx, user, device, key, result, h.bandwidthProbeTargetKbps(ctx))
 }
 func (h *PlaybackHandler) AdminPlaybackConnections(ctx context.Context, user int, device string) ([]connectionstore.AdminConnection, error) {
 	return h.Connections.List(ctx, user, device)

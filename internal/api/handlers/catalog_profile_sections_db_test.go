@@ -66,7 +66,7 @@ func TestCatalogProfileSectionsDB(t *testing.T) {
 			}}
 			save := func() {
 				t.Helper()
-				if err := store.SaveSectionOverrides(ctx, owner, scope, libraryKey, overrides); err != nil {
+				if err := store.SaveSectionOverrides(ctx, owner, scope, libraryKey, nil, overrides); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -140,7 +140,7 @@ func TestCatalogProfileSectionsDB(t *testing.T) {
 				}
 				var layoutErr error
 				if scope == "home" {
-					_, layoutErr = h.HomeLayout(viewerContext(owner), SectionViewer{})
+					_, layoutErr = h.HomeLayoutWithItems(viewerContext(owner), SectionViewer{Access: viewer}, 0)
 				} else {
 					_, layoutErr = h.LibraryLayout(viewerContext(owner), f.library, SectionViewer{})
 				}
@@ -202,7 +202,7 @@ func TestCatalogProfileCustomFilterSectionReadsProfileStateDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	rowID := f.ids[0] + "-unwatched"
-	if err := store.SaveSectionOverrides(ctx, profile, "home", "", []userstore.SectionOverride{{
+	if err := store.SaveSectionOverrides(ctx, profile, "home", "", nil, []userstore.SectionOverride{{
 		ID: rowID, IsUserAdded: true, UserSectionType: "custom_filter", UserTitle: "Unwatched",
 		UserConfig: fmt.Sprintf(`{"library_ids":[%d],"match":"all","groups":[{"match":"all","rules":[{"field":"watched","op":"is","value":false}]}],"sort":{"field":"added_at","order":"desc"}}`, f.library),
 	}}); err != nil {

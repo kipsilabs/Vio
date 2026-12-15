@@ -103,7 +103,13 @@ func (p *PlexProvider) ParseWebhook(ctx context.Context, conn *Connection, r *ht
 	if payloadRaw == "" {
 		return nil, fmt.Errorf("missing payload")
 	}
+	type origin struct {
+		Server struct {
+			UUID string `json:"uuid"`
+		} `json:"Server"`
+	}
 	var payload struct {
+		origin
 		Event   string `json:"event"`
 		Account struct {
 			ID    int64  `json:"id"`
@@ -115,28 +121,38 @@ func (p *PlexProvider) ParseWebhook(ctx context.Context, conn *Connection, r *ht
 			ViewOffset int64  `json:"viewOffset"`
 		} `json:"Metadata"`
 	}
+	// Plex sends account-wide webhooks, but rating keys belong to one server.
+	foreignServer := func(source origin) bool {
+		uuid, expected := strings.TrimSpace(source.Server.UUID), strings.TrimSpace(conn.ServerID)
+		return uuid != "" && expected != "" && uuid != expected
+	}
 	if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
-		return nil, fmt.Errorf("invalid Plex payload")
+		// A bad account or item field can still have a well-formed origin.
+		var source origin
+		foreign := json.Unmarshal([]byte(payloadRaw), &source) == nil && foreignServer(source)
+		return &CanonicalEvent{ForeignServer: foreign}, errors.New("invalid Plex payload")
 	}
-	if payload.Event == "" {
-		return nil, errors.New("invalid Plex webhook payload")
+	foreign := foreignServer(payload.origin)
+	action, completed, supported := plexWebhookAction(payload.Event)
+	missingItem := payload.Account.ID == 0 || payload.Metadata.RatingKey == "" || payload.Metadata.Type == ""
+	if payload.Event == "" || (supported && missingItem) {
+		return &CanonicalEvent{ForeignServer: foreign}, errors.New("invalid Plex webhook payload")
 	}
-	action, completed, ok := plexWebhookAction(payload.Event)
-	if !ok {
+	if supported && !storableID(payload.Metadata.RatingKey) {
+		return &CanonicalEvent{ForeignServer: foreign}, errUnstorableID
+	}
+	if foreign {
+		return &CanonicalEvent{
+			ForeignServer: true,
+			EventKind:     payload.Event,
+			Summary:       "Ignored Plex event from another server",
+		}, nil
+	}
+	if !supported {
 		return &CanonicalEvent{
 			EventKind: payload.Event,
 			Summary:   "Ignored unsupported Plex event type",
-			Apply:     false,
 		}, nil
-	}
-	// Only the events Silo applies need an account and an item. Plex sends
-	// every event to every webhook, including server events without an item.
-	if payload.Account.ID == 0 || payload.Metadata.RatingKey == "" || payload.Metadata.Type == "" {
-		return nil, errors.New("invalid Plex webhook payload")
-	}
-	// Checked before the metadata fetch sends the key to the server.
-	if !storableID(payload.Metadata.RatingKey) {
-		return nil, errUnstorableID
 	}
 	userID := strconv.FormatInt(payload.Account.ID, 10)
 	// A playback start only needs the account and item IDs, so it is recorded
@@ -255,7 +271,7 @@ func (p *EmbyProvider) ParseWebhook(_ context.Context, conn *Connection, r *http
 	}
 	eventName := strings.ToLower(strings.TrimSpace(payload.Event))
 	if eventName == "" {
-		return nil, errors.New("invalid Emby webhook payload")
+		return nil, fmt.Errorf("invalid Emby webhook payload")
 	}
 	action, ok := embyWebhookAction(eventName)
 	if !ok {
@@ -268,7 +284,7 @@ func (p *EmbyProvider) ParseWebhook(_ context.Context, conn *Connection, r *http
 	// Only the events Silo applies need a user and an item. The Test
 	// Notification and server events carry neither.
 	if payload.User.ID == "" || payload.Item.ID == "" || payload.Item.Type == "" {
-		return nil, errors.New("invalid Emby webhook payload")
+		return nil, fmt.Errorf("invalid Emby webhook payload")
 	}
 	record, mediaKind, ok := embyLikeRecord(payload.Item.Type, payload.Item.Name, payload.Item.SeriesName, payload.Item.ProductionYear, payload.Item.IndexNumber, payload.Item.ParentIndexNumber, payload.Item.RunTimeTicks, payload.PlaybackInfo.PositionTicks, payload.PlaybackInfo.PlayedToCompletion || action == ActionImportProgress && isEmbyMarkPlayedEvent(eventName), payload.Item.ProviderIDs, payload.Item.ID, payload.Date, actionAllowsSeries(action))
 	if !ok {
@@ -700,7 +716,7 @@ func isEmbyFavoriteRemovedEvent(eventName string) bool {
 }
 
 func containsEmbyFavoriteToken(eventName string) bool {
-	return strings.Contains(eventName, "favorite") || strings.Contains(eventName, "favourite") //nolint:misspell // provider event spelling.
+	return strings.Contains(eventName, "favorite") || strings.Contains(eventName, "favourite")
 }
 
 func actionAllowsSeries(action string) bool {

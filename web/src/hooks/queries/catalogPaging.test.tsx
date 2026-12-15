@@ -42,7 +42,6 @@ function catalogTransport() {
         type: "movie",
         status: "matched",
         genres: [],
-        keywords: [],
       })),
       total: 0,
       total_exact: false,

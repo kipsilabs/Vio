@@ -10,7 +10,6 @@ import getHomeLayoutOk from "../../../contracts/api/v2/fixtures/get_home_layout_
 import getImageCapabilitiesOk from "../../../contracts/api/v2/fixtures/get_image_capabilities_ok.json";
 import getSettingsContractCapabilitiesOk from "../../../contracts/api/v2/fixtures/get_settings_contract_capabilities_ok.json";
 import listEffectiveSettingsOk from "../../../contracts/api/v2/fixtures/list_effective_settings_ok.json";
-import listFavoritesOk from "../../../contracts/api/v2/fixtures/list_favorites_ok.json";
 import listProfilesOk from "../../../contracts/api/v2/fixtures/list_profiles_ok.json";
 import userLibraries from "../../../contracts/api/v2/fixtures/user_libraries.json";
 import { setAccessToken } from "@/api/client";
@@ -114,7 +113,7 @@ function serverRoutes() {
     "GET /api/v2/profiles": { body: listProfilesOk },
     "GET /api/v2/settings/contract/capabilities": { body: getSettingsContractCapabilitiesOk },
     "GET /api/v2/settings/values/effective": { body: listEffectiveSettingsOk },
-    "GET /api/v2/favorites": { body: listFavoritesOk },
+    "GET /api/v2/favorites": { body: { items: [] } },
     "GET /api/v2/user/libraries": { body: userLibraries },
     "GET /api/v2/home/layout": { body: getHomeLayoutOk },
     "GET /api/v2/images/capabilities": { body: getImageCapabilitiesOk },

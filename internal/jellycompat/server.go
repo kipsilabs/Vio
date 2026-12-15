@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/activitylog"
+	"github.com/Silo-Server/silo-server/internal/artworkserve"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/cache"
@@ -19,8 +20,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/scantrigger"
 	"github.com/Silo-Server/silo-server/internal/secret"
@@ -56,6 +60,8 @@ type Dependencies struct {
 	// ActivityLogWriter records compat requests in the same activity log as the
 	// native API, attributed to the compat session's account. Nil disables it.
 	ActivityLogWriter activitylog.Writer
+	// ProfileEditsWaker is the native API's (Dependencies.ProfileEditsWaker).
+	ProfileEditsWaker profileedits.Waker
 	// NodeID stamps activity log entries with the serving node.
 	NodeID string
 	// StreamTelemetry is the local observation-only registry shared with the
@@ -65,13 +71,15 @@ type Dependencies struct {
 	TokenGenerator  func() string
 	SessionStore    *SessionStore
 	IDCodec         *ResourceIDCodec
-	ImageCache      *ImageCache
 	DeviceProfiles  *DeviceProfileStore
 	PlaybackStore   CompatPlaybackStore
 	// RecipeNodeStore hands remote-transcode reconstruction recipes to the
 	// control-plane recipe store (Redis) so a restarted transcode node can rebuild
 	// a jellycompat session. Optional; nil disables the handoff.
 	RecipeNodeStore recipeNodePutter
+	// StreamDeny is the shared playback deny marker store the relays to
+	// transcode nodes check. Nil denies nothing.
+	StreamDeny *playback.StreamDeny
 	// EventBus carries cluster events. The playback handler subscribes to
 	// proxies' requests to move a transcode off a node they cannot reach. Nil
 	// leaves proxy-egress transcodes without that failover.
@@ -99,8 +107,17 @@ type Dependencies struct {
 	// the server's local network only when it is a direct URL to this store
 	// (artworkurl.FetchContext); every other URL reaches public addresses only.
 	ArtworkStore blobstore.Store
-	// AvatarStore holds uploaded profile avatars (the native API's
-	// ProfileHandler.AvatarStore). Nil serves no user avatars.
+	// StreamStoredArtwork makes the image routes answer a stored image with its
+	// bytes, read from ArtworkStore, instead of a redirect to a link. It is set
+	// where the links point back at this server (a local store) or at a token
+	// endpoint, so a stored image never leaves through a link a cache keeps.
+	// Other S3 installs redirect.
+	StreamStoredArtwork bool
+	// ArtworkRepair queues the repair of a stored image a streamed request finds
+	// missing. Nil queues none.
+	ArtworkRepair artworkserve.Repairer
+	// AvatarStore holds uploaded profile avatars (the store
+	// handlers.NewProfileAvatarStore returns). Nil disables uploaded avatars.
 	AvatarStore blobstore.Store
 
 	// Direct service dependencies (replaces Client)
@@ -139,9 +156,9 @@ type Dependencies struct {
 	// Person repository
 	PersonRepo *catalog.PersonRepository
 
-	// Library poster presigning
-	PosterPresigner LibraryPosterPresigner
-	PresignTTL      time.Duration
+	// LibraryArtwork resolves library poster and collection artwork keys. Nil
+	// resolves none.
+	LibraryArtwork LibraryArtworkResolver
 
 	// Playback
 	SessionMgr SessionManagerInterface
@@ -149,7 +166,16 @@ type Dependencies struct {
 	// admin live-session table right after compat playback starts/stops, so
 	// the activity dashboard doesn't wait for the periodic reconciler tick.
 	// Optional.
-	SessionSyncer     PlaybackSessionSyncer
+	SessionSyncer PlaybackSessionSyncer
+
+	// RestoreReconstructedWatch returns the watch-time measurement saved for
+	// a native session, so one this server rebuilds after a restart keeps
+	// measuring the same play. Optional.
+	RestoreReconstructedWatch func(ctx context.Context, sessionID string) (playback.WatchTime, bool)
+	// StreamEnds stores where a transcode found a file's media ends; nil
+	// stores nothing.
+	StreamEnds *playback.StreamEndRecorder
+
 	MarkerPopulation  MarkerPopulationService
 	FileResolver      FilePathResolver
 	MediaSourceOwners MediaSourceOwnerLookup // optional; resolves media-source ids sent as item ids
@@ -164,12 +190,13 @@ type Dependencies struct {
 	AccessFilterFn         AccessFilterResolver
 	PlaybackScopeResolver  ScopeResolver
 	NodePlanner            nodepool.SessionPlanner
-	// NodeKeys signs calls to stream nodes with each node's own key when the
-	// deployment has issued them; nil keeps the shared JWT secret.
-	NodeKeys    nodeauth.Keyring
-	JWTSecret   string
-	Recommender recommendations.Recommender
-	RecWorker   *recommendations.Worker
+	JWTSecret              string
+	// NodeKeys signs calls to transcode nodes; see nodeauth.Keyring.
+	NodeKeys nodeauth.Keyring
+	// SourceGrants grants transcode nodes the sources they start on.
+	SourceGrants *nodesource.Grants
+	Recommender  recommendations.Recommender
+	RecWorker    *recommendations.Worker
 	// RecommendationReader serves /Movies/Recommendations from the cached
 	// rows the native API reads; nil answers an empty list.
 	RecommendationReader RecommendationRowReader
@@ -181,27 +208,10 @@ type Dependencies struct {
 	// Settings (optional; reads server_settings for watched threshold, etc.)
 	SettingsRepo SettingsReader
 
-	// Virtual playback dependencies are optional. When configured, Jellyfin
-	// clients negotiate and transport virtual files through the same provider
-	// resolution and transient probing pipeline as native clients.
-	VirtualMediaResolver           VirtualMediaResolver
-	VirtualMediaRefreshResolver    VirtualMediaRefreshResolver
-	VirtualMediaDetailedResolver   VirtualMediaDetailedResolver
-	VirtualPlaybackStreamLister    VirtualPlaybackStreamLister
-	VirtualSourceProber            VirtualSourceProber
-	VirtualSourceProberWithHeaders VirtualSourceProberWithHeaders
-	VirtualFileSaver               VirtualFileSaver
-	VirtualFileMetadataSaver       VirtualFileMetadataSaver
-	VirtualCandidateFileLookup     VirtualCandidateFileLookup
-	RemoteStreamRelay              RemoteStreamRelay
-	// AllowInsecureVirtual reports whether a plugin installation has explicitly
-	// enabled allow_insecure_http for HTTP manifests on private/local hosts.
-	AllowInsecureVirtual func(installationID int) bool
-	// AllowPrivateStreams reports whether the core
-	// virtual_library.allow_private_streams opt-in permits virtual streams
-	// from private/local network destinations. When nil or false, virtual
-	// streams use the strict SSRF-protected relay path.
-	AllowPrivateStreams func(installationID int) bool
+	// RatingSources is the administrator's choice of external ratings, the
+	// native API's. Items carry CriticRating only when it shows the Rotten
+	// Tomatoes critic score. Nil shows only IMDb and TMDB.
+	RatingSources *ratingsources.Policy
 
 	// Subtitle support (optional)
 	SubtitleRepo  subtitles.Repository // optional; downloaded subtitle support
@@ -209,6 +219,10 @@ type Dependencies struct {
 	// KeptSubtitles reads embedded tracks from kept copies or through the
 	// file's index before the subtitle cache demuxes a source; nil demuxes.
 	KeptSubtitles playback.EmbeddedSubtitleSource
+	// AudioPreferences and SubtitlePreferences save the tracks Jellyfin
+	// clients play as the series' remembered tracks (optional).
+	AudioPreferences    AudioPreferenceWriter
+	SubtitlePreferences SubtitlePreferenceWriter
 	// SubtitlePlaySync aligns a subtitle the first time a client is served
 	// it, when it was never synced; nil leaves that to a request.
 	SubtitlePlaySync subtitles.PlaySyncer
@@ -283,7 +297,7 @@ func (s *Server) SessionStore() *SessionStore {
 }
 
 // StartBackgroundTasks starts background goroutines tied to the server lifecycle.
-// Call this once after constructing the server; goroutines stop when ctx is canceled.
+// Call this once after constructing the server; goroutines stop when ctx is cancelled.
 // The returned channel closes after the initial terminal recovery scan so
 // callers can order broader stale-session sweeps behind authoritative compat
 // recovery without delaying HTTP startup.

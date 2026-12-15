@@ -31,18 +31,6 @@ type TranscribeRequest struct {
 	Timeout  time.Duration // per-request deadline; 0 uses defaultTranscribeTimeout
 }
 
-// asrLanguageHint returns the ISO 639-1 code a speech provider accepts, or ""
-// when the tag has none: a regional or script tag contributes its primary
-// subtag (pt-BR, zh-Hant), while a three-letter code or an unregistered tag
-// contributes nothing so the provider can detect the speech itself.
-func asrLanguageHint(tag string) string {
-	base, _, _ := strings.Cut(lang.RegisteredTag(tag), "-")
-	if len(base) == 2 {
-		return base
-	}
-	return ""
-}
-
 // TranscriptionSegment is one timed segment of recognized speech, in seconds
 // relative to the start of the submitted audio.
 type TranscriptionSegment struct {
@@ -158,7 +146,7 @@ func (c *Client) Transcribe(ctx context.Context, req TranscribeRequest) (*Transc
 	defer cancel()
 
 	url := endpointURL(cfg.ASRBaseURL, "audio/transcriptions")
-	hint := asrLanguageHint(req.Language)
+	hint, _, _ := strings.Cut(lang.TranslationTag(req.Language), "-")
 
 	var result *Transcription
 	m := meter{providerID: cfg.ASRProviderID, model: cfg.ASRModel, feature: usage.FeatureTranscription}

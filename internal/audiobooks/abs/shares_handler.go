@@ -1,17 +1,14 @@
 package abs
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,9 +18,38 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/fspath"
+	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/ratelimit"
 )
+
+// Media item shares follow Audiobookshelf's ShareController: an
+// administrator shares one book under a slug, optionally until a time and
+// optionally downloadable, and anyone with /public/share/{slug} can listen.
+// The share serves only what the administrator who made it may read today,
+// and only while they are an acting administrator; its download route also
+// needs them to be allowed to download (Silo's download rules).
+//
+// Opening the share page starts a listener session named by the
+// share_session_id cookie, which the track, cover, download and progress
+// routes require. Sessions are stored, so any server answers them.
+//
+// The slug is a capability an administrator may have chosen to be easy to
+// type, so requests that do not carry a session on the slug's share count
+// against a per-address attempt limit (shareAttemptPolicy).
+
+const shareSessionCookie = "share_session_id"
+
+// dispositionFilename is the Content-Disposition parameter naming a
+// download.
+const dispositionFilename = "filename"
+
+// shareAttemptPolicy bounds slug lookups per client address that no
+// session on the share vouches for. Opening a share takes one; a listener
+// then streams on its session without spending any.
+var shareAttemptPolicy = ratelimit.AttemptPolicy{MaxAttempts: 30, Window: 10 * time.Minute}
 
 // shareCreateBody is the body of POST /api/share/mediaitem. Fields are
 // untyped because Audiobookshelf checks their JavaScript types itself.
@@ -62,59 +88,58 @@ func shareExpiry(v any) (*time.Time, bool) {
 	return &t, true
 }
 
-// handleCreateShare — POST /share/mediaitem (admin)
-// Creates a public link to one book. A book has at most one live share and a
-// slug is unique; both collisions are 409 with Audiobookshelf's message. Silo
-// serves no podcasts, so an episode share is 404.
+// handleCreateShare — POST /api/share/mediaitem.
 func (h *Handler) handleCreateShare(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.requireAdmin(w, r, http.StatusForbidden)
-	if !ok {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		writeABSStatus(w, http.StatusUnauthorized)
+		return
+	}
+	if !h.requireABSWrite(w, r, a) {
 		return
 	}
 	if h.deps.ShareStore == nil {
-		http.Error(w, "sharing unavailable", http.StatusServiceUnavailable)
+		writeABSStatus(w, http.StatusServiceUnavailable)
 		return
 	}
 	var body shareCreateBody
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "Missing or invalid required fields", http.StatusBadRequest)
-		return
-	}
+	_ = decodeABSBody(r, &body)
 	slug, okSlug := body.Slug.(string)
 	mediaType, okType := body.MediaItemType.(string)
 	mediaID, okID := body.MediaItemID.(string)
 	if !okSlug || strings.TrimSpace(slug) == "" || !okType || !okID {
-		http.Error(w, "Missing or invalid required fields", http.StatusBadRequest)
+		writeABSText(w, http.StatusBadRequest, "Missing or invalid required fields")
 		return
 	}
 	expiresAt, okExp := shareExpiry(body.ExpiresAt)
 	if !okExp {
-		http.Error(w, "Invalid expiration date", http.StatusBadRequest)
+		writeABSText(w, http.StatusBadRequest, "Invalid expiration date")
 		return
 	}
 	if mediaType != LibraryMediaType && mediaType != "podcastEpisode" {
-		http.Error(w, "Invalid media item type", http.StatusBadRequest)
+		writeABSText(w, http.StatusBadRequest, "Invalid media item type")
 		return
 	}
 	ctx := r.Context()
 	existing, err := h.deps.ShareStore.SharesForItems(ctx, []string{mediaID})
 	if err != nil {
-		shareFailure(w, r, "share lookup", err)
+		h.shareFailure(w, r, "share lookup", err)
 		return
 	}
 	if _, ok := existing[mediaID]; ok {
-		http.Error(w, "Item is already shared", http.StatusConflict)
+		writeABSText(w, http.StatusConflict, "Item is already shared")
 		return
 	}
 	if _, err := h.deps.ShareStore.GetShareBySlug(ctx, slug); err == nil {
-		http.Error(w, "Slug is already in use", http.StatusConflict)
+		writeABSText(w, http.StatusConflict, "Slug is already in use")
 		return
 	} else if !errors.Is(err, ErrNotFound) {
-		shareFailure(w, r, "share slug lookup", err)
+		h.shareFailure(w, r, "share slug lookup", err)
 		return
 	}
+	// Silo serves no podcasts, so no episode can be shared.
 	if mediaType != LibraryMediaType {
-		http.Error(w, "Media item not found", http.StatusNotFound)
+		writeABSText(w, http.StatusNotFound, "Media item not found")
 		return
 	}
 	access, ok := h.requireAccess(w, r, a)
@@ -123,11 +148,11 @@ func (h *Handler) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := h.deps.MediaStore.GetAudiobookByID(ctx, mediaID, access)
 	if err != nil {
-		shareFailure(w, r, "share item lookup", err)
+		h.shareFailure(w, r, "share item lookup", err)
 		return
 	}
 	if item == nil {
-		http.Error(w, "Media item not found", http.StatusNotFound)
+		writeABSText(w, http.StatusNotFound, "Media item not found")
 		return
 	}
 	downloadable, _ := body.IsDownloadable.(bool)
@@ -146,66 +171,244 @@ func (h *Handler) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	switch err := h.deps.ShareStore.CreateShare(ctx, share); {
 	case errors.Is(err, ErrItemAlreadyShared):
-		http.Error(w, "Item is already shared", http.StatusConflict)
+		writeABSText(w, http.StatusConflict, "Item is already shared")
 	case errors.Is(err, ErrSlugInUse):
-		http.Error(w, "Slug is already in use", http.StatusConflict)
+		writeABSText(w, http.StatusConflict, "Slug is already in use")
 	case err != nil:
-		shareFailure(w, r, "share create", err)
+		h.shareFailure(w, r, "share create", err)
 	default:
 		writeJSON(w, http.StatusCreated, mediaItemShareToJSON(share))
 	}
 }
 
-// handleDeleteShare — DELETE /share/mediaitem/{id} (admin): 204 when removed,
-// 404 when no share has the id.
+// handleDeleteShare — DELETE /api/share/mediaitem/{id}: 204 when removed.
 func (h *Handler) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		writeABSStatus(w, http.StatusUnauthorized)
+		return
+	}
+	if !h.requireABSWrite(w, r, a) {
 		return
 	}
 	if h.deps.ShareStore == nil {
-		http.Error(w, "Media item share not found", http.StatusNotFound)
+		writeABSText(w, http.StatusNotFound, "Media item share not found")
 		return
 	}
 	removed, err := h.deps.ShareStore.DeleteShare(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		shareFailure(w, r, "share delete", err)
+		h.shareFailure(w, r, "share delete", err)
 		return
 	}
 	if !removed {
-		http.Error(w, "Media item share not found", http.StatusNotFound)
+		writeABSText(w, http.StatusNotFound, "Media item share not found")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // shareFailure logs err and answers Audiobookshelf's 500.
-func shareFailure(w http.ResponseWriter, r *http.Request, what string, err error) {
+func (h *Handler) shareFailure(w http.ResponseWriter, r *http.Request, what string, err error) {
 	slog.ErrorContext(r.Context(), "abs share request failed", "component", "audiobooks", "step", what, "err", err)
-	http.Error(w, "Internal server error", http.StatusInternalServerError)
+	writeABSText(w, http.StatusInternalServerError, "Internal server error")
 }
 
-// handlePublicShareCover — GET /public/share/{slug}/cover
-// Serves the shared book's cover to anyone holding the link, through the same
-// unauthenticated redirect the item cover uses. An unknown or expired share is
-// 404.
-func (h *Handler) handlePublicShareCover(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.NotFound(w, r)
-		return
+// itemShares returns the share of each of ids that has one, for an
+// administrator's include=share. A failed read is logged and yields none.
+func (h *Handler) itemShares(ctx context.Context, ids []string) map[string]MediaItemShare {
+	if h.deps.ShareStore == nil || len(ids) == 0 {
+		return nil
 	}
-	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	shares, err := h.deps.ShareStore.SharesForItems(ctx, ids)
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		slog.WarnContext(ctx, "abs share lookup failed", "component", "audiobooks", "err", err)
+		return nil
 	}
-	h.serveAudiobookCover(w, r, share.MediaItemID)
+	return shares
 }
 
-// shareSessionCookie names a listener's session on one share.
-const shareSessionCookie = "share_session_id"
+// itemShareJSON is the mediaItemShare an item carries for include=share:
+// the book's share, or nil.
+func (h *Handler) itemShareJSON(ctx context.Context, contentID string) *mediaItemShareJSON {
+	s, ok := h.itemShares(ctx, []string{contentID})[contentID]
+	if !ok {
+		return nil
+	}
+	out := mediaItemShareToJSON(s)
+	return &out
+}
 
-// shareRoutePrefix is the public share path the request arrived on, so the
-// cookie and the track URLs stay on the same prefix.
+// ---------------------------------------------------------------------------
+// Public share routes
+// ---------------------------------------------------------------------------
+
+// reserveShareAttempt counts one slug lookup for the client's address,
+// answering 429 and returning false once the address is locked out.
+func (h *Handler) reserveShareAttempt(w http.ResponseWriter, r *http.Request) bool {
+	retry, ok := h.shareAttempts.Reserve(r.Context(), "abs_share:"+clientIP(r))
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(retry)))
+		writeABSText(w, http.StatusTooManyRequests, "Too many requests, please try again later.")
+		return false
+	}
+	return true
+}
+
+// shareRequest is a public share request resolved: the share, the owner's
+// access, and the caller's session when it is on this share.
+type shareRequest struct {
+	share   MediaItemShare
+	access  catalog.AccessFilter
+	session *ShareSession
+}
+
+// resolveShare finds the share for slug and the cookie's session on it. A
+// session on the slug's share vouches for the request; any other lookup
+// counts against the address's attempts. An unknown slug, and a share whose
+// owner may no longer serve it, answer 404 "Not Found". On false the
+// response is written.
+func (h *Handler) resolveShare(w http.ResponseWriter, r *http.Request, slug string) (shareRequest, bool) {
+	ctx := r.Context()
+	if h.deps.ShareStore == nil {
+		writeABSStatus(w, http.StatusNotFound)
+		return shareRequest{}, false
+	}
+	var req shareRequest
+	found := false
+	if c, err := r.Cookie(shareSessionCookie); err == nil && c.Value != "" {
+		sess, err := h.deps.ShareStore.GetShareSession(ctx, c.Value)
+		switch {
+		case err == nil:
+			if share, err := h.deps.ShareStore.GetShare(ctx, sess.ShareID); err == nil && share.Slug == slug {
+				req.share, req.session, found = share, &sess, true
+			} else if err != nil && !errors.Is(err, ErrNotFound) {
+				h.shareFailure(w, r, "share get", err)
+				return shareRequest{}, false
+			}
+		case !errors.Is(err, ErrNotFound):
+			h.shareFailure(w, r, "share session get", err)
+			return shareRequest{}, false
+		}
+	}
+	if !found {
+		if !h.reserveShareAttempt(w, r) {
+			return shareRequest{}, false
+		}
+		share, err := h.deps.ShareStore.GetShareBySlug(ctx, slug)
+		if errors.Is(err, ErrNotFound) {
+			writeABSStatus(w, http.StatusNotFound)
+			return shareRequest{}, false
+		}
+		if err != nil {
+			h.shareFailure(w, r, "share get", err)
+			return shareRequest{}, false
+		}
+		req.share = share
+	}
+	access, ok, err := h.ownerAccess(ctx, req.share.UserID, req.share.ProfileID)
+	if err != nil {
+		h.shareFailure(w, r, "share owner access", err)
+		return shareRequest{}, false
+	}
+	if !ok {
+		writeABSStatus(w, http.StatusNotFound)
+		return shareRequest{}, false
+	}
+	req.access = access
+	return req, true
+}
+
+// shareBook loads the shared book as its owner may read it; ok is false
+// when they no longer can.
+func (h *Handler) shareBook(ctx context.Context, req shareRequest) (feedBook, bool, error) {
+	item, err := h.deps.MediaStore.GetAudiobookByID(ctx, req.share.MediaItemID, req.access)
+	if err != nil || item == nil {
+		return feedBook{}, false, err
+	}
+	files, err := h.deps.MediaStore.GetMediaFiles(ctx, item.ContentID, req.access)
+	if err != nil {
+		return feedBook{}, false, err
+	}
+	book, err := h.feedBookFor(ctx, item, files, req.access)
+	if err != nil {
+		return feedBook{}, false, err
+	}
+	return book, true, nil
+}
+
+// handlePublicShare — GET /public/share/{slug}: the share with the
+// listener's playback session, started (and the cookie set) when the
+// listener has none on this share. ?t= sets the start position.
+func (h *Handler) handlePublicShare(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "slug")
+	req, ok := h.resolveShare(w, r, slug)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	startTime := 0.0
+	if t := r.URL.Query().Get("t"); t != "" {
+		if f, err := strconv.ParseFloat(t, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			startTime = max(0, math.Trunc(f))
+		}
+	}
+	book, found, err := h.shareBook(ctx, req)
+	if err != nil {
+		h.shareFailure(w, r, "share book", err)
+		return
+	}
+	if !found {
+		writeABSText(w, http.StatusNotFound, "Media item not found")
+		return
+	}
+	if sess := req.session; sess != nil {
+		if startTime > 0 && startTime < sess.Duration {
+			sess.CurrentTime = startTime
+			if err := h.deps.ShareStore.UpdateShareSessionTime(ctx, sess.ID, startTime); err != nil {
+				h.shareFailure(w, r, "share session update", err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, h.publicShareJSON(r, req.share, *sess, book))
+		return
+	}
+
+	duration := book.li.Media.Duration
+	if startTime > duration {
+		startTime = 0
+	}
+	sessionID := uuid.NewString()
+	now := time.Now()
+	sess := ShareSession{
+		ID:          sessionID,
+		ShareID:     req.share.ID,
+		CurrentTime: startTime,
+		StartTime:   startTime,
+		Duration:    duration,
+		IPAddress:   requestClientIP(r),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := h.deps.ShareStore.PutShareSession(ctx, sess); err != nil {
+		h.shareFailure(w, r, "share session create", err)
+		return
+	}
+	// Secure follows the request's scheme, as the refresh cookie's does:
+	// share links are also opened over plain HTTP on home networks. Scope
+	// Path to this share so opening a second share does not clobber the first.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure is set for HTTPS requests
+		Name:     shareSessionCookie,
+		Value:    sessionID,
+		Path:     shareCookiePath(r, req.share.Slug),
+		MaxAge:   int((30 * 24 * time.Hour).Seconds()),
+		Expires:  now.Add(30 * 24 * time.Hour),
+		HttpOnly: true,
+		Secure:   refreshCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, http.StatusOK, h.publicShareJSON(r, req.share, sess, book))
+}
+
 func shareRoutePrefix(r *http.Request) string {
 	if strings.HasPrefix(r.URL.Path, "/abs/") {
 		return "/abs/public/share/"
@@ -213,450 +416,274 @@ func shareRoutePrefix(r *http.Request) string {
 	return "/public/share/"
 }
 
-// shareOwnerAccess resolves what the share's owner may read, so the link
-// serves the same books the owner sees. It reports false when the owner is
-// gone.
-func (h *Handler) shareOwnerAccess(ctx context.Context, share MediaItemShare) (catalog.AccessFilter, bool, error) {
-	if h.deps.AccessResolver == nil {
-		return emptyAccessFilter(), true, nil
-	}
-	access, _, err := h.deps.AccessResolver.ResolveABSOwnerAccess(ctx, share.UserID, share.ProfileID)
-	if errors.Is(err, ErrOwnerUnavailable) {
-		return catalog.AccessFilter{}, false, nil
-	}
-	if err != nil {
-		return catalog.AccessFilter{}, false, err
-	}
-	return access, true, nil
+func shareCookiePath(r *http.Request, slug string) string {
+	return shareRoutePrefix(r) + url.PathEscape(slug)
 }
 
-// handlePublicShare — GET /public/share/{slug}
-// The share as Audiobookshelf's ShareManager.findBySlug lists it, with the
-// listener's playback session: the share, the book's metadata and tracks, and
-// the position a session cookie remembers. An unknown or expired share is 404;
-// a new listener gets a session cookie good for a day.
-func (h *Handler) handlePublicShare(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	slug := chi.URLParam(r, "slug")
-	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), slug)
-	if err != nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	access, ok, err := h.shareOwnerAccess(r.Context(), share)
-	if err != nil {
-		shareFailure(w, r, "share owner access", err)
-		return
-	}
-	if !ok {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), share.MediaItemID, access)
-	if err != nil {
-		shareFailure(w, r, "share item lookup", err)
-		return
-	}
-	if item == nil {
-		http.Error(w, "Media item not found", http.StatusNotFound)
-		return
-	}
-
-	sess, found := h.shareSession(r.Context(), r, share)
-	if !found {
-		now := time.Now()
-		sess = ShareSession{
-			ID:        uuid.NewString(),
-			ShareID:   share.ID,
-			Duration:  float64(item.AudiobookDurationSeconds),
-			IPAddress: clientIP(r),
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-		if err := h.deps.ShareStore.PutShareSession(r.Context(), sess); err != nil {
-			shareFailure(w, r, "share session create", err)
-			return
-		}
-		http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure follows the request scheme
-			Name:     shareSessionCookie,
-			Value:    sess.ID,
-			Path:     shareRoutePrefix(r) + url.PathEscape(share.Slug),
-			Expires:  now.Add(30 * 24 * time.Hour),
-			HttpOnly: true,
-			Secure:   refreshCookieSecure(r),
-			SameSite: http.SameSiteLaxMode,
-		})
-	}
-
-	writeJSON(w, http.StatusOK, h.publicShareJSON(r, share, sess, item, access))
+// shareDeviceJSON is the device of a share listener's session.
+type shareDeviceJSON struct {
+	ID            string `json:"id"`
+	DeviceID      string `json:"deviceId"`
+	IPAddress     string `json:"ipAddress"`
+	ClientVersion string `json:"clientVersion"`
+	ClientName    string `json:"clientName"`
 }
 
-// shareSession returns the cookie's live session when it belongs to this
-// share.
-func (h *Handler) shareSession(ctx context.Context, r *http.Request, share MediaItemShare) (ShareSession, bool) {
-	c, err := r.Cookie(shareSessionCookie)
-	if err != nil || c.Value == "" {
-		return ShareSession{}, false
-	}
-	sess, err := h.deps.ShareStore.GetShareSession(ctx, c.Value)
-	if err != nil || sess.ShareID != share.ID {
-		return ShareSession{}, false
-	}
-	return sess, true
+// shareTrackJSON is one track of a share session (ShareController's
+// publicTracks): the file streamed from the share's track route.
+type shareTrackJSON struct {
+	Index       int          `json:"index"`
+	StartOffset float64      `json:"startOffset"`
+	Duration    float64      `json:"duration"`
+	Title       string       `json:"title"`
+	ContentURL  string       `json:"contentUrl"`
+	MimeType    string       `json:"mimeType"`
+	Codec       *string      `json:"codec"`
+	Metadata    FileMetadata `json:"metadata"`
 }
 
-// shareTrack is one track of a share's playback session: the file streamed
-// from the share's track route.
-type shareTrack struct {
-	Index       int                `json:"index"`
-	StartOffset float64            `json:"startOffset"`
-	Duration    float64            `json:"duration"`
-	Title       string             `json:"title"`
-	ContentURL  string             `json:"contentUrl"`
-	MimeType    string             `json:"mimeType"`
-	Codec       *string            `json:"codec"`
-	Metadata    shareTrackMetadata `json:"metadata"`
-}
-
-// shareTrackMetadata is one track's file metadata block.
-type shareTrackMetadata struct {
-	Filename string `json:"filename"`
-	Ext      string `json:"ext"`
-	Path     string `json:"path"`
-	Size     int64  `json:"size"`
-}
-
-// sharePlaybackSession is a listener's PlaybackSession.toJSONForClient: no
-// user, the share's tracks, and no library item.
-type sharePlaybackSession struct {
-	ID               string         `json:"id"`
-	UserID           any            `json:"userId"`
-	LibraryID        string         `json:"libraryId"`
-	LibraryItemID    string         `json:"libraryItemId"`
-	BookID           string         `json:"bookId"`
-	EpisodeID        any            `json:"episodeId"`
-	MediaType        string         `json:"mediaType"`
-	MediaMetadata    map[string]any `json:"mediaMetadata"`
-	Chapters         []any          `json:"chapters"`
-	DisplayTitle     string         `json:"displayTitle"`
-	DisplayAuthor    string         `json:"displayAuthor"`
-	CoverPath        string         `json:"coverPath"`
-	Duration         float64        `json:"duration"`
-	PlayMethod       int            `json:"playMethod"`
-	MediaPlayer      string         `json:"mediaPlayer"`
-	DeviceInfo       any            `json:"deviceInfo"`
-	AudioTracks      []shareTrack   `json:"audioTracks"`
-	StartTime        float64        `json:"startTime"`
-	CurrentTime      float64        `json:"currentTime"`
-	StartedAt        int64          `json:"startedAt"`
-	UpdatedAt        int64          `json:"updatedAt"`
-	LibraryItem      any            `json:"libraryItem"`
-	CoverAspectRatio int            `json:"coverAspectRatio"`
-}
-
-// publicSharePage is the share as ShareManager.findBySlug lists it, with the
-// listener's playback session.
-type publicSharePage struct {
-	ID              string               `json:"id"`
-	MediaItemID     string               `json:"mediaItemId"`
-	MediaItemType   string               `json:"mediaItemType"`
-	Slug            string               `json:"slug"`
-	IsDownloadable  bool                 `json:"isDownloadable"`
-	CreatedAt       string               `json:"createdAt"`
-	UpdatedAt       string               `json:"updatedAt"`
-	ExpiresAt       *string              `json:"expiresAt"`
-	PlaybackSession sharePlaybackSession `json:"playbackSession"`
-}
-
-// publicShareJSON builds the share page payload: the share and the listener's
-// playback session with the book's tracks, whose URLs point at the share's
-// track route.
-func (h *Handler) publicShareJSON(r *http.Request, share MediaItemShare, sess ShareSession, item *models.MediaItem, access catalog.AccessFilter) publicSharePage {
-	baseURL := h.absBaseURL(r)
-	metadata := buildSiloPlayMediaMetadata(item)
-	authorName, _ := metadata["authorName"].(string)
-
-	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), item.ContentID, access)
-	if err != nil {
-		slog.WarnContext(r.Context(), "abs share page: file lookup failed", "component", "audiobooks", "err", err, "item", item.ContentID)
-		files = nil
-	}
+// publicShareJSON is the share as ShareManager.findBySlug lists it, with the
+// listener's PlaybackSession.toJSONForClient: no user, the share's tracks,
+// and no library item.
+func (h *Handler) publicShareJSON(r *http.Request, share MediaItemShare, sess ShareSession, book feedBook) map[string]any {
+	media := book.li.Media
+	device, _ := json.Marshal(shareDeviceJSON{
+		ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte(sess.ID)).String(),
+		DeviceID:      sess.ID,
+		IPAddress:     sess.IPAddress,
+		ClientVersion: ServerVersion,
+		ClientName:    "Abs Web Share",
+	})
+	playback := toWireMap(sessionJSON(ABSPlaybackSession{
+		ID:                     sess.ID,
+		ContentID:              book.item.ContentID,
+		LibraryID:              book.li.LibraryID,
+		DurationSeconds:        sess.Duration,
+		StartTimeSeconds:       sess.StartTime,
+		CurrentPositionSeconds: sess.CurrentTime,
+		StartedAt:              sess.CreatedAt,
+		LastSyncAt:             sess.UpdatedAt,
+		PlayMethod:             PlayMethodDirectPlay,
+		MediaPlayer:            "web-share",
+		DeviceInfo:             device,
+	}, book.item, ""))
 	trackBase := shareRoutePrefix(r) + url.PathEscape(share.Slug) + "/track/"
-	tracks := make([]shareTrack, 0, len(files))
-	offset := 0.0
-	for i, f := range files {
-		if f == nil {
-			continue
-		}
-		duration := fileDuration(f)
-		ext := filepath.Ext(f.FilePath)
-		tracks = append(tracks, shareTrack{
-			Index:       i + 1,
-			StartOffset: offset,
-			Duration:    duration,
-			Title:       filepath.Base(f.FilePath),
-			ContentURL:  trackBase + strconv.Itoa(i+1),
-			MimeType:    absAudioMimeType(ext),
-			Codec:       optString(f.CodecAudio),
-			Metadata: shareTrackMetadata{
-				Filename: filepath.Base(f.FilePath),
-				Ext:      strings.TrimPrefix(ext, "."),
-				Path:     f.FilePath,
-				Size:     f.FileSize,
-			},
+	tracks := make([]shareTrackJSON, 0, len(media.Tracks))
+	for _, t := range media.Tracks {
+		tracks = append(tracks, shareTrackJSON{
+			Index:       t.Index,
+			StartOffset: t.StartOffset,
+			Duration:    t.Duration,
+			Title:       t.Metadata.Filename,
+			ContentURL:  trackBase + strconv.Itoa(t.Index),
+			MimeType:    t.MimeType,
+			Codec:       t.Codec,
+			Metadata:    t.Metadata,
 		})
-		offset += duration
 	}
+	playback["userId"] = nil
+	playback["chapters"] = media.Chapters
+	playback["coverPath"] = media.CoverPath
+	playback["audioTracks"] = tracks
+	playback["libraryItem"] = nil
+	playback["coverAspectRatio"] = 1
 
-	updatedAt := sess.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = sess.CreatedAt
-	}
-	page := publicSharePage{
-		ID:             share.ID,
-		MediaItemID:    share.MediaItemID,
-		MediaItemType:  share.MediaItemType,
-		Slug:           share.Slug,
-		IsDownloadable: share.IsDownloadable,
-		CreatedAt:      absDate(share.CreatedAt),
-		UpdatedAt:      absDate(share.UpdatedAt),
-		PlaybackSession: sharePlaybackSession{
-			ID:               sess.ID,
-			LibraryID:        VirtualLibraryID,
-			LibraryItemID:    item.ContentID,
-			BookID:           item.ContentID,
-			MediaType:        LibraryMediaType,
-			MediaMetadata:    metadata,
-			Chapters:         []any{},
-			DisplayTitle:     item.Title,
-			DisplayAuthor:    authorName,
-			CoverPath:        baseURL + "/api/items/" + item.ContentID + "/cover",
-			Duration:         sess.Duration,
-			MediaPlayer:      "web-share",
-			AudioTracks:      tracks,
-			StartTime:        sess.StartTime,
-			CurrentTime:      sess.CurrentTime,
-			StartedAt:        sess.CreatedAt.UnixMilli(),
-			UpdatedAt:        updatedAt.UnixMilli(),
-			CoverAspectRatio: 1,
-		},
-	}
-	if share.ExpiresAt != nil {
-		expires := absDate(*share.ExpiresAt)
-		page.ExpiresAt = &expires
-	}
-	return page
+	out := toWireMap(mediaItemShareToJSON(share))
+	out["playbackSession"] = playback
+	return out
 }
 
-// handlePublicShareTrack — GET/HEAD /public/share/{slug}/track/{index}
-// Streams one file of the shared book to a listener whose share session
-// cookie names this share. The cookie is the capability: without it, or with
-// a session of another share, the route is 404. Indexes follow the page's
-// track list.
+// openShareSessionJSON renders one active public share listener session for
+// GET /api/sessions/open.
+func openShareSessionJSON(ss OpenShareSession, item *models.MediaItem, baseURL string) map[string]any {
+	device, _ := json.Marshal(shareDeviceJSON{
+		ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte(ss.Session.ID)).String(),
+		DeviceID:      ss.Session.ID,
+		IPAddress:     ss.Session.IPAddress,
+		ClientVersion: ServerVersion,
+		ClientName:    "Abs Web Share",
+	})
+	out := toWireMap(sessionJSON(ABSPlaybackSession{
+		ID:                     ss.Session.ID,
+		ContentID:              ss.Share.MediaItemID,
+		DurationSeconds:        ss.Session.Duration,
+		StartTimeSeconds:       ss.Session.StartTime,
+		CurrentPositionSeconds: ss.Session.CurrentTime,
+		StartedAt:              ss.Session.CreatedAt,
+		LastSyncAt:             ss.Session.UpdatedAt,
+		PlayMethod:             PlayMethodDirectPlay,
+		MediaPlayer:            "web-share",
+		DeviceInfo:             device,
+	}, item, baseURL))
+	out["userId"] = nil
+	out["mediaItemShareId"] = ss.Share.ID
+	out["shareSessionId"] = ss.Session.ID
+	return out
+}
+
+// shareSessionRequest resolves a track, cover, download or progress request:
+// the cookie must name a session, else 404 "Share session not set", as in
+// Audiobookshelf, before the slug is looked up.
+func (h *Handler) shareSessionRequest(w http.ResponseWriter, r *http.Request) (shareRequest, bool) {
+	if c, err := r.Cookie(shareSessionCookie); err != nil || c.Value == "" {
+		writeABSText(w, http.StatusNotFound, "Share session not set")
+		return shareRequest{}, false
+	}
+	return h.resolveShare(w, r, chi.URLParam(r, "slug"))
+}
+
+// requireShareSession answers 404 "Share session not found" unless the
+// cookie's session is on the share.
+func requireShareSession(w http.ResponseWriter, req shareRequest) bool {
+	if req.session == nil {
+		writeABSText(w, http.StatusNotFound, "Share session not found")
+		return false
+	}
+	return true
+}
+
+// handlePublicShareTrack — GET /public/share/{slug}/track/{index}.
 func (h *Handler) handlePublicShareTrack(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Cookie")
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok || !requireShareSession(w, req) {
 		return
 	}
-	c, err := r.Cookie(shareSessionCookie)
-	if err != nil || c.Value == "" {
-		http.Error(w, "Share session not set", http.StatusNotFound)
-		return
-	}
-	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+	book, found, err := h.shareBook(r.Context(), req)
 	if err != nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
-	if err != nil || sess.ShareID != share.ID {
-		http.Error(w, "Share session not found", http.StatusNotFound)
+		h.shareFailure(w, r, "share book", err)
 		return
 	}
 	index, err := strconv.Atoi(chi.URLParam(r, "index"))
-	if err != nil || index < 1 {
-		http.Error(w, "Track not found", http.StatusNotFound)
+	if !found || err != nil || index < 1 || index > len(book.files) {
+		writeABSText(w, http.StatusNotFound, "Track not found")
 		return
 	}
-	access, ok, err := h.shareOwnerAccess(r.Context(), share)
-	if err != nil {
-		shareFailure(w, r, "share owner access", err)
-		return
-	}
-	if !ok {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), share.MediaItemID, access)
-	if err != nil {
-		shareFailure(w, r, "share track files", err)
-		return
-	}
-	if index > len(files) || files[index-1] == nil {
-		http.Error(w, "Track not found", http.StatusNotFound)
-		return
-	}
-	mediaFile := files[index-1]
-	ext := strings.ToLower(filepath.Ext(mediaFile.FilePath))
-	if ct := audioContentType(ext); ct != "" {
+	file := book.files[index-1]
+	attachABSTransfer(r.Context(), req.share.UserID, req.share.ProfileID, file.ID)
+	if ct := audioContentType(filepath.Ext(file.FilePath)); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
+	_ = playback.ServeDirectPlay(w, r, file.FilePath)
 }
 
-// handlePublicShareProgress — PATCH /public/share/{slug}/progress
-// Records the listener's position on their session, clamped to the book's
-// length. A request without the share's session cookie is 404, as
-// Audiobookshelf answers.
-func (h *Handler) handlePublicShareProgress(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+// handlePublicShareCover — GET /public/share/{slug}/cover.
+func (h *Handler) handlePublicShareCover(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok || !requireShareSession(w, req) {
 		return
 	}
-	c, err := r.Cookie(shareSessionCookie)
-	if err != nil || c.Value == "" {
-		http.Error(w, "Share session not set", http.StatusNotFound)
+	book, found, err := h.shareBook(r.Context(), req)
+	if err != nil {
+		h.shareFailure(w, r, "share book", err)
+		return
+	}
+	if !found || book.item.PosterPath == "" {
+		writeABSText(w, http.StatusNotFound, "Cover image not found")
+		return
+	}
+	h.redirectToCover(w, r, book.item.PosterPath)
+}
+
+// handlePublicShareDownload — GET /public/share/{slug}/download: the book as
+// its file or a zip of its folder, when the share allows downloads and its
+// owner may download under Silo's rules.
+func (h *Handler) handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Cookie")
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if !req.share.IsDownloadable {
+		writeABSText(w, http.StatusForbidden, "Download is not allowed for this item")
+		return
+	}
+	if err := h.checkDownload(ctx, req.share.UserID); err != nil {
+		if !downloadRefused(err) {
+			slog.WarnContext(ctx, "abs share download: permission check failed", "component", "audiobooks", "err", err)
+		}
+		writeABSText(w, http.StatusForbidden, "Download is not allowed for this item")
+		return
+	}
+	if !requireShareSession(w, req) {
+		return
+	}
+	book, found, err := h.shareBook(ctx, req)
+	if err != nil {
+		h.shareFailure(w, r, "share book", err)
+		return
+	}
+	if !found || len(book.files) == 0 {
+		writeABSText(w, http.StatusNotFound, "Library item not found")
+		return
+	}
+	owner := ctxAuth{UserID: req.share.UserID, ProfileID: req.share.ProfileID}
+	root := itemRootPath(book.files)
+	if len(book.files) == 1 && book.files[0].FilePath == root {
+		h.serveFileDownload(w, r, owner, book.files[0].ID, req.access)
+		return
+	}
+	listing, err := listBookFolder(root, book.files)
+	if errors.Is(err, errItemFolderTooLarge) {
+		writeABSStatus(w, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil || len(listing) == 0 {
+		writeABSText(w, http.StatusNotFound, "Library item not found")
+		return
+	}
+	attachABSTransfer(ctx, owner.UserID, owner.ProfileID, book.files[0].ID)
+	title := strings.TrimSpace(book.item.Title)
+	if title == "" {
+		title = fspath.Display(filepath.Base(root))
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{dispositionFilename: title + ".zip"}))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if err := writeItemZip(httpstream.NewRollingDeadlineWriter(w), root, listing); err != nil {
+		slog.WarnContext(ctx, "abs share download cut short", "component", "audiobooks", "share", req.share.ID, "err", err)
+	}
+}
+
+// handlePublicShareProgress — PATCH /public/share/{slug}/progress: records
+// the listener's position, 204.
+func (h *Handler) handlePublicShareProgress(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(shareSessionCookie); err != nil || c.Value == "" {
+		writeABSText(w, http.StatusNotFound, "Share session not set")
 		return
 	}
 	var body struct {
 		CurrentTime any `json:"currentTime"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	_ = decodeABSBody(r, &body)
 	current, ok := body.CurrentTime.(float64)
 	if !ok || math.IsNaN(current) || math.IsInf(current, 0) || current < 0 {
-		http.Error(w, "Invalid current time", http.StatusBadRequest)
+		writeABSText(w, http.StatusBadRequest, "Invalid current time")
 		return
 	}
-	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
-	if err != nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+	req, ok := h.resolveShare(w, r, chi.URLParam(r, "slug"))
+	if !ok || !requireShareSession(w, req) {
 		return
 	}
-	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
-	if err != nil || sess.ShareID != share.ID {
-		http.Error(w, "Share session not found", http.StatusNotFound)
-		return
-	}
-	if err := h.deps.ShareStore.UpdateShareSessionTime(r.Context(), sess.ID, min(current, sess.Duration)); err != nil {
-		shareFailure(w, r, "share session update", err)
+	if err := h.deps.ShareStore.UpdateShareSessionTime(r.Context(), req.session.ID, min(current, req.session.Duration)); err != nil {
+		h.shareFailure(w, r, "share session update", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handlePublicShareDownload — GET /public/share/{slug}/download
-// The shared book, when the share allows downloads and its owner may download
-// under Silo's rules: a single-file book streams that file through the
-// download service, and a multi-file book streams a zip of its files. Refusals
-// are 403 with Audiobookshelf's message, and a request without the share's
-// session cookie is 404.
-func (h *Handler) handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	c, err := r.Cookie(shareSessionCookie)
-	if err != nil || c.Value == "" {
-		http.Error(w, "Share session not set", http.StatusNotFound)
-		return
-	}
-	share, err := h.deps.ShareStore.GetShareBySlug(r.Context(), chi.URLParam(r, "slug"))
+// isActingAdmin reports whether the caller is an acting administrator, for
+// includes only administrators get. A failed check is logged and reports
+// false.
+func (h *Handler) isActingAdmin(ctx context.Context, a ctxAuth) bool {
+	ok, err := h.absActingAdmin(ctx, a)
 	if err != nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
+		slog.WarnContext(ctx, "abs admin check failed", "component", "audiobooks", "user", a.UserID, "err", err)
+		return false
 	}
-	if !share.IsDownloadable {
-		http.Error(w, "Download is not allowed for this item", http.StatusForbidden)
-		return
-	}
-	if err := h.checkDownload(r.Context(), share.UserID); err != nil {
-		http.Error(w, "Download is not allowed for this item", http.StatusForbidden)
-		return
-	}
-	sess, err := h.deps.ShareStore.GetShareSession(r.Context(), c.Value)
-	if err != nil || sess.ShareID != share.ID {
-		http.Error(w, "Share session not found", http.StatusNotFound)
-		return
-	}
-	access, ok, err := h.shareOwnerAccess(r.Context(), share)
-	if err != nil {
-		shareFailure(w, r, "share owner access", err)
-		return
-	}
-	if !ok {
-		http.Error(w, "Share not found", http.StatusNotFound)
-		return
-	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), share.MediaItemID, access)
-	if err != nil {
-		shareFailure(w, r, "share item lookup", err)
-		return
-	}
-	if item == nil {
-		http.Error(w, "Library item not found", http.StatusNotFound)
-		return
-	}
-	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), share.MediaItemID, access)
-	if err != nil {
-		shareFailure(w, r, "share download files", err)
-		return
-	}
-	if len(files) == 0 {
-		http.Error(w, "Library item not found", http.StatusNotFound)
-		return
-	}
-	if len(files) == 1 {
-		owner := ctxAuth{UserID: share.UserID, ProfileID: share.ProfileID}
-		h.serveFileDownload(w, r, owner, files[0].ID, access)
-		return
-	}
-
-	name := shareDownloadName(item.Title)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.zip"; filename*=UTF-8''`+url.PathEscape(name+".zip"))
-	zw := zip.NewWriter(w)
-	for i, f := range files {
-		if f == nil {
-			continue
-		}
-		src, err := os.Open(f.FilePath)
-		if err != nil {
-			slog.WarnContext(r.Context(), "abs share download: open failed", "component", "audiobooks", "err", err, "item", share.MediaItemID)
-			break
-		}
-		entry, err := zw.CreateHeader(&zip.FileHeader{
-			Name:   fmt.Sprintf("%02d - %s", i+1, filepath.Base(f.FilePath)),
-			Method: zip.Store,
-		})
-		if err == nil {
-			_, err = io.Copy(entry, src)
-		}
-		_ = src.Close()
-		if err != nil {
-			slog.WarnContext(r.Context(), "abs share download: copy failed", "component", "audiobooks", "err", err, "item", share.MediaItemID)
-			break
-		}
-	}
-	if err := zw.Close(); err != nil {
-		slog.WarnContext(r.Context(), "abs share download: finish zip failed", "component", "audiobooks", "err", err)
-	}
-}
-
-// shareDownloadName turns a book title into a zip file name: separators and
-// control characters become spaces, and an empty title becomes "audiobook".
-func shareDownloadName(title string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if r < 32 || r == '/' || r == '\\' || r == '"' || r == ':' {
-			return ' '
-		}
-		return r
-	}, strings.TrimSpace(title))
-	cleaned = strings.TrimSpace(cleaned)
-	if cleaned == "" {
-		return "audiobook"
-	}
-	return cleaned
+	return ok
 }

@@ -5,9 +5,16 @@ import { toast } from "sonner";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { usePasswordPolicy } from "@/hooks/queries/account";
 import { createProfile } from "@/hooks/queries/profiles";
+import { useT } from "@/i18n";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
-import { newPasswordProblem } from "@/lib/newPassword";
+import {
+  newPasswordFieldProblem,
+  newPasswordHint,
+  passwordErrorMessage,
+  refusedPasswordMember,
+} from "@/lib/newPassword";
 
 import { StepFrame, StepSkeleton } from "../StepFrame";
 import { useWizardContext } from "../WizardContext";
@@ -15,7 +22,7 @@ import { useWizardContext } from "../WizardContext";
 function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-[13px]">
+      <Label htmlFor={id} className="text-[0.8125rem]">
         {label}
       </Label>
       {children}
@@ -36,26 +43,27 @@ export function AccountStep() {
     setupInitialUser,
     setSummary,
   } = useWizardContext();
+  const t = useT();
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mismatch, setMismatch] = useState(false);
+  // The rule a refused password broke, shown under the field until it changes.
+  const [passwordError, setPasswordError] = useState("");
   const [emailInvalid, setEmailInvalid] = useState(false);
+  // Only the form that creates the first account needs the policy.
+  const passwordPolicy = usePasswordPolicy(!user);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const badEmail = !isValidEmail(email);
-    const badMatch = password !== confirmPassword;
+    const passwordProblem = newPasswordFieldProblem(password, confirmPassword, passwordPolicy);
     setEmailInvalid(badEmail);
-    setMismatch(badMatch);
-    if (badEmail || badMatch) return;
-    const passwordProblem = newPasswordProblem(password, confirmPassword);
-    if (passwordProblem) {
-      toast.error(passwordProblem);
-      return;
-    }
+    setMismatch(passwordProblem?.field === "confirmation");
+    setPasswordError(passwordProblem?.field === "password" ? passwordProblem.message : "");
+    if (badEmail || passwordProblem) return;
 
     setSubmitting(true);
     try {
@@ -64,7 +72,11 @@ export function AccountStep() {
       // Stay busy: this step unmounts as soon as the account exists.
     } catch (err) {
       setSubmitting(false);
-      toast.error(err instanceof Error ? err.message : "Failed to create admin account");
+      const message = passwordErrorMessage(err, t("web.setup.account.createFailed"));
+      // A password the server's policy refused shows under its field, as a
+      // refusal before sending does.
+      if (refusedPasswordMember(err, "password")) setPasswordError(message);
+      else toast.error(message);
     }
   }
 
@@ -74,10 +86,10 @@ export function AccountStep() {
   if (user && profilesError) {
     return (
       <StepFrame
-        title="Couldn't load your profile"
-        lede="The account was created, but the household profile it comes with could not be read. Try again to continue setup."
+        title={t("web.setup.account.profileLoadFailedTitle")}
+        lede={t("web.setup.account.profileLoadFailedLede")}
         onContinue={retryProfiles}
-        continueLabel="Try again"
+        continueLabel={t("common.tryAgain")}
       >
         <div />
       </StepFrame>
@@ -98,16 +110,16 @@ export function AccountStep() {
 
   return (
     <StepFrame
-      title="Create the admin account"
-      lede="This account runs the server. Household members get their own profiles on it later, and other people can be invited with their own accounts."
+      title={t("web.setup.account.title")}
+      lede={t("web.setup.account.lede")}
       onSubmit={handleSubmit}
-      continueLabel="Create account"
-      busyLabel="Creating…"
+      continueLabel={t("web.auth.createAccount")}
+      busyLabel={t("web.setup.account.creating")}
       busy={submitting}
     >
       <div className="setup-section setup-section-padded">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field id="setup-username" label="Username">
+          <Field id="setup-username" label={t("web.auth.username")}>
             <Input
               id="setup-username"
               value={username}
@@ -117,7 +129,7 @@ export function AccountStep() {
               required
             />
           </Field>
-          <Field id="setup-email" label="Email">
+          <Field id="setup-email" label={t("web.auth.email")}>
             <Input
               id="setup-email"
               type="email"
@@ -137,17 +149,34 @@ export function AccountStep() {
               </p>
             ) : null}
           </Field>
-          <Field id="setup-password" label="Password">
+          <Field id="setup-password" label={t("web.auth.password")}>
+            <p id="setup-password-hint" className="text-muted-foreground text-xs">
+              {newPasswordHint(passwordPolicy)}
+            </p>
             <Input
               id="setup-password"
               type="password"
+              aria-invalid={passwordError ? true : undefined}
+              aria-describedby={
+                passwordError ? "setup-password-hint setup-password-error" : "setup-password-hint"
+              }
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setPasswordError("");
+                // A mismatch can be corrected here too.
+                setMismatch(false);
+              }}
               autoComplete="new-password"
               required
             />
+            {passwordError ? (
+              <p id="setup-password-error" role="alert" className="text-destructive text-xs">
+                {passwordError}
+              </p>
+            ) : null}
           </Field>
-          <Field id="setup-confirm-password" label="Confirm password">
+          <Field id="setup-confirm-password" label={t("web.auth.confirmPassword")}>
             <Input
               id="setup-confirm-password"
               type="password"
@@ -163,7 +192,7 @@ export function AccountStep() {
             />
             {mismatch ? (
               <p id="setup-confirm-password-error" className="text-destructive text-xs">
-                The passwords don't match.
+                {t("web.setup.account.passwordMismatch")}
               </p>
             ) : null}
           </Field>
@@ -180,6 +209,7 @@ function CreateProfileStep({
   username: string;
   onCreated: (profile: Awaited<ReturnType<typeof createProfile>>) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState(username);
   const [submitting, setSubmitting] = useState(false);
 
@@ -190,21 +220,21 @@ function CreateProfileStep({
       onCreated(await createProfile({ name: name.trim() || username }));
     } catch (err) {
       setSubmitting(false);
-      toast.error(err instanceof Error ? err.message : "Failed to create profile");
+      toast.error(err instanceof Error ? err.message : t("web.setup.account.createProfileFailed"));
     }
   }
 
   return (
     <StepFrame
-      title="Create your profile"
-      lede="Your account is ready. Profiles keep each household member's watch history and preferences apart; this first one is yours."
+      title={t("web.setup.account.profileTitle")}
+      lede={t("web.setup.account.profileLede")}
       onSubmit={handleSubmit}
-      continueLabel="Create profile"
-      busyLabel="Creating…"
+      continueLabel={t("web.setup.account.profileSubmit")}
+      busyLabel={t("web.setup.account.creating")}
       busy={submitting}
     >
       <div className="setup-section setup-section-padded">
-        <Field id="setup-profile-name" label="Profile name">
+        <Field id="setup-profile-name" label={t("web.setup.account.profileName")}>
           <Input
             id="setup-profile-name"
             value={name}

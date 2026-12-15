@@ -11,7 +11,7 @@ import (
 func buildLiveSessionSyncs(sessions []*playback.Session, reportingNode string) []worker.SessionSync {
 	syncs := make([]worker.SessionSync, 0, len(sessions))
 	for _, s := range sessions {
-		if s == nil || s.StopReported {
+		if s == nil || s.StopReported || s.PreparingParty {
 			continue
 		}
 		syncs = append(syncs, buildLiveSessionSync(s, reportingNode))
@@ -72,6 +72,7 @@ func buildLiveSessionSync(s *playback.Session, reportingNode string) worker.Sess
 		UpdatedAt:               s.UpdatedAt,
 		PositionSeconds:         s.Position,
 		TimelineDurationSeconds: s.TimelineDuration,
+		PositionUpdatedAt:       s.PositionAt,
 		IsPaused:                s.IsPaused,
 		HasWebSocket:            s.HasWebSocket,
 		IsJellyfinCompat:        s.IsJellyfinCompat,
