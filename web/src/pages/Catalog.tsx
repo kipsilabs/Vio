@@ -66,7 +66,9 @@ function defaultCatalogTitle(t: Translate, source: string, searchQuery?: string)
   return t("web.catalog.page.catalog");
 }
 
-function defaultCatalogSubtitle(t: Translate, source: string): string {
+function defaultCatalogSubtitle(t: Translate, source: string): string | null {
+  // A Home row's page can't be filtered, so it gets no invitation to filter.
+  if (source === "section") return null;
   if (source === "favorites") return t("web.catalog.page.favoritesSubtitle");
   if (source === "watchlist") return t("web.catalog.page.watchlistSubtitle");
   if (source === "history") return t("web.catalog.page.historySubtitle");
@@ -288,6 +290,7 @@ function CatalogResults({
     : (catalogQuery.data?.title ?? state.title ?? defaultCatalogTitle(t, state.source, state.q));
 
   useDocumentTitle(title);
+  const subtitle = defaultCatalogSubtitle(t, state.source);
 
   useEffect(() => {
     setSelectionMode(false);
@@ -360,14 +363,13 @@ function CatalogResults({
         <header className="page-header">
           <div className="space-y-3">
             <h1 className="page-title text-[clamp(2rem,5vw,3.5rem)]">{title}</h1>
-            <p className="page-subtitle text-sm sm:text-base">
-              {defaultCatalogSubtitle(t, state.source)}
-            </p>
+            {subtitle ? <p className="page-subtitle text-sm sm:text-base">{subtitle}</p> : null}
           </div>
-          <div className="flex flex-col items-start gap-3 sm:items-end">
-            <div className="items-baseline gap-3 sm:flex">
-              <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
-              {showExactResultCount ? (
+          {/* The rule sets the count apart, so the column goes when the count does. */}
+          {showExactResultCount ? (
+            <div className="flex flex-col items-start gap-3 sm:items-end">
+              <div className="items-baseline gap-3 sm:flex">
+                <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
                 <div className="text-end tabular-nums" role="status" aria-live="polite">
                   <span className="hidden text-3xl font-extralight tracking-tight sm:inline">
                     {numberText(totalItems)}
@@ -377,9 +379,9 @@ function CatalogResults({
                   </span>
                   <span className="text-muted-foreground text-xs sm:hidden">{resultCount}</span>
                 </div>
-              ) : null}
+              </div>
             </div>
-          </div>
+          ) : null}
         </header>
       )}
 
