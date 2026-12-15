@@ -82,7 +82,7 @@ export function KindCard({
       {tag ? (
         <span
           aria-hidden
-          className="bg-background/70 ring-border absolute end-3 top-3 inline-flex h-[22px] items-center gap-1 rounded-full px-2 text-xs font-semibold ring-1 ring-inset"
+          className="bg-background/70 ring-border absolute end-3 top-3 inline-flex min-h-[22px] items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset"
         >
           <Check className="text-success size-3" />
           {tag.label}
