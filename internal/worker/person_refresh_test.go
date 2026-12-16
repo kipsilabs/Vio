@@ -127,3 +127,18 @@ func TestPersonRefreshWorkerClaimLimitFitsTheLease(t *testing.T) {
 		}
 	}
 }
+
+// A quiet sandbox services page requests but claims no background batch, so a
+// disposable instance does not lease work no one looks up.
+func TestPersonRefreshWorkerOnDemandOnlyClaimsNoBatch(t *testing.T) {
+	service := &fakePersonRefresher{batches: [][]int64{{1, 2}}}
+	w := NewPersonRefreshWorker(service, PersonRefreshWorkerConfig{BatchSize: 2, OnDemandOnly: true})
+	if more := w.processBatch(); more {
+		t.Fatal("processBatch() claimed a background batch in an on-demand-only worker")
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if service.claims != 0 {
+		t.Fatalf("claims = %d, want none in an on-demand-only worker", service.claims)
+	}
+}
