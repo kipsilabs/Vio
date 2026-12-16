@@ -83,8 +83,8 @@ func (f *sidecarFinder) findBackdrops(contentType string, searchDirs, mediaFiles
 	return sources
 }
 
-// extraFanart returns up to limit usable images in dir's extrafanart folder,
-// sorted by name ignoring case. It stops checking files once it has limit, so a
+// extraFanart returns up to limit visible, usable images in dir's extrafanart
+// folder, sorted by name ignoring case. It stops checking files once it has limit, so a
 // large folder on a network share is not checked file by file.
 func (f *sidecarFinder) extraFanart(dir string, limit int) []string {
 	if limit <= 0 {
@@ -99,6 +99,9 @@ func (f *sidecarFinder) extraFanart(dir string, limit int) []string {
 		entries := f.listing(filepath.Join(dir, folder))
 		names := make([]string, 0, len(entries))
 		for lower := range entries {
+			if strings.HasPrefix(lower, ".") {
+				continue
+			}
 			if slices.Contains(localArtworkExtensions, strings.ToLower(filepath.Ext(lower))) {
 				names = append(names, lower)
 			}
