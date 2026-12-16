@@ -12,7 +12,6 @@ import {
   networkInformation,
   ProbeNotSaved,
   ProbeRateLimited,
-  readPlaybackConnection,
   testConnectionSpeed,
 } from "@/player/bandwidth-probe";
 
@@ -57,7 +56,7 @@ function usePlaybackConnection() {
   });
   const connection = useQuery({
     queryKey: CONNECTION_QUERY_KEY,
-    queryFn: ({ signal }) => readPlaybackConnection(signal),
+    queryFn: ({ signal }) => v2("GET /api/v2/playback/connection", { signal }),
     enabled: capabilities.data?.features.includes("buffering_quality_v1") === true,
     staleTime: 0,
   });

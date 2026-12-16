@@ -1,5 +1,6 @@
 import {
   createContext,
+  lazy,
   Suspense,
   useCallback,
   useContext,
@@ -20,13 +21,13 @@ import {
 } from "@/api/client";
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
-import { lazyWithExtraMessages, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import type { AudiobookFile } from "@/lib/audiobooks/types";
 import { PlayerConfigProvider, type PlayerConfig } from "@/player/context/PlayerConfigContext";
 import { storage } from "@/utils/storage";
 import type { AudiobookPlayerControls, AudiobookPlayerStatus } from "./AudiobookPlayer";
 
-const AudiobookPlayer = lazyWithExtraMessages(() => import("./AudiobookPlayer"));
+const AudiobookPlayer = lazy(() => import("./AudiobookPlayer"));
 
 /** The root property MiniBar publishes its height on, and the provider clears. */
 export const AUDIOBOOK_BAR_HEIGHT_PROPERTY = "--audiobook-bar-height";

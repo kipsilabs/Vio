@@ -737,7 +737,6 @@ export const v2Operations = {
   "HEAD /api/v2/downloads/{id}/file-proxy": "headDownloadFileViaProxy",
   "HEAD /api/v2/ebooks/{content_id}/files/{file_id}/read": "headEbookFile",
   "HEAD /api/v2/overlay-images/{ref}": "headOverlayImage",
-  "HEAD /api/v2/playback/transcode/{session_id}/master.m3u8": "headPlaybackManifest",
   "HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8":
     "headPlaybackManifestByReference",
   "HEAD /api/v2/stream/{session_id}": "headPlaybackMedia",
@@ -960,7 +959,6 @@ export const v2Operations = {
     "syncAdminUserProfileCollection",
   "POST /api/v2/admin/users/{id}/profiles/{profile_id}/sections/preview":
     "previewAdminUserProfileSection",
-  "POST /api/v2/admin/users/{id}/settings/values/effective": "resolveAdminUserEffectiveSettings",
   "POST /api/v2/admin/users/{id}/transfer-ownership": "transferAdminUserOwnership",
   "POST /api/v2/admin/users/{user_id}/keys/pending/{id}/deny": "denyAdminUserPendingKey",
   "POST /api/v2/admin/users/{user_id}/sign-in-links": "createAdminUserSignInLink",

@@ -10,7 +10,7 @@ import { catalogItemDetailFromV2 } from "@/api/v2/catalog";
 describe("catalogItemDetailFromV2 collections", () => {
   it("carries the item's collections through the mapper", () => {
     const detail = catalogItemDetailFromV2(
-      itemFixture as Parameters<typeof catalogItemDetailFromV2>[0],
+      itemFixture as unknown as Parameters<typeof catalogItemDetailFromV2>[0],
     );
 
     expect(detail.collections).toEqual([
@@ -25,7 +25,7 @@ describe("catalogItemDetailFromV2 collections", () => {
 
   it("keeps an empty memberships list empty rather than dropping it", () => {
     const detail = catalogItemDetailFromV2({
-      ...(itemFixture as Parameters<typeof catalogItemDetailFromV2>[0]),
+      ...(itemFixture as unknown as Parameters<typeof catalogItemDetailFromV2>[0]),
       collections: [],
     });
 

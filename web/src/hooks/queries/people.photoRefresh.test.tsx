@@ -44,7 +44,7 @@ describe("person refresh and cached item credits", () => {
       name: "Actor",
       photo_url: oldPhoto,
     });
-    const detail = catalogItemDetailFromV2({ ...itemFixture, cast: [credit] });
+    const detail = catalogItemDetailFromV2({ ...itemFixture, cast: [credit] } as unknown as Parameters<typeof catalogItemDetailFromV2>[0]);
     const relatedKeys = [
       catalogKeys.itemDetail(detail.content_id),
       catalogKeys.itemDetail(detail.content_id, 12),

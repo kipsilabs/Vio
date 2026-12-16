@@ -195,12 +195,6 @@ export class BufferingQualityController {
    * evidence that the plan's media arrived too slowly.
    */
   private attemptPlayed = false;
-  /**
-   * Continuous playing time since the clean window last started over: at plan
-   * adoption, a counted stall, a viewer's pause (not the media's end), a
-   * resume, and an outage's start.
-   */
-  private cleanPlayedMs = 0;
 
   constructor(
     public mode: BufferingMode,
@@ -213,11 +207,6 @@ export class BufferingQualityController {
      * cannot measure it.
      */
     private measuredKbps?: () => number | undefined,
-    /**
-     * The clean window started over, so the recovery meter discards what it
-     * measured before now.
-     */
-    private onCleanWindowRestart?: () => void,
   ) {
     this.lastTick = now;
   }
@@ -305,18 +294,9 @@ export class BufferingQualityController {
 
   /** The player stops: report the plan that was playing. */
   stop(now: number) {
-    this.endSummary(now);
-    this.plan = undefined;
-  }
-
-  /**
-   * Reports the playing plan now: its media ended, or a start that replaces
-   * it is about to go out and the summary has to reach the server first. The
-   * plan stays adopted, but what it plays from here is not summarized.
-   */
-  endSummary(now: number) {
     this.tick(now, false);
     this.flush(now);
+    this.plan = undefined;
     this.summary = undefined;
   }
 
@@ -334,10 +314,10 @@ export class BufferingQualityController {
           this.adopt(event.plan, event.controllerInitiated, event.continuesStart, now);
         break;
       case "play":
-        this.resume();
+        this.paused = false;
         break;
       case "playing":
-        this.resume();
+        this.paused = false;
         this.playing = true;
         this.graceEndsAt ??= now + STARTUP_GRACE_MS;
         // The attempt's first frame ends its start's wait, which counts
@@ -360,7 +340,6 @@ export class BufferingQualityController {
         if (!this.outage && this.stall === undefined) this.beginStall(now);
         break;
       case "pause":
-        if (!event.ended) this.restartCleanWindow();
         this.paused = true;
         this.playing = false;
         this.endStallUncounted(now);
@@ -381,7 +360,6 @@ export class BufferingQualityController {
         // A stall that overlaps an outage is the outage's.
         this.outage = true;
         this.clearStall();
-        this.restartCleanWindow();
         break;
       case "transport_error_end":
         this.outage = false;
@@ -485,10 +463,7 @@ export class BufferingQualityController {
     this.lastTick = now;
     if (this.summary) {
       this.summary.buffering_mode = this.mode;
-      if (this.playing && !this.paused && !this.waiting) {
-        this.summary.played_ms += elapsed;
-        this.cleanPlayedMs += elapsed;
-      }
+      if (this.playing && !this.paused && !this.waiting) this.summary.played_ms += elapsed;
     }
     if (this.pill && !this.paused) {
       this.remainingMs -= elapsed;
@@ -547,7 +522,6 @@ export class BufferingQualityController {
       buffering_mode: this.mode,
       buffering_action: "none",
     };
-    this.restartCleanWindow();
     this.pill = null;
     this.deferredPill = null;
     this.waiting = false;
@@ -604,18 +578,6 @@ export class BufferingQualityController {
     this.stallBegan = undefined;
   }
 
-  /** A resume after a pause starts the clean window over. */
-  private resume() {
-    if (this.paused) this.restartCleanWindow();
-    this.paused = false;
-  }
-
-  /** Nothing played or received before now counts as recovery evidence. */
-  private restartCleanWindow() {
-    this.cleanPlayedMs = 0;
-    this.onCleanWindowRestart?.();
-  }
-
   /**
    * A pause, seek or reload ends a stall without counting it; its time so far
    * still counts in the summary's total and longest.
@@ -647,22 +609,14 @@ export class BufferingQualityController {
       const duration = Math.max(0, now - this.stallBegan);
       this.summary.stall_total_ms += duration;
       this.summary.stall_longest_ms = Math.max(this.summary.stall_longest_ms, duration);
-      if (duration >= STALL_MIN_MS) {
-        this.summary.stall_count++;
-        this.restartCleanWindow();
-      }
+      if (duration >= STALL_MIN_MS) this.summary.stall_count++;
     }
     this.clearStall();
   }
 
   private flush(now: number) {
     this.finishStall(now);
-    if (this.plan && this.summary) {
-      this.onSummary?.(this.plan, {
-        ...this.summary,
-        clean_played_ms: Math.floor(this.cleanPlayedMs),
-      });
-    }
+    if (this.plan && this.summary) this.onSummary?.(this.plan, { ...this.summary });
   }
 
   /**

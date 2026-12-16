@@ -30,9 +30,7 @@ export async function getAdminItemImages(
     Object.assign(provider_errors, result.provider_errors);
     if (!result.page.has_more) break;
     const next = result.page.next_cursor;
-    // Metadata curators who are not administrators see this, and they never load
-    // the admin text, so it uses the shared "list changed" message.
-    if (!next || seen.has(next)) throw new Error(t("error.invalid_cursor"));
+    if (!next || seen.has(next)) throw new Error(t("web.admin.errors.imageChoicesChanged"));
     seen.add(next);
     cursor = next;
   }

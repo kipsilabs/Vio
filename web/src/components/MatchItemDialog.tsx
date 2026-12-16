@@ -136,11 +136,8 @@ export default function MatchItemDialog({
   // scanner read from the folder and file names instead, once per answer,
   // leaving any field the admin has edited. Search waits for it, so a quick click
   // cannot search the stale year.
-  // Apply can move the files before it finishes fetching metadata. A
-  // catalog update must not refetch hints for the old item in that library.
-  const applyMutation = useApplyItemMatch();
   const { data: hints, isLoading: hintsLoading } = useItemMatchHints(
-    open && !searchBlocked && !applyMutation.isPending ? item.content_id : undefined,
+    open && !searchBlocked ? item.content_id : undefined,
     libraryId,
   );
   const [seededHints, setSeededHints] = useState<typeof hints>();
@@ -171,6 +168,7 @@ export default function MatchItemDialog({
   const [searchedScope, setSearchedScope] = useState<number>();
 
   const searchMutation = useSearchItemMatchCandidates(item.content_id);
+  const applyMutation = useApplyItemMatch();
   const searchDisabled = searchMutation.isPending || searchBlocked || hintsLoading;
 
   // Results found under another library's settings do not apply to this one,

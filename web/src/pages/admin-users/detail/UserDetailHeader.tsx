@@ -30,13 +30,10 @@ export interface UserDetailHeaderProps {
   viewAsDisabled: boolean;
   transferable: boolean;
   ownAccount: boolean;
-  canManagePassword: boolean;
   onViewAs(): void;
   onResetPassword(): void;
   /** Opens the Sign-in tab's Set password dialog, for an account without password sign-in. */
   onSetPassword(): void;
-  /** Opens the sign-in link dialog; absent when the server can't make one. */
-  onCreateSignInLink?: () => void;
   onTransfer(): void;
   onDisable(): void;
   onEnable(): void;
@@ -76,11 +73,9 @@ export function UserDetailHeader({
   viewAsDisabled,
   transferable,
   ownAccount,
-  canManagePassword,
   onViewAs,
   onResetPassword,
   onSetPassword,
-  onCreateSignInLink,
   onTransfer,
   onDisable,
   onEnable,
@@ -129,15 +124,9 @@ export function UserDetailHeader({
   // prompt to save a draft for an account that no longer exists.
   const { active: activeEdit } = useCardEditing();
   const deleteBlocked = activeEdit !== null && activeEdit.changeCount > 0;
-  const showReset = user.password_login && canManagePassword;
-  const showSetPassword = !user.password_login && canManagePassword;
-  // A link is refused for a disabled account and for one the server won't
-  // let sign in with a local password (local_password_allowed, the rule
-  // password sign-in uses); the server applies the rules for who may set the
-  // account's password and says why it refuses.
-  const canSignInLink =
-    manageable && user.enabled && user.local_password_allowed && onCreateSignInLink !== undefined;
-  const hasMenu = canSignInLink || transferable || canDisable || canEnable || canDelete;
+  const showReset = user.password_login && manageable;
+  const showSetPassword = !user.password_login && manageable;
+  const hasMenu = transferable || canDisable || canEnable || canDelete;
   const viewAsReasonKey = available
     ? viewAsDisabledReason(user, ownAccount, viewAsDisabled)
     : undefined;
@@ -300,14 +289,6 @@ export function UserDetailHeader({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className={cn("min-w-52", TOUCH_TARGETS)}>
-                {canSignInLink ? (
-                  <DropdownMenuItem disabled={!available} onSelect={onCreateSignInLink}>
-                    {t("web.admin.users.signInLinkDialog.action")}
-                    <span className="text-muted-foreground ms-auto text-xs">
-                      {t("web.admin.users.signInLinkDialog.actionHint")}
-                    </span>
-                  </DropdownMenuItem>
-                ) : null}
                 {transferable ? (
                   <DropdownMenuItem disabled={!available} onSelect={onTransfer}>
                     {t("web.admin.users.detail.header.makeOwner")}
@@ -331,9 +312,7 @@ export function UserDetailHeader({
                 ) : null}
                 {canDelete ? (
                   <>
-                    {canSignInLink || transferable || canDisable || canEnable ? (
-                      <DropdownMenuSeparator />
-                    ) : null}
+                    {transferable || canDisable || canEnable ? <DropdownMenuSeparator /> : null}
                     <DropdownMenuItem
                       variant="destructive"
                       disabled={!available || deleteBlocked}

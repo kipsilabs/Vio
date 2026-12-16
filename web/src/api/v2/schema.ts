@@ -90,7 +90,7 @@ export interface paths {
     put?: never;
     /**
      * Link the network identity of this device (such as its Tailscale login) to the caller's account.
-     * @description Only a request that arrived through the network identity provider's own network address can link: the provider's plugin says who owns the device that sent it, and that identity is linked to this account after the account re-enters its local password, with the same rules as other linking except one: the account keeps its local password sign-in (audited). While the provider refuses the person at a re-check, that password is refused with not_permitted too, except for a break-glass account; an unavailable or unsupported answer keeps the refusal, which ends when the provider vouches for the person again or the network provider is turned off. listAuthProviders lists the provider, with the device owner's name, only to such a request. Answers 201 with the linked identity as listAccountIdentities shows it. Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer. Refusals, by problem type: 403 permission_denied (the request's Sec-Fetch-Site names another site); 403 network_identity_required (the request did not come through that provider's network); 422 validation_failed at body.password (wrong local password); 409 local_password_required; 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out); 403 permission_denied (the Silo account is disabled, or the caller is an API key or impersonation session); 409 identity_linked_elsewhere; 409 already_linked; 404 not_found (not an enabled network identity provider); 503 provider_unavailable. Spends the login rate-limit budget. getExternalSignInCapabilities reports network_sign_in.
+     * @description Only a request that arrived through the network identity provider's own network address can link: the provider's plugin says who owns the device that sent it, and that identity is linked to this account after the account re-enters its local password, with the same rules as other linking except one: the account keeps its local password sign-in (audited). While the provider refuses the person at a re-check, that password is refused with not_permitted too, except for a break-glass account; an unavailable or unsupported answer keeps the refusal, which ends when the provider vouches for the person again or the network provider is turned off. listAuthProviders lists the provider, with the device owner's name, only to such a request. Answers 201 with the linked identity as listAccountIdentities shows it. Refusals, by problem type: 403 network_identity_required (the request did not come through that provider's network); 422 validation_failed at body.password (wrong local password); 409 local_password_required; 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out); 403 permission_denied (the Silo account is disabled, or the caller is an API key or impersonation session); 409 identity_linked_elsewhere; 409 already_linked; 404 not_found (not an enabled network identity provider); 503 provider_unavailable. Spends the login rate-limit budget. getExternalSignInCapabilities reports network_sign_in.
      */
     post: operations["linkAccountIdentityWithNetwork"];
     delete?: never;
@@ -1619,7 +1619,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Discover dashboard features supported by v2 in this build. Support does not promise dependency readiness; server_layouts stays false until the layout lifecycle is accepted, although layout read, save and reset are served. */
+    /** Discover dashboard features supported by v2 in this build. Support does not promise dependency readiness; layout storage is not yet available on v2. */
     get: operations["getAdminDashboardCapabilities"];
     put?: never;
     post?: never;
@@ -1775,7 +1775,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Discover direct-connection readiness operations and service configuration, independently of probe health and the direct_connections.enabled setting. */
+    /** Discover direct-connection readiness operations and service configuration, independently of probe health and the hidden setting. */
     get: operations["getAdminDirectConnectionsCapabilities"];
     put?: never;
     post?: never;
@@ -1809,7 +1809,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Read the API host's direct-connection readiness. Network probes run only when the direct_connections.enabled setting is on. Refresh joins an in-flight check or starts a new one. The settings read and the check have separate fifteen-second bounds, so a request can take about thirty seconds. */
+    /** Read the API host's direct-connection readiness. Network probes run only when the hidden setting is enabled. Refresh joins an in-flight check or starts a new one. The settings read and the check have separate fifteen-second bounds, so a request can take about thirty seconds. */
     get: operations["getAdminDirectConnectionsStatus"];
     put?: never;
     post?: never;
@@ -3924,7 +3924,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Update stored node configuration under the original If-Match revision. A field named in the node's env_managed is set by the node's environment: a change to it is 422 validation_failed with field code managed_by_environment at body.<field>, and restating its current value is accepted. Configuration changes advance ETag and persist pool invalidation; a no-change PUT retains ETag. Disabling alone removes new placement and routine health sampling after reconciliation, preserves the last health sample, leaves existing streams serving and does not contact the worker. The response acknowledges stored configuration, not worker reload, replica completion or session teardown. */
+    /** Update stored node configuration under the original If-Match revision. Configuration changes advance ETag and persist pool invalidation; a no-change PUT retains ETag. Disabling alone removes new placement and routine health sampling after reconciliation, preserves the last health sample, leaves existing streams serving and does not contact the worker. The response acknowledges stored configuration, not worker reload, replica completion or session teardown. */
     put: operations["updateAdminNode"];
     post?: never;
     /** Delete the original If-Match configuration and atomically persist pool invalidation for replica reconciliation. No worker teardown, session completion or all-replica acknowledgement. A subsequent 404 is not proof of this caller's outcome. */
@@ -4457,7 +4457,7 @@ export interface paths {
     /** Read manageable installations with manifest surface, redacted global configuration and bindings. The reserved builtin row is excluded. Every page enumerates the full stored list; continuation is live, not a snapshot. */
     get: operations["listAdminPluginInstallations"];
     put?: never;
-    /** Install a plugin from a catalog repository (repository_id, plugin_id, version) or a direct archive URL, fetching over the network. An installation with the same plugin_id is stopped and replaced rather than duplicated; an install that finds none but loses the race to create it is 409. There is no replay identity: a lost response may follow a committed install; reconcile from the installation list and never automatically retry. */
+    /** Install a plugin from a catalog repository (repository_id, plugin_id, version) or a direct archive URL, fetching over the network. An installation with the same plugin_id is stopped and replaced rather than duplicated. There is no replay identity: a lost response may follow a committed install; reconcile from the installation list and never automatically retry. */
     post: operations["createAdminPluginInstallation"];
     delete?: never;
     options?: never;
@@ -4473,10 +4473,10 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Assign enabled and/or update_policy on one installation. Disabling stops the running plugin once the change is saved. Disabling the installation of the last OIDC or LDAP provider people can sign in with while auth.local_password_login is off is 409 sign_in_provider_required, and the plugin keeps running. Repeating the same assignment converges on one stored row. */
+    /** Assign enabled and/or update_policy on one installation. Disabling stops the running plugin first. Repeating the same assignment converges on one stored row. */
     put: operations["updateAdminPluginInstallation"];
     post?: never;
-    /** Delete the installation row (configuration, bindings and archives cascade), then stop the plugin and remove its files. Row delete and file removal are not one transaction and a repeat finds no row: a later 404 is not this caller's receipt; never automatically retry. Uninstalling the last OIDC or LDAP provider people can sign in with while auth.local_password_login is off is 409 sign_in_provider_required, and the plugin keeps running. While another request is changing the sign-in accounts of this plugin, the uninstall changes nothing and answers 503 dependency_unavailable with Retry-After; repeat it then. */
+    /** Stop the plugin, delete the installation row (configuration, bindings and archives cascade) and remove its files. Row delete and file removal are not one transaction and a repeat finds no row: a later 404 is not this caller's receipt; never automatically retry. */
     delete: operations["deleteAdminPluginInstallation"];
     options?: never;
     head?: never;
@@ -4491,7 +4491,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Replace the auth provider binding for one capability. Sign-in providers rebuild on every node without a restart. Enabling a binding while another one is enabled is 409 provider_already_enabled. Turning off the last OIDC or LDAP binding people can sign in with while auth.local_password_login is off is 409 sign_in_provider_required. The whole row is assigned, so repeating the request converges on one stored binding. */
+    /** Replace the auth provider binding for one capability. Sign-in providers rebuild on every node without a restart. Enabling a binding while another one is enabled is 409 provider_already_enabled. The whole row is assigned, so repeating the request converges on one stored binding. */
     put: operations["updateAdminPluginAuthBinding"];
     post?: never;
     delete?: never;
@@ -4511,7 +4511,7 @@ export interface paths {
     put?: never;
     /**
      * Test an auth plugin's connection with staged, unsaved settings.
-     * @description The running plugin tests the staged configuration (merged over the stored entries it does not replace) and persists nothing. A blank secret field reuses the stored secret only while the rest of that entry is unchanged and no secret in it is entered (a secret object or list sent in it counts as entered); otherwise that entry is tested with only the secrets entered. The rule is per entry: stored entries not named here keep their secrets. A failed check is a 200 result with ok false. A plugin without a connection test, or a disabled installation, is 409. The check reaches the provider and is bounded by a server timeout; never retry an uncertain result automatically.
+     * @description The running plugin tests the staged configuration (merged over the stored entries it does not replace) and persists nothing. A failed check is a 200 result with ok false. A plugin without a connection test, or a disabled installation, is 409. The check reaches the provider and is bounded by a server timeout; never retry an uncertain result automatically.
      */
     post: operations["testAdminPluginAuthBinding"];
     delete?: never;
@@ -4631,7 +4631,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Replace the scheduled task binding for one capability and apply it on every API server: a disabled binding removes the task and cancels a run in progress, an enabled one registers it while its installation is enabled, and a changed trigger becomes its default schedule. The whole row is assigned, so repeating the request converges on one stored binding. */
+    /** Replace the scheduled task binding for one capability and mark a server restart required. The whole row is assigned, so repeating the request converges on one stored binding. */
     put: operations["updateAdminPluginTaskBinding"];
     post?: never;
     delete?: never;
@@ -4649,7 +4649,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Install the recorded available version from the installation's repository, fetching over the network, and clear the marker. No applicable update is 409, as is an update that another install of the plugin replaced while its package downloaded. There is no replay identity: a lost response may follow a committed update; reconcile from the installation and never automatically retry. */
+    /** Install the recorded available version from the installation's repository, fetching over the network, and clear the marker. No applicable update is 409. There is no replay identity: a lost response may follow a committed update; reconcile from the installation and never automatically retry. */
     post: operations["applyAdminPluginUpdate"];
     delete?: never;
     options?: never;
@@ -4719,7 +4719,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Install a plugin from one uploaded archive. A zip archive is installed from its manifest; any other file is treated as a plugin binary whose manifest the server obtains by executing it. An installation with the same plugin_id is replaced; an upload that finds none but loses the race to create it is 409. There is no replay identity, so a delayed retry can replace a newer installation. Never automatically retry. */
+    /** Install a plugin from one uploaded archive. A zip archive is installed from its manifest; any other file is treated as a plugin binary whose manifest the server obtains by executing it. An installation with the same plugin_id is replaced; there is no replay identity, so a delayed retry can replace a newer installation. Never automatically retry. */
     post: operations["uploadAdminPluginInstallation"];
     delete?: never;
     options?: never;
@@ -5846,7 +5846,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Discover live playback observation features and supported row fields on this server. */
+    /** Read live playback observations; these do not confer control authority. Pagination bounds the SQL source and response using session identity. */
     get: operations["getAdminPlaybackSessionCapabilities"];
     put?: never;
     post?: never;
@@ -5881,7 +5881,7 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Read a bounded sample and total count of live playback observations without session identifiers or diagnostic metadata.
+     * Read live playback observations; these do not confer control authority. Pagination bounds the SQL source and response using session identity.
      * @description Read a bounded sample and total count of live playback observations, optionally filtered by account, without session identifiers or diagnostic metadata.
      */
     get: operations["getAdminPlaybackSummary"];
@@ -5904,7 +5904,7 @@ export interface paths {
     get: operations["getAdminStoredSettings"];
     /**
      * Validate and merge captured settings under the existing transaction guard; prerequisite probes and runtime notifications are not replayable receipts.
-     * @description Turning auth.local_password_login off while no enabled break-glass admin can sign in with a password is 409 break_glass_required, and while no OIDC or LDAP provider people can sign in with is on it is 409 sign_in_provider_required (an OpenID Connect provider counts only with server.public_url set, so clearing server.public_url while auth.local_password_login is off and it is the only provider is refused the same way). Otherwise the change applies at once; listAdminLocalPasswordOffAccounts tells beforehand which accounts lose their way in. Turning it off while it would leave an account with Silo app keys as its only way in, or with none, is 409 last_sign_in_method, whose detail names the accounts (the blocking group of listAdminLocalPasswordOffAccounts lists them, from the same query). Turning app keys off (auth.app_key_sign_in off, or demo.enabled on) while any account signs in only with its keys is 409 last_sign_in_method, naming them (listSignInAccountsAtRisk with app_keys_off); an account with a live, unused sign-in link it can redeem under the settings the write leaves does not block. The write judges the settings it leaves, while listSignInAccountsAtRisk fills sign_in_link_expires_at for the current ones, so for a write that turns app keys and auth.local_password_login off together a link spares only a break-glass account, whatever the list shows. Otherwise every login session a key opened ends in the same transaction as the write. Changing server.public_url while an account would lose the only sign-in provider it can use (an OAuth provider needs the address) and has no password that signs in is 409 last_sign_in_method, naming the accounts. While the Owner holds a live session a key opened, turning app keys off or demo mode on by anyone but the Owner is 403 permission_denied, the Owner refusal.
+     * @description Turning auth.local_password_login off while no enabled break-glass admin can sign in with a password is 409 break_glass_required.
      */
     put: operations["updateAdminSettings"];
     post?: never;
@@ -5925,7 +5925,7 @@ export interface paths {
     get: operations["getAdminSetting"];
     /**
      * Validate and replace one setting with the established single-key validation rules and transaction guard.
-     * @description Turning auth.local_password_login off while no enabled break-glass admin can sign in with a password is 409 break_glass_required, and while no OIDC or LDAP provider people can sign in with is on it is 409 sign_in_provider_required (an OpenID Connect provider counts only with server.public_url set, so clearing server.public_url while auth.local_password_login is off and it is the only provider is refused the same way). Otherwise the change applies at once; listAdminLocalPasswordOffAccounts tells beforehand which accounts lose their way in. Turning it off while it would leave an account with Silo app keys as its only way in, or with none, is 409 last_sign_in_method, whose detail names the accounts (the blocking group of listAdminLocalPasswordOffAccounts lists them, from the same query). Turning app keys off (auth.app_key_sign_in off, or demo.enabled on) while any account signs in only with its keys is 409 last_sign_in_method, naming them (listSignInAccountsAtRisk with app_keys_off); an account with a live, unused sign-in link it can redeem under the settings the write leaves does not block. The write judges the settings it leaves, while listSignInAccountsAtRisk fills sign_in_link_expires_at for the current ones, so for a write that turns app keys and auth.local_password_login off together a link spares only a break-glass account, whatever the list shows. Otherwise every login session a key opened ends in the same transaction as the write. Changing server.public_url while an account would lose the only sign-in provider it can use (an OAuth provider needs the address) and has no password that signs in is 409 last_sign_in_method, naming the accounts. While the Owner holds a live session a key opened, turning app keys off or demo mode on by anyone but the Owner is 403 permission_denied, the Owner refusal.
+     * @description Turning auth.local_password_login off while no enabled break-glass admin can sign in with a password is 409 break_glass_required.
      */
     put: operations["updateAdminSetting"];
     post?: never;
@@ -6584,7 +6584,7 @@ export interface paths {
     };
     /** Read persisted schedule configuration and its canonical validator. */
     get: operations["getAdminTaskSchedule"];
-    /** Replace a captured schedule and apply it on this process. Other processes install a plugin task's schedule at their next periodic plugin task sync, and a core task's when they restart. */
+    /** Replace a captured schedule and apply it on this process. Other processes reload on restart. */
     put: operations["updateAdminTaskSchedule"];
     post?: never;
     delete?: never;
@@ -6659,7 +6659,7 @@ export interface paths {
     post?: never;
     /**
      * Manage login accounts and their household configuration.
-     * @description Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required. On a server with an avatar store, the delete first takes the account's avatar lock: while an avatar write on the account holds it for 30 seconds, the account is not deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. Deleting the account also removes its uploaded avatar files, on a best-effort basis.
+     * @description Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required.
      */
     delete: operations["deleteAdminUser"];
     options?: never;
@@ -6965,14 +6965,14 @@ export interface paths {
     post?: never;
     /**
      * Delete one profile of an account.
-     * @description Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. The delete takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
+     * @description Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
      */
     delete: operations["deleteAdminUserProfile"];
     options?: never;
     head?: never;
     /**
      * Update one profile of an account; omitted members are unchanged.
-     * @description Takes the updateProfile body. Only the account can change a synced PIN. Supplying pin for a synced profile returns 403 permission_denied. For a local profile, "pin": null removes the profile's PIN and a new value replaces it; either ends the profile tokens issued for the old PIN and clears its wrong-attempt lockout. A name another profile on the account uses is 409 conflict. Only an update that changes avatar takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the update changes nothing and answers 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
+     * @description Takes the updateProfile body, every member included. "pin": null removes the profile's PIN and a new value replaces it; either ends the profile tokens issued for the old PIN and clears its wrong-attempt lockout. A name another profile on the account uses is 409 conflict. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
      */
     patch: operations["updateAdminUserProfile"];
     trace?: never;
@@ -7139,13 +7139,13 @@ export interface paths {
     get?: never;
     /**
      * Replace one profile's avatar with an uploaded image.
-     * @description Takes the uploadProfileAvatar multipart form (part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB) and answers the profile, as uploadProfileAvatar does for the signed-in account. An unsupported or unreadable image is 422 validation_failed at body.avatar, a larger file 413, and a server with no avatar store 503 dependency_unavailable. The upload takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the avatar is not changed and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account, and for an upload that waited behind the deletion of the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     * @description Takes the uploadProfileAvatar multipart form (part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB) and answers the profile, as uploadProfileAvatar does for the signed-in account. An unsupported or unreadable image is 422 validation_failed at body.avatar, a larger file 413, and a server with no avatar store 503. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     put: operations["uploadAdminUserProfileAvatar"];
     post?: never;
     /**
      * Remove one profile's uploaded avatar.
-     * @description Removes the profile's uploaded avatar, as deleteProfileAvatar does for the signed-in account; a preset avatar is left as is, and a profile with no upload is unchanged. Not retried automatically: a delayed retry would remove an avatar uploaded after the first success. It takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, nothing changes and the answer is 503 dependency_unavailable with Retry-After: 30. Nothing changed, so a retry removes whatever upload is current when it runs, including one made after the 503. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     * @description Removes the profile's uploaded avatar, as deleteProfileAvatar does for the signed-in account; a preset avatar is left as is, and a profile with no upload is unchanged. Not retried automatically: a delayed retry would remove an avatar uploaded after the first success. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     delete: operations["deleteAdminUserProfileAvatar"];
     options?: never;
@@ -7779,13 +7779,13 @@ export interface paths {
     get: operations["listAdminUserProfileSectionOverrides"];
     /**
      * Replace a profile's section overrides.
-     * @description Replaces one profile's override set for one page, or only the listed and named rows when listed_ids is present, with the body and validation of replaceProfileSectionOverrides. The recipe gate checks the account's own role, so an administrator cannot save a section the profile could not save itself. A row that names a collection the profile cannot see or the row would not show (a personal collection that is neither the profile's own nor shared on its login, or any personal collection in a row of collections that overrides an admin section; a server collection that does not exist or is held by no enabled library the profile may access, or on a library page not by that library, except that a collection row may name one held by no library when the profile's library access is unrestricted; or, in a row of collections, a hidden server collection) is refused with 422 validation_failed at that row's reference, unless the same row already named it. Only what the row reads counts: a collection row's top-level ids, a row of collections' collections list, and of two ids user_collection_id in a collection row and library_collection_id in a list entry. A collection reference that is not a string is refused there with invalid_type on any row, or with invalid at the override set when the row's own recipe check reads it first. Nothing is saved. The write is audited and follows the Owner rules: 403 permission_denied when an administrator other than the server Owner changes a profile of the Owner's account or of another admin account. 404 not_found when the profile does not belong to the account.
+     * @description Replaces one profile's override set for one page, with the body and validation of replaceProfileSectionOverrides. The recipe gate checks the account's own role, so an administrator cannot save a section the profile could not save itself. The write is audited. 404 not_found when the profile does not belong to the account.
      */
     put: operations["replaceAdminUserProfileSectionOverrides"];
     post?: never;
     /**
      * Reset a profile's section overrides.
-     * @description Deletes one profile's override set for one page, so that profile follows the admin layout again. Other profiles keep theirs. The reset is audited and follows the Owner rules: 403 permission_denied when an administrator other than the server Owner resets a profile of the Owner's account or of another admin account. 404 not_found when the profile does not belong to the account.
+     * @description Deletes one profile's override set for one page, so that profile follows the admin layout again. Other profiles keep theirs. The reset is audited. 404 not_found when the profile does not belong to the account.
      */
     delete: operations["resetAdminUserProfileSectionOverrides"];
     options?: never;
@@ -7842,7 +7842,7 @@ export interface paths {
     };
     /**
      * Get a page's sections as a profile's layout orders them.
-     * @description One page's sections with the profile's overrides applied, the rows getProfileSectionSettings answers. Unlike that read, no library-access filter applies: every section the layout orders is listed, and visible_to_profile says whether the profile sees each one, by the rule getProfileSectionSettings filters with. 404 not_found when the profile does not belong to the account.
+     * @description One page's sections with the profile's overrides applied, the shape getProfileSectionSettings answers. Unlike that read, no library-access filter applies: every section the layout orders is listed. 404 not_found when the profile does not belong to the account.
      */
     get: operations["getAdminUserProfileSectionSettings"];
     put?: never;
@@ -7863,7 +7863,7 @@ export interface paths {
     get?: never;
     /**
      * Add or remove one navigation shortcut of a profile.
-     * @description Takes the updateNavigationShortcut body and applies it to the profile's nav.shortcuts document with the same compare-and-set loop, answering the stored document. 404 not_found when the profile does not belong to the account. 409 conflict, safe to retry, when concurrent shortcut updates exhaust the loop. Only the server Owner may change the Owner's or another admin account's settings (403 permission_denied otherwise).
+     * @description Takes the updateNavigationShortcut body and applies it to the profile's nav.shortcuts document with the same compare-and-set loop, answering the stored document. 404 not_found when the profile does not belong to the account. 409 conflict, safe to retry, when concurrent shortcut updates exhaust the loop. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     put: operations["updateAdminUserProfileNavigationShortcut"];
     post?: never;
@@ -7927,7 +7927,7 @@ export interface paths {
     get: operations["getAdminUserPluginSettings"];
     /**
      * Replace an account's values for a plugin installation's settings.
-     * @description Takes the updatePluginSettings body and replaces the account's stored values, as updatePluginSettings checks them against the plugin's schema (every key declared, every required setting left with a value), then answers as getAdminUserPluginSettings. A secret setting values leaves out keeps the value stored at the time of the write; sending its key replaces it, and naming it in clear_secrets removes it. A stored value the current schema no longer declares is kept too. A refused value is 422 validation_failed at body.values.<key> (a required setting left without a value included) or body.clear_secrets[i]. 409 conflict when the settings the plugin declares, or which of them are required or secret, changed between the server's first read of its schema and the check just before storing, as when the plugin is upgraded meanwhile: nothing is stored, and the client reloads the settings and builds the write again from the reloaded values, since the upgrade may now show stored values the first write left out. Other schema changes, such as a new default, and an upgrade that lands after that check are not detected. 404 not_found as getAdminUserPluginSettings. Only the server Owner may change the Owner's or another admin account's settings (403 permission_denied otherwise).
+     * @description Takes the updatePluginSettings body and replaces the account's stored values, as updatePluginSettings checks them against the plugin's schema (every key declared, every required setting left with a value), then answers as getAdminUserPluginSettings. A secret setting values leaves out keeps the value stored at the time of the write; sending its key replaces it, and naming it in clear_secrets removes it. A stored value the current schema no longer declares is kept too. A refused value is 422 validation_failed at body.values.<key> (a required setting left without a value included) or body.clear_secrets[i]. 404 not_found as getAdminUserPluginSettings. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     put: operations["updateAdminUserPluginSettings"];
     post?: never;
@@ -7944,10 +7944,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List the setting values stored on an account.
-     * @description Every explicit value stored on the account and its profiles, at every scope, in a stable keyset order. scope, profile_id and keys narrow the list; a cursor works only with the filter it was issued under. profile_id naming a profile that is not on the account is 404 not_found.
-     */
+    /** Manage login accounts and their household configuration. */
     get: operations["listAdminUserSettingValues"];
     put?: never;
     post?: never;
@@ -7965,16 +7962,10 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Store one setting value on an account.
-     * @description Stores the value at the scope and identity the query names, validated and normalized as updateSettingValue does. The query names exactly the identity the scope uses: profile_id for every scope but account, plus client_family, device_id, library_id or series_id for profile_client, profile_device, profile_library or profile_series. A member the scope does not use, or one it needs and lacks, is 422 validation_failed at that member. A profile that is not on the account is 404 not_found. Only the server Owner may change the Owner's or another admin account's settings (403 permission_denied otherwise).
-     */
+    /** Manage login accounts and their household configuration. */
     put: operations["setAdminUserSettingValue"];
     post?: never;
-    /**
-     * Remove one setting value from an account.
-     * @description Clears the value at the scope and identity the query names so it inherits again, as deleteSettingValue does. The query names the identity as setAdminUserSettingValue's does, refused the same way. 404 not_found when no value is stored there or the profile is not on the account. Only the server Owner may change the Owner's or another admin account's settings (403 permission_denied otherwise).
-     */
+    /** Manage login accounts and their household configuration. */
     delete: operations["deleteAdminUserSettingValue"];
     options?: never;
     head?: never;
@@ -8014,11 +8005,7 @@ export interface paths {
      */
     get: operations["listAdminUserEffectiveSettings"];
     put?: never;
-    /**
-     * Resolve an account's effective settings under several content contexts.
-     * @description Takes the resolveEffectiveSettings body and answers its body, resolved for the account or the profile profile_id names, under that profile's own access policy, as listAdminUserEffectiveSettings does. A read: it changes nothing. 404 not_found when the account does not exist, the profile is not on it, or the device is not registered to the profile.
-     */
-    post: operations["resolveAdminUserEffectiveSettings"];
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -8289,15 +8276,12 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Manage the login account's API keys.
-     * @description The account's primary profile lists every key on the account; any other profile lists only the keys bound to it. A request without X-Profile-Id lists them all while no profile on the account is PIN-protected or access-restricted, and is otherwise 422, as on the catalog reads. This is for a login session: an API key cannot list keys and receives 403 permission_denied.
-     */
+    /** Manage the login account's API keys. */
     get: operations["listPersonalAPIKeys"];
     put?: never;
     /**
      * Manage the login account's API keys.
-     * @description A server admin's login session creates an account key (no profile_id) acting through the account's primary profile: X-Profile-Id must name the primary profile, with X-Profile-Token when that profile is PIN-protected (without it the request is 403 profile_verification_required); naming any other profile is 403 permission_denied. A request without X-Profile-Id is accepted only while no profile on the account is PIN-protected or access-restricted (content-rating, advisory-age or library limits); otherwise it is 403 permission_denied. While user_keys_enabled is true (getPersonalAPIKeyScopes), any account may also create keys that carry user scopes only: the primary profile an account key or a key bound to any profile of the account (profile_id), and any other profile a key bound to itself, each with its own X-Profile-Token when PIN-protected. Past max_user_keys the request is 409 conflict.
+     * @description Only a server admin's login session may create a key, acting through the account's primary profile. X-Profile-Id must name the primary profile, with X-Profile-Token when that profile is PIN-protected (without it the request is 403 profile_verification_required); naming any other profile is 403 permission_denied. A request without X-Profile-Id is accepted only while no profile on the account is PIN-protected or access-restricted (content-rating, advisory-age or library limits); otherwise it is 403 permission_denied.
      */
     post: operations["createPersonalAPIKey"];
     delete?: never;
@@ -8316,10 +8300,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Manage the login account's API keys.
-     * @description Revokes a key the caller can list (listPersonalAPIKeys); any other key is 404. This is for a login session: an API key cannot revoke keys and receives 403 permission_denied.
-     */
+    /** Manage the login account's API keys. */
     delete: operations["revokePersonalAPIKey"];
     options?: never;
     head?: never;
@@ -8582,7 +8563,7 @@ export interface paths {
     put?: never;
     /**
      * Poll a pairing request from the device and collect its tokens once approved.
-     * @description A request started with binding is polled only with its binding_secret: a poll without it, or with another secret, is 403 device_binding_mismatch and leaves the request unchanged. A request approved in advance answers 429 rate_limited to a wrong secret after too many wrong secrets for its device code (the right secret is never refused by that budget), and 503 provider_unavailable while the sign-in provider it was approved through is disabled. A request whose approving account was disabled or deleted answers status denied.
+     * @description A request started with binding is polled only with its binding_secret: a poll without it, or with another secret, is 403 device_binding_mismatch and leaves the request unchanged.
      */
     post: operations["pollDeviceLogin"];
     delete?: never;
@@ -9007,7 +8988,7 @@ export interface paths {
     put?: never;
     /**
      * Sign in the owner of this device through a network identity provider and open a login session.
-     * @description For a network provider (mode network in listAuthProviders), such as the Tailscale network access plugin: the provider's network already knows who owns the device a request came from, so there is no password and no browser. Only a request that arrived through that provider's own network address can sign in; listAuthProviders lists the provider, with the owner's name, only to such a request. The provider's plugin is asked who the device belongs to, and the answer goes through the same account resolution as other providers: a linked account signs in, an unknown person gets a new account while the binding's account creation is on, and the provider may set the account's role. The session is re-checked with the provider like other provider sessions. Send an empty JSON object as the body. Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer: a page the person visits cannot sign their device in. Refusals, by problem type: 403 permission_denied (the request's Sec-Fetch-Site names another site); 403 network_identity_required (the request did not come through that provider's network); 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out, or the account's OIDC or LDAP provider refuses the account); 403 account_required; 403 permission_denied (the account is disabled); 409 email_in_use or identity_linked_elsewhere; 404 not_found (not an enabled network provider); 429 rate_limited; 503 provider_unavailable. Spends the login rate-limit budget.
+     * @description For a network provider (mode network in listAuthProviders), such as the Tailscale network access plugin: the provider's network already knows who owns the device a request came from, so there is no password and no browser. Only a request that arrived through that provider's own network address can sign in; listAuthProviders lists the provider, with the owner's name, only to such a request. The provider's plugin is asked who the device belongs to, and the answer goes through the same account resolution as other providers: a linked account signs in, an unknown person gets a new account while the binding's account creation is on, and the provider may set the account's role. The session is re-checked with the provider like other provider sessions. Send an empty JSON object as the body. Refusals, by problem type: 403 network_identity_required (the request did not come through that provider's network); 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out, or the account's OIDC or LDAP provider refuses the account); 403 account_required; 403 permission_denied (the account is disabled); 409 email_in_use or identity_linked_elsewhere; 404 not_found (not an enabled network provider); 429 rate_limited; 503 provider_unavailable. Spends the login rate-limit budget.
      */
     post: operations["signInWithNetworkIdentity"];
     delete?: never;
@@ -9047,7 +9028,7 @@ export interface paths {
     put?: never;
     /**
      * Start a web OAuth sign-in from a form post.
-     * @description A browser on another origin than the public URL is sent (303) to startOAuthLogin there, so the flow's browser-binding cookie is set on the origin of the callback. A provider that cannot start the flow, or a missing public URL, sends the browser (302) to /login?error=oauth_failed&reason=provider_unavailable. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.
+     * @description A browser on another origin than the public URL is sent (303) to startOAuthLogin there, so the flow's browser-binding cookie is set on the origin of the callback. A provider that cannot start the flow, or a missing public URL, sends the browser (302) to /login?error=oauth_failed&reason=provider_unavailable.
      */
     post: operations["initOAuthLogin"];
     delete?: never;
@@ -9065,7 +9046,7 @@ export interface paths {
     };
     /**
      * Start an OAuth sign-in for a native app in the system browser.
-     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.
+     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead.
      */
     get: operations["startNativeOAuthLogin"];
     put?: never;
@@ -9085,7 +9066,7 @@ export interface paths {
     };
     /**
      * Start a web OAuth sign-in.
-     * @description Sets an HttpOnly, SameSite=Lax browser-binding cookie scoped to the callback path, then redirects to the provider. A browser on another origin than the public URL is first sent (302) to the same start there. A link_ticket is refused with 400: the web links with startAccountIdentityLink. Malformed parameters are plain-text 400s; a provider that cannot start the flow, or a missing public URL, sends the browser (302) to /login?error=oauth_failed&reason=provider_unavailable (login_failed for a server error), where the login page does not redirect to the provider again. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.
+     * @description Sets an HttpOnly, SameSite=Lax browser-binding cookie scoped to the callback path, then redirects to the provider. A browser on another origin than the public URL is first sent (302) to the same start there. A link_ticket is refused with 400: the web links with startAccountIdentityLink. Malformed parameters are plain-text 400s; a provider that cannot start the flow, or a missing public URL, sends the browser (302) to /login?error=oauth_failed&reason=provider_unavailable (login_failed for a server error), where the login page does not redirect to the provider again.
      */
     get: operations["startOAuthLogin"];
     put?: never;
@@ -9248,10 +9229,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List the caller's live login sessions, newest first.
-     * @description A session limited to itself sees only itself in full: a session opened by device sign-in (a code a signed-in person approved, Jellyfin Quick Connect, or a remote-playback handoff), a session opened by another app the person allowed (its app key was enrolled through a grant; a session the person's own app key opened is not limited), a session opened by demo sign-in (demoLogin), or collected by a device a demo session approved, with demo mode on or off, and a session from before this rule was recorded whose X-Silo-Device-Platform was tvOS, android-tv or roku. It still gets every live session of the account, but another session's item carries only its id and current: device_name and ip_address are empty, device_id and device_platform are absent, last_seen_at is null, and created_at and expires_at repeat the caller's own. For such a caller the page is ordered by id, not newest first, and a cursor from the other kind of caller is invalid_cursor. In demo mode a caller that is not an administrator gets the same page: demo visitors share one account, so its other sessions are other visitors'. A session that already gets the reduced page (see above) is unaffected by demo mode: the setting is not read for it, and its cursor stays valid when demo mode is switched on or off. For any other such caller, when the server has never read whether demo mode is on, the answer is 500 internal_error rather than the full page. An API key of such a caller, which has no session of its own, gets that 500 too, and 403 permission_denied once the setting has been read and demo mode is on.
-     */
+    /** List the caller's live login sessions, newest first. */
     get: operations["listSessions"];
     put?: never;
     post?: never;
@@ -9271,10 +9249,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Revoke one of the caller's login sessions.
-     * @description In demo mode a caller that is not an administrator may revoke only the session making the request; any other session of the account is 403 permission_denied, while an unknown session or one of another account is 404 as for every caller. getLoginSessionCapabilities reports this as revoke_other_sessions. A session limited to itself (opened by device sign-in, by another app the person allowed or by demo sign-in; see listSessions) may revoke only itself: another session of the account is 403 permission_denied, and a session of another account or an unknown id is 404 as for every caller.
-     */
+    /** Revoke one of the caller's login sessions. */
     delete: operations["deleteSession"];
     options?: never;
     head?: never;
@@ -9307,10 +9282,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create the first administrator account and open its session.
-     * @description Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer. A request whose Sec-Fetch-Site names another site is refused with 403 permission_denied before anything else is judged, and a body whose media type is not JSON is refused with 415: a page someone visits cannot claim a server that has no administrator yet.
-     */
+    /** Create the first administrator account and open its session. */
     post: operations["setupServer"];
     delete?: never;
     options?: never;
@@ -9910,7 +9882,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** For a movie or series, the standing of every other profile on the account: within its limits, allowed, or above its limits and allowable. An episode or season answers 422 validation_failed with field code not_a_title at path.id. Household managers only. */
+    /** For a movie or series, the standing of every other profile on the account: within its limits, allowed, or above its limits and allowable. Household managers only. */
     get: operations["listTitleAllowanceProfiles"];
     put?: never;
     post?: never;
@@ -9995,7 +9967,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Search people by name, with exact matches first, then the most credited for a specific query, and optional media scope. */
+    /** Search people by name, with exact matches first and optional media scope. */
     get: operations["listPeople"];
     put?: never;
     post?: never;
@@ -10654,10 +10626,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Apply an ordered Apple installation intent; exact replay may renew display credentials without changing registration state.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: a registration is bound only to the account and device id until it has an ordered record, and a reset needs no installation key, so the session could remove or take over another device's. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Apply an ordered Apple installation intent; exact replay may renew display credentials without changing registration state. */
     post: operations["registerApplePushDevice"];
     delete?: never;
     options?: never;
@@ -10691,10 +10660,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Clear this account's Apple installation for a device_id so an app that lost its installation key, as after a reinstall, can register again from any generation.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: a registration is bound only to the account and device id until it has an ordered record, and a reset needs no installation key, so the session could remove or take over another device's. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Clear this account's Apple installation for a device_id so an app that lost its installation key, as after a reinstall, can register again from any generation. */
     post: operations["resetApplePushInstallation"];
     delete?: never;
     options?: never;
@@ -11382,7 +11348,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Delegate the current login session, or an API key holding admin:monitor:read, catalog:read, watch:read or notifications, for one realtime handshake. */
+    /** Delegate the current login session, or an admin:monitor:read API key, for one realtime handshake. */
     post: operations["createEventsSocketTicket"];
     delete?: never;
     options?: never;
@@ -11467,7 +11433,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Describe what an import run may rely on, including Plex connection fallback and direct Emby server URLs. */
+    /** Describe what an import run may rely on, including Plex connection fallback. */
     get: operations["getHistoryImportCapability"];
     put?: never;
     post?: never;
@@ -11707,11 +11673,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Manage emailed invitations.
-     * @deprecated
-     * @description Deprecated: a token in the path reaches the access logs of anything in front of the server. Use lookupInvitationLink.
-     */
+    /** Manage emailed invitations. */
     get: operations["lookupInvitation"];
     put?: never;
     post?: never;
@@ -11730,11 +11692,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Manage emailed invitations.
-     * @deprecated
-     * @description Deprecated: a token in the path reaches the access logs of anything in front of the server. Use acceptInvitationLink.
-     */
+    /** Manage emailed invitations. */
     post: operations["acceptInvitation"];
     delete?: never;
     options?: never;
@@ -11924,7 +11882,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Read a catalog item's current poster from a signed link that admin reads return in poster_url for art not cached yet. Once the art is cached, the link serves the stored object through this server; until then the art is fetched from its provider through the server and queued for caching. */
+    /** Read a catalog item's current poster from a signed link that admin reads return in poster_url. Cached art redirects to its stored object; art not cached yet is fetched from its provider through the server and queued for caching. */
     get: operations["getItemPoster"];
     put?: never;
     post?: never;
@@ -12390,7 +12348,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** The library's Collections tab: curated collections, their groups, and opted-in personal collections (the viewer's own, plus shared ones from other profiles on the same login). */
+    /** The library's Collections tab: curated collections, their groups, and the viewer's opted-in personal collections. */
     get: operations["getLibraryCollections"];
     put?: never;
     post?: never;
@@ -12475,7 +12433,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Personal collections opted into this library's tab: the viewer's own, plus shared ones from other profiles on the same login. */
+    /** The viewer's own personal collections opted into this library's tab. */
     get: operations["listLibraryUserCollections"];
     put?: never;
     post?: never;
@@ -13041,10 +12999,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Apply one ordered Android installation registration intent. Replay only the exact persisted generation, credential and payload; never advance a generation to retry uncertainty.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: a registration is bound only to the account and device id until it has an ordered record, and a reset needs no installation key, so the session could remove or take over another device's. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Apply one ordered Android installation registration intent. Replay only the exact persisted generation, credential and payload; never advance a generation to retry uncertainty. */
     post: operations["registerPushDevice"];
     delete?: never;
     options?: never;
@@ -13062,10 +13017,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Apply an ordered removal for the installation's current account/profile. Tombstones prevent stale registration replay.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: a registration is bound only to the account and device id until it has an ordered record, and a reset needs no installation key, so the session could remove or take over another device's. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Apply an ordered removal for the installation's current account/profile. Tombstones prevent stale registration replay. */
     delete: operations["unregisterPushDevice"];
     options?: never;
     head?: never;
@@ -13132,7 +13084,7 @@ export interface paths {
     };
     /**
      * List the series whose new episodes can notify the acting profile.
-     * @description Every series the profile has finished an episode of and waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its Next Up reason, whether the profile's notification preferences let it notify, whether the next new episode would notify, and whether the profile muted it. Series the viewer may not see are omitted.
+     * @description Every series the profile favorited, put on its watchlist, is partway through, or waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its reasons, which of them the profile's notification preferences let notify, and whether the profile muted it. Series the viewer may not see are omitted.
      */
     get: operations["listNotificationSeries"];
     put?: never;
@@ -13248,16 +13200,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Manage the acting profile's notification inbox.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: the profile's subscriptions belong to every browser it registered. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Manage the acting profile's notification inbox. */
     get: operations["listNotificationWebPushSubscriptions"];
     put?: never;
-    /**
-     * Register or reassign a browser endpoint to the current profile. Send once; replay can replace newer intent or re-enable delivery.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: the profile's subscriptions belong to every browser it registered. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Register or reassign a browser endpoint to the current profile. Send once; replay can replace newer intent or re-enable delivery. */
     post: operations["subscribeNotificationWebPush"];
     delete?: never;
     options?: never;
@@ -13275,10 +13221,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Remove a server subscription belonging to the current profile. Does not unsubscribe the browser or order concurrent registration intents.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: the profile's subscriptions belong to every browser it registered. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Remove a server subscription belonging to the current profile. Does not unsubscribe the browser or order concurrent registration intents. */
     delete: operations["deleteNotificationWebPushSubscription"];
     options?: never;
     head?: never;
@@ -13294,10 +13237,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Remove the account's current registration for a browser endpoint. Send once; a retry can delete a newer registration.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before anything is read or written: the profile's subscriptions belong to every browser it registered. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Remove the account's current registration for a browser endpoint. Send once; a retry can delete a newer registration. */
     post: operations["unsubscribeNotificationWebPush"];
     delete?: never;
     options?: never;
@@ -13502,11 +13442,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Describe a usable password reset link for the reset screen.
-     * @deprecated
-     * @description Deprecated: a token in the path reaches the access logs of anything in front of the server. Use lookupPasswordResetLink.
-     */
+    /** Describe a usable password reset link for the reset screen. */
     get: operations["lookupPasswordReset"];
     put?: never;
     post?: never;
@@ -13525,11 +13461,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Set a new password through a reset link, sign out everywhere, and sign in.
-     * @deprecated
-     * @description Deprecated: a token in the path reaches the access logs of anything in front of the server. Use completePasswordResetLink.
-     */
+    /** Set a new password through a reset link, sign out everywhere, and sign in. */
     post: operations["completePasswordReset"];
     delete?: never;
     options?: never;
@@ -13821,7 +13753,7 @@ export interface paths {
     post?: never;
     delete?: never;
     options?: never;
-    head: operations["headPlaybackManifest"];
+    head?: never;
     patch?: never;
     trace?: never;
   };
@@ -14039,17 +13971,11 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete a household profile; the primary profile cannot be deleted.
-     * @description The delete takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then.
-     */
+    /** Delete a household profile; the primary profile cannot be deleted. */
     delete: operations["deleteProfile"];
     options?: never;
     head?: never;
-    /**
-     * Update a household profile; omitted members are unchanged.
-     * @description Only an update that changes avatar takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, the update changes nothing and answers 503 dependency_unavailable with Retry-After: 30; repeat it then.
-     */
+    /** Update a household profile; omitted members are unchanged. */
     patch: operations["updateProfile"];
     trace?: never;
   };
@@ -14078,7 +14004,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Allow a profile every title in a personal collection, including titles added later. The profile must have a limit (422 validation_failed, field code no_maturity_limits at path.id), and only a manual collection the acting primary profile created can be allowed (field code collection_not_live at path.collection_id); copy other collections' titles with allowCollectionTitles. A profile sees at most 10,000 of its allowed titles, from its own allowances and its live collections together, and at most 50,000 entries of its live collections together are read; the rest stay hidden. Household managers only. */
+    /** Allow a profile every title in a personal collection, including titles added later. Only a manual collection the acting primary profile created can be allowed (422 collection_not_live); copy other collections' titles with allowCollectionTitles. A profile sees at most 10,000 of its allowed titles, from its own allowances and its live collections together, and at most 50,000 entries of its live collections together are read; the rest stay hidden. Household managers only. */
     put: operations["allowCollection"];
     post?: never;
     /** Stop allowing a profile a personal collection. An absent allowance succeeds and changes nothing. Household managers only. */
@@ -14148,7 +14074,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Allow a profile a movie or series above its rating or advisory-age limit. A series allowance covers its seasons and episodes. The profile must have a limit and reach the title's library, and the item must be a movie or series; otherwise it answers 422 validation_failed with field code no_maturity_limits (at path.id), no_library_access or not_a_title (at path.item_id). A profile sees at most 10,000 of its allowed titles; the rest stay hidden. Allowing an allowed title succeeds and changes nothing. Household managers only. */
+    /** Allow a profile a movie or series above its rating or advisory-age limit. A series allowance covers its seasons and episodes. The profile must have a limit (422 no_maturity_limits) and reach the title's library (422 no_library_access); episodes and seasons are refused with 422. A profile sees at most 10,000 of its allowed titles; the rest stay hidden. Allowing an allowed title succeeds and changes nothing. Household managers only. */
     put: operations["allowTitle"];
     post?: never;
     /** Remove a profile's allowance for a title. An absent allowance succeeds and changes nothing. A title an allowed collection holds stays allowed. Household managers only. */
@@ -14167,7 +14093,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Allow a profile every movie and series a personal collection holds now, as individual title allowances, up to 10,000 titles per copy; a stored collection's copy reads at most its first 100,000 entries not yet allowed. Only titles the acting profile can see, in libraries the target profile can reach, are copied; for a smart collection, what its query matches for the acting profile. Titles added to the collection later are not allowed. A profile with no limit answers 422 validation_failed with field code no_maturity_limits at path.id. Not retryable: a repeated copy of a stored collection with more titles than one copy takes continues with the next ones, so after an uncertain response read listAllowedTitles before copying again. Household managers only. */
+    /** Allow a profile every movie and series a personal collection holds now, as individual title allowances, up to 10,000 titles per copy; a stored collection's copy reads at most its first 100,000 entries not yet allowed. Only titles the acting profile can see, in libraries the target profile can reach, are copied; for a smart collection, what its query matches for the acting profile. Titles added to the collection later are not allowed. Not retryable: a repeated copy of a stored collection with more titles than one copy takes continues with the next ones, so after an uncertain response read listAllowedTitles before copying again. Household managers only. */
     post: operations["allowCollectionTitles"];
     delete?: never;
     options?: never;
@@ -14183,16 +14109,10 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Replace a profile's avatar with an uploaded image (multipart form, part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB).
-     * @description Whoever may manage the household in updateProfile (the verified primary profile, or a server administrator acting as no profile where updateProfile accepts that) may replace any profile's avatar. Any other profile may replace only its own, and a request acting as no profile may replace the avatar of an account's only profile. Other callers get 403 permission_denied, or 403 profile_verification_required when the acting primary profile has a PIN that this request has not verified. A server with no avatar store answers 503 dependency_unavailable. The upload takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the avatar is not changed and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. An upload that waited behind the deletion of its account is 404 not_found.
-     */
+    /** Replace a profile's avatar with an uploaded image (multipart form, part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB). */
     put: operations["uploadProfileAvatar"];
     post?: never;
-    /**
-     * Remove a profile's uploaded avatar; a preset avatar is left as is.
-     * @description Whoever may manage the household in updateProfile (the verified primary profile, or a server administrator acting as no profile where updateProfile accepts that) may remove any profile's avatar. Any other profile may remove only its own, and a request acting as no profile may remove the avatar of an account's only profile. Other callers get 403 permission_denied, or 403 profile_verification_required when the acting primary profile has a PIN that this request has not verified. Takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, nothing changes and the answer is 503 dependency_unavailable with Retry-After: 30. Nothing changed, so a retry removes whatever upload is current when it runs, including one made after the 503.
-     */
+    /** Remove a profile's uploaded avatar; a preset avatar is left as is. */
     delete: operations["deleteProfileAvatar"];
     options?: never;
     head?: never;
@@ -14210,7 +14130,7 @@ export interface paths {
     put?: never;
     /**
      * Check a profile's PIN; a match issues the X-Profile-Token that unlocks the profile for this login session.
-     * @description Wrong PINs are counted per profile, Jellyfin password#PIN sign-ins included. Redis shares the count across server nodes; without Redis, each process counts its own attempts. Up to five attempts are allowed; the fifth wrong one locks the profile for five minutes, during which every check, even with the right PIN, is refused with 429 rate_limited and a Retry-After header giving the seconds left. A correct PIN while not locked clears the count, and an unlocked count expires five minutes after its first attempt. Each check affects the count and must not be automatically retried. A login session opened by another app the person allowed (its app key was enrolled through a grant) counts its attempts apart, per profile and app key, so signing in again with the same key does not reset them: three attempts, then one hour locked, answered with the same 429 rate_limited and Retry-After. Its attempts never count toward the profile's own count, so they cannot lock the profile for anyone else, but it is refused while that count is locked.
+     * @description Wrong PINs are counted per profile, Jellyfin password#PIN sign-ins included. Redis shares the count across server nodes; without Redis, each process counts its own attempts. Up to five attempts are allowed; the fifth wrong one locks the profile for five minutes, during which every check, even with the right PIN, is refused with 429 rate_limited and a Retry-After header giving the seconds left. A correct PIN while not locked clears the count, and an unlocked count expires five minutes after its first attempt. Each check affects the count and must not be automatically retried.
      */
     post: operations["verifyProfilePIN"];
     delete?: never;
@@ -14243,10 +14163,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List the live playback sessions on the signed-in account, for a household manager.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) gets only the playback sessions that login session started; every other entry is left out, including a stream with no recorded login session, such as one started through the Jellyfin-compatible or Audiobookshelf-compatible surface. A session the person's own app key opened, and one opened by device sign-in, get every entry.
-     */
+    /** List the live playback sessions on the signed-in account, for a household manager. */
     get: operations["listHouseholdSessions"];
     put?: never;
     post?: never;
@@ -14629,10 +14546,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get one of the account's media requests.
-     * @description A profile the household manager blocked from requests gets 403 for a request another profile made, unless it acts as an admin.
-     */
+    /** Get one of the account's media requests. */
     get: operations["getRequest"];
     put?: never;
     post?: never;
@@ -14855,10 +14769,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List the account's media requests, newest first.
-     * @description Lists the requests every profile on the account made. A profile the household manager blocked from requests sees only the requests it made itself.
-     */
+    /** List the account's media requests, newest first. */
     get: operations["listMyRequests"];
     put?: never;
     post?: never;
@@ -15553,7 +15464,7 @@ export interface paths {
     put?: never;
     /**
      * Submit a bounded subtitle multipart form.
-     * @description Detect a subtitle language from filename, metadata or content with an optional manual fallback. Does not store the file. A server runs at most 4 detections at once and an account may run two of them; beyond either limit the request gets 429 with Retry-After.
+     * @description Detect a subtitle language from filename, metadata or content with an optional manual fallback. Does not store the file.
      */
     post: operations["detectSubtitleLanguage"];
     delete?: never;
@@ -15989,10 +15900,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Poll device authorization. Concurrent polls are not durably coalesced.
-     * @description Refusals, by problem type: 409 conflict (the person has not approved the code yet); 410 device_login_expired (the code expired, or was already used and the connection no longer exists); 403 not_permitted (the person declined it on the provider's site). Polling a session that already completed answers the connection again, so retrying after a lost answer is safe.
-     */
+    /** Poll device authorization. Concurrent polls are not durably coalesced. */
     post: operations["pollWatchProviderDeviceAuth"];
     delete?: never;
     options?: never;
@@ -16113,10 +16021,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create a room with a retained caller-selected identity. Exact replay returns current active state and retained invite credentials without connecting or resetting members. Room proof is not a session-bound socket credential.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Create a room with a retained caller-selected identity. Exact replay returns current active state and retained invite credentials without connecting or resetting members. Room proof is not a session-bound socket credential. */
     post: operations["createWatchTogetherRoom"];
     delete?: never;
     options?: never;
@@ -16135,10 +16040,7 @@ export interface paths {
     get: operations["getWatchTogetherRoom"];
     put?: never;
     post?: never;
-    /**
-     * End the room as its host account and profile. Already-ended rooms return conflict; closing does not cancel already-dispatched playback.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** End the room as its host account and profile. Already-ended rooms return conflict; closing does not cancel already-dispatched playback. */
     delete: operations["closeWatchTogetherRoom"];
     options?: never;
     head?: never;
@@ -16188,10 +16090,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Start the staged content for everyone as the host. The room moves to playing and waits for members to buffer, exactly as a direct selection does. An already playing room returns its current snapshot unchanged.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Start the staged content for everyone as the host. The room moves to playing and waits for members to buffer, exactly as a direct selection does. An already playing room returns its current snapshot unchanged. */
     post: operations["startWatchTogetherRoomPlayback"];
     delete?: never;
     options?: never;
@@ -16208,10 +16107,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Stop playback for everyone as the host without ending the room. The room returns to the lobby with the same item still staged, so the host can start it again or pick something else. A room that is not playing returns its current snapshot unchanged.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Stop playback for everyone as the host without ending the room. The room returns to the lobby with the same item still staged, so the host can start it again or pick something else. A room that is not playing returns its current snapshot unchanged. */
     post: operations["stopWatchTogetherRoomPlayback"];
     delete?: never;
     options?: never;
@@ -16232,10 +16128,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    /**
-     * Set guest transport permissions as the host. Use the returned authoritative snapshot; concurrent persistence may retain a competing policy.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Set guest transport permissions as the host. Use the returned authoritative snapshot; concurrent persistence may retain a competing policy. */
     patch: operations["updateWatchTogetherRoomPolicy"];
     trace?: never;
   };
@@ -16247,10 +16140,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Select playable content as the host in a host-pick room. An identical current resolved selection is a no-op; changing selection resets readiness and playback anchor. Never replay an uncertain selection after another selection.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Select playable content as the host in a host-pick room. An identical current resolved selection is a no-op; changing selection resets readiness and playback anchor. Never replay an uncertain selection after another selection. */
     put: operations["selectWatchTogetherRoomItem"];
     post?: never;
     delete?: never;
@@ -16272,10 +16162,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    /**
-     * Switch a lobby between host picks and voting as the host. Switching drops the staged item and every member's lobby ready state; suggestions and votes are kept. Refused once the room is playing.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Switch a lobby between host picks and voting as the host. Switching drops the staged item and every member's lobby ready state; suggestions and votes are kept. Refused once the room is playing. */
     patch: operations["updateWatchTogetherRoomSelectionMode"];
     trace?: never;
   };
@@ -16288,10 +16175,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Report a playback refusal as a connected room member. Atomically replace the shared source with a lower-ranked version of the same edition and part, preserve the anchor, and reset readiness. A stale file or selection revision returns the current snapshot without changing it.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: a fallback changes what every member plays. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Report a playback refusal as a connected room member. Atomically replace the shared source with a lower-ranked version of the same edition and part, preserve the anchor, and reset readiness. A stale file or selection revision returns the current snapshot without changing it. */
     post: operations["fallbackWatchTogetherSource"];
     delete?: never;
     options?: never;
@@ -16307,10 +16191,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Stage playable content in a host-pick lobby without starting it. The room stays in the lobby until the host starts playback; staging the same resolved content, file, and library again is a no-op. Refused once the room is playing.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Stage playable content in a host-pick lobby without starting it. The room stays in the lobby until the host starts playback; staging the same resolved content, file, and library again is a no-op. Refused once the room is playing. */
     put: operations["stageWatchTogetherRoomItem"];
     post?: never;
     delete?: never;
@@ -16347,10 +16228,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete one suggestion as its suggester or the room host. Missing suggestions return 404; uncertain deletion must be reconciled by reading the room.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) deletes only a suggestion its account and profile made; it does not get the host's power to delete any suggestion, so another one is 403 permission_denied.
-     */
+    /** Delete one suggestion as its suggester or the room host. Missing suggestions return 404; uncertain deletion must be reconciled by reading the room. */
     delete: operations["deleteWatchTogetherSuggestion"];
     options?: never;
     head?: never;
@@ -16384,10 +16262,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Promote an eligible suggestion as the host. Already-selected content is a no-op; a changed selection resets playback readiness. Never replay after an intervening selection.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied before the room is read or changed: it may not host a room, and the host is the account and profile, so it would otherwise act for the person's own device. A session the person's own app key opened, and one opened by device sign-in, are not refused.
-     */
+    /** Promote an eligible suggestion as the host. Already-selected content is a no-op; a changed selection resets playback readiness. Never replay after an intervening selection. */
     post: operations["promoteWatchTogetherSuggestion"];
     delete?: never;
     options?: never;
@@ -16421,10 +16296,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Delegate a current login session and original room proof for one room handshake.
-     * @description A login session opened by another app the person allowed (its app key was enrolled through a grant) is refused with 403 permission_denied when the room's host is its own account and profile: it may not host a room. As a member of another host's room it may connect, but the socket refuses its transport_request frames (play, pause, seek for everyone) with the error frame any refused request gets, and an attach_session naming a stream its own login session did not start. A ticket does not reserve the member's seat: a connection made while another connection holds that seat receives an error frame of code forbidden and the socket closes; request a new ticket and retry shortly.
-     */
+    /** Delegate a current login session and original room proof for one room handshake. */
     post: operations["createWatchTogetherSocketTicket"];
     delete?: never;
     options?: never;
@@ -16844,12 +16716,7 @@ export interface components {
     };
     AccountIdentityCollection: {
       /**
-       * @description Whether the caller may link another identity (createAccountIdentityLinkTicket, linkAccountIdentityWithCredentials, linkAccountIdentityWithNetwork): false for an API key, an impersonation session, and a session another app opened with a grant or demo sign-in opened, and in demo mode for a caller that is not an administrator. listAuthProviders names the providers there are to link
-       * @example true
-       */
-      can_link: boolean;
-      /**
-       * @description Whether deleteAccountIdentity would disconnect an identity now for the profile asking: that profile is the account's household manager (deleteAccountIdentity describes who is), and the account has another identity, or its local password still signs in (the account's password sign-in is on, and local password sign-in is on for the server or the account is break-glass). False with no identity, and in demo mode for a caller that is not an administrator
+       * @description Whether deleteAccountIdentity would disconnect an identity now for the profile asking: that profile is the account's household manager (deleteAccountIdentity describes who is), and the account has another identity, or its local password still signs in (the account's password sign-in is on, and local password sign-in is on for the server or the account is break-glass). False with no identity
        * @example true
        */
       can_unlink: boolean;
@@ -16949,11 +16816,6 @@ export interface components {
       password: string;
     };
     AccountPasswordCapability: {
-      /**
-       * @description Whether addAccountPassword would accept this caller now: its own login session (not an API key, an administrator acting as the account, a session another app's key or demo sign-in opened, or one tied to a sign-in provider identity that has since been removed), as the household's verified main profile, on an account with no password that no sign-in provider manages and that may sign in with a local password on this server. It stays true for a session the operation refuses with 403 recent_sign_in_required: a device sign-in session older than its 10-minute window or not approved from the Silo app or a password or sign-in provider session, and every session with no recorded origin, since nothing records how it was approved. The answer can be stale; the operation decides again. A server that omits the field has no addAccountPassword
-       * @example false
-       */
-      add_password: boolean;
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
       /**
@@ -16964,12 +16826,12 @@ export interface components {
       maximum_password_bytes: number;
       /**
        * Format: int64
-       * @description Fewest characters a new password may have. getPasswordPolicy describes the rest of the password policy
+       * @description Fewest characters a new password may have
        * @example 8
        */
       minimum_password_length: number;
       /**
-       * @description True: changePassword always needs current_password. An account with no password adds one with addAccountPassword instead (see add_password)
+       * @description Whether changePassword needs current_password; always true today
        * @example true
        */
       requires_current_password: boolean;
@@ -17123,17 +16985,15 @@ export interface components {
       account_downloads: boolean;
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description Whether listAdminUserAppKeys, revokeAdminUserDeviceKey, revokeAdminUserPersonKey and denyAdminUserPendingKey are served. Read the app key capability (getAppKeyCapability) for whether keys sign in now */
-      app_keys: boolean;
       available: boolean;
       default_profile: boolean;
       exact_identity_filter: boolean;
       guarded_configuration: boolean;
-      /** @description Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem list, dismiss and restore a profile's Continue Watching and Next Up cards */
+      /** @description Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem can read and change one profile's home dismissals */
       home_dismissals: boolean;
       /** @description Whether administrators can inspect and revoke a user's login sessions; separate from playback sessions and device registrations */
       login_sessions: boolean;
-      /** @description Whether updateAdminUserProfileNavigationShortcut adds or removes one navigation shortcut of a profile */
+      /** @description Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut */
       navigation_shortcuts: boolean;
       /** @description Whether transferAdminUserOwnership can make another enabled admin the server Owner */
       ownership_transfer: boolean;
@@ -17141,58 +17001,34 @@ export interface components {
       password_reset_email: boolean;
       /** @description Whether createAdminUserPasswordReset can return a link to share; needs the server's public URL */
       password_reset_link: boolean;
-      /** @description Whether listAdminUserPluginSettings, getAdminUserPluginSettings and updateAdminUserPluginSettings read and replace an account's plugin settings; secret values are withheld */
+      /** @description Whether the admin plugin-settings operations can read and replace an account's plugin values */
       plugin_settings: boolean;
       /** @description Whether getAdminUserPolicyDefaults reports the policy an admin or a regular account with no access group uses for fields it does not override */
       policy_defaults: boolean;
-      /** @description Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar upload and remove a profile's avatar */
+      /** @description Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar */
       profile_avatar_writes: boolean;
       /** @description Whether listAdminUserProfiles returns each profile's avatar, avatar_url and avatar_source as listProfiles does */
       profile_avatars: boolean;
-      /** @description Whether listAdminUserProfileCatalogItems, queryAdminUserProfileCatalogItems, getAdminUserProfileCatalogFilters and getAdminUserProfileCatalogItem can search and read the catalog as one profile of an account sees it, with that profile's access and watch state. False without a pagination signing secret, which the catalog pages need; the filters and item reads work without one */
-      profile_catalog: boolean;
-      /** @description Whether the operations under /admin/users/{id}/profiles/{profile_id}/collections (listAdminUserProfileCollections and the rest) can read and change one profile's personal collections, their items, posters, imports and sort preferences, and list the server collections that profile can see */
-      profile_collections: boolean;
-      /** @description Whether listAdminUserProfileLibraries lists the libraries one profile of an account sees, resolved by the server, with include_hidden and hidden_by_profile */
-      profile_libraries: boolean;
       /** @description Whether access groups and account policy overrides take max_profiles, the household profile limit; null on an account inherits its group's limit */
       profile_limits: boolean;
-      /** @description Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a local profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child */
+      /** @description Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child */
       profile_management: boolean;
-      /** @description Whether getAdminUserProfileSectionBaseline answers one profile's pre-override section baseline, with tokens bound to that profile; false when layout baseline signing is not configured */
-      profile_section_baseline: boolean;
-      /** @description Whether previewAdminUserProfileSection previews a section definition as one profile of an account would see it */
-      profile_section_preview: boolean;
-      /** @description Whether replaceAdminUserProfileSectionOverrides refuses a row naming a collection the profile cannot see with 422 at that reference */
-      profile_section_validation: boolean;
-      /** @description Whether getAdminUserProfileSectionSettings rows carry visible_to_profile */
-      profile_section_visibility: boolean;
       /** @description Whether listAdminUserProfileSectionOverrides, getAdminUserProfileSectionSettings, replaceAdminUserProfileSectionOverrides and resetAdminUserProfileSectionOverrides can read and change one profile's page layout */
       profile_sections: boolean;
-      /** @description Whether listAdminUserProfileSetEdits, clearAdminUserProfileOverride, clearAdminUserHiddenProfile and dismissAdminUserSettledProfileEdit can show and clear the edits made on this server to profiles from an account's app */
-      profile_set_edits: boolean;
       /** @description Whether getAdminRequestUserUsage can report an account's request quota use */
       request_usage: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description Whether the /admin/users/{id}/profiles/{profile_id}/allowed-server-collections operations read and change the server collections a profile is allowed live above its limits. False on a server whose user store cannot keep allowances, where those operations answer 503 */
-      server_collection_allowances: boolean;
-      /** @description Whether updateAdminUserSettingValues stores and clears up to 200 setting values in one all-or-nothing request */
+      /** @description Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction */
       settings_batch: boolean;
-      /** @description Whether listAdminUserEffectiveSettings and resolveAdminUserEffectiveSettings resolve an account's or profile's effective settings, with server policy constraints */
+      /** @description Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy */
       settings_effective: boolean;
-      /** @description Whether listAdminUserSettingValues takes the scope, profile_id and keys filters */
-      settings_filters: boolean;
-      /** @description Whether createAdminUserSignInLink can also email the link: sign_in_links, and a mail server is configured */
-      sign_in_link_email: boolean;
-      /** @description Whether createAdminUserSignInLink can make sign-in links: the server's public URL is set. For one account, read its local_password_allowed, which says whether the account passes the local-password rule a link needs; this member says whether the server has what every link needs besides */
-      sign_in_links: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
-      /** @description Whether the /admin/users/{id}/profiles/{profile_id}/allowed-titles and allowed-collections operations and listAdminUserTitleAllowanceProfiles read and change the titles and personal collections a profile is allowed above its limits. False on a server whose user store cannot keep allowances, where those operations answer 503 */
+      /** @description Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections */
       title_allowances: boolean;
       /** @description Whether getAdminUserWatchSummary can total an account's finalized plays */
       watch_summary: boolean;
@@ -17281,7 +17117,7 @@ export interface components {
     AdminAccountProfile: {
       /**
        * @description Avatar reference; empty when none
-       * @example preset:farm-cow
+       * @example preset:fox
        */
       avatar: string;
       /**
@@ -17292,7 +17128,7 @@ export interface components {
       /**
        * Format: uri-reference
        * @description Where to fetch the avatar; absent when there is none to fetch
-       * @example /profile-avatars/farm-cow.png
+       * @example /avatars/presets/fox.png
        */
       avatar_url?: string;
       /** @description Whether the profile is locked with a PIN */
@@ -17311,11 +17147,6 @@ export interface components {
        */
       last_seen_at: string | null;
       name: string;
-      /**
-       * Format: uuid
-       * @description The profile's shared ID: a lower-case UUID that is the same for this profile on every server its person uses; null when the profile has none
-       */
-      sync_id: string | null;
     };
     AdminAccountSettingsOutputBody: {
       /** @description The page's items; empty, never null */
@@ -17332,7 +17163,7 @@ export interface components {
        */
       access_group_id?: string | null;
       audio_transcode_allowed?: boolean | null;
-      /** @description Make the admin account a break-glass account, which keeps local password sign-in while the server turns it off, or clear it. Clearing it also turns off local password sign-in for an account with a usable OIDC or LDAP link unless the account must replace a temporary password or the same update sets a password. Only admins may hold it, and only the server Owner may set or clear it (403 permission_denied otherwise); clearing the last usable one while local password sign-in is off is 409 break_glass_required; setting it, while local password sign-in is off, on an account whose Silo app keys would then be its only way in (no usable password, no usable sign-in provider account) is 409 last_sign_in_method */
+      /** @description Make the admin account a break-glass account, which keeps local password sign-in while the server turns it off, or clear it. Only admins may hold it, and only the server Owner may set or clear it (403 permission_denied otherwise); clearing the last usable one while local password sign-in is off is 409 break_glass_required */
       break_glass?: boolean;
       download_allowed?: boolean | null;
       download_transcode_allowed?: boolean | null;
@@ -17551,8 +17382,6 @@ export interface components {
       id: string;
       key_prefix: string;
       label: string;
-      /** @description The household profile the key is bound to and always acts as. Absent on an account key, which may name any profile on its account */
-      profile_id?: string;
       /** @enum {string} */
       rate_tier: "standard" | "elevated";
       scopes: string[];
@@ -17591,8 +17420,6 @@ export interface components {
       /** @description Credential disclosed only in this creation response. Store it securely. */
       key: string;
       label: string;
-      /** @description The household profile the key is bound to. Absent on an account key */
-      profile_id?: string;
       rate_tier: string;
       scopes: string[];
       /**
@@ -17628,8 +17455,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       last_used_at?: string;
-      /** @description The household profile the key is bound to and always acts as. Absent on an account key, which may name any profile on its account */
-      profile_id?: string;
       /** @enum {string} */
       rate_tier: "standard" | "elevated";
       scopes: string[];
@@ -19149,14 +18974,8 @@ export interface components {
     AdminCatalogCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description listAdminItemImages lists an episode's still choices and current still_url, and uploadAdminItemImage accepts type still for an episode */
-      episode_stills: boolean;
-      /** @description locked_fields accepts one lock per image (14 poster, 15 backdrop, 16 logo, 17 episode still), and choosing or uploading an image locks only that image on its own item, season or episode */
-      image_slot_locks: boolean;
       /** @description catalog.item.changed on the v2 events socket also carries change added, removed and files_changed to administrators */
       item_change_events: boolean;
-      /** @description listAdminCatalogItems accepts include_file_paths from this caller: a login session, an unscoped key, or a key holding admin:catalog:paths */
-      item_file_paths: boolean;
       /** @description listAdminCatalogItems is served */
       item_listing: boolean;
       /**
@@ -19168,12 +18987,6 @@ export interface components {
       item_match_hints: boolean;
       /** @description listAdminCatalogItems returns genres, content_rating, studios, networks, ratings and dates on movies and series and air_date on episodes, and accepts include_people */
       item_metadata: boolean;
-      /** @description refreshAdminItemMetadata accepts mode reset, which resets an item, season or episode to its providers */
-      item_metadata_reset: boolean;
-      /** @description listAdminCatalogItems returns poster_url, and admin poster URLs (here and on session rows) are always paths on this server */
-      item_posters: boolean;
-      /** @description listAdminMetadataItems is served: movies and series with lock counts and missing-artwork flags, filterable by locked and missing_artwork */
-      metadata_listing: boolean;
       /** @description Opaque revision of this document */
       revision: string;
       /**
@@ -19239,11 +19052,6 @@ export interface components {
       library_ids: string[];
       /** @description Networks a series aired on; absent when there are none and for a movie or episode */
       networks?: string[];
-      /**
-       * Format: uri-reference
-       * @description Card-size poster of a movie or series, or of an episode's series, as a path on this server: a signed getArtwork path when the art is cached, on any storage backend, or a signed getItemPoster link while it is not cached yet. Never a metadata provider's or off-server object store's URL. Absent when there is no poster, and on a server that cannot issue poster links (the capabilities then report item_posters false). The URL expires; read it again from a later page or session row
-       */
-      poster_url?: string;
       /**
        * Format: double
        * @description Stored IMDb rating of a movie or series on IMDb's 0-10 scale
@@ -19339,11 +19147,6 @@ export interface components {
        * @example 120
        */
       file_id: string;
-      /**
-       * @description The file's path as the scanning server stores it, only with include_file_paths. Map it to another host's mounts through the library's paths. Bytes of a name that are not UTF-8 are stored as private-use code points
-       * @example /media/movies/Heat (1995)/Heat.mkv
-       */
-      file_path?: string;
       /**
        * Format: int64
        * @description Bytes
@@ -19711,11 +19514,6 @@ export interface components {
       imports: boolean;
       item_reorder: boolean;
       /**
-       * @description listAdminMDBListLists returns the lists of the account that owns the server's MDBList API key, and server collections sync that account's private lists; false when the server has no MDBList API key
-       * @example true
-       */
-      mdblist_account_lists: boolean;
-      /**
        * @description searchMDBListLists and listTopMDBListLists return lists; false when the server has no MDBList API key
        * @example true
        */
@@ -19873,11 +19671,6 @@ export interface components {
       total: number;
     };
     AdminCollectionSection: {
-      /**
-       * Format: int64
-       * @description For a row of collections (section_type collection_posters), how many collections it lists, this one included. Absent for every other row.
-       */
-      collection_count?: number;
       enabled: boolean;
       /** @description The row is its page's hero banner. */
       featured: boolean;
@@ -20026,36 +19819,23 @@ export interface components {
     AdminDashboardCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description GET /admin/stats/api-clients and GET /admin/stats/api-clients/{session_id}/endpoints serve per-session API request counts. */
       api_clients: boolean;
-      /** @description GET /admin/stats/downloads serves managed-download aggregates and timeseries points carry download_egress_kbps. */
       downloads_stats: boolean;
-      /** @description GET /admin/stats/timeseries carries egress_sources and each point's egress_by_source split. */
       egress_by_source: boolean;
-      /** @description GET /admin/stats/timeseries carries window-wide egress_bytes and download_egress_bytes totals. */
       egress_totals: boolean;
-      /** @description GET /admin/server/status carries the health object. */
       health: boolean;
-      /** @description GET /admin/logs/app accepts a multi-level filter. */
       log_level_list: boolean;
-      /** @description GET /admin/stats/playback-activity serves rolling playback activity buckets and reliability counts. */
       playback_activity: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description Per-account dashboard layout storage (GET/PUT/DELETE /admin/dashboard/layout) is accepted for clients. Stays false until the layout lifecycle is accepted, although the routes are served. */
       server_layouts: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
-      /** @description GET /admin/stats/timeseries points carry streams_by_method. */
-      streams_by_method: boolean;
-      /** @description GET /admin/stats/timeseries serves sampled concurrent-stream and viewer-egress history. */
       timeseries: boolean;
-      /** @description GET /admin/stats/top-activity serves title and profile watch-history leaderboards. */
       top_activity: boolean;
-      /** @description GET /admin/stats carries the watch_providers array. */
       watch_providers: boolean;
     };
     AdminDashboardDownloadsStats: {
@@ -20199,82 +19979,52 @@ export interface components {
       transcode: number;
     };
     AdminDashboardTimeseries: {
-      /**
-       * Format: int64
-       * @description Total API file-transfer egress over the window in bytes, integrated from every sampled minute; subset of egress_bytes.
-       */
+      /** Format: int64 */
       download_egress_bytes: number;
-      /**
-       * Format: int64
-       * @description Total viewer-facing egress served over the window in bytes, integrated from every sampled minute rather than from peak-per-bucket points.
-       */
+      /** Format: int64 */
       egress_bytes: number;
       /** @description Every source with samples in the window, which covers every key a point's egress_by_source uses; the API source first, then nodes by name. */
       egress_sources: components["schemas"]["AdminDashboardEgressSource"][];
       /**
        * Format: date-time
-       * @description Start of the requested window in UTC.
+       * @description RFC 3339 instant in UTC with millisecond precision
        */
       from: string;
       /**
        * Format: date-time
-       * @description Timestamp of the oldest retained minute sample, or null until the first sample is written.
+       * @description RFC 3339 instant in UTC with millisecond precision, or null
        */
       oldest_sample_at: string | null;
-      /** @description Sampled buckets in ascending time order; buckets with no sample are omitted rather than zero-filled. Wider buckets report per-column peak minutes. */
       points: components["schemas"]["AdminDashboardTimeseriesPoint"][];
-      /**
-       * Format: int64
-       * @description Bucket width in seconds chosen for the requested window (60 for <=2h, 300 for <=48h, 1800 for <=336h, 7200 wider).
-       */
+      /** Format: int64 */
       resolution_seconds: number;
       /**
        * Format: date-time
-       * @description End of the requested window in UTC.
+       * @description RFC 3339 instant in UTC with millisecond precision
        */
       to: string;
     };
     AdminDashboardTimeseriesPoint: {
-      /**
-       * Format: int64
-       * @description Peak direct-play sessions in the bucket; taken independently of streams and may come from a different minute. Use streams_by_method to stack methods.
-       */
+      /** Format: int64 */
       direct: number;
-      /**
-       * Format: int64
-       * @description Peak API file-transfer egress subset in kbps (offline and direct downloads, ebook/audiobook fetches, theme audio, bandwidth probes). Proxy nodes do not split downloads out. Past a 2-hour window this peak can come from a different minute than egress_kbps, so do not subtract them to derive playback rate.
-       */
+      /** Format: int64 */
       download_egress_kbps: number;
       /** @description egress_kbps split by egress_sources key, from the bucket's peak-egress minute. Egress no listed source accounts for, such as minutes sampled before per-source rows existed, is egress_kbps minus the sum of these values. */
       egress_by_source: {
         [key: string]: number;
       };
-      /**
-       * Format: int64
-       * @description Peak viewer-facing Silo egress in kbps for the bucket, summing API stream telemetry and enabled healthy stream nodes with internal relay hops excluded.
-       */
+      /** Format: int64 */
       egress_kbps: number;
-      /**
-       * Format: int64
-       * @description Peak remux sessions in the bucket; taken independently of streams. Use streams_by_method to stack methods.
-       */
+      /** Format: int64 */
       remux: number;
-      /**
-       * Format: int64
-       * @description Peak concurrent playback sessions in the bucket.
-       */
+      /** Format: int64 */
       streams: number;
-      /** @description streams split by play method, from the bucket's peak-streams minute, so the parts add up to no more than streams and can be stacked. direct, remux and transcode on the point are each their own peak and may come from different minutes. Sessions with any other play method are streams minus the sum of these values. */
-      streams_by_method: components["schemas"]["AdminDashboardStreamsByMethod"];
       /**
        * Format: date-time
-       * @description Start of the bucket in UTC.
+       * @description RFC 3339 instant in UTC with millisecond precision
        */
       t: string;
-      /**
-       * Format: int64
-       * @description Peak transcode sessions in the bucket; taken independently of streams. Use streams_by_method to stack methods.
-       */
+      /** Format: int64 */
       transcode: number;
     };
     AdminDashboardTopActivity: {
@@ -20892,8 +20642,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       created_at: string;
-      /** @description Address the device registered the download from, as the trusted proxies resolve it; null when none was recorded, as for downloads registered before servers recorded it */
-      created_client_ip: string | null;
       delivery_format: string;
       device_id: string;
       device_name: string;
@@ -20915,8 +20663,6 @@ export interface components {
        * @example 1
        */
       id: string;
-      /** @description Address the device was last seen at for this download: set at registration, then by each accepted status report and by a file request from a new address, which replaces it at most once a minute, so it can be older than the latest file request; null when none was recorded */
-      last_client_ip: string | null;
       /** @description Where its prepared file is: server or node:<id>; absent when it has none */
       location?: string;
       location_name?: string;
@@ -21246,10 +20992,6 @@ export interface components {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
       available: boolean;
-      /** @description download.changed on the v2 events socket's admin downloads channel reports a managed download being created, changing status or revision, moving to another title in a catalog merge, or being removed. Delivery is at most once, so re-read the admin download routes on subscribe and reconnect */
-      change_events: boolean;
-      /** @description Download rows carry created_client_ip and last_client_ip */
-      client_ip: boolean;
       /** @description Device copies can be listed */
       devices: boolean;
       /** @description Admin realtime channel carrying download_storage.changed */
@@ -21816,10 +21558,6 @@ export interface components {
       available: boolean;
       durable_runs: boolean;
       guarded_configuration: boolean;
-      /** @description Mapping updates accept expected_profile_name and check the replacement profile name before saving. */
-      guarded_profile_edits?: boolean;
-      /** @description Run and bulk-run accept mapping_etags to check each destination before queueing. */
-      guarded_runs?: boolean;
       /** Format: int64 */
       max_bulk_mappings: number;
       /**
@@ -21838,8 +21576,6 @@ export interface components {
       state: "available" | "disabled" | "not_configured" | "unsupported";
     };
     AdminHistoryImportMapping: {
-      /** @description Strong validator for this mapping. Send it unchanged in If-Match for updates and deletes. */
-      etag?: string;
       external_user_id: string;
       external_user_name: string;
       /**
@@ -21851,19 +21587,17 @@ export interface components {
        * @description Opaque identifier
        * @example 1
        */
-      silo_profile_id: string;
-      silo_profile_name?: string;
-      /**
-       * @description Opaque identifier
-       * @example 1
-       */
-      silo_user_id: string;
-      silo_username?: string;
-      /**
-       * @description Opaque identifier
-       * @example 1
-       */
       source_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_profile_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_user_id: string;
     };
     AdminHistoryImportMappingCreateInputBody: {
       external_user_id: string;
@@ -21872,31 +21606,29 @@ export interface components {
        * @description Opaque identifier
        * @example 1
        */
-      silo_profile_id: string;
-      /**
-       * @description Opaque identifier
-       * @example 1
-       */
-      silo_user_id: string;
-      /**
-       * @description Opaque identifier
-       * @example 1
-       */
       source_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_profile_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_user_id: string;
     };
     AdminHistoryImportMappingUpdateInputBody: {
-      /** @description Name of the selected destination profile when reviewed. A mismatch returns 412 without changing the mapping. */
-      expected_profile_name?: string;
       /**
        * @description Opaque identifier
        * @example 1
        */
-      silo_profile_id?: string;
+      vio_profile_id?: string;
       /**
        * @description Opaque identifier
        * @example 1
        */
-      silo_user_id?: string;
+      vio_user_id?: string;
     };
     AdminHistoryImportPlexLoginInputBody: {
       password: string;
@@ -22026,8 +21758,6 @@ export interface components {
        * @example 72
        */
       lookback_hours?: number | null;
-      /** @description Strong tags of reviewed mapping rows. Only matching versions can start. A mismatch returns 409 for one run or a failed bulk outcome. Omit to use the latest mappings. */
-      mapping_etags?: string[];
     };
     AdminHistoryImportSource: {
       /** Format: uri-reference */
@@ -22104,10 +21834,10 @@ export interface components {
        */
       image: string;
       /**
-       * @description The slot the image fills. Seasons take poster or backdrop; episodes take still.
+       * @description The slot the image fills. Seasons take poster or backdrop.
        * @enum {string}
        */
-      type: "poster" | "backdrop" | "logo" | "still";
+      type: "poster" | "backdrop" | "logo";
     };
     AdminInsightsActivity: {
       /** @enum {string} */
@@ -23555,8 +23285,6 @@ export interface components {
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
-      /** @description Whether lookupInvitationLink and acceptInvitationLink, which take the token in the request body, are available. Servers that predate them omit this; read an absent value as false and use the deprecated path operations there. */
-      token_in_body?: boolean;
     };
     AdminInvitationCreateInputBody: {
       /**
@@ -24134,12 +23862,7 @@ export interface components {
     };
     AdminItemMetadataRefreshInputBody: {
       /**
-       * @description Restrict the scan to a present file in this library. Omit for an item opened outside a library.
-       * @example 1
-       */
-      library_id?: string;
-      /**
-       * @description quick rescans the item's folder and refreshes its metadata; complete rebuilds the item from its files first; reset is a quick refresh that also clears the item's field locks and every field its providers have no value for, and fails without changing the item when a provider lookup, search or fallback-language lookup fails for any reason other than a not-found answer or an enrichment provider whose key is missing or rejected, or when the item is pinned unmatched. A reset of one season or episode of a series that uses its own episode order answers 422 with the field code reordered_series on body.mode, before any job is queued; reset the series instead. Through a library whose metadata language is not the item's own, it keeps the item's own-language title, overview and tagline. getAdminCatalogCapabilities reports item_metadata_reset when reset is accepted; a server without it rejects reset with 422
+       * @description quick rescans the item's folder and refreshes its metadata; complete rebuilds the item from its files first; reset is a quick refresh that also clears the item's field locks and every value its providers lack (Reset to Provider in Edit Metadata)
        * @default quick
        * @enum {string}
        */
@@ -24160,7 +23883,6 @@ export interface components {
       /** @description Null clears the stored date */
       first_air_date?: string | null;
       genres?: string[] | null;
-      /** @description IMDb title ID, stored trimmed and in lowercase; an empty string clears it */
       imdb_id?: string | null;
       /** @description Null clears the stored date */
       last_air_date?: string | null;
@@ -24203,9 +23925,7 @@ export interface components {
       studios?: string[] | null;
       tagline?: string | null;
       title?: string | null;
-      /** @description TMDB ID, stored trimmed and without a TMDB URL slug (550-fight-club saves as 550); an empty string clears it */
       tmdb_id?: string | null;
-      /** @description TheTVDB ID, stored trimmed; an empty string clears it */
       tvdb_id?: string | null;
       /** Format: int64 */
       year?: number | null;
@@ -24756,6 +24476,8 @@ export interface components {
       title: string;
       /** Format: uri */
       url: string;
+      /** @description Keep items matched outside the selected libraries as zero-storage virtual entries. Defaults to on when omitted; send false to disable. */
+      virtual_playback?: boolean;
     };
     AdminMergeInputBody: {
       into: string;
@@ -24826,8 +24548,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       created_at: string;
-      /** @description The API servers' deployment configuration (SILO_TRANSCODE_NODES or SILO_TRANSCODE_NODES_FILE) lists this transcode node and supplies its key. issueAdminNodeKey and deleteAdminNode refuse it with node_deployment_managed until an API server starts with a document that no longer lists it (nodes: {} releases every node). An API server started with neither variable set leaves it managed. Requires the deployment_nodes node capability. */
-      deployment_managed: boolean;
       /** @description This node's own prepared-download directory; absent when inherited. */
       download_artifact_dir_override?: string;
       /**
@@ -24845,8 +24565,6 @@ export interface components {
       /** Format: int64 */
       egress_kbps: number;
       enabled: boolean;
-      /** @description Configuration fields the node declared from its own environment at its last start, named as in the update body. updateAdminNode refuses a change to any of them; restating the current value is accepted. Empty when the node declares nothing. Requires the env_declarations node capability. */
-      env_managed: string[];
       group: string | null;
       healthy: boolean;
       hw_accel_override?: string;
@@ -24856,14 +24574,12 @@ export interface components {
        * @example 1
        */
       id: string;
-      /** @description A key has been issued to this transcode node. The key itself is shown only when it is issued. Always false for a proxy. */
-      key_issued: boolean;
       /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision, or null
        */
       last_health_check: string | null;
-      /** @description Raw JSON worker health snapshot stored at the last health check; may contain optional system, gpu, attribution, sampled_at, build, artifacts, and path_mappings members; path_mappings is {count, missing, denied, fingerprint}, where missing lists the positions in path_mappings of the folders that were absent or did not answer at the node's last look, denied those it sees but may not read, and fingerprint names the list the node checked; it is stored only while it describes the node's current path_mappings. GET /api/v2/admin/nodes/summary resources gives system, gpu, attribution and sampled_at in a typed, path-free form; the other members, path_mappings among them, appear only here. */
+      /** @description Worker resource sample stored at the last health check. */
       last_stats?: unknown;
       /** Format: int64 */
       max_bandwidth_kbps: number | null;
@@ -24874,16 +24590,9 @@ export interface components {
       network_access?: {
         [key: string]: components["schemas"]["AdminNodeNetworkAccess"];
       };
-      /** @description Where this transcode node reads folders of the API servers' library paths with local source access (see createAdminNode). Absent when it has none, and on proxies. */
-      path_mappings?: components["schemas"]["AdminNodePathMapping"][];
       physical_gpu_keys?: string[];
       /** @description Client-facing node address as configured; not validated as a URI */
       public_url?: string;
-      /**
-       * @description How this transcode node reads source media: local through its own library mount, core over HTTP from the API servers. Absent on proxies.
-       * @enum {string}
-       */
-      source_access?: "local" | "core";
       /** @enum {string} */
       type: "proxy" | "transcode";
       /** @description Node address as configured; not validated as a URI */
@@ -24892,22 +24601,10 @@ export interface components {
     AdminNodeCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description API servers can create transcode nodes and their keys from their deployment configuration (SILO_TRANSCODE_NODES or SILO_TRANSCODE_NODES_FILE): deployment_managed on node rows, and issueAdminNodeKey and deleteAdminNode refuse such a node with node_deployment_managed. An API server that starts with a document no longer listing a node releases it (nodes: {} releases every node); one started with neither variable set changes nothing. */
-      deployment_nodes: boolean;
       /** @description Transcode nodes can drain: the drain and resume operations, and drain_requested and drain_state on node rows. */
       drain: boolean;
-      /** @description Nodes can declare their own configuration from their environment: env_managed on node rows names the fields a node declares, and updateAdminNode refuses a change to them with field code managed_by_environment. */
-      env_declarations: boolean;
-      /** @description Macs can be added as transcode nodes with one pasted command or the Silo Node app: POST /admin/node-pairings. False on a build without the macOS node binary. */
-      mac_pairing: boolean;
-      /** @description Transcode nodes can be issued their own key: POST /admin/nodes/{id}/key, and key_issued on node rows. */
-      node_keys: boolean;
-      /** @description Transcode nodes can read the library from a mount at other paths than the API servers': path_mappings on node rows and in the create and update bodies. */
-      path_mappings: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description Transcode nodes can read source media through the API servers instead of a library mount: source_access on node rows and in the create and update bodies. */
-      source_access: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -24923,15 +24620,8 @@ export interface components {
       /** Format: int64 */
       max_jobs?: number | null;
       name: string;
-      /** @description Where this transcode node reads folders of the API servers' library paths, for a node with local source access whose library mount sits elsewhere, such as a Mac that mounts the library's SMB share under /Volumes. The longest server_path that covers a file's path is replaced by its node_path; a path no mapping covers is read as it is. Ignored while the node reads through the API servers (source_access core). At most 32; a proxy accepts none. Requires the path_mappings node capability. */
-      path_mappings?: components["schemas"]["AdminNodePathMapping"][];
       /** Format: uri-reference */
       public_url?: string;
-      /**
-       * @description How a transcode node reads source media: local through its own library mount at the API servers' paths, or core over HTTP from the API servers, so the node needs no library mount. Absent means local. A proxy accepts only local. Requires the source_access node capability.
-       * @enum {string}
-       */
-      source_access?: "local" | "core";
       /** @enum {string} */
       type: "proxy" | "transcode";
       /** Format: uri-reference */
@@ -25104,16 +24794,13 @@ export interface components {
       status: "ok" | "error";
     };
     AdminNodeResources: {
-      /** @description Node metric scopes, process, cgroup, and owned FFmpeg child detail; omitted when unavailable. */
       attribution?: components["schemas"]["AdminResourceAttribution"];
-      /** @description Node GPU measurements, always an array. */
       gpu: components["schemas"]["AdminGPUStats"][];
       /**
        * Format: date-time
-       * @description When the node took this sample; omitted when not reported.
+       * @description RFC 3339 instant in UTC with millisecond precision
        */
       sampled_at?: string;
-      /** @description Node host or cgroup CPU, memory, load, disk (without mount paths), and network sample; omitted when unavailable. */
       system?: components["schemas"]["AdminSystemStats"];
     };
     AdminNodeSession: {
@@ -25185,10 +24872,7 @@ export interface components {
        * @enum {string}
        */
       drain_state: "none" | "draining" | "drained";
-      /**
-       * Format: int64
-       * @description Node-reported viewer egress rate at the last health check in kbps (30-second rolling average).
-       */
+      /** Format: int64 */
       egress_kbps: number;
       enabled: boolean;
       group: string | null;
@@ -25230,12 +24914,10 @@ export interface components {
       /** Format: int64 */
       max_jobs?: number;
       name?: string;
-      /** @description Replaces this transcode node's path mappings (see the create body); an empty list or null removes them. Applies to jobs the node starts after the change. Requires the path_mappings node capability. */
-      path_mappings?: components["schemas"]["AdminNodePathMapping"][] | null;
       /** Format: uri-reference */
       public_url?: string | null;
       /**
-       * @description How this transcode node reads source media: local or core (see the create body). Applies to jobs the node starts after the change; running jobs keep their mode. A proxy accepts only local. Requires the source_access node capability.
+       * @description How a transcode node reaches its source media. A proxy is always local.
        * @enum {string}
        */
       source_access?: "local" | "core";
@@ -25336,8 +25018,8 @@ export interface components {
       expires_at: string;
       /**
        * Format: uri
-       * @description Present for delivery=link only. One-time disclosure of a bearer credential for the account's password; share it only with the account holder. The token is the URL's fragment, which browsers never send to the server
-       * @example https://silo.example.test/reset-password#3f2b47eb7b36dd2d
+       * @description Present for delivery=link only. One-time disclosure of a bearer credential for the account's password; share it only with the account holder
+       * @example https://silo.example.test/reset-password/3f2b47eb7b36dd2d
        */
       reset_url?: string;
     };
@@ -25390,7 +25072,7 @@ export interface components {
        * @description Delivery acknowledgement deadline in milliseconds; bounded to 10000, default 3000. Ignored by message
        */
       deadline_ms?: number;
-      /** @description Free-form administrator reason. A delivered realtime command carries it as the frame's top-level reason, and a player that supports it shows it with its notice for a stop or terminate */
+      /** @description Free-form administrator reason shown to the player when supported */
       reason?: string;
       /**
        * Format: int64
@@ -25403,10 +25085,10 @@ export interface components {
       /** @description The command identity this receipt belongs to */
       command_id: string;
       /**
-       * @description dispatched: written to the session's realtime lane; the receipt does not say whether the player confirmed it, and a lane whose player went away without closing it still takes the write. fallback_scheduled: no lane; the server ends the session after the deadline (stop only). acknowledged: the player answered that it received the message within the server's short wait (message only); a player may answer before showing it
+       * @description dispatched: sent on the session's realtime lane. fallback_scheduled: no lane; the server ends the session after the deadline (stop only)
        * @enum {string}
        */
-      delivery: "dispatched" | "fallback_scheduled" | "acknowledged";
+      delivery: "dispatched" | "fallback_scheduled";
       /**
        * @description applied: this request dispatched the command once (202). replayed: the identity was already applied and this is its recorded receipt (200)
        * @enum {string}
@@ -25438,14 +25120,6 @@ export interface components {
       lifecycle_seq: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description The list accepts search, play_method, device_platform, client_name, source_video_codec, subtitle_burn_in, stream_location, adaptation_reason, library_id, started_after and started_before */
-      rich_filters: boolean;
-      /** @description Entries carry delivered route facts, adaptation reasons, and joined source file specs */
-      route_facts: boolean;
-      /** @description The list accepts series_id */
-      series_filter: boolean;
-      /** @description GET /api/v2/admin/playback-history/{session_id} reads one finalized session entry */
-      session_detail: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -25463,8 +25137,6 @@ export interface components {
       page?: components["schemas"]["PageInfo"];
     };
     AdminPlaybackHistoryEntry: {
-      /** @description Canonical reasons why playback adapted away from direct play; empty for direct play or pre-upgrade rows */
-      adaptation_reasons: string[];
       /**
        * @description How the audio stream was delivered when the play ended, with the video_decision values. Null when unknown
        * @enum {string|null}
@@ -25476,8 +25148,6 @@ export interface components {
       client_name: string | null;
       /** @description App version the client reported; null when unknown */
       client_version: string | null;
-      /** @description True when the play originated on the Jellyfin compatibility surface; null on pre-upgrade rows */
-      compat_origin: boolean | null;
       completed: boolean;
       /** @description Device the client declared in X-Silo-Device-Id when playback started (the profile device registry's identity); a Jellyfin play records the DeviceId of its MediaBrowser authorization. Null when unknown */
       device_id: string | null;
@@ -25489,12 +25159,7 @@ export interface components {
        */
       duration_seconds: number | null;
       /**
-       * Format: double
-       * @description Position the play ended at, in seconds: how far into the media it got, not how long it was watched. A play resumed partway through ends past its resume point; played_seconds is the watch time
-       */
-      end_position_seconds: number;
-      /**
-       * @description Why the attempt ended: stopped by the viewer's client, terminated by an administrator, expired after the client went quiet, aborted by the server, or replaced by a new session for the same play (a Jellyfin client switched play method or version). Null when unknown, which includes every attempt recorded before it existed and a server teardown the client never recovered from
+       * @description Why the attempt ended: stopped by the viewer's client, terminated by an administrator, expired after the client went quiet, aborted by the server, or replaced by a new session for the same play (a Jellyfin client switched play method). Null when unknown, which includes every attempt recorded before it existed and a server teardown the client never recovered from
        * @enum {string|null}
        */
       end_reason: "stopped" | "terminated" | "expired" | "aborted" | "replaced" | null;
@@ -25508,15 +25173,6 @@ export interface components {
        * @description Episode number; null when not an episode
        */
       episode_number: number | null;
-      /** @description True when compat_origin is true or client_name identifies a Jellyfin-ecosystem client */
-      is_jellyfin_client: boolean;
-      /**
-       * @description Library ID owning the media file; null if file was removed
-       * @example 1
-       */
-      library_id: string | null;
-      /** @description Library display name owning the media file; null if file was removed */
-      library_name: string | null;
       /**
        * Format: int64
        * @description Sequence number of the end this row records on the sessions channel: higher than every earlier number for the session, so the row supersedes any live row or session.* event with a lower one. Null on rows recorded before lifecycle numbers existed
@@ -25526,12 +25182,12 @@ export interface components {
       measured: boolean;
       /**
        * Format: date-time
-       * @description First sample behind the measurement: the start, once its stream was prepared, or the first progress report
+       * @description First progress report behind the measurement
        */
       measured_since: string | null;
       /**
        * Format: date-time
-       * @description Last sample behind the measurement: the latest progress report, or the final position the stop carried
+       * @description Last progress report behind the measurement
        */
       measured_until: string | null;
       /**
@@ -25545,13 +25201,9 @@ export interface components {
       media_title: string;
       /** @description episode, or the catalog item type; empty when unknown */
       media_type: string;
-      /** @description Delivered muxer/container (e.g. fmp4, mpegts); null when unreported */
-      output_container: string | null;
-      /** @description Delivered streaming protocol (e.g. hls, http); null when unreported */
-      output_protocol: string | null;
       /**
        * Format: double
-       * @description Seconds the play spent paused between samples
+       * @description Seconds the play spent paused between progress reports
        */
       paused_seconds: number | null;
       play_method: string;
@@ -25563,28 +25215,6 @@ export interface components {
       profile_id: string;
       /** @description Profile display name at the time of playback; the profile id when none was recorded */
       profile_name: string;
-      /** @description API node identity that finalized or synced the session; null on pre-upgrade rows */
-      reporting_node: string | null;
-      /** @description True when delivered route facts were captured at finalization; false on pre-upgrade rows */
-      route_facts_recorded: boolean;
-      /** @description Committed egress placement (e.g. api, proxy, transcode); null when unreported */
-      routing_egress: string | null;
-      /**
-       * @description Stream node ID that served media bytes when offloaded; null otherwise
-       * @example 1
-       */
-      routing_egress_node_id: string | null;
-      /** @description Display name of the egress stream node when still registered; null otherwise */
-      routing_egress_node_name: string | null;
-      /** @description Committed execution placement (e.g. local, remote_transcode); null when unreported */
-      routing_execution: string | null;
-      /**
-       * @description Stream node ID that executed transcoding when offloaded; null otherwise
-       * @example 1
-       */
-      routing_execution_node_id: string | null;
-      /** @description Display name of the execution stream node when still registered; null otherwise */
-      routing_execution_node_name: string | null;
       /**
        * Format: int64
        * @description Episode season; null when not an episode
@@ -25595,28 +25225,6 @@ export interface components {
       /** @description Playback session identifier; unique per attempt */
       session_id: string;
       /**
-       * Format: int64
-       * @description Source media file primary audio channel count; null if unavailable
-       */
-      source_audio_channels: number | null;
-      /** @description Source media file primary audio codec from catalog probe; null if unavailable */
-      source_audio_codec: string | null;
-      /**
-       * Format: int64
-       * @description Source media file overall bitrate in kbps; null if unavailable
-       */
-      source_bitrate_kbps: number | null;
-      /** @description Source media file container format; null if unavailable */
-      source_container: string | null;
-      /** @description Whether the source media file is HDR; null if unavailable */
-      source_hdr: boolean | null;
-      /** @description Source media file resolution label from catalog probe; null if unavailable */
-      source_resolution: string | null;
-      /** @description Source media file video codec from catalog probe; null if file was removed or unprobed */
-      source_video_codec: string | null;
-      /** @description Detailed source video range (e.g. HDR10, DOVI, HLG, SDR); null if unavailable */
-      source_video_range_type: string | null;
-      /**
        * Format: double
        * @description First position, in seconds, the measurement saw: where the play began or resumed
        */
@@ -25626,66 +25234,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       started_at: string;
-      /**
-       * @description Negotiated bitrate-policy network classification (local or remote); null when unknown
-       * @enum {string|null}
-       */
-      stream_location: "local" | "remote" | null;
-      /** @description The subtitle the play's plan delivered when it ended, in the live session row's shape; null when it showed none, for a Jellyfin-protocol or Audiobookshelf play, and on rows recorded before the server kept it */
-      subtitle: {
-        /**
-         * @description The track's format in its source, as the inventory's codec names it; null when unknown
-         * @example subrip
-         */
-        codec: string | null;
-        /**
-         * @description How the plan delivers it: burned into the video (subtitle.mode burn_in), carried in the stream the client plays (subtitle.embedded), a WebVTT rendition of the HLS stream (subtitle.hls_rendition), or a sidecar file the client fetches (subtitle.artifact). Clients ignore values they do not know
-         * @enum {string}
-         */
-        delivery: "burn_in" | "embedded" | "hls_rendition" | "sidecar";
-        forced: boolean;
-        /**
-         * @description Format the client receives the track in: the sidecar artifact's or the HLS rendition's format. Null when it is burned in or carried in the stream as the source has it
-         * @example vtt
-         */
-        format: string | null;
-        hearing_impaired: boolean;
-        /**
-         * @description The track's language as the inventory names it (BCP 47; older rows may carry a legacy value); null when unknown
-         * @example en
-         */
-        language: string | null;
-        /**
-         * @description Where the track comes from, as the inventory's source names it: a track in the media file, a subtitle file beside it, or one the server downloaded or stored
-         * @enum {string}
-         */
-        source: "embedded" | "external" | "downloaded";
-        /**
-         * @description The track's inventory track_id, as the plan's subtitle.track_id names it
-         * @example file:42:subtitle:2
-         */
-        track_id: string;
-      } | null;
-      /**
-       * Format: int64
-       * @description Delivered output audio channel count when known; null otherwise
-       */
-      target_audio_channels: number | null;
-      /** @description Delivered output audio codec when audio was transcoded; null otherwise or on pre-upgrade rows */
-      target_audio_codec: string | null;
-      /**
-       * Format: int64
-       * @description Target bitrate cap in kbps when transcoded; null otherwise
-       */
-      target_bitrate_kbps: number | null;
-      /** @description Delivered output resolution when transcoded; null otherwise or on pre-upgrade rows */
-      target_resolution: string | null;
-      /** @description Delivered output video codec when transcoded; null otherwise or on pre-upgrade rows */
-      target_video_codec: string | null;
-      /** @description Effective HDR-to-SDR tone-mapping executor (hardware, software); null when not tone-mapped */
-      tone_map_mode: string | null;
-      /** @description Effective hardware acceleration backend (vaapi, qsv, nvenc, videotoolbox, none); null when not transcoded or unknown */
-      transcode_hw_accel: string | null;
       /**
        * @description Opaque identifier
        * @example 1
@@ -25698,6 +25246,11 @@ export interface components {
        * @enum {string|null}
        */
       video_decision: "direct" | "remux" | "transcode" | null;
+      /**
+       * Format: double
+       * @description Position the play ended at, in seconds. Not how long it was watched: a play resumed partway through reports the resume point plus what was watched; played_seconds is the watch time
+       */
+      watched_seconds: number;
     };
     AdminPlaybackReliability: {
       /** Format: int64 */
@@ -25729,8 +25282,6 @@ export interface components {
       workloads: string[];
     };
     AdminPlaybackSession: {
-      /** @description Why the route changes the file instead of playing it as it is, video causes first, from the vocabulary in the capabilities' adaptation_reason_values. Absent for direct play, for a session planned before the server recorded reasons, and for Jellyfin-protocol sessions. Clients ignore values they do not know. */
-      adaptation_reasons?: string[];
       audio_decision?: string;
       /** Format: int64 */
       audio_track_index: number;
@@ -25742,23 +25293,17 @@ export interface components {
       client_name?: string;
       client_user_agent?: string;
       client_version?: string;
+      content_id?: string;
       /** @description Device the client declared in X-Silo-Device-Id when playback started, the profile device registry's identity; a Jellyfin play carries the DeviceId of its MediaBrowser authorization. Absent when none was declared. */
       device_id?: string;
       /** @description Platform the client declared in X-Silo-Device-Platform when playback started; never derived from the user agent. Absent when none was declared, and always for a Jellyfin play. */
       device_platform?: string;
       /** @description Whole-session method: direct, remux, direct_stream (copied video, converted audio) or transcode; absent when unknown */
       effective_play_method?: string;
-      /** @description Viewer egress of the session, only when the list was read with include_egress=true. Absent when it is unknown: stream telemetry is off, its merged view is not built, its last refresh failed, the session's routes exceeded the telemetry route cap, a counting server's clock runs ahead of this server's beyond the telemetry tolerance, telemetry has no record of the session, or a proxy node served the session while telemetry is not shared between servers. Never present in session.* events. */
-      egress?: components["schemas"]["AdminPlaybackSessionEgress"];
-      /**
-       * Format: int64
-       * @description Episode number; absent when not an episode
-       */
+      episode_name?: string;
+      /** Format: int64 */
       episode_number?: number;
-      /**
-       * Format: int64
-       * @description Length in seconds of what position_seconds is measured against: the file, or the whole book for a multi-file audiobook; null when unknown
-       */
+      /** Format: int64 */
       file_duration: number | null;
       has_playback_control: boolean;
       is_jellyfin_client?: boolean;
@@ -25773,11 +25318,7 @@ export interface components {
        * @example 1
        */
       media_file_id: string;
-      /** @description Catalog content id of what is playing: the episode for an episode, as admin playback history's media_item_id. Absent when unknown */
-      media_item_id?: string;
-      /** @description Episode or item title, as admin playback history names it; empty when the item is no longer in the catalog */
       media_title: string;
-      /** @description episode, or the catalog item type; empty when unknown */
       media_type: string;
       node_display_name?: string;
       /** @description Container the serving transport produces: fmp4, mpegts, or the source container for direct play. Absent when the node did not report it; clients must not infer it from play_method or the source. */
@@ -25787,15 +25328,7 @@ export interface components {
       play_method: string;
       /** Format: double */
       position_seconds: number;
-      /**
-       * Format: date-time
-       * @description When position_seconds was observed or the pause state last changed. While the session plays, the player is near position_seconds plus the time since this instant, so a client can advance the position between reads. Absent when the server does not know; a client must then show position_seconds as is.
-       */
-      position_updated_at?: string;
-      /**
-       * Format: uri-reference
-       * @description Card-size poster of the title (an episode's series poster) as a path on this server: a signed getArtwork path when the art is cached, on any storage backend, or a signed getItemPoster link while it is not cached yet. Never a metadata provider's or off-server object store's URL. Absent when there is no poster, and on a server that cannot issue poster links (the catalog capabilities then report item_posters false)
-       */
+      /** Format: uri-reference */
       poster_url?: string;
       profile_id: string;
       profile_name?: string;
@@ -25824,13 +25357,9 @@ export interface components {
       /** @description Access network selected for playback: empty means default; absent means unknown; otherwise the validated provider identifier. */
       routing_network_provider?: string;
       routing_workload?: string;
-      /**
-       * Format: int64
-       * @description Episode season; absent when not an episode
-       */
+      /** Format: int64 */
       season_number?: number;
-      /** @description Series title for an episode; absent otherwise */
-      series_title?: string;
+      series_name?: string;
       session_id: string;
       /** Format: int64 */
       source_audio_channels: number | null;
@@ -25861,41 +25390,6 @@ export interface components {
        * @enum {string}
        */
       stream_location: "local" | "remote";
-      /** @description The subtitle the session's current plan delivers, following each replan (a subtitle switch the client reports, a recovery); null when it shows none, for a session planned before the server recorded it, and for Jellyfin-protocol and Audiobookshelf sessions. A client that turns an already delivered sidecar on or off without a replan is not seen. */
-      subtitle: {
-        /**
-         * @description The track's format in its source, as the inventory's codec names it; null when unknown
-         * @example subrip
-         */
-        codec: string | null;
-        /**
-         * @description How the plan delivers it: burned into the video (subtitle.mode burn_in), carried in the stream the client plays (subtitle.embedded), a WebVTT rendition of the HLS stream (subtitle.hls_rendition), or a sidecar file the client fetches (subtitle.artifact). Clients ignore values they do not know
-         * @enum {string}
-         */
-        delivery: "burn_in" | "embedded" | "hls_rendition" | "sidecar";
-        forced: boolean;
-        /**
-         * @description Format the client receives the track in: the sidecar artifact's or the HLS rendition's format. Null when it is burned in or carried in the stream as the source has it
-         * @example vtt
-         */
-        format: string | null;
-        hearing_impaired: boolean;
-        /**
-         * @description The track's language as the inventory names it (BCP 47; older rows may carry a legacy value); null when unknown
-         * @example en
-         */
-        language: string | null;
-        /**
-         * @description Where the track comes from, as the inventory's source names it: a track in the media file, a subtitle file beside it, or one the server downloaded or stored
-         * @enum {string}
-         */
-        source: "embedded" | "external" | "downloaded";
-        /**
-         * @description The track's inventory track_id, as the plan's subtitle.track_id names it
-         * @example file:42:subtitle:2
-         */
-        track_id: string;
-      } | null;
       /** Format: int64 */
       target_audio_channels?: number;
       target_audio_codec?: string;
@@ -25920,10 +25414,6 @@ export interface components {
       video_decision?: string;
     };
     AdminPlaybackSessionCapabilitiesOutputBody: {
-      /** @description Every adaptation_reasons value this server emits, in the order it reports them. A later server may add values. */
-      adaptation_reason_values: string[];
-      /** @description Rows may carry adaptation_reasons */
-      adaptation_reasons: boolean;
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
       available: boolean;
@@ -25933,8 +25423,6 @@ export interface components {
       device_identity: boolean;
       effective_play_method: boolean;
       effective_play_method_values: string[];
-      /** @description Stream telemetry is enabled: the list accepts include_egress and rows may then carry egress */
-      egress: boolean;
       is_jellyfin_client: boolean;
       /** @description The admin sessions channel carries session.started, session.paused, session.resumed and session.stopped, and rows may carry lifecycle_seq */
       lifecycle_events: boolean;
@@ -25943,8 +25431,6 @@ export interface components {
       node_routing: boolean;
       /** @description Rows may carry output_container and output_protocol */
       output_format: boolean;
-      /** @description Rows may carry position_updated_at */
-      position_updated_at: boolean;
       /** @description Opaque revision of this document */
       revision: string;
       /** @description Rows may carry source_video_height */
@@ -25955,8 +25441,6 @@ export interface components {
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
       stream_location: boolean;
-      /** @description Rows and admin playback history entries carry subtitle */
-      subtitle: boolean;
       summary: boolean;
       target_audio_channels: boolean;
       tone_map_mode: boolean;
@@ -25992,7 +25476,7 @@ export interface components {
       deadline_ms?: number;
       /** @description Text displayed on the player */
       message: string;
-      /** @description Free-form administrator reason. A delivered realtime command carries it as the frame's top-level reason, and a player that supports it shows it with its notice for a stop or terminate */
+      /** @description Free-form administrator reason shown to the player when supported */
       reason?: string;
       /**
        * Format: int64
@@ -26004,17 +25488,15 @@ export interface components {
       title?: string;
     };
     AdminPlaybackSummaryItem: {
+      episode_name?: string;
       /** Format: int64 */
       episode_number?: number;
       is_paused: boolean;
-      /** @description Episode or item title, as the session row names it */
       media_title: string;
-      /** @description episode, or the catalog item type; empty when unknown */
       media_type: string;
       /** Format: int64 */
       season_number?: number;
-      /** @description Series title for an episode; absent otherwise */
-      series_title?: string;
+      series_name?: string;
       /**
        * @description Opaque identifier
        * @example 1
@@ -26028,20 +25510,20 @@ export interface components {
       items: components["schemas"]["AdminPlaybackSummaryItem"][];
     };
     AdminPlaybackTerminateInputBody: {
-      /** @description Free-form administrator reason. A delivered realtime command carries it as the frame's top-level reason, and a player that supports it shows it with its notice for a stop or terminate */
+      /** @description Free-form administrator reason shown to the player when supported */
       reason?: string;
     };
     AdminPlaybackTerminateReceipt: {
-      /** @description The session's playback attempt record already showed an administrator's end before this request: an earlier terminate, a stop the player did not confirm, or a stop the player confirmed over the control socket before its own stop reached the server. The call converged: nothing was dispatched, delivery is none and client_notified is false. A session whose record shows the player's own stop, or that expired, is not found (404), as is any ended session once its record lapses, at least 24 hours after the play started */
+      /** @description The session was already terminated before this request; the call converged without dispatching another command */
       already_revoked: boolean;
       /** @description The session's playback authority is durably revoked: media tokens and progress writes for it are refused from now on. Buffered media already delivered may still play out */
       authority_revoked: boolean;
-      /** @description A dismissal command was written to the session's realtime lane. It is never awaited; false means no lane was open, the write failed, or nothing was sent because the session was already revoked */
+      /** @description A dismissal command was written to the session's realtime lane. It is never awaited; false means no lane was open or the write failed */
       client_notified: boolean;
       /** @description The dismissal command identity when one was issued */
       command_id?: string;
       /**
-       * @description dispatched: written to the lane. unavailable: no realtime lane. failed: the lane write failed. none: nothing was sent because the session was already revoked
+       * @description dispatched: written to the lane. unavailable: no realtime lane. failed: the lane write failed. none: nothing to notify (already revoked)
        * @enum {string}
        */
       delivery: "dispatched" | "unavailable" | "failed" | "none";
@@ -26095,7 +25577,7 @@ export interface components {
     AdminPluginAuthBindingTestInputBody: {
       /** @description auth_provider.v1 capability to test; empty tests the plugin's first one */
       capability_id?: string;
-      /** @description Staged global configuration entries, unsaved, merged as updateAdminPluginInstallationConfig would merge them. Entries and fields not named here use the stored values; a declared non-secret field sent as null or a blank string is cleared so the plugin default applies; blank secret fields use the stored secret only while the rest of that entry is unchanged and no secret in it is entered (a secret object or list sent in it counts as entered), otherwise only the secrets entered are used and stored top-level fields the schema does not declare are left out of that entry; clear_secrets drops it from the test */
+      /** @description Staged global configuration entries, unsaved, merged as updateAdminPluginInstallationConfig would merge them. Entries and fields not named here use the stored values; a declared non-secret field sent as null or a blank string is cleared so the plugin default applies; blank secret fields use the stored secret; clear_secrets drops it from the test */
       config?: components["schemas"]["AdminPluginConfigWrite"][];
     };
     AdminPluginAuthBindingWrite: {
@@ -26117,8 +25599,6 @@ export interface components {
       allowed: boolean;
       /** @description Installation and binding reads can report env_managed ownership, mutations refuse changes to owned fields, and provisioning status is available. */
       env_declarations: boolean;
-      /** @description A sign-in provider's groups can set access groups: getAdminPluginGroupMapping, updateAdminPluginGroupMapping, listAdminPluginGroupMappingAccounts, adoptAdminPluginGroupMappingAccounts, and an account's getAdminUserAccessGroupManagement. Each installation's mapping read says whether its plugin reports groups. */
-      group_mapping: boolean;
       /** @description Opaque revision of this document */
       revision: string;
       /**
@@ -26135,8 +25615,6 @@ export interface components {
        */
       callback_url?: string;
       config_schema: components["schemas"]["AdminPluginConfigSchema"][];
-      /** @description On a scheduled_task.v1 capability: the schedule its manifest declares, which the task runs unless it has a saved schedule or its binding sets a trigger the server can run. Omitted when the manifest declares none the server can run; without a saved schedule or runnable binding trigger, the task then runs once at server start */
-      default_schedule?: components["schemas"]["AdminTaskTrigger"];
       description: string;
       display_name: string;
       /** @description On an installed sign-in capability: the binding fields owned by the deployment. May appear before a binding exists. */
@@ -26183,7 +25661,7 @@ export interface components {
       repository_name: string;
       routes: components["schemas"]["PluginRoute"][];
       /** @enum {string} */
-      source_kind: "silo" | "approved_community" | "external";
+      source_kind: "silo" | "vio" | "approved_community" | "external";
       user_config_schema: components["schemas"]["AdminPluginConfigSchema"][];
       version: string;
     };
@@ -26231,7 +25709,7 @@ export interface components {
       clear_secrets?: string[];
       /** @description The manifest global_config_schema key */
       key: string;
-      /** @description The entry's fields, merged over the stored entry. A declared non-secret top-level field sent as null or a blank string is removed so the plugin default applies; blank secret fields preserve the stored secret. A connection test reuses a stored secret only while the rest of the entry is unchanged and no secret in it is entered (a secret object or list sent in it counts as entered); otherwise it also leaves out stored top-level fields the schema does not declare */
+      /** @description The entry's fields, merged over the stored entry. A declared non-secret top-level field sent as null or a blank string is removed so the plugin default applies; blank secret fields preserve the stored secret */
       value: {
         [key: string]: unknown;
       };
@@ -26328,7 +25806,7 @@ export interface components {
       /** @description The release signature check of the installed package. */
       signature: components["schemas"]["AdminPluginSignature"];
       /** @enum {string} */
-      source_kind: "silo" | "approved_community" | "external";
+      source_kind: "silo" | "vio" | "approved_community" | "external";
       task_bindings: components["schemas"]["AdminPluginTaskBinding"][];
       /** @description The last automatic update that failed, such as a download that did not match its catalog checksum. Absent when the last check did not fail for this plugin. */
       update_failure?: components["schemas"]["AdminPluginUpdateFailure"];
@@ -26533,12 +26011,12 @@ export interface components {
       updated_at: string;
     };
     AdminPluginTaskBindingResult: {
-      /** @description False when the binding applies without a restart: this server attempts a plugin task sync before answering and retries a failed one, and every other API server applies it at its next successful sync. True only on a server with no task scheduler, where it applies at the next start */
+      /** @description Always true: bindings load at server start */
       restart_required: boolean;
     };
     AdminPluginTaskBindingWrite: {
       enabled: boolean;
-      /** @description The task's schedule as a task trigger (type interval, daily, weekly or startup with that type's fields). The task runs it unless the task has a saved schedule (a task-page edit, or a schedule an earlier server release saved from the binding trigger); an empty or unrunnable trigger leaves the manifest default_trigger, else one run at server start. Omitted stores an empty object */
+      /** @description Plugin-defined trigger document; omitted stores an empty object */
       trigger?: {
         [key: string]: unknown;
       };
@@ -26840,8 +26318,6 @@ export interface components {
        * @description The image; resized server-side to the avatar variants
        */
       avatar: string;
-      /** @description SHA-256 of the picture's file as it was first uploaded, on this server or another, as 64 lower-case hexadecimal characters. A device copying a profile's picture from another server sends it so both servers name the picture by the same hash. Without it the server stores the hash of the bytes it received */
-      source_sha256?: string;
     };
     AdminProfileCollectionAddItemInputBody: {
       /** Format: int64 */
@@ -27505,12 +26981,6 @@ export interface components {
       embeddings: components["schemas"]["AdminRecommendationJobStatus"];
       /** @description Why the stored embedding lock rejects the embedding settings this server runs with; empty when it does not. */
       lock_conflict: string;
-      /** @description Values for lock_conflict_key's placeholders, by name. Absent when lock_conflict is empty. */
-      lock_conflict_args?: {
-        [key: string]: string;
-      };
-      /** @description Translation catalog key of lock_conflict, which clients show in a non-English interface. Absent when lock_conflict is empty. */
-      lock_conflict_key?: string;
       recommendations: components["schemas"]["AdminRecommendationJobStatus"];
       /** @description The stale profile sweep, which rebuilds profiles after their signals or access change. */
       stale_sweep: components["schemas"]["AdminRecommendationStaleSweep"];
@@ -27521,7 +26991,7 @@ export interface components {
       last_run?: components["schemas"]["AdminRecommendationJobRun"];
       /**
        * Format: int64
-       * @description Profiles whose recommendations wait for a rebuild. Each server tries a sweep 2 minutes after its last try ended, one server at a time; a sweep starts rebuilds, oldest first, for up to a minute, and a rebuild it started finishes even past that minute. A profile whose rebuild fails stays pending.
+       * @description Profiles whose recommendations wait for a rebuild. The sweep rebuilds up to 50 every 5 minutes; a profile whose rebuild fails stays pending.
        */
       pending: number;
     };
@@ -28329,8 +27799,6 @@ export interface components {
       section_type: string;
     };
     AdminSectionPreviewResult: {
-      /** @description The cards a row of collections (section_type collection_posters) shows the acting admin, in order; items is then empty and total_count is their number. Absent for every other section type */
-      collections?: components["schemas"]["SectionCollectionCard"][];
       /** @description The page's items; empty, never null */
       items: components["schemas"]["CatalogItem"][];
       /** @description Cursor state; absent for bounded unpaginated collections */
@@ -28507,20 +27975,6 @@ export interface components {
     };
     AdminSettingsCheckResult: {
       message: string;
-      /**
-       * @description Values of the message_key message's placeholders by name; present only with message_key, and absent when the message has none
-       * @example {
-       *       "dimensions": "1024"
-       *     }
-       */
-      message_args?: {
-        [key: string]: string;
-      };
-      /**
-       * @description Key of the shared translation catalog message whose English is message. A client that has the key shows its translation, filling message_args, and otherwise shows message. Absent when message has no catalog entry
-       * @example web.admin.common.connectionCheck.result.redisConnected
-       */
-      message_key?: string;
       success: boolean;
     };
     AdminSettingsUpdateInputBody: {
@@ -28963,11 +28417,6 @@ export interface components {
       next_run_at?: string;
       /** Format: double */
       progress: number;
-      /**
-       * Format: date-time
-       * @description When the run in progress on this process started. Absent while the task is idle.
-       */
-      started_at?: string;
       /** @enum {string} */
       state: "idle" | "running" | "cancelling";
       triggers: components["schemas"]["AdminTaskTrigger"][];
@@ -29091,6 +28540,7 @@ export interface components {
        */
       finished_at?: string;
       id: string;
+      indexer_releases?: components["schemas"]["WatchIndexerRelease"][];
       item_result?: components["schemas"]["AdminTaskJobItemResult"];
       kind: string;
       /**
@@ -29107,9 +28557,6 @@ export interface components {
       /** Format: uri-reference */
       public_url?: string;
       refresh_result?: components["schemas"]["LibraryRefreshJobResult"];
-      /** @description The export job a catalog_import job reads from, when it was queued with export_job_id. Clients format their own label from it. */
-      source_export_job_id?: string;
-      /** @description An import's source as English text: the remote URL, the file name, or "Export job <id>". Prefer source_export_job_id when present. */
       source_label?: string;
       /**
        * Format: date-time
@@ -29340,6 +28787,8 @@ export interface components {
       dry_run?: boolean;
       featured?: components["schemas"]["AdminTemplateFeatured"];
       library_ids: string[];
+      /** @description Keep items matched outside the selected libraries as zero-storage virtual entries. Defaults to on when omitted; send false to disable. */
+      virtual_playback?: boolean;
     };
     AdminTemplateCollectionEntry: {
       /**
@@ -29446,6 +28895,8 @@ export interface components {
       sync_schedule?: string;
       time_window?: string;
       title: string;
+      /** @description Keep items matched outside the selected libraries as zero-storage virtual entries. Defaults to on when omitted; send false to disable. */
+      virtual_playback?: boolean;
     };
     AdminTMDBListImport: {
       description?: string;
@@ -29532,17 +28983,6 @@ export interface components {
        */
       sheet_bytes?: number;
       /**
-       * @description Why the file has no sidecar previews: its library only imports sidecars and none is there yet, the sidecar's journal names another version of the video, or the sidecar cannot be used; omitted otherwise
-       * @enum {string}
-       */
-      sidecar_status?: "awaiting_sidecar" | "sidecar_stale" | "sidecar_invalid";
-      /**
-       * @description Where the published previews came from: made with FFmpeg, or imported from a Jellyfin .trickplay folder or a .bif file beside the video; omitted when none are published
-       * @example generated
-       * @enum {string}
-       */
-      source?: "generated" | "sidecar_trickplay" | "sidecar_bif";
-      /**
        * @description off when the file's library does not generate previews; unusable when the file cannot yield them until it changes
        * @enum {string}
        */
@@ -29564,12 +29004,6 @@ export interface components {
       items: components["schemas"]["AdminTrickplayLibrary"][];
     };
     AdminTrickplayLibrary: {
-      /**
-       * Format: int64
-       * @description Pending files of a library that only imports sidecars, waiting for a usable one to appear
-       * @example 0
-       */
-      awaiting_sidecar: number;
       /**
        * @description Opaque identifier
        * @example 1
@@ -29599,11 +29033,6 @@ export interface components {
        * @example 1800000000
        */
       sheet_bytes: number;
-      /**
-       * @description The library makes previews with FFmpeg for files without a usable sidecar; false imports sidecars only
-       * @example true
-       */
-      trickplay_generate: boolean;
       /**
        * Format: int64
        * @example 2
@@ -29700,11 +29129,6 @@ export interface components {
        */
       library_ids: string[] | null;
       /**
-       * @description Whether this server lets the account sign in with a local password now, by password sign-in's server-and-account-state rule: a break-glass account always; any other while the server-wide auth.local_password_login switch is on and no network identity provider refuses the account. It leaves out the account's own password_login, which a sign-in link's set-password turns on. It answers only whether the account passes that rule: making a sign-in link (createAdminUserSignInLink) needs it to be true and has prerequisites of its own, such as the server's public URL (without one the answer is 409 capability_not_configured)
-       * @example true
-       */
-      local_password_allowed: boolean;
-      /**
        * Format: int64
        * @description Local per-stream bitrate override in kbps; null inherits, 0 means unlimited
        * @example 0
@@ -29745,7 +29169,7 @@ export interface components {
        */
       password_change_required: boolean;
       /**
-       * @description Whether the account can sign in with a local password: local password sign-in is on for it and it has a password. Linking OIDC or LDAP turns it off unless the account is break-glass. Clearing break_glass can also turn it off (see updateAdminUser). Setting a password with updateAdminUser turns it back on (with or without require_password_change); a password reset link needs it
+       * @description Whether the account can sign in with a local password: local password sign-in is on for it and it has a password. Linking an external sign-in identity turns it off unless the account is break-glass. Setting a password with updateAdminUser turns it back on (with or without require_password_change); a password reset link needs it
        * @example true
        */
       password_login: boolean;
@@ -29841,8 +29265,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       created_at: string;
-      /** @description Address the device registered the download from, as the trusted proxies resolve it; null when none was recorded, as for downloads registered before servers recorded it */
-      created_client_ip: string | null;
       delivery_format: string;
       device_id: string;
       effective_quality: string;
@@ -29863,8 +29285,6 @@ export interface components {
        * @example 1
        */
       id: string;
-      /** @description Address the device was last seen at for this download: set at registration, then by each accepted status report and by a file request from a new address, which replaces it at most once a minute, so it can be older than the latest file request; null when none was recorded */
-      last_client_ip: string | null;
       /** @description Catalog type of content_id (movie, series, …); empty when unknown */
       media_type: string;
       /**
@@ -30144,10 +29564,7 @@ export interface components {
        * @description Start of the window: now minus days
        */
       since: string;
-      /**
-       * Format: double
-       * @description Seconds watched across the window's plays: each play's measured watch time (playback history played_seconds), excluding pauses, seeks and buffering. A play recorded before measurement existed counts its end position, capped at how long the play lasted
-       */
+      /** Format: double */
       watched_seconds: number;
     };
     AdminVirtualItem: {
@@ -30249,7 +29666,7 @@ export interface components {
        */
       item_count: number;
       /**
-       * @description Whether the collection allows its titles now: for a personal collection, true while it is a manual collection the primary profile created; for a server collection, true while its visibility is visible and the account can reach at least one of its libraries. A collection that stops meeting that allows nothing until it does again
+       * @description Whether the collection allows its titles now: true while it is a manual collection the primary profile created. A collection that stops meeting that allows nothing until it does again
        * @example true
        */
       live: boolean;
@@ -30623,7 +30040,7 @@ export interface components {
       device_id: string;
     };
     ApplePushResetReceipt: {
-      /** @description True when the server cleared the installation's binding and its Apple push registrations. False when there was nothing to clear: no ordered record for this device_id, or one already bound to the sent key, whose generation order still applies. After a cleared or absent record, the next registration with that key binds at any positive generation, unless a retirement reached the cleared record first and fenced older generations. */
+      /** @description True when the server cleared the installation's binding and its Apple push registrations. False when there was nothing to clear: no ordered record for this device_id, or one already bound to the sent key, whose generation order still applies. After a cleared or absent record, the next registration with that key binds at any positive generation. */
       reset: boolean;
     };
     ApplePushRetirementBody: {
@@ -30727,27 +30144,8 @@ export interface components {
     };
     AudiobookRelatedItem: {
       content_id: string;
-      /**
-       * Format: int64
-       * @description Audiobooks only: total listening time, summed over the book's files the viewer can play, as the book's own total_duration_seconds is. Absent for ebooks and when no file reports a duration
-       * @example 41520
-       */
-      duration_seconds?: number;
-      /**
-       * @description The profile finished this book, by the rule a catalog card's user_state.played follows: an audiobook's visible progress or a visible completed history row, an ebook's reading progress. Absent when false and without a profile
-       * @example true
-       */
-      played?: boolean;
-      /** @description The poster's ThumbHash, for a blurred preview while poster_url loads */
-      poster_thumbhash?: string;
       /** Format: uri-reference */
       poster_url?: string;
-      /**
-       * Format: double
-       * @description How far the profile is into the book, 0-1: listening position over the progress row's duration for an audiobook, reading progress for an ebook. Present only while the book is started and not played
-       * @example 0.42
-       */
-      progress_ratio?: number;
       /** Format: int64 */
       series_index?: number;
       title: string;
@@ -30804,7 +30202,7 @@ export interface components {
     };
     AudioPreference: {
       /**
-       * @description Preferred audio language for the series: BCP 47 tag (en, pt-BR) or x-silo-original; empty sets no language for the series, so the wider setting applies
+       * @description Preferred audio language for the series: BCP 47 tag (en, pt-BR) or x-silo-original; empty means no language preference
        * @example en
        */
       audio_language: string;
@@ -30835,7 +30233,7 @@ export interface components {
     };
     AudioPreferenceUpdate: {
       /**
-       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks the original language; empty or omitted sets no language for the series, so the wider setting applies
+       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks the original language; empty or omitted means no language preference
        * @example en
        */
       audio_language?: string;
@@ -30858,8 +30256,12 @@ export interface components {
       codec?: string;
       default: boolean;
       embedded_title?: string;
+      /** Format: int64 */
+      index?: number;
       /** @description Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag */
       language?: string;
+      /** @description All track languages as BCP 47 tags, ISO 639-1 where one exists */
+      languages?: string[];
       layout?: string;
       profile?: string;
       /** Format: int64 */
@@ -30939,7 +30341,7 @@ export interface components {
       default: boolean;
       /**
        * @description Label for the sign-in button
-       * @example Silo account
+       * @example Vio account
        */
       display_name: string;
       /**
@@ -30959,7 +30361,7 @@ export interface components {
        */
       installation_id?: string;
       /**
-       * @description How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network, and never to a browser request from a page on another origin). Clients ignore modes they do not know
+       * @description How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network). Clients ignore modes they do not know
        * @example credentials
        */
       mode: string;
@@ -31412,20 +30814,6 @@ export interface components {
        * @enum {string}
        */
       advisory_source?: "commonsense" | "mdblist";
-      /**
-       * Format: date
-       * @description An episode's air date, YYYY-MM-DD. An episode card carries it when episode_labels is air_date
-       */
-      air_date?: string;
-      /**
-       * @description On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author
-       * @example [
-       *       "Frank Herbert"
-       *     ]
-       */
-      authors?: string[];
-      /** @description On a series, complete seasons out of seasons that have aired. On a season, episodes in the library out of the episodes the season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for other types, for specials, and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @description Whether backdrop_url is an episode still. False for series artwork; absent when provenance is unavailable. */
       backdrop_is_episode_still?: boolean;
       backdrop_thumbhash?: string;
@@ -31448,12 +30836,6 @@ export interface components {
        * @description The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair
        */
       duration_seconds?: number;
-      /**
-       * @description How to label the episodes of this series, or of the series an episode belongs to; a season's detail carries its series' value, a season card does not. air_date: the numbers are synthetic (a sports league numbered S2026E296), so show the episode's air date where the season and episode numbers would go; the numbers still order episodes. Absent, or a value the client does not know: show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
       /** @description Empty, never null */
@@ -31465,6 +30847,8 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
+      /** @description Empty, never null */
+      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -31647,15 +31031,6 @@ export interface components {
       air_time?: string;
       air_timezone?: string;
       audiobook?: components["schemas"]["AudiobookDetailExtension"];
-      /**
-       * @description On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author
-       * @example [
-       *       "Frank Herbert"
-       *     ]
-       */
-      authors?: string[];
-      /** @description On a series, complete seasons out of seasons that have aired. On a season, episodes in the library out of the episodes the season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for other types, for specials, and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @description Whether backdrop_url is an episode still. False for series artwork; absent when provenance is unavailable. */
       backdrop_is_episode_still?: boolean;
       backdrop_thumbhash?: string;
@@ -31681,6 +31056,8 @@ export interface components {
        * @description Presigned, short-lived. Transparent cut-out art. Movies and series only
        */
       clearart_url?: string;
+      /** @description Collections containing this item; empty, never null */
+      collections: components["schemas"]["ItemCollectionView"][];
       /**
        * @description Deterministic catalog identifier
        * @example movie:heat-1995
@@ -31717,16 +31094,8 @@ export interface components {
       effective_version_resolution?: string;
       /** Format: int64 */
       episode_count?: number;
-      /**
-       * @description How to label the episodes of this series, or of the series an episode belongs to; a season's detail carries its series' value, a season card does not. air_date: the numbers are synthetic (a sports league numbered S2026E296), so show the episode's air date where the season and episode numbers would go; the numbers still order episodes. Absent, or a value the client does not know: show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
-      /** @description The episode order an admin chose for this series; absent while it follows its library */
-      episode_order?: components["schemas"]["SeriesEpisodeOrder"];
       extras?: components["schemas"]["ItemExtraInfo"][];
       /**
        * Format: date
@@ -31737,6 +31106,7 @@ export interface components {
       folder_paths?: string[];
       /** @description Empty, never null */
       genres: string[];
+      has_virtual_source?: boolean;
       /**
        * @description The item's IMDb ID, the one item detail shows. On movie and series cards in catalog browse, collection, favorites, and history listings, and on item detail, when the item has one; Home and library section cards and episode cards leave it absent
        * @example tt0113277
@@ -31746,6 +31116,8 @@ export interface components {
       is_specials?: boolean;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
+      /** @description Empty, never null */
+      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -31784,7 +31156,6 @@ export interface components {
        * @description The season of play_content_id when it is an episode, so a client can open that season without fetching the episode; absent otherwise
        */
       play_season_number?: number;
-      /** @description Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition; when a part carries an explicitly scoped default_file_id clients keep that file, otherwise they pick the first server-ordered version in the part that fits their local quality cap */
       playback_variants?: components["schemas"]["PlaybackVariant"][];
       /**
        * Format: double
@@ -31830,6 +31201,11 @@ export interface components {
        * @example 1995-12-15
        */
       release_date?: string;
+      /**
+       * @description Episode release timing derived from air_date; absent for unknown dates and non-episodes
+       * @enum {string}
+       */
+      release_state?: "upcoming" | "released";
       /**
        * Format: int64
        * @description Minutes
@@ -31904,14 +31280,11 @@ export interface components {
       type: string;
       upcoming_event?: components["schemas"]["CatalogItemUpcomingEvent"];
       user_data?: components["schemas"]["WatchRollup"];
-      /**
-       * Format: int64
-       * @description The profile's rating, 1 to 10, which clients show as five stars with half stars; absent when unrated
-       */
+      /** Format: int64 */
       user_rating?: number;
       /** @description The viewer's flags; absent without a profile */
       user_state?: components["schemas"]["CatalogItemUserState"];
-      /** @description Video versions ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts); audiobook and ebook versions keep part and file order; empty, never null */
+      /** @description Empty, never null */
       versions: components["schemas"]["FileVersion"][];
       /** @description Trailers and clips */
       videos?: components["schemas"]["ItemVideoInfo"][];
@@ -32108,7 +31481,7 @@ export interface components {
        * @enum {string}
        */
       match?: "all" | "any";
-      /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix. */
+      /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
       name_prefix?: string;
       /** @enum {string} */
       order?: "asc" | "desc";
@@ -32205,8 +31578,6 @@ export interface components {
       facet_value_search?: boolean;
       /** @description listCatalogItemCollections answers the collections a title's page lists under "Also in" */
       item_collections?: boolean;
-      /** @description Rule groups in catalog queries, sections, and Smart collections accept keyword with is and is_not, which compare a title's keywords (metadata keywords and NFO tag values) whole and ignoring case */
-      keyword_rules?: boolean;
       /** @description queryCatalogLetters answers how many titles of a title-ordered query-source browse file under each letter and where each letter's first title sits, for an alphabetical jump bar */
       letter_index?: boolean;
       /**
@@ -32357,7 +31728,7 @@ export interface components {
        */
       current_password: string;
       /**
-       * @description The replacement; getPasswordPolicy describes the rules it must meet
+       * @description The replacement; the capability document names the length limits
        * @example margin fossil quench hollow
        */
       new_password: string;
@@ -32775,14 +32146,11 @@ export interface components {
     CollectionCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description The caller may upload and remove collection artwork: the acting account supports it and the session may make those operations (false for a session another app's key opened) */
+      /** @description The acting account supports collection artwork */
       artwork: boolean;
       /** @example true */
       collection_default_sort: boolean;
-      /**
-       * @description The caller may set and clear collection sort preferences; false for a session another app's key opened
-       * @example true
-       */
+      /** @example true */
       collection_sort_preferences: boolean;
       /**
        * @description listCollections accepts contains_item and marks the acting profile's own manual collections with contains
@@ -32790,7 +32158,7 @@ export interface components {
        */
       contains_item: boolean;
       /**
-       * @description The caller may create a collection, and createCollection stores its description; false for a session another app's key opened, which may not create one
+       * @description createCollection stores a description for the acting account
        * @example true
        */
       create_description: boolean;
@@ -32808,7 +32176,7 @@ export interface components {
       /** @description Always false: personal collection groups are no longer supported */
       groups: boolean;
       /**
-       * @description Import sources the caller may create a collection from; empty when imports is false
+       * @description Import sources the acting account can create a collection from; empty when imports is false
        * @example [
        *       "mdblist",
        *       "tmdb",
@@ -32816,9 +32184,9 @@ export interface components {
        *     ]
        */
       import_sources: ("mdblist" | "tmdb" | "tmdb_list")[];
-      /** @description The caller may import collections: the acting account supports them and the session may make the import operations (false for a session another app's key opened) */
+      /** @description The acting account supports imported collections */
       imports: boolean;
-      /** @description The caller may reorder collection items: the acting account supports it and the session may make that operation (false for a session another app's key opened) */
+      /** @description The acting account supports reordering collection items */
       item_reorder: boolean;
       /** @description is_shared shows a collection to every profile on the login, listCollections includes other profiles' shared collections, and only a collection's creator changes or orders it */
       login_sharing: boolean;
@@ -32827,11 +32195,6 @@ export interface components {
        * @example true
        */
       mdblist_account_lists: boolean;
-      /**
-       * @description The acting profile has no MDBList watch provider connection, and connecting MDBList in Settings › Watch providers would make mdblist_account_lists true; false when mdblist_account_lists is true or the server can't read MDBList lists for any profile
-       * @example false
-       */
-      mdblist_account_lists_connectable: boolean;
       /**
        * @description searchMDBListLists and listTopMDBListLists return lists; false when the server has no MDBList API key
        * @example true
@@ -32851,7 +32214,7 @@ export interface components {
       revision: string;
       schedule_time_zone: components["schemas"]["CollectionScheduleTimeZone"];
       /**
-       * @description collection_kind values the sort-preference operations accept; empty when the caller may not use them
+       * @description collection_kind values the sort-preference operations accept
        * @example [
        *       "library",
        *       "user",
@@ -32866,7 +32229,7 @@ export interface components {
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
       /**
-       * @description The caller may set sync_schedule on a synced list with updateCollection; false when imports is false
+       * @description updateCollection accepts sync_schedule on a synced list; false when imports is false
        * @example true
        */
       sync_schedule_editable: boolean;
@@ -33243,14 +32606,6 @@ export interface components {
       page?: components["schemas"]["PageInfo"];
     };
     CompatConnectAccountInfo: {
-      /** @description True when a password sign-in without a provider, such as a Jellyfin client's, goes to the server's directory (LDAP), where this account has a linked identity, so the directory username and password sign in */
-      directory_login_available: boolean;
-      /**
-       * @description The account's username at that directory; present when directory_login_available is true
-       * @example alice
-       */
-      directory_username?: string;
-      /** @description True when the account's own Silo password signs in */
       password_login_available: boolean;
     };
     CompatConnectInfoResponse: {
@@ -33417,7 +32772,7 @@ export interface components {
       logo_url?: string;
       /** @description Stored artwork reference (storage key, plugin path, or URL), not a fetchable URL; not validated as a URI */
       poster_url?: string;
-      /** @description An episode's stored still reference, not a fetchable URL; not validated as a URI. Set only for episodes, which have no poster, backdrop or logo. */
+      /** @description Stored episode title-card reference; absent when the item has no title card; not validated as a URI */
       still_url?: string;
     };
     CustomSeasonPoster: {
@@ -33525,8 +32880,6 @@ export interface components {
       audio_passthrough_codecs: string[];
       auth_header_refresh: boolean;
       containers: string[];
-      /** @description Dolby Vision Profile 8 base-layer compatibility ids this executor presents under client_dv8_base_layer_fallback_v1 (1 is HDR10, 4 is HLG, 2 is SDR), with no repeats. A source whose id is not listed does not take the claim; absent or empty keeps every standard id. Send it only to a server that advertises dv8_base_layer_compatibility_ids_v1. */
-      dv8_base_layer_compatibility_ids?: number[];
       enabled: boolean;
       failure_reason?: string;
       features: string[];
@@ -33684,11 +33037,6 @@ export interface components {
        * @example true
        */
       opened_signal: boolean;
-      /**
-       * @description Whether a signed-in session can approve a device sign-in in advance with preapproveDeviceLogin, list and revoke those approvals, and the device can redeem one with pollDeviceLogin
-       * @example true
-       */
-      preapprove: boolean;
       /**
        * @description Pairing protocol versions this server speaks
        * @example [
@@ -34185,11 +33533,6 @@ export interface components {
       granted?: string;
       /** @enum {string} */
       kind: "local" | "network";
-      /**
-       * Format: date-time
-       * @description RFC 3339 instant in UTC with millisecond precision
-       */
-      observed_at?: string;
       /** @enum {string} */
       reason?:
         | "disabled"
@@ -34236,7 +33579,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       checked_at: string;
-      endpoint_candidates?: components["schemas"]["DirectConnectionsEndpointCandidates"];
       features: components["schemas"]["DirectConnectionsFeature"][];
       host: components["schemas"]["NetworkAccessHostRef"];
       knobs: components["schemas"]["DirectConnectionsKnob"][];
@@ -34314,7 +33656,7 @@ export interface components {
       slug: string;
       /**
        * Format: int64
-       * @description TMDB identifier (external, not a Silo ID)
+       * @description TMDB identifier (external, not a Vio ID)
        * @example 420
        */
       tmdb_id?: number;
@@ -34766,17 +34108,17 @@ export interface components {
       series_id: string;
     };
     DownloadSubscriptionPatchBody: {
-      active?: boolean;
-      delete_watched?: boolean;
+      active?: boolean | null;
+      delete_watched?: boolean | null;
       /** Format: int64 */
-      max_storage_bytes?: number;
-      mode?: string;
+      max_storage_bytes?: number | null;
+      mode?: string | null;
       /**
        * @description Quality preset for episodes registered from now on; already-registered downloads keep theirs.
-       * @enum {string}
+       * @enum {string|null}
        */
-      quality?: "original" | "20mbps" | "10mbps" | "5mbps" | "2mbps" | "1mbps";
-      season_numbers?: number[];
+      quality?: "original" | "20mbps" | "10mbps" | "5mbps" | "2mbps" | "1mbps" | null;
+      season_numbers?: number[] | null;
     };
     DownloadSubscriptionSync: {
       /**
@@ -34998,6 +34340,7 @@ export interface components {
       /** Format: int64 */
       height?: number;
       segment_container?: string;
+      software_video_decode?: boolean;
       video_codec?: string;
       video_sample_entry?: string;
       /** Format: int64 */
@@ -35247,11 +34590,6 @@ export interface components {
       content_id: string;
       /** Format: int64 */
       episode_number: number;
-      /**
-       * Format: int64
-       * @description The last episode number this row plays when its video holds several episodes (a multi-episode file such as S01E02-E03). Absent for a single episode.
-       */
-      episode_number_end?: number;
       files?: components["schemas"]["EpisodeFile"][];
       imdb_id?: string;
       /** @description Localized fields whose text was machine-translated by AI; absent when none were */
@@ -35263,14 +34601,17 @@ export interface components {
       /** @description The episode's IMDb and TMDB ratings, in the shape a title page's ratings use. Absent when the episode has no rating. */
       ratings?: components["schemas"]["CatalogRating"][];
       /**
+       * @description Release timing derived from air_date; absent for unknown dates
+       * @enum {string}
+       */
+      release_state?: "upcoming" | "released";
+      /**
        * Format: int64
        * @description Minutes
        */
       runtime: number;
       /** Format: int64 */
       season_number: number;
-      /** @description The later episodes this row's video also plays, in episode order. They are listed here instead of as rows of their own, and marking this row watched or unwatched marks them too. Absent for a single episode. */
-      spanned_episodes?: components["schemas"]["SpannedEpisode"][];
       /** @description Whether still_url is an episode still. False when series artwork is used as a fallback; absent when provenance is unavailable. */
       still_is_episode_still?: boolean;
       still_thumbhash?: string;
@@ -35513,10 +34854,6 @@ export interface components {
       identities: boolean;
       /** @description Whether auth binding and auth plugin changes apply without a server restart */
       live_provider_changes: boolean;
-      /** @description Whether listAdminLocalPasswordOffAccounts lists the accounts that lose their way in when auth.local_password_login is turned off, and whether updateAdminSettings refuses turning it off without an enabled OIDC or LDAP provider (sign_in_provider_required) */
-      local_password_off_accounts: boolean;
-      /** @description Whether listAdminLocalPasswordOffAccounts answers group blocking and totals.blocking: the accounts turning auth.local_password_login off would leave with Silo app keys as their only way in, or with none, which updateAdminSettings refuses (409 last_sign_in_method) from the same query */
-      local_password_off_blocking: boolean;
       /** @description Whether linking a network identity (linkAccountIdentityWithNetwork, or createAdminUserIdentity at a network provider) keeps the account's local password sign-in. While the provider's latest answer refuses the person, that password is refused with not_permitted (break-glass accounts excepted); an unavailable or unsupported answer keeps the refusal, and it ends when the provider vouches again or the network provider is turned off. Servers without the field turn local password sign-in off on such a link. network_sign_in says whether the link operations are served */
       network_link_keeps_password: boolean;
       /** @description Whether signInWithNetworkIdentity and linkAccountIdentityWithNetwork are served. Whether a given request may use them is answered by listAuthProviders, which lists a network provider only to a request that arrived through that provider's network */
@@ -35541,6 +34878,9 @@ export interface components {
     FailureV3: {
       classification: string;
       decoder_name?: string;
+      diagnostics?: {
+        [key: string]: string;
+      };
       message?: string;
     };
     FavoriteCollection: {
@@ -35586,7 +34926,7 @@ export interface components {
       state: "available" | "disabled" | "not_configured" | "unsupported";
       /** @description Whether adding a title the library doesn't have to the watchlist also requests it (or follows its request) for this viewer: requests and watchlist requests are on for the server, the profile has not opted out, and the viewer may request. */
       watchlist_requests: boolean;
-      /** @description Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled, and for a profile blocked from requests, when they answer 403; the entries are kept. */
+      /** @description Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled; the entries are kept. */
       watchlist_titles_supported: boolean;
     };
     FileMarkers: {
@@ -35609,6 +34949,7 @@ export interface components {
        */
       added_at: string;
       audio_tracks?: components["schemas"]["AudioTrack"][];
+      available?: boolean;
       /**
        * Format: int64
        * @description Kilobits per second
@@ -35622,6 +34963,8 @@ export interface components {
       /** @example mkv */
       container: string;
       credits?: components["schemas"]["Marker"];
+      /** @description Server-built human-readable label for this version: release or provider label, with the quality facets it does not already carry. Display-only; never use it as identity */
+      display_name?: string;
       /**
        * Format: int64
        * @description Seconds
@@ -35629,16 +34972,16 @@ export interface components {
       duration: number;
       edition_key?: string;
       edition_raw?: string;
-      /** @description Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) for an untagged track when the preference is unset or original; absent when unknown */
+      /** @description Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) when the preference is original; absent when unknown */
       effective_audio_language?: string;
       /** Format: int64 */
       effective_audio_track_index?: number;
+      failed?: boolean;
       /**
        * @description Opaque identifier
        * @example 120
        */
       file_id: string;
-      /** @description Absent for viewers without file-path visibility, except on audiobooks and ebooks */
       file_name?: string;
       /** @description Absent for viewers without file-path visibility */
       file_path?: string;
@@ -35660,9 +35003,19 @@ export interface components {
       /** Format: int64 */
       presentation_part_total?: number;
       preview?: components["schemas"]["Marker"];
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      probed_at?: string;
       recap?: components["schemas"]["Marker"];
+      /** @description Release group parsed from the file name, when known */
+      release_group?: string;
+      /** @description Release name the scanner parsed from the file, or the provider's release identity for a virtual row. Display it as the version title; file_id remains the identity */
+      release_name?: string;
       /** @example 2160p */
       resolution: string;
+      source_mismatch?: components["schemas"]["VersionSourceMismatch"];
       subtitle_tracks?: components["schemas"]["VersionSubtitleTrack"][];
       video_tracks?: components["schemas"]["VideoTrack"][];
     };
@@ -35712,20 +35065,6 @@ export interface components {
        * @enum {string}
        */
       advisory_source?: "commonsense" | "mdblist";
-      /**
-       * Format: date
-       * @description An episode's air date, YYYY-MM-DD. An episode card carries it when episode_labels is air_date
-       */
-      air_date?: string;
-      /**
-       * @description On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author
-       * @example [
-       *       "Frank Herbert"
-       *     ]
-       */
-      authors?: string[];
-      /** @description On a series, complete seasons out of seasons that have aired. On a season, episodes in the library out of the episodes the season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for other types, for specials, and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @description Whether backdrop_url is an episode still. False for series artwork; absent when provenance is unavailable. */
       backdrop_is_episode_still?: boolean;
       backdrop_thumbhash?: string;
@@ -35748,12 +35087,6 @@ export interface components {
        * @description The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair
        */
       duration_seconds?: number;
-      /**
-       * @description How to label the episodes of this series, or of the series an episode belongs to; a season's detail carries its series' value, a season card does not. air_date: the numbers are synthetic (a sports league numbered S2026E296), so show the episode's air date where the season and episode numbers would go; the numbers still order episodes. Absent, or a value the client does not know: show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
       /** @description Empty, never null */
@@ -35765,6 +35098,8 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
+      /** @description Empty, never null */
+      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -35917,11 +35252,6 @@ export interface components {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
       /**
-       * @description Whether emby_base_url is honored for direct Emby server sign-in
-       * @example true
-       */
-      emby_custom_server: boolean;
-      /**
        * Format: int64
        * @description How many Plex addresses one run races, counting plex_base_url
        * @example 8
@@ -36063,12 +35393,6 @@ export interface components {
       connect_session_id?: string;
       /**
        * Format: uri-reference
-       * @description Emby: the server address for a direct sign-in
-       * @example https://emby.example.test
-       */
-      emby_base_url?: string;
-      /**
-       * Format: uri-reference
        * @description Jellyfin: the server address
        * @example https://jellyfin.example.test
        */
@@ -36077,7 +35401,7 @@ export interface components {
       jellyfin_password?: string;
       /** @description Jellyfin: the user name */
       jellyfin_username?: string;
-      /** @description Emby: the source server password when importing from a configured source or emby_base_url; empty for an account without one */
+      /** @description Emby: the source server password when importing from a configured source; empty for an account without one */
       password?: string;
       /** @description Plex: the plex.tv account token, for watchlist import alongside a server token */
       plex_account_token?: string;
@@ -36117,7 +35441,7 @@ export interface components {
        * @example 1
        */
       source_id?: string;
-      /** @description Emby: the source server user name when importing from a configured source or emby_base_url */
+      /** @description Emby: the source server user name when importing from a configured source */
       username?: string;
     };
     HistoryImportSource: {
@@ -36246,11 +35570,6 @@ export interface components {
     HomeCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /**
-       * @description Sections may be rows of collections (section_type collection_posters): such a section answers its cards in collections instead of items, and the section recipe gallery offers the collection_posters recipe. A client that does not show collections leaves the row out, as it leaves out any section with no items. Absent when the home sections service is not configured, and on a server that predates rows of collections
-       * @example true
-       */
-      collection_rows?: boolean;
       /**
        * Format: int64
        * @description The largest include_items getHomeLayout accepts: the layout then also answers that many first sections with their cards in included_sections. Absent when the home sections service is not configured
@@ -36426,13 +35745,11 @@ export interface components {
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
-      /** @description Whether lookupInvitationLink and acceptInvitationLink, which take the token in the request body, are available. Servers that predate them omit this; read an absent value as false and use the deprecated path operations there. */
-      token_in_body?: boolean;
     };
     InvitationDelivery: {
       /**
        * Format: uri
-       * @description One-time disclosure; never retained for replay. Contains the bearer claim token as the URL's fragment, which browsers never send to the server.
+       * @description One-time disclosure; never retained for replay. Contains the bearer claim token.
        */
       claim_url: string;
       /**
@@ -36455,8 +35772,6 @@ export interface components {
     };
     InvitationLookup: {
       acceptance_available: boolean;
-      /** @description Whether the invitation can be claimed through the Silo app here (createInvitationAppCode). Requires new enrollment, app key sign-in, local password sign-in and acceptance_available. */
-      app_join: boolean;
       /** @description The address the invitation is bound to; empty when email_required is true. */
       email: string;
       /** @description True when the invitation is bound to no address, as for one created with delivery=link: the invitee enters their address at accept. */
@@ -36469,8 +35784,6 @@ export interface components {
       inviter_name: string;
       /** @description The inviter's note; empty when none. */
       note: string;
-      /** @description Whether the invitation can be claimed with a password here (acceptInvitationLink): false while the server has local password sign-in off. */
-      password_join: boolean;
       server_name: string;
       show_tour: boolean;
     };
@@ -36778,11 +36091,6 @@ export interface components {
       /** @example true */
       enabled: boolean;
       /**
-       * @description Metadata provider whose seasons and episode numbers the library's shows follow: tvdb or tmdb. Empty follows the library's provider order for episodes (TVDB first on a default install). A show the provider has no episodes for falls back to the other enabled provider
-       * @example tvdb
-       */
-      episode_order_provider: string;
-      /**
        * @description Opaque identifier
        * @example 1
        */
@@ -36844,15 +36152,10 @@ export interface components {
        */
       trailer_kinds: string[];
       /**
-       * @description Seek-bar preview images for the library's video files
+       * @description Generate seek-bar preview images for the library's video files
        * @example false
        */
       trickplay_enabled: boolean;
-      /**
-       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar (a Jellyfin .trickplay folder or an Emby/Roku .bif file beside the video); false imports sidecars only
-       * @example true
-       */
-      trickplay_generate: boolean;
       /**
        * @description Whether the server can produce seek-bar previews (public asset storage is configured)
        * @example true
@@ -36872,11 +36175,6 @@ export interface components {
        * @example true
        */
       box_sets: boolean;
-      /**
-       * @description This build supports the library episode_order_provider setting and the series episode order and custom season operations (getAdminEpisodeOrder, getAdminCustomSeasons)
-       * @example true
-       */
-      episode_ordering: boolean;
       /**
        * @description This build supports marking unmatched items as intentionally unmatched with ignoreUnmatchedItem, and listing them with listUnmatchedItems' ignored filter
        * @example true
@@ -36899,11 +36197,6 @@ export interface components {
        * @example true
        */
       trickplay: boolean;
-      /**
-       * @description This build imports seek-bar previews from Jellyfin .trickplay folders and Emby/Roku .bif files beside videos, and supports the per-library trickplay_generate setting
-       * @example true
-       */
-      trickplay_sidecars: boolean;
       /**
        * @description Whether public asset storage is configured so seek previews can be enabled, including before the first library is created
        * @example true
@@ -37019,8 +36312,6 @@ export interface components {
        *     ]
        */
       paths: string[];
-      /** @description Initial metadata provider chains, saved before scanning. Omit to use the defaults for this library type. */
-      providers?: components["schemas"]["LibraryProvidersSet"];
       /**
        * @description Scan automatically when files in the library's folders change; omitted means true. Takes effect only while the server-wide scanner.realtime_monitoring setting is on.
        * @example true
@@ -37034,15 +36325,10 @@ export interface components {
        */
       trailer_kinds?: string[];
       /**
-       * @description Seek-bar preview images; requires public asset storage
+       * @description Generate seek-bar preview images; requires public asset storage
        * @example false
        */
       trickplay_enabled?: boolean;
-      /**
-       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar; omitted means true, false imports sidecars only
-       * @example true
-       */
-      trickplay_generate?: boolean;
       /**
        * @description Library kind (movies, series, mixed, audiobooks, ebooks, podcasts, manga)
        * @example movies
@@ -37119,7 +36405,7 @@ export interface components {
     };
     LibraryPlaybackPreference: {
       /**
-       * @description Audio language override: BCP 47 tag (en, pt-BR) or x-silo-original; empty means none, so the profile setting applies
+       * @description Audio language override: BCP 47 tag (en, pt-BR) or x-silo-original; empty means none
        * @example en
        */
       audio_language?: string;
@@ -37160,7 +36446,7 @@ export interface components {
     };
     LibraryPlaybackPreferenceUpdate: {
       /**
-       * @description Audio language override: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks the original language; null or empty clears it, so the profile setting applies
+       * @description Audio language override: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks the original language; null or empty clears it
        * @example en
        */
       audio_language?: string | null;
@@ -37294,7 +36580,7 @@ export interface components {
       evidence_json?: unknown;
       /**
        * Format: date-time
-       * @description When a scan first created this group's row; a scan that changes the group keeps it, and a group that a scan removed and a later scan records again gets a new row and a new time; for rows recorded before this release, the oldest sighting still stored
+       * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-01-02T03:04:05.678Z
        */
       first_seen_at: string;
@@ -37304,7 +36590,7 @@ export interface components {
       inferred_type: string;
       /**
        * Format: date-time
-       * @description When a scan last changed what it records for this group; a scan that finds it unchanged leaves it alone, except that a full scan can rewrite a group with files under two separate library paths; for rows unchanged since before this release, the last sighting
+       * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-01-02T03:04:05.678Z
        */
       last_seen_at: string;
@@ -37380,11 +36666,6 @@ export interface components {
       chapter_thumbnails_enabled?: boolean;
       /** @example true */
       enabled?: boolean;
-      /**
-       * @description tvdb, tmdb, or empty for the library's provider order; a change queues a full metadata refresh that renumbers the library's shows
-       * @example tmdb
-       */
-      episode_order_provider?: string;
       /** @example false */
       intro_detection_enabled?: boolean;
       /**
@@ -37414,15 +36695,10 @@ export interface components {
        */
       trailer_kinds?: string[];
       /**
-       * @description Seek-bar preview images; turning it off deletes the library's previews
+       * @description Generate seek-bar preview images; turning it off deletes the library's previews
        * @example false
        */
       trickplay_enabled?: boolean;
-      /**
-       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar; false imports sidecars only and keeps previews FFmpeg already made
-       * @example true
-       */
-      trickplay_generate?: boolean;
       /** @example movies */
       type?: string;
     };
@@ -37527,56 +36803,48 @@ export interface components {
       username: string;
     };
     LoginSession: {
-      /** @description Public fingerprint verified at device sign-in. Use it to identify the pairing when ending a session. Absent for unbound sign-ins or when withheld. */
-      binding?: string;
       /**
        * Format: date-time
-       * @description When the session was opened. On another session's item, a session limited to itself or a demo visitor sees its own created_at
+       * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-01-02T03:04:05.678Z
        */
       created_at: string;
       /** @description Whether this is the login session making this request */
       current: boolean;
       /**
-       * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing. Absent on another session's item for a session limited to itself or a demo visitor
+       * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing
        * @example 8d2f6a4e-3c1b-4e5f-9a7d-0b1c2d3e4f50
        */
       device_id?: string;
       /**
-       * Format: uuid
-       * @description The app device key that opened this session (its id in listAppKeys and listAdminUserAppKeys); null for any other sign-in, and on another session's item for a session limited to itself or a demo visitor. Signing the session out leaves the key, so the device signs in again with it; revoking the key ends the session
-       * @example 0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11
-       */
-      device_key_id: string | null;
-      /**
-       * @description For a connected app, the server label and approved name. Otherwise the device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device. Empty on another session's item for a session limited to itself or a demo visitor
+       * @description Device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device
        * @example Living Room Apple TV
        */
       device_name: string;
       /**
-       * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none, and on another session's item for a session limited to itself or a demo visitor
+       * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none
        * @example tvOS
        */
       device_platform?: string;
       /**
        * Format: date-time
-       * @description When the session expires unless refreshed. On another session's item, a session limited to itself or a demo visitor sees its own expires_at
+       * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-02-01T03:04:05.678Z
        */
       expires_at: string;
       /**
-       * @description Session identifier; the value deleteSession takes. A session limited to itself, and a demo visitor (see listSessions), sees every session's id, and of another session nothing else but current
+       * @description Session identifier; the value deleteSession takes
        * @example 6f1c2a1e-8d3b-4f0e-9a7c-2b5d8e1f3a4c
        */
       id: string;
       /**
-       * @description Client address recorded at login; empty when unknown, and on another session's item for a session limited to itself or a demo visitor
+       * @description Client address recorded at login; empty when unknown
        * @example 203.0.113.7
        */
       ip_address: string;
       /**
        * Format: date-time
-       * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded, and on another session's item for a session limited to itself or a demo visitor
+       * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded
        * @example 2026-01-02T03:04:05.678Z
        */
       last_seen_at: string | null;
@@ -37591,8 +36859,6 @@ export interface components {
       last_seen: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description Whether deleteSession may revoke the caller's sessions other than the one making the request. False in demo mode for a caller that is not an administrator, and for a session limited to itself, one opened by device sign-in, by another app the person allowed or by demo sign-in, with demo mode on or off (see listSessions); either may still revoke the current session */
-      revoke_other_sessions: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -37602,56 +36868,48 @@ export interface components {
     LoginSessionCollection: {
       /** @description The caller's live session, even when it falls outside this page; null for API-key callers or another account's admin listing */
       current_session: {
-        /** @description Public fingerprint verified at device sign-in. Use it to identify the pairing when ending a session. Absent for unbound sign-ins or when withheld. */
-        binding?: string;
         /**
          * Format: date-time
-         * @description When the session was opened. On another session's item, a session limited to itself or a demo visitor sees its own created_at
+         * @description RFC 3339 instant in UTC with millisecond precision
          * @example 2026-01-02T03:04:05.678Z
          */
         created_at: string;
         /** @description Whether this is the login session making this request */
         current: boolean;
         /**
-         * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing. Absent on another session's item for a session limited to itself or a demo visitor
+         * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing
          * @example 8d2f6a4e-3c1b-4e5f-9a7d-0b1c2d3e4f50
          */
         device_id?: string;
         /**
-         * Format: uuid
-         * @description The app device key that opened this session (its id in listAppKeys and listAdminUserAppKeys); null for any other sign-in, and on another session's item for a session limited to itself or a demo visitor. Signing the session out leaves the key, so the device signs in again with it; revoking the key ends the session
-         * @example 0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11
-         */
-        device_key_id: string | null;
-        /**
-         * @description For a connected app, the server label and approved name. Otherwise the device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device. Empty on another session's item for a session limited to itself or a demo visitor
+         * @description Device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device
          * @example Living Room Apple TV
          */
         device_name: string;
         /**
-         * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none, and on another session's item for a session limited to itself or a demo visitor
+         * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none
          * @example tvOS
          */
         device_platform?: string;
         /**
          * Format: date-time
-         * @description When the session expires unless refreshed. On another session's item, a session limited to itself or a demo visitor sees its own expires_at
+         * @description RFC 3339 instant in UTC with millisecond precision
          * @example 2026-02-01T03:04:05.678Z
          */
         expires_at: string;
         /**
-         * @description Session identifier; the value deleteSession takes. A session limited to itself, and a demo visitor (see listSessions), sees every session's id, and of another session nothing else but current
+         * @description Session identifier; the value deleteSession takes
          * @example 6f1c2a1e-8d3b-4f0e-9a7c-2b5d8e1f3a4c
          */
         id: string;
         /**
-         * @description Client address recorded at login; empty when unknown, and on another session's item for a session limited to itself or a demo visitor
+         * @description Client address recorded at login; empty when unknown
          * @example 203.0.113.7
          */
         ip_address: string;
         /**
          * Format: date-time
-         * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded, and on another session's item for a session limited to itself or a demo visitor
+         * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded
          * @example 2026-01-02T03:04:05.678Z
          */
         last_seen_at: string | null;
@@ -38020,7 +37278,7 @@ export interface components {
        */
       integration_kind?: string;
       is_anime: boolean;
-      /** @description Admins only, and left out of the admin request list for API keys with scopes: why the last submission to a download server failed. It can name servers and routing rules */
+      /** @description Admins only: why the last submission to a download server failed. It can name servers and routing rules */
       last_error?: string;
       /** @description The catalog item once the media is in the library */
       library_content_id?: string;
@@ -38047,8 +37305,6 @@ export interface components {
       poster_url?: string;
       /** @example tmdb */
       provider: string;
-      /** @description The approved name of the third-party app that requested this title. Present only for connected app requests. The name does not identify a verified developer. */
-      requested_by_app?: string;
       /**
        * @description Opaque identifier
        * @example p-owner
@@ -38084,13 +37340,13 @@ export interface components {
       title: string;
       /**
        * Format: int64
-       * @description TMDB identifier (external, not a Silo ID)
+       * @description TMDB identifier (external, not a Vio ID)
        * @example 949
        */
       tmdb_id: number;
       /**
        * Format: int64
-       * @description TVDB identifier (external, not a Silo ID)
+       * @description TVDB identifier (external, not a Vio ID)
        */
       tvdb_id?: number;
       /**
@@ -38125,6 +37381,12 @@ export interface components {
       /** @description TMDB image path */
       poster_path?: string;
       /**
+       * @description Series only: use TVDB or TMDB season numbering. Omitted: the server prefers TVDB
+       * @example tvdb
+       * @enum {string}
+       */
+      season_source?: "tvdb" | "tmdb";
+      /**
        * @description Series only: the season numbers to request, starting at 1 (a season below 1 is refused). Omitted: every aired season not yet complete in the library
        * @example [
        *       2,
@@ -38136,13 +37398,13 @@ export interface components {
       title: string;
       /**
        * Format: int64
-       * @description TMDB identifier (external, not a Silo ID)
+       * @description TMDB identifier (external, not a Vio ID)
        * @example 949
        */
       tmdb_id: number;
       /**
        * Format: int64
-       * @description TVDB identifier (external, not a Silo ID)
+       * @description TVDB identifier (external, not a Vio ID)
        */
       tvdb_id?: number;
       /**
@@ -38519,7 +37781,6 @@ export interface components {
       discord: components["schemas"]["NotificationAccountChannelCapability"];
       email: components["schemas"]["NotificationAccountChannelCapability"];
       in_app: components["schemas"]["NotificationInAppCapability"];
-      plugin_destinations: components["schemas"]["NotificationPluginDestinationCapability"];
       /** @description Opaque revision of this document */
       revision: string;
       series: components["schemas"]["NotificationSeriesCapability"];
@@ -38839,7 +38100,10 @@ export interface components {
     };
     NotificationPreferencesPatch: {
       enabled?: boolean;
+      notify_continue_watching?: boolean;
+      notify_favorites?: boolean;
       notify_next_up?: boolean;
+      notify_watchlist?: boolean;
     };
     NotificationPushCapability: {
       available: boolean;
@@ -38892,9 +38156,9 @@ export interface components {
       item: components["schemas"]["CatalogItem"];
       /** @description The profile muted the series: it gets no new-episode notification for it, whatever the reasons, until it unmutes. active_reasons still names the reasons that would notify once unmuted. */
       muted: boolean;
-      /** @description With an active Next Up reason, the episode just before the one Next Up waits for, normally the last episode the profile finished: only a new episode after it notifies */
+      /** @description With an active Next Up reason, the last episode the profile finished: on that reason alone, only a new episode after it notifies */
       next_up_after?: components["schemas"]["NotificationEpisodeRef"];
-      /** @description True when the episode the profile waits for would notify on arrival: next_up is active, the profile has not muted the series, and it is caught up, meaning the first episode the catalog lists at or after the one Next Up waits for has not arrived, or none is listed. False while that episode is already available: the profile has an episode to watch first, and nothing notifies until it watches on. */
+      /** @description True when at least one reason is active and the profile has not muted the series */
       notifies: boolean;
       /** @description The profile's relationships to the series */
       reasons: components["schemas"]["NotificationSeriesReasons"];
@@ -38902,8 +38166,6 @@ export interface components {
     NotificationSeriesCapability: {
       /** @description GET /notifications/series lists the series whose new episodes can notify the profile */
       available: boolean;
-      /** @description POST /notifications/series/mute and /notifications/series/unmute mute and unmute many series at once, and GET /notifications/series accepts status=muted */
-      bulk_mute: boolean;
       /** @description PUT and DELETE /notifications/series/{series_id}/mute mute and unmute one series, and list entries carry muted */
       mute: boolean;
     };
@@ -38939,7 +38201,7 @@ export interface components {
       results: components["schemas"]["NotificationSeriesMuteResult"][];
     };
     NotificationSeriesReasons: {
-      /** @description The profile finished an episode and waits for the next: the series is not dropped, its Next Up card is not removed, and no episode is partly watched since */
+      /** @description The profile finished an episode and waits for the next */
       next_up: boolean;
     };
     NotificationServerChannel: {
@@ -39032,6 +38294,7 @@ export interface components {
     NotificationWebhookCreateInputBody: {
       name: string;
       notify_next_up?: boolean;
+      notify_ratings?: boolean;
       notify_requests?: boolean;
       /** @enum {string} */
       type?: "discord" | "generic";
@@ -39065,6 +38328,7 @@ export interface components {
       last_success_at: string | null;
       name: string;
       notify_next_up: boolean;
+      notify_ratings: boolean;
       notify_requests: boolean;
       /** @enum {string} */
       type: "discord" | "generic";
@@ -39077,6 +38341,7 @@ export interface components {
       enabled?: boolean;
       name?: string;
       notify_next_up?: boolean;
+      notify_ratings?: boolean;
       notify_requests?: boolean;
       /** Format: uri */
       url?: string;
@@ -39157,12 +38422,6 @@ export interface components {
        * @example eyJhbGciOi...
        */
       access_token: string;
-      /**
-       * Format: date-time
-       * @description When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant
-       * @example 2026-03-14T09:26:53.589793Z
-       */
-      account_created_at?: string;
       /**
        * Format: int64
        * @description Access token lifetime in seconds
@@ -39550,8 +38809,6 @@ export interface components {
     };
     PersonalAPIKeyCreateInputBody: {
       label: string;
-      /** @description Bind the key to this profile of the account: it always acts as that profile and cannot name another. Requires user_keys_enabled and user scopes */
-      profile_id?: string;
       scopes?: string[];
     };
     PersonalAPIKeyListItem: {
@@ -39572,8 +38829,6 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       last_used_at?: string;
-      /** @description The household profile the key is bound to and always acts as. Absent on an account key, which may name any profile on its account */
-      profile_id?: string;
       /** @enum {string} */
       rate_tier: "standard" | "elevated";
       scopes: string[];
@@ -39585,14 +38840,7 @@ export interface components {
     };
     PersonalAPIKeyScopesOutputBody: {
       available: boolean;
-      /**
-       * Format: int64
-       * @description How many keys an account may hold before it can create no more for itself
-       */
-      max_user_keys: number;
       scopes: components["schemas"]["APIKeyScope"][];
-      /** @description Whether accounts that are not admins, and profiles other than the primary one, may create keys. Such a key, and any key bound to a profile, carries scopes whose audience is user */
-      user_keys_enabled: boolean;
     };
     PersonalCollection: {
       /**
@@ -39947,6 +39195,10 @@ export interface components {
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
+      /** @description checkCatalogVersions answers version liveness and, with a client capability block, client playability */
+      version_checks?: boolean;
+      /** @description checkCatalogVersions accepts preprobe with exactly one file_id and returns that version's enumerated video, audio and subtitle tracks under a short bound */
+      version_preprobe?: boolean;
     };
     PlaybackConnection: {
       /** Format: int64 */
@@ -39970,11 +39222,6 @@ export interface components {
       /** @description The best recent playback throughput on this connection, a lower bound on its speed. A Test speed result clears it. */
       playback_sample?: components["schemas"]["PlaybackSample"];
       probe?: components["schemas"]["PlaybackProbe"];
-      /**
-       * Format: date-time
-       * @description With connection_recovery_v1: when an automatic quick speed test may next try to clear a first-strike learned_limit. Absent when there is no limit, the limit has escalated past its first strike, or it expires first.
-       */
-      retest_after?: string;
     };
     PlaybackControlSocketCapabilitiesOutputBody: {
       /** @description Whether the current principal may use the capability */
@@ -40071,6 +39318,8 @@ export interface components {
       /** @description The available_qualities label this plan delivers, so a client can mark that menu entry: the label quality_preference named while the menu lists it and the encode keeps its resolution, otherwise the rung whose resolution class and bitrate the encode matches. Absent when the plan delivers no listed entry, such as the source played unchanged or a plain-resolution or auto request whose capped encode falls between two rungs. Present on servers that advertise plan_active_quality_v1. */
       active_quality?: string;
       applied_quirks: components["schemas"]["AppliedQuirkV3"][];
+      audio_selection_pending?: boolean;
+      audio_tracks?: components["schemas"]["AudioInventoryItemV3"][];
       /** @description Fixed quality rungs a quality_change replan may request, in menu order. The source is not listed: quality_preference auto returns to it. Empty when no rung applies. */
       available_qualities: components["schemas"]["AvailableQualityV3"][];
       bandwidth_limit?: components["schemas"]["PlaybackBandwidthLimit"];
@@ -40078,18 +39327,18 @@ export interface components {
       decision_reason: string;
       degradation_warnings: components["schemas"]["DegradationWarningV3"][];
       delivery: string;
+      delivery_change?: components["schemas"]["DeliveryChange"];
       /**
        * @description Opaque identifier
        * @example 1
        */
       effective_media_file_id: string;
       effective_recipe: components["schemas"]["EffectiveRecipeV3"];
+      /** @description Virtual candidate URI that is playing; not validated as a URI */
+      effective_virtual_uri?: string;
       expires_at?: string;
-      /**
-       * @description The transport this plan's media uses. direct means the client carries the media requests it would send to its saved base URL through the direct path to the api host; regular means the saved base URL, or the local route.
-       * @enum {string}
-       */
-      media_transport: "regular" | "direct";
+      /** Format: uri-reference */
+      inventory_url?: string;
       plan_attempt_key: string;
       plan_id: string;
       /** Format: int64 */
@@ -40104,10 +39353,19 @@ export interface components {
       session_id?: string;
       source: components["schemas"]["PlaybackSource"];
       stream: components["schemas"]["StreamV3"];
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      substituted_from_file_id?: string;
+      /** @description Machine-readable cause of a version substitution; only present with substituted_from_file_id. A client must treat an unknown value as a generic substitution. */
+      substitution_reason?: string;
       subtitle: components["schemas"]["SubtitleDecisionV3"];
       subtitle_fidelity_policy: string;
       timeline: components["schemas"]["TimelineV3"];
+      tracks_pending?: boolean;
       transformations: components["schemas"]["TransformationV3"][];
+      virtual_source_revision?: string;
     };
     PlaybackPlanSummary: {
       diagnostics: {
@@ -40135,8 +39393,6 @@ export interface components {
     PlaybackProbeResultsInputBody: {
       /** Format: int64 */
       bytes: number;
-      /** @description The Silo-Connection-Receipt header value of the probe response this result measured. A device enrolled for direct connections must send it: without it the result is refused with 422 (code missing), and a receipt that is not the host's for this account and device is refused with 422 (code invalid). An expired receipt, or a direct receipt of a path that has since been replaced, is accepted and the result is not kept. */
-      connection_receipt?: string;
       /** Format: int64 */
       duration_ms: number;
       /**
@@ -40164,9 +39420,13 @@ export interface components {
       sequence: number;
     };
     PlaybackReplanBody: {
+      /** @description Echoes the reason from the plan_invalidated command this replan answers. Correlates a client that negotiated default_audio_reconcile_response_v1's response with the server's own withdrawal; omitting it on such a replan leaves the viewer's selection in place. Not trust-sensitive: at worst it names a correction the server already decided and announced. */
+      answers_plan_invalidation?: string;
       /** Format: int64 */
       attempt_count: number;
       attempted_plan_keys: string[];
+      /** @description Re-negotiates the session's version-fallback intent. Set true when the viewer re-arms Auto mid-session; omitted leaves the start-time intent unchanged. Never authorizes a healthy mid-play switch. */
+      auto_fallback?: boolean;
       /** Format: int64 */
       bandwidth_cap_kbps?: number;
       /**
@@ -40189,11 +39449,6 @@ export interface components {
       /** @enum {string} */
       learned_limit?: "ignore" | "clear";
       local_mutations?: string[];
-      /**
-       * @description The transport the client asks the media to use. direct asks for the direct path to this server; send it only when the local route is not active, the device is enrolled and the engine is up. Omitted means regular.
-       * @enum {string}
-       */
-      media_transport?: "regular" | "direct";
       /**
        * @deprecated
        * @description Deprecated; ignored. A client on a metered link sends its cellular quality as quality_preference and bandwidth_cap_kbps instead.
@@ -40312,17 +39567,17 @@ export interface components {
       client_ip: string;
       /**
        * @description Display label derived from the client name and version; empty when unknown
-       * @example Silo for Apple TV 1.4
+       * @example Vio for Apple TV 1.4
        */
       client_label: string;
       /**
        * @description Display label with the exact build; empty when unknown
-       * @example Silo for Apple TV 1.4.0 (1400)
+       * @example Vio for Apple TV 1.4.0 (1400)
        */
       client_label_full: string;
       /**
        * @description Empty when unknown
-       * @example Silo for Apple TV
+       * @example Vio for Apple TV
        */
       client_name: string;
       /**
@@ -40336,10 +39591,20 @@ export interface components {
        */
       client_version: string;
       /**
+       * @description Catalog content id of the playing item; empty when unknown
+       * @example tt0111161
+       */
+      content_id: string;
+      /**
        * @description Bucketed method: direct, remux, direct_stream or transcode; empty when unknown
        * @example direct
        */
       effective_play_method: string;
+      /**
+       * @description Empty unless an episode
+       * @example
+       */
+      episode_name: string;
       /**
        * Format: int64
        * @description null unless an episode
@@ -40348,7 +39613,7 @@ export interface components {
       episode_number: number | null;
       /**
        * Format: int64
-       * @description Length in seconds of what position_seconds is measured against: the file, or the whole book for a multi-file audiobook; null when unknown
+       * @description Seconds; null when unknown
        * @example 8520
        */
       file_duration: number | null;
@@ -40371,18 +39636,10 @@ export interface components {
        * @example 42
        */
       media_file_id: string;
-      /**
-       * @description Catalog content id of what is playing: the episode for an episode; empty when unknown
-       * @example tt0111161
-       */
-      media_item_id: string;
-      /**
-       * @description Episode or item title; empty when unknown
-       * @example The Shawshank Redemption
-       */
+      /** @example The Shawshank Redemption */
       media_title: string;
       /**
-       * @description episode, or the catalog item type; empty when unknown
+       * @description Catalog item type; empty when unknown
        * @example movie
        */
       media_type: string;
@@ -40403,8 +39660,8 @@ export interface components {
       position_seconds: number;
       /**
        * Format: uri-reference
-       * @description Card-size poster of the title as a path on this server (a signed getArtwork path for cached art, or a signed getItemPoster link); empty when there is none
-       * @example /api/v2/item-posters/movie-tmdb-278?exp=1795503600&sig=example
+       * @description Where to fetch the poster; empty when there is none
+       * @example https://media.example/poster.jpg
        */
       poster_url: string;
       /**
@@ -40479,10 +39736,10 @@ export interface components {
        */
       season_number: number | null;
       /**
-       * @description Series title for an episode; empty otherwise
+       * @description Empty unless an episode
        * @example
        */
-      series_title: string;
+      series_name: string;
       /**
        * Format: int64
        * @description null when unknown
@@ -40683,12 +39940,8 @@ export interface components {
     PlaybackStartBody: {
       /** @description False keeps the requested source file for this attempt, including quality changes and failure recovery. Omitted or true allows alternate versions. */
       allow_alternate_versions?: boolean;
-      /** @description Explicit audio track identity picked by the viewer. Omit both audio_track_id and audio_track_index when the viewer did not pick a track (do not echo effective_audio_track_index) so the server resolves saved/profile preference and refines for unconverted playback. */
       audio_track_id?: string;
-      /**
-       * Format: int64
-       * @description Explicit zero-based audio track ordinal picked by the viewer. Omit when no track was picked so the server resolves preference and avoids unnecessary audio conversion.
-       */
+      /** Format: int64 */
       audio_track_index?: number;
       /** Format: int64 */
       bandwidth_cap_kbps?: number;
@@ -40699,6 +39952,7 @@ export interface components {
       bandwidth_estimate_kbps?: number;
       /** @enum {string} */
       bandwidth_estimate_source?: "probe" | "observed_rebuffer";
+      carried_audio_track_id?: string;
       client_capabilities: components["schemas"]["ClientCodecCapabilitiesV3"];
       client_features: string[];
       client_playback_context: components["schemas"]["ClientPlaybackContextV3"];
@@ -40707,6 +39961,9 @@ export interface components {
        * @example 1
        */
       file_id: string;
+      /** @enum {string} */
+      file_selection?: "auto" | "explicit";
+      force_relink?: boolean;
       /**
        * @description Opaque identifier
        * @example 1
@@ -40714,11 +39971,6 @@ export interface components {
       installation_id: string;
       /** @enum {string} */
       learned_limit?: "ignore" | "clear";
-      /**
-       * @description The transport the client asks the media to use. direct asks for the direct path to this server; send it only when the local route is not active, the device is enrolled and the engine is up. Omitted means regular.
-       * @enum {string}
-       */
-      media_transport?: "regular" | "direct";
       /**
        * @deprecated
        * @description Deprecated; ignored. A client on a metered link sends its cellular quality as quality_preference and bandwidth_cap_kbps instead.
@@ -40729,7 +39981,11 @@ export interface components {
        * @description What the plan that kept buffering received, measured as plan_summary throughput_kbps. Only with bandwidth_estimate_source observed_rebuffer; the server plans with, and learns, the lower of it and bandwidth_estimate_kbps.
        */
       observed_throughput_kbps?: number;
+      /** @description Virtual candidate URI the client offered; not validated as a URI */
+      offered_virtual_uri?: string;
       playback_attempt_id: string;
+      /** @description The attempt whose explicit audio and subtitle selections this restart should carry when the request names neither. Omit it for legacy client-identity carry. */
+      previous_playback_attempt_id?: string;
       /**
        * @description Opaque identifier
        * @example 1
@@ -40744,15 +40000,9 @@ export interface components {
       /** Format: double */
       start_position?: number;
       subtitle_fidelity_preference: string;
-      /** @description Selected subtitle track identity. Omitting both subtitle_track_id and subtitle_track_index means subtitles off; clients rely on omission for off and for burn-in refusal retries. */
       subtitle_track_id?: string;
-      /**
-       * Format: int64
-       * @description Selected subtitle track index in the combined inventory. Omitting both subtitle_track_id and subtitle_track_index means subtitles off.
-       */
+      /** Format: int64 */
       subtitle_track_index?: number;
-      /** @description Prepare the next Watch Party episode paused. The connected profile, transition and pinned file must match the room. Viewing begins on the first advancing frame after release. */
-      watch_party_preparation?: components["schemas"]["WatchPartyPreparationV3"];
     };
     PlaybackStopBody: {
       /**
@@ -40779,7 +40029,7 @@ export interface components {
     };
     PlaybackVariant: {
       /**
-       * @description Recommended file_id for this variant (its first part's default_file_id)
+       * @description Opaque identifier
        * @example 1
        */
       default_file_id?: string;
@@ -40787,7 +40037,7 @@ export interface components {
       edition_raw?: string;
       /** Format: int64 */
       part_count: number;
-      /** @description Ordered by part_index; empty, never null */
+      /** @description Empty, never null */
       parts: components["schemas"]["PlaybackVariantPart"][];
       presentation_group_key?: string;
       presentation_kind?: string;
@@ -40800,7 +40050,7 @@ export interface components {
     };
     PlaybackVariantPart: {
       /**
-       * @description Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])
+       * @description Opaque identifier
        * @example 1
        */
       default_file_id?: string;
@@ -40808,7 +40058,7 @@ export interface components {
       part_index: number;
       /** Format: int64 */
       total_duration?: number;
-      /** @description Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null */
+      /** @description Empty, never null */
       versions: components["schemas"]["FileVersion"][];
     };
     PlexPin: {
@@ -41122,11 +40372,6 @@ export interface components {
        */
       instance: string;
       /**
-       * @description Who ended the session, on playback_session_ended from progress and replan when the server knows. admin: an administrator ended it. no_progress: the server ended it because it made no playback progress. Absent otherwise; more values may be added.
-       * @enum {string}
-       */
-      reason?: "admin" | "no_progress";
-      /**
        * Format: int64
        * @description HTTP status code, equal to the response status
        * @example 422
@@ -41180,7 +40425,7 @@ export interface components {
       auto_skip_recap: boolean;
       /**
        * @description Avatar reference; empty when none
-       * @example preset:farm-cow
+       * @example preset:fox
        */
       avatar: string;
       /**
@@ -41191,7 +40436,7 @@ export interface components {
       /**
        * Format: uri-reference
        * @description Where to fetch the avatar; absent when there is none to fetch
-       * @example /profile-avatars/farm-cow.png
+       * @example /avatars/presets/fox.png
        */
       avatar_url?: string;
       /**
@@ -41215,7 +40460,7 @@ export interface components {
        */
       is_primary: boolean;
       /**
-       * @description Preferred audio language: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR), or x-silo-original for each item's original language; empty plays each item's original language too
+       * @description Preferred audio language: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR), or x-silo-original for each item's original language; empty inherits
        * @example en
        */
       language: string;
@@ -41253,11 +40498,6 @@ export interface components {
        */
       quality_preference: string;
       /**
-       * @description Whether the profile may make and follow requests and use request discovery. False keeps it out of those even when the account may request; it can still list, read and cancel the requests it made before. The account's own requests switch still applies on top. Set by the household manager
-       * @example true
-       */
-      requests_allowed: boolean;
-      /**
        * @description Hide titles with no advisory age as well, so the profile sees only titles an advisory service rated at or under max_advisory_age. Advisory ages are looked up over time, so on a large library a profile with this set starts with few titles. No effect without max_advisory_age
        * @example false
        */
@@ -41275,12 +40515,6 @@ export interface components {
        */
       subtitle_mode: string;
       /**
-       * Format: uuid
-       * @description The profile's shared ID: a lower-case UUID that is the same for this profile on every server its person uses, so apps can line up one person's profiles across servers. null when the profile has none
-       * @example 0f8fad5b-d9cb-469f-a165-70867728950e
-       */
-      sync_id: string | null;
-      /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-01-02T03:04:05.000Z
@@ -41293,8 +40527,6 @@ export interface components {
        * @description The image; resized server-side to the avatar variants
        */
       avatar: string;
-      /** @description SHA-256 of the picture's file as it was first uploaded, on this server or another, as 64 lower-case hexadecimal characters. A device copying a profile's picture from another server sends it so both servers name the picture by the same hash. Without it the server stores the hash of the bytes it received */
-      source_sha256?: string;
     };
     ProfileCollection: {
       /**
@@ -41302,11 +40534,6 @@ export interface components {
        * @example true
        */
       avatar_upload_enabled: boolean;
-      /**
-       * @description Whether profile writes accept the bundled preset:farm- avatar references
-       * @example true
-       */
-      farm_avatars_supported: boolean;
       /** @description The page's items; empty, never null */
       items: components["schemas"]["Profile"][];
       /**
@@ -41322,11 +40549,6 @@ export interface components {
       max_profiles?: number;
       /** @description Cursor state; absent for bounded unpaginated collections */
       page?: components["schemas"]["PageInfo"];
-      /**
-       * @description Whether profiles accept requests_allowed and the server enforces it
-       * @example true
-       */
-      requests_allowed_supported: boolean;
       /**
        * @description Whether profiles accept require_advisory_age and the server enforces it
        * @example true
@@ -41352,13 +40574,13 @@ export interface components {
       auto_skip_recap?: boolean;
       /**
        * @description Preset avatar reference
-       * @example preset:farm-cow
+       * @example preset:fox
        */
       avatar?: string;
       /** @example false */
       is_child?: boolean;
       /**
-       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks each item's original language; omitted or empty plays each item's original language too
+       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks each item's original language; omitted or empty inherits
        * @example en
        */
       language?: string;
@@ -41405,27 +40627,22 @@ export interface components {
        */
       quality_preference?: string;
       /**
-       * @description Whether the profile may make and follow requests and use request discovery. False keeps it out of those even when the account may request; it can still list, read and cancel the requests it made before. The account's own requests switch still applies on top. Set by the household manager. Omitted means allowed
-       * @example false
-       */
-      requests_allowed?: boolean;
-      /**
        * @description Hide titles with no advisory age as well, so the profile sees only titles an advisory service rated at or under max_advisory_age. Advisory ages are looked up over time, so on a large library a profile with this set starts with few titles. No effect without max_advisory_age
        * @example true
        */
       require_advisory_age?: boolean;
       /**
-       * @description Omit to use the new profile default, initially true.
+       * @description Defaults to true when omitted
        * @example true
        */
       show_forced_subtitles?: boolean;
       /**
-       * @description Preferred subtitle language (BCP 47 or ISO 639). Omit to use the new profile default. An empty string selects no language.
+       * @description Preferred subtitle language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; omitted or empty inherits
        * @example en
        */
       subtitle_language?: string;
       /**
-       * @description Subtitle mode (auto, always, off). Omit to use the new profile default. An empty string selects auto.
+       * @description Free-form until the vocabulary is ratified (#135); v1 never validated it. Canonical values today: auto, always, off, default, forced_only
        * @example auto
        */
       subtitle_mode?: string;
@@ -41455,7 +40672,7 @@ export interface components {
       /**
        * Format: int64
        * @description The newest format version this server writes and reads
-       * @example 2
+       * @example 1
        */
       version: number;
     };
@@ -41549,11 +40766,6 @@ export interface components {
        * @example true
        */
       home_layout_baseline: boolean;
-      /**
-       * @description Always true. This server accepts listed_ids on replaceProfileSectionOverrides and replaceAdminUserProfileSectionOverrides, which replaces only the listed and named rows.
-       * @example true
-       */
-      scoped_override_replace: boolean;
     };
     ProfileSectionSetting: {
       /** @description The recipe's effective config; absent when none, {} when explicitly empty */
@@ -42012,13 +41224,13 @@ export interface components {
       auto_skip_recap?: boolean;
       /**
        * @description Preset avatar reference; null removes the avatar
-       * @example preset:farm-cow
+       * @example preset:fox
        */
       avatar?: string | null;
       /** @example false */
       is_child?: boolean;
       /**
-       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks each item's original language; null clears it, which plays each item's original language too
+       * @description Preferred audio language: BCP 47 tag or ISO 639 code, any case (en, eng, pt-BR), stored in canonical form; x-silo-original picks each item's original language; null inherits
        * @example en
        */
       language?: string | null;
@@ -42064,11 +41276,6 @@ export interface components {
        * @example auto
        */
       quality_preference?: string;
-      /**
-       * @description Whether the profile may make and follow requests and use request discovery. False keeps it out of those even when the account may request; it can still list, read and cancel the requests it made before. The account's own requests switch still applies on top. Set by the household manager
-       * @example false
-       */
-      requests_allowed?: boolean;
       /**
        * @description Hide titles with no advisory age as well, so the profile sees only titles an advisory service rated at or under max_advisory_age. Advisory ages are looked up over time, so on a large library a profile with this set starts with few titles. No effect without max_advisory_age
        * @example true
@@ -42387,8 +41594,8 @@ export interface components {
       rated_at: string;
       /**
        * Format: int64
-       * @description 1 to 10; clients show it as five stars with half stars (7 is 3.5 stars)
-       * @example 7
+       * @description Stars, 1 to 5
+       * @example 4
        */
       rating: number;
     };
@@ -42420,8 +41627,8 @@ export interface components {
     RatingSet: {
       /**
        * Format: int64
-       * @description 1 to 10; clients show it as five stars with half stars (7 is 3.5 stars)
-       * @example 7
+       * @description Stars, 1 to 5
+       * @example 4
        */
       rating: number;
     };
@@ -42592,12 +41799,6 @@ export interface components {
        */
       access_token: string;
       /**
-       * Format: date-time
-       * @description When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant
-       * @example 2026-03-14T09:26:53.589793Z
-       */
-      account_created_at?: string;
-      /**
        * Format: int64
        * @description Access token lifetime in seconds
        * @example 3600
@@ -42756,7 +41957,12 @@ export interface components {
        * @example 170
        */
       runtime?: number;
-      /** @description Series: the regular seasons (specials excluded) with library availability and request coverage; empty for movies */
+      /**
+       * @description Series: the metadata provider that supplied the season list: tvdb or tmdb
+       * @example tvdb
+       */
+      season_source?: string;
+      /** @description Series: the regular seasons (specials excluded) from the series metadata provider, with library availability and request coverage; empty for movies */
       seasons: components["schemas"]["RequestMediaSeason"][];
       /**
        * @description TMDB release status
@@ -42768,13 +41974,13 @@ export interface components {
       title: string;
       /**
        * Format: int64
-       * @description TMDB identifier (external, not a Silo ID)
+       * @description TMDB identifier (external, not a Vio ID)
        * @example 949
        */
       tmdb_id: number;
       /**
        * Format: int64
-       * @description TVDB identifier (external, not a Silo ID)
+       * @description TVDB identifier (external, not a Vio ID)
        */
       tvdb_id?: number;
       /** Format: double */
@@ -42848,7 +42054,7 @@ export interface components {
       title: string;
       /**
        * Format: int64
-       * @description TMDB identifier (external, not a Silo ID)
+       * @description TMDB identifier (external, not a Vio ID)
        * @example 949
        */
       tmdb_id: number;
@@ -42967,7 +42173,7 @@ export interface components {
        * @example 42
        */
       id: string;
-      /** @description Admins only, and left out of the admin request list for API keys with scopes: the download server's name */
+      /** @description Admins only: the download server's name */
       instance_name?: string;
       /** @description Admins only: the download server holding this target */
       integration_id?: string;
@@ -42977,7 +42183,7 @@ export interface components {
        */
       integration_kind?: string;
       is_anime: boolean;
-      /** @description Admins only, and left out of the admin request list for API keys with scopes: why the download server failed this target */
+      /** @description Admins only: why the download server failed this target */
       last_error?: string;
       /** @example 1080p */
       quality: string;
@@ -42986,7 +42192,7 @@ export interface components {
        * @example 1834729
        */
       request_id: string;
-      /** @description Admins only, and left out of the admin request list for API keys with scopes: the routing rule that sent this target to its server, as named when it was sent */
+      /** @description Admins only: the routing rule that sent this target to its server, as named when it was sent */
       route_name?: string;
       /** @example queued */
       status: string;
@@ -43129,8 +42335,6 @@ export interface components {
        * @description Calendar date, YYYY-MM-DD
        */
       air_date?: string;
-      /** @description Episodes in the library out of the episodes this season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for specials and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @example series:severance-S01 */
       content_id: string;
       /** Format: int64 */
@@ -43220,7 +42424,7 @@ export interface components {
       page?: components["schemas"]["PageInfo"];
     };
     Section: {
-      /** @description The cards of a row of collections (section_type collection_posters), in the row's order: the collections the viewer can see. Such a section has no items, total_count is the number of collections, and item_limit does not apply. Absent on every other section. See getHomeCapabilities collection_rows */
+      /** @description The cards of a row of collections (section_type collection_posters), in the row's order: the collections the viewer can see. Such a section has no items, total_count is the number of collections, and item_limit does not apply. Absent on every other section. */
       collections?: components["schemas"]["SectionCollectionCard"][];
       /** @example false */
       customized: boolean;
@@ -43242,11 +42446,6 @@ export interface components {
       item_limit: number;
       /** @description Empty, never null */
       items: components["schemas"]["CatalogItem"][];
-      /**
-       * @description The one library the section's filter names, when the viewer can open it. Absent when the filter names no library, several, or one outside the viewer's access. Send it as library_id when opening the section's cards, as a library page sends its own library, so catalog.scope_versions_to_library applies to them; see Library-scoped version lists in docs/catalog-api.md
-       * @example 1
-       */
-      library_id?: string;
       /** @example recently_added */
       section_type: string;
       /** @example Recently Added */
@@ -43280,7 +42479,7 @@ export interface components {
       backdrop_thumbhash?: string;
       /**
        * Format: uri-reference
-       * @description Presigned, short-lived backdrop of a server collection that has one, for a hero backdrop while the card is focused: the page-width variant, or the card thumbnail when the backdrop is set to another artwork such as the collection's poster. Absent when none and on personal collections
+       * @description Presigned, short-lived backdrop of a server collection that has one: the page-width variant, or the card thumbnail when the backdrop is set to another artwork such as the collection's poster. Absent when none and on personal collections
        */
       backdrop_url?: string;
       /** @description Present on a personal collection: the profile that made it */
@@ -43294,12 +42493,12 @@ export interface components {
        */
       item_count: number;
       /**
-       * @description Present on a server collection: a library the viewer can open that holds it, for the collection's page link. On a library page, that library
+       * @description Present on a server collection: a library the viewer can open that holds it, for the collection's page link
        * @example 1
        */
       library_id?: string;
       /**
-       * @description poster_url is the acting profile's collage of the collection's first titles it can see, composed by the server because the collection has no uploaded, template or imported poster. False for an uploaded, template or imported poster and whenever poster_url is empty
+       * @description poster_url is the acting profile's collage of the collection's first titles it can see, composed by the server because the collection has no uploaded, template or imported poster
        * @example false
        */
       poster_is_collage: boolean;
@@ -43449,15 +42648,7 @@ export interface components {
       page?: components["schemas"]["PageInfo"];
     };
     SectionOverrideSet: {
-      /**
-       * @description The id of every row the editor showed (an admin row's section id, a profile-built row's override id) plus every profile-built row it deleted. A save that lists them keeps the saved override of every row it neither lists nor names, so a row the editor could not see survives. Absent: the save replaces the whole page. A save that would keep rows and exceed 500 entries after the merge is refused with out_of_range, and a write that reuses the id of a row the save keeps is refused with duplicate. A listed id that names both an admin section the profile may see (on the admin route, any section on the page) and a profile-built row on the page is refused with duplicate at listed_ids, and in a save with listed_ids a profile-built row with no id is refused with required
-       * @example [
-       *       "s-continue-watching",
-       *       "c6b0f2a8-1a3e-4d55-9a6f-0b7e6c1d2f30"
-       *     ]
-       */
-      listed_ids?: string[];
-      /** @description The page's override set. Without listed_ids it is the complete set and replaces what was saved; with listed_ids it replaces only the saved overrides of the listed rows and of the rows it names, and every other saved override stays */
+      /** @description The page's complete override set; replaces what was saved */
       overrides: components["schemas"]["SectionOverrideWrite"][];
     };
     SectionOverrideWrite: {
@@ -43782,7 +42973,7 @@ export interface components {
        */
       client_families: string[];
       /**
-       * @description Entity tag of the public manifest, strong spelling. getSettingsContract sends the same tag weak (W/"a1b2c3" for "a1b2c3"), and an If-None-Match naming either form matches, because that comparison is weak
+       * @description Entity tag of the public manifest getSettingsContract serves
        * @example "a1b2c3"
        */
       contract_etag: string;
@@ -43958,7 +43149,7 @@ export interface components {
        */
       email: string;
       /**
-       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it
+       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes
        * @example correct horse battery staple
        */
       password: string;
@@ -44116,7 +43307,7 @@ export interface components {
        */
       invite_code: string;
       /**
-       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it
+       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes
        * @example correct horse battery staple
        */
       password: string;
@@ -44319,8 +43510,6 @@ export interface components {
         [key: string]: string;
       };
       mime_type?: string;
-      /** Format: uri-reference */
-      parallel_range_url?: string;
       protocol: string;
       /** Format: uri-reference */
       url: string;
@@ -44409,7 +43598,7 @@ export interface components {
     };
     SubtitleAppearanceDeviceOverride: {
       /**
-       * @description The subtitle appearance as a JSON document; it must satisfy the settings contract's subtitle-appearance schema
+       * @description The subtitle appearance as a JSON document; the server validates only that it is JSON
        * @example {"fontSize":"xxlarge"}
        */
       value: string;
@@ -44494,7 +43683,6 @@ export interface components {
       codec?: string;
       /** Format: int64 */
       combined_index: number;
-      /** @description Embedded tracks only: the Matroska TrackNumber or MP4 track ID, omitted when unknown */
       container_track_id?: string;
       default: boolean;
       delivery: string;
@@ -44502,27 +43690,16 @@ export interface components {
       font_bundle_url?: string;
       forced: boolean;
       hearing_impaired: boolean;
-      /** @description Embedded text tracks of an HLS plan under hls_subtitle_renditions_all_v1: the track's WebVTT rendition in the stream's SUBTITLES group. The client may select it in its player and report the change with a subtitle_track_changed replan, which keeps the stream; url stays the fallback. */
       hls_rendition?: components["schemas"]["SubtitleInventoryHLSRenditionV3"];
       label?: string;
       /** @description Subtitle language: BCP 47 tag (en, pt-BR), empty when unknown; older rows may carry a legacy value */
       language?: string;
-      /** @description Embedded tracks only: selecting this track, with the plan's delivery and audio, yields subtitle.embedded. The client may switch to it locally and report the change with a subtitle_track_changed replan, which returns a plan for the same media; url, when the row has one, stays the fallback; a bitmap track delivered only by burn-in has none. */
       native_selectable?: boolean;
       source: string;
-      /**
-       * Format: int64
-       * @description Stored subtitle row ID, matching subtitle_ready.subtitle_id. Present for downloaded, uploaded and generated tracks, including tracks without a URL or sync_key. Stable across inventory reordering; selection still uses combined_index.
-       */
-      stored_subtitle_id?: number;
-      /**
-       * Format: int64
-       * @description Embedded tracks only: the absolute probed stream index, the namespace of subtitle.embedded.stream_index and the sidecar URL's embedded_stream_index
-       */
+      /** Format: int64 */
       stream_index?: number;
       sync_key?: string;
       track_id: string;
-      /** @description No route can show this track: the server has no rendering, conversion, or burn-in route for its format, or doesn't recognize the format at all. Selecting it gets a subtitle_codec_unsupported terminal, so a client should list it as unavailable. */
       unplayable?: boolean;
       /** Format: uri-reference */
       url?: string;
@@ -44894,6 +44071,7 @@ export interface components {
       item_ids: string[];
     };
     TerminalV3: {
+      detail?: string;
       message: string;
       reason: string;
       retryable: boolean;
@@ -44994,11 +44172,6 @@ export interface components {
       allowed: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /**
-       * @description Whether visible server collections can be allowed live for a limited profile
-       * @example true
-       */
-      server_collections: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -45187,12 +44360,6 @@ export interface components {
        */
       access_token: string;
       /**
-       * Format: date-time
-       * @description When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant
-       * @example 2026-03-14T09:26:53.589793Z
-       */
-      account_created_at?: string;
-      /**
        * Format: int64
        * @description Access token lifetime in seconds
        * @example 3600
@@ -45275,7 +44442,7 @@ export interface components {
       /** @example Movies */
       library_name: string;
       /**
-       * @description unmatched, pending or ambiguous. An audiobook without a provider match is unmatched
+       * @description unmatched, pending or ambiguous
        * @example unmatched
        */
       status: string;
@@ -45427,7 +44594,6 @@ export interface components {
       default: boolean;
       embedded_title?: string;
       external: boolean;
-      /** @description An external track's file name; absent for viewers without file-path visibility, except on audiobooks and ebooks */
       file_name?: string;
       forced: boolean;
       hearing_impaired: boolean;
@@ -45567,11 +44733,6 @@ export interface components {
       title: string;
     };
     WatchDetail: {
-      /**
-       * Format: date
-       * @description An episode's air date, YYYY-MM-DD; sent when episode_labels is air_date
-       */
-      air_date?: string;
       backdrop_thumbhash?: string;
       /**
        * Format: uri-reference
@@ -45592,17 +44753,14 @@ export interface components {
       effective_version_hdr?: boolean;
       /** @description The version resolution the profile last played */
       effective_version_resolution?: string;
-      /**
-       * @description The series' episode labels, as on CatalogItem: air_date means show air_date where the season and episode numbers would go; absent or unknown means show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
+      has_virtual_source?: boolean;
+      /** @description Releases that exist on the indexers but are not downloaded on the provider; empty, never null */
+      indexer_releases: components["schemas"]["WatchIndexerRelease"][];
       intro?: components["schemas"]["WatchMarker"];
       overview?: string;
-      /** @description Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition */
+      /** @description Logical watch choices, each spanning one or more ordered parts */
       playback_variants?: components["schemas"]["WatchPlaybackVariant"][];
       poster_thumbhash?: string;
       /**
@@ -45628,8 +44786,10 @@ export interface components {
       type: string;
       /** @description The acting profile's progress; absent without a profile or progress */
       user_data?: components["schemas"]["WatchUserData"];
-      /** @description Every playable file of the item; video versions are ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts), while audiobook and ebook versions keep part and file order; empty, never null */
+      /** @description Every playable file of the item; empty, never null */
       versions: components["schemas"]["WatchFileVersion"][];
+      /** @description The ranking that produced the virtual versions' order; absent for local content */
+      virtual_ranking?: components["schemas"]["WatchVirtualRanking"];
       /**
        * Format: int64
        * @example 1995
@@ -45644,6 +44804,7 @@ export interface components {
        */
       added_at: string;
       audio_tracks?: components["schemas"]["WatchAudioTrack"][];
+      available?: boolean;
       /**
        * Format: int64
        * @description Bits per second
@@ -45664,28 +44825,31 @@ export interface components {
       duration_seconds: number;
       edition_key?: string;
       edition_raw?: string;
-      /** @description Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) for an untagged track when the preference is unset or original; absent when unknown */
+      /** @description Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) when the preference is original; absent when unknown */
       effective_audio_language?: string;
       /** Format: int64 */
       effective_audio_track_index?: number;
+      failed?: boolean;
       /**
        * @description Opaque identifier
        * @example 42
        */
       file_id: string;
-      /** @description Absent for viewers without file-path visibility, except on audiobooks and ebooks */
       file_name?: string;
-      /** @description Absent for viewers without file-path visibility */
+      /** @description Only for accounts allowed to see paths */
       file_path?: string;
       /**
        * Format: int64
        * @description Bytes
        */
       file_size: number;
+      /** Format: int64 */
+      format_score?: number;
       hdr: boolean;
       intro?: components["schemas"]["WatchMarker"];
       /** @description All effective marker occurrences for this file in source-time order; empty, never null */
       marker_segments: components["schemas"]["MarkerOccurrence"][];
+      matched_formats?: string[];
       /** Format: int64 */
       multi_episode_end?: number;
       /** Format: int64 */
@@ -45697,9 +44861,15 @@ export interface components {
       /** Format: int64 */
       presentation_part_total?: number;
       preview?: components["schemas"]["WatchMarker"];
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      probed_at?: string;
       recap?: components["schemas"]["WatchMarker"];
       /** @example 1080p */
       resolution: string;
+      source_mismatch?: components["schemas"]["WatchSourceMismatch"];
       subtitle_tracks?: components["schemas"]["WatchSubtitleTrack"][];
       /** @description Whether seek-bar previews are published for this file; read them with getWatchTrickplay */
       trickplay_available: boolean;
@@ -45867,7 +45037,7 @@ export interface components {
     };
     WatchPlaybackVariant: {
       /**
-       * @description Recommended file_id for this variant (its first part's default_file_id)
+       * @description Opaque identifier
        * @example 1
        */
       default_file_id?: string;
@@ -45875,17 +45045,19 @@ export interface components {
       edition_raw?: string;
       /** Format: int64 */
       part_count: number;
-      /** @description Ordered by part_index; empty, never null */
+      /** @description Ordered; empty, never null */
       parts: components["schemas"]["WatchPlaybackVariantPart"][];
       presentation_group_key?: string;
       presentation_kind?: string;
       /** Format: int64 */
       total_duration_seconds?: number;
       variant_id: string;
+      /** @description The ranking that produced this variant's version order; absent for local content */
+      virtual_ranking?: components["schemas"]["WatchVirtualRanking"];
     };
     WatchPlaybackVariantPart: {
       /**
-       * @description Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])
+       * @description Opaque identifier
        * @example 1
        */
       default_file_id?: string;
@@ -45893,7 +45065,7 @@ export interface components {
       part_index: number;
       /** Format: int64 */
       total_duration_seconds?: number;
-      /** @description Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null */
+      /** @description Empty, never null */
       versions: components["schemas"]["WatchFileVersion"][];
     };
     WatchProviderAPIKeyInputBody: {
@@ -46021,7 +45193,7 @@ export interface components {
         [key: string]: unknown;
       };
       export_favorites_enabled: boolean;
-      /** @description Send the profile's ratings, 1 to 10, to the provider unchanged and clear removed ones. */
+      /** @description Send the profile's star ratings to the provider (stars times two) and clear removed ones. */
       export_ratings_enabled: boolean;
       /** @description Has no effect: mark unwatched keeps watch history, so Silo sends providers no history removals. */
       export_unwatched_enabled: boolean;
@@ -46029,7 +45201,7 @@ export interface components {
       export_watchlist_enabled: boolean;
       import_favorites_enabled: boolean;
       import_progress_enabled: boolean;
-      /** @description Import the provider's movie and series ratings, 1 to 10, unchanged. */
+      /** @description Import the provider's movie and series ratings as stars (1-2 is 1 star, 9-10 is 5 stars). */
       import_ratings_enabled: boolean;
       import_watched_enabled: boolean;
       import_watchlist_enabled: boolean;
@@ -46206,7 +45378,6 @@ export interface components {
       default: boolean;
       embedded_title?: string;
       external: boolean;
-      /** @description An external track's file name; absent for viewers without file-path visibility, except on audiobooks and ebooks */
       file_name?: string;
       forced: boolean;
       hearing_impaired: boolean;
@@ -46217,6 +45388,7 @@ export interface components {
        * @example en
        */
       language?: string;
+      path_key?: string;
       resolution?: string;
       title?: string;
     };
@@ -46231,23 +45403,22 @@ export interface components {
       max_member_state_ids: number;
       /** @description Member watch state and picker rows are computed server-side */
       member_state: boolean;
-      party_upgrades: boolean;
       picker: boolean;
       /** @description Opaque revision of this document */
       revision: string;
-      /** @description The host may switch a lobby between host picks and voting; false for a session another app's key opened, which may not host a room */
+      /** @description The host may switch a lobby between host picks and voting */
       selection_mode_switch: boolean;
       socket_protocol: string;
-      /** @description Lobbies stage an item and the host starts it explicitly; false for a session another app's key opened, which may not host a room */
+      /** @description Lobbies stage an item and the host starts it explicitly */
       staged_selection: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
-      /** @description The host may stop playback and return the room to the lobby without ending it; false for a session another app's key opened, which may not host a room */
+      /** @description The host may stop playback and return the room to the lobby without ending it */
       stop_playback: boolean;
-      /** @description The host may promote any suggestion in a vote room, not only the leader; false for a session another app's key opened, which may not host a room */
+      /** @description The host may promote any suggestion in a vote room, not only the leader */
       vote_host_override: boolean;
     };
     WatchTogetherCreateInputBody: {
@@ -46295,11 +45466,7 @@ export interface components {
     WatchTogetherPicker: {
       /** @description Items two or more connected members are mid-way through, most shared first */
       continue_together: components["schemas"]["WatchTogetherPickerEntry"][];
-      /** @description Personal Continue Watching card IDs hidden by this profile in the party picker until new progress. */
-      hidden_personal?: string[];
       members: components["schemas"]["WatchTogetherRoomMember"][];
-      /** @description Private picks from actual joint viewing, with exact episode or movie cards. Previous rosters are never included. */
-      shared_history?: components["schemas"]["WatchTogetherPickerEntry"][];
       /** @description Items on any connected member's watchlist, most shared first */
       watchlist_union: components["schemas"]["WatchTogetherPickerEntry"][];
     };
@@ -46309,11 +45476,6 @@ export interface components {
       members: components["schemas"]["WatchTogetherPickerMember"][];
       /** @description For a series: the episode most members would play next */
       next_up?: components["schemas"]["WatchTogetherPickerNextUp"];
-      /**
-       * Format: double
-       * @description Shared position on this title. An episode ready to start has no resume position.
-       */
-      resume_position_seconds?: number;
     };
     WatchTogetherPickerMember: {
       display_name: string;
@@ -46348,8 +45510,6 @@ export interface components {
     WatchTogetherPolicyInputBody: {
       /** @enum {string} */
       guest_control_policy: "host_only" | "guest_play_pause";
-      /** @description Explicitly allow guests to seek and skip markers with guest_play_pause. Omission clears this permission. */
-      guests_can_seek?: boolean;
     };
     WatchTogetherRoomMember: {
       connected: boolean;
@@ -46380,13 +45540,11 @@ export interface components {
        */
       anchor_updated_at: string;
       attached_session_id?: string;
-      auto_advance: boolean;
       code: string;
       /** Format: int64 */
       generation: number;
       /** @enum {string} */
       guest_control_policy: "host_only" | "guest_play_pause";
-      guests_can_seek: boolean;
       host_connected: boolean;
       invite_path?: string;
       is_paused: boolean;
@@ -46397,9 +45555,6 @@ export interface components {
       phase: "lobby" | "playing" | "ended";
       /** @enum {string} */
       playback_state: "idle" | "waiting" | "paused" | "playing";
-      preparation_pending?: boolean;
-      /** Format: double */
-      resume_position_seconds?: number;
       /**
        * @description Opaque identifier
        * @example 1
@@ -46426,11 +45581,9 @@ export interface components {
       selection_revision: number;
       self_can_control_transport: boolean;
       self_can_manage_room: boolean;
-      self_can_seek: boolean;
       self_ignore_wait: boolean;
       /** @enum {string} */
       self_role: "host" | "guest";
-      up_next?: components["schemas"]["UpNext"];
     };
     WatchTogetherSelectionInputBody: {
       /**
@@ -46576,20 +45729,6 @@ export interface components {
        * @enum {string}
        */
       advisory_source?: "commonsense" | "mdblist";
-      /**
-       * Format: date
-       * @description An episode's air date, YYYY-MM-DD. An episode card carries it when episode_labels is air_date
-       */
-      air_date?: string;
-      /**
-       * @description On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author
-       * @example [
-       *       "Frank Herbert"
-       *     ]
-       */
-      authors?: string[];
-      /** @description On a series, complete seasons out of seasons that have aired. On a season, episodes in the library out of the episodes the season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for other types, for specials, and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @description Whether backdrop_url is an episode still. False for series artwork; absent when provenance is unavailable. */
       backdrop_is_episode_still?: boolean;
       backdrop_thumbhash?: string;
@@ -46614,12 +45753,6 @@ export interface components {
        * @description The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair
        */
       duration_seconds?: number;
-      /**
-       * @description How to label the episodes of this series, or of the series an episode belongs to; a season's detail carries its series' value, a season card does not. air_date: the numbers are synthetic (a sports league numbered S2026E296), so show the episode's air date where the season and episode numbers would go; the numbers still order episodes. Absent, or a value the client does not know: show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
       /** @description Empty, never null */
@@ -46631,6 +45764,8 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
+      /** @description Empty, never null */
+      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -46825,20 +45960,6 @@ export interface components {
        * @enum {string}
        */
       advisory_source?: "commonsense" | "mdblist";
-      /**
-       * Format: date
-       * @description An episode's air date, YYYY-MM-DD. An episode card carries it when episode_labels is air_date
-       */
-      air_date?: string;
-      /**
-       * @description On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author
-       * @example [
-       *       "Frank Herbert"
-       *     ]
-       */
-      authors?: string[];
-      /** @description On a series, complete seasons out of seasons that have aired. On a season, episodes in the library out of the episodes the season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for other types, for specials, and when episode metadata is incomplete. */
-      availability?: components["schemas"]["CatalogAvailability"];
       /** @description Whether backdrop_url is an episode still. False for series artwork; absent when provenance is unavailable. */
       backdrop_is_episode_still?: boolean;
       backdrop_thumbhash?: string;
@@ -46861,12 +45982,6 @@ export interface components {
        * @description The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair
        */
       duration_seconds?: number;
-      /**
-       * @description How to label the episodes of this series, or of the series an episode belongs to; a season's detail carries its series' value, a season card does not. air_date: the numbers are synthetic (a sports league numbered S2026E296), so show the episode's air date where the season and episode numbers would go; the numbers still order episodes. Absent, or a value the client does not know: show the numbers
-       * @example air_date
-       * @enum {string}
-       */
-      episode_labels?: "air_date";
       /** Format: int64 */
       episode_number?: number;
       /** @description Empty, never null */
@@ -46878,6 +45993,8 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
+      /** @description Empty, never null */
+      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -47300,15 +46417,15 @@ export interface components {
        */
       last_seen_at: string;
       /**
-       * @description Opaque identifier
-       * @example 1
-       */
-      silo_profile_id?: string;
-      /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
        */
       updated_at: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_profile_id?: string;
     };
     WebhookMappingsInputBody: {
       mappings: components["schemas"]["WebhookMappingUpdate"][];
@@ -47321,7 +46438,7 @@ export interface components {
     WebhookMappingUpdate: {
       external_user_id: string;
       external_user_name: string;
-      silo_profile_id: string | null;
+      vio_profile_id: string | null;
     };
     WebhookReceiverCapabilitiesOutputBody: {
       /** @description Whether the current principal may use the capability */
@@ -48664,7 +47781,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -48675,7 +47792,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -48729,7 +47846,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -49478,7 +48595,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -49489,7 +48606,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -49543,7 +48660,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51739,7 +50856,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51750,7 +50867,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51804,7 +50921,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -52707,7 +51824,7 @@ export interface operations {
         cursor?: string;
         limit?: number;
         q?: string;
-        status?: "" | "accepted" | "running" | "completed" | "failed" | "cancelled";
+        status?: "" | "accepted" | "running" | "completed" | "failed" | "cancelled" | "canceled";
       };
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
@@ -54229,8 +53346,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -54335,8 +53450,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -54450,8 +53563,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         id: string;
@@ -54565,8 +53676,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         id: string;
@@ -54769,8 +53878,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         id: string;
@@ -54922,8 +54029,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         id: string;
@@ -55042,8 +54147,6 @@ export interface operations {
         "If-None-Match"?: string;
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -55054,7 +54157,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -55065,7 +54168,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -55119,7 +54222,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -55171,8 +54274,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -55317,8 +54418,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -55454,8 +54553,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -55560,8 +54657,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -55706,8 +54801,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         upload_id: string;
@@ -55821,8 +54914,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         upload_id: string;
@@ -55938,8 +55029,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The part's position, counting from 0 */
@@ -56088,8 +55177,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         upload_id: string;
@@ -56241,8 +55328,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         upload_id: string;
@@ -56620,7 +55705,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -56631,7 +55716,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -56685,7 +55770,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -57539,8 +56624,6 @@ export interface operations {
         content_ids?: string[];
         /** @description Opaque cursor from page.next_cursor; valid only with the filters that produced it */
         cursor?: string;
-        /** @description Also return each version's file_path. Send it only when getAdminCatalogCapabilities reports item_file_paths; a key whose scopes lack admin:catalog:paths receives 403 */
-        include_file_paths?: boolean;
         /** @description Also return cast and crew on movies and series. Send it only when getAdminCatalogCapabilities reports item_metadata */
         include_people?: boolean;
         /** @description Only items present in this library; added_at and added_after then use the item's first-seen time in this library */
@@ -60679,7 +59762,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -60690,7 +59773,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -60744,7 +59827,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -62235,7 +61318,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -62246,7 +61329,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -62300,7 +61383,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63092,7 +62175,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63103,7 +62186,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63157,7 +62240,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63665,7 +62748,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63676,7 +62759,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63730,7 +62813,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -64496,7 +63579,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -64507,7 +63590,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -64561,7 +63644,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -65145,7 +64228,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -65156,7 +64239,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -65210,7 +64293,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67039,7 +66122,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67050,7 +66133,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67104,7 +66187,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67156,7 +66239,7 @@ export interface operations {
         cursor?: string;
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
-        /** @description Lists only this history import source's rows; absent, the list is not filtered by source */
+        /** @description Opaque identifier */
         source_id?: string;
       };
       header?: {
@@ -67612,15 +66695,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Precondition Failed */
       412: {
         headers: {
@@ -67763,15 +66837,6 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -68132,7 +67197,7 @@ export interface operations {
         cursor?: string;
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
-        /** @description Lists only this history import source's rows; absent, the list is not filtered by source */
+        /** @description Opaque identifier */
         source_id?: string;
       };
       header?: {
@@ -71006,7 +70071,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -71017,7 +70082,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -71080,7 +70145,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -71780,7 +70845,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -71791,7 +70856,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -71845,7 +70910,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -75436,15 +74501,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -78212,7 +77268,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -78223,7 +77279,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -78277,7 +77333,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80127,7 +79183,7 @@ export interface operations {
         user_id?: number;
       };
       header: {
-        /** @description Any origin, or none, is accepted: the single-use ticket authorizes the socket, so a page on another origin, a packaged app's opaque (null) or app-scheme origin and a native client without one are treated alike. */
+        /** @description An http or https origin must match the configured public origin, the request origin, or a connected network access overlay origin. An absent, opaque (null), or non-web scheme origin, as packaged apps send, is accepted; the ticket still authorizes the socket. */
         Origin?: string;
         /** @description Offer silo.admin-logs.v2 followed by silo.ticket.<single-use-ticket>. */
         "Sec-WebSocket-Protocol": string;
@@ -80318,7 +79374,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80329,7 +79385,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80383,7 +79439,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80450,7 +79506,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80461,7 +79517,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -80515,7 +79571,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -83489,7 +82545,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -83500,7 +82556,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -83554,7 +82610,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -85653,44 +84709,20 @@ export interface operations {
   listAdminPlaybackHistory: {
     parameters: {
       query?: {
-        /** @description Filter to attempts carrying this canonical adaptation reason code */
-        adaptation_reason?: string;
-        /** @description Filter by reported client name (case-insensitive; 'unknown' matches rows without a client name) */
-        client_name?: string;
         /** @description Completion filter; all returns every finalized attempt */
         completed?: "all" | "true" | "false";
         /** @description Opaque cursor from page.next_cursor */
         cursor?: string;
-        /** @description Filter by reported device platform (case-insensitive; 'unknown' matches rows without a platform) */
-        device_platform?: string;
         /** @description Only attempts that ended at or after this instant (inclusive) */
         ended_after?: string;
         /** @description Only attempts that ended strictly before this instant (exclusive), so windows that share a bound never list an attempt twice */
         ended_before?: string;
-        /** @description Only attempts of media belonging to this library */
-        library_id?: string;
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
         /** @description Only attempts of this catalog item */
         media_item_id?: string;
-        /** @description Filter by finalized play method */
-        play_method?: "all" | "direct" | "remux" | "transcode";
         /** @description Only attempts by this household profile */
         profile_id?: string;
-        /** @description Case-insensitive search across media title, series title, account, profile, client, platform, client IP, or session ID */
-        search?: string;
-        /** @description Only attempts of episodes of this series */
-        series_id?: string;
-        /** @description Filter by source media file video codec (case-insensitive; 'unknown' matches rows without a probed video codec) */
-        source_video_codec?: string;
-        /** @description Only attempts that started at or after this instant (inclusive) */
-        started_after?: string;
-        /** @description Only attempts that started strictly before this instant (exclusive) */
-        started_before?: string;
-        /** @description Filter by negotiated stream policy location */
-        stream_location?: "all" | "local" | "remote";
-        /** @description Filter by whether the finalized session used subtitle burn-in */
-        subtitle_burn_in?: "all" | "true" | "false";
         /** @description Only attempts by this login account */
         user_id?: string;
       };
@@ -85927,7 +84959,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -85938,7 +84970,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -85992,7 +85024,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86059,7 +85091,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86070,7 +85102,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86124,7 +85156,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86191,7 +85223,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86202,7 +85234,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -86256,7 +85288,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -87003,15 +86035,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -87357,7 +86380,7 @@ export interface operations {
       /** @description No Content */
       204: {
         headers: {
-          "X-Silo-Restart-Required"?: string;
+          "X-Vio-Restart-Required"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -89570,15 +88593,6 @@ export interface operations {
       };
       /** @description Request Timeout */
       408: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -92469,7 +91483,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -92480,7 +91494,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -92534,7 +91548,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97934,7 +96948,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97945,7 +96959,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97999,7 +97013,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -98966,7 +97980,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -98977,7 +97991,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -99031,7 +98045,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -99906,8 +98920,6 @@ export interface operations {
     parameters: {
       query?: {
         cursor?: string;
-        /** @description Add egress to the rows. Send it only when the capabilities report egress true. */
-        include_egress?: boolean;
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
         /** @description Only live observations belonging to this login account */
@@ -100112,7 +99124,7 @@ export interface operations {
       409: {
         headers: {
           /** @description On a stale refusal, the session's latest applied sequence as a decimal integer; allocate a new command above it. Absent on other conflicts. */
-          "X-Silo-Latest-Sequence"?: string;
+          "X-Vio-Latest-Sequence"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -100271,7 +99283,7 @@ export interface operations {
       409: {
         headers: {
           /** @description On a stale refusal, the session's latest applied sequence as a decimal integer; allocate a new command above it. Absent on other conflicts. */
-          "X-Silo-Latest-Sequence"?: string;
+          "X-Vio-Latest-Sequence"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -100430,7 +99442,7 @@ export interface operations {
       409: {
         headers: {
           /** @description On a stale refusal, the session's latest applied sequence as a decimal integer; allocate a new command above it. Absent on other conflicts. */
-          "X-Silo-Latest-Sequence"?: string;
+          "X-Vio-Latest-Sequence"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -100589,7 +99601,7 @@ export interface operations {
       409: {
         headers: {
           /** @description On a stale refusal, the session's latest applied sequence as a decimal integer; allocate a new command above it. Absent on other conflicts. */
-          "X-Silo-Latest-Sequence"?: string;
+          "X-Vio-Latest-Sequence"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -100821,7 +99833,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -100832,7 +99844,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -100886,7 +99898,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -100953,7 +99965,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -100964,7 +99976,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -101018,7 +100030,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -102861,7 +101873,6 @@ export interface operations {
   getAdminDashboardPlaybackActivity: {
     parameters: {
       query?: {
-        /** @description Window length in hours (1 to 744, up to 31 days). */
         hours?: number;
         /** @description Invalidate the cached aggregate before reading; ignored for scoped API keys. */
         refresh?: boolean;
@@ -102972,7 +101983,6 @@ export interface operations {
   getAdminDashboardTimeseries: {
     parameters: {
       query?: {
-        /** @description Window length in hours (1 to 744, up to 31 days). */
         hours?: number;
         /** @description Invalidate the cached aggregate before reading; ignored for scoped API keys. */
         refresh?: boolean;
@@ -103360,7 +102370,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -103371,7 +102381,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -103425,7 +102435,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -105682,7 +104692,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -105693,7 +104703,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -105747,7 +104757,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -108036,8 +107046,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -109704,8 +108712,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -109854,8 +108860,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -109965,8 +108969,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -110083,8 +109085,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -110234,8 +109234,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -110345,8 +109343,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description Personal collection identifier */
@@ -110456,8 +109452,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description Personal collection identifier */
@@ -110917,8 +109911,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -111028,8 +110020,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -111139,8 +110129,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -111250,8 +110238,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -111263,7 +110249,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["AllowCollectionTitlesInputBody"];
+        "application/json": components["schemas"]["AdminAllowCollectionTitlesInputBody"];
       };
     };
     responses: {
@@ -111392,8 +110378,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -111534,8 +110518,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -115823,8 +114805,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -115934,8 +114914,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -116078,8 +115056,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -117268,7 +116244,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["AdminProfileSectionSettingCollection"];
+          "application/json": components["schemas"]["ProfileSectionSettingCollection"];
         };
       };
       /** @description Bad Request */
@@ -117360,8 +116336,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -117640,8 +116614,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -117749,8 +116721,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -117860,8 +116830,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -117940,15 +116908,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -118009,20 +116968,8 @@ export interface operations {
     parameters: {
       query?: {
         cursor?: string;
-        /** @description Only these setting keys, one keys parameter per key; absent lists every key */
-        keys?: string[];
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
-        /** @description Only values belonging to this profile of the account; absent lists every profile's values and the account's own */
-        profile_id?: string;
-        /** @description Only values stored at this scope; absent lists every scope */
-        scope?:
-          | "account"
-          | "profile"
-          | "profile_client"
-          | "profile_device"
-          | "profile_library"
-          | "profile_series";
       };
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
@@ -118133,13 +117080,11 @@ export interface operations {
   setAdminUserSettingValue: {
     parameters: {
       query: {
-        /** @description The client family of a profile_client value; required at that scope and refused at every other */
         client_family?: "tv" | "mobile" | "tablet" | "desktop" | "web";
-        /** @description The device of a profile_device value; required at that scope and refused at every other */
         device_id?: string;
-        /** @description The library of a profile_library value; required at that scope and refused at every other */
+        /** @description Opaque identifier */
         library_id?: string;
-        /** @description The account's profile the value belongs to; required for every scope but account, and refused at account scope */
+        /** @description Opaque identifier */
         profile_id?: string;
         scope:
           | "account"
@@ -118148,7 +117093,6 @@ export interface operations {
           | "profile_device"
           | "profile_library"
           | "profile_series";
-        /** @description The series of a profile_series value; required at that scope and refused at every other */
         series_id?: string;
       };
       header?: {
@@ -118292,13 +117236,11 @@ export interface operations {
   deleteAdminUserSettingValue: {
     parameters: {
       query: {
-        /** @description The client family of a profile_client value; required at that scope and refused at every other */
         client_family?: "tv" | "mobile" | "tablet" | "desktop" | "web";
-        /** @description The device of a profile_device value; required at that scope and refused at every other */
         device_id?: string;
-        /** @description The library of a profile_library value; required at that scope and refused at every other */
+        /** @description Opaque identifier */
         library_id?: string;
-        /** @description The account's profile the value belongs to; required for every scope but account, and refused at account scope */
+        /** @description Opaque identifier */
         profile_id?: string;
         scope:
           | "account"
@@ -118307,7 +117249,6 @@ export interface operations {
           | "profile_device"
           | "profile_library"
           | "profile_series";
-        /** @description The series of a profile_series value; required at that scope and refused at every other */
         series_id?: string;
       };
       header?: {
@@ -118421,8 +117362,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -118583,8 +117522,6 @@ export interface operations {
       header?: {
         /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
         "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path: {
         /** @description The account */
@@ -118641,153 +117578,6 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unprocessable Entity */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Too Many Requests */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Internal Server Error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  resolveAdminUserEffectiveSettings: {
-    parameters: {
-      query?: {
-        /** @description The client family whose profile_client values take part; absent leaves that layer out */
-        client_family?: "tv" | "mobile" | "tablet" | "desktop" | "web";
-        /** @description A registered device of the profile whose profile_device values take part; absent leaves that layer out. Needs profile_id */
-        device_id?: string;
-        /** @description The account's profile to resolve for, under that profile's own access policy; absent resolves the account scope and the defaults only, under the account's own access policy */
-        profile_id?: string;
-      };
-      header?: {
-        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
-        "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
-      };
-      path: {
-        /** @description The account */
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["EffectiveSettingsBatch"];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["EffectiveSettingContextCollection"];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Acceptable */
-      406: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Request Timeout */
-      408: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Request Entity Too Large */
-      413: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unsupported Media Type */
-      415: {
         headers: {
           [name: string]: unknown;
         };
@@ -120239,7 +119029,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120250,7 +119040,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120304,7 +119094,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120573,12 +119363,7 @@ export interface operations {
         /** @description Page size; default 50, maximum 200 */
         limit?: number;
       };
-      header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
-        "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -120613,15 +119398,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -120757,15 +119533,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -120825,12 +119592,7 @@ export interface operations {
   revokePersonalAPIKey: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
-        "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
-      };
+      header?: never;
       path: {
         /** @description Opaque identifier */
         id: string;
@@ -120958,15 +119720,6 @@ export interface operations {
       };
       /** @description Unauthorized */
       401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
         headers: {
           [name: string]: unknown;
         };
@@ -122537,7 +121290,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -122548,7 +121301,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -122575,7 +121328,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -123345,7 +122098,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -123356,7 +122109,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -123383,7 +122136,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -125604,15 +124357,6 @@ export interface operations {
           "text/plain": string;
         };
       };
-      /** @description Too Many Requests */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Plain-text handshake failure. */
       500: {
         headers: {
@@ -125693,15 +124437,6 @@ export interface operations {
           "text/plain": string;
         };
       };
-      /** @description Too Many Requests */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Plain-text handshake failure. */
       500: {
         headers: {
@@ -125765,15 +124500,6 @@ export interface operations {
         };
         content: {
           "text/plain": string;
-        };
-      };
-      /** @description Too Many Requests */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
       /** @description Service Unavailable */
@@ -125848,7 +124574,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -125859,7 +124585,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -125886,7 +124612,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -125938,6 +124664,8 @@ export interface operations {
       cookie?: {
         /** @description Completion cookie the callback set in the browser it sent to the web completion page (HttpOnly, path-scoped to this operation, two minutes). The browser sends it by itself; a web code redeemed without it, or with another browser's, is 400 invalid_grant and stays redeemable. Native codes ignore it */
         silo_oauth_complete?: string;
+        /** @description Deprecated completion cookie name; accepted during the transition */
+        vio_oauth_complete?: string;
       };
     };
     requestBody: {
@@ -126504,15 +125232,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Not Acceptable */
       406: {
         headers: {
@@ -126597,15 +125316,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Not Found */
       404: {
         headers: {
@@ -126679,7 +125389,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126690,7 +125400,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126726,7 +125436,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126803,15 +125513,6 @@ export interface operations {
       };
       /** @description Bad Request */
       400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
         headers: {
           [name: string]: unknown;
         };
@@ -127384,7 +126085,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -127395,7 +126096,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -127422,7 +126123,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128012,7 +126713,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128023,7 +126724,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128077,7 +126778,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128144,7 +126845,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128155,7 +126856,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128209,7 +126910,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128540,7 +127241,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128551,7 +127252,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128605,7 +127306,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128672,7 +127373,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128683,7 +127384,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128737,7 +127438,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128800,7 +127501,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128811,7 +127512,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128838,7 +127539,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128896,7 +127597,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128907,7 +127608,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -128961,7 +127662,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129016,8 +127717,6 @@ export interface operations {
         "If-None-Match"?: string;
         /** @description The household profile acting for this request; it must belong to the authenticated account. */
         "X-Profile-Id": string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -129028,7 +127727,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129039,7 +127738,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129093,7 +127792,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129160,7 +127859,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129171,7 +127870,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129225,7 +127924,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129292,7 +127991,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129303,7 +128002,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129357,7 +128056,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129424,7 +128123,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129435,7 +128134,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129489,7 +128188,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129693,7 +128392,7 @@ export interface operations {
         logo_width?: number;
         /** @description How the filters combine; default all */
         match?: "all" | "any";
-        /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix. */
+        /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
         name_prefix?: string;
         /** @description For source=person */
         person_id?: string;
@@ -130525,7 +129224,7 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The stable device identifier used to resolve device-scoped playback preferences; absent resolves the profile's preferences */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         /** @description Content id */
@@ -131939,7 +130638,7 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The stable device identifier used to resolve device-scoped playback preferences; absent resolves the profile's preferences */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         /** @description Content id */
@@ -132709,7 +131408,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -132720,7 +131419,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -132774,7 +131473,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -133228,7 +131927,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -133239,7 +131938,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -133293,7 +131992,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -134565,15 +133264,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description conflict: the collection is a smart or imported one; only a manual collection's titles can be added or removed */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -134694,15 +133384,6 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description conflict: the collection is a smart or imported one; only a manual collection's titles can be added or removed */
-      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -135240,15 +133921,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description conflict: the scheduler on the server that took the request is handling a sync of this collection */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Unprocessable Entity */
       422: {
         headers: {
@@ -135308,7 +133980,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -135319,7 +133991,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -135373,7 +134045,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -137928,15 +136600,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Not Acceptable */
       406: {
         headers: {
@@ -137997,7 +136660,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path?: never;
       cookie?: never;
@@ -138628,7 +137291,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -138639,7 +137302,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -138693,7 +137356,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139023,7 +137686,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139034,7 +137697,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139079,7 +137742,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139129,7 +137792,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional ID of the profile that captured the report. It can be a child profile and may differ from the current viewer. If the manifest also names a profile, the two IDs must match or the upload is rejected. A matching ID that is not a profile on this account is ignored. */
+        /** @description Optional captured report attribution. Must belong to this account and cannot be a child profile; independent of the current viewer. */
         "X-Profile-Id"?: string;
       };
       path?: never;
@@ -139649,7 +138312,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional ID of the profile that captured the report. It can be a child profile and may differ from the current viewer. If the manifest also names a profile, the two IDs must match or the upload is rejected. A matching ID that is not a profile on this account is ignored. */
+        /** @description Optional captured report attribution. Must belong to this account and cannot be a child profile; independent of the current viewer. */
         "X-Profile-Id"?: string;
       };
       path: {
@@ -140352,7 +139015,7 @@ export interface operations {
         "If-Range"?: string;
         "If-Unmodified-Since"?: string;
         Range?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -140518,6 +139181,15 @@ export interface operations {
       };
       /** @description Internal Server Error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
         headers: {
           [name: string]: unknown;
         };
@@ -140553,7 +139225,7 @@ export interface operations {
         "If-Range"?: string;
         "If-Unmodified-Since"?: string;
         Range?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -140675,6 +139347,15 @@ export interface operations {
       };
       /** @description Internal Server Error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
         headers: {
           [name: string]: unknown;
         };
@@ -140710,7 +139391,7 @@ export interface operations {
         "If-Range"?: string;
         "If-Unmodified-Since"?: string;
         Range?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -140884,6 +139565,15 @@ export interface operations {
       };
       /** @description Internal Server Error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
         headers: {
           [name: string]: unknown;
         };
@@ -140919,7 +139609,7 @@ export interface operations {
         "If-Range"?: string;
         "If-Unmodified-Since"?: string;
         Range?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -141049,6 +139739,15 @@ export interface operations {
       };
       /** @description Internal Server Error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
         headers: {
           [name: string]: unknown;
         };
@@ -141207,12 +139906,7 @@ export interface operations {
   getAPIDocs: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141222,42 +139916,10 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/html": string;
-        };
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -141265,12 +139927,7 @@ export interface operations {
   headAPIDocs: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141280,53 +139937,16 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
       };
     };
   };
   getAPIDocsInitializer: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141336,42 +139956,10 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/javascript": string;
-        };
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -141379,12 +139967,7 @@ export interface operations {
   headAPIDocsInitializer: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141394,53 +139977,16 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
       };
     };
   };
   getAPIDocsScript: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141450,42 +139996,10 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/javascript": string;
-        };
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -141493,12 +140007,7 @@ export interface operations {
   headAPIDocsScript: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141508,53 +140017,16 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
       };
     };
   };
   getAPIDocsScriptLicenses: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141564,42 +140036,10 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/plain": string;
-        };
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -141607,12 +140047,7 @@ export interface operations {
   headAPIDocsScriptLicenses: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141622,53 +140057,16 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
       };
     };
   };
   getAPIDocsStylesheet: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141678,42 +140076,10 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/css": string;
-        };
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -141721,12 +140087,7 @@ export interface operations {
   headAPIDocsStylesheet: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -141736,41 +140097,9 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
-      };
-      /** @description Bundled API documentation asset unchanged */
-      304: {
-        headers: {
-          "Cache-Control"?: "no-cache";
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Malformed If-Match or If-None-Match */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
-      412: {
-        headers: {
-          /** @description Weak validator derived from the bundled asset's bytes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
       };
     };
   };
@@ -141785,7 +140114,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path?: never;
       cookie?: never;
@@ -141895,9 +140224,9 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
-        "X-Silo-Device-Name"?: string;
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Id"?: string;
+        "X-Vio-Device-Name"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -142053,7 +140382,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         id: string;
@@ -142160,7 +140489,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -142309,7 +140638,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -142435,7 +140764,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         id: string;
@@ -142628,7 +140957,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         id: string;
@@ -142811,7 +141140,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         id: string;
@@ -143021,7 +141350,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         id: string;
@@ -143213,7 +141542,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -143468,7 +141797,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -143610,7 +141939,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         batch_id: string;
@@ -143722,7 +142051,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path?: never;
       cookie?: never;
@@ -143830,9 +142159,9 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
-        "X-Silo-Device-Name"?: string;
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Id": string;
+        "X-Vio-Device-Name"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -143972,7 +142301,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -144087,7 +142416,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -144218,7 +142547,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path: {
         id: string;
@@ -144384,7 +142713,7 @@ export interface operations {
         "X-Profile-Id": string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
       };
       path?: never;
       cookie?: never;
@@ -145123,7 +143452,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -145149,7 +143478,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -145175,7 +143504,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145217,7 +143546,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145232,7 +143561,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -145310,7 +143639,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145325,7 +143654,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145340,7 +143669,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145382,7 +143711,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -145397,7 +143726,7 @@ export interface operations {
           "Content-Range"?: string;
           ETag?: string;
           "Last-Modified"?: string;
-          "X-Silo-Ebook-Conversion"?: string;
+          "X-Vio-Ebook-Conversion"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -145984,7 +144313,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -145995,7 +144324,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146031,7 +144360,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146084,7 +144413,7 @@ export interface operations {
         channels?: string;
       };
       header: {
-        /** @description Any origin, or none, is accepted: the single-use ticket authorizes the socket, so a page on another origin, a packaged app's opaque (null) or app-scheme origin and a native client without one are treated alike. */
+        /** @description An http or https origin must match the configured public origin, the request origin, or a connected network access overlay origin. An absent, opaque (null), or non-web scheme origin, as packaged apps send, is accepted; the ticket still authorizes the socket. */
         Origin?: string;
         /** @description Offer silo.events.v2 followed by silo.ticket.<single-use-ticket>. */
         "Sec-WebSocket-Protocol": string;
@@ -146948,7 +145277,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146959,7 +145288,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146995,7 +145324,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148078,7 +146407,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148089,7 +146418,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148143,7 +146472,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148833,7 +147162,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148844,7 +147173,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148898,7 +147227,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -149478,7 +147807,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -149489,7 +147818,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -149525,7 +147854,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150597,7 +148926,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150608,7 +148937,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150671,7 +149000,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150723,10 +149052,7 @@ export interface operations {
         exp: number;
         sig: string;
       };
-      header?: {
-        "If-None-Match"?: string;
-        Range?: string;
-      };
+      header?: never;
       path: {
         /** @description Content ID of the movie or series whose poster the link names. */
         content_id: string;
@@ -150735,7 +149061,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Poster bytes, read from the artwork store once cached or fetched from its provider until then */
+      /** @description Poster bytes of art not cached yet */
       200: {
         headers: {
           [name: string]: unknown;
@@ -150744,16 +149070,7 @@ export interface operations {
           "image/*": string;
         };
       };
-      /** @description Partial bytes of a cached poster */
-      206: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "image/*": string;
-        };
-      };
-      /** @description Redirect to a same-server path returned by a metadata plugin */
+      /** @description Redirect to the cached poster's signed URL */
       302: {
         headers: {
           Location?: string;
@@ -150761,22 +149078,8 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Cached poster not modified */
-      304: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Link invalid or expired, item gone, no poster, or the provider or store has no servable image */
+      /** @description Link invalid or expired, item gone, no poster, or the provider refused or failed */
       404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Requested range is outside the cached poster */
-      416: {
         headers: {
           [name: string]: unknown;
         };
@@ -152540,7 +150843,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -152551,7 +150854,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -152605,7 +150908,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -155474,7 +153777,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -155584,7 +153887,7 @@ export interface operations {
       query?: never;
       header?: {
         "User-Agent"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -155725,7 +154028,7 @@ export interface operations {
       query?: never;
       header?: {
         "User-Agent"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -155835,7 +154138,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -155945,7 +154248,7 @@ export interface operations {
       query?: never;
       header?: {
         "User-Agent"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -156547,7 +154850,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156558,7 +154861,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156594,7 +154897,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -157638,7 +155941,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -157649,7 +155952,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -157703,7 +156006,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -158752,7 +157055,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -158763,7 +157066,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -158817,7 +157120,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -160559,7 +158862,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -160570,7 +158873,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -160624,7 +158927,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -160824,6 +159127,8 @@ export interface operations {
         poster_width?: number;
         /** @description Keeps the series whose title or sort title contains this text, case-insensitively */
         q?: string;
+        /** @description Keeps the series with this reason, whether or not the preferences let it notify; absent keeps every reason */
+        reason?: "favorite" | "watchlist" | "continue_watching" | "next_up";
         /** @description One field, descending with a leading '-'. added_at is when the series joined the catalog; latest_episode_added when it last gained an episode. A series without a year or an episode sorts last either way; ties order by title. */
         sort?:
           | "title"
@@ -160834,8 +159139,8 @@ export interface operations {
           | "-added_at"
           | "latest_episode_added"
           | "-latest_episode_added";
-        /** @description active keeps the series whose next new episode would notify (notifies is true); inactive keeps the rest: the profile's preferences silence Next Up, the profile has an available episode to watch first, Next Up is off for the series (dropped, its card removed, an episode partly watched), or the profile muted it; muted keeps only the series the profile muted */
-        status?: "all" | "active" | "inactive" | "muted";
+        /** @description active keeps the series that notify; inactive keeps the ones that do not, because the profile's preferences silence every reason or the profile muted the series */
+        status?: "all" | "active" | "inactive";
         /** @description Width in device pixels the client draws an episode's or a local extra's still_url at. Overrides image_size for those stills */
         still_width?: number;
       };
@@ -162915,7 +161220,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -162926,7 +161231,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -162980,7 +161285,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -163440,11 +161745,7 @@ export interface operations {
   getOpenAPIDocument: {
     parameters: {
       query?: never;
-      header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        "If-None-Match"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -163455,7 +161756,6 @@ export interface operations {
         headers: {
           "Cache-Control"?: string;
           "Content-Type"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -163464,15 +161764,6 @@ export interface operations {
             [key: string]: unknown;
           };
         };
-      };
-      /** @description The representation named by If-None-Match is current; no body. */
-      304: {
-        headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
       };
       /** @description Bad Request */
       400: {
@@ -163486,17 +161777,6 @@ export interface operations {
       /** @description Not Acceptable */
       406: {
         headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Precondition Failed */
-      412: {
-        headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -163804,15 +162084,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Unprocessable Entity */
       422: {
         headers: {
@@ -163912,15 +162183,6 @@ export interface operations {
       };
       /** @description Request Timeout */
       408: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -164266,6 +162528,14 @@ export interface operations {
         "X-Silo-Client-Version"?: string;
         /** @description The client's stable device identifier; a successful start records it in the profile's device registry (first 128 characters) */
         "X-Silo-Device-Id"?: string;
+        /** @description App name first-party Vio clients send */
+        "X-Vio-Client"?: string;
+        /** @description Opaque build identifier paired with X-Vio-Client */
+        "X-Vio-Client-Build"?: string;
+        /** @description Opaque distribution channel paired with X-Vio-Client */
+        "X-Vio-Client-Channel"?: string;
+        /** @description Marketing version paired with X-Vio-Client */
+        "X-Vio-Client-Version"?: string;
       };
       path: {
         /** @description Opaque identifier */
@@ -164548,6 +162818,14 @@ export interface operations {
         "X-Silo-Client-Version"?: string;
         /** @description The client's stable device identifier; a successful start records it in the profile's device registry (first 128 characters) */
         "X-Silo-Device-Id"?: string;
+        /** @description App name first-party Vio clients send */
+        "X-Vio-Client"?: string;
+        /** @description Opaque build identifier paired with X-Vio-Client */
+        "X-Vio-Client-Build"?: string;
+        /** @description Opaque distribution channel paired with X-Vio-Client */
+        "X-Vio-Client-Channel"?: string;
+        /** @description Marketing version paired with X-Vio-Client */
+        "X-Vio-Client-Version"?: string;
       };
       path: {
         /** @description Opaque identifier */
@@ -164717,6 +162995,14 @@ export interface operations {
         "X-Silo-Client-Version"?: string;
         /** @description The client's stable device identifier; a successful start records it in the profile's device registry (first 128 characters) */
         "X-Silo-Device-Id"?: string;
+        /** @description App name first-party Vio clients send */
+        "X-Vio-Client"?: string;
+        /** @description Opaque build identifier paired with X-Vio-Client */
+        "X-Vio-Client-Build"?: string;
+        /** @description Opaque distribution channel paired with X-Vio-Client */
+        "X-Vio-Client-Channel"?: string;
+        /** @description Marketing version paired with X-Vio-Client */
+        "X-Vio-Client-Version"?: string;
       };
       path: {
         /** @description Opaque identifier */
@@ -164863,15 +163149,10 @@ export interface operations {
       query?: {
         /** @description Use the client media egress route. */
         media_path?: boolean;
-        /** @description The transport the client asks the probe to measure: regular or direct. Omitted means regular. */
-        media_transport?: "regular" | "direct";
         /** @description Number of bytes to send. A client may close the connection early once it has timed enough of the transfer. */
         size?: number;
       };
-      header?: {
-        /** @description The client's stable device identifier. A device the server holds a direct enrollment for names itself here so the probe is measured, and receipted, on the path its media takes. Optional. */
-        "X-Silo-Device-Id"?: string;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
@@ -164882,8 +163163,6 @@ export interface operations {
         headers: {
           "Cache-Control"?: string;
           "Content-Length"?: number;
-          /** @description Sent when the request names a device. Names the account, the device and the connection class that carried the bytes: regular over TCP, direct over a direct path. A client sends it back as connection_receipt with the result. */
-          "Silo-Connection-Receipt"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -165111,7 +163390,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165122,7 +163401,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165176,7 +163455,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165225,11 +163504,7 @@ export interface operations {
   getPlaybackConnection: {
     parameters: {
       query?: never;
-      header: {
-        /** @description The household profile acting for this request; it must belong to the authenticated account. */
-        "X-Profile-Id": string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
+      header?: {
         "X-Silo-Device-Id"?: string;
       };
       path?: never;
@@ -165258,24 +163533,6 @@ export interface operations {
       };
       /** @description Unauthorized */
       401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -165334,10 +163591,6 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description The household profile acting for this request; it must belong to the authenticated account. */
-        "X-Profile-Id": string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
         "X-Silo-Device-Id": string;
       };
       path?: never;
@@ -165363,24 +163616,6 @@ export interface operations {
       };
       /** @description Unauthorized */
       401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -165463,6 +163698,14 @@ export interface operations {
         "X-Silo-Client-Version"?: string;
         /** @description The client's stable device identifier; a successful start records it in the profile's device registry (first 128 characters) */
         "X-Silo-Device-Id"?: string;
+        /** @description App name first-party Vio clients send */
+        "X-Vio-Client"?: string;
+        /** @description Opaque build identifier paired with X-Vio-Client */
+        "X-Vio-Client-Build"?: string;
+        /** @description Opaque distribution channel paired with X-Vio-Client */
+        "X-Vio-Client-Channel"?: string;
+        /** @description Marketing version paired with X-Vio-Client */
+        "X-Vio-Client-Version"?: string;
       };
       path?: never;
       cookie?: never;
@@ -165596,7 +163839,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description Any origin, or none, is accepted: the single-use ticket authorizes the socket, so a page on another origin, a packaged app's opaque (null) or app-scheme origin and a native client without one are treated alike. */
+        /** @description An http or https origin must match the configured public origin, the request origin, or a connected network access overlay origin. An absent, opaque (null), or non-web scheme origin, as packaged apps send, is accepted; the ticket still authorizes the socket. */
         Origin?: string;
         /** @description Offer silo.playback-control.v2 followed by silo.ticket.<single-use-ticket>. */
         "Sec-WebSocket-Protocol": string;
@@ -165773,15 +164016,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Gone */
-      410: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -165859,7 +164093,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165870,7 +164104,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165924,7 +164158,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -166002,6 +164236,14 @@ export interface operations {
         "X-Silo-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry (first 40 characters) */
         "X-Silo-Device-Platform"?: string;
+        /** @description App name first-party Vio clients send */
+        "X-Vio-Client"?: string;
+        /** @description Opaque build identifier paired with X-Vio-Client */
+        "X-Vio-Client-Build"?: string;
+        /** @description Opaque distribution channel paired with X-Vio-Client */
+        "X-Vio-Client-Channel"?: string;
+        /** @description Marketing version paired with X-Vio-Client */
+        "X-Vio-Client-Version"?: string;
       };
       path?: never;
       cookie?: never;
@@ -166147,9 +164389,7 @@ export interface operations {
         silo_rendition?: "video" | "subtitles";
         /** @description Set with silo_rendition=subtitles by the multivariant playlist of a plan with on-demand renditions (hls_subtitle_renditions_all_v1): the container track number whose WebVTT playlist to answer. */
         silo_track?: string;
-        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
-        silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -166270,140 +164510,10 @@ export interface operations {
       };
     };
   };
-  headPlaybackManifest: {
-    parameters: {
-      query?: {
-        /** @description Set by the multivariant playlist of a plan with subtitle.hls_rendition: video selects the media playlist, subtitles the WebVTT subtitle playlist. Absent, such a plan's manifest is the multivariant playlist. */
-        silo_rendition?: "video" | "subtitles";
-        /** @description Set with silo_rendition=subtitles by the multivariant playlist of a plan with on-demand renditions (hls_subtitle_renditions_all_v1): the container track number whose WebVTT playlist to answer. */
-        silo_track?: string;
-        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
-        silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
-        st?: string;
-        /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
-        token?: string;
-      };
-      header?: {
-        /** @description Optional. When present, it must name a profile of the authenticated account. */
-        "X-Profile-Id"?: string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
-      };
-      path: {
-        session_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Playback bytes or HEAD metadata */
-      200: {
-        headers: {
-          "Cache-Control"?: string;
-          "Content-Length"?: number;
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Gone */
-      410: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unprocessable Entity */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Too Many Requests */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Internal Server Error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
   getPlaybackSegment: {
     parameters: {
       query?: {
-        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
-        silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -167035,7 +165145,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167046,7 +165156,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167073,7 +165183,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167131,7 +165241,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167142,7 +165252,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167196,7 +165306,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -167248,8 +165358,6 @@ export interface operations {
       header: {
         /** @description The household profile acting for this request; it must belong to the authenticated account. */
         "X-Profile-Id": string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -167375,8 +165483,6 @@ export interface operations {
       header: {
         /** @description The household profile acting for this request; it must belong to the authenticated account. */
         "X-Profile-Id": string;
-        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
-        "X-Profile-Token"?: string;
       };
       path?: never;
       cookie?: never;
@@ -170992,7 +169098,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171003,7 +169109,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171057,7 +169163,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171722,7 +169828,6 @@ export interface operations {
       /** @description OK */
       200: {
         headers: {
-          "X-Silo-Discover-Scope"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -171786,8 +169891,6 @@ export interface operations {
       /** @description Too Many Requests */
       429: {
         headers: {
-          /** @description Present only after resolving the viewer policy. Compare with the last successful Discover response. */
-          "X-Silo-Discover-Scope"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -171797,8 +169900,6 @@ export interface operations {
       /** @description Internal Server Error */
       500: {
         headers: {
-          /** @description Present only after resolving the viewer policy. Compare with the last successful Discover response. */
-          "X-Silo-Discover-Scope"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -171808,8 +169909,6 @@ export interface operations {
       /** @description Service Unavailable */
       503: {
         headers: {
-          /** @description Present only after resolving the viewer policy. Compare with the last successful Discover response. */
-          "X-Silo-Discover-Scope"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -173829,7 +171928,10 @@ export interface operations {
   };
   getRequestMediaDetail: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Series only: return TVDB or TMDB season numbering. Omitted: the server prefers TVDB */
+        season_source?: "tvdb" | "tmdb";
+      };
       header: {
         /** @description The household profile acting for this request; it must belong to the authenticated account. */
         "X-Profile-Id": string;
@@ -173839,7 +171941,7 @@ export interface operations {
       path: {
         /** @description The media type */
         media_type: "movie" | "series";
-        /** @description TMDB identifier (external, not a Silo ID) */
+        /** @description TMDB identifier (external, not a Vio ID) */
         tmdb_id: number;
       };
       cookie?: never;
@@ -175038,7 +173140,7 @@ export interface operations {
       path: {
         /** @description The media type */
         media_type: "movie" | "series";
-        /** @description TMDB identifier (external, not a Silo ID) */
+        /** @description TMDB identifier (external, not a Vio ID) */
         tmdb_id: number;
       };
       cookie?: never;
@@ -175158,7 +173260,7 @@ export interface operations {
       path: {
         /** @description The media type */
         media_type: "movie" | "series";
-        /** @description TMDB identifier (external, not a Silo ID) */
+        /** @description TMDB identifier (external, not a Vio ID) */
         tmdb_id: number;
       };
       cookie?: never;
@@ -175513,7 +173615,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -175524,7 +173626,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -175587,7 +173689,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -175937,7 +174039,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -175948,7 +174050,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176002,7 +174104,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176373,9 +174475,6 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
-        "If-Match"?: string;
-        "If-None-Match"?: string;
         /** @description Optional. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
@@ -176391,7 +174490,6 @@ export interface operations {
         headers: {
           "Cache-Control"?: string;
           "Content-Type"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176400,15 +174498,6 @@ export interface operations {
             [key: string]: unknown;
           };
         };
-      };
-      /** @description The representation named by If-None-Match is current; no body. */
-      304: {
-        headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
-          ETag?: string;
-          [name: string]: unknown;
-        };
-        content?: never;
       };
       /** @description Bad Request */
       400: {
@@ -176449,17 +174538,6 @@ export interface operations {
       /** @description Not Acceptable */
       406: {
         headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Precondition Failed */
-      412: {
-        headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
-          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -176525,7 +174603,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176536,7 +174614,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176590,7 +174668,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -176645,11 +174723,11 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client's stable device identifier */
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -176788,11 +174866,11 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client's stable device identifier */
-        "X-Silo-Device-Id": string;
+        "X-Vio-Device-Id": string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -177360,11 +175438,11 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client's stable device identifier; absent resolves the profile-wide value */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -177491,13 +175569,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family a profile_client value belongs to */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; the profile_device scope stores against it when device_id is absent */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -177622,13 +175700,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family a profile_client value belongs to */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; the profile_device scope stores against it when device_id is absent */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path: {
         /** @description The setting key, as defined in the settings contract */
@@ -177756,13 +175834,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family a profile_client value belongs to */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; the profile_device scope stores against it when device_id is absent */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path: {
         /** @description The setting key, as defined in the settings contract */
@@ -177921,13 +175999,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family a profile_client value belongs to */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; the profile_device scope stores against it when device_id is absent */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path: {
         /** @description The setting key, as defined in the settings contract */
@@ -178047,13 +176125,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family whose profile_client values take part; optional, and absence skips the profile_client layer */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; its profile_device values take part */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -178161,13 +176239,13 @@ export interface operations {
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The client family whose profile_client values take part; optional, and absence skips the profile_client layer */
-        "X-Silo-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
+        "X-Vio-Client-Family"?: "tv" | "mobile" | "tablet" | "desktop" | "web";
         /** @description The client's stable device identifier; its profile_device values take part */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
         /** @description Optional display name recorded on the device registry */
-        "X-Silo-Device-Name"?: string;
+        "X-Vio-Device-Name"?: string;
         /** @description Optional platform recorded on the device registry */
-        "X-Silo-Device-Platform"?: string;
+        "X-Vio-Device-Platform"?: string;
       };
       path?: never;
       cookie?: never;
@@ -179186,7 +177264,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -179197,7 +177275,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -179251,7 +177329,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -179302,7 +177380,7 @@ export interface operations {
       query?: {
         /** @description Set to refuse by the server on a server_remux_progressive URL whose attempt listed progressive_range_refusal_v1 in deliveries.progressive.features. A progressive remux streams from its seek origin and cannot resume: with it, a GET whose Range starts past byte 0 (or is a suffix range) answers 409 before the remux starts, and the client reopens the stream at its current position. Without it such a range streams from the origin with 200. */
         remux_range?: "refuse";
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -179513,7 +177591,7 @@ export interface operations {
       query?: {
         /** @description Set to refuse by the server on a server_remux_progressive URL whose attempt listed progressive_range_refusal_v1 in deliveries.progressive.features. A progressive remux streams from its seek origin and cannot resume: with it, a GET whose Range starts past byte 0 (or is a suffix range) answers 409 before the remux starts, and the client reopens the stream at its current position. Without it such a range streams from the origin with 200. */
         remux_range?: "refuse";
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -179688,7 +177766,7 @@ export interface operations {
         original?: string;
         /** @description Seek position in seconds for windowed text extraction. */
         position?: number;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -179838,7 +177916,7 @@ export interface operations {
         original?: string;
         /** @description Seek position in seconds for windowed text extraction. */
         position?: number;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Omitted for header-authenticated media. Account and viewer authorization are always required. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -180002,6 +178080,8 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
+          "X-Vio-Font-Bundle-Fallback"?: string;
+          "X-Vio-Font-Bundle-Pending"?: string;
           [name: string]: unknown;
         };
         content: {
@@ -180458,7 +178538,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -180567,7 +178647,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -180676,7 +178756,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -180788,7 +178868,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -180903,7 +178983,7 @@ export interface operations {
         "If-Match": string;
         /** @description Optional second precondition, evaluated after If-Match succeeds: "*" or any tag matching the current representation is 412 precondition_failed with the current ETag. */
         "If-None-Match"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -181070,7 +179150,7 @@ export interface operations {
         media_file_id: string;
       };
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -181176,7 +179256,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -181285,7 +179365,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -181515,7 +179595,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -181526,7 +179606,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -181580,7 +179660,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -181630,7 +179710,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -181904,7 +179984,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182058,7 +180138,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -182069,7 +180149,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -182123,7 +180203,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -182173,7 +180253,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182314,7 +180394,7 @@ export interface operations {
         "If-Match": string;
         /** @description Optional second precondition, evaluated after If-Match succeeds: "*" or any tag matching the current representation is 412 precondition_failed with the current ETag. */
         "If-None-Match"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182444,7 +180524,7 @@ export interface operations {
         /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
         "If-Match"?: string;
         "If-None-Match"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182575,7 +180655,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182685,7 +180765,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182798,7 +180878,7 @@ export interface operations {
         "If-Match": string;
         /** @description Optional second precondition, evaluated after If-Match succeeds: "*" or any tag matching the current representation is 412 precondition_failed with the current ETag. */
         "If-None-Match"?: string;
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -182977,7 +181057,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -182988,7 +181068,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183042,7 +181122,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183092,7 +181172,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
@@ -183384,7 +181464,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183395,7 +181475,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183449,7 +181529,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183783,7 +181863,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183794,7 +181874,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -183830,7 +181910,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184146,7 +182226,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184157,7 +182237,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184184,7 +182264,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184351,7 +182431,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184362,7 +182442,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184416,7 +182496,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -184927,15 +183007,6 @@ export interface operations {
       };
       /** @description Conflict */
       409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Gone */
-      410: {
         headers: {
           [name: string]: unknown;
         };
@@ -185777,7 +183848,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -185788,7 +183859,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -185824,7 +183895,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -188405,7 +186476,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description Any origin, or none, is accepted: the single-use ticket authorizes the socket, so a page on another origin, a packaged app's opaque (null) or app-scheme origin and a native client without one are treated alike. */
+        /** @description An http or https origin must match the configured public origin, the request origin, or a connected network access overlay origin. An absent, opaque (null), or non-web scheme origin, as packaged apps send, is accepted; the ticket still authorizes the socket. */
         Origin?: string;
         /** @description Offer silo.room.v2 followed by silo.ticket.<single-use-ticket>. */
         "Sec-WebSocket-Protocol": string;
@@ -188609,12 +186680,12 @@ export interface operations {
         still_width?: number;
       };
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The stable device identifier used to resolve playback preferences */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         /** @description A movie, episode, audiobook or ebook; a series is not directly playable */
@@ -188723,12 +186794,12 @@ export interface operations {
         file_id: string;
       };
       header?: {
-        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account. */
+        /** @description Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
         "X-Profile-Token"?: string;
         /** @description The stable device identifier used to resolve playback preferences */
-        "X-Silo-Device-Id"?: string;
+        "X-Vio-Device-Id"?: string;
       };
       path: {
         /** @description A movie or episode */
@@ -189974,7 +188045,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -189985,7 +188056,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -190012,7 +188083,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };

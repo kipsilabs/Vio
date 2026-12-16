@@ -31,7 +31,6 @@ import {
   searchAdminRequestRouteTitlesV2,
   getAdminRequestRoutingV2,
   putAdminRequestRoutingV2,
-  requestServerDeleteRefusal,
   type AdminRequestQueueFilter,
   type RequestRoute,
   type RequestRouteBody,
@@ -45,7 +44,7 @@ import type {
   MediaRequest,
   RequestIntegration,
 } from "@/api/types";
-import { adminKeys, requestKeys, sectionKeys } from "../keys";
+import { adminKeys, requestKeys } from "../keys";
 
 import {
   REQUESTS_STALE_TIME,
@@ -375,10 +374,6 @@ export function useUpdateRequestSettings() {
       // or a clean editor would follow the query back to the replaced one.
       queryClient.setQueryData(adminKeys.requestSettings(), saved);
       queryClient.invalidateQueries({ queryKey: requestKeys.status() });
-      // The Add row gallery offers the request rows only while requests are
-      // on, and Home's request rows empty or fill with the setting.
-      queryClient.invalidateQueries({ queryKey: ["recipe-catalog"] });
-      queryClient.invalidateQueries({ queryKey: sectionKeys.all });
       invalidateRequestSurfaces(queryClient);
     },
     onError: (err) => {
@@ -531,8 +526,7 @@ export function useDeleteRequestIntegration() {
     },
     onError: (err) => {
       toast.error(
-        requestServerDeleteRefusal(err) ??
-          (err instanceof Error ? err.message : t("web.admin.requests.toast.serverDeleteFailed")),
+        err instanceof Error ? err.message : t("web.admin.requests.toast.serverDeleteFailed"),
       );
     },
   });

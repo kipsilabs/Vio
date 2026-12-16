@@ -55,7 +55,6 @@ export default function ProfilesSettings() {
     avatarUploadEnabled,
     maxAdvisoryAgeSupported,
     requireAdvisoryAgeSupported,
-    farmAvatarsSupported,
     requestsAllowedSupported,
     maxProfiles,
   } = useProfiles();
@@ -261,7 +260,6 @@ export default function ProfilesSettings() {
         avatarUploadEnabled={avatarUploadEnabled}
         advisoryAgeSupported={maxAdvisoryAgeSupported}
         requireAdvisoryAgeSupported={requireAdvisoryAgeSupported}
-        farmAvatarsSupported={farmAvatarsSupported}
         requestsAllowedSupported={requestsAllowedSupported}
         onOpenChange={(open) => {
           setEditorOpen(open);

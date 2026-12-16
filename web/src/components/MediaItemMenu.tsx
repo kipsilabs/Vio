@@ -1,19 +1,12 @@
-import { toast } from "sonner";
-import {
-  LiveRoomContext,
-  type LiveRoomPresence,
-} from "@/pages/watchtogether/hooks/useLiveRoomPresence";
-import { useLiveTitleActions } from "@/pages/watchtogether/hooks/useLiveTitleActions";
-import { resolvePartyCard } from "@/pages/watchtogether/room/resolvePartyCard";
 import {
   type Dispatch,
+  lazy,
   type ReactNode,
   type RefObject,
   type SetStateAction,
   startTransition,
   Suspense,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useImperativeHandle,
@@ -26,13 +19,13 @@ import {
   EyeOff,
   FileText,
   Heart,
-  Users,
   LoaderCircle,
   MoreVertical,
   Plus,
   RotateCcw,
   ThumbsDown,
   X,
+  Trash2,
 } from "lucide-react";
 import { useLocation } from "react-router";
 import { captureProfileRequestContext, isCapturedProfileAuthorityActive } from "@/api/client";
@@ -41,14 +34,18 @@ import { useFinePointer } from "@/hooks/useFinePointer";
 import type { ItemDetail, MediaItemUserState } from "@/api/types";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
-import { useFreshCatalogItemDetail } from "@/hooks/queries/catalogRead";
-import { useRefreshItemMetadata, useWatchedStateMutation } from "@/hooks/queries/items";
+import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
+import {
+  useDeleteMediaItem,
+  useRefreshItemMetadata,
+  useWatchedStateMutation,
+} from "@/hooks/queries/items";
 import { type DismissHomeItemVariables, useDismissHomeItem } from "@/hooks/queries/homeDismissals";
 import { useToggleFavorite } from "@/hooks/queries/favorites";
 import { useToggleWatchlist } from "@/hooks/queries/watchlist";
 import { canMarkNotInterested, useToggleNotInterested } from "@/hooks/queries/notInterested";
 import { getWatchedActionLabel } from "@/pages/ItemDetail/watchedState";
-import { lazyWithExtraMessages, useT, type MessageKey, type Translate } from "@/i18n";
+import { useT, type MessageKey, type Translate } from "@/i18n";
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import MangaFilesDialog from "@/components/MangaFilesDialog";
 import RefreshMetadataDialog from "@/components/RefreshMetadataDialog";
@@ -77,7 +74,7 @@ import {
 import { useLongPress } from "@/hooks/useLongPress";
 import { cn } from "@/lib/utils";
 import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
-import { buildMediaPlayHref, buildPlaybackHistoryHref } from "@/lib/mediaNavigation";
+import { buildMediaPlayHref } from "@/lib/mediaNavigation";
 import { canCurateMetadata as canCurateMetadataForUser, isActingAdmin } from "@/lib/permissions";
 import {
   mediaItemMenuIconClassName,
@@ -97,8 +94,8 @@ import {
 // Opening a menu that offers them starts the download.
 const importEditMetadataDialog = () => import("@/components/EditMetadataDialog");
 const importMatchItemDialog = () => import("@/components/MatchItemDialog");
-const EditMetadataDialog = lazyWithExtraMessages(importEditMetadataDialog);
-const MatchItemDialog = lazyWithExtraMessages(importMatchItemDialog);
+const EditMetadataDialog = lazy(importEditMetadataDialog);
+const MatchItemDialog = lazy(importMatchItemDialog);
 
 function prefetchMetadataDialogs() {
   // Nothing to report here: the dialog host imports them again when it
@@ -129,8 +126,6 @@ type MediaItemMenuEntry =
   | {
       kind: "action";
       key:
-        | "partySelect"
-        | "partySuggest"
         | "playFromBeginning"
         | "toggleWatched"
         | "markWatched"
@@ -143,7 +138,8 @@ type MediaItemMenuEntry =
         | "viewPlayHistory"
         | "refreshMetadata"
         | "editMetadata"
-        | "matchItem";
+        | "matchItem"
+        | "deleteItem";
       label: string;
     }
   | { kind: "separator" };
@@ -151,7 +147,6 @@ type MediaItemMenuEntry =
 type MediaItemMenuActionKey = Extract<MediaItemMenuEntry, { kind: "action" }>["key"];
 
 interface BuildMediaItemMenuModelOptions {
-  live: LiveRoomPresence | null;
   mediaType: MediaItemType;
   userState?: MediaItemUserState;
   hasPartialProgress?: boolean;
@@ -205,8 +200,7 @@ function isInProgressVideo(mediaType: MediaItemType, hasResumePosition: boolean)
   return (mediaType === "movie" || mediaType === "episode") && hasResumePosition;
 }
 
-function buildMediaItemMenuModel({
-  live,
+export function buildMediaItemMenuModel({
   mediaType,
   userState,
   hasPartialProgress = false,
@@ -228,30 +222,6 @@ function buildMediaItemMenuModel({
       label: t(
         isAudiobook ? "web.item.menu.listenFromBeginning" : "web.item.menu.playFromBeginning",
       ),
-    });
-  }
-
-  if (
-    live &&
-    (mediaType === "movie" ||
-      mediaType === "episode" ||
-      mediaType === "season" ||
-      mediaType === "series")
-  ) {
-    if (live.role === "host" && live.selection_mode === "host_pick") {
-      entries.push({
-        kind: "action",
-        key: "partySelect",
-        label:
-          live.phase === "lobby"
-            ? t("web.watchTogether.candidate.stageForRoom")
-            : t("web.detail.actions.playInRoom", { code: live.code }),
-      });
-    }
-    entries.push({
-      kind: "action",
-      key: "partySuggest",
-      label: t("web.detail.actions.suggestToRoom", { code: live.code }),
     });
   }
 
@@ -340,7 +310,7 @@ function buildMediaItemMenuModel({
         label: t("web.item.menu.refreshMetadata"),
       });
 
-      if (mediaType === "movie" || mediaType === "series" || mediaType === "audiobook") {
+      if (mediaType === "movie" || mediaType === "series") {
         entries.push(
           {
             kind: "action",
@@ -354,6 +324,12 @@ function buildMediaItemMenuModel({
           },
         );
       }
+
+      entries.push({
+        kind: "action",
+        key: "deleteItem",
+        label: "Delete Item",
+      });
     }
   }
 
@@ -386,9 +362,6 @@ function MediaItemMenuActionIcon({
   isRefreshing: boolean;
 }) {
   switch (actionKey) {
-    case "partySelect":
-    case "partySuggest":
-      return <Users aria-hidden="true" className="size-4" />;
     case "playFromBeginning":
       return <RotateCcw aria-hidden="true" className="size-4" />;
     case "toggleWatched":
@@ -433,6 +406,8 @@ function MediaItemMenuActionIcon({
       return <MediaActionIcon action="editMetadata" />;
     case "matchItem":
       return <MediaActionIcon action="matchItem" />;
+    case "deleteItem":
+      return <Trash2 aria-hidden="true" className="size-4 text-red-500" />;
   }
 }
 
@@ -836,12 +811,15 @@ export function MetadataActionDialogHost({
   onClose: () => void;
 }) {
   const t = useT();
-  // Edit Metadata saves the whole lock list it opens with, so neither dialog
-  // opens on a cached item that could predate a write.
-  const { item, error, retry } = useFreshCatalogItemDetail(contentId, libraryId);
+  const {
+    data: item,
+    error,
+    isFetching,
+    isLoading,
+    refetch,
+  } = useCatalogItemDetail(contentId, libraryId);
 
   if (item) {
-    const scopedItem = libraryId === undefined ? item : { ...item, library_id: libraryId };
     return (
       <LocalErrorBoundary
         fallback={(dialogError) => (
@@ -869,15 +847,11 @@ export function MetadataActionDialogHost({
           }
         >
           {action === "edit" ? (
-            <EditMetadataDialog
-              item={scopedItem}
-              open
-              onOpenChange={(open) => !open && onClose()}
-            />
+            <EditMetadataDialog item={item} open onOpenChange={(open) => !open && onClose()} />
           ) : (
             <MatchItemDialog
               key={item.content_id}
-              item={scopedItem}
+              item={libraryId === undefined ? item : { ...item, library_id: libraryId }}
               open
               onOpenChange={(open) => !open && onClose()}
             />
@@ -891,9 +865,9 @@ export function MetadataActionDialogHost({
     <MetadataActionStatusDialog
       action={action}
       pending="details"
-      loading={!error}
+      loading={isLoading || isFetching}
       error={error}
-      onRetry={retry}
+      onRetry={() => void refetch()}
       onClose={onClose}
     />
   );
@@ -1068,10 +1042,6 @@ function MediaItemMenuEngine({
   const navigate = useViewTransitionNavigate();
   const location = useLocation();
   const playbackController = useWatchPlaybackController();
-  const live = useContext(LiveRoomContext);
-  const party = useLiveTitleActions(live);
-  const [partyPending, setPartyPending] = useState(false);
-  const t = useT();
   const [refreshDialogOpen, setRefreshDialogOpen] = useState(false);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [metadataAction, setMetadataAction] = useState<MetadataAction | null>(null);
@@ -1089,17 +1059,18 @@ function MediaItemMenuEngine({
   const watchlistMutation = useToggleWatchlist(contentId);
   const notInterestedMutation = useToggleNotInterested(contentId);
   const refreshMetadataMutation = useRefreshItemMetadata();
+  const deleteMediaItem = useDeleteMediaItem();
   const dismissHomeItemMutation = useDismissHomeItem();
   const currentHref = `${location.pathname}${location.search}`;
 
   const isPending =
-    partyPending ||
     watchedMutation.isPending ||
     favoriteMutation.isPending ||
     watchlistMutation.isPending ||
     notInterestedMutation.isPending ||
     refreshMetadataMutation.isPending ||
-    dismissHomeItemMutation.isPending;
+    dismissHomeItemMutation.isPending ||
+    deleteMediaItem.isPending;
   const watchedPending = watchedMutation.isPending;
   const favoritePending = favoriteMutation.isPending;
   const refreshPending = refreshMetadataMutation.isPending;
@@ -1171,29 +1142,6 @@ function MediaItemMenuEngine({
 
   async function handleAction(actionKey: MediaItemMenuActionKey) {
     switch (actionKey) {
-      case "partySelect":
-      case "partySuggest": {
-        if (!live || partyPending) return;
-        const authority = captureProfileRequestContext();
-        if (!authority) return;
-        setPartyPending(true);
-        try {
-          const target = await resolvePartyCard(live, contentId, libraryId);
-          if (!isCapturedProfileAuthorityActive(authority)) return;
-          if (!target) {
-            toast.error(t("web.player.watch.titleUnavailable"));
-            return;
-          }
-          if (actionKey === "partySuggest") await party.suggest(target);
-          else party.choose(target);
-        } catch {
-          if (isCapturedProfileAuthorityActive(authority))
-            toast.error(t("web.watchTogether.actions.genericFailed"));
-        } finally {
-          setPartyPending(false);
-        }
-        return;
-      }
       case "playFromBeginning": {
         if (mediaType === "audiobook") {
           navigate(buildMediaPlayHref({ contentId, type: mediaType, libraryId, restart: true }));
@@ -1254,7 +1202,7 @@ function MediaItemMenuEngine({
         return;
       }
       case "viewPlayHistory": {
-        navigate(buildPlaybackHistoryHref({ contentId, type: mediaType }));
+        navigate(`/admin/history?media_item_id=${encodeURIComponent(contentId)}`);
         return;
       }
       case "dismissFromHome": {
@@ -1269,6 +1217,16 @@ function MediaItemMenuEngine({
       }
       case "editMetadata": {
         setMetadataAction("edit");
+        return;
+      }
+      case "deleteItem": {
+        if (
+          window.confirm(
+            "Delete this show/movie from library? Home and sections will update immediately.",
+          )
+        ) {
+          deleteMediaItem.mutate(contentId);
+        }
         return;
       }
       case "matchItem": {
@@ -1302,15 +1260,11 @@ function MediaItemMenuEngine({
 
   function handleRefreshConfirm(mode: "quick" | "complete") {
     setRefreshDialogOpen(false);
-    refreshMetadataMutation.mutate({
-      item: { content_id: contentId, type: mediaType, library_id: libraryId },
-      mode,
-    });
+    refreshMetadataMutation.mutate({ item: { content_id: contentId, type: mediaType }, mode });
   }
 
   return (
     <>
-      {party.confirmation}
       {actionSheetMounted && (
         <MediaItemActionSheet
           open={actionSheetOpen}
@@ -1435,9 +1389,7 @@ export default function MediaItemMenu({
         ? t("web.item.menu.removeFromNextUp")
         : undefined;
 
-  const live = useContext(LiveRoomContext);
   const model = buildMediaItemMenuModel({
-    live,
     mediaType,
     userState: currentUserState,
     hasPartialProgress,

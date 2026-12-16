@@ -14,16 +14,7 @@ import {
 import { SiloBrand } from "@/components/SiloBrand";
 import { findLibraryType } from "@/components/admin/libraries/libraryTypes";
 import { useAuth } from "@/hooks/useAuth";
-import { useIntentPrefetch } from "@/hooks/useIntentPrefetch";
-import { speculationAllowed } from "@/lib/intentPrefetch";
-import {
-  ensureExtraMessages,
-  loadAdminTranslations,
-  requestAdminMessages,
-  requestExtraMessages,
-  useT,
-} from "@/i18n";
-import { getAppLocale } from "@/lib/appLocale";
+import { useT } from "@/i18n";
 import { useSidebarEntrance, type SidebarSwap } from "@/hooks/useSidebarSwap";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
@@ -207,29 +198,12 @@ interface AppSidebarProps {
 /**
  * The menu's Settings item opens the settings shell on its first page. Loading
  * their code when the menu opens means the click lands on a drawn page rather
- * than a blank frame while the chunks arrive. Opening the menu is not choosing
- * Settings, so Save-Data and 2G skip it (`speculationAllowed`).
+ * than a blank frame while the chunks arrive.
  */
 function preloadSettings() {
-  requestExtraMessages();
   void import("@/pages/SettingsLayout");
   void import("@/components/settings/UserSettingsSidebar");
   void import("@/pages/settings/PlaybackSettings");
-}
-
-/**
- * The admin area's code and text, warmed when the Admin link shows intent. The
- * returned promise settles once the code and both catalogs have, so the
- * prefetch slot stays taken until then.
- */
-function preloadAdmin(): Promise<unknown> {
-  requestAdminMessages();
-  requestExtraMessages();
-  return Promise.allSettled([
-    import("@/components/AdminLayout"),
-    loadAdminTranslations(getAppLocale().catalog),
-    ensureExtraMessages(),
-  ]);
 }
 
 interface ResolvedPrimaryMenuLink {
@@ -266,7 +240,6 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
       canSwitchProfile(household.data.length, household.maxProfiles));
   const displayName = profile?.name ?? user?.username ?? t("web.shell.profile.fallbackName");
   const showAdminNav = useIsActingAdmin();
-  const adminIntent = useIntentPrefetch(showAdminNav ? "/admin" : null, preloadAdmin, "intent");
   const { data: libraries } = useUserLibraries();
   const { pins } = useSidebarPins();
   const { togglePin, canToggle } = useToggleSidebarPin();
@@ -1104,7 +1077,6 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
             <Link
               to="/admin"
               onClick={onNavigate}
-              {...adminIntent}
               className={navLinkClass("/admin")}
               aria-current={isActive("/admin") ? "page" : undefined}
             >
@@ -1119,7 +1091,7 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
               if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
               hoverTimerRef.current = null;
               setProfileMenuOpen(open);
-              if (open && speculationAllowed()) preloadSettings();
+              if (open) preloadSettings();
               if (!open && !collapsed) return;
               setHovered(open);
             }}

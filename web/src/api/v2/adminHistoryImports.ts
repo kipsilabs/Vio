@@ -33,8 +33,7 @@ export const adminImportScope = adminAuthorityScope;
 export const importAuthority = captureAdminAuthority;
 const checkAuthority = requireAdminAuthority;
 function tag(etag?: string) {
-  if (!etag || etag.trim() === "*")
-    throw new Error(t("web.admin.errors.historyImportConfigReload"));
+  if (!etag) throw new Error(t("web.admin.errors.historyImportConfigReload"));
   return etag;
 }
 export const isAdminImportConflict = (error: unknown) =>
@@ -187,12 +186,7 @@ export async function listAdminImportMappings(sourceId: number) {
     profileContext,
   );
   const mappings = await Promise.all(
-    // Older servers only return the validator on a detail read.
-    rows.map((row) =>
-      row.etag
-        ? mappingOf(row, tag(row.etag))
-        : getAdminImportMapping(Number(row.id), profileContext),
-    ),
+    rows.map((row) => getAdminImportMapping(Number(row.id), profileContext)),
   );
   checkAuthority(profileContext);
   return mappings;
@@ -284,19 +278,17 @@ export async function getAdminImportRun(
     location: location ?? `/api/v2/admin/history-imports/runs/${encodeURIComponent(id)}`,
   };
 }
-function runBody(lookbackHours?: number, mappingEtags?: string[]) {
-  if (!lookbackHours && !mappingEtags) return undefined;
-  return { lookback_hours: lookbackHours, mapping_etags: mappingEtags?.map(tag) };
-}
+/** The run body: a lookback window in hours, or none for a full import. */
+const runBody = (lookbackHours?: number) =>
+  lookbackHours ? { lookback_hours: lookbackHours } : undefined;
 export async function createAdminImportRun(
   id: number,
   lookbackHours?: number,
-  mappingEtags?: string[],
 ): Promise<AdminImportRun> {
   const h = headers();
   const body = await v2("POST /api/v2/admin/history-imports/mappings/{id}/run", {
     path: { id: String(id) },
-    body: runBody(lookbackHours, mappingEtags),
+    body: runBody(lookbackHours),
     profileContext: importAuthority(),
     onResponse: h.onResponse,
   });
@@ -332,14 +324,10 @@ export async function cancelAdminImportRun(id: string) {
   });
   return { ...adminRunOf(body), ...h.run() };
 }
-export async function bulkAdminImportRuns(
-  id: number,
-  lookbackHours?: number,
-  mappingEtags?: string[],
-) {
+export async function bulkAdminImportRuns(id: number, lookbackHours?: number) {
   const result = await v2("POST /api/v2/admin/history-imports/sources/{id}/bulk-run", {
     path: { id: String(id) },
-    body: runBody(lookbackHours, mappingEtags),
+    body: runBody(lookbackHours),
     profileContext: importAuthority(),
   });
   return {

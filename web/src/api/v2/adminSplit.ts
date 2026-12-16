@@ -23,9 +23,7 @@ export async function getAdminItemFiles(id: string, signal?: AbortSignal) {
     files.push(...page.items);
     if (!page.page?.has_more) break;
     const next = page.page.next_cursor;
-    // Metadata curators who are not administrators see this, and they never load
-    // the admin text, so it uses the shared "list changed" message.
-    if (!next || seen.has(next)) throw new Error(t("error.invalid_cursor"));
+    if (!next || seen.has(next)) throw new Error(t("web.admin.errors.itemFilesIncomplete"));
     seen.add(next);
     cursor = next;
   }

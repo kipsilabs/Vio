@@ -27,7 +27,6 @@ import {
   type RequestMediaResult,
 } from "@/api/types";
 import { createCatalogSearchState, fetchCatalogPage } from "@/hooks/queries/catalog";
-import { artworkQuery } from "@/lib/artworkWidths";
 import { usePersonSearch } from "@/hooks/queries/personSearch";
 import { useBoxSetSearch } from "@/hooks/queries/boxSets";
 import { buildBoxSetHref } from "@/lib/mediaNavigation";
@@ -359,14 +358,7 @@ export function GlobalSearch({
       limit: PREVIEW_LIMIT,
       offset: 0,
     }),
-    queryFn: ({ signal }) =>
-      fetchCatalogPage(
-        searchState,
-        PREVIEW_LIMIT,
-        0,
-        { signal, artwork: artworkQuery("searchThumb") },
-        false,
-      ),
+    queryFn: ({ signal }) => fetchCatalogPage(searchState, PREVIEW_LIMIT, 0, { signal }, false),
     enabled: open && debouncedQuery.length > 0,
     staleTime: 60 * 1000,
     gcTime: INTERACTIVE_SEARCH_GC_TIME_MS,

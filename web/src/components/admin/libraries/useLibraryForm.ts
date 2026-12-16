@@ -197,8 +197,6 @@ export function useLibraryForm({
   );
   const savedTrickplay = library?.trickplay_enabled ?? false;
   const [trickplayEnabled, setTrickplayEnabled] = useState(savedTrickplay);
-  const savedTrickplayGenerate = library?.trickplay_generate ?? true;
-  const [trickplayGenerate, setTrickplayGenerate] = useState(savedTrickplayGenerate);
   const savedBoxSets = library?.box_sets_enabled ?? false;
   const savedBoxSetMinMovies = library?.box_set_min_movies ?? DEFAULT_BOX_SET_MIN_MOVIES;
   const savedBoxSetsInSearch = library?.box_sets_in_search ?? true;
@@ -363,11 +361,6 @@ export function useLibraryForm({
     if (trickplay !== savedTrickplay) {
       body.trickplay_enabled = trickplay;
     }
-    // Saved even while previews are off, so turning them back on keeps the
-    // choice. Only a server with sidecar support shows the switch.
-    if (trickplayGenerate !== savedTrickplayGenerate) {
-      body.trickplay_generate = trickplayGenerate;
-    }
     // Sent only when they change, for the same reason.
     const boxSets = settingSupport.boxSets && boxSetsEnabled;
     if (boxSets !== savedBoxSets) {
@@ -402,10 +395,21 @@ export function useLibraryForm({
       return { ok: true, errors: {} };
     }
 
-    if (chainDirty) {
-      body.providers = buildProviderChainBody(activeLevelChains);
-    }
-    createMutation.mutate(body, { onSuccess: finishCreate });
+    createMutation.mutate(body, {
+      onSuccess: (created) => {
+        if (chainDirty) {
+          setChainMutation.mutate(
+            {
+              id: created.id,
+              body: buildProviderChainBody(activeLevelChains),
+            },
+            { onSuccess: () => finishCreate(created) },
+          );
+        } else {
+          finishCreate(created);
+        }
+      },
+    });
     return { ok: true, errors: {} };
   }
 
@@ -431,8 +435,6 @@ export function useLibraryForm({
     setChapterThumbnailsEnabled,
     trickplayEnabled,
     setTrickplayEnabled,
-    trickplayGenerate,
-    setTrickplayGenerate,
     boxSetsEnabled,
     setBoxSetsEnabled,
     boxSetMinMovies,

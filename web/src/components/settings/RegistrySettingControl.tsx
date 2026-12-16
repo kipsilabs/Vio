@@ -9,7 +9,6 @@ import {
 import { SettingSlider } from "@/components/settings/SettingSlider";
 import { useT, type Translate } from "@/i18n";
 import { bitrateSelectChoices } from "@/lib/bitrateOptions";
-import { languagePickerValue } from "@/lib/languageOptions";
 import { controlKindFor, optionsFor, type SettingDisplay } from "@/lib/settingsDisplay";
 import { settingLabel } from "@/lib/settingsText";
 
@@ -91,12 +90,9 @@ export function RegistrySettingControl({
     );
   }
 
-  // A stored x-silo-original selects the "Original language" row it equals.
-  const selected =
-    definition.type === "language_tag" ? (languagePickerValue(definition.key, value) ?? "") : value;
   return (
     <Select
-      value={selected === "" ? EMPTY_SELECT_VALUE : selected}
+      value={value === "" ? EMPTY_SELECT_VALUE : value}
       onValueChange={(nextValue) => onChange(nextValue === EMPTY_SELECT_VALUE ? "" : nextValue)}
       disabled={disabled}
     >
@@ -104,7 +100,7 @@ export function RegistrySettingControl({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {selectOptions(t, definition, selected).map((option) => (
+        {selectOptions(t, definition, value).map((option) => (
           <SelectItem
             key={option.value || EMPTY_SELECT_VALUE}
             value={option.value === "" ? EMPTY_SELECT_VALUE : option.value}

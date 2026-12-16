@@ -9,7 +9,7 @@
  */
 
 export const SETTINGS_API_VERSION = 1;
-export const SETTINGS_REVISION = 35;
+export const SETTINGS_REVISION = 30;
 
 export interface SettingSuggestedOption {
   value: string;
@@ -235,14 +235,10 @@ export const SETTING_KEYS = {
   PLAYBACK_CELLULAR_MAX_BITRATE_KBPS: "playback.cellular_max_bitrate_kbps",
   /** Cellular quality */
   PLAYBACK_CELLULAR_PREFERRED_QUALITY: "playback.cellular_preferred_quality",
-  /** Connection path */
-  PLAYBACK_CONNECTION_PATH: "playback.connection_path",
   /** Skip intros */
   PLAYBACK_INTRO_SKIP_MODE: "playback.intro_skip_mode",
   /** Maximum bitrate */
   PLAYBACK_MAX_BITRATE_KBPS: "playback.max_bitrate_kbps",
-  /** Show Next Up */
-  PLAYBACK_NEXT_UP_ENABLED: "playback.next_up_enabled",
   /** Next up prompt */
   PLAYBACK_NEXT_UP_PROMPT_SECONDS: "playback.next_up_prompt_seconds",
   /** Preferred quality */
@@ -255,12 +251,12 @@ export const SETTING_KEYS = {
   PLAYBACK_SHOW_MARKER_SOURCE: "playback.show_marker_source",
   /** Subtitle appearance */
   PLAYBACK_SUBTITLE_APPEARANCE: "playback.subtitle_appearance",
-  /** Subtitle brightness */
-  PLAYBACK_SUBTITLE_BRIGHTNESS: "playback.subtitle_brightness",
   /** Preferred subtitle language */
   PLAYBACK_SUBTITLE_LANGUAGE: "playback.subtitle_language",
   /** Subtitles */
   PLAYBACK_SUBTITLE_MODE: "playback.subtitle_mode",
+  /** Version order */
+  PLAYBACK_VERSION_SORT: "playback.version_sort",
   /** Audio sync offset */
   PLAYER_AUDIO_SYNC_MS: "player.audio_sync_ms",
   /** Audiobook rewind interval */
@@ -315,8 +311,6 @@ export const SETTING_KEYS = {
   UI_CARD_QUICK_ACTIONS: "ui.card_quick_actions",
   /** Card quick actions enabled */
   UI_CARD_QUICK_ACTIONS_ENABLED: "ui.card_quick_actions_enabled",
-  /** Episode counts on unstarted shows */
-  UI_CARD_UNSTARTED_EPISODE_COUNTS: "ui.card_unstarted_episode_counts",
   /** Custom CSS */
   UI_CUSTOM_CSS: "ui.custom_css",
   /** Custom theme variables */
@@ -382,9 +376,6 @@ export interface SettingDefinition {
   /** The server administrator may replace defaultValue for the whole server,
    * so a value with source "default" can differ from it. */
   adminDefault?: boolean;
-  /** The value names something on one server (a library, section,
-   * collection or uploaded image); never carry it to another server. */
-  serverLocal?: boolean;
   label: string;
   description: string;
   category: string;
@@ -597,7 +588,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopeIntroducedIn: [5],
     resolutionOrder: ["profile", "default"],
     defaultValue: { items: [] },
-    serverLocal: true,
     label: "Navigation shortcuts",
     description: "Libraries, sections, and collections pinned for use across navigation surfaces.",
     category: "navigation",
@@ -629,12 +619,11 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     resolutionOrder: ["profile_series", "profile_library", "profile_device", "profile", "default"],
     defaultValue: null,
     label: "Preferred audio language",
-    description:
-      "Choose which spoken language Silo plays first. Original language picks the language each title was made in.",
+    description: "Choose which spoken language Silo should prefer first.",
     category: "playback",
     control: "select",
     suggestedOptions: "playback_audio_languages",
-    unsetLabel: "Original language",
+    unsetLabel: "No preference",
   },
   "playback.auto_play_next": {
     key: "playback.auto_play_next",
@@ -777,26 +766,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     ordered: true,
     constrainedBy: { policyInput: "max_playback_quality", constraint: "ceiling" },
   },
-  "playback.connection_path": {
-    key: "playback.connection_path",
-    type: "enum",
-    nullable: false,
-    persistence: "client_local",
-    introducedIn: 31,
-    scopes: ["client_local"],
-    scopeIntroducedIn: [31],
-    resolutionOrder: ["client_local", "default"],
-    defaultValue: "automatic",
-    label: "Connection path",
-    description: "Direct only still uses the local network connection when one is available.",
-    category: "playback",
-    control: "select",
-    platforms: ["ios", "macos", "android", "android_tv"],
-    values: [
-      { value: "automatic", label: "Automatic", introducedIn: 31 },
-      { value: "direct_only", label: "Direct only", introducedIn: 31 },
-    ],
-  },
   "playback.intro_skip_mode": {
     key: "playback.intro_skip_mode",
     type: "enum",
@@ -836,21 +805,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     unit: "kbps",
     minimum: 100,
     maximum: 200000,
-  },
-  "playback.next_up_enabled": {
-    key: "playback.next_up_enabled",
-    type: "boolean",
-    nullable: false,
-    persistence: "remote",
-    introducedIn: 33,
-    scopes: ["profile", "profile_device"],
-    scopeIntroducedIn: [33, 33],
-    resolutionOrder: ["profile_device", "profile", "default"],
-    defaultValue: true,
-    label: "Show Next Up",
-    description: "Show the Next Up card near the end of an episode.",
-    category: "playback",
-    control: "switch",
   },
   "playback.next_up_prompt_seconds": {
     key: "playback.next_up_prompt_seconds",
@@ -968,22 +922,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     category: "playback",
     control: "panel",
   },
-  "playback.subtitle_brightness": {
-    key: "playback.subtitle_brightness",
-    type: "object",
-    nullable: false,
-    persistence: "remote",
-    introducedIn: 32,
-    scopes: ["profile", "profile_device"],
-    scopeIntroducedIn: [32, 32],
-    resolutionOrder: ["profile_device", "profile", "default"],
-    defaultValue: { sdr: 100, hdr: 100, dolbyVision: 100 },
-    label: "Subtitle brightness",
-    description: "Set separate subtitle brightness for SDR, HDR, and Dolby Vision playback.",
-    category: "playback",
-    control: "panel",
-    platforms: ["web", "ios", "tvos", "macos", "android", "android_tv"],
-  },
   "playback.subtitle_language": {
     key: "playback.subtitle_language",
     type: "language_tag",
@@ -1020,6 +958,21 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
       { value: "always", label: "Always on", introducedIn: 1 },
       { value: "off", label: "Off", introducedIn: 1 },
     ],
+  },
+  "playback.version_sort": {
+    key: "playback.version_sort",
+    type: "object",
+    nullable: true,
+    persistence: "remote",
+    introducedIn: 10,
+    scopes: ["profile"],
+    scopeIntroducedIn: [10],
+    resolutionOrder: ["profile", "default"],
+    defaultValue: null,
+    label: "Version order",
+    description: "Choose how the versions of an item are ordered for you.",
+    category: "playback",
+    control: "panel",
   },
   "player.audio_sync_ms": {
     key: "player.audio_sync_ms",
@@ -1461,7 +1414,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopeIntroducedIn: [1],
     resolutionOrder: ["profile", "default"],
     defaultValue: null,
-    serverLocal: true,
     label: "Poster badges",
     description: "Which badges appear on poster cards, and where.",
     category: "appearance",
@@ -1536,23 +1488,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     control: "switch",
     platforms: ["web"],
   },
-  "ui.card_unstarted_episode_counts": {
-    key: "ui.card_unstarted_episode_counts",
-    type: "boolean",
-    nullable: false,
-    persistence: "remote",
-    introducedIn: 34,
-    scopes: ["profile"],
-    scopeIntroducedIn: [34],
-    resolutionOrder: ["profile", "default"],
-    defaultValue: false,
-    label: "Episode counts on unstarted shows",
-    description:
-      "Show how many episodes a series or season has on its poster before you start watching it.",
-    category: "appearance",
-    control: "switch",
-    platforms: ["web"],
-  },
   "ui.custom_css": {
     key: "ui.custom_css",
     type: "string",
@@ -1618,7 +1553,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopeIntroducedIn: [1],
     resolutionOrder: ["profile", "default"],
     defaultValue: null,
-    serverLocal: true,
     label: "Hidden libraries",
     description: "Libraries you have hidden from your own browsing.",
     category: "navigation",
@@ -1649,7 +1583,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopeIntroducedIn: [1],
     resolutionOrder: ["profile", "default"],
     defaultValue: null,
-    serverLocal: true,
     label: "Library order",
     description: "The order your libraries appear in.",
     category: "navigation",
@@ -1732,7 +1665,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopeIntroducedIn: [1],
     resolutionOrder: ["profile", "default"],
     defaultValue: null,
-    serverLocal: true,
     label: "Pinned sidebar items",
     description: "Sections and collections pinned into the sidebar.",
     category: "navigation",

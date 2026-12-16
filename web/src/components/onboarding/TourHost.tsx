@@ -66,19 +66,12 @@ const ILLUSTRATIONS: Record<string, LucideIcon> = {
 
 interface TourHostProps {
   flow: OnboardingFlow;
-  resumeStep?: string;
   onDone: () => void;
 }
 
-export function TourHost({ flow, resumeStep, onDone }: TourHostProps) {
+export function TourHost({ flow, onDone }: TourHostProps) {
   const steps = useMemo(() => flow.steps.filter((s) => KNOWN_KINDS.has(s.kind)), [flow.steps]);
-  // A saved step can be absent on this device or after a feature was disabled.
-  // Replaying from Settings passes no step and always starts at the beginning.
-  const [stepId, setStepId] = useState(resumeStep);
-  const index = Math.max(
-    0,
-    steps.findIndex((step) => step.id === stepId),
-  );
+  const [index, setIndex] = useState(0);
   const progress = useOnboardingProgress();
   const navigate = useNavigate();
   const [saveFailed, setSaveFailed] = useState(false);
@@ -108,22 +101,19 @@ export function TourHost({ flow, resumeStep, onDone }: TourHostProps) {
     [progress, flow.tour_id, step, onDone, navigate],
   );
 
-  const goToStep = useCallback(
-    async (nextIndex: number) => {
-      const nextStep = steps[nextIndex];
-      if (!nextStep) {
-        finish({ skipped: false });
-        return;
-      }
-      try {
-        await progress.mutateAsync({ tour_id: flow.tour_id, last_step: nextStep.id });
-        setStepId(nextStep.id);
-      } catch {
-        setSaveFailed(true);
-      }
-    },
-    [steps, finish, progress, flow.tour_id],
-  );
+  const advance = useCallback(async () => {
+    const nextStep = steps[index + 1];
+    if (!nextStep) {
+      finish({ skipped: false });
+      return;
+    }
+    try {
+      await progress.mutateAsync({ tour_id: flow.tour_id, last_step: nextStep.id });
+      setIndex(index + 1);
+    } catch {
+      setSaveFailed(true);
+    }
+  }, [index, steps, finish, progress, flow.tour_id]);
 
   // Server sent nothing we can render — mark done (in an effect, not during
   // render) so we never loop back into an empty tour.
@@ -214,7 +204,7 @@ export function TourHost({ flow, resumeStep, onDone }: TourHostProps) {
                       variant="outline"
                       size="sm"
                       disabled={progress.isPending}
-                      onClick={() => goToStep(index - 1)}
+                      onClick={() => setIndex(index - 1)}
                     >
                       {t("common.back")}
                     </Button>
@@ -233,7 +223,7 @@ export function TourHost({ flow, resumeStep, onDone }: TourHostProps) {
                       ref={primaryRef}
                       size="sm"
                       disabled={progress.isPending}
-                      onClick={() => goToStep(index + 1)}
+                      onClick={advance}
                     >
                       {isLast
                         ? t("common.done")

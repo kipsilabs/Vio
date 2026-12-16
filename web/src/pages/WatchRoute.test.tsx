@@ -1,12 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import type { FileVersion, Profile, WatchDetail } from "@/api/types";
-import { createAppIntl, setAppIntl, type Messages } from "@/i18n";
-import {
-  buildPrePlaySubtitleCandidates,
-  resolveAutoSubtitleSelection,
-} from "./ItemDetail/components/prePlaySelection";
-import pseudo from "@/locales/en-XA.json";
+import type { Profile, WatchDetail } from "@/api/types";
 
 import {
   createWatchRouteRequest,
@@ -79,6 +73,19 @@ describe("buildWatchRouteRequest", () => {
     expect(buildWatchHref(makeRequest())).toBe("/watch/movie-1");
   });
 
+  it("treats an explicit pick as a different request from an Auto start", () => {
+    // Two starts for the same row are not the same request: one may be
+    // replaced by the server, the other may not.
+    const explicit = createWatchRouteRequest({
+      contentId: "movie-1",
+      fileId: 42,
+      explicitFileSelection: true,
+    });
+    const auto = createWatchRouteRequest({ contentId: "movie-1", fileId: 42 });
+
+    expect(explicit.requestKey).not.toBe(auto.requestKey);
+  });
+
   it("keeps a shuffle in the watch href and the request key", () => {
     const shuffled = makeRequest("shuffle=shuffle-1");
 
@@ -89,6 +96,108 @@ describe("buildWatchRouteRequest", () => {
 });
 
 describe("buildWatchPageProps", () => {
+  it("forwards a pick the navigation carried", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({
+        contentId: "movie-1",
+        fileId: 42,
+        explicitFileSelection: true,
+      }),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+    });
+
+    expect(props.explicitFileSelection).toBe(true);
+  });
+
+  it("leaves an Auto start substitutable", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({ contentId: "movie-1", fileId: 42 }),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+    });
+
+    expect(props.explicitFileSelection).toBe(false);
+  });
+
+  // A reload keeps the remembered row but loses the navigation that carried
+  // why the row was chosen; the store's standing is what the watch page has
+  // left to tell a pick from an Auto start.
+  it("derives the pick from the remembered row after a reload", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({ contentId: "movie-1", fileId: 42 }),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+      requestedFileId: 42,
+      requestedVersionExplicit: true,
+    });
+
+    expect(props.explicitFileSelection).toBe(true);
+  });
+
+  it("does not pin the remembered row when the viewer did not name it", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({ contentId: "movie-1", fileId: 42 }),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+      requestedFileId: 42,
+      requestedVersionExplicit: false,
+    });
+
+    expect(props.explicitFileSelection).toBe(false);
+  });
+
+  it("does not pin a remembered row this request does not play", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({ contentId: "movie-1", fileId: 42 }),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+      requestedFileId: 7,
+      requestedVersionExplicit: true,
+    });
+
+    expect(props.explicitFileSelection).toBe(false);
+  });
+
+  it("forwards the watch detail's virtual ranking to the player", () => {
+    const virtualRanking = {
+      profile_label: "4K HDR",
+      source: "profile" as const,
+      criteria: [
+        { attribute: "score", direction: "desc" as const },
+        { attribute: "resolution", direction: "desc" as const },
+      ],
+    };
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail({ virtual_ranking: virtualRanking }),
+      currentProfile: profile,
+    });
+
+    expect(props.virtualRanking).toEqual(virtualRanking);
+  });
+
+  it("leaves the virtual ranking absent for local content", () => {
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail(),
+      currentProfile: profile,
+    });
+
+    expect(props.virtualRanking).toBeUndefined();
+  });
+
+  it("keeps the empty playback variants identity stable across builds", () => {
+    const build = () =>
+      buildWatchPageProps({
+        request: makeRequest(),
+        item: makeWatchDetail(),
+        currentProfile: profile,
+      });
+
+    expect(build().playbackVariants).toBe(build().playbackVariants);
+  });
+
   it("prefers effective subtitle defaults from watch detail over raw profile values", () => {
     const props = buildWatchPageProps({
       request: makeRequest(),
@@ -165,6 +274,18 @@ describe("buildWatchPageProps", () => {
     });
   });
 
+  it("defaults showForcedSubtitles to true when both watch detail and profile omit it", () => {
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail(),
+      currentProfile: { ...profile, show_forced_subtitles: undefined },
+    });
+
+    expect(props).toMatchObject({
+      showForcedSubtitles: true,
+    });
+  });
+
   it("falls back to effective version hints when there is no item-specific resume", () => {
     const props = buildWatchPageProps({
       request: makeRequest(),
@@ -212,6 +333,31 @@ describe("buildWatchPageProps", () => {
         lastResolution: "2160p",
         lastHDR: true,
         lastCodecVideo: "hevc",
+      },
+    });
+  });
+
+  it("prefers the device's requested row over the server's last-played substitute", () => {
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail({
+        user_data: {
+          played: false,
+          is_in_progress: true,
+          position_seconds: 120,
+          duration_seconds: 3600,
+          last_file_id: 77,
+          last_resolution: "2160p",
+        },
+      }),
+      currentProfile: profile,
+      requestedFileId: 88,
+    });
+
+    expect(props).toMatchObject({
+      resumeHints: {
+        lastFileId: 88,
+        lastResolution: "2160p",
       },
     });
   });
@@ -331,147 +477,6 @@ describe("buildWatchPageProps", () => {
       // enables the subtitle-free fallback if that start is refused.
       expect(props.initialSubtitleTrackIndexByFileId).toEqual({ 42: 0 });
       expect(props.initialBitmapSubtitleTrackIndexByFileId).toEqual(bitmapIndexes);
-    },
-  );
-});
-
-describe("initial subtitle track", () => {
-  afterEach(() => setAppIntl(createAppIntl("en", {})));
-
-  it("matches a saved track signature by its stored label in any interface language", () => {
-    // A translated interface: the pseudo-locale changes every message.
-    setAppIntl(createAppIntl("en-XA", pseudo as unknown as Messages));
-    const untitled = { codec: "subrip", external: false };
-    const version = {
-      file_id: 7,
-      resolution: "1080p",
-      codec_video: "h264",
-      codec_audio: "aac",
-      hdr: false,
-      container: "mkv",
-      file_size: 1,
-      duration: 1,
-      bitrate: 1,
-      subtitle_tracks: [untitled, untitled],
-    } satisfies FileVersion;
-    const props = buildWatchPageProps({
-      request: makeRequest(),
-      item: makeWatchDetail({
-        versions: [version],
-        effective_subtitle_mode: "always",
-        effective_subtitle_language: "",
-        // Item pages and other clients store this label in English.
-        effective_subtitle_track_signature: {
-          source: "embedded",
-          language: "unknown",
-          codec: "subrip",
-          label: "Subtitle 2",
-        },
-      }),
-      currentProfile: profile,
-    });
-
-    const restored = resolveAutoSubtitleSelection({
-      candidates: buildPrePlaySubtitleCandidates(version.subtitle_tracks, []).all,
-      preferredSubtitleTrackSignature: props.preferredSubtitleTrackSignature,
-      subtitleMode: props.subtitleMode,
-    });
-    expect(restored?.index).toBe(1);
-    expect(props.initialSubtitleTrackIndexByFileId).toEqual({ 7: 1 });
-  });
-
-  // The picked track's index belongs to the file the item page described; on
-  // another file with the same tracks the first match plays.
-  it("starts on the picked one of two tracks with nothing to tell them apart", () => {
-    const untitled = { codec: "subrip", external: false };
-    const version = {
-      file_id: 7,
-      resolution: "1080p",
-      codec_video: "h264",
-      codec_audio: "aac",
-      hdr: false,
-      container: "mkv",
-      file_size: 1,
-      duration: 1,
-      bitrate: 1,
-      subtitle_tracks: [
-        { ...untitled, index: 2 },
-        { ...untitled, index: 3 },
-      ],
-    } satisfies FileVersion;
-    const otherVersion = { ...version, file_id: 8 };
-    const taggedVersion = {
-      ...version,
-      file_id: 9,
-      subtitle_tracks: [{ ...untitled, index: 2, language: "fr" }],
-    };
-    const props = buildWatchPageProps({
-      request: createWatchRouteRequest({
-        contentId: "movie-1",
-        fileId: 7,
-        prePlaySubtitleMode: "explicit",
-        prePlaySubtitleSelection: {
-          source: "embedded",
-          language: "unknown",
-          codec: "subrip",
-          label: "",
-          track_index: 3,
-        },
-      }),
-      item: makeWatchDetail({ versions: [version, otherVersion, taggedVersion] }),
-      currentProfile: profile,
-    });
-
-    // A pick with no language leaves the profile language available for
-    // subtitle search and versions without the selected track.
-    expect(props.preferredSubtitleLanguage).toBe("fr");
-    expect(props.initialSubtitleTrackIndexByFileId).toEqual({ 7: 1, 8: 0, 9: 0 });
-  });
-
-  it.each([
-    { first: { default: false }, second: { default: true }, expected: 0 },
-    { first: { title: "Commentary" }, second: {}, expected: 1 },
-    { first: { title: "English" }, second: { title: "French" }, expected: 0 },
-  ])(
-    "restores a blank subtitle signature consistently with $first and $second",
-    ({ first, second, expected }) => {
-      const subtitle_tracks = [
-        { index: 2, codec: "subrip", external: false, ...first },
-        { index: 3, codec: "subrip", external: false, ...second },
-      ];
-      const signature = { source: "embedded", language: "", codec: "subrip", label: "" } as const;
-      const picked = resolveAutoSubtitleSelection({
-        candidates: buildPrePlaySubtitleCandidates(subtitle_tracks, []).all,
-        preferredSubtitleTrackSignature: signature,
-        subtitleMode: "always",
-      });
-      const props = buildWatchPageProps({
-        request: makeRequest(),
-        item: makeWatchDetail({
-          versions: [
-            {
-              file_id: 7,
-              resolution: "1080p",
-              codec_video: "h264",
-              codec_audio: "aac",
-              hdr: false,
-              container: "mkv",
-              file_size: 1,
-              duration: 1,
-              bitrate: 1,
-              subtitle_tracks,
-            },
-          ],
-          effective_subtitle_mode: "always",
-          effective_subtitle_language: "",
-          effective_subtitle_track_signature: signature,
-        }),
-        currentProfile: profile,
-      });
-      expect([picked?.index, props.initialSubtitleTrackIndexByFileId?.[7]]).toEqual([
-        subtitle_tracks[expected]?.index,
-        expected,
-      ]);
     },
   );
 });

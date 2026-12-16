@@ -51,7 +51,6 @@ import {
   LIBRARY_PLAYBACK_KEYS,
   libraryScope,
   type LibraryPlaybackEditorState,
-  type LibraryPlaybackMutation,
   NONE_VALUE,
   subtitleModeOptions,
 } from "./libraryPlaybackPreferences";
@@ -304,15 +303,24 @@ function LibraryCard({
     effective?.[SETTING_KEYS.PLAYBACK_SUBTITLE_LANGUAGE]?.suggested_values,
   );
 
+  /**
+   * Applies an editor state as canonical per-key writes at profile_library.
+   *
+   * Each key moves independently: the legacy endpoint replaced one composite
+   * row, so clearing one field meant re-sending the other three, and a
+   * concurrent change to any of them was lost. One write per changed key has no
+   * such coupling, and "inherit" is expressed by deleting that key's row rather
+   * than by omitting a field from a composite body.
+   */
   async function savePlaybackState(
     nextState: LibraryPlaybackEditorState,
-    mutations: LibraryPlaybackMutation[],
+    rollbackState: LibraryPlaybackEditorState,
   ) {
     setEditorState(nextState);
     const scope = libraryScope(library.id);
 
     try {
-      for (const mutation of mutations) {
+      for (const mutation of buildLibraryPlaybackMutations(nextState)) {
         if (mutation.value === undefined) {
           try {
             await clearValue.mutateAsync({ key: mutation.key, identity: scope });
@@ -333,21 +341,26 @@ function LibraryCard({
         setExpanded(false);
       }
     } catch {
-      setEditorState(editorState);
+      setEditorState(rollbackState);
       toast.error(t("web.settings.library.playbackSaveFailed"));
     }
   }
 
   function handlePlaybackChange(field: keyof LibraryPlaybackEditorState, value: string) {
+    const rollbackState = editorState;
     const nextState = { ...editorState, [field]: value };
-    void savePlaybackState(nextState, buildLibraryPlaybackMutations(nextState, editorState));
+    void savePlaybackState(nextState, rollbackState);
   }
 
   function handleReset() {
-    // Another client may have added overrides since this card loaded.
     void savePlaybackState(
-      createLibraryPlaybackEditorState(undefined),
-      LIBRARY_PLAYBACK_KEYS.map((key) => ({ key })),
+      {
+        audioLanguage: INHERIT_VALUE,
+        subtitleLanguage: INHERIT_VALUE,
+        subtitleMode: INHERIT_VALUE,
+        showForcedSubtitles: INHERIT_VALUE,
+      },
+      editorState,
     );
   }
 
@@ -420,9 +433,6 @@ function LibraryCard({
             >
               <SelectItem value={INHERIT_VALUE}>
                 {buildInheritedLanguageLabel(profileDefaults.audioLanguage ?? "")}
-              </SelectItem>
-              <SelectItem value={NONE_VALUE}>
-                {settingUnsetLabel(SETTING_DEFINITIONS[SETTING_KEYS.PLAYBACK_AUDIO_LANGUAGE])}
               </SelectItem>
             </LanguageField>
 

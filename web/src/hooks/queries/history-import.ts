@@ -1,4 +1,3 @@
-import { importStartOptions } from "@/hooks/queries/history-import-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CreateHistoryImportRunRequest,
@@ -22,11 +21,7 @@ export {
   historyImportSourceFromV2,
   type PersonalImportRun,
 } from "@/api/v2/historyImportTypes";
-import {
-  latestImportRun,
-  historyImportRunFromV2,
-  historyImportSourceFromV2,
-} from "@/api/v2/historyImportTypes";
+import { historyImportRunFromV2, historyImportSourceFromV2 } from "@/api/v2/historyImportTypes";
 import type { PersonalImportRun } from "@/api/v2/historyImportTypes";
 function importContext() {
   const context = captureProfileRequestContext();
@@ -93,28 +88,17 @@ export function useHistoryImportCapability() {
 
 export function useHistoryImportRuns(limit = 10) {
   const scope = importScope();
-  const client = useQueryClient();
-  const queryKey = [...historyImportKeys.runs(limit), scope];
   return useQuery({
-    queryKey,
+    queryKey: [...historyImportKeys.runs(limit), scope],
     queryFn: async () => {
       if (scope !== importScope()) throw new StaleApiRequestContextError();
       const profileContext = importContext();
-      const previous = client.getQueryData<PersonalImportRun[]>(queryKey);
       const result = await v2("GET /api/v2/history-imports/runs", {
         query: { limit },
         profileContext,
       });
       checkImportContext(profileContext);
-      const current = client.getQueryData<PersonalImportRun[]>(queryKey);
-      const byId = new Map(current?.map((run) => [run.id, run]));
-      return result.items.map((run) =>
-        latestImportRun(
-          byId.get(run.id),
-          historyImportRunFromV2(run),
-          previous?.find((item) => item.id === run.id),
-        ),
-      );
+      return result.items.map(historyImportRunFromV2);
     },
     retry: false,
     staleTime: 5_000,
@@ -127,12 +111,6 @@ export function useHistoryImportRun(id?: string) {
   const queryKey = [...historyImportKeys.run(id), scope];
   return useQuery({
     queryKey,
-    // The list already identified this run. Accept events during its first GET.
-    initialData: () =>
-      client
-        .getQueryData<PersonalImportRun[]>([...historyImportKeys.runs(), scope])
-        ?.find((run) => run.id === id),
-    initialDataUpdatedAt: 0,
     queryFn: async () => {
       if (scope !== importScope()) throw new StaleApiRequestContextError();
       const profileContext = importContext();
@@ -149,12 +127,7 @@ export function useHistoryImportRun(id?: string) {
       const metadata = h.metadata();
       if (metadata.location && metadata.location !== runLocation(id!))
         throw new Error(t("web.common.toast.historyImport.unexpectedLocation"));
-      const latest = latestImportRun(
-        client.getQueryData<PersonalImportRun>(queryKey),
-        historyImportRunFromV2(run),
-        previous,
-      );
-      return { ...latest, ...metadata, location: runLocation(id!) };
+      return { ...historyImportRunFromV2(run), ...metadata, location: runLocation(id!) };
     },
     enabled: !!id,
     retry: false,
@@ -192,7 +165,6 @@ export function useCreateHistoryImportRun() {
   const queryClient = useQueryClient();
   const scope = importScope();
   return useMutation({
-    ...importStartOptions(scope),
     retry: false,
     mutationFn: async (body: CreateHistoryImportRunRequest) => {
       if (scope !== importScope()) throw new StaleApiRequestContextError();
@@ -213,17 +185,9 @@ export function useCreateHistoryImportRun() {
         throw new Error(t("web.common.toast.historyImport.acceptanceUnconfirmed"));
       return { ...historyImportRunFromV2(run), ...metadata };
     },
-    onSuccess: (response, _, start) => {
-      const run = start.reconcile(response);
+    onSuccess: (run) => {
       if (scope !== importScope()) return;
-      queryClient.setQueryData<PersonalImportRun>(
-        [...historyImportKeys.run(run.id), scope],
-        (current) => ({
-          ...latestImportRun(current, run),
-          location: run.location,
-          retryAfterMs: current?.retryAfterMs ?? run.retryAfterMs,
-        }),
-      );
+      queryClient.setQueryData([...historyImportKeys.run(run.id), scope], run);
       toast.success(t("web.common.toast.historyImport.queued"));
       queryClient.invalidateQueries({ queryKey: historyImportKeys.runs() });
     },

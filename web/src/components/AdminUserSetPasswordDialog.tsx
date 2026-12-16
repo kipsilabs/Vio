@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 
 import type { AdminUser } from "@/api/types";
 import { PasswordInput } from "@/components/PasswordInput";
@@ -15,17 +15,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { V2ProblemError } from "@/api/v2/request";
 import { useUpdateAdminUserSignIn } from "@/hooks/queries/admin/externalSignIn";
-import { usePasswordPolicy } from "@/hooks/queries/account";
 import { useT } from "@/i18n";
 import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { cn } from "@/lib/utils";
 import { adminSignInErrorText } from "@/lib/externalSignInAdmin";
-import {
-  newPasswordHint,
-  newPasswordProblem,
-  passwordErrorMessage,
-  refusedPasswordMember,
-} from "@/lib/newPassword";
+import { newPasswordProblem, passwordErrorMessage } from "@/lib/newPassword";
 
 /**
  * Sets a Silo password on an account that has no password sign-in, such as
@@ -51,20 +45,12 @@ export function AdminUserSetPasswordDialog({
   onDone?: (message: string) => void;
 }) {
   const t = useT();
-  const passwordPolicy = usePasswordPolicy();
   const update = useUpdateAdminUserSignIn();
   const [password, setPassword] = useState("");
   const [temporary, setTemporary] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // Set by a refusal of the password itself, not by other errors, until the
-  // password changes.
-  const [passwordInvalid, setPasswordInvalid] = useState(false);
-  // The field stays editable while saving, so a refusal marks it only if it
-  // still holds the password that was sent.
-  const typedPassword = useRef("");
   const passwordId = useId();
   const hintId = useId();
-  const errorId = useId();
   const temporaryId = useId();
   // The account's own password sign-in comes back on, but the server switch
   // still refuses every account that isn't break-glass.
@@ -72,14 +58,12 @@ export function AdminUserSetPasswordDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = newPasswordProblem(password, password, passwordPolicy);
+    const problem = newPasswordProblem(password, password);
     if (problem) {
       setError(problem);
-      setPasswordInvalid(true);
       return;
     }
     setError(null);
-    setPasswordInvalid(false);
     update.mutate(
       {
         userId: user.id,
@@ -99,17 +83,13 @@ export function AdminUserSetPasswordDialog({
           );
           onClose();
         },
-        onError: (err) => {
+        onError: (err) =>
           setError(
             // A validation problem names the refused rule in its field detail.
             err instanceof V2ProblemError && err.problem.errors?.length
               ? passwordErrorMessage(err, t("web.admin.users.setPasswordDialog.failed"))
               : adminSignInErrorText(err, t("web.admin.users.setPasswordDialog.failed")),
-          );
-          if (refusedPasswordMember(err, "password") && typedPassword.current === password) {
-            setPasswordInvalid(true);
-          }
-        },
+          ),
       },
     );
   }
@@ -134,7 +114,7 @@ export function AdminUserSetPasswordDialog({
             </DialogDescription>
           </DialogHeader>
           {error ? (
-            <p id={errorId} role="alert" className="text-destructive text-sm">
+            <p role="alert" className="text-destructive text-sm">
               {error}
             </p>
           ) : null}
@@ -147,20 +127,12 @@ export function AdminUserSetPasswordDialog({
               autoComplete="new-password"
               autoFocus
               value={password}
-              aria-describedby={passwordInvalid ? `${hintId} ${errorId}` : hintId}
-              aria-invalid={passwordInvalid ? true : undefined}
-              onChange={(event) => {
-                setPassword(event.target.value);
-                typedPassword.current = event.target.value;
-                // A refusal of the old password no longer applies; other
-                // errors stay.
-                if (passwordInvalid) setError(null);
-                setPasswordInvalid(false);
-              }}
+              aria-describedby={hintId}
+              aria-invalid={error !== null}
+              onChange={(event) => setPassword(event.target.value)}
             />
             <p id={hintId} className="text-muted-foreground text-xs">
-              {newPasswordHint(passwordPolicy)}
-              <> {t("web.admin.users.setPasswordDialog.shareHint", { username: user.username })}</>
+              {t("web.admin.users.setPasswordDialog.hint", { username: user.username })}
             </p>
           </div>
           <div className="flex items-center gap-2">

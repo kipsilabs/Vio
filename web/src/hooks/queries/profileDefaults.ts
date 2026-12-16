@@ -43,15 +43,13 @@ export function useProfileDefaultWriter(effective: EffectiveSettingsMap | undefi
   const clearValue = useClearSettingValue();
 
   const save = useCallback(
-    async (key: SettingKey, value: unknown, assertActive?: () => void) => {
+    async (key: SettingKey, value: unknown) => {
       // The profile value is the durable expression, so it is written first: a
       // failed clear leaves the choice stored rather than losing it.
-      assertActive?.();
       await setValue.mutateAsync({ key, value, identity: PROFILE_SCOPE });
 
       if (!isDeviceOverridable(key)) return;
       if (effective?.[key]?.source !== "profile_device") return;
-      assertActive?.();
       try {
         await clearValue.mutateAsync({ key, identity: DEVICE_SCOPE });
       } catch (error) {

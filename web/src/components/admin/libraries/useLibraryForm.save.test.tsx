@@ -10,22 +10,7 @@ vi.mock("@/hooks/queries/admin/libraries", () => ({
   useUpdateLibrary: () => ({ mutate, isPending: false }),
   useSetLibraryProviders: () => ({ mutate: vi.fn(), isPending: false }),
   useLibraryProviders: () => ({ data: { levels: {} } }),
-  useLibraryProviderDefaults: () => ({
-    data: {
-      levels: {
-        series: [
-          {
-            plugin_installation_id: 5,
-            provider_slug: "league",
-            capability_id: "league",
-            enabled: false,
-            priority: 0,
-          },
-        ],
-      },
-    },
-    isLoading: false,
-  }),
+  useLibraryProviderDefaults: () => ({ data: { levels: {} }, isLoading: false }),
 }));
 
 beforeEach(() => mutate.mockClear());
@@ -48,23 +33,6 @@ function fillNew(form: LibraryForm, name = "Library") {
 }
 
 describe("saving library processing settings", () => {
-  it("sends an edited provider chain with creation so the first scan uses it", () => {
-    const { result } = renderHook(() => useLibraryForm({ library: null }));
-    act(() => {
-      fillNew(result.current);
-      result.current.handleTypeChange("series");
-    });
-    act(() => result.current.toggleLevelProvider("series", 0));
-    act(() => {
-      result.current.submit();
-    });
-    expect(mutate.mock.calls[0]![0]).toMatchObject({
-      providers: {
-        levels: { series: [{ plugin_installation_id: 5, capability_id: "league", enabled: true }] },
-      },
-    });
-  });
-
   it.each([
     ["series", true],
     ["mixed", true],

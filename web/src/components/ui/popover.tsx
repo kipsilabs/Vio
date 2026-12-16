@@ -2,7 +2,6 @@ import * as React from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
-import { DialogPortalsSuspended } from "./portal-container-context";
 
 function Popover({ ...props }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />;
@@ -22,7 +21,6 @@ function PopoverContent({
   align = "start",
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
-  if (React.useContext(DialogPortalsSuspended)) return null;
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content

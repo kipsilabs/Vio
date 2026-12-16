@@ -1,14 +1,11 @@
 import { ChevronRight } from "lucide-react";
 
-import type { ItemDetail } from "@/api/types";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { useT } from "@/i18n";
 
-export interface BreadcrumbSegment {
+interface BreadcrumbSegment {
   label: string;
   href?: string;
-  /** The type of the item `href` opens, so warming it includes that type's view. */
-  itemType?: ItemDetail["type"];
 }
 
 interface DetailBreadcrumbProps {
@@ -32,7 +29,6 @@ export default function DetailBreadcrumb({ segments }: DetailBreadcrumbProps) {
                 // read as going up rather than as another descent.
                 <ViewTransitionLink
                   to={segment.href}
-                  itemType={segment.itemType}
                   up
                   dir="auto"
                   className="bidi-text text-muted-foreground hover:text-foreground text-[0.8125rem] transition-colors"

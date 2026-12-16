@@ -244,10 +244,10 @@ function TextModelTile({
   reasoningLevels,
   reasoningAttention,
   serviceTier,
-  savedServiceTier,
   serviceTiers,
   serviceTierDirty,
   chatGPTSupported,
+  showChatGPTRow,
   chatModel,
   ready,
   canTest,
@@ -275,11 +275,10 @@ function TextModelTile({
    */
   reasoningAttention: boolean;
   serviceTier: string;
-  /** The saved tier, which a kept row always offers so the edit can be undone. */
-  savedServiceTier: string;
   serviceTiers: string[];
   serviceTierDirty: boolean;
   chatGPTSupported: boolean;
+  showChatGPTRow: boolean;
   chatModel: string;
   ready: boolean;
   canTest: boolean;
@@ -309,22 +308,6 @@ function TextModelTile({
   const provider = providers.find((candidate) => candidate.id === providerID);
   const selected = chatGPT ? CHATGPT_PROVIDER : providerID;
   const supportsServiceTier = !chatGPT && provider?.type === "openai" && serviceTiers.length > 0;
-  // A tier picked before switching to a provider or plan without tiers stays
-  // in view, marked as changed, so Save never writes a value the admin can't
-  // see.
-  const serviceTierKept = !supportsServiceTier && serviceTierDirty;
-  const showServiceTier = supportsServiceTier || serviceTierKept;
-  // A kept tier may not be one the current model lists, and the list is empty
-  // while capabilities load or after they fail; Default and the saved tier are
-  // always offered so the kept edit can still be set back.
-  const tierOptions = [
-    ...new Set([
-      "default",
-      ...serviceTiers,
-      savedServiceTier || "default",
-      serviceTier || "default",
-    ]),
-  ];
 
   return (
     <ProviderTile
@@ -366,7 +349,7 @@ function TextModelTile({
         }
         options={[
           { value: NO_PROVIDER, label: t("web.admin.settings.ai.provider.none") },
-          ...(chatGPTSupported || chatGPT
+          ...(showChatGPTRow
             ? [
                 {
                   value: CHATGPT_PROVIDER,
@@ -397,8 +380,8 @@ function TextModelTile({
       )}
       <AdvancedSection
         id="ai.text-model"
-        count={showServiceTier ? 2 : 1}
-        forceOpen={reasoningAttention || serviceTierDirty}
+        count={supportsServiceTier ? 2 : 1}
+        forceOpen={reasoningAttention || (supportsServiceTier && serviceTierDirty)}
       >
         <SettingField
           label={t("web.admin.settings.ai.text.reasoningLevel")}
@@ -429,15 +412,14 @@ function TextModelTile({
               : []),
           ]}
         />
-        {showServiceTier && (
+        {supportsServiceTier && (
           <SettingField
             label={t("web.admin.settings.ai.text.serviceTier")}
-            dirty={serviceTierKept}
             type="select"
             value={serviceTier || "default"}
             description={t("web.admin.settings.ai.text.serviceTierDescription")}
             onChange={(next) => onChange("ai.service_tier", next === "default" ? "" : next)}
-            options={tierOptions.map((tier) => ({
+            options={serviceTiers.map((tier) => ({
               value: tier,
               label: t("web.admin.settings.ai.text.serviceTierOption", { tier }),
             }))}
@@ -671,38 +653,25 @@ export default function AISettings() {
       !account.needs_login &&
       (account.connected || account.usage_limited === true),
   );
+  // Like the stored providers, the plan is listed only once it is set up: it
+  // serves text, or an account still holds its sign-in. Otherwise it is
+  // offered under Add provider. Signing out keeps the account in the status
+  // list as needing login, so needs_login accounts don't count.
+  const signedInAccounts = (connection.data?.accounts ?? []).filter(
+    (account) => !account.needs_login,
+  );
+  const listedAccount =
+    authMode === "chatgpt"
+      ? authenticatedAccount
+      : (signedInAccounts.find(
+          (account) => account.client_id === connection.data?.active_client_id,
+        ) ?? signedInAccounts[0]);
+  const showChatGPTRow = authMode === "chatgpt" || (chatGPTSupported && !!listedAccount);
   const chatGPTModels = useChatGPTModels(
     authenticatedAccount?.client_id ?? "",
     authMode === "chatgpt" && !!authenticatedAccount,
   );
-  // Without loaded settings every field would show an empty or built-in
-  // value, so show the error instead of a form. A failed re-read after a
-  // successful load keeps the form and its drafts. The provider list counts
-  // too: without it every saved provider would read as removed and every
-  // feature as needing a model.
-  const settingsFailed = form.loadError && !form.loaded;
-  const providersFailed = providerList.isError && !providerList.data;
-  if (settingsFailed || providersFailed) {
-    return (
-      <div className="space-y-4">
-        <SettingsPageHeader title={t("web.admin.settings.ai.page.title")} />
-        <p role="alert">{t("web.admin.settings.ai.page.loadError")}</p>
-        <Button
-          variant="outline"
-          onClick={() => {
-            if (settingsFailed) void form.retryLoad();
-            if (providersFailed) void providerList.refetch();
-          }}
-        >
-          {t("common.retry")}
-        </Button>
-      </div>
-    );
-  }
-
-  // isPending also holds the skeleton while a query has not started (no
-  // profile yet) or is paused offline, when isLoading is false.
-  if (form.isPending || providerList.isPending) {
+  if (form.isLoading || providerList.isLoading) {
     return (
       <div
         className="max-w-5xl space-y-6"
@@ -722,21 +691,6 @@ export default function AISettings() {
 
   const providers = providerList.data?.providers ?? [];
   const providerTypes = providerList.data?.types ?? [];
-  // Like the stored providers, the plan is listed only once it is set up: it
-  // serves text, or an account still holds its sign-in. Otherwise it is
-  // offered under Add provider. Signing out keeps the account in the status
-  // list as needing login, so needs_login accounts don't count. While the plan
-  // isn't serving text, the row names that account, the active one first.
-  const signedInAccounts = (connection.data?.accounts ?? []).filter(
-    (account) => !account.needs_login,
-  );
-  const listedAccount =
-    authMode === "chatgpt"
-      ? authenticatedAccount
-      : (signedInAccounts.find(
-          (account) => account.client_id === connection.data?.active_client_id,
-        ) ?? signedInAccounts[0]);
-  const showChatGPTRow = authMode === "chatgpt" || (chatGPTSupported && !!listedAccount);
   const chatModel = currentModel;
   const textProviderID = value("ai.text_provider_id");
   const speechProviderID = value("ai.speech_provider_id");
@@ -784,13 +738,11 @@ export default function AISettings() {
   }
 
   // The ChatGPT plan is chosen by authentication mode; any other choice is an
-  // API-key provider. The saved provider id is kept while the plan serves
-  // text, so switching back restores it; a staged one is taken back, since the
-  // provider select no longer shows it.
+  // API-key provider. The provider id is kept while the plan serves text, so
+  // switching back restores it.
   function selectTextProvider(next: string) {
     if (next === CHATGPT_PROVIDER) {
       setValue("ai.auth_mode", "chatgpt");
-      form.resetValue("ai.text_provider_id");
       return;
     }
     setValue("ai.auth_mode", "api_key");
@@ -941,9 +893,9 @@ export default function AISettings() {
               types={providerTypes}
               onChooseChatGPT={chatGPTSupported ? openChatGPTSetup : undefined}
               leading={
-                showChatGPTRow ? (
+                chatGPTSupported || authMode === "chatgpt" ? (
                   <ChatGPTProviderRow
-                    email={listedAccount?.email}
+                    email={authenticatedAccount?.email}
                     inUse={authMode === "chatgpt"}
                     onManage={openChatGPTSetup}
                   />
@@ -965,10 +917,10 @@ export default function AISettings() {
               reasoningLevels={capabilities.data?.reasoning_levels ?? []}
               reasoningAttention={form.isDirty("ai.reasoning_effort") || reasoningUnsupported}
               serviceTier={value("ai.service_tier")}
-              savedServiceTier={form.getPersistedValue("ai.service_tier")}
               serviceTiers={capabilities.data?.openai_service_tiers ?? []}
               serviceTierDirty={form.isDirty("ai.service_tier")}
               chatGPTSupported={chatGPTSupported}
+              showChatGPTRow={showChatGPTRow}
               chatModel={chatModel}
               ready={textReady}
               canTest={textCanTest}

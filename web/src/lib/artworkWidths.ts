@@ -121,8 +121,6 @@ export function artworkWidthQuery(
  * - `episodes`: a season's episode cards.
  * - `upNext`: the player's Up Next still.
  * - `onDeck`: the player's On Deck cards below Up Next.
- * - `searchThumb`: the small poster thumbnails in search results and compact
- *   lists, about 40px wide.
  */
 export type ArtworkSurface =
   | "row"
@@ -133,8 +131,7 @@ export type ArtworkSurface =
   | "seasons"
   | "episodes"
   | "upNext"
-  | "onDeck"
-  | "searchThumb";
+  | "onDeck";
 
 export interface ArtworkViewport {
   width: number;
@@ -254,8 +251,6 @@ export function surfaceWidths(
       const card = onDeckCardWidth(vw);
       return { backdrop: card, poster: card };
     }
-    case "searchThumb":
-      return { poster: 40 };
   }
 }
 

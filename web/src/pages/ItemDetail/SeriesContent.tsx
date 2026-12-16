@@ -1,7 +1,6 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import type { ItemDetail } from "@/api/types";
-import { buildFieldFilterHref } from "@/pages/catalogSearchParams";
 import { useStartShuffle } from "@/hooks/queries/shuffles";
 import { useRefreshItemMetadata } from "@/hooks/queries/items";
 import { useSimilarItems } from "@/hooks/queries/recommendations";
@@ -12,15 +11,17 @@ import { useAuth } from "@/hooks/useAuth";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useMissingSeasonsRequestable } from "@/hooks/useCanRequest";
+import { RequestSeasonsDialog } from "@/components/RequestSeasonsDialog";
 import CastCarousel from "@/components/CastCarousel";
 import { buildCrewGroups } from "@/components/castCrewGroups";
-import EpisodeOrderSummary from "@/components/EpisodeOrderSummary";
+import EditMetadataDialog from "@/components/EditMetadataDialog";
+import MatchItemDialog from "@/components/MatchItemDialog";
+import SplitItemDialog from "@/components/SplitItemDialog";
 import PageBack from "@/components/PageBack";
 import RecommendationGrid from "@/components/RecommendationGrid";
-import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import DetailHero from "./DetailHero";
 import DetailLayout, { DetailSection } from "./DetailLayout";
-import { useSeriesDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
+import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import SeasonCarousel from "./SeasonCarousel";
 import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
@@ -28,6 +29,7 @@ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import ExtrasSection from "./components/ExtrasSection";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
 import MediaUserActionBar from "./components/MediaUserActionBar";
@@ -39,17 +41,6 @@ import { cn } from "@/lib/utils";
 import { hasMachineTranslation } from "./components/machineTranslation";
 import EpisodesTranslationAction from "./components/EpisodesTranslationAction";
 import { useT } from "@/i18n";
-import { useOpenedOnce } from "@/hooks/useOpenedOnce";
-import { ItemMetadataDialogLoader } from "@/components/admin/libraries/metadata/ItemMetadataDialogLoader";
-
-const EpisodeOrderDialog = lazy(() => import("@/components/EpisodeOrderDialog"));
-const MatchItemDialog = lazy(() => import("@/components/MatchItemDialog"));
-const SplitItemDialog = lazy(() => import("@/components/SplitItemDialog"));
-const RequestSeasonsDialog = lazy(() =>
-  import("@/components/RequestSeasonsDialog").then((module) => ({
-    default: module.RequestSeasonsDialog,
-  })),
-);
 
 /** Series lead with their creators; one without Creator credits keeps showing its directors. */
 const SERIES_LEAD_JOBS = ["Creator", "Director"] as const;
@@ -96,21 +87,10 @@ export default function SeriesContent({
   const [editOpen, setEditOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
-  const [orderOpen, setOrderOpen] = useState(false);
   const [requestSeasonsOpen, setRequestSeasonsOpen] = useState(false);
-  // Lazy dialogs mount on first open and stay mounted (see useOpenedOnce).
-  const matchMounted = useOpenedOnce(matchOpen);
-  const splitMounted = useOpenedOnce(splitOpen);
-  const orderMounted = useOpenedOnce(orderOpen);
-  const requestSeasonsMounted = useOpenedOnce(requestSeasonsOpen);
   const tmdbID = Number(item.tmdb_id) || 0;
   const canRequestSeasons = useMissingSeasonsRequestable(Boolean(currentProfile?.id) && tmdbID > 0);
-  const {
-    data: seasonsData,
-    isLoading: seasonsLoading,
-    isPending: seasonsPending,
-    isFetching: seasonsFetching,
-  } = useSeasons(item.content_id, libraryId);
+  const { data: seasonsData, isLoading: seasonsLoading } = useSeasons(item.content_id, libraryId);
   const { data: similarData, isLoading: similarLoading } = useSimilarItems(item.content_id);
   const seasons = useMemo(() => seasonsData?.seasons ?? [], [seasonsData?.seasons]);
   const crewGroups = useMemo(() => buildCrewGroups(item.crew ?? [], "Creator"), [item.crew]);
@@ -158,12 +138,29 @@ export default function SeriesContent({
       }
     : undefined;
 
-  const watchTogether = useSeriesDetailWatchTogether({
+  // The party's default episode is the one the play button starts. The server
+  // resolves each season's target with the same rule as the series target, so
+  // the season holding it is the one whose own target matches. Its episode
+  // list (shared with the grid on single-season shows) names the episode.
+  const nextUpSeason = item.play_content_id
+    ? seasons.find((season) => season.play_content_id === item.play_content_id)
+    : undefined;
+  const nextUpEpisode = useItemEpisodes(nextUpSeason?.content_id, libraryId).data?.episodes.find(
+    (episode) => episode.content_id === item.play_content_id,
+  );
+  const watchTogether = useDetailWatchTogether({
     item,
-    libraryId,
-    seasons,
-    seasonsPending,
-    seasonsFetching,
+    target: nextUpEpisode
+      ? {
+          content_id: nextUpEpisode.content_id,
+          title: nextUpEpisode.title,
+          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
+          poster_url: item.poster_url,
+          poster_thumbhash: item.poster_thumbhash,
+        }
+      : null,
+    seriesId: item.content_id,
+    initialSeasonNumber: nextUpSeason?.season_number,
   });
 
   return (
@@ -176,11 +173,6 @@ export default function SeriesContent({
             topNav={<PageBack />}
             context={t("web.detail.hero.typeSeries")}
             studioLabel={firstNetwork}
-            studioHref={
-              firstNetwork
-                ? buildFieldFilterHref("network", firstNetwork, { libraryId, mediaType: "series" })
-                : undefined
-            }
             backdropUrl={item.backdrop_url}
             backdropThumbhash={item.backdrop_thumbhash}
             posterUrl={item.poster_url}
@@ -219,7 +211,6 @@ export default function SeriesContent({
                 compactMobile
                 item={item}
                 contentId={item.content_id}
-                reportKind="series"
                 watchTogether={watchTogether.menu}
                 playHref={primaryAction.href}
                 playLabel={primaryAction.label}
@@ -227,7 +218,7 @@ export default function SeriesContent({
                   canCurateMetadata
                     ? (mode) =>
                         refreshMetadataMutation.mutate({
-                          item: scopedItem,
+                          item,
                           mode,
                           onReplaced: followReplacedItem,
                         })
@@ -240,7 +231,6 @@ export default function SeriesContent({
                 onEditMetadata={canCurateMetadata ? () => setEditOpen(true) : undefined}
                 onMatchItem={canCurateMetadata ? () => setMatchOpen(true) : undefined}
                 onSplitItem={canCurateMetadata ? () => setSplitOpen(true) : undefined}
-                onArrangeSeries={canCurateMetadata ? () => setOrderOpen(true) : undefined}
                 onRequestSeasons={canRequestSeasons ? () => setRequestSeasonsOpen(true) : undefined}
                 onShuffle={
                   episodeCount > 1
@@ -250,15 +240,13 @@ export default function SeriesContent({
               />
             }
           />
-          {canRequestSeasons && requestSeasonsMounted ? (
-            <Suspense fallback={null}>
-              <RequestSeasonsDialog
-                open={requestSeasonsOpen}
-                onOpenChange={setRequestSeasonsOpen}
-                tmdbID={tmdbID}
-                title={title}
-              />
-            </Suspense>
+          {canRequestSeasons ? (
+            <RequestSeasonsDialog
+              open={requestSeasonsOpen}
+              onOpenChange={setRequestSeasonsOpen}
+              tmdbID={tmdbID}
+              title={title}
+            />
           ) : null}
 
           {(seasonsLoading || seasons.length > 0) && (
@@ -296,19 +284,10 @@ export default function SeriesContent({
                     isLoading={singleSeasonEpisodesQuery.isLoading}
                     episodeLinkState={singleSeasonEpisodeLinkState}
                     libraryId={libraryId}
-                    episodeLabels={item.episode_labels}
                   />
                 </section>
               ) : (
                 <SeasonCarousel seasons={seasons} libraryId={libraryId} />
-              )}
-              {canCurateMetadata && !seasonsLoading && (
-                <div className="mt-4">
-                  <EpisodeOrderSummary
-                    contentId={item.content_id}
-                    onChange={() => setOrderOpen(true)}
-                  />
-                </div>
               )}
             </div>
           )}
@@ -316,43 +295,25 @@ export default function SeriesContent({
       }
       overlays={
         <>
-          {canCurateMetadata && editOpen && (
-            <ItemMetadataDialogLoader
-              libraryId={libraryId}
-              item={item}
-              onClose={() => setEditOpen(false)}
+          {canCurateMetadata && (
+            <EditMetadataDialog item={item} open={editOpen} onOpenChange={setEditOpen} />
+          )}
+          {canCurateMetadata && (
+            <MatchItemDialog
+              key={item.content_id}
+              item={scopedItem}
+              open={matchOpen}
+              onOpenChange={setMatchOpen}
+              onReplaced={followReplacedItem}
             />
           )}
-          {canCurateMetadata && matchMounted && (
-            <Suspense fallback={null}>
-              <MatchItemDialog
-                key={item.content_id}
-                item={scopedItem}
-                open={matchOpen}
-                onOpenChange={setMatchOpen}
-                onReplaced={followReplacedItem}
-              />
-            </Suspense>
-          )}
-          {canCurateMetadata && orderMounted && (
-            <Suspense fallback={null}>
-              <EpisodeOrderDialog
-                contentId={item.content_id}
-                title={title}
-                open={orderOpen}
-                onOpenChange={setOrderOpen}
-              />
-            </Suspense>
-          )}
-          {canCurateMetadata && splitMounted && (
-            <Suspense fallback={null}>
-              <SplitItemDialog
-                key={`split-${item.content_id}`}
-                item={scopedItem}
-                open={splitOpen}
-                onOpenChange={setSplitOpen}
-              />
-            </Suspense>
+          {canCurateMetadata && (
+            <SplitItemDialog
+              key={`split-${item.content_id}`}
+              item={scopedItem}
+              open={splitOpen}
+              onOpenChange={setSplitOpen}
+            />
           )}
           {watchTogether.sheet}
         </>
