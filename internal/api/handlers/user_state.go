@@ -88,23 +88,29 @@ func resolveItemUserStatesWithOptions(
 		}
 	}
 
+	// Series and season state comes from one rollup per kind, which gives
+	// each parent's episode counts; Played is every available episode watched.
+	// When the store has no rollup or the query fails, the completion path
+	// below runs as before.
+	var err error
+	seriesCounts, seasonCounts := loadEpisodeCountRollup(ctx, store, profileID, seriesIDs, seasonIDs)
+
 	// Series and season completion runs before the flag reads: when it falls
 	// back to listing episodes, their IDs join the played reads.
-	var err error
 	seriesEpisodes := map[string][]string{}
 	seasonEpisodes := map[string][]string{}
 	var seriesCompletion, seasonCompletion map[string]bool
 	if episodeRepo != nil {
-		if completionStore, ok := store.(userstore.EpisodeParentCompletionStore); ok {
+		if completionStore, ok := store.(userstore.EpisodeParentCompletionStore); ok && (seriesCounts == nil || seasonCounts == nil) {
 			// Keep the existing path for stores without SQL completion support,
 			// and preserve its degradation behavior if the optional query fails.
-			if len(seriesIDs) > 0 {
+			if len(seriesIDs) > 0 && seriesCounts == nil {
 				seriesCompletion, err = completionStore.SeriesCompletion(ctx, profileID, seriesIDs)
 				if err != nil {
 					seriesCompletion = nil
 				}
 			}
-			if len(seasonIDs) > 0 {
+			if len(seasonIDs) > 0 && seasonCounts == nil {
 				seasonCompletion, err = completionStore.SeasonCompletion(ctx, profileID, seasonIDs)
 				if err != nil {
 					seasonCompletion = nil
@@ -169,14 +175,22 @@ func resolveItemUserStatesWithOptions(
 		}
 		switch item.Type {
 		case "series":
-			state.Played = allEpisodesCompleted(seriesEpisodes[item.ContentID], flags.played)
-			if seriesCompletion != nil {
-				state.Played = seriesCompletion[item.ContentID]
+			if seriesCounts != nil {
+				state.Played = allAvailableEpisodesWatched(seriesCounts[item.ContentID])
+			} else {
+				state.Played = allEpisodesCompleted(seriesEpisodes[item.ContentID], flags.played)
+				if seriesCompletion != nil {
+					state.Played = seriesCompletion[item.ContentID]
+				}
 			}
 		case "season":
-			state.Played = allEpisodesCompleted(seasonEpisodes[item.ContentID], flags.played)
-			if seasonCompletion != nil {
-				state.Played = seasonCompletion[item.ContentID]
+			if seasonCounts != nil {
+				state.Played = allAvailableEpisodesWatched(seasonCounts[item.ContentID])
+			} else {
+				state.Played = allEpisodesCompleted(seasonEpisodes[item.ContentID], flags.played)
+				if seasonCompletion != nil {
+					state.Played = seasonCompletion[item.ContentID]
+				}
 			}
 		case "ebook":
 			state.Played = ebookProgressMap[item.ContentID].Progress >= models.EbookFinishedProgressThreshold
@@ -186,8 +200,81 @@ func resolveItemUserStatesWithOptions(
 		result[item.ContentID] = state
 	}
 
-	attachEpisodeCounts(ctx, store, profileID, result, seriesIDs, seasonIDs)
+	applyLoadedEpisodeCounts(result, seriesCounts, seasonCounts, seriesIDs, seasonIDs)
+	var missingSeries, missingSeasons []string
+	if seriesCounts == nil {
+		missingSeries = seriesIDs
+	}
+	if seasonCounts == nil {
+		missingSeasons = seasonIDs
+	}
+	attachEpisodeCounts(ctx, store, profileID, result, missingSeries, missingSeasons)
 	return result, nil
+}
+
+// allAvailableEpisodesWatched reports a parent played when it has at least one
+// available episode and every one of them is watched. The rollup counts only
+// available episodes, so a parent whose files are all gone is not played.
+func allAvailableEpisodesWatched(counts userstore.SeriesWatchCounts) bool {
+	return counts.TotalEpisodes > 0 && counts.WatchedCount >= counts.TotalEpisodes
+}
+
+// applyLoadedEpisodeCounts publishes the counts a loaded rollup already
+// returned, so the page does not query them again. Played parents show no
+// counts, as before.
+func applyLoadedEpisodeCounts(result map[string]*itemUserStateResponse, seriesCounts, seasonCounts map[string]userstore.SeriesWatchCounts, seriesIDs, seasonIDs []string) {
+	apply := func(ids []string, counts map[string]userstore.SeriesWatchCounts) {
+		if counts == nil {
+			return
+		}
+		for _, id := range ids {
+			state := result[id]
+			if state == nil || state.Played {
+				continue
+			}
+			c := counts[id]
+			if c.TotalEpisodes == 0 || c.WatchedCount >= c.TotalEpisodes {
+				continue
+			}
+			watched, unplayed := c.WatchedCount, c.TotalEpisodes-c.WatchedCount
+			state.WatchedCount, state.UnplayedCount = &watched, &unplayed
+		}
+	}
+	apply(seriesIDs, seriesCounts)
+	apply(seasonIDs, seasonCounts)
+}
+
+// loadEpisodeCountRollup reads the profile's episode counts for a page of
+// series and seasons when the store has the rollup. A failed read returns nil
+// for that kind so the caller keeps the completion path; the page's other
+// state is still returned.
+func loadEpisodeCountRollup(
+	ctx context.Context,
+	store userstore.UserStore,
+	profileID string,
+	seriesIDs, seasonIDs []string,
+) (seriesCounts, seasonCounts map[string]userstore.SeriesWatchCounts) {
+	rollup, ok := store.(userstore.SeriesEpisodeRollupStore)
+	if !ok {
+		return nil, nil
+	}
+	if len(seriesIDs) > 0 {
+		counts, err := rollup.SeriesEpisodeWatchCounts(ctx, profileID, seriesIDs)
+		if err != nil {
+			slog.WarnContext(ctx, "series episode counts failed", "component", "api", "error", err)
+		} else {
+			seriesCounts = counts
+		}
+	}
+	if len(seasonIDs) > 0 {
+		counts, err := rollup.SeasonEpisodeWatchCounts(ctx, profileID, seasonIDs)
+		if err != nil {
+			slog.WarnContext(ctx, "season episode counts failed", "component", "api", "error", err)
+		} else {
+			seasonCounts = counts
+		}
+	}
+	return seriesCounts, seasonCounts
 }
 
 // itemUserFlagReads holds a profile's list memberships for a page of items and

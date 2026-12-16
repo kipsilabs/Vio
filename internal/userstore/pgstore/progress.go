@@ -1294,9 +1294,7 @@ func (s *PostgresUserStore) SeriesEpisodeWatchCounts(ctx context.Context, profil
 		  AND e.series_id = $3
 		GROUP BY e.series_id`, profileID, seriesIDs[0])
 	}
-	return queryEpisodeWatchCounts[string](ctx, s, `SELECT e.series_id,`+episodeWatchCountsSQL+`
-		  AND e.series_id = ANY($3::text[])
-		GROUP BY e.series_id`, profileID, seriesIDs)
+	return s.querySeriesWatchCounts(ctx, profileID, seriesIDs)
 }
 
 // SeriesLatestViewedAt is SeriesEpisodeRollupStore's date viewed rollup. A
