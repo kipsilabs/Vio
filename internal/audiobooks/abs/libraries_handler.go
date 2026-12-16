@@ -51,7 +51,7 @@ func (h *Handler) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	for _, lib := range libs {
 		out = append(out, audiobookLibraryMap(lib))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"libraries": out})
+	writeJSONTagged(w, r, map[string]any{"libraries": out})
 }
 
 // handleLibraryDetail — GET /abs/api/libraries/{libraryId}
@@ -67,7 +67,7 @@ func (h *Handler) handleLibraryDetail(w http.ResponseWriter, r *http.Request) {
 	// library }. Returning the wrapped shape unconditionally breaks clients
 	// that read library fields off the top level.
 	if !includeHas(r.URL.Query().Get("include"), "filterdata") {
-		writeJSON(w, http.StatusOK, library)
+		writeJSONTagged(w, r, library)
 		return
 	}
 	// numUserPlaylists drives the bottom-nav "Playlists" tab visibility on the
@@ -195,7 +195,7 @@ func (h *Handler) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 		results = pageSlice
 	}
 
-	writeJSON(w, http.StatusOK, pagedEnvelope(results, total, limit, page, sortBy, sortDesc, filterBy, minified, include))
+	writeSortedJSON(w, r, sortBy, pagedEnvelope(results, total, limit, page, sortBy, sortDesc, filterBy, minified, include))
 }
 
 // ---------------------------------------------------------------------------
