@@ -227,3 +227,69 @@ func TestPostgresSeriesLatestViewedAtDB(t *testing.T) {
 		t.Fatalf("SeriesLatestViewedAt = %v, want %v", got, want)
 	}
 }
+
+// A page of series reads progress by each series' key range. The range holds
+// anchored episode IDs, every other episode of the series is read by key, and
+// a hidden row is dropped. Counts must match the per-episode rollup.
+func TestSeriesWatchCountsReadsProgressByKeyRangeDB(t *testing.T) {
+	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("SILO_TEST_DATABASE_URL is not set")
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One connection keeps the temporary tables below in scope.
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(t.Context(), `
+		CREATE TEMP TABLE episodes (content_id text PRIMARY KEY, series_id text, season_number integer, episode_number integer);
+		CREATE INDEX ON episodes (series_id, season_number, episode_number);
+		CREATE TEMP TABLE episode_libraries (episode_id text, media_folder_id integer, PRIMARY KEY (episode_id, media_folder_id));
+		CREATE TEMP TABLE user_watch_progress (user_id integer, profile_id text, media_item_id text,
+			position_seconds double precision, completed boolean, updated_at timestamptz,
+			PRIMARY KEY (user_id, profile_id, media_item_id));
+		CREATE TEMP TABLE user_history_hidden_items (user_id integer, profile_id text, media_item_id text,
+			hidden_before timestamptz, PRIMARY KEY (user_id, profile_id, media_item_id));
+		CREATE TEMP TABLE user_watch_history (user_id integer, profile_id text, media_item_id text, completed boolean, watched_at timestamptz);
+		CREATE INDEX ON user_watch_history (user_id, profile_id, media_item_id, watched_at DESC) WHERE completed;
+		-- series-1 anchors episode IDs as episode-1-*, so two of its episodes sit
+		-- in the key range and one generated ID does not.
+		INSERT INTO episodes VALUES
+			('episode-1-1', 'series-1', 1, 1),
+			('episode-1-2', 'series-1', 1, 2),
+			('local-stray', 'series-1', 1, 3),
+			('episode-2-1', 'series-2', 1, 1);
+		INSERT INTO episode_libraries SELECT content_id, 1 FROM episodes;
+		INSERT INTO user_watch_progress VALUES
+			(1, 'p', 'episode-1-1', 0, TRUE, now() - interval '3 hours'),
+			(1, 'p', 'local-stray', 30, FALSE, now() - interval '2 hours'),
+			(1, 'p', 'episode-2-1', 0, TRUE, now() - interval '3 hours');
+		INSERT INTO user_watch_history VALUES
+			(1, 'p', 'episode-1-2', TRUE, now() - interval '1 hour'),
+			(1, 'p', 'episode-2-1', TRUE, now() - interval '1 hour');
+		-- The stray episode's progress is hidden, so it counts as unwatched
+		-- and not in progress.
+		INSERT INTO user_history_hidden_items VALUES (1, 'p', 'local-stray', now() - interval '1 hour');
+		ANALYZE episodes; ANALYZE episode_libraries; ANALYZE user_watch_progress;
+		ANALYZE user_history_hidden_items; ANALYZE user_watch_history;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := newStore(pool, 1).SeriesEpisodeWatchCounts(t.Context(), "p", []string{"series-1", "series-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]userstore.SeriesWatchCounts{
+		"series-1": {TotalEpisodes: 3, WatchedCount: 2},
+		"series-2": {TotalEpisodes: 1, WatchedCount: 1},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("counts = %+v, want %+v", got, want)
+	}
+}
