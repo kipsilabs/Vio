@@ -1395,6 +1395,30 @@ func browseFilterPrefix(whereClause string) string {
 	return whereClause
 }
 
+// facetPlanArgs runs catalog facet queries without server-side named prepared
+// statements so PostgreSQL plans each execution for its bound values (media
+// type, library list, person kind, content ID allowlist) instead of switching
+// to a generic plan after five executions. When the pool uses cached statements
+// it selects QueryExecModeCacheDescribe (or QueryExecModeDescribeExec if the
+// description cache is disabled); pools already configured with an unnamed or
+// simple execution mode keep their configured mode.
+func facetPlanArgs(pool *pgxpool.Pool, args []any) []any {
+	if pool != nil {
+		if cfg := pool.Config(); cfg != nil && cfg.ConnConfig != nil {
+			switch cfg.ConnConfig.DefaultQueryExecMode {
+			case 0, pgx.QueryExecModeCacheStatement:
+				if cfg.ConnConfig.DescriptionCacheCapacity <= 0 {
+					return append([]any{pgx.QueryExecModeDescribeExec}, args...)
+				}
+				return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+			default:
+				return args
+			}
+		}
+	}
+	return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+}
+
 func queryDistinctStrings(ctx context.Context, pool *pgxpool.Pool, query string, args []any) ([]string, error) {
 	rows, err := pool.Query(ctx, query, database.PlanPerRunArgs(pool, args)...)
 	if err != nil {

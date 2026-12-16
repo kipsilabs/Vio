@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/Silo-Server/silo-server/internal/database"
 	"github.com/Silo-Server/silo-server/internal/idgen"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -1644,51 +1643,27 @@ func (r *PersonRepository) ClaimRefreshCandidates(ctx context.Context, limit int
 		name string
 		// pick selects id and a sort key (lower sorts first) for up to $1 rows.
 		pick string
-		// newestFirst breaks sort key ties by descending id instead of
-		// ascending.
-		newestFirst bool
-		args        func(remaining int) []any
+		args func(remaining int) []any
 	}{
 		{
-			name:        "never looked up",
-			newestFirst: true,
+			name: "never looked up",
 			pick: `
-				-- Prominence first within a bounded window of the newest
-				-- never-attempted people (indexed by idx_people_refresh_never_attempted):
-				-- directors, then actors by billing order, then other crew and
-				-- guest stars, then people with no credit on file. Bounding the
-				-- window keeps claims O(limit) on large catalogs instead of
-				-- probing item_people for every person in the table.
-				WITH window_candidates AS (
-					SELECT id
-					FROM people
-					WHERE metadata_refresh_attempted_at IS NULL
-						-- A claim not yet looked up has a due time and comes back
-						-- through the next step once its lease runs out.
-						AND metadata_refresh_due_at IS NULL
-						AND (tmdb_id <> '' OR imdb_id <> '' OR tvdb_id <> '')
-						AND (
-							COALESCE(bio, '') = ''
-							OR COALESCE(photo_path, '') = ''
-							OR birth_date IS NULL
-							OR updated_at < $3
-						)
-					ORDER BY id DESC
-					LIMIT GREATEST($1 * 25, 250)
-				)
-				SELECT p.id,
-					COALESCE((
-						SELECT MIN(CASE ip.kind WHEN 2 THEN 0 WHEN 1 THEN LEAST(GREATEST(ip.sort_order, 0), 97) + 1 ELSE 99 END)
-						FROM item_people ip
-						WHERE ip.person_id = p.id
-					), 100)::double precision AS sort_key
-				FROM people p
-				JOIN window_candidates wc ON wc.id = p.id
-				WHERE p.metadata_refresh_attempted_at IS NULL
-					AND p.metadata_refresh_due_at IS NULL
-				ORDER BY sort_key, p.id DESC
+				SELECT id, -id::double precision AS sort_key
+				FROM people
+				WHERE metadata_refresh_attempted_at IS NULL
+					-- A claim not yet looked up has a due time and comes back
+					-- through the next step once its lease runs out.
+					AND metadata_refresh_due_at IS NULL
+					AND (tmdb_id <> '' OR imdb_id <> '' OR tvdb_id <> '')
+					AND (
+						COALESCE(bio, '') = ''
+						OR COALESCE(photo_path, '') = ''
+						OR birth_date IS NULL
+						OR updated_at < $3
+					)
+				ORDER BY id DESC
 				LIMIT $1
-				FOR UPDATE OF p SKIP LOCKED`,
+				FOR UPDATE SKIP LOCKED`,
 			args: func(remaining int) []any {
 				return []any{remaining, PersonRefreshAttemptLease.Seconds(), time.Now().Add(-PersonMetadataStaleAfter)}
 			},
@@ -1763,9 +1738,6 @@ func (r *PersonRepository) ClaimRefreshCandidates(ctx context.Context, limit int
 		slices.SortFunc(batch, func(a, b claimed) int {
 			if c := cmp.Compare(a.sortKey, b.sortKey); c != 0 {
 				return c
-			}
-			if step.newestFirst {
-				return cmp.Compare(b.id, a.id)
 			}
 			return cmp.Compare(a.id, b.id)
 		})
@@ -1987,10 +1959,11 @@ func (r *PersonRepository) SearchVisibleWithOptions(ctx context.Context, opts Pe
 		// a space does. A search inside one item checks only its few
 		// credits, so it keeps matching anywhere.
 		personConditions = append(personConditions, fmt.Sprintf("(p.name ILIKE $%d OR p.name ILIKE $%d)", argIdx, argIdx+1))
-		args = append(args, opts.Term+"%", "% "+opts.Term+"%")
+		term := escapeLikeLiteral(opts.Term)
+		args = append(args, term+"%", "% "+term+"%")
 		argIdx += 2
 	case opts.Term != "":
-		addName("p.name ILIKE '%%' || $%d || '%%'", opts.Term)
+		addName("p.name ILIKE '%%' || $%d || '%%'", escapeLikeLiteral(opts.Term))
 	}
 	if opts.NameStartsWith != "" {
 		addName("LOWER(p.name) LIKE $%d ESCAPE '\\'", likePrefixPattern(opts.NameStartsWith))
@@ -2009,7 +1982,7 @@ func (r *PersonRepository) SearchVisibleWithOptions(ctx context.Context, opts Pe
 		if opts.Term == "" {
 			return args
 		}
-		return database.PlanPerRunArgs(r.pool, args)
+		return facetPlanArgs(r.pool, args)
 	}
 	var total int
 	if opts.IncludeTotal && !searchPage {

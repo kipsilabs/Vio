@@ -50,6 +50,11 @@ for a single item does not take the lock.
    `03 - OP`, `3–OP` and `3. OP` all count as `OP`. The tags `OP` and `ED`
    must be uppercase.
 
+   Intro and credits detection trim each title, read typographic dashes as
+   hyphens and strip a leading chapter number and its separator. For example,
+   `03 - OP`, `3–OP` and `3. OP` all count as `OP`. The tags `OP` and `ED`
+   must be uppercase.
+
    A title is intro-like when it holds the word `Intro` or `Introduction`,
    is `OP` in upper case after any chapter number, alone or followed by a
    number or by a space, colon or hyphen and more text (`OP`, `OP2`,
