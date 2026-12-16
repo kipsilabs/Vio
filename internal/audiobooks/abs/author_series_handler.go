@@ -33,7 +33,7 @@ func (h *Handler) handleAuthorDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
-	writeJSON(w, http.StatusOK, authorToABS(author, lib, h.absBaseURL(r)))
+	writeJSONTagged(w, r, authorToABS(author, lib, h.absBaseURL(r)))
 }
 
 func (h *Handler) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +74,7 @@ func (h *Handler) writeSeriesDetail(w http.ResponseWriter, r *http.Request, idRa
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
-	writeJSON(w, http.StatusOK, seriesToABS(series, lib, h.absBaseURL(r)))
+	writeJSONTagged(w, r, seriesToABS(series, lib, h.absBaseURL(r)))
 }
 
 // authorObjectABS builds the real ABS Author.toOldJSON(+numBooks) shape

@@ -70,7 +70,7 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 	baseURL := h.absBaseURL(r)
 	result := siloItemToLibraryItemDetail(item, files, lib, baseURL)
 	if !includeHas(r.URL.Query().Get("include"), "progress") {
-		writeJSON(w, http.StatusOK, result)
+		writeJSONTagged(w, r, result)
 		return
 	}
 	// Real ABS LibraryItemController.findOne sets userMediaProgress to the
@@ -86,7 +86,7 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 			progress = progressRowToABS(*p)
 		}
 	}
-	writeJSON(w, http.StatusOK, libraryItemWithProgress{LibraryItem: result, UserMediaProgress: progress})
+	writeJSONTagged(w, r, libraryItemWithProgress{LibraryItem: result, UserMediaProgress: progress})
 }
 
 // libraryItemWithProgress is the item detail with include=progress.
