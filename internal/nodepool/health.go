@@ -17,13 +17,19 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Silo-Server/silo-server/internal/netaccess"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 )
 
 // healthResponse is the JSON response from a node's /health endpoint.
 type healthResponse struct {
 	Status     string `json:"status"`
 	ActiveJobs int    `json:"active_jobs"`
-	EgressKbps int    `json:"egress_kbps"`
+	// ActiveJobsByKind breaks ActiveJobs down by JobKind. It is stored with
+	// the resource sample (see marshalLastStats), so every API server's
+	// planner reads it from the node row without a column of its own. A node
+	// that predates job kinds omits it.
+	ActiveJobsByKind json.RawMessage `json:"active_jobs_by_kind"`
+	EgressKbps       int             `json:"egress_kbps"`
 	// CapabilitiesHash identifies the node's current hardware capability
 	// snapshot. A node that predates capability snapshots reports none, which
 	// is how the sweep tells "nothing changed" from "cannot say".
@@ -43,6 +49,10 @@ type healthResponse struct {
 	// Artifacts is the node's measurement of its prepared-download directory,
 	// carried opaquely like the sample; the downloads package reads it.
 	Artifacts json.RawMessage `json:"artifacts"`
+	// PathMappings is the node's last look at the folders its path mappings
+	// name (transcodenode.PathMappingsStatus), carried opaquely for Admin
+	// except for the fingerprint of the list it checked.
+	PathMappings json.RawMessage `json:"path_mappings"`
 	// NetworkAccess is the node's report about the network access provider
 	// plugins running beside it, keyed by provider slug. Unlike the sample it
 	// is decoded here, because stream URL selection routes on it: an overlay
@@ -94,8 +104,9 @@ const maxHealthResponseBytes = 256 << 10
 
 // maxLastStatsBytes bounds the resource blob that is persisted and served.
 //
-// Past this, the stats are dropped and the health verdict is kept: whether a
-// node is alive routes streams, while its dashboard numbers do not, and an
+// Past this, the stats are dropped and the health verdict and the job
+// breakdown are kept: whether a node is alive and how many jobs of each kind it
+// runs route streams, while its dashboard numbers do not, and an
 // oversized blob would otherwise be rewritten into a jsonb column every sweep
 // and echoed to every admin listing nodes.
 const maxLastStatsBytes = 32 << 10
@@ -124,7 +135,11 @@ type HealthReport struct {
 	EgressKbps       int
 	CapabilitiesHash string
 	LastStats        []byte
-	NetworkAccess    netaccess.NodeNetworkAccess
+	// PathMappingsFor is the node row's path mappings as the check read
+	// them, which LastStats's report of the mapped folders describes. The
+	// write keeps that report only while the row still holds them.
+	PathMappingsFor []nodesource.PathMapping
+	NetworkAccess   netaccess.NodeNetworkAccess
 	// DrainState comes from the status the node answered with. A node that did
 	// not answer, or predates draining, reports DrainStateNone.
 	DrainState DrainState
@@ -187,7 +202,7 @@ func checkNodeReport(ctx context.Context, n *Node) HealthReport {
 	if err != nil {
 		return unreachable
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		return unreachable
@@ -216,14 +231,15 @@ func checkNodeReport(ctx context.Context, n *Node) HealthReport {
 		EgressKbps:       hr.EgressKbps,
 		CapabilitiesHash: hr.CapabilitiesHash,
 		LastStats:        marshalLastStats(ctx, n, hr),
+		PathMappingsFor:  n.PathMappings,
 		NetworkAccess:    hr.NetworkAccess.Normalized(),
 		DrainState:       drainStateOfHealthStatus(hr.Status),
 	}
 	if n.Type == NodeTypeTranscode {
-		// Vio's nodes share auth.jwt_secret and predate the per-node key
-		// handshake, so a missing node_control_version is not a fault here.
-		// A node that reports a rejected key is still worth flagging.
-		if hr.KeyRejected {
+		switch {
+		case hr.NodeControlVersion < NodeControlVersion:
+			report.Healthy, report.Reason = false, UnhealthyNodeControlMissing
+		case hr.KeyRejected:
 			report.Healthy, report.Reason = false, UnhealthyKeyRejected
 		}
 	}
@@ -259,7 +275,9 @@ func marshalLastStats(ctx context.Context, n *Node, hr healthResponse) []byte {
 	sampledAt := trimJSONNull(hr.SampledAt)
 	build := trimJSONNull(hr.Build)
 	artifacts := trimJSONNull(hr.Artifacts)
-	if system == nil && gpu == nil && attribution == nil && build == nil && artifacts == nil {
+	jobsByKind := trimJSONNull(hr.ActiveJobsByKind)
+	pathMappings := reportedPathMappings(trimJSONNull(hr.PathMappings), n.PathMappings)
+	if system == nil && gpu == nil && attribution == nil && build == nil && artifacts == nil && jobsByKind == nil && pathMappings == nil {
 		return nil
 	}
 	payload := struct {
@@ -269,7 +287,11 @@ func marshalLastStats(ctx context.Context, n *Node, hr healthResponse) []byte {
 		SampledAt   json.RawMessage `json:"sampled_at,omitempty"`
 		Build       json.RawMessage `json:"build,omitempty"`
 		Artifacts   json.RawMessage `json:"artifacts,omitempty"`
-	}{System: system, GPU: gpu, Attribution: attribution, SampledAt: sampledAt, Build: build, Artifacts: artifacts}
+		// ActiveJobsByKind is read back by reportedJobsByKind: unlike the
+		// rest of the sample, transcode selection routes on it.
+		ActiveJobsByKind json.RawMessage `json:"active_jobs_by_kind,omitempty"`
+		PathMappings     json.RawMessage `json:"path_mappings,omitempty"`
+	}{System: system, GPU: gpu, Attribution: attribution, SampledAt: sampledAt, Build: build, Artifacts: artifacts, ActiveJobsByKind: jobsByKind, PathMappings: pathMappings}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return nil
@@ -278,6 +300,23 @@ func marshalLastStats(ctx context.Context, n *Node, hr healthResponse) []byte {
 		slog.WarnContext(ctx, "node resource sample too large to store", "component", "nodepool",
 			"id", n.ID, "name", n.Name, "url", n.URL,
 			"bytes", len(encoded), "limit_bytes", maxLastStatsBytes)
+		return routingStatsOnly(jobsByKind)
+	}
+	return encoded
+}
+
+// routingStatsOnly keeps the part of an oversized sample that routes work: the
+// job breakdown is a few dozen bytes, and dropping it with the dashboard
+// numbers would return every placement this node is eligible for to total
+// jobs. nil when there is none, or when it is itself too large.
+func routingStatsOnly(jobsByKind json.RawMessage) []byte {
+	if jobsByKind == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(struct {
+		ActiveJobsByKind json.RawMessage `json:"active_jobs_by_kind"`
+	}{jobsByKind})
+	if err != nil || len(encoded) > maxLastStatsBytes {
 		return nil
 	}
 	return encoded
@@ -379,7 +418,7 @@ type HealthChecker struct {
 
 	// ctx is the context Start ran with; the rechecks started between sweeps
 	// end with it. Guarded by mu.
-	ctx context.Context //nolint:containedctx // Health checker owns the lifetime context Start set; it is guarded by mu.
+	ctx context.Context
 	// broadcastUnreachable tells other API servers about a transcode node this
 	// one could not connect to. Guarded by mu.
 	broadcastUnreachable func(payload string)
@@ -556,7 +595,7 @@ func (hc *HealthChecker) publishHealth(ctx context.Context, n *Node, report Heal
 			"drain_state", report.DrainState, "active_jobs", report.ActiveJobs)
 	}
 
-	if hc.repo != nil { //nolint:nestif // upstream publishHealth in health.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+	if hc.repo != nil {
 		// Fenced on the URL that was checked: last_stats feeds transcode
 		// admission, so one worker's disk reading must never land on a
 		// row an administrator has since repointed at another.

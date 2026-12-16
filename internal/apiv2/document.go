@@ -26,6 +26,9 @@ const (
 	extPermission     = "x-silo-permission"
 	extDemoRestricted = "x-silo-demo-restricted"
 	extServiceBacked  = "x-silo-service-backed"
+	// extCapabilityFor lists the operations whose action a capability
+	// read's permission answer describes (Operation.CapabilityFor).
+	extCapabilityFor = "x-silo-capability-for"
 	// extGuarded, extConditional and extCreateOnly record the
 	// optimistic-concurrency declarations so a reader of the document can
 	// enumerate the operations that require If-Match, honor If-None-Match on
@@ -51,6 +54,15 @@ const (
 // keys both travel in `Authorization: Bearer`; the v1 gate decides which one
 // it holds.
 const securitySchemeBearer = "bearerAuth"
+
+// bearerAuthDescription says how each credential is sent and, for an API
+// key, which profile it acts as: what a script needs before its first call.
+const bearerAuthDescription = "A session token or an API key in the Authorization header. The server decides which it holds. " +
+	"An API key is sent as `Authorization: Bearer sa_…`. " +
+	"A profile key (created with profile_id) always acts as its profile: the server supplies X-Profile-Id, and a request naming another profile is 403 permission_denied. " +
+	"An account key chooses the profile per request with X-Profile-Id and needs no X-Profile-Token, even for a PIN-protected profile; GET /api/v2/profiles lists the IDs. " +
+	"Most profile operations require the header and answer 422 validation_failed without it. The few that accept its absence, such as GET /api/v2/profiles and GET /api/v2/user/libraries, then answer for the account as a whole. " +
+	"A key carrying scopes reaches only the operations those scopes admit and is 403 permission_denied everywhere else; GET /api/v2/api-keys/scopes lists them."
 
 // profileHeader is the header every profile-resolving class reads;
 // profileTokenHeader is the proof it reads alongside it for a PIN-locked
@@ -86,6 +98,9 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 	if op.ServiceBacked {
 		op.Extensions[extServiceBacked] = true
 	}
+	if len(op.CapabilityFor) > 0 {
+		op.Extensions[extCapabilityFor] = op.CapabilityFor
+	}
 	if op.Guarded {
 		op.Extensions[extGuarded] = true
 		op.Parameters = append(op.Parameters, ifMatchParam())
@@ -120,7 +135,7 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 	}
 	hasBody := declaresBody(input)
 	hasPath := strings.Contains(op.Path, "{")
-	for _, status := range ImpliedStatuses(op.Class, op.DemoRestricted, op.ServiceBacked, hasBody, hasPath, op.Guarded, op.Conditional, op.CreateOnly, op.RateLimitBucket != "") {
+	for _, status := range ImpliedStatuses(op.Class, op.DemoRestricted || op.Origins.mayRefuse(), op.ServiceBacked, hasBody, hasPath, op.Guarded, op.Conditional, op.CreateOnly, op.RateLimitBucket != "") {
 		if status < http.StatusBadRequest {
 			// 304 is a success shape, documented with its headers by
 			// documentConcurrencyResponses, not a problem.
@@ -128,27 +143,15 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 		}
 		op.Errors = appendUnique(op.Errors, status)
 	}
+	if op.SameOrigin {
+		op.Errors = appendUnique(op.Errors, http.StatusForbidden)
+	}
 	if op.Class == ClassPublic {
 		return
 	}
 	op.Security = []map[string][]string{{securitySchemeBearer: {}}}
 	if resolvesProfile(op.Class) {
-		op.Parameters = append(op.Parameters, profileHeaderFor(op))
-		// An admin-on-profile home operation addresses the profile in its
-		// path and never takes the caller's profile proof: the administrator
-		// acts on the target profile's behalf without proving its PIN.
-		adminProfileOp := strings.Contains(op.Path, "/profiles/{profile_id}/home/") ||
-			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-titles") ||
-			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-collections") ||
-			strings.Contains(op.Path, "/profiles/{profile_id}/avatar") ||
-			strings.Contains(op.Path, "/profiles/{profile_id}/settings/") ||
-			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/title-allowances") ||
-			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/settings/values/effective") ||
-			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/settings/values/batch") ||
-			op.Class == ClassActingAdmin && strings.Contains(op.Path, "/settings/plugins")
-		if op.OperationID != "exportProfile" && op.OperationID != "importProfile" && op.OperationID != "getProfileExportCapability" && !strings.HasPrefix(op.OperationID, "getAdminBackup") && !strings.HasPrefix(op.OperationID, "listAdminBackup") && !strings.HasPrefix(op.OperationID, "previewAdminBackup") && !strings.HasPrefix(op.OperationID, "createAdminBackup") && !strings.HasPrefix(op.OperationID, "completeAdminBackup") && !strings.HasPrefix(op.OperationID, "putAdminBackup") && !strings.HasPrefix(op.OperationID, "deleteAdminBackup") && !strings.HasPrefix(op.OperationID, "startAdminBackup") && !strings.HasPrefix(op.OperationID, "acknowledgeAdminBackup") && !strings.HasSuffix(op.OperationID, "AdminUserProfile") && op.OperationID != "testAdminBackupS3" && !adminProfileOp {
-			op.Parameters = append(op.Parameters, profileTokenHeaderParam())
-		}
+		op.Parameters = append(op.Parameters, profileHeaderFor(op), profileTokenHeaderParam())
 	}
 }
 
@@ -189,7 +192,7 @@ func profileTokenHeaderParam() *huma.Param {
 // householdProfileHeaderDescription documents X-Profile-Id on an operation
 // that runs the household profile gate (Operation.HouseholdProfileGate): the
 // header is optional only while no profile on the account is limited.
-const householdProfileHeaderDescription = "Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id; API keys are exempt. When present, it must name a profile of the authenticated account."
+const householdProfileHeaderDescription = "Optional while no profile on the authenticated account is PIN-protected or access-restricted (content-rating, advisory-age or library limits). Otherwise it is required: a request without it, or with an empty value, is refused with 422 validation_failed at header.x-profile-id. An API key, on an operation that admits one, is not held to this: a profile key's binding supplies the header and refuses any other profile, and an account key may name any profile on its account without X-Profile-Token, or send no header and act with the account's own access rather than one profile's limits and state. When present, it must name a profile of the authenticated account."
 
 // profileHeaderParam documents X-Profile-Id the way the class's gate chain
 // really reads it. Only ClassProfileScoped runs RequireProfile, so only it
@@ -282,8 +285,12 @@ func documentConcurrencyResponses(oapi *huma.OpenAPI, op Operation) {
 		return
 	}
 	etag := func() *huma.Header {
+		desc := "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read."
+		if op.WeakValidator {
+			desc = "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes."
+		}
 		return &huma.Header{
-			Description: "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+			Description: desc,
 			Schema:      &huma.Schema{Type: "string"},
 		}
 	}
@@ -581,6 +588,9 @@ func registerAll(reg *Registry) {
 	registerOAuthHandshakes(reg)
 	registerAuthSessions(reg)
 	registerDeviceLogin(reg)
+	registerDevicePreapprovals(reg)
+	registerAppKeys(reg)
+	registerAdminAppKeys(reg)
 	registerAdminUsers(reg)
 	registerAdminPlaybackHistory(reg)
 	registerAdminAccounts(reg)
@@ -588,12 +598,6 @@ func registerAll(reg *Registry) {
 	registerExternalSignIn(reg)
 	registerNotificationInbox(reg)
 	registerNotificationSeries(reg)
-	registerIssues(reg)
-	registerMyMDBListLists(reg)
-	registerAdminIssues(reg)
-	registerAdminIssueTrackers(reg)
-	registerAdminEpisodeOrder(reg)
-	registerAdminCustomSeasons(reg)
 	registerAdminNotificationPush(reg)
 	registerAdminNotificationDiscord(reg)
 	registerNotificationRelay(reg)
@@ -601,6 +605,10 @@ func registerAll(reg *Registry) {
 	registerNotificationEmailLinks(reg)
 	registerNotificationDiscordLinks(reg)
 	registerNotificationDestinations(reg)
+	registerNotificationPluginDestinations(reg)
+	registerIssues(reg)
+	registerAdminIssues(reg)
+	registerAdminIssueTrackers(reg)
 	registerNotificationDestinationTests(reg)
 	registerNotificationDestinationCreate(reg)
 	registerAdminUserAPIKeys(reg)
@@ -611,12 +619,16 @@ func registerAll(reg *Registry) {
 	registerAdminAccountSettings(reg)
 	registerAdminProfileSections(reg)
 	registerAdminProfiles(reg)
+	registerAdminProfileSetEdits(reg)
+	registerAdminProfileCatalog(reg)
 	registerAdminAccessGroups(reg)
 	registerPreferences(reg)
 	registerHome(reg)
+	registerAdminHomeDismissals(reg)
 	registerFavorites(reg)
 	registerNotInterested(reg)
 	registerTitleAllowances(reg)
+	registerAdminTitleAllowances(reg)
 	registerHistory(reg)
 	registerDeviceSettings(reg)
 	registerLibraries(reg)
@@ -624,11 +636,12 @@ func registerAll(reg *Registry) {
 	registerLibraryJobs(reg)
 	registerLibraryViews(reg)
 	registerPersonalCollections(reg)
+	registerAdminProfileCollections(reg)
 	registerAdminCollections(reg)
-	registerAdminVirtualItems(reg)
 	registerAdminSections(reg)
 	registerAdminPolicy(reg)
 	registerAdminTasks(reg)
+	registerAdminSubtitleJobs(reg)
 	registerAdminSystem(reg)
 	registerAdminHardwareAcceleration(reg)
 	registerAdminPluginRepositories(reg)
@@ -638,11 +651,13 @@ func registerAll(reg *Registry) {
 	registerAdminPluginInventory(reg)
 	registerAdminPluginProvisioning(reg)
 	registerAdminPluginConfiguration(reg)
+	registerAdminPluginGroupMapping(reg)
 	registerAdminPluginLifecycle(reg)
 	registerAdminPluginUploads(reg)
 	registerAdminTelemetryParity(reg)
 	registerAdminSettingsInspection(reg)
 	registerAdminSettingsWrite(reg)
+	registerAdminSignInRisk(reg)
 	registerAdminSettingsChecks(reg)
 	registerChatGPT(reg)
 	registerAdminAIProviders(reg)
@@ -656,6 +671,7 @@ func registerAll(reg *Registry) {
 	registerAdminDiagnosticReads(reg)
 	registerAdminDiagnosticDelete(reg)
 	registerAdminDashboardInsights(reg)
+	registerAdminInsights(reg)
 	registerAdminAPIClients(reg)
 	registerAdminDashboardCapabilities(reg)
 	registerAdminDashboardLayout(reg)
@@ -668,6 +684,8 @@ func registerAll(reg *Registry) {
 	registerAdminNodeCommands(reg)
 	registerAdminNodeDrain(reg)
 	registerAdminNodeReload(reg)
+	registerAdminNodeKey(reg)
+	registerNodePairings(reg)
 	registerAdminNodeConfiguration(reg)
 	registerAdminServerStatus(reg)
 	registerAdminBrandingAssets(reg)
@@ -707,6 +725,8 @@ func registerAll(reg *Registry) {
 	registerAdminCatalogPeople(reg)
 	registerAdminCatalogTranslation(reg)
 	registerAdminCatalogItemMetadata(reg)
+	registerAdminEpisodeOrder(reg)
+	registerAdminCustomSeasons(reg)
 	registerAdminCatalogIntro(reg)
 	registerAdminCatalogMarkerHistory(reg)
 	registerAdminCatalogMarkerProviders(reg)
@@ -715,6 +735,7 @@ func registerAll(reg *Registry) {
 	registerAdminCatalogMatch(reg)
 	registerAdminCatalogUnmatched(reg)
 	registerAdminCatalogItems(reg)
+	registerAdminMetadataItems(reg)
 	registerAdminCatalogImages(reg)
 	registerProfileSections(reg)
 	registerCatalogItems(reg)
@@ -735,6 +756,7 @@ func registerAll(reg *Registry) {
 	registerPlaybackDelivery(reg)
 	registerPlaybackBandwidthProbe(reg)
 	registerProfiles(reg)
+	registerProfileSet(reg)
 	registerEbookAnnotations(reg)
 	registerDownloadRegistry(reg)
 	registerDownloadDelivery(reg)
@@ -784,6 +806,7 @@ func registerAll(reg *Registry) {
 	registerAdminInviteCodes(reg)
 	registerInvitations(reg)
 	registerPasswordResets(reg)
+	registerSignInLinks(reg)
 	registerWebhookSync(reg)
 	registerWebhookReceiver(reg)
 	registerOnboarding(reg)
@@ -792,8 +815,6 @@ func registerAll(reg *Registry) {
 	registerWatchlist(reg)
 	registerWatchlistTitles(reg)
 	registerWatch(reg)
-	registerMediaCandidates(reg)
-	registerVirtualLibraryCapabilities(reg)
 	registerWatchTrickplay(reg)
 	registerAdminTrickplay(reg)
 	registerOpenAPIDocument(reg)
@@ -832,45 +853,34 @@ func GenerateOpenAPI() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// NullEnumWithheld lists the nullable members whose enum keeps null out,
-// keyed Schema.member, each with its reason. Such a member is nullable in
-// the document only because Patch documents every member that way, while
-// its handler refuses null; leaving null out of the enum is the part of its
-// schema that says so. The spec lint (internal/contractspec) reads the same
-// table and fails an entry that no longer names a nullable enum.
-var NullEnumWithheld = map[string]string{
-	"DownloadSubscriptionPatchBody.quality": "updateDownloadSubscription answers 400 for a null monitor field",
-}
-
 // admitNullInNullableEnums adds null to the enum of every nullable schema in
-// the components, except the members NullEnumWithheld lists. JSON Schema
-// applies type and enum separately, so ["string", "null"] with an enum of
-// strings alone still refuses null. The pass runs on the document only:
-// Huma's request validator accepts null on a nullable schema before it
-// checks the enum, and leaving the registered enum alone keeps null out of
-// its 422 message.
+// the components. JSON Schema applies type and enum separately, so
+// ["string", "null"] with an enum of strings alone still refuses null. The
+// pass runs on the document only: Huma's request validator accepts null on
+// a nullable schema before it checks the enum, and leaving the registered
+// enum alone keeps null out of its 422 message.
 func admitNullInNullableEnums(components map[string]*huma.Schema) {
-	var walk func(where string, s *huma.Schema)
-	walk = func(where string, s *huma.Schema) {
+	var walk func(s *huma.Schema)
+	walk = func(s *huma.Schema) {
 		if s == nil {
 			return
 		}
-		if _, withheld := NullEnumWithheld[where]; s.Nullable && len(s.Enum) > 0 && !slices.Contains(s.Enum, nil) && !withheld {
+		if s.Nullable && len(s.Enum) > 0 && !slices.Contains(s.Enum, nil) {
 			s.Enum = append(slices.Clip(s.Enum), nil)
 		}
-		for name, property := range s.Properties {
-			walk(where+"."+name, property)
+		for _, property := range s.Properties {
+			walk(property)
 		}
-		walk(where+".items", s.Items)
+		walk(s.Items)
 		if value, ok := s.AdditionalProperties.(*huma.Schema); ok {
-			walk(where+".additionalProperties", value)
+			walk(value)
 		}
 		for _, sub := range slices.Concat(s.OneOf, s.AnyOf, s.AllOf) {
-			walk(where, sub)
+			walk(sub)
 		}
 	}
-	for name, s := range components {
-		walk(name, s)
+	for _, s := range components {
+		walk(s)
 	}
 }
 

@@ -38,7 +38,7 @@ type CatalogBrowseInput struct {
 	CollectionID  string   `query:"collection_id" doc:"For source=library_collection or user_collection"`
 	PersonID      ID       `query:"person_id" doc:"For source=person"`
 	Q             string   `query:"q" doc:"Search text" example:"heat"`
-	NamePrefix    string   `query:"name_prefix" doc:"Alphabetical jump: only titles whose sort title (or title, when none is set) starts here"`
+	NamePrefix    string   `query:"name_prefix" doc:"Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix."`
 	Match         string   `query:"match" enum:"all,any" doc:"How the filters combine; default all"`
 	Type          string   `query:"type" doc:"Media scope: movie, series, episode, audiobook, ebook, manga, or video (movies and series). video_with_episodes, for source=query only, searches movies, series, and episodes when q is set and lists movies and series without q; check getCatalogSearchCapabilities.video_with_episodes_scope first" example:"movie"`
 	Genre         string   `query:"genre" example:"Crime"`
@@ -113,7 +113,7 @@ type CatalogQuery struct {
 	CollectionID string              `json:"collection_id,omitempty"`
 	PersonID     ID                  `json:"person_id,omitempty"`
 	Q            string              `json:"q,omitempty"`
-	NamePrefix   string              `json:"name_prefix,omitempty" doc:"Alphabetical jump: only titles whose sort title (or title, when none is set) starts here"`
+	NamePrefix   string              `json:"name_prefix,omitempty" doc:"Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix."`
 	Type         string              `json:"type,omitempty" doc:"Media scope, as the listCatalogItems type parameter"`
 	Group        string              `json:"group,omitempty" enum:"work"`
 	SkipTotal    bool                `json:"skip_total,omitzero"`
@@ -147,7 +147,7 @@ type CatalogItemInput struct {
 // playback choice (effective_audio_*, effective_subtitle_*), which the
 // caller's device-scoped preferences decide.
 type CatalogItemDeviceInput struct {
-	DeviceID string `header:"X-Vio-Device-Id" maxLength:"128" doc:"The stable device identifier used to resolve device-scoped playback preferences; absent resolves the profile's preferences" example:"tv-1"`
+	DeviceID string `header:"X-Silo-Device-Id" maxLength:"128" doc:"The stable device identifier used to resolve device-scoped playback preferences; absent resolves the profile's preferences" example:"tv-1"`
 	CatalogItemInput
 }
 
@@ -326,62 +326,36 @@ func itemExtrasOf(extras []catalogpkg.ItemExtraInfo) []ItemExtraInfo {
 
 // FileVersion is one playable file of an item.
 type FileVersion struct {
-	FileID                   ID      `json:"file_id" example:"120"`
-	FileName                 string  `json:"file_name,omitempty"`
-	FilePath                 string  `json:"file_path,omitempty" doc:"Absent for viewers without file-path visibility"`
-	Resolution               string  `json:"resolution" example:"2160p"`
-	CodecVideo               string  `json:"codec_video" example:"hevc"`
-	CodecAudio               string  `json:"codec_audio" example:"truehd"`
-	HDR                      bool    `json:"hdr"`
-	Container                string  `json:"container" example:"mkv"`
-	FileSize                 int64   `json:"file_size" doc:"Bytes"`
-	Duration                 int     `json:"duration" doc:"Seconds"`
-	Bitrate                  int     `json:"bitrate" doc:"Kilobits per second"`
-	AddedAt                  Instant `json:"added_at"`
-	EditionRaw               string  `json:"edition_raw,omitempty"`
-	EditionKey               string  `json:"edition_key,omitempty"`
-	ReleaseName              string  `json:"release_name,omitempty" doc:"Release name the scanner parsed from the file, or the provider's release identity for a virtual row. Display it as the version title; file_id remains the identity"`
-	ReleaseGroup             string  `json:"release_group,omitempty" doc:"Release group parsed from the file name, when known"`
-	DisplayName              string  `json:"display_name,omitempty" doc:"Server-built human-readable label for this version: release or provider label, with the quality facets it does not already carry. Display-only; never use it as identity"`
-	PresentationKind         string  `json:"presentation_kind,omitempty"`
-	PresentationGroupKey     string  `json:"presentation_group_key,omitempty"`
-	PresentationPartIndex    int     `json:"presentation_part_index,omitempty"`
-	PresentationPartTotal    int     `json:"presentation_part_total,omitempty"`
-	MultiEpisodeStart        int     `json:"multi_episode_start,omitempty"`
-	MultiEpisodeEnd          int     `json:"multi_episode_end,omitempty"`
-	EffectiveAudioTrackIndex *int    `json:"effective_audio_track_index,omitempty"`
-	EffectiveAudioLanguage   string  `json:"effective_audio_language,omitempty" doc:"Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) when the preference is original; absent when unknown"`
-	// Failed is the durable virtual-only "produced no bytes at stream-open"
-	// verdict. Unlike available=false it means the release is confirmed
-	// unservable; menus remove the row instead of offering a retry-able pick.
-	Failed bool `json:"failed,omitempty"`
-	// Available is the durable per-version health signal: a virtual candidate
-	// is unavailable when stamped failed, a local file when marked missing.
-	// Omitted when available, so an absent field means available/unknown.
-	Available *bool `json:"available,omitempty"`
-	// SourceMismatch reports a recent probe that rejected the provider's bytes
-	// as a different release than the row declares. Advisory: it never changes
-	// failed or available, and it is absent once the process drops the verdict.
-	SourceMismatch *VersionSourceMismatch `json:"source_mismatch,omitempty"`
-	// ProbedAt is when ffprobe last enumerated this version's real stream
-	// table. Absent means the row still carries declared metadata only.
-	ProbedAt       *Instant                          `json:"probed_at,omitempty"`
-	VideoTracks    []models.VideoTrack               `json:"video_tracks,omitempty"`
-	AudioTracks    []models.AudioTrack               `json:"audio_tracks,omitempty"`
-	SubtitleTracks []catalogpkg.VersionSubtitleTrack `json:"subtitle_tracks,omitempty"`
-	Chapters       []catalogpkg.VersionChapter       `json:"chapters,omitempty"`
-	Intro          *catalogpkg.Marker                `json:"intro,omitempty"`
-	Credits        *catalogpkg.Marker                `json:"credits,omitempty"`
-	Recap          *catalogpkg.Marker                `json:"recap,omitempty"`
-	Preview        *catalogpkg.Marker                `json:"preview,omitempty"`
-}
-
-// VersionSourceMismatch carries the served-vs-declared byte sizes of a probe
-// that rejected a virtual row's bytes. It is display evidence, not a liveness
-// verdict: the row stays available and never becomes failed on it.
-type VersionSourceMismatch struct {
-	ServedBytes   int64 `json:"served_bytes" example:"7427636945"`
-	DeclaredBytes int64 `json:"declared_bytes" example:"8449999999"`
+	FileID                   ID                                `json:"file_id" example:"120"`
+	FileName                 string                            `json:"file_name,omitempty" doc:"Absent for viewers without file-path visibility, except on audiobooks and ebooks"`
+	FilePath                 string                            `json:"file_path,omitempty" doc:"Absent for viewers without file-path visibility"`
+	Resolution               string                            `json:"resolution" example:"2160p"`
+	CodecVideo               string                            `json:"codec_video" example:"hevc"`
+	CodecAudio               string                            `json:"codec_audio" example:"truehd"`
+	HDR                      bool                              `json:"hdr"`
+	Container                string                            `json:"container" example:"mkv"`
+	FileSize                 int64                             `json:"file_size" doc:"Bytes"`
+	Duration                 int                               `json:"duration" doc:"Seconds"`
+	Bitrate                  int                               `json:"bitrate" doc:"Kilobits per second"`
+	AddedAt                  Instant                           `json:"added_at"`
+	EditionRaw               string                            `json:"edition_raw,omitempty"`
+	EditionKey               string                            `json:"edition_key,omitempty"`
+	PresentationKind         string                            `json:"presentation_kind,omitempty"`
+	PresentationGroupKey     string                            `json:"presentation_group_key,omitempty"`
+	PresentationPartIndex    int                               `json:"presentation_part_index,omitempty"`
+	PresentationPartTotal    int                               `json:"presentation_part_total,omitempty"`
+	MultiEpisodeStart        int                               `json:"multi_episode_start,omitempty"`
+	MultiEpisodeEnd          int                               `json:"multi_episode_end,omitempty"`
+	EffectiveAudioTrackIndex *int                              `json:"effective_audio_track_index,omitempty"`
+	EffectiveAudioLanguage   string                            `json:"effective_audio_language,omitempty" doc:"Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) for an untagged track when the preference is unset or original; absent when unknown"`
+	VideoTracks              []models.VideoTrack               `json:"video_tracks,omitempty"`
+	AudioTracks              []models.AudioTrack               `json:"audio_tracks,omitempty"`
+	SubtitleTracks           []catalogpkg.VersionSubtitleTrack `json:"subtitle_tracks,omitempty"`
+	Chapters                 []catalogpkg.VersionChapter       `json:"chapters,omitempty"`
+	Intro                    *catalogpkg.Marker                `json:"intro,omitempty"`
+	Credits                  *catalogpkg.Marker                `json:"credits,omitempty"`
+	Recap                    *catalogpkg.Marker                `json:"recap,omitempty"`
+	Preview                  *catalogpkg.Marker                `json:"preview,omitempty"`
 }
 
 // FileVersionCollection is an item's versions.
@@ -403,16 +377,16 @@ type PlaybackVariant struct {
 	PresentationGroupKey string                `json:"presentation_group_key,omitempty"`
 	PartCount            int                   `json:"part_count"`
 	TotalDuration        int                   `json:"total_duration,omitempty" doc:"Seconds"`
-	DefaultFileID        ID                    `json:"default_file_id,omitempty"`
-	Parts                []PlaybackVariantPart `json:"parts" doc:"Empty, never null"`
+	DefaultFileID        ID                    `json:"default_file_id,omitempty" doc:"Recommended file_id for this variant (its first part's default_file_id)"`
+	Parts                []PlaybackVariantPart `json:"parts" doc:"Ordered by part_index; empty, never null"`
 }
 
 // PlaybackVariantPart is one part of a multi-part presentation.
 type PlaybackVariantPart struct {
 	PartIndex     int           `json:"part_index"`
-	DefaultFileID ID            `json:"default_file_id,omitempty"`
+	DefaultFileID ID            `json:"default_file_id,omitempty" doc:"Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])"`
 	TotalDuration int           `json:"total_duration,omitempty"`
-	Versions      []FileVersion `json:"versions" doc:"Empty, never null"`
+	Versions      []FileVersion `json:"versions" doc:"Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null"`
 }
 
 // CatalogItemDetail is the detail page of an item: the card plus everything
@@ -420,6 +394,7 @@ type PlaybackVariantPart struct {
 type CatalogItemDetail struct {
 	Themes *ThemeSongSet `json:"themes,omitempty"`
 	CatalogItem
+	EpisodeOrder                    *SeriesEpisodeOrder                  `json:"episode_order,omitempty" doc:"The episode order an admin chose for this series; absent while it follows its library"`
 	PlaySeasonNumber                *int                                 `json:"play_season_number,omitempty" doc:"The season of play_content_id when it is an episode, so a client can open that season without fetching the episode; absent otherwise"`
 	SortTitle                       string                               `json:"sort_title,omitempty"`
 	OriginalTitle                   string                               `json:"original_title,omitempty"`
@@ -441,14 +416,12 @@ type CatalogItemDetail struct {
 	SeasonCount                     *int                                 `json:"season_count,omitempty"`
 	EpisodeCount                    *int                                 `json:"episode_count,omitempty"`
 	AirDate                         *string                              `json:"air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
-	ReleaseState                    string                               `json:"release_state,omitempty" enum:"upcoming,released" doc:"Episode release timing derived from air_date; absent for unknown dates and non-episodes"`
 	IsSpecials                      bool                                 `json:"is_specials,omitempty"`
 	UserData                        *WatchRollup                         `json:"user_data,omitempty"`
-	UserRating                      *int                                 `json:"user_rating,omitempty"`
-	Versions                        []FileVersion                        `json:"versions" doc:"Empty, never null"`
-	PlaybackVariants                []PlaybackVariant                    `json:"playback_variants,omitempty"`
+	UserRating                      *int                                 `json:"user_rating,omitempty" minimum:"1" maximum:"10" doc:"The profile's rating, 1 to 10, which clients show as five stars with half stars; absent when unrated"`
+	Versions                        []FileVersion                        `json:"versions" doc:"Video versions ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts); audiobook and ebook versions keep part and file order; empty, never null"`
+	PlaybackVariants                []PlaybackVariant                    `json:"playback_variants,omitempty" doc:"Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition; when a part carries an explicitly scoped default_file_id clients keep that file, otherwise they pick the first server-ordered version in the part that fits their local quality cap"`
 	Videos                          []catalogpkg.ItemVideoInfo           `json:"videos,omitempty" doc:"Trailers and clips"`
-	Collections                     []handlers.ItemCollectionView        `json:"collections" doc:"Collections containing this item; empty, never null"`
 	RatingSources                   []CatalogRatingSource                `json:"rating_sources,omitempty" doc:"Per-source ratings on a 0-100 scale for movies and series; absent when there are none. Only the sources clients show, in the same order as ratings, except for a viewer who curates the item's metadata, who gets every stored source. Title pages render ratings, not this list."`
 	Ratings                         []CatalogRating                      `json:"ratings" doc:"The external ratings a title page shows, in display order: IMDb and TMDB, plus the sources an administrator turned on. Render every entry as its name and display text. Empty, never null"`
 	Extras                          []ItemExtraInfo                      `json:"extras,omitempty"`
@@ -469,7 +442,6 @@ type CatalogItemDetail struct {
 	Audiobook                       *catalogpkg.AudiobookDetailExtension `json:"audiobook,omitempty"`
 	Ebook                           *catalogpkg.EbookDetailExtension     `json:"ebook,omitempty"`
 	Manga                           *catalogpkg.MangaDetailExtension     `json:"manga,omitempty"`
-	HasVirtualSource                *bool                                `json:"has_virtual_source,omitempty"`
 }
 
 // CatalogRatingSource is one source's rating of an item.
@@ -586,7 +558,6 @@ type Episode struct {
 	Title                      string              `json:"title"`
 	Overview                   string              `json:"overview,omitempty"`
 	AirDate                    *string             `json:"air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
-	ReleaseState               string              `json:"release_state,omitempty" enum:"upcoming,released" doc:"Release timing derived from air_date; absent for unknown dates"`
 	Runtime                    int                 `json:"runtime" doc:"Minutes"`
 	ImdbID                     string              `json:"imdb_id,omitempty"`
 	TmdbID                     string              `json:"tmdb_id,omitempty"`
@@ -600,6 +571,17 @@ type Episode struct {
 	OverlaySummary             *CatalogItemOverlay `json:"overlay_summary,omitempty"`
 	MachineTranslatedFields    []string            `json:"machine_translated_fields,omitempty" enum:"overview" doc:"Localized fields whose text was machine-translated by AI; absent when none were"`
 	PendingTranslationLanguage string              `json:"pending_translation_language,omitempty" doc:"The language (BCP 47 tag, such as en or pt-BR) this profile reads here (its metadata language, or the library's when it sets none) when the episode's description is not available in it yet; translating the episode's season fills it"`
+	EpisodeNumberEnd           int                 `json:"episode_number_end,omitempty" doc:"The last episode number this row plays when its video holds several episodes (a multi-episode file such as S01E02-E03). Absent for a single episode."`
+	SpannedEpisodes            []SpannedEpisode    `json:"spanned_episodes,omitempty" doc:"The later episodes this row's video also plays, in episode order. They are listed here instead of as rows of their own, and marking this row watched or unwatched marks them too. Absent for a single episode."`
+}
+
+// SpannedEpisode is an episode a multi-episode row plays after its first one.
+type SpannedEpisode struct {
+	ContentID               string   `json:"content_id" example:"episode:severance-s01e03"`
+	EpisodeNumber           int      `json:"episode_number"`
+	Title                   string   `json:"title"`
+	Overview                string   `json:"overview,omitempty"`
+	MachineTranslatedFields []string `json:"machine_translated_fields,omitempty" enum:"overview" doc:"Localized fields of this episode whose text was machine-translated by AI; absent when none were"`
 }
 
 // EpisodeCollection is the episodes of one season.
@@ -614,18 +596,19 @@ type EpisodeCollectionOutput struct {
 
 // Season is one season row.
 type Season struct {
-	ContentID               string       `json:"content_id" example:"series:severance-S01"`
-	PlayContentID           string       `json:"play_content_id,omitempty" doc:"The episode to play next"`
-	SeasonNumber            int          `json:"season_number"`
-	IsSpecials              bool         `json:"is_specials,omitempty"`
-	Title                   string       `json:"title" example:"Season 1"`
-	Overview                string       `json:"overview,omitempty"`
-	AirDate                 *string      `json:"air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
-	EpisodeCount            int          `json:"episode_count"`
-	PosterURL               string       `json:"poster_url,omitempty" format:"uri-reference" doc:"Presigned, short-lived"`
-	PosterThumbhash         string       `json:"poster_thumbhash,omitempty"`
-	UserData                *WatchRollup `json:"user_data,omitempty"`
-	MachineTranslatedFields []string     `json:"machine_translated_fields,omitempty" enum:"overview" doc:"Localized fields whose text was machine-translated by AI; absent when none were"`
+	ContentID               string               `json:"content_id" example:"series:severance-S01"`
+	PlayContentID           string               `json:"play_content_id,omitempty" doc:"The episode to play next"`
+	SeasonNumber            int                  `json:"season_number"`
+	IsSpecials              bool                 `json:"is_specials,omitempty"`
+	Title                   string               `json:"title" example:"Season 1"`
+	Overview                string               `json:"overview,omitempty"`
+	AirDate                 *string              `json:"air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
+	EpisodeCount            int                  `json:"episode_count"`
+	PosterURL               string               `json:"poster_url,omitempty" format:"uri-reference" doc:"Presigned, short-lived"`
+	PosterThumbhash         string               `json:"poster_thumbhash,omitempty"`
+	UserData                *WatchRollup         `json:"user_data,omitempty"`
+	Availability            *CatalogAvailability `json:"availability,omitempty" doc:"Episodes in the library out of the episodes this season lists. Sent only while the acting profile's poster badges are on and include the availability badge. Absent for specials and when episode metadata is incomplete."`
+	MachineTranslatedFields []string             `json:"machine_translated_fields,omitempty" enum:"overview" doc:"Localized fields whose text was machine-translated by AI; absent when none were"`
 }
 
 // SeasonCollection is the seasons of a series.
@@ -665,57 +648,46 @@ func registerCatalogItems(reg *Registry) {
 	browse := viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog", opListCatalogItems, "catalog",
 		"Page the catalog, a section, a collection, a personal list, or a person's credits, filtered and sorted."))
 	browse.Errors = append(browse.Errors, http.StatusNotImplemented)
-	Register(reg, browse,
+	Register(reg, withOrigins(browse, grantedCatalogRead),
 		func(ctx context.Context, in *CatalogBrowseInput) (*CatalogBrowseOutput, error) {
 			return reg.listCatalogItems(ctx, cursors, in)
 		})
 	groups := viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/audiobook-groups", opListAudiobookGroups, "catalog",
 		"Page the authors, narrators, or series of an audiobook library with aggregate stats and cover stacks."))
 	groups.Errors = append(groups.Errors, http.StatusNotImplemented)
-	Register(reg, groups,
+	Register(reg, withOrigins(groups, grantedCatalogRead),
 		func(ctx context.Context, in *AudiobookGroupsInput) (*AudiobookGroupCollectionOutput, error) {
 			return reg.listAudiobookGroups(ctx, cursors, in)
 		})
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/filters", "getCatalogFilters", "catalog",
-		"The facet values available in a scope, for filter menus.")), reg.getCatalogFilters)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/filters/search", "searchCatalogFacet", "catalog",
-		"Typeahead over one facet of a scope, with title counts.")), reg.searchCatalogFacet)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/filters", "getCatalogFilters", "catalog",
+		"The facet values available in a scope, for filter menus.")), grantedCatalogRead), reg.getCatalogFilters)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/filters/search", "searchCatalogFacet", "catalog",
+		"Typeahead over one facet of a scope, with title counts.")), grantedCatalogRead), reg.searchCatalogFacet)
 	query := humaOp(http.MethodPost, Prefix+"/catalog/query", opQueryCatalogItems, "catalog",
 		"Page the catalog by a JSON rule-group query; the body form of the browse.")
 	query.DefaultStatus = http.StatusOK
 	queryOperation := viewerOperation(query)
 	queryOperation.RetrySafety = RetrySafetyNaturalIdempotent
 	queryOperation.Errors = append(queryOperation.Errors, http.StatusNotImplemented)
-	Register(reg, queryOperation, func(ctx context.Context, in *CatalogQueryInput) (*CatalogBrowseOutput, error) {
+	Register(reg, withOrigins(queryOperation, grantedCatalogRead), func(ctx context.Context, in *CatalogQueryInput) (*CatalogBrowseOutput, error) {
 		return reg.queryCatalogItems(ctx, cursors, in)
 	})
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}", "getCatalogItem", "catalog",
-		"The detail page of one item, with the viewer's state.")), reg.getCatalogItem)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/episodes", "listCatalogItemEpisodes", "catalog",
-		"The episodes of a season item.")), reg.listCatalogItemEpisodes)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/manga-files", "listCatalogItemMangaFiles", "catalog",
-		"The chapter files of a manga series, as file descriptors.")), reg.listCatalogItemMangaFiles)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/versions", "listCatalogItemVersions", "catalog",
-		"The playable file versions of an item.")), reg.listCatalogItemVersions)
-	checkVersions := humaOp(http.MethodPost, Prefix+"/catalog/versions/check", opCheckCatalogVersions, "catalog",
-		"Probe the liveness of up to 40 file versions and stamp the durable failed signal.")
-	Register(reg, Operation{
-		Operation:     checkVersions,
-		Class:         ClassProfileScoped,
-		ServiceBacked: true,
-		// Repeated checks converge on the same durable verdict; the stamp is
-		// fenced against a row rotated while the probe was in flight.
-		RetrySafety: RetrySafetyNaturalIdempotent,
-	}, reg.checkCatalogVersions)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons", "listSeriesSeasons", "catalog",
-		"The seasons of a series with the viewer's rollups.")), reg.listSeriesSeasons)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons/{num}", "getSeriesSeason", "catalog",
-		"One season of a series by number.")), reg.getSeriesSeason)
-	Register(reg, viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons/{num}/episodes", "listSeasonEpisodes", "catalog",
-		"The episodes of one season of a series by number.")), reg.listSeasonEpisodes)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}", "getCatalogItem", "catalog",
+		"The detail page of one item, with the viewer's state.")), grantedCatalogRead), reg.getCatalogItem)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/episodes", "listCatalogItemEpisodes", "catalog",
+		"The episodes of a season item.")), grantedCatalogRead), reg.listCatalogItemEpisodes)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/manga-files", "listCatalogItemMangaFiles", "catalog",
+		"The chapter files of a manga series, as file descriptors.")), grantedCatalogRead), reg.listCatalogItemMangaFiles)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/items/{id}/versions", "listCatalogItemVersions", "catalog",
+		"The playable file versions of an item.")), grantedCatalogRead), reg.listCatalogItemVersions)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons", "listSeriesSeasons", "catalog",
+		"The seasons of a series with the viewer's rollups.")), grantedCatalogRead), reg.listSeriesSeasons)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons/{num}", "getSeriesSeason", "catalog",
+		"One season of a series by number.")), grantedCatalogRead), reg.getSeriesSeason)
+	Register(reg, withOrigins(viewerOperation(humaOp(http.MethodGet, Prefix+"/catalog/series/{id}/seasons/{num}/episodes", "listSeasonEpisodes", "catalog",
+		"The episodes of one season of a series by number.")), grantedCatalogRead), reg.listSeasonEpisodes)
 	registerCatalogActions(reg)
 	registerRatingsCapability(reg)
-	registerItemCollectionsCapability(reg)
 }
 
 // --- helpers ---
@@ -750,11 +722,28 @@ func (reg *Registry) itemViewerOnDevice(ctx context.Context, deviceID string, ar
 	if p != nil {
 		return handlers.ItemViewer{}, p
 	}
-	opts := handlers.AccessFilterOptions{DeviceID: handlers.NewDeviceMetadata(deviceID, "", "").DeviceID}
+	opts, p := reg.itemAccessOptions(ctx, libraryID, fileID)
+	if p != nil {
+		return handlers.ItemViewer{}, p
+	}
+	opts.DeviceID = handlers.NewDeviceMetadata(deviceID, "", "").DeviceID
+	filter, err := reg.deps.CatalogAccess.ContextAccessFilter(ctx, opts)
+	if err != nil {
+		return handlers.ItemViewer{}, NewProblem(TypeInternalError, "An unexpected error occurred.")
+	}
+	filter.ImageSize = art.Size
+	filter.ImageWidths = art.Widths
+	return handlers.ItemViewer{Access: filter, ProfileID: profileID, IncludeCardAvailability: cardAvailabilityWanted(ctx)}, nil
+}
+
+// itemAccessOptions parses the presentation hints of an item read: the
+// library it is viewed in and the version the viewer selected.
+func (reg *Registry) itemAccessOptions(ctx context.Context, libraryID, fileID ID) (handlers.AccessFilterOptions, *Problem) {
+	var opts handlers.AccessFilterOptions
 	if libraryID != "" {
 		n, p := libraryID.positive("query.library_id")
 		if p != nil {
-			return handlers.ItemViewer{}, p
+			return handlers.AccessFilterOptions{}, p
 		}
 		opts.PresentationLibraryID = &n
 		opts.ScopeFilesToLibrary = reg.versionsScopedToLibrary(ctx)
@@ -763,17 +752,11 @@ func (reg *Registry) itemViewerOnDevice(ctx context.Context, deviceID string, ar
 	if fileID != "" {
 		n, p := fileID.positive("query.file_id")
 		if p != nil {
-			return handlers.ItemViewer{}, p
+			return handlers.AccessFilterOptions{}, p
 		}
 		opts.SelectedFileID = n
 	}
-	filter, err := reg.deps.CatalogAccess.ContextAccessFilter(ctx, opts)
-	if err != nil {
-		return handlers.ItemViewer{}, NewProblem(TypeInternalError, "An unexpected error occurred.")
-	}
-	filter.ImageSize = art.Size
-	filter.ImageWidths = art.Widths
-	return handlers.ItemViewer{Access: filter, ProfileID: profileID}, nil
+	return opts, nil
 }
 
 // readWithLibraryFallback runs read with the request's library_id and, when
@@ -859,7 +842,7 @@ func catalogProblem(err error, location string) *Problem {
 		}
 	}
 	if errors.Is(err, context.Canceled) {
-		return NewProblem(TypeInternalError, "The request was canceled.").withCause(err)
+		return NewProblem(TypeInternalError, "The request was canceled.")
 	}
 	return serviceProblem(err)
 }
@@ -928,19 +911,12 @@ func (in *CatalogBrowseInput) catalogValues() (url.Values, *Problem) {
 	return v, nil
 }
 
-// ratingSortSources maps each sort field that orders by a rating an
-// administrator can hide to that rating's source.
-var ratingSortSources = map[string]string{
-	"rating_rt_critic":   models.RatingSourceRTCritic,
-	"rating_rt_audience": models.RatingSourceRTAudience,
-}
-
 // dropHiddenRatingSort removes an explicit sort by a rating clients are not
 // shown, so the browse orders as if no sort was asked for (the saved or
 // default order, reported as effective_sort) instead of ranking titles by a
 // score their cards leave out.
 func dropHiddenRatingSort(values url.Values, sel ratingsources.Selection) {
-	if source, ok := ratingSortSources[values.Get("sort")]; ok && !sel.Shows(source) {
+	if catalogpkg.HiddenRatingSort(sel, values.Get("sort")) {
 		values.Del("sort")
 		values.Del("order")
 	}
@@ -1034,6 +1010,19 @@ func (reg *Registry) listCatalogItems(ctx context.Context, cursors *Cursors, in 
 	if p != nil {
 		return nil, p
 	}
+	security := strconv.Itoa(claimsFrom(ctx).UserID) + "/" + viewer.ProfileID + "/" + viewerScopeDigest(ctx)
+	return reg.browseCatalog(ctx, cursors, svc, viewer, security, in)
+}
+
+// browseCatalog pages the catalog as viewer sees it. security is the
+// viewer's cursor binding (CursorScope.Security), so a page cursor never
+// continues under another viewer or another access policy.
+func (reg *Registry) browseCatalog(ctx context.Context, cursors *Cursors, svc CatalogBrowseService, viewer handlers.ItemViewer, security string, in *CatalogBrowseInput) (*CatalogBrowseOutput, error) {
+	// Every page carries a window cursor, so without a signing secret no
+	// page can be answered: refuse before resolving anything.
+	if p := cursors.Unconfigured(); p != nil {
+		return nil, p
+	}
 	values, p := in.catalogValues()
 	if p != nil {
 		return nil, p
@@ -1064,10 +1053,9 @@ func (reg *Registry) listCatalogItems(ctx context.Context, cursors *Cursors, in 
 	}
 	values.Del("include_total")
 	values.Set("limit", strconv.Itoa(in.Limit))
-	claims := claimsFrom(ctx)
 	scope := CursorScope{
 		OperationID: operationID,
-		Security:    strconv.Itoa(claims.UserID) + "/" + viewer.ProfileID + "/" + viewerScopeDigest(ctx),
+		Security:    security,
 		Filter:      values.Encode() + "&group=" + in.Group + "&image_size=" + in.ImageSize + in.widthsCursorFilter(),
 		Sort:        req.Query.Sort.Field + "," + req.Query.Sort.Order,
 		Tiebreaker:  tiebreakerOffset,
@@ -1195,6 +1183,11 @@ func (reg *Registry) getCatalogFilters(ctx context.Context, in *CatalogFiltersIn
 	if p != nil {
 		return nil, p
 	}
+	return catalogFilters(ctx, svc, viewer, in)
+}
+
+// catalogFilters answers the facet document of a scope as viewer sees it.
+func catalogFilters(ctx context.Context, svc CatalogBrowseService, viewer handlers.ItemViewer, in *CatalogFiltersInput) (*CatalogFiltersOutput, error) {
 	req, p := in.catalogRequest()
 	if p != nil {
 		return nil, p
@@ -1242,6 +1235,16 @@ func (reg *Registry) searchCatalogFacet(ctx context.Context, in *CatalogFacetSea
 }
 
 func (reg *Registry) queryCatalogItems(ctx context.Context, cursors *Cursors, in *CatalogQueryInput) (*CatalogBrowseOutput, error) {
+	browse, p := in.browseInput(opQueryCatalogItems)
+	if p != nil {
+		return nil, p
+	}
+	return withQueryBodyLocations(reg.listCatalogItems(ctx, cursors, browse))
+}
+
+// browseInput is the listCatalogItems form of a query body; operationID
+// keys its cursors.
+func (in *CatalogQueryInput) browseInput(operationID string) (*CatalogBrowseInput, *Problem) {
 	body := in.Body
 	limit := body.Limit
 	if limit == 0 {
@@ -1255,14 +1258,19 @@ func (reg *Registry) queryCatalogItems(ctx context.Context, cursors *Cursors, in
 	if err != nil {
 		return nil, NewProblem(TypeValidationFailed, "Invalid structured filters.")
 	}
-	output, err := reg.listCatalogItems(ctx, cursors, &CatalogBrowseInput{
+	return &CatalogBrowseInput{
 		Source: body.Source, Scope: body.Scope, SectionID: body.SectionID,
 		LibraryID: body.LibraryID, CollectionID: body.CollectionID, PersonID: body.PersonID,
 		Q: body.Q, NamePrefix: body.NamePrefix, Match: body.Match, Type: body.Type,
 		Sort: sort, Group: body.Group, SkipTotal: body.SkipTotal, ArtworkQuery: in.ArtworkQuery,
 		LimitParam: LimitParam{Limit: limit}, Cursor: body.Cursor, Groups: string(groups),
-		QueryLimit: body.QueryLimit, Seek: body.Seek, operationID: opQueryCatalogItems,
-	})
+		QueryLimit: body.QueryLimit, Seek: body.Seek, operationID: operationID,
+	}, nil
+}
+
+// withQueryBodyLocations reports a browse problem on the body members a
+// query sent rather than on the query parameters the browse reads.
+func withQueryBodyLocations(output *CatalogBrowseOutput, err error) (*CatalogBrowseOutput, error) {
 	if p, ok := errors.AsType[*Problem](err); ok {
 		for i := range p.Errors {
 			if strings.HasPrefix(p.Errors[i].Location, "query.") && !isArtworkQueryLocation(p.Errors[i].Location) {
@@ -1282,48 +1290,25 @@ func (reg *Registry) getCatalogItem(ctx context.Context, in *CatalogItemDeviceIn
 	if p != nil {
 		return nil, p
 	}
+	return reg.catalogItemDetail(ctx, svc, viewer, in.ID)
+}
+
+// catalogItemDetail answers the detail page of item id as viewer sees it.
+func (reg *Registry) catalogItemDetail(ctx context.Context, svc CatalogItemService, viewer handlers.ItemViewer, id string) (*CatalogItemDetailOutput, error) {
 	detail, err := readViewerWithLibraryFallback(viewer, func(v handlers.ItemViewer) (*catalogpkg.ItemDetail, error) {
 		viewer = v
-		return svc.ItemDetail(ctx, v, in.ID)
+		return svc.ItemDetail(ctx, v, id)
 	})
 	if err != nil {
 		return nil, serviceProblem(err)
 	}
-	// A leaf detail (movie or individual episode, never a series, season or
-	// list) may start the item's provider version discovery, but the answer
-	// never waits for it: the response is built from the already-persisted
-	// version list and the detached run publishes the existing versions_updated
-	// catalog event when its listing lands, so an open detail page still
-	// refreshes. A slow provider therefore costs a client nothing.
-	//
-	// The eligibility read also feeds the detail's has_virtual_source hint,
-	// which exists independently of whether discovery is enabled.
-	var virtualSource *bool
-	if detail != nil {
-		if reg.startDetailVersionDiscovery(ctx, detail.ContentID, detail.Type, viewer.Access, "catalog_detail", reg.preplayDiscoveryCatalogBudgetFor(ctx)) {
-			source := true
-			virtualSource = &source
-		}
-	}
-	// A movie or episode page may also repair the item's legacy provider
-	// identity. The trigger is fire-and-forget by contract: it is single-flight
-	// per item, rate-limited process-wide, and it lists nothing when the item
-	// already carries identity. It is deliberately here, on the item detail
-	// operation, and nowhere on list, home, search, or section reads, so
-	// browsing can never turn into the bulk sweep.
-	if detail != nil && reg.deps.VirtualIdentityRepair != nil {
-		reg.deps.VirtualIdentityRepair.ScheduleVirtualIdentityRepair(ctx, detail.ContentID, detail.Type)
-	}
 	out := catalogItemDetailOf(detail, reg.ratingSelection(ctx))
-	out.HasVirtualSource = virtualSource
-	reg.warmDetailVirtualVersions(ctx, detail, viewer.Access)
-	out.Collections = NonNil(reg.itemCollections(ctx, detail, viewer.Access))
 	if reg.deps.ThemeSongs != nil && (detail.Type == themeOwnerMovie || detail.Type == themeOwnerSeries || detail.Type == themeOwnerSeason || detail.Type == themeOwnerEpisode) {
 		// The detail authorized the item under the same filter and carries
 		// its owner fields, so the theme lookup repeats neither.
 		themes, err := reg.deps.ThemeSongs.Discover(ctx, themeItemOf(detail), true, viewer.Access)
 		if err != nil {
-			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "catalog theme lookup failed", "component", "apiv2", "item_id", in.ID, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "catalog theme lookup failed", "component", "apiv2", "item_id", id, "error", err)
 			return &CatalogItemDetailOutput{Body: out}, nil
 		}
 		out.Themes = &ThemeSongSet{OwnerID: themes.OwnerID, Items: []ThemeSong{}}
@@ -1332,40 +1317,6 @@ func (reg *Registry) getCatalogItem(ctx context.Context, in *CatalogItemDeviceIn
 		}
 	}
 	return &CatalogItemDetailOutput{Body: out}, nil
-}
-
-// itemCollections answers the item's collections for the detail page. It is
-// best-effort: when the index service is not wired, or the lookup fails, the
-// result is nil and the detail page still succeeds with an empty row,
-// following the theme lookup's non-fatal contract.
-//
-// The membership key is an item's own content id for a movie or series; an
-// episode or season contributes its parent series id, because a membership row
-// names the series rather than an episode. Any other type, and a title whose
-// series id is empty, answers empty.
-func (reg *Registry) itemCollections(ctx context.Context, detail *catalogpkg.ItemDetail, access catalogpkg.AccessFilter) []handlers.ItemCollectionView {
-	index, ok := reg.deps.LibraryCollections.(ItemCollectionIndex)
-	if !ok || index == nil || detail == nil {
-		return nil
-	}
-	var membership string
-	switch detail.Type {
-	case themeOwnerMovie, themeOwnerSeries:
-		membership = detail.ContentID
-	case themeOwnerEpisode, themeOwnerSeason:
-		membership = detail.SeriesID
-	default:
-		return nil
-	}
-	if membership == "" {
-		return nil
-	}
-	views, err := index.ItemCollections(ctx, membership, access)
-	if err != nil {
-		slog.WarnContext(ctx, "catalog item collections lookup failed", "component", "apiv2", "item_id", detail.ContentID, "error", err)
-		return nil
-	}
-	return views
 }
 
 // themeItemOf is the theme owner a movie, series, season, or episode detail
@@ -1395,11 +1346,6 @@ func (reg *Registry) listCatalogItemVersions(ctx context.Context, in *CatalogIte
 	})
 	if err != nil {
 		return nil, serviceProblem(err)
-	}
-	// Warm the same metadata-only, cap-2 listings the detail read warms. The
-	// response never waits for it, and an unwired seam is a no-op.
-	if reg.deps.CatalogVersionsWarm != nil {
-		reg.deps.CatalogVersionsWarm.PrefetchItemVersionsVirtual(ctx, versions, profileFrom(ctx))
 	}
 	return &FileVersionCollectionOutput{Body: FileVersionCollection{Collection: NewCollection(fileVersionsOf(versions))}}, nil
 }
@@ -1527,34 +1473,12 @@ func fileVersionOf(v catalogpkg.FileVersion) FileVersion {
 	return FileVersion{
 		FileID: IDFromInt(int64(v.FileID)), FileName: v.FileName, FilePath: v.FilePath, Resolution: v.Resolution, CodecVideo: v.CodecVideo,
 		CodecAudio: v.CodecAudio, HDR: v.HDR, Container: v.Container, FileSize: v.FileSize, Duration: v.Duration, Bitrate: v.Bitrate,
-		AddedAt: NewInstant(v.AddedAt), EditionRaw: v.EditionRaw, EditionKey: v.EditionKey, ReleaseName: v.ReleaseName, ReleaseGroup: v.ReleaseGroup,
-		DisplayName: v.DisplayName, PresentationKind: v.PresentationKind,
+		AddedAt: NewInstant(v.AddedAt), EditionRaw: v.EditionRaw, EditionKey: v.EditionKey, PresentationKind: v.PresentationKind,
 		PresentationGroupKey: v.PresentationGroupKey, PresentationPartIndex: v.PresentationPartIndex, PresentationPartTotal: v.PresentationPartTotal,
 		MultiEpisodeStart: v.MultiEpisodeStart, MultiEpisodeEnd: v.MultiEpisodeEnd, EffectiveAudioTrackIndex: v.EffectiveAudioTrackIndex,
-		EffectiveAudioLanguage: v.EffectiveAudioLanguage, Failed: v.Failed, Available: v.Available,
-		SourceMismatch: versionSourceMismatchOf(v.SourceMismatch), ProbedAt: probeInstantPtr(v.ProbedAt),
-		VideoTracks: v.VideoTracks, AudioTracks: v.AudioTracks, SubtitleTracks: v.SubtitleTracks,
+		EffectiveAudioLanguage: v.EffectiveAudioLanguage, VideoTracks: v.VideoTracks, AudioTracks: v.AudioTracks, SubtitleTracks: v.SubtitleTracks,
 		Chapters: v.Chapters, Intro: v.Intro, Credits: v.Credits, Recap: v.Recap, Preview: v.Preview,
 	}
-}
-
-// versionSourceMismatchOf mirrors the catalog's wrong-source verdict onto the
-// v2 wire type. Nil stays nil so the field is absent without a verdict.
-func versionSourceMismatchOf(m *catalogpkg.VersionSourceMismatch) *VersionSourceMismatch {
-	if m == nil {
-		return nil
-	}
-	return &VersionSourceMismatch{ServedBytes: m.ServedBytes, DeclaredBytes: m.DeclaredBytes}
-}
-
-// probeInstantPtr renders a probe stamp, treating a nil or zero time as
-// unprobed. A zero Instant cannot marshal, and a zero stamp means the same
-// thing as no stamp.
-func probeInstantPtr(t *time.Time) *Instant {
-	if t == nil || t.IsZero() {
-		return nil
-	}
-	return instantPtr(t)
 }
 
 func fileVersionsOf(vs []catalogpkg.FileVersion) []FileVersion {
@@ -1582,16 +1506,15 @@ func playbackVariantsOf(vs []catalogpkg.PlaybackVariant) []PlaybackVariant {
 }
 
 // catalogItemCardOf renders the card members of a detail, with every stored
-// rating. The detail service does not load keywords, the original language,
-// or the match status, so those card members are empty here as they are in
-// v1.
+// rating. The detail service does not load the original language or the
+// match status, so those card members are empty here as they are in v1.
 func catalogItemCardOf(d *catalogpkg.ItemDetail) CatalogItem {
 	card := CatalogItem{
 		ContentID: d.ContentID, PlayContentID: d.PlayContentID, Type: d.Type, Title: d.Title,
 		SeriesID: d.SeriesID, SeriesTitle: d.SeriesTitle, SeasonNumber: d.SeasonNumber, EpisodeNumber: d.EpisodeNumber,
-		Year: d.Year, Runtime: d.Runtime, Genres: NonNil(d.Genres), Keywords: []string{}, Studios: d.Studios, Networks: d.Networks,
+		Year: d.Year, Runtime: d.Runtime, Genres: NonNil(d.Genres), Studios: d.Studios, Networks: d.Networks,
 		ContentRating: d.ContentRating, AdvisoryAge: d.AdvisoryAge, AdvisorySource: d.AdvisorySource,
-		ShowStatus: d.ShowStatus,
+		ShowStatus: d.ShowStatus, EpisodeLabels: d.EpisodeLabels, AirDate: detailCardAirDate(d),
 		RatingIMDB: d.RatingIMDB, RatingTMDB: d.RatingTMDB, RatingRTCritic: d.RatingRTCritic, RatingRTAudience: d.RatingRTAudience,
 		Overview: d.Overview, ReleaseDate: calendarDatePtr(d.ReleaseDate), LastAirDate: calendarDatePtr(d.LastAirDate),
 		PosterURL: d.PosterURL, PosterThumbhash: d.PosterThumbhash, BackdropURL: d.BackdropURL, BackdropThumbhash: d.BackdropThumbhash, LogoURL: d.LogoURL,
@@ -1630,13 +1553,13 @@ func catalogItemDetailOf(d *catalogpkg.ItemDetail, sel ratingsources.Selection) 
 		ratingSources = shownRatingSources(ratingSources, sel)
 	}
 	out := CatalogItemDetail{
-		CatalogItem: card, PlaySeasonNumber: d.PlaySeasonNumber, Collections: []handlers.ItemCollectionView{},
+		CatalogItem: card, PlaySeasonNumber: d.PlaySeasonNumber,
 		SortTitle: d.SortTitle, OriginalTitle: d.OriginalTitle, Tagline: d.Tagline,
 		Cast: NonNil(d.Cast), Crew: NonNil(d.Crew), Countries: d.Countries, LockedFields: d.LockedFields,
 		BannerURL: d.BannerURL, BannerThumbhash: d.BannerThumbhash, ThumbURL: d.ThumbURL, ThumbThumbhash: d.ThumbThumbhash,
 		ClearArtURL: d.ClearArtURL, DiscURL: d.DiscURL, BackdropURLs: d.BackdropURLs,
 		FirstAirDate: calendarDatePtr(d.FirstAirDate), AirTime: d.AirTime, AirTimezone: d.AirTimezone, SeasonCount: d.SeasonCount, EpisodeCount: d.EpisodeCount,
-		AirDate: d.AirDate, ReleaseState: d.ReleaseState, IsSpecials: d.IsSpecials, UserData: watchRollupOf(d.SeasonUserData), UserRating: d.UserRating,
+		AirDate: d.AirDate, IsSpecials: d.IsSpecials, UserData: watchRollupOf(d.SeasonUserData), UserRating: d.UserRating,
 		Versions: fileVersionsOf(d.Versions), PlaybackVariants: playbackVariantsOf(d.PlaybackVariants), Videos: d.Videos, RatingSources: catalogRatingSourcesOf(ratingSources), Ratings: catalogRatingsOf(d, sel), Extras: itemExtrasOf(d.Extras),
 		FolderPaths: d.FolderPaths, Subtitles: NonNil(d.Subtitles), Intro: d.Intro, Credits: d.Credits, Recap: d.Recap, Preview: d.Preview,
 		EffectiveVersionResolution: d.EffectiveVersionResolution,
@@ -1655,6 +1578,12 @@ func catalogItemDetailOf(d *catalogpkg.ItemDetail, sel ratingsources.Selection) 
 	if d.HasEffectiveShowForcedSubtitles {
 		out.EffectiveShowForcedSubtitles = &d.EffectiveShowForcedSubtitles
 	}
+	if o := d.EpisodeOrder; o != nil {
+		out.EpisodeOrder = &SeriesEpisodeOrder{
+			Provider: o.Provider, OrderID: o.OrderID, OrderName: o.OrderName, Layout: o.Layout,
+			FileOrder: o.FileOrder, CustomArrangement: o.CustomArrangement,
+		}
+	}
 	return out
 }
 
@@ -1672,9 +1601,14 @@ func episodesOf(views []handlers.EpisodeView) []Episode {
 	out := make([]Episode, 0, len(views))
 	for _, e := range views {
 		ep := Episode{ContentID: e.ContentID, SeasonNumber: e.SeasonNumber, EpisodeNumber: e.EpisodeNumber, Title: e.Title, Overview: e.Overview,
-			AirDate: datePtr(e.AirDate), ReleaseState: catalogpkg.ReleaseStateForAirDate(e.AirDate), Runtime: e.Runtime, ImdbID: e.ImdbID, TmdbID: e.TmdbID, TvdbID: e.TvdbID, StillIsEpisodeStill: e.StillIsEpisodeStill, StillURL: e.StillURL, StillThumbhash: e.StillThumbhash,
+			AirDate: datePtr(e.AirDate), Runtime: e.Runtime, ImdbID: e.ImdbID, TmdbID: e.TmdbID, TvdbID: e.TvdbID, StillIsEpisodeStill: e.StillIsEpisodeStill, StillURL: e.StillURL, StillThumbhash: e.StillThumbhash,
 			Ratings:  builtRatingsOf(ratingsources.Item{IMDB: e.RatingIMDB, TMDB: e.RatingTMDB}, ratingsources.Selection{}),
 			UserData: watchRollupOf(e.UserData), OverlaySummary: catalogOverlayOf(e.OverlaySummary), MachineTranslatedFields: e.MachineTranslatedFields, PendingTranslationLanguage: e.PendingTranslationLanguage}
+		ep.EpisodeNumberEnd = e.EpisodeNumberEnd
+		for _, part := range e.SpannedEpisodes {
+			ep.SpannedEpisodes = append(ep.SpannedEpisodes, SpannedEpisode{ContentID: part.ContentID, EpisodeNumber: part.EpisodeNumber, Title: part.Title, Overview: part.Overview,
+				MachineTranslatedFields: part.MachineTranslatedFields})
+		}
 		for _, f := range e.Files {
 			ep.Files = append(ep.Files, EpisodeFile{FileID: IDFromInt(int64(f.FileID)), Resolution: f.Resolution, CodecVideo: f.CodecVideo, HDR: f.HDR,
 				AudioChannels: f.AudioChannels, Container: f.Container, FileSize: f.FileSize, Unreadable: f.Unreadable})
@@ -1687,5 +1621,25 @@ func episodesOf(views []handlers.EpisodeView) []Episode {
 func seasonOf(s handlers.SeasonView) Season {
 	return Season{ContentID: s.ContentID, PlayContentID: s.PlayContentID, SeasonNumber: s.SeasonNumber, IsSpecials: s.IsSpecials, Title: s.Title,
 		Overview: s.Overview, AirDate: datePtr(s.AirDate), EpisodeCount: s.EpisodeCount, PosterURL: s.PosterURL, PosterThumbhash: s.PosterThumbhash,
-		UserData: watchRollupOf(s.UserData), MachineTranslatedFields: s.MachineTranslatedFields}
+		UserData: watchRollupOf(s.UserData), Availability: catalogAvailabilityOf(s.Availability), MachineTranslatedFields: s.MachineTranslatedFields}
+}
+
+// detailCardAirDate is an episode's air date on a card built from its detail,
+// sent only for a date-labeled series, as on section cards.
+func detailCardAirDate(d *catalogpkg.ItemDetail) *string {
+	if d.EpisodeLabels == "" || d.Type != "episode" || d.AirDate == nil {
+		return nil
+	}
+	return datePtr(calendarDate(*d.AirDate))
+}
+
+// SeriesEpisodeOrder names the episode order a series shows, so a client can
+// label it ("TVDB DVD Order · Absolute").
+type SeriesEpisodeOrder struct {
+	Provider          string `json:"provider" doc:"tvdb or tmdb; empty follows the library's provider" example:"tvdb"`
+	OrderID           string `json:"order_id" doc:"The provider's order; empty is its default" example:"dvd"`
+	OrderName         string `json:"order_name" doc:"The order's name as the provider gave it; empty for the default order" example:"DVD Order"`
+	Layout            string `json:"layout" doc:"seasons, absolute or custom; treat an unknown value as seasons" example:"seasons"`
+	FileOrder         string `json:"file_order" doc:"tvdb or tmdb when the files are named in that provider's default order rather than the series provider's; order when they are named in the chosen order_id itself; empty otherwise. Treat an unknown value as empty" example:""`
+	CustomArrangement bool   `json:"custom_arrangement" doc:"Arranged seasons place an episode elsewhere than the provider's default order does; false for seasons that were only renamed or described" example:"false"`
 }

@@ -47,7 +47,6 @@ type ItemsHandler struct {
 	userData         UserDataService
 	codec            *ResourceIDCodec
 	mapper           *mapper
-	images           *ImageCache
 	nextUpRepo       *catalog.NextUpRepository
 	browseRepo       *catalog.BrowseRepository
 	personRepo       itemPersonRepository
@@ -56,12 +55,12 @@ type ItemsHandler struct {
 	itemRepo         itemRepoForBatchLoader
 	episodeRepo      episodeRepoForBatchLoader
 	catalogUserState bool
-	seasonRepo       imageSeasonRepository
+	seasonRepo       itemSeasonRepository
 	accessFilter     AccessFilterResolver
 	subtitleRepo     subtitles.Repository
 	recommender      recommendations.Recommender
 	// collections is optional; when set, library collections are exposed as
-	// Jellyfin BoxSets. posterPresigner/presignTTL resolve their artwork keys.
+	// Jellyfin BoxSets. libraryArtwork resolves their artwork keys.
 	collections collectionSource
 	// collectionPosters is optional; when set, BoxSets show each viewer the
 	// collage of the members it can access. Without it, only uploaded and
@@ -69,9 +68,12 @@ type ItemsHandler struct {
 	collectionPosters CollectionPosterResolver
 	// queryExecutor is optional; when set, smart (live-query) collections
 	// resolve their BoxSet children at read time instead of from stored items.
-	queryExecutor   smartCollectionQueryExecutor
-	posterPresigner LibraryPosterPresigner
-	presignTTL      time.Duration
+	queryExecutor smartCollectionQueryExecutor
+	// resolver resolves a collection's order for a listing without SortBy:
+	// the viewer's saved sort, then the collection's default. Nil keeps the
+	// collection's own order.
+	resolver       *catalog.CatalogResolver
+	libraryArtwork LibraryArtworkResolver
 	// FileResolver reloads an authorized version before optional marker population.
 	FileResolver     FilePathResolver
 	MarkerPopulation MarkerPopulationService
@@ -90,13 +92,12 @@ type MarkerPopulationService interface {
 }
 
 // NewItemsHandler creates a new items handler.
-func NewItemsHandler(content ContentService, userData UserDataService, codec *ResourceIDCodec, cfg *config.Config, images *ImageCache, nextUpRepo *catalog.NextUpRepository, browseRepo *catalog.BrowseRepository, personRepo *catalog.PersonRepository, detailSvc *catalog.DetailService, itemRepo *catalog.ItemRepository, episodeRepo *catalog.EpisodeRepository, seasonRepo *catalog.SeasonRepository, accessFilter AccessFilterResolver, subtitleRepo subtitles.Repository) *ItemsHandler {
+func NewItemsHandler(content ContentService, userData UserDataService, codec *ResourceIDCodec, cfg *config.Config, nextUpRepo *catalog.NextUpRepository, browseRepo *catalog.BrowseRepository, personRepo *catalog.PersonRepository, detailSvc *catalog.DetailService, itemRepo *catalog.ItemRepository, episodeRepo *catalog.EpisodeRepository, seasonRepo *catalog.SeasonRepository, accessFilter AccessFilterResolver, subtitleRepo subtitles.Repository) *ItemsHandler {
 	h := &ItemsHandler{
 		content:      content,
 		userData:     userData,
 		codec:        codec,
 		mapper:       newMapper(codec, cfg),
-		images:       images,
 		nextUpRepo:   nextUpRepo,
 		browseRepo:   browseRepo,
 		detailSvc:    detailSvc,
@@ -118,6 +119,11 @@ func NewItemsHandler(content ContentService, userData UserDataService, codec *Re
 		h.personRepo = personRepo
 	}
 	return h
+}
+
+// itemSeasonRepository reads a whole season row for season-parented browses.
+type itemSeasonRepository interface {
+	GetByID(ctx context.Context, contentID string) (*models.Season, error)
 }
 
 // itemPersonRepository is what GET /Items/{id} needs to answer a person.
@@ -148,8 +154,8 @@ func (h *ItemsHandler) handleViewsResponse(w http.ResponseWriter, r *http.Reques
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	applyItemsResponseOptions(items, parseItemsQuery(r, h.codec))
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	applyItemsResponseOptions(items, h.parseItemsQuery(r))
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: len(items),
 		StartIndex:       0,
@@ -180,13 +186,11 @@ func (h *ItemsHandler) userViews(ctx context.Context, session *Session) ([]baseI
 	return items, nil
 }
 
-// libraryViews maps libraries to their CollectionFolder items, remembering
-// each library's artwork for the image routes.
+// libraryViews maps libraries to their CollectionFolder items.
 func (h *ItemsHandler) libraryViews(libraries []upstreamUserLibrary) []baseItemDTO {
 	items := make([]baseItemDTO, 0, len(libraries))
 	for _, library := range libraries {
 		dto := h.mapper.viewFromLibrary(library)
-		h.rememberLibraryImages(library, dto.ID)
 		items = append(items, dto)
 	}
 	return items
@@ -204,12 +208,12 @@ func (h *ItemsHandler) HandleItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 	if query.matchesNothing() {
 		// A genre, person, studio, or item filter whose IDs name nothing
 		// matches nothing, rather than falling back to an unfiltered browse
 		// or the Collections view's BoxSet list.
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 
@@ -225,7 +229,7 @@ func (h *ItemsHandler) HandleItems(w http.ResponseWriter, r *http.Request) {
 		// BoxSet (e.g. IncludeItemTypes=Movie) has no direct children here and
 		// returns empty rather than the BoxSet list.
 		if query.hasItemTypeFilter && !query.wantsBoxSets {
-			writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 			return
 		}
 		h.handleBoxSetsList(w, r, session, query)
@@ -250,7 +254,7 @@ func (h *ItemsHandler) HandleItems(w http.ResponseWriter, r *http.Request) {
 		case query.wantsViews && !hasUserStateFilter && query.searchTerm == "":
 			h.handleViewsResponse(w, r, session)
 		default:
-			writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		}
 	case query.parentSeasonID != "":
 		h.handleSeasonEpisodeChildren(w, r, session, query)
@@ -260,6 +264,10 @@ func (h *ItemsHandler) HandleItems(w http.ResponseWriter, r *http.Request) {
 		h.handleBrowseItems(w, r, session, query)
 	case query.isResumable:
 		h.handleResumeResponse(w, r, session, query)
+	case h.browsesPlayedListByCatalog(query):
+		// The played list reads progress rows, which carry no catalog fields
+		// to sort by; the catalog browse applies IsPlayed and sorts.
+		h.handleBrowseItems(w, r, session, query)
 	case query.isPlayed != nil && *query.isPlayed:
 		h.handlePlayedItems(w, r, session, query)
 	case query.isPlayed != nil:
@@ -299,13 +307,13 @@ func (h *ItemsHandler) handleItemParentChildren(w http.ResponseWriter, r *http.R
 	switch {
 	case itemTypesContain(query.itemTypes, "episode") && !query.allowsVideo():
 		// Episodes are video; MediaTypes=Audio and the like select none.
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 	case itemTypesContain(query.itemTypes, "episode"):
 		h.writeSeriesEpisodesResponse(w, r, session, query, query.parentItemID, "", true)
 	case !query.hasItemTypeFilter || itemTypesContain(query.itemTypes, "season"):
 		h.handleSeasonChildItems(w, r, session, query)
 	default:
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 	}
 }
 
@@ -318,16 +326,16 @@ func (h *ItemsHandler) handleSeasonEpisodeChildren(w http.ResponseWriter, r *htt
 	// excludes Video yields nothing, mirroring the series-parent path's
 	// handling of unsatisfiable filters.
 	if (query.hasItemTypeFilter && !itemTypesContain(query.itemTypes, "episode")) || !query.allowsVideo() {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 	if h.seasonRepo == nil {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 	season, err := h.seasonRepo.GetByID(r.Context(), query.parentSeasonID)
 	if err != nil || season == nil {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 	h.writeSeriesEpisodesResponse(w, r, session, query, season.SeriesID, query.parentSeasonID, true)
@@ -375,7 +383,7 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 	// one; clients fetch the CollectionFolder by ID (e.g. Infuse) before browsing
 	// its children, so resolve it before the codec decode attempts.
 	if isCollectionsViewID(rawID) {
-		writeJSON(w, http.StatusOK, h.collectionsView())
+		writeJSONWithETag(w, r, h.collectionsView())
 		return
 	}
 
@@ -391,9 +399,7 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	selectedFileID := 0
 	if fileID, err := h.codec.DecodeIntID(EncodedIDMediaSource, rawID); err == nil {
-		selectedFileID = int(fileID)
 		contentID, err := h.codec.ResolveMediaSourceOwner(r.Context(), fileID)
 		if err != nil {
 			writeItemIDError(w, r, err)
@@ -418,18 +424,14 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	h.rememberDetailImages(*detail)
 
 	favorites, progress, err := resolveUserStateForContentIDs(r.Context(), session, h.userData, []string{detail.ContentID})
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	// Drop durably failed versions for the detail list, but keep the version
-	// the client addressed so its own row is not yanked mid-session.
-	detail.Versions = compatLiveVersions(detail.Versions, selectedFileID)
-	dto := h.mapper.itemFromDetailWithFieldsSelected(*detail, selectedFileID, favorites[detail.ContentID], progress[detail.ContentID], nil)
-	h.populateDetailSubtitles(r.Context(), detail, &dto, savedCompatSubtitleMode(r.Context(), h.storeProvider, session))
+	dto := h.mapper.itemFromDetail(*detail, favorites[detail.ContentID], progress[detail.ContentID])
+	h.populateDetailSubtitles(r.Context(), detail, &dto, savedCompatSubtitleMode(r.Context(), h.storeProvider, session), true)
 	if strings.EqualFold(detail.Type, "series") {
 		if seasons, seasonErr := h.content.ListSeasons(r.Context(), session, detail.ContentID, nil); seasonErr == nil {
 			browsableSeasons := filterBrowsableSeasons(seasons)
@@ -447,30 +449,33 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 				dto.SeasonID = h.codec.EncodeStringID(EncodedIDSeason, season.ContentID)
 				dto.SeasonName = season.Title
 				dto.ParentID = dto.SeasonID
-				h.rememberSeasonImages([]upstreamSeason{*season}, "")
 				h.mapper.applySeasonPrimaryImage(&dto, seriesImageSet{
-					ContentID:       season.ContentID,
-					PosterURL:       season.PosterURL,
-					PosterPath:      season.PosterPath,
-					PosterThumbhash: season.PosterThumbhash,
-					UpdatedAt:       season.UpdatedAt,
+					ContentID:  season.ContentID,
+					PosterURL:  season.PosterURL,
+					PosterPath: season.PosterPath,
 				})
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, dto)
+	writeJSONWithETag(w, r, dto)
 }
 
-func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upstreamItemDetail, dto *baseItemDTO, savedMode string) {
-	if h == nil || dto == nil || len(dto.MediaSources) == 0 || len(detail.Versions) == 0 {
+// populateDetailSubtitles adds an item's stored subtitles to its media
+// sources, and to its top-level MediaStreams when wantMediaStreams. It sets
+// HasSubtitles for them whatever Fields asked for, as Jellyfin does.
+func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upstreamItemDetail, dto *baseItemDTO, savedMode string, wantMediaStreams bool) {
+	if h == nil || dto == nil || (h.subtitleRepo == nil && len(dto.MediaSources) == 0) {
 		return
 	}
 
 	routeItemID := h.codec.EncodeStringID(EncodedIDItem, detail.ContentID)
-	appendedAny := false
 
 	for i, version := range detail.Versions {
-		if i >= len(dto.MediaSources) {
+		// A version without a media source to fill is read for the top-level
+		// MediaStreams when requested, and otherwise only to learn HasSubtitles.
+		hasSource := i < len(dto.MediaSources)
+		emitsStreams := hasSource || wantMediaStreams
+		if !emitsStreams && dto.HasSubtitles {
 			break
 		}
 		var downloaded []subtitles.DownloadedSubtitle
@@ -481,7 +486,15 @@ func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upst
 				downloaded = nil
 			}
 		}
-		dto.MediaSources[i].DefaultSubtitleStreamIndex = compatDetailSubtitleStreamIndex(detail, version, downloaded, savedMode, dto.MediaSources[i].DefaultAudioStreamIndex)
+		if len(downloaded) > 0 {
+			dto.HasSubtitles = true
+		}
+		if !emitsStreams {
+			continue
+		}
+		if hasSource {
+			dto.MediaSources[i].DefaultSubtitleStreamIndex = compatDetailSubtitleStreamIndex(detail, version, downloaded, savedMode, dto.MediaSources[i].DefaultAudioStreamIndex)
+		}
 
 		sourceID := h.codec.EncodeIntID(EncodedIDMediaSource, int64(version.FileID))
 		baseIndex := nextDownloadedSubtitleIndex(version)
@@ -503,19 +516,18 @@ func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upst
 				IsHearingImpaired:      dl.HearingImpaired,
 				IsTextSubtitleStream:   true,
 				SupportsExternalStream: true,
-				DeliveryURL:            fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/stream.%s", routeItemID, sourceID, streamIndex, format),
+				DeliveryURL:            storedSubtitleDeliveryURL(routeItemID, sourceID, streamIndex, format, "", dl.ID),
 				DeliveryMethod:         "External",
-				Path:                   downloadedSubtitlePath(version, dl),
+				Path:                   subtitleStreamPath(routeItemID, sourceID, streamIndex, format),
 				IsExternalURL:          boolPtr(false),
 			}
-			dto.MediaSources[i].MediaStreams = append(dto.MediaSources[i].MediaStreams, stream)
-			dto.MediaStreams = append(dto.MediaStreams, stream)
-			appendedAny = true
+			if hasSource {
+				dto.MediaSources[i].MediaStreams = append(dto.MediaSources[i].MediaStreams, stream)
+			}
+			if wantMediaStreams {
+				dto.MediaStreams = append(dto.MediaStreams, stream)
+			}
 		}
-	}
-
-	if appendedAny {
-		dto.HasSubtitles = true
 	}
 }
 
@@ -620,7 +632,7 @@ func (h *ItemsHandler) handlePersonItem(w http.ResponseWriter, r *http.Request, 
 		dto.EpisodeCount = counts["episode"]
 	}
 
-	writeJSON(w, http.StatusOK, dto)
+	writeJSONWithETag(w, r, dto)
 }
 
 // HandleSimilar serves GET /Items/{id}/Similar, /Movies/{id}/Similar, /Shows/{id}/Similar.
@@ -634,7 +646,7 @@ func (h *ItemsHandler) HandleSimilar(w http.ResponseWriter, r *http.Request) {
 	rawID := chi.URLParam(r, "id")
 	contentID, err := h.codec.DecodeStringID(EncodedIDItem, rawID)
 	if err != nil {
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0})
 		return
 	}
 
@@ -695,7 +707,7 @@ func (h *ItemsHandler) writeSimilarFromScored(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		slog.WarnContext(r.Context(), "jellycompat: similar items lookup failed", "component", "jellycompat",
 			"user_id", session.StreamAppUserID, "profile_id", session.ProfileID, "error", err)
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0})
 		return true
 	}
 
@@ -719,13 +731,12 @@ func (h *ItemsHandler) writeSimilarFromScored(w http.ResponseWriter, r *http.Req
 			break
 		}
 	}
-	h.rememberListImages(listItems)
 
 	if len(items) == 0 {
 		return false
 	}
 
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: len(items),
 		StartIndex:       0,
@@ -755,7 +766,7 @@ func (h *ItemsHandler) writeSimilarFromGenre(w http.ResponseWriter, r *http.Requ
 
 	detail, err := h.content.GetItemDetail(r.Context(), session, contentID, nil)
 	if err != nil || detail == nil {
-		writeJSON(w, http.StatusOK, empty)
+		writeJSONWithETag(w, r, empty)
 		return
 	}
 
@@ -764,7 +775,7 @@ func (h *ItemsHandler) writeSimilarFromGenre(w http.ResponseWriter, r *http.Requ
 		genre = strings.TrimSpace(detail.Genres[0])
 	}
 	if genre == "" {
-		writeJSON(w, http.StatusOK, empty)
+		writeJSONWithETag(w, r, empty)
 		return
 	}
 
@@ -783,7 +794,7 @@ func (h *ItemsHandler) writeSimilarFromGenre(w http.ResponseWriter, r *http.Requ
 		params.Set("limit", strconv.Itoa(window))
 		result, err := h.content.BrowseItems(r.Context(), session, params)
 		if err != nil {
-			writeJSON(w, http.StatusOK, empty)
+			writeJSONWithETag(w, r, empty)
 			return
 		}
 
@@ -799,7 +810,7 @@ func (h *ItemsHandler) writeSimilarFromGenre(w http.ResponseWriter, r *http.Requ
 			if marked, err = lister.ListNotInterestedByMediaItems(r.Context(), session, browseIDs); err != nil {
 				slog.WarnContext(r.Context(), "jellycompat: similar fallback could not read Not interested marks", "component", "jellycompat",
 					"user_id", session.StreamAppUserID, "profile_id", session.ProfileID, "content_id", contentID, "error", err)
-				writeJSON(w, http.StatusOK, empty)
+				writeJSONWithETag(w, r, empty)
 				return
 			}
 		}
@@ -825,9 +836,8 @@ func (h *ItemsHandler) writeSimilarFromGenre(w http.ResponseWriter, r *http.Requ
 			break
 		}
 	}
-	h.rememberListImages(listItems)
 
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: len(items),
 		StartIndex:       0,
@@ -1144,12 +1154,12 @@ func (h *ItemsHandler) HandleFiltersStub(w http.ResponseWriter, r *http.Request)
 		writeError(w, 401, "Unauthorized", "Missing authentication token")
 		return
 	}
-	filters, err := h.content.ListItemFilters(r.Context(), session, buildBrowseParams(parseItemsQuery(r, h.codec)))
+	filters, err := h.content.ListItemFilters(r.Context(), session, buildBrowseParams(h.parseItemsQuery(r)))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
+	writeJSONWithETag(w, r, struct {
 		Genres          []string
 		Tags            []string
 		OfficialRatings []string
@@ -1258,7 +1268,7 @@ func (h *ItemsHandler) HandleFilters2Stub(w http.ResponseWriter, r *http.Request
 		writeError(w, 401, "Unauthorized", "Missing authentication token")
 		return
 	}
-	params := buildBrowseParams(parseItemsQuery(r, h.codec))
+	params := buildBrowseParams(h.parseItemsQuery(r))
 	if languageTypes := languageFacetTypes(newCaseInsensitiveQuery(r.URL.Query()).Values("IncludeItemTypes")); languageTypes != "" {
 		params.Set("language_facet_types", languageTypes)
 	}
@@ -1271,7 +1281,7 @@ func (h *ItemsHandler) HandleFilters2Stub(w http.ResponseWriter, r *http.Request
 	for _, genre := range filters.Genres {
 		result.Genres = append(result.Genres, nameGuidPair{Name: genre, ID: h.codec.EncodeStringID(EncodedIDGenre, genre)})
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSONWithETag(w, r, result)
 }
 
 // Catalog item types as mapped from Jellyfin IncludeItemTypes.
@@ -1329,7 +1339,7 @@ func (h *ItemsHandler) HandleStudios(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Unauthorized", "Missing authentication token")
 		return
 	}
-	q := parseItemsQuery(r, h.codec)
+	q := h.parseItemsQuery(r)
 	filters, err := h.content.ListItemFilters(r.Context(), session, buildBrowseParams(q))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
@@ -1370,7 +1380,7 @@ func (h *ItemsHandler) HandleStudios(w http.ResponseWriter, r *http.Request) {
 	if !q.enableTotalRecordCount {
 		total = 0
 	}
-	writeJSON(w, http.StatusOK, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: q.startIndex})
+	writeJSONWithETag(w, r, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: q.startIndex})
 }
 
 // HandleLocalTrailers serves GET /Items/{id}/LocalTrailers (and the legacy
@@ -1454,11 +1464,10 @@ func (h *ItemsHandler) extraToBaseItem(extra catalog.ItemExtraInfo, parentEncode
 	if extra.DurationSeconds > 0 {
 		dto.RunTimeTicks = secondsToTicks(float64(extra.DurationSeconds))
 	}
-	if tags := imageTagsWithSeed(h.mapper.imageTagSigner,
-		imageTagSeed(extra.ContentID, "Primary", compatCardImageSize, extra.StillPath, extra.StillThumbhash, time.Time{}),
-		extra.StillURL,
-	); tags != nil {
-		dto.ImageTags = tags
+	if extra.StillURL != "" {
+		if tag := itemImageTag(h.mapper.imageTagSigner, extra.ContentID, "Primary", extra.StillPath); tag != "" {
+			dto.ImageTags["Primary"] = tag
+		}
 	}
 	applyPlayableLocation(&dto, true)
 	return dto
@@ -1497,7 +1506,7 @@ func (h *ItemsHandler) HandleLatest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 	// Latest returns a bare array with no total, so Limit=0 asks for nothing.
 	if query.countOnly {
 		writeJSON(w, http.StatusOK, []baseItemDTO{})
@@ -1539,7 +1548,7 @@ func (h *ItemsHandler) HandleLatest(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			h.applyListFileFields(r.Context(), session, items, query)
 			applyItemsResponseOptions(items, query)
-			writeJSON(w, http.StatusOK, items)
+			writeJSONWithETag(w, r, items)
 			return
 		}
 		// errLatestNotEligible is an expected "this request can't use the cached
@@ -1562,7 +1571,7 @@ func (h *ItemsHandler) HandleLatest(w http.ResponseWriter, r *http.Request) {
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, items)
+	writeJSONWithETag(w, r, items)
 }
 
 // buildLatestItemDTOs maps a resolved list of upstream list items to the
@@ -1571,7 +1580,6 @@ func (h *ItemsHandler) HandleLatest(w http.ResponseWriter, r *http.Request) {
 // field upgrade. It is the shared tail of both the native section fast path and
 // the BrowseItems fallback so the overlay logic lives in exactly one place.
 func (h *ItemsHandler) buildLatestItemDTOs(ctx context.Context, session *Session, query itemsQuery, listItems []upstreamListItem) ([]baseItemDTO, error) {
-	h.rememberListImages(listItems)
 
 	contentIDs := contentIDsFromListItems(listItems)
 	favorites, progress, err := resolveUserStateForContentIDs(ctx, session, h.userData, contentIDs)
@@ -1598,7 +1606,6 @@ func (h *ItemsHandler) buildLatestItemDTOs(ctx context.Context, session *Session
 	for _, item := range listItems {
 		if query.needsDetailFields {
 			if detail, ok := detailsByID[item.ContentID]; ok && detail != nil {
-				h.rememberDetailImages(*detail)
 				dto := h.mapper.itemFromDetailWithFields(*detail, favorites[detail.ContentID], progress[detail.ContentID], query.requestedFields)
 				if libraryParentID != "" {
 					dto.ParentID = libraryParentID
@@ -1830,7 +1837,6 @@ func (h *ItemsHandler) HandleSuggestions(w http.ResponseWriter, r *http.Request)
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	h.rememberListImages(result.Items)
 
 	contentIDs := contentIDsFromListItems(result.Items)
 	favorites, progress, err := resolveUserStateForContentIDs(r.Context(), session, h.userData, contentIDs)
@@ -1851,7 +1857,7 @@ func (h *ItemsHandler) HandleSuggestions(w http.ResponseWriter, r *http.Request)
 		}
 		items = append(items, dto)
 	}
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: len(items),
 		StartIndex:       0,
@@ -1869,7 +1875,7 @@ func (h *ItemsHandler) HandleGenres(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 	params := urlValuesFromItemsQuery(query)
 	filters, err := h.content.ListItemFilters(r.Context(), session, params)
 	if err != nil {
@@ -1902,7 +1908,7 @@ func (h *ItemsHandler) HandleGenres(w http.ResponseWriter, r *http.Request) {
 	if !query.enableTotalRecordCount {
 		total = 0
 	}
-	writeJSON(w, http.StatusOK, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
+	writeJSONWithETag(w, r, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
 }
 
 // HandleGenreByName serves GET /Genres/{name}. Jellyfin addresses genres by
@@ -1926,14 +1932,14 @@ func (h *ItemsHandler) HandleGenreByName(w http.ResponseWriter, r *http.Request)
 
 	// Confirm the genre exists within the caller's visible scope so the
 	// response carries the canonical casing.
-	filters, err := h.content.ListItemFilters(r.Context(), session, urlValuesFromItemsQuery(parseItemsQuery(r, h.codec)))
+	filters, err := h.content.ListItemFilters(r.Context(), session, urlValuesFromItemsQuery(h.parseItemsQuery(r)))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
 	}
 	for _, genre := range filters.Genres {
 		if strings.EqualFold(strings.TrimSpace(genre), name) {
-			writeJSON(w, http.StatusOK, baseItemDTO{
+			writeJSONWithETag(w, r, baseItemDTO{
 				ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
 				Type:     "Genre",
 				Name:     genre,
@@ -1964,7 +1970,7 @@ func (h *ItemsHandler) HandleSeasons(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Unauthorized", "Missing authentication token")
 		return
 	}
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 
 	seriesID, err := h.codec.DecodeStringID(EncodedIDItem, chi.URLParam(r, "id"))
 	if err != nil {
@@ -1991,7 +1997,6 @@ func (h *ItemsHandler) handleSeasonChildItems(w http.ResponseWriter, r *http.Req
 
 func (h *ItemsHandler) writeSeasonItemsResponse(w http.ResponseWriter, r *http.Request, session *Session, seriesID string, seasons []upstreamSeason, query itemsQuery, page bool) {
 	seasons = filterBrowsableSeasons(seasons)
-	h.rememberSeasonImages(seasons, seriesID)
 
 	favorites, err := resolveFavoritesForContentIDs(r.Context(), session, h.userData, seasonContentIDs(seasons))
 	if err != nil {
@@ -2058,7 +2063,6 @@ func (h *ItemsHandler) writeSeasonItemsResponse(w http.ResponseWriter, r *http.R
 		if query.needsDetailFields {
 			detail, detailErr := h.content.GetItemDetail(r.Context(), session, season.ContentID, nil)
 			if detailErr == nil {
-				h.rememberDetailImages(*detail)
 				dto := h.mapper.itemFromDetailWithFields(*detail, favorites[season.ContentID], nil, query.requestedFields)
 				dto.ParentID = h.codec.EncodeStringID(EncodedIDItem, seriesID)
 				dto.SeriesID = h.codec.EncodeStringID(EncodedIDItem, seriesID)
@@ -2076,7 +2080,7 @@ func (h *ItemsHandler) writeSeasonItemsResponse(w http.ResponseWriter, r *http.R
 	if page {
 		startIndex = query.startIndex
 	}
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       startIndex,
@@ -2101,7 +2105,7 @@ func (h *ItemsHandler) HandleEpisodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Unauthorized", "Missing authentication token")
 		return
 	}
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 
 	var seriesID string
 	var requestedSeasonID string
@@ -2187,7 +2191,7 @@ func (h *ItemsHandler) writeSeriesEpisodesPage(w http.ResponseWriter, r *http.Re
 		var decodeErr error
 		startID, decodeErr = decodeItemID(h.codec, query.startItemID)
 		if decodeErr != nil {
-			writeJSON(w, 200, emptyQueryResult(query.startIndex))
+			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 			return
 		}
 	}
@@ -2210,6 +2214,18 @@ type episodeBrowser interface {
 
 var errConfiguredUserStoreUnavailable = errors.New("configured user store unavailable")
 
+// episodeSort returns the catalog sort an episode list applies for an explicit
+// SortBy. An episode's Jellyfin SortName is built from its season and episode
+// numbers, so SortName keeps the season and episode order, which is the
+// browse's own (#5193). Name still sorts by episode title, as Jellyfin's
+// NameComparer does.
+func (q itemsQuery) episodeSort() string {
+	if q.sort == catalog.BrowseSortTitle && q.sortByKey == sortKeySortName {
+		return ""
+	}
+	return q.sort
+}
+
 // episodeBrowseFilters builds the access filter and catalog filters an episode
 // browse applies for query.
 func (h *ItemsHandler) episodeBrowseFilters(ctx context.Context, session *Session, query itemsQuery) (catalog.AccessFilter, catalog.BrowseFilters) {
@@ -2217,10 +2233,10 @@ func (h *ItemsHandler) episodeBrowseFilters(ctx context.Context, session *Sessio
 	access.MaturityLimits = clampMaturityLimits(access.MaturityLimits, query.maxOfficialRating)
 	sortKey, order := "", ""
 	if query.sortExplicit {
-		sortKey = query.sort
+		sortKey = query.episodeSort()
 		order = query.order
 	}
-	return access, catalog.BrowseFilters{UserID: session.StreamAppUserID, MaturityLimits: access.MaturityLimits, ProfileID: session.ProfileID, IsFavorite: query.isFavorite, IsPlayed: query.isPlayed, IsResumable: query.isResumable, Genres: query.genres, Genre: query.genreName, Years: query.years, SearchTerm: query.searchTerm, NamePrefix: query.namePrefix, PersonID: query.personID, RequireBackdrop: query.requireBackdrop, AudioLanguages: query.audioLanguages, SubtitleLanguages: query.subtitleLanguages, ExcludeContentIDs: query.excludeIDs, Studios: query.studios, OfficialRatings: query.officialRatings, MinCommunityRating: query.minCommunityRating, MinPremiereDate: query.minPremiereDate, MaxPremiereDate: query.maxPremiereDate, NameLessThan: query.nameLessThan, NameStartsWithOrGreater: query.nameStartsWithOrGreater, Limit: query.limit, Offset: query.startIndex, Sort: sortKey, Order: order}
+	return access, catalog.BrowseFilters{UserID: session.StreamAppUserID, MaturityLimits: access.MaturityLimits, ProfileID: session.ProfileID, IsFavorite: query.isFavorite, IsPlayed: query.isPlayed, IsResumable: query.isResumable, Genres: query.genres, Genre: query.genreName, Years: query.years, SearchTerm: query.searchTerm, NamePrefix: query.namePrefix, PersonID: query.personID, RequireBackdrop: query.requireBackdrop, AudioLanguages: query.audioLanguages, SubtitleLanguages: query.subtitleLanguages, ExcludeContentIDs: query.excludeIDs, Studios: query.studios, OfficialRatings: query.officialRatings, MinCommunityRating: query.minCommunityRating, MinCriticRating: query.minCriticRating, MinPremiereDate: query.minPremiereDate, MaxPremiereDate: query.maxPremiereDate, NameLessThan: query.nameLessThan, NameStartsWithOrGreater: query.nameStartsWithOrGreater, Limit: query.limit, Offset: query.startIndex, Sort: sortKey, Order: order}
 }
 
 // browseEpisodes pages repo.BrowseEpisodes. The catalog applies favorite and
@@ -2279,10 +2295,10 @@ func (h *ItemsHandler) browseEpisodes(ctx context.Context, session *Session, rep
 	return episodes, result.Total, nil
 }
 
-// episodeOnlyBrowser returns the episode browse when query lists Episode alone
-// and no Ids, which the media_items browse and favorites cannot serve.
+// episodeOnlyBrowser returns the episode browse when query lists Episode alone,
+// which the media_items browse and favorites cannot serve. Ids narrow it.
 func (h *ItemsHandler) episodeOnlyBrowser(query itemsQuery) (episodeBrowser, bool) {
-	if len(query.specificIDs) > 0 || !slices.Equal(query.itemTypes, []string{compatEpisodeType}) || (query.mediaTypesExplicit && !query.mediaTypesSet["video"]) {
+	if !slices.Equal(query.itemTypes, []string{compatEpisodeType}) || (query.mediaTypesExplicit && !query.mediaTypesSet["video"]) {
 		return nil, false
 	}
 	repo, ok := h.episodeRepo.(episodeBrowser)
@@ -2292,34 +2308,40 @@ func (h *ItemsHandler) episodeOnlyBrowser(query itemsQuery) (episodeBrowser, boo
 // handleEpisodeBrowse serves an /Items browse for Episode alone, such as
 // IncludeItemTypes=Episode&Recursive=true. The media_items browse holds no
 // episodes, so this pages the episodes of every series (or of the ParentId
-// library). An episode's Jellyfin SortName is its season and episode number,
-// so a SortName sort keeps the series, season and episode order.
+// library, series, or season). An episode's Jellyfin SortName is its season
+// and episode number, so a SortName sort keeps the series, season and episode
+// order.
 func (h *ItemsHandler) handleEpisodeBrowse(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, repo episodeBrowser) {
-	access, filters := h.episodeBrowseFilters(r.Context(), session, query)
-	// The access filter checks each episode's series, so a ParentId library is
-	// intersected with the session's libraries before episodes are matched to it.
-	if query.parentLibraryID > 0 && !narrowAccessToLibrary(&access, query.parentLibraryID) {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
-		return
-	}
-	filters.LibraryID = query.parentLibraryID
-	// Name still sorts by episode title, as Jellyfin's NameComparer does.
-	if filters.Sort == catalog.BrowseSortTitle && sortsBySortName(newCaseInsensitiveQuery(r.URL.Query()).Get("SortBy")) {
-		filters.Sort = ""
-	}
+	limit := query.limit
 	if query.countOnly {
-		filters.Limit = 0
+		limit = 0
 	}
-	episodes, total, err := h.browseEpisodes(r.Context(), session, repo, "", "", nil, "", filters, access, query.enableTotalRecordCount)
+	listItems, targets, total, ok, err := h.browseEpisodeItems(r.Context(), session, query, repo, query.startIndex, limit)
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
+	}
+	if !ok {
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
+		return
+	}
+	h.writeListItemsPage(w, r, session, query, "", listItems, targets, total)
+}
+
+// browseEpisodeItems pages the episodes of every series (or of the ParentId
+// library, series, or season) that match query, from offset for up to limit
+// rows; a zero limit only counts them. Ids narrow it. ok is false when no
+// episode can match: the ParentId library is outside the session's libraries,
+// or ParentId names a collection.
+func (h *ItemsHandler) browseEpisodeItems(ctx context.Context, session *Session, query itemsQuery, repo episodeBrowser, offset, limit int) ([]upstreamListItem, map[string]compatEpisodeTarget, int, bool, error) {
+	episodes, total, ok, err := h.matchingEpisodes(ctx, session, query, repo, offset, limit)
+	if err != nil || !ok {
+		return nil, nil, 0, ok, err
 	}
 	contentIDs := contentIDsFromEpisodes(episodes)
-	targets, err := h.fetchCompatEpisodeTargetsByContentIDsWithDurations(r.Context(), session, contentIDs, nil)
+	targets, err := h.fetchCompatEpisodeTargetsByContentIDsWithDurations(ctx, session, contentIDs, nil)
 	if err != nil {
-		writeCompatUpstreamError(w, err)
-		return
+		return nil, nil, 0, false, err
 	}
 	listItems := make([]upstreamListItem, 0, len(contentIDs))
 	for _, contentID := range contentIDs {
@@ -2327,7 +2349,179 @@ func (h *ItemsHandler) handleEpisodeBrowse(w http.ResponseWriter, r *http.Reques
 			listItems = append(listItems, target.Item)
 		}
 	}
-	h.writeListItemsPage(w, r, session, query, "", listItems, targets, total)
+	return listItems, targets, total, true, nil
+}
+
+// matchingEpisodes pages the episodes browseEpisodeItems lists, without
+// hydrating them. ok is false when no episode can match.
+func (h *ItemsHandler) matchingEpisodes(ctx context.Context, session *Session, query itemsQuery, repo episodeBrowser, offset, limit int) ([]*models.Episode, int, bool, error) {
+	// handleBrowseItems narrows Ids to a collection ParentId's members first,
+	// so only an Ids list that also names a collection or the Collections view
+	// reaches here with one.
+	// The episode browse can't match a collection's members, so it lists no
+	// episodes rather than named episodes outside the collection.
+	if query.parentCollectionID != "" {
+		return nil, 0, false, nil
+	}
+	access, filters := h.episodeBrowseFilters(ctx, session, query)
+	// The access filter checks each episode's series, so a ParentId library is
+	// intersected with the session's libraries before episodes are matched to it.
+	if query.parentLibraryID > 0 && !narrowAccessToLibrary(&access, query.parentLibraryID) {
+		return nil, 0, false, nil
+	}
+	filters.LibraryID = query.parentLibraryID
+	// /Shows/{id}/Episodes shares episodeBrowseFilters but has no Ids filter in
+	// Jellyfin, so only this browse applies them.
+	filters.ContentIDs = query.specificIDs
+	filters.Offset = offset
+	filters.Limit = limit
+	// Only an Ids lookup reaches here with a series or season ParentId, whose
+	// episodes it keeps.
+	episodes, total, err := h.browseEpisodes(ctx, session, repo, query.parentItemID, query.parentSeasonID, nil, "", filters, access, query.enableTotalRecordCount)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	return episodes, total, true, nil
+}
+
+// withoutEpisodeType returns query for the media_items half of a mixed browse:
+// its types less Episode. Without a type filter the media_items browse serves
+// every other type.
+func withoutEpisodeType(query itemsQuery) itemsQuery {
+	query.itemTypes = slices.DeleteFunc(slices.Clone(query.itemTypes), func(t string) bool { return t == compatEpisodeType })
+	if len(query.itemTypes) > 0 {
+		query.itemType = query.itemTypes[0]
+	}
+	return query
+}
+
+// idsUnderParent keeps an Ids lookup to the descendants of a series, season,
+// or collection ParentId, as Jellyfin does (#5332). Only an Ids lookup reaches
+// handleBrowseItems with such a ParentId. A series or season holds no movies or
+// series, so only the episode browse, which keeps to that parent, can match. A
+// collection keeps the named members, and the browse then matches them like
+// any other named items, member episodes of a smart collection included. A
+// lookup that asks for the collection's leaves keeps the episodes of member
+// series in place of the series. ok is false when no named item can match.
+func (h *ItemsHandler) idsUnderParent(ctx context.Context, session *Session, query itemsQuery) (itemsQuery, bool, error) {
+	switch {
+	case len(query.specificIDs) == 0:
+		return query, true, nil
+	case query.parentItemID != "" || query.parentSeasonID != "":
+		if query.hasItemTypeFilter && !slices.Contains(query.itemTypes, compatEpisodeType) {
+			return query, false, nil
+		}
+		query.itemTypes, query.itemType = []string{compatEpisodeType}, compatEpisodeType
+		return query, true, nil
+	case query.parentCollectionID != "":
+		collection, err := h.loadVisibleCollection(ctx, session, query.parentCollectionID)
+		if err != nil || collection == nil {
+			return query, false, err
+		}
+		members, err := h.collectionMemberIDs(ctx, session, collection)
+		if err != nil {
+			return query, false, err
+		}
+		isMember := make(map[string]bool, len(members))
+		for _, id := range members {
+			isMember[id] = true
+		}
+		if err := h.addMemberSeriesEpisodes(ctx, session, query, isMember); err != nil {
+			return query, false, err
+		}
+		if err := h.dropFolderMembers(ctx, session, query, isMember); err != nil {
+			return query, false, err
+		}
+		query.specificIDs = slices.DeleteFunc(slices.Clone(query.specificIDs), func(id string) bool { return !isMember[id] })
+		query.parentCollectionID = ""
+		return query, len(query.specificIDs) > 0, nil
+	default:
+		return query, true, nil
+	}
+}
+
+// addMemberSeriesEpisodes marks the named episodes of member series as
+// members when the same request without Ids would list the collection's
+// leaves, which expand its series into their episodes (#5651). Like that
+// expansion, it keeps only the episodes the viewer can see.
+func (h *ItemsHandler) addMemberSeriesEpisodes(ctx context.Context, session *Session, query itemsQuery, isMember map[string]bool) error {
+	if !query.wantsCollectionLeaves() || !query.allowsItemType(compatEpisodeType) || h.episodeRepo == nil {
+		return nil
+	}
+	var named []string
+	for _, id := range query.specificIDs {
+		if !isMember[id] {
+			named = append(named, id)
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	episodes, err := h.episodeRepo.GetByIDs(ctx, named)
+	if err != nil {
+		return err
+	}
+	var candidates []string
+	for _, episode := range episodes {
+		if episode != nil && isMember[episode.SeriesID] {
+			candidates = append(candidates, episode.ContentID)
+		}
+	}
+	visible, err := h.visibleEpisodeIDs(ctx, session, candidates)
+	if err != nil {
+		return err
+	}
+	for _, id := range candidates {
+		if visible[id] {
+			isMember[id] = true
+		}
+	}
+	return nil
+}
+
+// dropFolderMembers unmarks the named members that are not playable leaves,
+// such as series, when the same request without Ids would list the
+// collection's leaves, which never include them (#5670). Episodes are not in
+// media_items, so the lookup finds only the movies and folders among them.
+func (h *ItemsHandler) dropFolderMembers(ctx context.Context, session *Session, query itemsQuery, isMember map[string]bool) error {
+	if !query.wantsCollectionLeaves() {
+		return nil
+	}
+	named := slices.DeleteFunc(slices.Clone(query.specificIDs), func(id string) bool { return !isMember[id] })
+	if len(named) == 0 {
+		return nil
+	}
+	items, err := h.loadCompatItemsByContentIDs(ctx, session, named, nil)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if !isPlayableItemType(item.Type) {
+			isMember[item.ContentID] = false
+		}
+	}
+	return nil
+}
+
+// mixedEpisodeBrowser returns the episode browse when a search lists Episode
+// beside other types, such as IncludeItemTypes=Episode,Movie; Ids narrow both
+// parts. The media_items browse serves the other types but holds no episodes
+// (#4257, #4546). Favorites or an Ids lookup without a type filter ask for
+// every type, as in Jellyfin, so they list episodes too (#5331); a plain
+// browse without a type filter keeps to the media_items types. As in Jellyfin,
+// a type filter at the user root and an IncludeItemTypes that names Episode
+// under a library ParentId search recursively even without Recursive. A
+// non-recursive library browse whose Episode comes only from an
+// ExcludeItemTypes filter, or from no type filter, lists the library's direct
+// children, which are never episodes.
+func (h *ItemsHandler) mixedEpisodeBrowser(query itemsQuery) (episodeBrowser, bool) {
+	listsEpisode := (len(query.itemTypes) >= 2 && slices.Contains(query.itemTypes, compatEpisodeType)) ||
+		(!query.hasItemTypeFilter && (query.isFavorite || len(query.specificIDs) > 0))
+	if (!query.recursive && query.parentLibraryID > 0 && !query.includesEpisode) || !listsEpisode || !query.allowsVideo() {
+		return nil, false
+	}
+	repo, ok := h.episodeRepo.(episodeBrowser)
+	return repo, ok
 }
 
 // writeEpisodeModelsPage maps a resolved set of episode models to Jellyfin
@@ -2337,7 +2531,6 @@ func (h *ItemsHandler) handleEpisodeBrowse(w http.ResponseWriter, r *http.Reques
 // it only the bounded prev/self/next window. seasons is used solely for season
 // title/ID hydration; episodeModels carries the rows actually rendered.
 func (h *ItemsHandler) writeEpisodeModelsPage(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, seriesID string, seasons []upstreamSeason, episodeModels []*models.Episode, page bool) {
-	h.rememberSeasonImages(seasons, seriesID)
 
 	seasonTitleByID := make(map[string]string, len(seasons))
 	seasonTitleByNumber := make(map[int]string, len(seasons))
@@ -2365,7 +2558,7 @@ func (h *ItemsHandler) writeEpisodeModelsPage(w http.ResponseWriter, r *http.Req
 	}
 	if query.sortExplicit && query.totalOverride == nil {
 		slices.SortStableFunc(episodeModels, func(a, b *models.Episode) int {
-			switch query.sort {
+			switch query.episodeSort() {
 			case catalog.BrowseSortTitle:
 				return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
 			case catalog.BrowseSortCreatedAt:
@@ -2427,7 +2620,6 @@ func (h *ItemsHandler) writeEpisodeModelsPage(w http.ResponseWriter, r *http.Req
 	for _, episode := range episodeModels {
 		if query.needsDetailFields {
 			if detail, ok := episodeDetails[episode.ContentID]; ok && detail != nil {
-				h.rememberDetailImages(*detail)
 				dto := h.mapper.itemFromDetailWithFields(*detail, favorites[episode.ContentID], progress[episode.ContentID], query.requestedFields)
 				dto.SeasonName = firstNonEmpty(seasonTitleByID[episode.SeasonID], seasonTitleByNumber[episode.SeasonNumber])
 				if dto.SeasonID == "" {
@@ -2456,7 +2648,7 @@ func (h *ItemsHandler) writeEpisodeModelsPage(w http.ResponseWriter, r *http.Req
 			upstreamEpisode.HasMediaFiles = target.Item.HasMediaFiles
 			upstreamEpisode.DurationSeconds = target.Item.DurationSeconds
 		}
-		dto := h.mapper.episodeFromUpstream(upstreamEpisode, favorites[episode.ContentID], progress[episode.ContentID])
+		dto := h.mapper.episodeFromUpstream(upstreamEpisode, favorites[episode.ContentID], progress[episode.ContentID], query.requestedFields)
 		dto.SeasonName = firstNonEmpty(seasonTitleByID[episode.SeasonID], seasonTitleByNumber[episode.SeasonNumber])
 		if dto.SeasonID == "" {
 			if seasonID := seasonIDByNumber[episode.SeasonNumber]; seasonID != "" {
@@ -2484,7 +2676,7 @@ func (h *ItemsHandler) writeEpisodeModelsPage(w http.ResponseWriter, r *http.Req
 	if !query.enableTotalRecordCount {
 		total = 0
 	}
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       startIndex,
@@ -2528,18 +2720,18 @@ func (h *ItemsHandler) writeAdjacentEpisodesResponse(w http.ResponseWriter, r *h
 	}
 	if target == nil {
 		// Unknown episode: return an empty page rather than the whole series.
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0, StartIndex: 0})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0, StartIndex: 0})
 		return
 	}
 	if target.SeriesID != seriesID {
 		// Malformed request: the AdjacentTo episode belongs to a different series
 		// than the {id} path. Returning that other series' neighbors mislabeled
 		// with this series' ID would be silently wrong, so return an empty page.
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0, StartIndex: 0})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: 0, StartIndex: 0})
 		return
 	}
 
-	episodeModels, err := h.episodeRepo.ListAdjacentInSeries(r.Context(), target.SeriesID, target.SeasonNumber, target.EpisodeNumber)
+	episodeModels, err := h.episodeRepo.ListAdjacentInSeriesFor(r.Context(), target.SeriesID, target.SeasonNumber, target.EpisodeNumber, h.resolveAccessFilter(r.Context(), session))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
@@ -2566,7 +2758,7 @@ func (h *ItemsHandler) HandleNextUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 
 	q := catalog.NextUpQuery{
 		UserID:          session.StreamAppUserID,
@@ -2679,7 +2871,6 @@ func (h *ItemsHandler) writeNextUpResponse(w http.ResponseWriter, r *http.Reques
 			if detail == nil {
 				continue
 			}
-			h.rememberDetailImages(*detail)
 			dto := h.mapper.itemFromDetailWithFields(*detail, favorites[pageIDs[i]], progress[pageIDs[i]], query.requestedFields)
 			if target, ok := episodeTargets[pageIDs[i]]; ok {
 				h.applyCompatEpisodeTarget(&dto, target)
@@ -2689,7 +2880,7 @@ func (h *ItemsHandler) writeNextUpResponse(w http.ResponseWriter, r *http.Reques
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       query.startIndex,
@@ -2709,7 +2900,7 @@ func (h *ItemsHandler) HandleUpcoming(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Unauthorized", "Missing authentication token")
 		return
 	}
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 	if userID := newCaseInsensitiveQuery(r.URL.Query()).Get("UserId"); userID != "" && !validatePseudoUser(w, userID, session) {
 		return
 	}
@@ -2751,7 +2942,7 @@ func (h *ItemsHandler) HandleUpcoming(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]baseItemDTO, 0, len(episodes))
 	for _, ep := range episodes {
-		items = append(items, h.mapper.episodeFromUpstream(modelEpisodeToUpstream(ep, ep.SeriesID), favorites[ep.ContentID], progress[ep.ContentID]))
+		items = append(items, h.mapper.episodeFromUpstream(modelEpisodeToUpstream(ep, ep.SeriesID), favorites[ep.ContentID], progress[ep.ContentID], query.requestedFields))
 	}
 	if query.needsDetailFields {
 		details := h.batchListItemDetails(r.Context(), session, ids, nil, query.requestedFields)
@@ -2766,7 +2957,7 @@ func (h *ItemsHandler) HandleUpcoming(w http.ResponseWriter, r *http.Request) {
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, 200, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
+	writeJSONWithETag(w, r, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
 }
 
 // HandleResume serves GET /UserItems/Resume.
@@ -2776,7 +2967,7 @@ func (h *ItemsHandler) HandleResume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Unauthorized", "Missing authentication token")
 		return
 	}
-	query := parseItemsQuery(r, h.codec)
+	query := h.parseItemsQuery(r)
 	h.handleResumeResponse(w, r, session, query)
 }
 
@@ -2809,11 +3000,17 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	h.rememberListImages(result.Items)
 
 	hints := make([]searchHintDTO, 0, len(result.Items))
 	for _, item := range result.Items {
-		id := h.mapper.itemFromList(item, false, nil, nil).ID
+		// The tags are the ones the list DTO of the same item carries, so a
+		// hint and a list row name one cached image.
+		dto := h.mapper.itemFromList(item, false, nil, nil)
+		id := dto.ID
+		var backdropTag string
+		if len(dto.BackdropImageTags) > 0 {
+			backdropTag = dto.BackdropImageTags[0]
+		}
 		hints = append(hints, searchHintDTO{
 			ItemID:           id,
 			ID:               id,
@@ -2821,8 +3018,8 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 			Type:             jellyfinItemType(item.Type),
 			ProductionYear:   item.Year,
 			RunTimeTicks:     runtimeTicks(item.DurationSeconds, item.Runtime),
-			PrimaryImageTag:  tagValue(item.PosterURL),
-			BackdropImageTag: tagValue(item.BackdropURL),
+			PrimaryImageTag:  dto.ImageTags["Primary"],
+			BackdropImageTag: backdropTag,
 			Series:           item.SeriesTitle,
 			Genres:           item.Genres,
 		})
@@ -2842,8 +3039,7 @@ func (h *ItemsHandler) handleLibraryItem(w http.ResponseWriter, r *http.Request,
 	for _, library := range libraries {
 		if library.ID == libraryID {
 			dto := h.mapper.viewFromLibrary(library)
-			h.rememberLibraryImages(library, dto.ID)
-			writeJSON(w, http.StatusOK, dto)
+			writeJSONWithETag(w, r, dto)
 			return
 		}
 	}
@@ -2883,31 +3079,108 @@ func (h *ItemsHandler) batchListItemDetails(ctx context.Context, session *Sessio
 	return details
 }
 
+// appendEpisodePage adds to result, the media_items page of the types beside
+// Episode, the episodes that follow them on query's page, and sets result.Total
+// to both parts. Episodes join the page only once the other types run out: a
+// page that ends short while HasMore is set has more of them after it. It
+// returns the episodes' targets, keyed by content ID.
+func (h *ItemsHandler) appendEpisodePage(ctx context.Context, session *Session, query, browseQuery itemsQuery, repo episodeBrowser, result *upstreamBrowseResponse) (map[string]compatEpisodeTarget, error) {
+	episodeLimit := 0
+	if query.countOnly {
+		result.Items = nil
+	} else if !result.HasMore {
+		// The page as a whole keeps the browse's 1,000-row cap.
+		episodeLimit = max(min(query.limit, compatBrowseMaxLimit)-len(result.Items), 0)
+	}
+	if episodeLimit == 0 && !query.enableTotalRecordCount {
+		result.Total = 0
+		return nil, nil
+	}
+	otherTotal, err := h.otherTypesTotal(ctx, session, query, browseQuery, result)
+	if err != nil {
+		return nil, err
+	}
+	episodeItems, targets, episodeTotal, _, err := h.browseEpisodeItems(ctx, session, query, repo, max(query.startIndex-otherTotal, 0), episodeLimit)
+	if err != nil {
+		return nil, err
+	}
+	result.Items = append(slices.Clip(result.Items), episodeItems...)
+	result.Total = 0
+	if query.enableTotalRecordCount {
+		result.Total = otherTotal + episodeTotal
+	}
+	return targets, nil
+}
+
+// otherTypesTotal returns how many items of the types beside Episode match
+// query. result is their page, which already carries the count when the
+// request asked for one. Otherwise a page that ran out of them ends at the
+// count, and only an empty page past StartIndex 0 needs a separate count.
+func (h *ItemsHandler) otherTypesTotal(ctx context.Context, session *Session, query, browseQuery itemsQuery, result *upstreamBrowseResponse) (int, error) {
+	if query.enableTotalRecordCount {
+		return result.Total, nil
+	}
+	if len(result.Items) > 0 || query.startIndex == 0 {
+		return query.startIndex + len(result.Items), nil
+	}
+	countQuery := browseQuery
+	countQuery.countOnly = true
+	countQuery.limit = 1
+	countQuery.enableTotalRecordCount = true
+	counted, err := h.content.BrowseItems(ctx, session, buildBrowseParams(countQuery))
+	if err != nil {
+		return 0, err
+	}
+	return counted.Total, nil
+}
+
 func (h *ItemsHandler) handleBrowseItems(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery) {
+	query, ok, err := h.idsUnderParent(r.Context(), session, query)
+	if err != nil {
+		writeCompatUpstreamError(w, err)
+		return
+	}
+	if !ok {
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
+		return
+	}
 	if repo, ok := h.episodeOnlyBrowser(query); ok {
 		h.handleEpisodeBrowse(w, r, session, query, repo)
 		return
+	}
+	// A list naming Episode beside other types browses the other types here and
+	// pages the episodes after them, in the requested sort within each part.
+	browseQuery := query
+	episodeRepo, mixed := h.mixedEpisodeBrowser(query)
+	if mixed {
+		browseQuery = withoutEpisodeType(query)
 	}
 	// Limit=0 asks only for TotalRecordCount (Wholphin's letter jump); the
 	// catalog treats a zero limit as its default page, so fetch one row.
 	countOnly := query.countOnly
 	if countOnly {
-		query.limit = 1
+		browseQuery.limit = 1
 	}
-	result, err := h.content.BrowseItems(r.Context(), session, buildBrowseParams(query))
+	result, err := h.content.BrowseItems(r.Context(), session, buildBrowseParams(browseQuery))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
+	}
+	var mixedTargets map[string]compatEpisodeTarget
+	if mixed {
+		if mixedTargets, err = h.appendEpisodePage(r.Context(), session, query, browseQuery, episodeRepo, result); err != nil {
+			writeCompatUpstreamError(w, err)
+			return
+		}
 	}
 	if countOnly {
 		total := result.Total
 		if !query.enableTotalRecordCount {
 			total = 0
 		}
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: total, StartIndex: query.startIndex})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: total, StartIndex: query.startIndex})
 		return
 	}
-	h.rememberListImages(result.Items)
 
 	contentIDs := contentIDsFromListItems(result.Items)
 	favorites, progress, err := resolveUserStateForContentIDs(r.Context(), session, h.userData, contentIDs)
@@ -2915,13 +3188,19 @@ func (h *ItemsHandler) handleBrowseItems(w http.ResponseWriter, r *http.Request,
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	episodeTargets, err := h.fetchCompatEpisodeTargetsByContentIDs(r.Context(), session, episodeContentIDsFromListItems(result.Items), libraryIDPtr(query.parentLibraryID))
-	if err != nil {
-		writeCompatUpstreamError(w, err)
-		return
+	// A mixed browse's media_items page holds no episodes, so its episode
+	// targets are the paged episodes' own.
+	episodeTargets := mixedTargets
+	if !mixed {
+		episodeTargets, err = h.fetchCompatEpisodeTargetsByContentIDs(r.Context(), session, episodeContentIDsFromListItems(result.Items), libraryIDPtr(query.parentLibraryID))
+		if err != nil {
+			writeCompatUpstreamError(w, err)
+			return
+		}
 	}
 
-	// Encode library ID for the ParentId field on each item.
+	// Encode library ID for the ParentId field on each item. A paged episode
+	// keeps its season as parent, as the Episode-only browse returns it.
 	var libraryParentID string
 	if query.parentLibraryID > 0 {
 		libraryParentID = h.codec.EncodeIntID(EncodedIDLibrary, int64(query.parentLibraryID))
@@ -2936,9 +3215,8 @@ func (h *ItemsHandler) handleBrowseItems(w http.ResponseWriter, r *http.Request,
 	for _, item := range result.Items {
 		if query.needsDetailFields {
 			if detail, ok := detailsByID[item.ContentID]; ok && detail != nil {
-				h.rememberDetailImages(*detail)
 				dto := h.mapper.itemFromDetailWithFields(*detail, favorites[detail.ContentID], progress[detail.ContentID], query.requestedFields)
-				if libraryParentID != "" {
+				if _, paged := mixedTargets[detail.ContentID]; libraryParentID != "" && !paged {
 					dto.ParentID = libraryParentID
 				}
 				if target, ok := episodeTargets[detail.ContentID]; ok {
@@ -2949,7 +3227,7 @@ func (h *ItemsHandler) handleBrowseItems(w http.ResponseWriter, r *http.Request,
 			}
 		}
 		dto := h.mapper.itemFromList(item, favorites[item.ContentID], progress[item.ContentID], query.requestedFields)
-		if libraryParentID != "" {
+		if _, paged := mixedTargets[item.ContentID]; libraryParentID != "" && !paged {
 			dto.ParentID = libraryParentID
 		}
 		if target, ok := episodeTargets[item.ContentID]; ok {
@@ -2959,7 +3237,7 @@ func (h *ItemsHandler) handleBrowseItems(w http.ResponseWriter, r *http.Request,
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: result.Total,
 		StartIndex:       query.startIndex,
@@ -2971,10 +3249,16 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 		h.handleEpisodeBrowse(w, r, session, query, repo)
 		return
 	}
+	// Favorites below come from media_items, which holds no episodes, so a list
+	// naming Episode beside other types takes the mixed browse (#4546).
+	if _, ok := h.mixedEpisodeBrowser(query); ok {
+		h.handleBrowseItems(w, r, session, query)
+		return
+	}
 	// Client requested specific types (e.g. Playlist, BoxSet, Video) that all
 	// mapped to nothing — return empty rather than returning all favorites.
 	if query.hasItemTypeFilter && len(query.itemTypes) == 0 {
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            []baseItemDTO{},
 			TotalRecordCount: 0,
 			StartIndex:       query.startIndex,
@@ -3022,7 +3306,6 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 		}
 		presignCompatListItems(r.Context(), h.detailSvc, listItems)
 		fillListItemDurations(r.Context(), h.durationSrc, listItems)
-		h.rememberListImages(listItems)
 
 		progress, progressErr := resolveProgressForContentIDs(r.Context(), session, h.userData, contentIDsFromListItems(listItems))
 		if progressErr != nil {
@@ -3035,7 +3318,7 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 		}
 		h.applyListFileFields(r.Context(), session, items, query)
 		applyItemsResponseOptions(items, query)
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            items,
 			TotalRecordCount: result.Total,
 			StartIndex:       query.startIndex,
@@ -3056,7 +3339,7 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 	if favoriteItemsNeedBrowseFilters(query) {
 		contentIDs := contentIDsFromListItems(favoriteItems)
 		if len(contentIDs) == 0 {
-			writeJSON(w, http.StatusOK, queryResultDTO{
+			writeJSONWithETag(w, r, queryResultDTO{
 				Items:            []baseItemDTO{},
 				TotalRecordCount: 0,
 				StartIndex:       query.startIndex,
@@ -3072,7 +3355,6 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 			writeCompatUpstreamError(w, browseErr)
 			return
 		}
-		h.rememberListImages(result.Items)
 
 		progress, progressErr := resolveProgressForContentIDs(r.Context(), session, h.userData, contentIDsFromListItems(result.Items))
 		if progressErr != nil {
@@ -3085,7 +3367,7 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 		}
 		h.applyListFileFields(r.Context(), session, items, query)
 		applyItemsResponseOptions(items, query)
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            items,
 			TotalRecordCount: result.Total,
 			StartIndex:       query.startIndex,
@@ -3107,8 +3389,6 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 		favoriteItems = filtered
 	}
 
-	h.rememberListImages(favoriteItems)
-
 	progress, err := resolveProgressForContentIDs(r.Context(), session, h.userData, contentIDsFromListItems(favoriteItems))
 	if err != nil {
 		writeCompatUpstreamError(w, err)
@@ -3122,7 +3402,7 @@ func (h *ItemsHandler) handleFavoriteItems(w http.ResponseWriter, r *http.Reques
 	items = sliceBaseItems(items, query.startIndex, query.limit)
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       query.startIndex,
@@ -3142,7 +3422,6 @@ func (h *ItemsHandler) handleSearchItems(w http.ResponseWriter, r *http.Request,
 		writeCompatUpstreamError(w, err)
 		return
 	}
-	h.rememberListImages(result.Items)
 
 	contentIDs := contentIDsFromListItems(result.Items)
 	favorites, progress, err := resolveUserStateForContentIDs(r.Context(), session, h.userData, contentIDs)
@@ -3170,7 +3449,6 @@ func (h *ItemsHandler) handleSearchItems(w http.ResponseWriter, r *http.Request,
 	for _, item := range result.Items {
 		if query.needsDetailFields {
 			if detail, ok := detailsByID[item.ContentID]; ok && detail != nil {
-				h.rememberDetailImages(*detail)
 				dto := h.mapper.itemFromDetailWithFields(*detail, favorites[detail.ContentID], progress[detail.ContentID], query.requestedFields)
 				if libraryParentID != "" {
 					dto.ParentID = libraryParentID
@@ -3194,7 +3472,7 @@ func (h *ItemsHandler) handleSearchItems(w http.ResponseWriter, r *http.Request,
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: result.Total,
 		StartIndex:       query.startIndex,
@@ -3228,23 +3506,33 @@ func (h *ItemsHandler) handleSpecificItems(w http.ResponseWriter, r *http.Reques
 
 	items := make([]baseItemDTO, 0, len(query.specificIDs))
 	savedMode := savedCompatSubtitleMode(r.Context(), h.storeProvider, session)
-	details, err := h.specificItemDetails(r.Context(), session, query.specificIDs, libraryIDPtr(query.parentLibraryID), query.requestedFields)
+	// Batch Ids lookups without an explicit Fields param must not fall into
+	// single-item full detail (People/Chapters/MediaSources/MediaStreams/Overview).
+	fields := query.requestedFields
+	if !query.fieldsExplicit || fields == nil {
+		fields = map[string]bool{}
+	}
+	details, err := h.specificItemDetails(r.Context(), session, query.specificIDs, libraryIDPtr(query.parentLibraryID), fields)
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
 	}
+	sortByName := query.sortExplicit && query.sort == catalog.BrowseSortTitle
+	// SortBy=SortName orders by each item's sort title, which the response
+	// leaves out unless Fields asks for SortName.
+	var sortNames map[string]string
+	if sortByName {
+		sortNames = make(map[string]string, len(details))
+	}
 	for _, detail := range details {
-		h.rememberDetailImages(*detail)
-		dto := h.mapper.itemFromDetailWithFields(*detail, favorites[detail.ContentID], progress[detail.ContentID], query.requestedFields)
-		if query.requestedFields == nil {
-			// Without Fields the mapper fills every list field, as for item
-			// detail; a list leaves out the empty ones nobody asked for.
-			dropUnrequestedEmptyLists(&dto, func(string) bool { return false })
-		}
+		dto := h.mapper.itemFromDetailWithFields(*detail, favorites[detail.ContentID], progress[detail.ContentID], fields)
 		if query.mediaTypesExplicit && !query.mediaTypesSet[strings.ToLower(dto.MediaType)] {
 			continue
 		}
-		h.populateDetailSubtitles(r.Context(), detail, &dto, savedMode)
+		h.populateDetailSubtitles(r.Context(), detail, &dto, savedMode, fields["mediastreams"])
+		if sortByName {
+			sortNames[dto.ID] = detailSortName(detail)
+		}
 		items = append(items, dto)
 	}
 
@@ -3274,10 +3562,12 @@ func (h *ItemsHandler) handleSpecificItems(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if query.sortExplicit && query.sort == catalog.BrowseSortTitle {
+	if sortByName {
+		sortKey := func(i int) string {
+			return strings.ToLower(cmp.Or(items[i].SortName, sortNames[items[i].ID], items[i].Name))
+		}
 		sort.SliceStable(items, func(i, j int) bool {
-			left := strings.ToLower(cmp.Or(items[i].SortName, items[i].Name))
-			right := strings.ToLower(cmp.Or(items[j].SortName, items[j].Name))
+			left, right := sortKey(i), sortKey(j)
 			if query.order == catalog.BrowseOrderDescending {
 				return left > right
 			}
@@ -3291,10 +3581,25 @@ func (h *ItemsHandler) handleSpecificItems(w http.ResponseWriter, r *http.Reques
 	if query.limitDefaulted {
 		query.limit = len(items)
 	}
+	// Limit=0 asks only for TotalRecordCount; slicePage reads a zero limit as
+	// no limit.
+	if query.countOnly {
+		items = items[:0]
+	}
 	items = slicePage(items, query.startIndex, query.limit)
+	// The BoxSet and Collections rows carry SortName and Overview for the
+	// sort above; like the items, they send them only when Fields asks.
+	for i := range items {
+		if !fields["sortname"] {
+			items[i].SortName = ""
+		}
+		if !fields["overview"] {
+			items[i].Overview = ""
+		}
+	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
+	writeJSONWithETag(w, r, queryResultDTO{Items: items, TotalRecordCount: total, StartIndex: query.startIndex})
 }
 
 // specificItemDetails returns the details of an Ids list in its order. One
@@ -3333,7 +3638,7 @@ func (h *ItemsHandler) specificItemDetails(ctx context.Context, session *Session
 // items match.
 func (h *ItemsHandler) handlePlayedItems(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery) {
 	if h.userData == nil {
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            []baseItemDTO{},
 			TotalRecordCount: 0,
 			StartIndex:       query.startIndex,
@@ -3341,7 +3646,7 @@ func (h *ItemsHandler) handlePlayedItems(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if query.mediaTypesExplicit && !query.mediaTypesSet["video"] {
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            []baseItemDTO{},
 			TotalRecordCount: 0,
 			StartIndex:       query.startIndex,
@@ -3363,7 +3668,7 @@ func (h *ItemsHandler) handlePlayedItems(w http.ResponseWriter, r *http.Request,
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
 
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       query.startIndex,
@@ -3372,7 +3677,7 @@ func (h *ItemsHandler) handlePlayedItems(w http.ResponseWriter, r *http.Request,
 
 func (h *ItemsHandler) handleResumeResponse(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery) {
 	if h.userData == nil {
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            []baseItemDTO{},
 			TotalRecordCount: 0,
 			StartIndex:       query.startIndex,
@@ -3380,7 +3685,7 @@ func (h *ItemsHandler) handleResumeResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if query.mediaTypesExplicit && !query.mediaTypesSet["video"] {
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            []baseItemDTO{},
 			TotalRecordCount: 0,
 			StartIndex:       query.startIndex,
@@ -3417,7 +3722,7 @@ func (h *ItemsHandler) handleResumeResponse(w http.ResponseWriter, r *http.Reque
 		}
 		h.applyListFileFields(r.Context(), session, items, query)
 		applyItemsResponseOptions(items, query)
-		writeJSON(w, http.StatusOK, queryResultDTO{
+		writeJSONWithETag(w, r, queryResultDTO{
 			Items:            items,
 			TotalRecordCount: total,
 			StartIndex:       query.startIndex,
@@ -3430,7 +3735,7 @@ func (h *ItemsHandler) handleResumeResponse(w http.ResponseWriter, r *http.Reque
 		if err == nil {
 			h.applyListFileFields(r.Context(), session, items, query)
 			applyItemsResponseOptions(items, query)
-			writeJSON(w, http.StatusOK, queryResultDTO{
+			writeJSONWithETag(w, r, queryResultDTO{
 				Items:            items,
 				TotalRecordCount: total,
 				StartIndex:       query.startIndex,
@@ -3447,7 +3752,7 @@ func (h *ItemsHandler) handleResumeResponse(w http.ResponseWriter, r *http.Reque
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       query.startIndex,
@@ -3661,12 +3966,43 @@ func progressPageCapacity(limit int) int {
 	return limit
 }
 
+// playedByDateLister is the user-data service's play-date listing; see
+// directUserDataService.ListPlayedProgressByDate.
+type playedByDateLister interface {
+	ListPlayedProgressByDate(ctx context.Context, session *Session, types []string, libraryID *int, ascending bool, limit, offset int) ([]upstreamProgress, error)
+}
+
+// fetchProgressRows reads one batch of progress rows for loadProgressPage. A
+// completed list sorted by DatePlayed reads in play-date order, in the
+// requested direction, so paging stays in that order. Every other list, and a
+// store that cannot order by play date, reads newest write first. filtered
+// pushes the type and library pre-filter into the store.
+func (h *ItemsHandler) fetchProgressRows(ctx context.Context, session *Session, status string, query itemsQuery, types []string, libraryID *int, filtered bool, limit, offset int) ([]upstreamProgress, error) {
+	if status == progressStatusCompleted && query.sortByKey == sortKeyDatePlayed {
+		if lister, ok := h.userData.(playedByDateLister); ok {
+			rows, err := lister.ListPlayedProgressByDate(ctx, session, types, libraryID, query.order == sortOrderAscending, limit, offset)
+			if !errors.Is(err, userstore.ErrJellycompatPlayedByDateUnsupported) {
+				return rows, err
+			}
+		}
+	}
+	if filtered {
+		return h.userData.ListProgressFiltered(ctx, session, status, types, libraryID, limit, offset)
+	}
+	return h.userData.ListProgress(ctx, session, status, limit, offset)
+}
+
 func (h *ItemsHandler) loadProgressPage(ctx context.Context, session *Session, status string, query itemsQuery, typeSet map[string]bool, libraryID *int) ([]baseItemDTO, int, error) {
 	// Resume views hide dismissed and superseded entries, so the visible list
 	// is sparser than the raw store list. The raw-offset fast path below is
 	// only safe for the first page; deeper StartIndex values must go through
 	// the scan-from-zero branch, which paginates over visible entries.
 	resumeFiltered := status == "in_progress"
+	if resumeFiltered {
+		// Every batch's filter reads the profile's dropped series; read them
+		// once for the request.
+		ctx = catalog.WithDroppedSeriesMemo(ctx)
+	}
 	if len(typeSet) == 0 && libraryID == nil && !query.enableTotalRecordCount && (!resumeFiltered || query.startIndex == 0) {
 		batchSize := min(max(query.limit*2, 48), 200)
 		if batchSize <= 0 {
@@ -3676,7 +4012,7 @@ func (h *ItemsHandler) loadProgressPage(ctx context.Context, session *Session, s
 		result := make([]progressHydratedItem, 0, progressPageCapacity(query.limit))
 		offset := query.startIndex
 		for {
-			progressEntries, err := h.userData.ListProgress(ctx, session, status, batchSize, offset)
+			progressEntries, err := h.fetchProgressRows(ctx, session, status, query, nil, nil, false, batchSize, offset)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -3736,10 +4072,7 @@ func (h *ItemsHandler) loadProgressPage(ctx context.Context, session *Session, s
 		filteredTypes = sortedTypeSet(typeSet)
 	}
 	fetchProgress := func(off int) ([]upstreamProgress, error) {
-		if useFilteredFetch {
-			return h.userData.ListProgressFiltered(ctx, session, status, filteredTypes, libraryID, batchSize, off)
-		}
-		return h.userData.ListProgress(ctx, session, status, batchSize, off)
+		return h.fetchProgressRows(ctx, session, status, query, filteredTypes, libraryID, useFilteredFetch, batchSize, off)
 	}
 
 	items := make([]progressHydratedItem, 0, progressPageCapacity(query.limit))
@@ -3845,7 +4178,6 @@ func (h *ItemsHandler) upgradeProgressPageToDetail(ctx context.Context, session 
 		if !ok || detail == nil {
 			continue
 		}
-		h.rememberDetailImages(*detail)
 		dto := h.mapper.itemFromDetailWithFields(*detail, page[i].isFavorite, &page[i].entry, query.requestedFields)
 		if page[i].target != nil {
 			h.applyCompatEpisodeTarget(&dto, *page[i].target)
@@ -3911,24 +4243,22 @@ func (h *ItemsHandler) hydrateProgressItems(ctx context.Context, session *Sessio
 	return result, nil
 }
 
+// parseItemsQuery parses r with the CriticRating sort and MinCriticRating
+// filter applied only while the administrator shows the Rotten Tomatoes
+// critic score, the rule items carry CriticRating under.
+func (h *ItemsHandler) parseItemsQuery(r *http.Request) itemsQuery {
+	query := parseItemsQuery(r, h.codec)
+	query.applyShownCriticRating(r, func() bool {
+		return h.mapper != nil && h.mapper.ratings.shows(models.RatingSourceRTCritic)
+	})
+	return query
+}
+
 func (h *ItemsHandler) resolveAccessFilter(ctx context.Context, session *Session) catalog.AccessFilter {
 	if h.accessFilter != nil {
 		return withCompatAccessExclusions(h.accessFilter(ctx, session.StreamAppUserID, session.ProfileID))
 	}
 	return withCompatAccessExclusions(catalog.AccessFilter{})
-}
-
-func (h *ItemsHandler) rememberCompatEpisodeImages(dto baseItemDTO, stillURL string, series seriesImageSet) {
-	if h.images == nil {
-		return
-	}
-	h.images.RememberSized(dto.ID, "Primary", stillURL, compatCardImageSize)
-	h.images.RememberSized(dto.ID, "Backdrop", series.BackdropURL, compatCardImageSize)
-	if dto.SeriesID != "" {
-		h.images.RememberSized(dto.SeriesID, "Primary", series.PosterURL, compatCardImageSize)
-		h.images.RememberSized(dto.SeriesID, "Backdrop", series.BackdropURL, compatCardImageSize)
-		h.images.RememberSized(dto.SeriesID, "Logo", series.LogoURL, compatCardImageSize)
-	}
 }
 
 func (h *ItemsHandler) applyCompatEpisodeTarget(dto *baseItemDTO, target compatEpisodeTarget) {
@@ -3946,10 +4276,6 @@ func (h *ItemsHandler) applyCompatEpisodeTarget(dto *baseItemDTO, target compatE
 	}
 	h.mapper.applySeriesImages(dto, target.SeriesImages)
 	h.mapper.applySeasonPrimaryImage(dto, target.SeasonImages)
-	h.rememberCompatEpisodeImages(*dto, firstNonEmpty(target.Item.StillURL, target.Item.PosterURL), target.SeriesImages)
-	if h.images != nil && target.SeasonImages.PosterURL != "" && dto.ParentPrimaryImageItemID != "" {
-		h.images.RememberSized(dto.ParentPrimaryImageItemID, "Primary", target.SeasonImages.PosterURL, compatCardImageSize)
-	}
 }
 
 func (h *ItemsHandler) listSeriesEpisodes(ctx context.Context, session *Session, seriesID string, seasons []upstreamSeason, requestedSeasonID string) ([]*models.Episode, error) {
@@ -4090,7 +4416,6 @@ func urlValuesFromItemsQuery(query itemsQuery) url.Values {
 	return buildBrowseParams(query)
 }
 
-//nolint:unused // Retained for compatibility with dormant integration paths.
 func progressMap(entries []upstreamProgress) map[string]*upstreamProgress {
 	result := make(map[string]*upstreamProgress, len(entries))
 	for i := range entries {
@@ -4168,77 +4493,6 @@ func sliceBaseItems(items []baseItemDTO, startIndex, limit int) []baseItemDTO {
 	return slicePage(items, startIndex, limit)
 }
 
-func (h *ItemsHandler) rememberLibraryImages(library upstreamUserLibrary, routeID string) {
-	if h.images == nil || library.PosterURL == "" {
-		return
-	}
-	h.images.RememberSized(routeID, "Primary", library.PosterURL, compatCardImageSize)
-}
-
-func (h *ItemsHandler) rememberListImages(items []upstreamListItem) {
-	if h.images == nil {
-		return
-	}
-	for _, item := range items {
-		routeID := h.codec.EncodeStringID(EncodedIDItem, item.ContentID)
-		h.images.RememberSized(routeID, "Primary", firstNonEmpty(item.StillURL, item.PosterURL), compatCardImageSize)
-		h.images.RememberSized(routeID, "Backdrop", item.BackdropURL, compatCardImageSize)
-		h.images.RememberSized(routeID, "Logo", item.LogoURL, compatCardImageSize)
-	}
-}
-
-func (h *ItemsHandler) rememberDetailImages(detail upstreamItemDetail) {
-	if h.images == nil {
-		return
-	}
-	// Detail payloads carry featured-sized artwork: catalog/detail.go presigns
-	// at size="" which maps to w500 for poster/logo and w1920 for backdrop in
-	// cachedImageVariantKey. Both match the "medium" compat bucket — seeding at
-	// compatCardImageSize would mislabel the route bucket and pollute card-size
-	// entries learned from list paths; seeding at "original" would shadow the
-	// genuine original asset.
-	const detailImageSize = "medium"
-	routeIDs := []string{h.codec.EncodeStringID(EncodedIDItem, detail.ContentID)}
-	if strings.EqualFold(detail.Type, "season") {
-		routeIDs = append(routeIDs, h.codec.EncodeStringID(EncodedIDSeason, detail.ContentID))
-	}
-	primaryURL := firstNonEmpty(detail.PosterURL, detail.BackdropURL)
-	for _, routeID := range routeIDs {
-		if primaryURL != "" {
-			h.images.RememberSized(routeID, "Primary", primaryURL, detailImageSize)
-		}
-		if detail.BackdropURL != "" {
-			h.images.RememberSized(routeID, "Backdrop", detail.BackdropURL, detailImageSize)
-		}
-		if detail.LogoURL != "" {
-			h.images.RememberSized(routeID, "Logo", detail.LogoURL, detailImageSize)
-		}
-	}
-}
-
-func (h *ItemsHandler) rememberSeasonImages(seasons []upstreamSeason, seriesID string) {
-	if h.images == nil {
-		return
-	}
-	for _, season := range seasons {
-		h.images.RememberSized(h.codec.EncodeStringID(EncodedIDSeason, season.ContentID), "Primary", season.PosterURL, compatCardImageSize)
-		h.images.RememberSized(h.codec.EncodeStringID(EncodedIDItem, season.ContentID), "Primary", season.PosterURL, compatCardImageSize)
-		if seriesID != "" {
-			h.images.RememberSized(h.codec.EncodeStringID(EncodedIDItem, seriesID), "Primary", season.PosterURL, compatCardImageSize)
-		}
-	}
-}
-
-//nolint:unused // Retained for compatibility with dormant integration paths.
-func (h *ItemsHandler) rememberEpisodeImages(episodes []upstreamEpisode) {
-	if h.images == nil {
-		return
-	}
-	for _, episode := range episodes {
-		h.images.RememberSized(h.codec.EncodeStringID(EncodedIDItem, episode.ContentID), "Primary", episode.StillURL, compatCardImageSize)
-	}
-}
-
 // enrichEpisodeSeriesImages looks up the parent series poster/backdrop and
 // applies them to an episode DTO. The cache avoids repeated lookups when
 // multiple episodes belong to the same series.
@@ -4251,18 +4505,15 @@ func (h *ItemsHandler) enrichEpisodeSeriesImages(ctx context.Context, session *S
 		detail, err := h.content.GetItemDetail(ctx, session, seriesContentID, nil)
 		if err == nil {
 			imgs = seriesImageSet{
-				ContentID:         detail.ContentID,
-				PosterURL:         detail.PosterURL,
-				PosterPath:        detail.PosterPath,
-				PosterThumbhash:   detail.PosterThumbhash,
-				BackdropURL:       detail.BackdropURL,
-				BackdropPath:      detail.BackdropPath,
-				BackdropThumbhash: detail.BackdropThumbhash,
-				LogoURL:           detail.LogoURL,
-				LogoPath:          detail.LogoPath,
-				UpdatedAt:         detail.UpdatedAt,
+				ContentID:    detail.ContentID,
+				PosterURL:    detail.PosterURL,
+				PosterPath:   detail.PosterPath,
+				BackdropURL:  detail.BackdropURL,
+				BackdropPath: detail.BackdropPath,
+				LogoURL:      detail.LogoURL,
+				LogoPath:     detail.LogoPath,
+				ThumbPath:    detail.ThumbPath,
 			}
-			h.rememberDetailImages(*detail)
 		}
 		cache[seriesContentID] = imgs
 	}
@@ -4475,7 +4726,7 @@ func (h *ItemsHandler) HandleAncestors(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	applyItemsResponseOptions(items, parseItemsQuery(r, h.codec))
+	applyItemsResponseOptions(items, h.parseItemsQuery(r))
 	writeJSON(w, 200, items)
 }
 
@@ -4512,6 +4763,9 @@ func (h *ItemsHandler) validateThemeOwner(w http.ResponseWriter, r *http.Request
 
 // Mixed Ids requests retain the catalog's composed predicates for ordinary
 // media. Read only the selected-ID set before merging collection rows and paging.
+// The media_items browse holds no episodes, so named episodes are matched
+// through the episode browse whenever the query lists them, as
+// handleBrowseItems does (#5342).
 func (h *ItemsHandler) filteredSpecificMediaIDs(ctx context.Context, session *Session, query itemsQuery) ([]string, error) {
 	if len(query.specificIDs) == 0 || query.hasItemTypeFilter && len(query.itemTypes) == 0 {
 		return nil, nil
@@ -4523,25 +4777,30 @@ func (h *ItemsHandler) filteredSpecificMediaIDs(ctx context.Context, session *Se
 	query.limit = min(len(selected), 1000)
 	query.startIndex = 0
 	query.enableTotalRecordCount = false
+	// Membership needs the matching rows even when the response only counts
+	// them (Limit=0).
+	query.countOnly = false
 	// This query determines membership. Stable catalog ordering prevents repeat
 	// or omitted IDs across pages even when the response asks for random order.
 	query.sort, query.order = catalog.BrowseSortTitle, "asc"
 	allowed := make(map[string]bool, len(selected))
-	for query.startIndex < len(selected) {
-		result, err := h.content.BrowseItems(ctx, session, buildBrowseParams(query))
-		if err != nil {
+	// Episodes alone take only the episode browse; Episode beside other types
+	// takes both halves; anything else only the media_items browse.
+	browseQuery, episodeRepo, browseOthers := query, episodeBrowser(nil), true
+	if repo, ok := h.episodeOnlyBrowser(query); ok {
+		episodeRepo, browseOthers = repo, false
+	} else if repo, ok := h.mixedEpisodeBrowser(query); ok {
+		browseQuery, episodeRepo = withoutEpisodeType(query), repo
+	}
+	if browseOthers {
+		if err := h.addBrowsedIDs(ctx, session, browseQuery, len(selected), allowed); err != nil {
 			return nil, err
 		}
-		if result == nil {
-			return nil, fmt.Errorf("selected item browse returned no response")
+	}
+	if episodeRepo != nil {
+		if err := h.addMatchedEpisodeIDs(ctx, session, query, episodeRepo, len(selected), allowed); err != nil {
+			return nil, err
 		}
-		for _, item := range result.Items {
-			allowed[item.ContentID] = true
-		}
-		if !result.HasMore || len(result.Items) == 0 {
-			break
-		}
-		query.startIndex += len(result.Items)
 	}
 	result := make([]string, 0, len(allowed))
 	for _, id := range selected {
@@ -4550,6 +4809,49 @@ func (h *ItemsHandler) filteredSpecificMediaIDs(ctx context.Context, session *Se
 		}
 	}
 	return result, nil
+}
+
+// addBrowsedIDs marks in allowed every item the media_items browse for query
+// returns, paging through up to selected rows.
+func (h *ItemsHandler) addBrowsedIDs(ctx context.Context, session *Session, query itemsQuery, selected int, allowed map[string]bool) error {
+	for query.startIndex < selected {
+		result, err := h.content.BrowseItems(ctx, session, buildBrowseParams(query))
+		if err != nil {
+			return err
+		}
+		if result == nil {
+			return errors.New("selected item browse returned no response")
+		}
+		for _, item := range result.Items {
+			allowed[item.ContentID] = true
+		}
+		if !result.HasMore || len(result.Items) == 0 {
+			return nil
+		}
+		query.startIndex += len(result.Items)
+	}
+	return nil
+}
+
+// addMatchedEpisodeIDs marks in allowed every episode the episode browse for
+// query matches, paging through up to selected rows. The Ids allowlist bounds
+// the matches, so a short page is the last one.
+func (h *ItemsHandler) addMatchedEpisodeIDs(ctx context.Context, session *Session, query itemsQuery, repo episodeBrowser, selected int, allowed map[string]bool) error {
+	for offset := 0; offset < selected; {
+		limit := min(selected-offset, catalog.MaxEpisodePageSize)
+		episodes, _, ok, err := h.matchingEpisodes(ctx, session, query, repo, offset, limit)
+		if err != nil || !ok {
+			return err
+		}
+		for _, ep := range episodes {
+			allowed[ep.ContentID] = true
+		}
+		if len(episodes) < limit {
+			return nil
+		}
+		offset += len(episodes)
+	}
+	return nil
 }
 
 const (

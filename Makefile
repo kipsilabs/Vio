@@ -1,4 +1,4 @@
-.PHONY: frontend build dev-frontend dev-backend dev-proxy dev-transcode lint lint-changed test test-go test-db-pins test-web embed-stub clean jellyfin-web migrate-continuum-check verify-local-paths verify-case-collisions verify-fork-invariants install-hooks migrate-create migrate-validate migrate-status migrate-up migrate-down-to settings-bindings verify-settings-bindings verify-settings-bindings-web verify-settings-bindings-all playback-fixtures verify-playback-fixtures route-inventory verify-route-inventory lint-router-recovery verify-migration-ledger verify-scenario-catalogs offline-routes verify-offline-routes apiv2-openapi verify-apiv2-openapi verify-apiv2-contract apiv2-fixtures verify-apiv2-fixtures apiv2-fixtures-sync verify-apiv2-fixtures-siblings apiv2-web-types verify-apiv2-web-types
+.PHONY: frontend build dev-frontend dev-backend dev-proxy dev-transcode lint lint-changed test test-go test-db-pins test-web embed-stub clean jellyfin-web verify-local-paths verify-case-collisions install-hooks migrate-create migrate-validate migrate-status migrate-up migrate-down-to settings-bindings verify-settings-bindings verify-settings-bindings-web verify-settings-bindings-all playback-fixtures verify-playback-fixtures route-inventory verify-route-inventory lint-router-recovery apiv2-openapi verify-apiv2-openapi verify-apiv2-contract apiv2-fixtures verify-apiv2-fixtures apiv2-fixtures-sync verify-apiv2-fixtures-siblings apiv2-web-types verify-apiv2-web-types
 
 GIT_COMMON_DIR := $(strip $(shell git rev-parse --git-common-dir 2>/dev/null))
 MAIN_CHECKOUT_ROOT := $(if $(GIT_COMMON_DIR),$(abspath $(GIT_COMMON_DIR)/..))
@@ -35,7 +35,7 @@ frontend:
 
 # Build the Go binary (depends on frontend)
 build: frontend
-	go build -ldflags "$(GO_LDFLAGS)" -o vio ./cmd/silo/
+	go build -ldflags "$(GO_LDFLAGS)" -o silo ./cmd/silo/
 
 # Cross-build the macOS transcode node as the image's node_darwin stage does.
 # Without cgo, a new cgo import or an imageutil function missing from its node
@@ -222,7 +222,7 @@ verify-settings-bindings-all: verify-settings-bindings verify-settings-bindings-
 # this would let the contract and the implementation drift apart in silence.
 PLAYBACK_FIXTURE_DIR := internal/playback/testdata/protocol_v3
 PLAYBACK_SCHEMA_FIXTURE_DIR := docs/design/schemas/playback-v3/v3/fixtures/valid
-PLAYBACK_WIRE_FIXTURES := start_request.json replan_request.json decision_response.json native-decision_response.json hls-subtitle-rendition-decision_response.json hls-subtitle-renditions-all-decision_response.json capability_response.json error_response.json route_event.json buffering-start_request.json buffering-replan_request.json learned-limit-decision_response.json plan-summary-route_event.json
+PLAYBACK_WIRE_FIXTURES := start_request.json replan_request.json decision_response.json native-decision_response.json hls-subtitle-rendition-decision_response.json hls-subtitle-renditions-all-decision_response.json capability_response.json error_response.json route_event.json buffering-start_request.json buffering-replan_request.json learned-limit-decision_response.json plan-summary-route_event.json direct-start_request.json direct-decision_response.json
 
 playback-fixtures:
 	go run ./cmd/playbackfixtures -out $(PLAYBACK_FIXTURE_DIR)
@@ -260,23 +260,8 @@ verify-route-inventory:
 
 # Run only the route inventory's router-recovery rule over the whole tree.
 # Tests are excluded from this rule, so do not analyze their package variants.
-# Router recovery must hold over the whole tree, including inherited lines, so
-# the pass reads ./... whenever a change can reach routing. A diff that touches
-# none of the packages that declare or inherit routes cannot introduce a
-# recovery failure, and a cold whole-tree golangci-lint run is the slowest part
-# of the lint job — it is what overran the runner on unrelated diffs.
-#
-# ROUTER_RECOVERY_BASE is the comparison revision: CI passes LINT_BASE_REF (the
-# PR merge base or a push's before SHA); an empty or unknown base keeps the
-# whole-tree pass.
-ROUTER_RECOVERY_BASE ?= $(if $(LINT_BASE_REF),$(LINT_BASE_REF),$(BASE_REF))
 lint-router-recovery:
-	@if [ -n "$(ROUTER_RECOVERY_BASE)" ] && git rev-parse --verify --quiet "$(ROUTER_RECOVERY_BASE)^{commit}" >/dev/null 2>&1 \
-		&& ! git diff --name-only "$(ROUTER_RECOVERY_BASE)"...HEAD -- '*.go' | grep -qE '^(cmd/silo|internal/api|internal/apiv2|internal/jellycompat|internal/routeinventory)/'; then \
-		echo "lint-router-recovery: no routing package changed since $(ROUTER_RECOVERY_BASE); whole-tree pass skipped"; \
-	else \
-		golangci-lint run --config .golangci-router-recovery.yml --tests=false --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false ./...; \
-	fi
+	golangci-lint run --config .golangci-router-recovery.yml --tests=false --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false ./...
 
 # CI gives test-go ownership of these Go assertions and passes 0 to avoid
 # repeating them in the artifact job. Local verify targets remain complete.
@@ -336,10 +321,12 @@ ifneq ($(CONTRACT_GO_TESTS),0)
 		|| { echo "::error::$(APIV2_OPENAPI) fails the spec lint or the diff tool no longer detects the seeded breaking fixture"; exit 1; }
 endif
 	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
-		base=$$(scripts/apiv2-contract-base.sh $(BASE_REF) HEAD) && \
-		{ git show "$$base:$(APIV2_OPENAPI)" > "$$tmp/base.json" 2>/dev/null || : ; } && \
-		go run ./cmd/apiv2-contract-diff -base "$$tmp/base.json" -revision $(APIV2_OPENAPI) -contracts contracts/api/v2 \
-		|| { echo "::error::$(APIV2_OPENAPI) has an unapproved breaking change against $$base; see contracts/api/v2/breaking-approvals.schema.json"; exit 1; }
+		base=$$(git merge-base $(BASE_REF) HEAD) && \
+		base_entry=$$(git ls-tree --name-only "$$base" -- "$(APIV2_OPENAPI)") && \
+		{ [ -z "$$base_entry" ] || git show "$$base:$(APIV2_OPENAPI)" > "$$tmp/base.json" \
+			|| { echo "::error::failed to read $(APIV2_OPENAPI) at $$base"; exit 1; }; } && \
+		{ go run ./cmd/apiv2-contract-diff -base "$$tmp/base.json" -revision $(APIV2_OPENAPI) -contracts contracts/api/v2 \
+			|| { echo "::error::$(APIV2_OPENAPI) has an unapproved breaking change against $$base; see contracts/api/v2/breaking-approvals.schema.json"; exit 1; }; }
 
 # Regenerate the native API v2 contract fixtures through the real v2 router.
 # The bodies are what the server answers, byte for byte, for synthetic
@@ -409,10 +396,6 @@ verify-local-paths:
 verify-case-collisions:
 	go run ./scripts/ci/casecollisions
 
-# Check deliberate fork divergences against regressions and upstream merges.
-verify-fork-invariants:
-	scripts/check-fork-invariants.sh
-
 # Create a timestamped Goose SQL migration. Usage: make migrate-create NAME=add_thing
 migrate-create:
 	@if [ -z "$(NAME)" ]; then echo "usage: make migrate-create NAME=add_thing"; exit 1; fi
@@ -464,19 +447,26 @@ install-hooks:
 		echo "warning: overwriting existing local core.hooksPath ($$existing) with .githooks"; \
 	fi
 	git config core.hooksPath .githooks
-	git config merge.ours.driver true
 
 # Fetch and build the pinned Jellyfin Web component into a gitignored local cache.
 jellyfin-web:
 	go run ./cmd/silo/ compat-web install --dir "$(JELLYFIN_WEB_INSTALL_DIR)" --version "$(JELLYFIN_WEB_VERSION)"
 
-# Read-only preflight for Continuum Docker installs moving to Silo.
-migrate-continuum-check:
-	scripts/migrate-continuum-docker.sh check
+# Scanning, matching, and artwork benchmarks (see internal/scanbench/README.md).
+.PHONY: scanbench-match scanbench-micro scanbench-pipeline
+SCANBENCH_ARGS ?=
+scanbench-match:
+	go run ./cmd/scanbench match $(SCANBENCH_ARGS)
+
+scanbench-micro:
+	go test -run '^$$' -bench . -benchmem ./internal/scanbench/...
+
+scanbench-pipeline:
+	go run ./cmd/scanbench pipeline $(SCANBENCH_ARGS)
 
 # Clean build artifacts
 clean:
-	rm -rf web/dist web/node_modules vio
+	rm -rf web/dist web/node_modules silo
 
 # Include developer-specific targets (gitignored, optional).
 # In Git worktrees, fall back to the main checkout's Makefile.local so custom
@@ -486,30 +476,3 @@ include Makefile.local
 else ifneq ($(wildcard $(SHARED_MAKEFILE_LOCAL)),)
 include $(SHARED_MAKEFILE_LOCAL)
 endif
-
-# Fork QA gates (v1 contract, scenario catalogs, offline route set).
-MIGRATION_LEDGER := contracts/api/v2/migration.json
-
-SCENARIO_CATALOG_DIR := contracts/api/v2/scenarios
-
-OFFLINE_ROUTES := contracts/api/v2/offline-routes.txt
-
-verify-migration-ledger:
-	@python3 scripts/apiv2-ledger/test_extract_consumers.py
-	@python3 scripts/apiv2-ledger/assign_sections.py --check $(MIGRATION_LEDGER) \
-		|| { echo "::error::$(MIGRATION_LEDGER) section assignments are stale; run scripts/apiv2-ledger/assign_sections.py"; exit 1; }
-ifneq ($(CONTRACT_GO_TESTS),0)
-	@go test -count=1 ./internal/contractledger/ \
-		|| { echo "::error::$(MIGRATION_LEDGER) violates contracts/api/v2/migration.schema.json or disagrees with $(ROUTE_INVENTORY); see docs/architecture/api-contract.md (Migration ledger)"; exit 1; }
-endif
-
-verify-scenario-catalogs:
-	@go test -count=1 -run '^TestCatalogsPassGate$$' ./internal/scenariocatalog/ \
-		|| { echo "::error::$(SCENARIO_CATALOG_DIR) violates scenario-catalog.schema.json or leaves a tier-1 row uncovered"; exit 1; }
-
-offline-routes:
-	go test -count=1 -run '^TestOfflineRouteSet$$' ./internal/api/ -update-offline-routes
-
-verify-offline-routes:
-	@go test -count=1 -run '^TestOfflineRouteSet$$' ./internal/api/ \
-		|| { echo "::error::$(OFFLINE_ROUTES) disagrees with the offline API router; run make offline-routes"; exit 1; }

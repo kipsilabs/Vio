@@ -54,8 +54,8 @@ func (h *AdminHandler) RevokeAdminLoginSessions(ctx context.Context, userID int,
 	}
 	// Signing out everywhere also ends the account's Jellyfin-compatible
 	// sessions on every node, as a password reset or disable does.
-	if sessionID == nil && h.OnUserSessionsRevoked != nil {
-		h.OnUserSessionsRevoked(ctx, userID)
+	if sessionID == nil {
+		auth.RunSessionCleanup(ctx, userID, h.OnUserSessionsRevoked)
 	}
 	return n, nil
 }

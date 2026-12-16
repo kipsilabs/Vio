@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -23,39 +24,46 @@ import (
 // method for the active stream; component-level behavior is exposed separately
 // via video_decision and audio_decision.
 type playbackSessionRow struct {
-	SessionID            string    `json:"session_id"`
-	UserID               int       `json:"user_id"`
-	Username             string    `json:"username"`
-	ProfileID            string    `json:"profile_id"`
-	ProfileName          string    `json:"profile_name,omitempty"`
-	MediaFileID          int       `json:"media_file_id"`
-	RequestedMediaFileID int       `json:"requested_media_file_id"`
-	ContentID            string    `json:"content_id,omitempty"`
-	MediaTitle           string    `json:"media_title"`
-	MediaType            string    `json:"media_type"`
-	SeriesName           string    `json:"series_name,omitempty"`
-	EpisodeName          string    `json:"episode_name,omitempty"`
-	SeasonNumber         *int      `json:"season_number,omitempty"`
-	EpisodeNumber        *int      `json:"episode_number,omitempty"`
-	PosterURL            string    `json:"poster_url,omitempty"`
-	PlayMethod           string    `json:"play_method"`
-	ReportingNode        string    `json:"reporting_node"`
-	NodeDisplayName      string    `json:"node_display_name,omitempty"`
-	FileDuration         *int      `json:"file_duration"`
-	StartedAt            time.Time `json:"started_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
-	PositionSeconds      float64   `json:"position_seconds"`
-	IsPaused             bool      `json:"is_paused"`
-	HasPlaybackControl   bool      `json:"has_playback_control"`
-	ClientIP             string    `json:"client_ip,omitempty"`
-	StreamLocation       string    `json:"-"`
-	ClientName           string    `json:"client_name,omitempty"`
-	ClientVersion        string    `json:"client_version,omitempty"`
-	ClientBuild          string    `json:"client_build,omitempty"`
-	ClientChannel        string    `json:"client_channel,omitempty"`
-	ClientLabel          string    `json:"client_label,omitempty"`
-	ClientLabelFull      string    `json:"client_label_full,omitempty"`
-	ClientUserAgent      string    `json:"client_user_agent,omitempty"`
+	SessionID            string `json:"session_id"`
+	UserID               int    `json:"user_id"`
+	Username             string `json:"username"`
+	ProfileID            string `json:"profile_id"`
+	ProfileName          string `json:"profile_name,omitempty"`
+	MediaFileID          int    `json:"media_file_id"`
+	RequestedMediaFileID int    `json:"requested_media_file_id"`
+	// MediaItemID, MediaTitle and MediaType describe what is playing as
+	// admin playback history does: an episode is its own item, titled by the
+	// episode, with its show in SeriesTitle.
+	MediaItemID     string    `json:"media_item_id,omitempty"`
+	MediaTitle      string    `json:"media_title"`
+	MediaType       string    `json:"media_type"`
+	SeriesTitle     string    `json:"series_title,omitempty"`
+	SeasonNumber    *int      `json:"season_number,omitempty"`
+	EpisodeNumber   *int      `json:"episode_number,omitempty"`
+	PosterURL       string    `json:"poster_url,omitempty"`
+	PlayMethod      string    `json:"play_method"`
+	ReportingNode   string    `json:"reporting_node"`
+	NodeDisplayName string    `json:"node_display_name,omitempty"`
+	FileDuration    *int      `json:"file_duration"`
+	StartedAt       time.Time `json:"started_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	PositionSeconds float64   `json:"position_seconds"`
+	// PositionUpdatedAt is when PositionSeconds was observed; nil when
+	// unknown. Native-only: the frozen v1 projection does not carry it.
+	PositionUpdatedAt  *time.Time `json:"-"`
+	IsPaused           bool       `json:"is_paused"`
+	HasPlaybackControl bool       `json:"has_playback_control"`
+	ClientIP           string     `json:"client_ip,omitempty"`
+	StreamLocation     string     `json:"-"`
+	ClientName         string     `json:"client_name,omitempty"`
+	ClientVersion      string     `json:"client_version,omitempty"`
+	ClientBuild        string     `json:"client_build,omitempty"`
+	ClientChannel      string     `json:"client_channel,omitempty"`
+	ClientLabel        string     `json:"client_label,omitempty"`
+	ClientLabelFull    string     `json:"client_label_full,omitempty"`
+	ClientUserAgent    string     `json:"client_user_agent,omitempty"`
+	// EpisodeFileItem preserves the owning catalog item for plugin events.
+	EpisodeFileItem *evt.PlaybackFileItem `json:"-"`
 	// DeviceID and DevicePlatform are native-only: the frozen v1 projection
 	// does not carry them.
 	DeviceID       string `json:"-"`
@@ -79,88 +87,46 @@ type playbackSessionRow struct {
 	// the target codec with no channel layout rather than reusing
 	// SourceAudioChannels, which is what made a 7.1 source downmixed to AAC 5.1
 	// read as "AAC 7.1".
-	TargetAudioChannels      *int    `json:"target_audio_channels,omitempty"`
-	TargetBitrateKbps        *int    `json:"target_bitrate_kbps"`
-	TranscodeHWAccel         string  `json:"transcode_hw_accel,omitempty"`
-	ToneMapMode              string  `json:"tone_map_mode,omitempty"`
-	SourceContainer          string  `json:"source_container,omitempty"`
-	SourceBitrateKbps        *int    `json:"source_bitrate_kbps"`
-	SourceVideoCodec         string  `json:"source_video_codec,omitempty"`
-	SourceVideoResolution    string  `json:"source_video_resolution,omitempty"`
-	SourceVideoHeight        int     `json:"-"`
-	SourceAudioCodec         string  `json:"source_audio_codec,omitempty"`
-	SourceAudioChannels      *int    `json:"source_audio_channels"`
-	SourceAudioLanguage      string  `json:"source_audio_language,omitempty"`
-	SourceAudioTitle         string  `json:"source_audio_title,omitempty"`
-	SourceAudioLayout        string  `json:"source_audio_layout,omitempty"`
-	RequestedVideoCodec      string  `json:"requested_video_codec,omitempty"`
-	RequestedVideoResolution string  `json:"requested_video_resolution,omitempty"`
-	VideoDecision            string  `json:"video_decision,omitempty"`
-	AudioDecision            string  `json:"audio_decision,omitempty"`
-	EffectivePlayMethod      string  `json:"effective_play_method,omitempty"`
-	IsJellyfinClient         bool    `json:"is_jellyfin_client,omitempty"`
-	RoutingNetworkProvider   *string `json:"-"`
-	RoutingWorkload          string  `json:"routing_workload,omitempty"`
-	RoutingExecution         string  `json:"routing_execution,omitempty"`
-	RoutingExecutionNodeID   *int    `json:"routing_execution_node_id,omitempty"`
-	RoutingExecutionNodeName string  `json:"routing_execution_node_name,omitempty"`
-	RoutingEgress            string  `json:"routing_egress,omitempty"`
-	RoutingEgressNodeID      *int    `json:"routing_egress_node_id,omitempty"`
-	RoutingEgressNodeName    string  `json:"routing_egress_node_name,omitempty"`
-	CompatOrigin             bool    `json:"-"`
-}
-
-// playbackSessionsCapabilitiesResponse advertises the additive fields of the
-// live admin session payload so independently deployed clients (Android,
-// Apple) can feature-detect them. Optional row fields cannot otherwise
-// distinguish unsupported data from a supported but currently absent fact.
-type playbackSessionsCapabilitiesResponse struct {
-	// EffectivePlayMethod reports that rows carry effective_play_method.
-	EffectivePlayMethod bool `json:"effective_play_method"`
-	// EffectivePlayMethodValues is the closed bucket vocabulary a supported
-	// server emits (absent field = unknown).
-	EffectivePlayMethodValues []string `json:"effective_play_method_values"`
-	// IsJellyfinClient reports that rows carry is_jellyfin_client.
-	IsJellyfinClient bool `json:"is_jellyfin_client"`
-	// TranscodeHWAccel reports that rows carry the confirmed transcode executor.
-	TranscodeHWAccel bool `json:"transcode_hw_accel"`
-	// ToneMapMode reports that rows carry the confirmed tone-map executor.
-	ToneMapMode bool `json:"tone_map_mode"`
-	// ToneMapModeValues is the closed vocabulary for recognized tone-map modes.
-	ToneMapModeValues []string `json:"tone_map_mode_values"`
-	// ClientBuild reports that rows carry client_build (and the exact-version
-	// client_label_full derived from it).
-	ClientBuild bool `json:"client_build"`
-	// ClientChannel reports that rows carry client_channel.
-	ClientChannel bool `json:"client_channel"`
-	// TargetAudioChannels reports that rows carry the encoded output channel
-	// count the transcode actually produces.
-	TargetAudioChannels bool `json:"target_audio_channels"`
-	// NodeRouting reports that rows may carry workload/execution/egress route
-	// assignment fields when the active session has resolved them.
-	NodeRouting bool `json:"node_routing"`
-}
-
-// HandleGetSessionsCapabilities exposes additive feature support for the live
-// admin session payload (GET /admin/sessions/capabilities).
-func (h *AdminHandler) HandleGetSessionsCapabilities(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, AdminPlaybackSessionFeatures())
-}
-
-// AdminPlaybackSessionFeatures is shared by the frozen bridge and native projection.
-func AdminPlaybackSessionFeatures() playbackSessionsCapabilitiesResponse {
-	return playbackSessionsCapabilitiesResponse{
-		EffectivePlayMethod:       true,
-		EffectivePlayMethodValues: []string{"direct", "remux", "transcode", "audio"},
-		IsJellyfinClient:          true,
-		TranscodeHWAccel:          true,
-		ToneMapMode:               true,
-		ToneMapModeValues:         []string{"hardware", "software"},
-		ClientBuild:               true,
-		ClientChannel:             true,
-		TargetAudioChannels:       true,
-		NodeRouting:               true,
-	}
+	TargetAudioChannels      *int   `json:"target_audio_channels,omitempty"`
+	TargetBitrateKbps        *int   `json:"target_bitrate_kbps"`
+	TranscodeHWAccel         string `json:"transcode_hw_accel,omitempty"`
+	ToneMapMode              string `json:"tone_map_mode,omitempty"`
+	SourceContainer          string `json:"source_container,omitempty"`
+	SourceBitrateKbps        *int   `json:"source_bitrate_kbps"`
+	SourceVideoCodec         string `json:"source_video_codec,omitempty"`
+	SourceVideoResolution    string `json:"source_video_resolution,omitempty"`
+	SourceVideoHeight        int    `json:"-"`
+	SourceAudioCodec         string `json:"source_audio_codec,omitempty"`
+	SourceAudioChannels      *int   `json:"source_audio_channels"`
+	SourceAudioLanguage      string `json:"source_audio_language,omitempty"`
+	SourceAudioTitle         string `json:"source_audio_title,omitempty"`
+	SourceAudioLayout        string `json:"source_audio_layout,omitempty"`
+	RequestedVideoCodec      string `json:"requested_video_codec,omitempty"`
+	RequestedVideoResolution string `json:"requested_video_resolution,omitempty"`
+	VideoDecision            string `json:"video_decision,omitempty"`
+	AudioDecision            string `json:"audio_decision,omitempty"`
+	EffectivePlayMethod      string `json:"effective_play_method,omitempty"`
+	// AdaptationReasons is native-only: the frozen v1 projection does not
+	// carry it.
+	AdaptationReasons []string `json:"-"`
+	// Subtitle is native-only too: the subtitle the session's current plan
+	// delivers, nil when it shows none.
+	Subtitle                 *playback.SessionSubtitle `json:"-"`
+	IsJellyfinClient         bool                      `json:"is_jellyfin_client,omitempty"`
+	RoutingNetworkProvider   *string                   `json:"-"`
+	RoutingWorkload          string                    `json:"routing_workload,omitempty"`
+	RoutingExecution         string                    `json:"routing_execution,omitempty"`
+	RoutingExecutionNodeID   *int                      `json:"routing_execution_node_id,omitempty"`
+	RoutingExecutionNodeName string                    `json:"routing_execution_node_name,omitempty"`
+	RoutingEgress            string                    `json:"routing_egress,omitempty"`
+	RoutingEgressNodeID      *int                      `json:"routing_egress_node_id,omitempty"`
+	RoutingEgressNodeName    string                    `json:"routing_egress_node_name,omitempty"`
+	CompatOrigin             bool                      `json:"-"`
+	// TimelineDuration is the length the position is measured against when
+	// that is more than the file, such as a whole multi-file audiobook. The
+	// row's own file_duration stays the file's duration; v2 reads
+	// MeasuredDuration.
+	TimelineDuration *int `json:"-"`
 }
 
 type playbackRoutingCapabilitiesResponse struct {
@@ -168,12 +134,6 @@ type playbackRoutingCapabilitiesResponse struct {
 	Workloads            []string `json:"workloads"`
 	ExecutionPreferences []string `json:"execution_preferences"`
 	EgressPreferences    []string `json:"egress_preferences"`
-}
-
-// HandleGetPlaybackRoutingCapabilities exposes the stable enum vocabulary
-// used by the atomic admin settings API.
-func (h *AdminHandler) HandleGetPlaybackRoutingCapabilities(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, AdminPlaybackRoutingCapabilities())
 }
 
 func AdminPlaybackRoutingCapabilities() playbackRoutingCapabilitiesResponse {
@@ -197,6 +157,10 @@ type PlaybackSessionsQuery struct {
 	Lifecycle bool
 	// SessionID, when set, limits results to one session.
 	SessionID string
+	// LoginSessionID, when set, limits results to the sessions whose attempt
+	// that login session started; one with no recorded login session (a
+	// compatibility-surface play, an older attempt) is left out.
+	LoginSessionID string
 	// Detached reads one session from this playback_sessions_sync row,
 	// rendered by worker.SessionSyncRowJSON, instead of the table.
 	Detached json.RawMessage
@@ -211,20 +175,26 @@ func lifecycleIDParam(sessionID string) any {
 	return nil
 }
 
-// lifecycleOnlySessions lists native sessions whose lifecycle row is live
-// and whose attempt is live, but that no server has a live row for: one a
-// node still serves while no API server holds it in memory. The row is the
-// one recorded when the session started, at the attempt's latest position.
+// lifecycleOnlySessions lists sessions with a live lifecycle row that no
+// server has a live row for: a native session whose attempt is live (a node
+// still serves it), and an Audiobookshelf play a client only reports. The row
+// is the one recorded at start, at the attempt's or reported play's position.
+// Neither keeps a reliable time for that position, so position_updated_at is
+// left unknown rather than taken from the start facts.
 const lifecycleOnlySessions = `
 	SELECT (jsonb_populate_record(NULL::playback_sessions_sync, lc.start_facts || jsonb_build_object(
 		'reporting_node', '',
-		'updated_at', a.updated_at,
-		'last_sync_at', a.updated_at,
+		'updated_at', COALESCE(a.updated_at, r.last_sync_at),
+		'last_sync_at', COALESCE(a.updated_at, r.last_sync_at),
 		'is_paused', lc.state = 'paused',
-		'position_seconds', COALESCE((a.last_sample->>'position')::double precision, (lc.start_facts->>'position_seconds')::double precision, 0)))).*
+		'position_updated_at', NULL,
+		'position_seconds', COALESCE((a.last_sample->>'position')::double precision, r.current_position_seconds,
+			(lc.start_facts->>'position_seconds')::double precision, 0)))).*
 	FROM playback_session_lifecycle lc
-	JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.stopped_at IS NULL AND a.expires_at > NOW()
+	LEFT JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.stopped_at IS NULL AND a.expires_at > NOW()
+	LEFT JOIN abs_playback_sessions r ON lc.frontend = 'abs' AND r.id = lc.session_id::text AND r.client_session_id IS NOT NULL AND r.closed_at IS NULL
 	WHERE lc.state <> 'stopped' AND lc.start_facts <> '{}'::jsonb
+	  AND (a.session_id IS NOT NULL OR r.id IS NOT NULL)
 	  AND NOT EXISTS (SELECT 1 FROM playback_sessions_sync live WHERE live.session_id = lc.session_id::text)`
 
 type playbackSessionsReader interface {
@@ -251,6 +221,9 @@ type PlaybackSessionsLoader struct {
 	pool      *pgxpool.Pool
 	storeProv userstore.UserStoreProvider
 	DetailSvc *catalog.DetailService
+	// Posters mints poster_url under the admin poster rule: always a URL
+	// this server issued, empty only when the title has no poster.
+	Posters *artworkurl.ItemPosters
 }
 
 func NewPlaybackSessionsLoader(
@@ -322,12 +295,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	case query.Lifecycle:
 		source = "(SELECT * FROM playback_sessions_sync UNION ALL " + lifecycleOnlySessions + ")"
 	}
-	lifecycleColumns, lifecycleJoin, pausedColumn := "NULL::bigint", "", "COALESCE(s.is_paused, FALSE)"
-	if query.Lifecycle {
-		lifecycleColumns = "lc.seq"
-		lifecycleJoin = " LEFT JOIN playback_session_lifecycle lc ON lc.session_id::text = s.session_id"
-		pausedColumn = "CASE WHEN lc.state IN ('playing', 'paused') THEN lc.state = 'paused' ELSE COALESCE(s.is_paused, FALSE) END"
-	}
+	projection := liveSessionProjection(query.Lifecycle)
 	sql := `
 		SELECT ` + totalColumn + `,
 			s.session_id,
@@ -339,19 +307,21 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			COALESCE(mf.episode_id, mf.content_id, ''),
 			COALESCE(mi.title, ''),
 			COALESCE(mi.type, ''),
+			CASE WHEN e.content_id IS NOT NULL THEN COALESCE(e.title, '') END,
 			COALESCE(series_mi.title, ''),
-			COALESCE(e.title, ''),
 			e.season_number,
 			e.episode_number,
 			COALESCE(CASE WHEN e.series_id IS NOT NULL THEN series_mi.poster_path ELSE mi.poster_path END, ''),
+			COALESCE(CASE WHEN e.series_id IS NOT NULL THEN e.series_id ELSE mi.content_id END, ''),
 			s.play_method,
 			s.reporting_node,
 			COALESCE(remote_node.name, ''),
 			mf.duration,
+			ROUND(s.timeline_duration_seconds)::bigint,
 			s.started_at,
 			s.updated_at,
 			COALESCE(s.position_seconds, 0),
-			` + pausedColumn + `,
+			` + projection.paused + `,
 			COALESCE(s.has_websocket, FALSE),
 			COALESCE(HOST(s.client_ip), ''),
 			COALESCE(s.client_name, ''),
@@ -394,7 +364,10 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			COALESCE(s.stream_location, ''),
 			COALESCE(s.device_id, ''),
 			COALESCE(s.device_platform, ''),
-			` + lifecycleColumns + `
+			COALESCE(s.adaptation_reasons, '{}'),
+			s.subtitle,
+			` + projection.positionUpdatedAt + `,
+			` + projection.seq + `
 		 FROM ` + source + ` s
 		 LEFT JOIN users u ON u.id = s.user_id
 		 LEFT JOIN media_files mf ON mf.id = s.media_file_id
@@ -404,7 +377,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		 LEFT JOIN media_items series_mi ON series_mi.content_id = e.series_id
 		 LEFT JOIN stream_nodes remote_node ON remote_node.url = s.transcode_node_url
 		 LEFT JOIN stream_nodes execution_node ON execution_node.id = s.routing_execution_node_id
-		 LEFT JOIN stream_nodes egress_node ON egress_node.id = s.routing_egress_node_id` + lifecycleJoin
+		 LEFT JOIN stream_nodes egress_node ON egress_node.id = s.routing_egress_node_id` + projection.join
 
 	var predicates []string
 	if query.UserID > 0 {
@@ -414,6 +387,11 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	if query.SessionID != "" {
 		args = append(args, query.SessionID)
 		predicates = append(predicates, fmt.Sprintf("s.session_id = $%d", len(args)))
+	}
+	if query.LoginSessionID != "" {
+		args = append(args, query.LoginSessionID)
+		predicates = append(predicates, fmt.Sprintf(`EXISTS (SELECT 1 FROM playback_v3_attempts a
+			WHERE a.user_id = s.user_id AND a.session_id::text = s.session_id AND a.login_session_id = $%d)`, len(args)))
 	}
 	if query.Lifecycle {
 		predicates = append(predicates, "lc.state IS DISTINCT FROM 'stopped'")
@@ -449,7 +427,8 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	var total int
 	for rows.Next() {
 		var s playbackSessionRow
-		var posterPath string
+		var posterPath, posterOwnerID string
+		var episodeTitle *string
 		var streamBitrateKbps *int
 		var targetAudioChannels *int
 		var targetBitrateKbps *int
@@ -458,10 +437,10 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		var audioTracksJSON []byte
 		if err := rows.Scan(
 			&total,
-			&s.SessionID, &s.UserID, &s.Username, &s.ProfileID, &s.MediaFileID, &s.RequestedMediaFileID, &s.ContentID,
-			&s.MediaTitle, &s.MediaType, &s.SeriesName, &s.EpisodeName, &s.SeasonNumber, &s.EpisodeNumber,
-			&posterPath,
-			&s.PlayMethod, &s.ReportingNode, &s.NodeDisplayName, &s.FileDuration, &s.StartedAt, &s.UpdatedAt,
+			&s.SessionID, &s.UserID, &s.Username, &s.ProfileID, &s.MediaFileID, &s.RequestedMediaFileID, &s.MediaItemID,
+			&s.MediaTitle, &s.MediaType, &episodeTitle, &s.SeriesTitle, &s.SeasonNumber, &s.EpisodeNumber,
+			&posterPath, &posterOwnerID,
+			&s.PlayMethod, &s.ReportingNode, &s.NodeDisplayName, &s.FileDuration, &s.TimelineDuration, &s.StartedAt, &s.UpdatedAt,
 			&s.PositionSeconds, &s.IsPaused, &s.HasPlaybackControl, &s.ClientIP, &s.ClientName, &s.ClientVersion,
 			&s.ClientBuild, &s.ClientChannel,
 			&s.ClientUserAgent, &s.AudioTrackIndex, &s.TranscodeAudio, &streamBitrateKbps,
@@ -472,14 +451,19 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			&s.CompatOrigin, &s.RoutingWorkload, &s.RoutingExecution, &s.RoutingExecutionNodeID,
 			&s.RoutingExecutionNodeName, &s.RoutingEgress, &s.RoutingEgressNodeID, &s.RoutingEgressNodeName, &s.RoutingNetworkProvider,
 			&s.OutputContainer, &s.OutputProtocol, &s.StreamLocation,
-			&s.DeviceID, &s.DevicePlatform, &s.LifecycleSeq,
+			&s.DeviceID, &s.DevicePlatform, &s.AdaptationReasons, &s.Subtitle, &s.PositionUpdatedAt, &s.LifecycleSeq,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning playback session: %w", err)
 		}
+		if episodeTitle != nil {
+			s.EpisodeFileItem = &evt.PlaybackFileItem{Title: s.MediaTitle, Type: s.MediaType}
+			s.MediaTitle, s.MediaType = *episodeTitle, itemTypeEpisode
+		}
 		if !summary {
-			s.PosterURL = l.presignPosterURL(ctx, posterPath)
+			s.PosterURL = l.posterURL(ctx, posterOwnerID, posterPath)
 		}
 		s.StreamBitrateKbps = streamBitrateKbps
+		s.TargetAudioChannels = targetAudioChannels
 		s.TargetBitrateKbps = targetBitrateKbps
 		s.SourceBitrateKbps = sourceBitrateKbps
 		s.SourceAudioChannels = sourceAudioChannels
@@ -504,9 +488,18 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	return sessions, total, nil
 }
 
-func (l *PlaybackSessionsLoader) presignPosterURL(ctx context.Context, path string) string {
-	if l != nil && l.DetailSvc != nil {
-		return l.DetailSvc.PresignURL(ctx, cardThumbnailPath(path), "card")
+// posterURL applies the admin poster rule. A loader built without the rule
+// (one a handler makes for itself, with no signing secret) still names cached
+// art when its stored URL stays on this server, and names nothing otherwise: it
+// never hands out a provider's or off-server object store's URL.
+func (l *PlaybackSessionsLoader) posterURL(ctx context.Context, ownerID, path string) string {
+	if l.Posters != nil {
+		return l.Posters.URL(ctx, ownerID, path)
+	}
+	if l.DetailSvc != nil && artworkurl.IsStoredArtworkPath(path) {
+		if url := l.DetailSvc.PresignURL(ctx, artworkurl.StoredPosterVariant(path), "card"); artworkurl.IsSameServerPath(url) {
+			return url
+		}
 	}
 	return ""
 }
@@ -518,6 +511,13 @@ func enrichPlaybackSessionRow(row *playbackSessionRow, audioTracksJSON []byte) {
 
 	row.VideoDecision, row.AudioDecision = sessionComponentDecision(row.PlayMethod, row.TranscodeAudio, row.TargetVideoCodec)
 	row.EffectivePlayMethod = effectivePlayMethod(row.VideoDecision, row.AudioDecision)
+	// Direct play changes nothing; a stored value a newer server wrote is
+	// dropped rather than shown raw.
+	if row.PlayMethod == string(playback.PlayDirect) {
+		row.AdaptationReasons = nil
+	} else {
+		row.AdaptationReasons = playback.NormalizeAdaptationReasons(row.AdaptationReasons)
+	}
 	if row.PlayMethod == string(playback.PlayDirect) {
 		row.OutputContainer = row.SourceContainer
 		row.OutputProtocol = playback.OutputProtocolHTTP
@@ -628,13 +628,13 @@ func effectivePlayMethod(videoDecision, audioDecision string) string {
 	case videoDecision == "" && audioDecision == "":
 		return ""
 	case videoDecision == "transcode":
-		return "transcode"
+		return effectivePlayMethodTranscode
 	case audioDecision == "transcode":
-		return "audio"
+		return effectivePlayMethodAudio
 	case videoDecision == "direct" && audioDecision == "direct":
-		return "direct"
+		return effectivePlayMethodDirect
 	default:
-		return "remux"
+		return effectivePlayMethodRemux
 	}
 }
 
@@ -662,24 +662,6 @@ var jellyfinClientTokens = []string{
 	"finamp",
 	"kodi",
 	"mpv",
-}
-
-// isJellyfinEcosystemClient reports whether the session's client metadata
-// matches a known Jellyfin-ecosystem client. This heuristic remains a fallback
-// for rows created before compat-origin identity was persisted.
-func isJellyfinEcosystemClient(clientName, userAgent string) bool {
-	for _, value := range []string{clientName, userAgent} {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if value == "" {
-			continue
-		}
-		for _, token := range jellyfinClientTokens {
-			if strings.Contains(value, token) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func firstNonEmptyValue(values ...string) string {
@@ -962,6 +944,16 @@ func (l *PlaybackSessionsLoader) populateProfileNames(ctx context.Context, sessi
 		}
 		sessions[i].ProfileName = names[sessions[i].ProfileID]
 	}
+}
+
+// MeasuredDuration is the length in seconds the session's position is
+// measured against: the whole timeline when the session has one, else the
+// file's duration.
+func (s playbackSessionRow) MeasuredDuration() *int {
+	if s.TimelineDuration != nil {
+		return s.TimelineDuration
+	}
+	return s.FileDuration
 }
 
 // AdminPlaybackSessionView is the shared enriched diagnostic read model. It does

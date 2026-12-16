@@ -9,7 +9,7 @@ import (
 )
 
 // Schema is the full SQLite schema for per-user databases.
-const Schema = `
+const Schema = partyCleanupSchema + `
 CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -59,33 +59,6 @@ CREATE TABLE IF NOT EXISTS watch_progress (
     last_edition_key TEXT,
     PRIMARY KEY (profile_id, media_item_id)
 );
-
--- Next Up pages a profile's completed progress newest-first and stops at a
--- DateCutoff. The primary key (profile_id, media_item_id) can seek the profile
--- but cannot order by updated_at or filter on completed, so without this index
--- every Next Up page sorts the profile's whole watch_progress table. The
--- partial-free shape (completed is a low-cardinality leading filter after
--- profile_id) matches SQLite's index planner and still serves completed-only
--- listings (e.g. ListProgress "completed"); created idempotently on every open,
--- so existing databases pick it up.
-CREATE INDEX IF NOT EXISTS idx_watch_progress_profile_completed_updated
-    ON watch_progress (profile_id, completed, updated_at DESC);
-
--- The index above can seek a profile but interleaves the two completed values
--- and lacks media_item_id, so the Next Up state page's global
--- (updated_at DESC, media_item_id DESC) order cannot ride it: SQLite scanned the
--- profile and ran a TEMP B-TREE sort on every page. This index matches that
--- order exactly, so the keyset seek is ordered and LIMIT stops at the page
--- instead of sorting the profile. On a 100k-row profile the state page dropped
--- from ~32ms to <1ms and the TEMP B-TREE disappeared. The index deliberately
--- omits completed/position_seconds: as a covering index SQLite also chose it for
--- the item-scoped lookup (ListNextUpStateForItems) instead of the
--- (profile_id, media_item_id) primary key, turning an equality seek into a full
--- profile scan (measured 1.6ms -> 11.6ms for 500 ids). Order-only keeps the
--- primary key for that lookup. Created idempotently on every open, so existing
--- databases pick it up.
-CREATE INDEX IF NOT EXISTS idx_watch_progress_profile_nextup_page
-    ON watch_progress (profile_id, updated_at DESC, media_item_id DESC);
 
 CREATE TABLE IF NOT EXISTS watch_history (
     id TEXT PRIMARY KEY,
@@ -144,6 +117,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
     media_item_id TEXT NOT NULL,
     added_at TEXT NOT NULL,
     sort_index INTEGER,
+    entry_version TEXT,
     PRIMARY KEY (profile_id, media_item_id)
 );
 
@@ -288,22 +262,6 @@ CREATE TABLE IF NOT EXISTS user_devices (
 
 CREATE INDEX IF NOT EXISTS user_devices_profile_recency_idx ON user_devices (profile_id, last_seen_at DESC, device_id);
 CREATE INDEX IF NOT EXISTS user_devices_household_recency_idx ON user_devices (last_seen_at DESC, profile_id, device_id);
-
-CREATE TABLE IF NOT EXISTS user_device_profiles (
-    profile_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    codecs_video TEXT NOT NULL DEFAULT '',
-    codecs_audio TEXT NOT NULL DEFAULT '',
-    containers TEXT NOT NULL DEFAULT '',
-    max_resolution TEXT NOT NULL DEFAULT '',
-    hdr INTEGER NOT NULL DEFAULT 0,
-    dolby_vision INTEGER NOT NULL DEFAULT 0,
-    source TEXT NOT NULL DEFAULT 'client',
-    capability_fingerprint TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL,
-    last_reported_at TEXT NOT NULL,
-    PRIMARY KEY (profile_id, device_id)
-);
 
 CREATE TABLE IF NOT EXISTS downloads (
     id TEXT PRIMARY KEY,
@@ -613,9 +571,6 @@ func InitSchema(db *sql.DB) error {
 		return err
 	}
 	if err := ensureDeviceSettingsProfileColumn(db); err != nil {
-		return err
-	}
-	if err := ensureDeviceCapabilityDolbyVisionColumn(db); err != nil {
 		return err
 	}
 	if err := ensureAutoSkipRecapPreviewColumns(db); err != nil {
@@ -1016,26 +971,6 @@ func ensureDeviceSettingsProfileColumn(db *sql.DB) error {
 	}
 
 	return tx.Commit()
-}
-
-func ensureDeviceCapabilityDolbyVisionColumn(db *sql.DB) error {
-	var count int
-	if err := db.QueryRow(
-		"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
-		"user_device_profiles",
-		"dolby_vision",
-	).Scan(&count); err != nil {
-		return fmt.Errorf("checking user_device_profiles.dolby_vision column: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-	if _, err := db.Exec(
-		"ALTER TABLE user_device_profiles ADD COLUMN dolby_vision INTEGER NOT NULL DEFAULT 0",
-	); err != nil {
-		return fmt.Errorf("adding user_device_profiles.dolby_vision column: %w", err)
-	}
-	return nil
 }
 
 func backfillUserDevices(db *sql.DB) error {

@@ -17,6 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
+	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
+	"github.com/Silo-Server/silo-server/internal/nodepool/nodepooltest"
+	"github.com/Silo-Server/silo-server/internal/nodesource/nodesourcetest"
+
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
@@ -35,7 +40,11 @@ type fakeRehomeNode struct {
 	starts      atomic.Int32
 	stops       atomic.Int32
 	legacyAudio bool
-	release     chan struct{} // when non-nil, a start waits for it to close
+	// keyframeEcho echoes keyframe_playlist without planning, like a node
+	// that can't plan the copy (keyframe_planned omitted).
+	keyframeEcho bool
+	planGone     bool
+	release      chan struct{} // when non-nil, a start waits for it to close
 
 	mu       sync.Mutex
 	lastSeen transcodenode.TranscodeStartRequest
@@ -59,6 +68,10 @@ func newFakeRehomeNode(t *testing.T, gated bool) *fakeRehomeNode {
 			node.lastSeen = req
 			node.mu.Unlock()
 			node.starts.Add(1)
+			if node.planGone {
+				http.Error(w, "playback session ended", http.StatusGone)
+				return
+			}
 			if node.release != nil {
 				<-node.release
 			}
@@ -66,7 +79,8 @@ func newFakeRehomeNode(t *testing.T, gated bool) *fakeRehomeNode {
 			w.WriteHeader(http.StatusAccepted)
 			// Like a node from before MPEG-TS copy attestation: it echoes the
 			// copy-fMP4 recipe version but not copy_video_mpegts.
-			_ = json.NewEncoder(w).Encode(transcodenode.TranscodeStartResponse{SessionID: req.SessionID, Status: "started", CopyFMP4RecipeVersion: req.CopyFMP4RecipeVersion, RequireAudioTrack: req.RequireAudioTrack && !node.legacyAudio})
+			_ = json.NewEncoder(w).Encode(transcodenode.TranscodeStartResponse{SessionID: req.SessionID, Status: "started", CopyFMP4RecipeVersion: req.CopyFMP4RecipeVersion, RequireAudioTrack: req.RequireAudioTrack && !node.legacyAudio,
+				KeyframePlaylist: req.KeyframePlaylist && node.keyframeEcho})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/transcode/"+rehomeTestTransport+"/segment/"):
 			_, _ = io.WriteString(w, "moved:"+strings.TrimPrefix(r.URL.Path, "/transcode/"+rehomeTestTransport+"/segment/"))
 		case r.Method == http.MethodDelete:
@@ -108,13 +122,14 @@ type rehomeFixture struct {
 // every node in nodes.
 func newRehomeFixture(t *testing.T, nodes []*nodepool.Node, ffmpegPath string) *rehomeFixture {
 	t.Helper()
-	pool := nodepool.NewTranscodePool()
+	pool := nodepooltest.NewTranscodePool()
 	pool.SetNodes(nodes)
 	planner := nodepool.NewPlanner(nodepool.NewProxyPool(), pool)
 
 	sessions := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(sessions)
+	handler := newKeyedPlaybackHandler(sessions)
 	handler.JWTSecret = "rehome-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("rehome-secret")
 	handler.NodePlanner = planner
 	handler.PlaybackConfig = playbackTestConfig(ffmpegPath, t.TempDir())
 
@@ -175,6 +190,7 @@ func TestRelayMovesTranscodeOffUnreachableNodeToAnotherNode(t *testing.T) {
 		pooledNode(1, unreachableNodeURL(t)),
 		pooledNode(2, healthy.server.URL),
 	}, "ffmpeg")
+	f.handler.SourceGrants = nodesourcetest.Granter{}
 
 	rr := f.segment("seg_00003.ts")
 	if rr.Code != http.StatusOK || rr.Body.String() != "moved:seg_00003.ts" {
@@ -191,6 +207,10 @@ func TestRelayMovesTranscodeOffUnreachableNodeToAnotherNode(t *testing.T) {
 	}
 	if start.InputPath != "/media/movie.mkv" || start.TargetCodecVideo != "h264" || !start.RequireReady {
 		t.Fatalf("start request lost the recipe: %+v", start)
+	}
+	// The replacement start is granted to the replacement node.
+	if want := nodesourcetest.Grant(2, 42, "/media/movie.mkv"); start.SourceGrant != want {
+		t.Fatalf("moved start source grant = %q, want %q", start.SourceGrant, want)
 	}
 
 	session, err := f.sessions.GetSession(f.session.ID)
@@ -364,7 +384,7 @@ func TestRelayMovesEachSessionOnceUnderConcurrentRequests(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no start reached the healthy node")
 		}
-		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // Polls the fake node's start counter.
+		time.Sleep(5 * time.Millisecond)
 	}
 	close(healthy.release)
 	for range requests {
@@ -378,7 +398,7 @@ func TestRelayMovesEachSessionOnceUnderConcurrentRequests(t *testing.T) {
 	}
 }
 
-// sharedRecipeStore is the node recipe store every node and the API share
+// sharedRecipeStore is the node recipe store the API replicas share
 // (Redis in production). It is safe for the move's background retire.
 type sharedRecipeStore struct {
 	mu    sync.Mutex
@@ -426,8 +446,23 @@ func waitForStoredRecipeNode(t *testing.T, store *sharedRecipeStore, nodeURL str
 		if time.Now().After(deadline) {
 			t.Fatalf("stored recipe = %+v (present %v), want one naming node %q (id %d)", card, ok, nodeURL, nodeID)
 		}
-		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // Polls the stored recipe until the rehome write lands.
+		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// newKeyedPlaybackHandler is NewPlaybackHandler with a keyring that signs
+// every call to a node, as the router wires it. A test about signing sets its
+// own NodeKeys.
+func newKeyedPlaybackHandler(sessions SessionManagerInterface, opts ...FilePathResolver) *PlaybackHandler {
+	handler := NewPlaybackHandler(sessions, opts...)
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
+	return handler
+}
+
+// transcodeCapabilityKey is the capability cache key of the transcode node at
+// nodeURL.
+func transcodeCapabilityKey(nodeURL string) v3NodeCapabilityKey {
+	return v3NodeCapabilityKey{target: nodeauth.TargetTranscode, url: nodepool.NormalizeNodeURL(nodeURL)}
 }
 
 // seedNodeTransformations records the transformation inventory a node
@@ -436,9 +471,9 @@ func seedNodeTransformations(h *PlaybackHandler, nodeURL, videoRecipeVersion str
 	h.v3NodeCapabilitiesMu.Lock()
 	defer h.v3NodeCapabilitiesMu.Unlock()
 	if h.v3NodeCapabilities == nil {
-		h.v3NodeCapabilities = map[string]v3NodeCapabilityCache{}
+		h.v3NodeCapabilities = map[v3NodeCapabilityKey]v3NodeCapabilityCache{}
 	}
-	h.v3NodeCapabilities[nodepool.NormalizeNodeURL(nodeURL)] = v3NodeCapabilityCache{
+	h.v3NodeCapabilities[transcodeCapabilityKey(nodeURL)] = v3NodeCapabilityCache{
 		transformations: []playback.TransformationV3{{Name: playback.TransformationVideoToH264V3, Executor: playback.ExecutorServerV3, RecipeVersion: videoRecipeVersion}},
 		expiresAt:       time.Now().Add(time.Hour),
 	}
@@ -510,15 +545,113 @@ func TestRelayMoveRefusesANodeThatDoesNotAttestMPEGTS(t *testing.T) {
 	}
 }
 
-// TestRelayMoveRestoresStoredRecipeAfterRefusedStart pins that a candidate's
-// rollback stop, which makes the node delete the transport's stored recipe,
-// does not cost a tokenless session the only recipe it has.
-func TestRelayMoveRestoresStoredRecipeAfterRefusedStart(t *testing.T) {
+// TestRelayMoveKeepsTheKeyframePlaylist pins that a move asks the new node for
+// the recipe's keyframe playlist and checks its echo as a start does: the
+// player may hold the planned playlist, which FFmpeg's own does not match.
+func TestRelayMoveKeepsTheKeyframePlaylist(t *testing.T) {
+	legacy := newFakeRehomeNode(t, false)
+	f := newRehomeFixture(t, []*nodepool.Node{
+		pooledNode(1, unreachableNodeURL(t)),
+		pooledNode(2, legacy.server.URL),
+	}, "ffmpeg")
+	previous := f.handler.PlaybackConfig
+	f.handler.PlaybackConfig = func() config.PlaybackConfig {
+		cfg := previous()
+		cfg.Routing = config.DefaultPlaybackRoutingPolicy()
+		cfg.Routing.RemuxExecution = config.PlaybackExecutionWorkerOnly
+		return cfg
+	}
+	card, _ := verifiedStreamCardFromToken(f.token, f.session.ID, f.handler.JWTSecret)
+	card.PlayMethod, card.CopyFMP4RecipeVersion = streamtoken.PlayMethodCopyFMP4Transcode, playback.CopyFMP4RecipeVersion
+	card.SourceVideoCodec, card.TargetCodecVideo, card.TargetCodecAudio, card.KeyframePlaylist = "h264", "copy", "copy", true
+	f.token = f.handler.signSessionToken(*card, false)
+
+	if rr := f.segment("seg_00003.ts"); rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, body = %q; want a retryable refusal for an unplanned copy", rr.Code, rr.Body.String())
+	}
+	if start := legacy.lastStart(); legacy.starts.Load() != 1 || !start.KeyframePlaylist {
+		t.Fatalf("starts = %d, request = %+v; want one keyframe-playlist start", legacy.starts.Load(), start)
+	}
+}
+
+// A client holding a planned playlist must start a new session if no
+// remaining node can serve that playlist on its original timeline.
+func TestRelayMoveRequiresTheKeyframePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		echo, gone, temporary bool
+	}{
+		{name: "understood the request but did not plan", echo: true},
+		{name: "ignored the playlist request"},
+		{name: "could not rebuild the resume", gone: true},
+		{name: "one executor temporarily unavailable", temporary: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unplanned := newFakeRehomeNode(t, false)
+			unplanned.keyframeEcho, unplanned.planGone = tc.echo, tc.gone
+			nodes := []*nodepool.Node{pooledNode(1, unreachableNodeURL(t))}
+			if tc.temporary {
+				nodes = append(nodes, pooledNode(2, unreachableNodeURL(t)))
+			}
+			nodes = append(nodes, pooledNode(3, unplanned.server.URL))
+			f := newPlannedMoveFixture(t, nodes, tc.gone)
+
+			rr := f.segment("seg_00003.ts")
+			if tc.temporary {
+				if rr.Code != http.StatusBadGateway {
+					t.Fatalf("temporary failure and plan refusal: got %d, want 502", rr.Code)
+				}
+			} else if rr.Code != http.StatusGone || !strings.Contains(rr.Body.String(), playbackSessionEndedErrorCode) {
+				t.Fatalf("status = %d, body = %q; want the node that didn't plan refused and the session ended", rr.Code, rr.Body.String())
+			}
+			start := unplanned.lastStart()
+			if unplanned.starts.Load() != 1 || start.KeyframePlanTimeline == nil || *start.KeyframePlanTimeline != plannedMoveTimeline {
+				t.Fatalf("starts = %d, request timeline = %v; want one start carrying %v", unplanned.starts.Load(), start.KeyframePlanTimeline, plannedMoveTimeline)
+			}
+		})
+	}
+}
+
+// TestRelayMoveKeepsATimelineLearnedAfterTheToken pins that a move of a
+// transport whose stream token predates its timeline takes the one its stored
+// recipe learned on an earlier move.
+func TestRelayMoveKeepsATimelineLearnedAfterTheToken(t *testing.T) {
+	node := newFakeRehomeNode(t, false)
+	node.keyframeEcho = true
+	f := newRehomeFixture(t, []*nodepool.Node{
+		pooledNode(1, unreachableNodeURL(t)),
+		pooledNode(2, node.server.URL),
+	}, "ffmpeg")
+	previous := f.handler.PlaybackConfig
+	f.handler.PlaybackConfig = func() config.PlaybackConfig {
+		cfg := previous()
+		cfg.Routing = config.DefaultPlaybackRoutingPolicy()
+		cfg.Routing.RemuxExecution = config.PlaybackExecutionWorkerOnly
+		return cfg
+	}
+	card, _ := verifiedStreamCardFromToken(f.token, f.session.ID, f.handler.JWTSecret)
+	card.PlayMethod, card.CopyFMP4RecipeVersion = streamtoken.PlayMethodCopyFMP4Transcode, playback.CopyFMP4RecipeVersion
+	card.SourceVideoCodec, card.TargetCodecVideo, card.TargetCodecAudio = "h264", "copy", "copy"
+	card.KeyframePlaylist, card.KeyframePlanned = true, true
+	f.token = f.handler.signSessionToken(*card, false)
+	stored := *card
+	timeline := 0.083
+	stored.KeyframePlanTimeline = &timeline
+	f.handler.NodeRecipeStore = newSharedRecipeStore(stored)
+
+	_ = f.segment("seg_00003.ts")
+	if start := node.lastStart(); node.starts.Load() != 1 || start.KeyframePlanTimeline == nil || *start.KeyframePlanTimeline != timeline {
+		t.Fatalf("starts = %d, request timeline = %v; want one start carrying the stored %v", node.starts.Load(), start.KeyframePlanTimeline, timeline)
+	}
+}
+
+// TestRelayMoveKeepsStoredRecipeAfterRefusedStart pins that a move that finds
+// no executor leaves a tokenless session the only recipe it has: neither the
+// candidate's rollback release nor anything else in the move removes it.
+func TestRelayMoveKeepsStoredRecipeAfterRefusedStart(t *testing.T) {
 	var store *sharedRecipeStore
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
-			// A node's stop drops the transport's stored recipe.
-			_ = store.Delete(r.Context(), strings.TrimPrefix(r.URL.Path, "/transcode/"))
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -552,49 +685,19 @@ func TestRelayMoveRestoresStoredRecipeAfterRefusedStart(t *testing.T) {
 	}
 }
 
-// TestRelayMoveRestoresLegacySessionsStoredRecipe covers a session whose route
-// records no transport id: its transport, and its stored recipe's key, is the
-// session id. A refused candidate's stop deletes that recipe, and the rollback
-// must still write it back under the same key.
-func TestRelayMoveRestoresLegacySessionsStoredRecipe(t *testing.T) {
-	var store *sharedRecipeStore
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			_ = store.Delete(r.Context(), strings.TrimPrefix(r.URL.Path, "/transcode/"))
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		http.Error(w, "no capacity", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(refusing.Close)
-	f := newRehomeFixture(t, []*nodepool.Node{
-		pooledNode(1, unreachableNodeURL(t)),
-		pooledNode(2, refusing.URL),
-	}, "ffmpeg")
-	if err := f.sessions.SetTranscodeRoute(f.session.ID, playback.TranscodeRoute{NodeURL: f.deadURL}); err != nil {
-		t.Fatal(err)
-	}
-	stored, _ := verifiedStreamCardFromToken(f.token, f.session.ID, f.handler.JWTSecret)
-	stored.TranscodeTransportID = ""
-	store = &sharedRecipeStore{cards: map[string]playback.RecipeCard{f.session.ID: *stored}}
-	f.handler.NodeRecipeStore = store
-
-	f.handler.rollBackMovedStartV3(context.Background(), f.session.ID, f.deadURL, f.session.ID, refusing.URL, *stored, true)
-	if card, ok := store.Get(context.Background(), f.session.ID); !ok || card.TranscodeNodeURL != f.deadURL {
-		t.Fatalf("stored recipe = %+v (present %v), want the original card restored under the session id", card, ok)
-	}
-}
-
-// TestRelayMoveWritesStoredRecipeAfterRetiringOldNode covers a node that was
-// only briefly unreachable: the retire stop reaches it and it deletes the
-// transport's stored recipe. The card naming the new node must be written
-// after that delete, not before it.
-func TestRelayMoveWritesStoredRecipeAfterRetiringOldNode(t *testing.T) {
-	var store *sharedRecipeStore
+// TestRelayMoveWritesStoredRecipeBeforeTheRetireCompletes covers a node that
+// hangs rather than refusing connections: the retire release to it does not
+// finish. The card naming the new node must be stored when the move answers,
+// not when the retire gives up, so a session whose URLs carry a token can
+// rebuild on the new node if that node restarts meanwhile.
+func TestRelayMoveWritesStoredRecipeBeforeTheRetireCompletes(t *testing.T) {
+	retireStarted := make(chan struct{}, 1)
+	releaseRetire := make(chan struct{})
 	var retired atomic.Int32
-	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
-			_ = store.Delete(r.Context(), strings.TrimPrefix(r.URL.Path, "/transcode/"))
+			retireStarted <- struct{}{}
+			<-releaseRetire
 			retired.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -605,17 +708,18 @@ func TestRelayMoveWritesStoredRecipeAfterRetiringOldNode(t *testing.T) {
 			_ = conn.Close()
 		}
 	}))
-	t.Cleanup(flaky.Close)
+	t.Cleanup(hung.Close)
+	t.Cleanup(func() { close(releaseRetire) })
 	healthy := newFakeRehomeNode(t, false)
 	f := newRehomeFixture(t, []*nodepool.Node{
-		pooledNode(1, flaky.URL),
+		pooledNode(1, hung.URL),
 		pooledNode(2, healthy.server.URL),
 	}, "ffmpeg")
 	// The pool already lists the node as unhealthy, so a transport error
 	// counts as unreachable.
-	f.planner.MarkTranscodeNodeUnreachable(flaky.URL)
+	f.planner.MarkTranscodeNodeUnreachable(hung.URL)
 	stored, _ := verifiedStreamCardFromToken(f.token, f.session.ID, f.handler.JWTSecret)
-	store = newSharedRecipeStore(*stored)
+	store := newSharedRecipeStore(*stored)
 	f.handler.NodeRecipeStore = store
 
 	rr := httptest.NewRecorder()
@@ -625,9 +729,13 @@ func TestRelayMoveWritesStoredRecipeAfterRetiringOldNode(t *testing.T) {
 	if rr.Code != http.StatusOK || rr.Body.String() != "moved:seg_00005.ts" {
 		t.Fatalf("status = %d, body = %q", rr.Code, rr.Body.String())
 	}
-	waitForStoredRecipeNode(t, store, healthy.server.URL, 2)
-	if got := retired.Load(); got != 1 {
-		t.Fatalf("retire stops on the old node = %d, want 1", got)
+	<-retireStarted
+	card, ok := store.Get(context.Background(), rehomeTestTransport)
+	if !ok || card.TranscodeNodeURL != healthy.server.URL || card.RoutingExecutionNodeID != 2 {
+		t.Fatalf("stored recipe while the retire hangs = %+v (present %v), want one naming node 2", card, ok)
+	}
+	if got := retired.Load(); got != 0 {
+		t.Fatalf("retire finished %d times before the check, want it still hanging", got)
 	}
 }
 
@@ -675,9 +783,9 @@ func TestRelayMoveEndsOnSourceToneMapRefusal(t *testing.T) {
 	for _, url := range []string{first.URL, second.URL} {
 		f.handler.v3NodeCapabilitiesMu.Lock()
 		if f.handler.v3NodeCapabilities == nil {
-			f.handler.v3NodeCapabilities = map[string]v3NodeCapabilityCache{}
+			f.handler.v3NodeCapabilities = map[v3NodeCapabilityKey]v3NodeCapabilityCache{}
 		}
-		f.handler.v3NodeCapabilities[nodepool.NormalizeNodeURL(url)] = v3NodeCapabilityCache{
+		f.handler.v3NodeCapabilities[transcodeCapabilityKey(url)] = v3NodeCapabilityCache{
 			toneMapCapabilities: tonemap.Capabilities{{Mode: tonemap.ModeSoftware, Backend: "none", Filter: "tonemap", SourceKinds: []tonemap.SourceKind{tonemap.SourcePQ}}},
 			expiresAt:           time.Now().Add(time.Hour),
 		}
@@ -694,10 +802,10 @@ func TestRelayMoveEndsOnSourceToneMapRefusal(t *testing.T) {
 }
 
 // TestMovedRecipeWriteRequiresTheLiveRoute pins the guard on the stored
-// recipe writes a move makes late (after the old node's retire stop, or after
-// a candidate's rollback stop): once the session has stopped or left the
-// route, the stop or replan deleted the recipe, and writing it back would let
-// a buffered request rebuild an ended transport after a node restart.
+// recipe write a move makes after it commits: once the session has stopped or
+// left the route, the stop or replan deleted the recipe, and writing it back
+// would let a buffered request rebuild an ended transport after a node
+// restart.
 func TestMovedRecipeWriteRequiresTheLiveRoute(t *testing.T) {
 	healthy := newFakeRehomeNode(t, false)
 	f := newRehomeFixture(t, []*nodepool.Node{pooledNode(1, healthy.server.URL)}, "ffmpeg")
@@ -853,7 +961,7 @@ func TestRelayMoveWithoutARecordedPlanAdmitsRenditionNodes(t *testing.T) {
 	}
 	capable := node(playback.TransportFeatureHLSSubtitleRenditionV1)
 	older := node()
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.NodePlanner = predicateEnumeratingNodePlannerV3{enumeratingNodePlannerV3{urls: []string{capable.URL, older.URL}}}
 
 	card := &playback.RecipeCard{SubtitleRendition: true, SubtitleTrackIndex: 2, SubtitleCodec: "subrip"}
@@ -898,5 +1006,54 @@ func TestRelayMovePreservesMandatoryAudio(t *testing.T) {
 				t.Fatalf("confirmed rehome status=%d: %s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+// TestRelayMoveRollbackReleasesOnlyItsOwnStart pins that a move's rollback
+// names the start it sent. The release runs in the background, and by the time
+// it reaches the node another API server's move may have started the same
+// transport there; the node ends only the start the release names.
+func TestRelayMoveRollbackReleasesOnlyItsOwnStart(t *testing.T) {
+	startIDs := make(chan string, 1)
+	released := make(chan string, 1)
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			released <- r.URL.Query().Get("start_id")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		startID, _ := body["start_id"].(string)
+		startIDs <- startID
+		http.Error(w, "no capacity", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(refusing.Close)
+	f := newRehomeFixture(t, []*nodepool.Node{
+		pooledNode(1, unreachableNodeURL(t)),
+		pooledNode(2, refusing.URL),
+	}, "ffmpeg")
+	previous := f.handler.PlaybackConfig
+	f.handler.PlaybackConfig = func() config.PlaybackConfig {
+		cfg := previous()
+		cfg.Routing = config.DefaultPlaybackRoutingPolicy()
+		cfg.Routing.VideoTranscodeExecution = config.PlaybackExecutionWorkerOnly
+		return cfg
+	}
+
+	if rr := f.segment("seg_00005.ts"); rr.Code == http.StatusOK {
+		t.Fatalf("status = %d; want the refusing candidate to fail the move", rr.Code)
+	}
+	startID := <-startIDs
+	if startID == "" {
+		t.Fatal("the move's start named no start id")
+	}
+	select {
+	case got := <-released:
+		if got != startID {
+			t.Fatalf("rollback release start_id = %q, want the start's %q", got, startID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refused start was never released")
 	}
 }

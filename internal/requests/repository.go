@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/Silo-Server/silo-server/internal/requestlock"
 	"github.com/Silo-Server/silo-server/internal/secret"
 )
 
@@ -286,23 +285,7 @@ func (r *Repository) CreateRequest(ctx context.Context, input CreateRequestRecor
 	if err != nil {
 		return nil, fmt.Errorf("begin create request transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Serialize creation with cancellation cleanup for this title. Without a
-	// shared lock, a replacement request can be inserted after the canceled
-	// request commits but before its virtual-media cleanup runs, causing cleanup
-	// to remove the replacement request's provider-neutral claim.
-	requestTVDBID := ""
-	if input.Input.TVDBID != nil && *input.Input.TVDBID > 0 {
-		requestTVDBID = strconv.Itoa(*input.Input.TVDBID)
-	}
-	if lockKey, ok := requestlock.MediaKey(
-		string(input.Input.MediaType), input.Input.TMDBID, requestTVDBID, input.Input.IMDbID,
-	); ok {
-		if err := requestlock.LockItem(ctx, tx, lockKey); err != nil {
-			return nil, fmt.Errorf("acquire request media lock: %w", err)
-		}
-	}
+	defer tx.Rollback(ctx)
 
 	if input.Quota != nil {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::int4, $2::int4)`,
@@ -366,7 +349,8 @@ func (r *Repository) CreateRequest(ctx context.Context, input CreateRequestRecor
 			  AND provider = 'tmdb'
 			  AND tmdb_id = $3
 			  AND outcome = 'failed'
-		`, input.Requester.UserID, input.Input.MediaType, input.Input.TMDBID); err != nil {
+			  AND ($4 = '' OR (granted_app_key_id = $4 AND requested_by_profile_id = $5))
+		`, input.Requester.UserID, input.Input.MediaType, input.Input.TMDBID, input.Requester.GrantedAppKeyID, input.Requester.ProfileID); err != nil {
 			return nil, fmt.Errorf("replace failed requests: %w", err)
 		}
 	}
@@ -411,26 +395,27 @@ func (r *Repository) insertRequest(
 	if err != nil {
 		return nil, err
 	}
+	details := encodeSeasonDetails(input.SeasonDetails)
 	row := exec.QueryRow(ctx, `
 		INSERT INTO media_requests (
 			id, provider, media_type, tmdb_id, tvdb_id, imdb_id, title, year,
 			overview, poster_path, backdrop_path, status, outcome,
 			requested_by_user_id, requested_by_profile_id, is_anime, created_at, updated_at, approved_at,
-			routing_facts, seasons, source, season_source
+			routing_facts, seasons, source, season_details, granted_app_key_id, granted_app_name
 		)
 		VALUES (
 			$1, 'tmdb', $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11, $12,
 			$13, $14, $15, $16, $16, $17,
-			$18, $19, $20, $21
+			$18, $19, $20, $21, $22, $23
 		)
 		RETURNING `+requestColumns(), input.ID, input.Input.MediaType, input.Input.TMDBID, tvdbID,
 		strings.TrimSpace(input.Input.IMDbID), strings.TrimSpace(input.Input.Title), year,
 		strings.TrimSpace(input.Input.Overview), strings.TrimSpace(input.Input.PosterPath),
 		strings.TrimSpace(input.Input.BackdropPath), status, outcome,
 		input.Requester.UserID, input.Requester.ProfileID, input.IsAnime, now, approvedAt,
-		facts, nonNilSeasons(input.Input.Seasons), requestSource(input.Input.Source),
-		requestSeasonSource(input.Input.SeasonSource))
+		facts, nonNilSeasons(input.Input.Seasons), requestSource(input.Input.Source), details,
+		input.Requester.GrantedAppKeyID, input.Requester.GrantedAppName)
 	req, err := scanRequest(row)
 	if err != nil {
 		return nil, fmt.Errorf("insert request: %w", err)
@@ -623,34 +608,6 @@ func (r *Repository) SetExternalIDs(ctx context.Context, id string, tvdbID int, 
 	return saved, nil
 }
 
-// FillRequestDisplay fills the display fields a deferred create left empty from
-// the title's TMDB detail. A field the client sent is kept, and the year only
-// fills when the row has none, so trust-then-verify never overwrites the
-// caller's copy. The title is required at create and is never touched.
-func (r *Repository) FillRequestDisplay(ctx context.Context, id string, year *int, overview, posterPath, backdropPath string) (*Request, error) {
-	var yearValue any
-	if year != nil && *year > 0 {
-		yearValue = *year
-	}
-	req, err := scanRequest(r.pool.QueryRow(ctx, `
-		UPDATE media_requests
-		SET year = COALESCE(year, $2),
-		    overview = CASE WHEN overview = '' THEN $3 ELSE overview END,
-		    poster_path = CASE WHEN poster_path = '' THEN $4 ELSE poster_path END,
-		    backdrop_path = CASE WHEN backdrop_path = '' THEN $5 ELSE backdrop_path END,
-		    updated_at = now()
-		WHERE id = $1
-		RETURNING `+requestColumns(), id, yearValue,
-		strings.TrimSpace(overview), strings.TrimSpace(posterPath), strings.TrimSpace(backdropPath)))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("fill request display: %w", err)
-	}
-	return req, nil
-}
-
 func (r *Repository) ListMine(ctx context.Context, userID int, filter ListFilter) ([]*Request, error) {
 	sqlText, args := buildRequestListSQL("requested_by_user_id = $1", []any{userID}, filter)
 	return r.listRequests(ctx, sqlText, args)
@@ -721,7 +678,7 @@ func (r *Repository) SetStatus(ctx context.Context, id string, from StateGuard, 
 	if err != nil {
 		return nil, fmt.Errorf("begin request status transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	statuses, outcomes, unsent := guardArgs(from)
 	// A fresh approval starts a fresh submission budget.
@@ -757,7 +714,7 @@ func (r *Repository) SetOutcome(ctx context.Context, id string, from StateGuard,
 	if err != nil {
 		return nil, fmt.Errorf("begin request outcome transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	statuses, outcomes, unsent := guardArgs(from)
 	req, err := scanRequest(tx.QueryRow(ctx, `
@@ -1187,11 +1144,7 @@ func (r *Repository) updateIntegration(ctx context.Context, exec requestExecutor
 	row := exec.QueryRow(ctx, `
 		UPDATE request_integrations SET
 			name=$2, enabled=$3, base_url=$4,
-			api_key_ref = CASE
-				WHEN installation_id IS DISTINCT FROM $7 THEN $5
-				WHEN $5 = '' THEN api_key_ref
-				ELSE $5
-			END,
+			api_key_ref = CASE WHEN $5 = '' THEN api_key_ref ELSE $5 END,
 			capability_id=$6, installation_id=$7,
 			supported_media_types=$8, plugin_config=$9, updated_at=now()
 		WHERE id=$1
@@ -1217,7 +1170,7 @@ func (r *Repository) SaveIntegrationWithDefaults(ctx context.Context, in Integra
 	if err != nil {
 		return nil, fmt.Errorf("begin save integration: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	before, standard, err := r.standardBeforeSave(ctx, tx)
 	if err != nil {
@@ -1297,7 +1250,7 @@ func (r *Repository) DeleteIntegration(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("begin delete integration: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	if err := lockRoutingMode(ctx, tx); err != nil {
 		return err
@@ -1522,6 +1475,9 @@ func buildRequestListSQL(baseCondition string, baseArgs []any, filter ListFilter
 		args = append(args, filter.RequestedByProfileID)
 		conditions = append(conditions, "requested_by_profile_id = $"+strconv.Itoa(len(args)))
 	}
+	if filter.AvailableCandidates {
+		conditions = append(conditions, "(status = 'completed' OR (status <> 'pending' AND cardinality(seasons) > 0))")
+	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		args = append(args, "%"+likeEscaper.Replace(q)+"%")
 		cond := "title ILIKE $" + strconv.Itoa(len(args))
@@ -1609,6 +1565,15 @@ func (r *Repository) ListEvents(ctx context.Context, requestID string, limit int
 	return out, rows.Err()
 }
 
+// encodeSeasonDetails stores no details as an empty array, not NULL.
+func encodeSeasonDetails(details []SeasonDetail) []byte {
+	if details == nil {
+		details = []SeasonDetail{}
+	}
+	raw, _ := json.Marshal(details) // plain ints and strings cannot fail
+	return raw
+}
+
 // nonNilSeasons stores no seasons as an empty array, not NULL.
 func nonNilSeasons(seasons []int) []int {
 	if seasons == nil {
@@ -1625,17 +1590,6 @@ func requestSource(source Source) Source {
 	return source
 }
 
-func requestSeasonSource(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case SeasonSourceTVDB:
-		return SeasonSourceTVDB
-	case SeasonSourceTMDB:
-		return SeasonSourceTMDB
-	default:
-		return ""
-	}
-}
-
 func requestSelectSQL() string {
 	return "SELECT " + requestColumns() + " FROM media_requests "
 }
@@ -1645,8 +1599,7 @@ func requestColumns() string {
 	        overview, poster_path, backdrop_path, status, outcome,
 	        requested_by_user_id, requested_by_profile_id, is_anime,
 	        last_error, created_at, updated_at, approved_at, completed_at,
-	        submit_attempts, submit_lease_until, next_submit_at, outcome_reason, routing_facts, seasons, source,
-	        season_source`
+	        submit_attempts, submit_lease_until, next_submit_at, outcome_reason, routing_facts, seasons, source, season_details, granted_app_key_id, granted_app_name`
 }
 
 type requestScanner interface {
@@ -1657,7 +1610,7 @@ func scanRequest(row requestScanner) (*Request, error) {
 	var req Request
 	var tvdbID, year sql.NullInt64
 	var approvedAt, completedAt, submitLeaseUntil, nextSubmitAt sql.NullTime
-	var rawFacts []byte
+	var rawFacts, rawDetails []byte
 	if err := row.Scan(
 		&req.ID,
 		&req.Provider,
@@ -1687,9 +1640,14 @@ func scanRequest(row requestScanner) (*Request, error) {
 		&rawFacts,
 		&req.Seasons,
 		&req.Source,
-		&req.SeasonSource,
+		&rawDetails,
+		&req.GrantedAppKeyID,
+		&req.GrantedAppName,
 	); err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(rawDetails, &req.SeasonDetails); err != nil {
+		return nil, fmt.Errorf("decode season details: %w", err)
 	}
 	facts, err := decodeRoutingFacts(rawFacts)
 	if err != nil {

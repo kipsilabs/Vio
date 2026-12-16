@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -115,7 +114,7 @@ func newDetailBatchFixture(tb testing.TB) *detailBatchFixture {
 	prefix := fmt.Sprintf("jf-detail-batch-%d-", time.Now().UnixNano())
 	userID, movieLibrary := seedDetailBatchLibrary(tb, pool, prefix)
 	users := pgstore.NewPostgresProvider(pool)
-	engine, err := policy.NewEngine(ctx)
+	engine, err := policy.NewEngine(ctx, policy.WithEvalTimeout(time.Minute))
 	if err != nil {
 		tb.Fatalf("NewEngine: %v", err)
 	}
@@ -153,12 +152,9 @@ func newDetailBatchFixture(tb testing.TB) *detailBatchFixture {
 	idsPath := "/Users/" + session.PseudoUserID.String() + "/Items?Ids=" + url.QueryEscape(strings.Join(ids, ",")) + "&Fields=MediaSources,People"
 	f.requests = []detailBatchRequest{
 		{
-			name: "next up with media sources",
-			path: "/Shows/NextUp?UserId=" + session.PseudoUserID.String() + "&Fields=MediaSources,People&Limit=20",
-			// 48, not 45: the batched path also issues the three per-request
-			// MediaSources/MediaStreams population statements the merge restored
-			// (one per returned series), which the per-item path pays per item.
-			budget:       48,
+			name:         "next up with media sources",
+			path:         "/Shows/NextUp?UserId=" + session.PseudoUserID.String() + "&Fields=MediaSources,People&Limit=20",
+			budget:       45,
 			wantContains: []string{"Episode 2 of series 0", "Episode 2 of series 3"},
 		},
 		{
@@ -320,26 +316,27 @@ func TestCompatDetailBatchesMatchPerItemDB(t *testing.T) {
 	}
 }
 
-// BenchmarkCompatDetailBatchesDB times the pinned requests both ways against
-// a local database: go test -run '^$' -bench CompatDetailBatches ./internal/jellycompat/
-func BenchmarkCompatDetailBatchesDB(b *testing.B) {
-	f := newDetailBatchFixture(b)
-	// Every request logs a line; keep that I/O out of the timings.
-	logger := slog.Default()
-	slog.SetDefault(slog.New(slog.DiscardHandler))
-	b.Cleanup(func() { slog.SetDefault(logger) })
-	for _, rq := range f.requests {
-		for _, path := range []struct {
-			name string
-			h    http.Handler
-		}{{"batched", f.batchedH}, {"per item", f.perItemH}} {
-			b.Run(rq.name+"/"+path.name, func(b *testing.B) {
-				before := f.tracer.count()
-				for b.Loop() {
-					f.serve(b, path.h, rq.path)
-				}
-				b.ReportMetric(float64(f.tracer.count()-before)/float64(b.N), "statements/op")
-			})
-		}
+type failingSeriesResolver struct{ latestTestImageResolver }
+
+func (r failingSeriesResolver) ResolveImageURL(ctx context.Context, path, variant string) string {
+	if path == "tvdb://broken" {
+		panic("synthetic resolver failure")
+	}
+	return r.latestTestImageResolver.ResolveImageURL(ctx, path, variant)
+}
+
+func TestCompatEpisodeDetailPanicIsolationDB(t *testing.T) {
+	f := newLatestParityFixture(t, 0, 2, 1)
+	broken, healthy := f.series[0]+"-e1", f.series[1]+"-e1"
+	f.exec(t, `UPDATE episodes SET still_path = 'tvdb://broken' WHERE content_id = $1`, broken)
+	// Unlike Latest, the detail path scans the full file row.
+	f.exec(t, `UPDATE media_files SET file_size = 1000 WHERE media_folder_id = $1`, f.tvLib)
+	f.handler.detailSvc.SetImageResolver(failingSeriesResolver{})
+	got, err := f.handler.content.GetItemDetailsByIDs(t.Context(), f.session, []string{broken, healthy}, nil, detailBatchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[broken] != nil || got[healthy] == nil {
+		t.Fatalf("expected only the healthy series to return details, got %v", got)
 	}
 }

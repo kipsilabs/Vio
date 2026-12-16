@@ -1,9 +1,7 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -28,12 +25,12 @@ import (
 	"github.com/Silo-Server/silo-server/internal/ai/chatgpt"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
-	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/markers"
@@ -47,6 +44,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/settingsmigrate"
 	subtitleai "github.com/Silo-Server/silo-server/internal/subtitles/ai"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // AdminMetadataRefresher can refresh metadata for individual items.
@@ -151,7 +149,7 @@ type AdminJobCreator interface {
 
 type ItemRefreshScopeResolver interface {
 	Resolve(ctx context.Context, contentID string) (*adminjob.ItemRefreshRequest, error)
-	ResolveWithMode(ctx context.Context, contentID string, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error)
+	ResolveScope(ctx context.Context, contentID string, libraryID int, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error)
 }
 
 type ImpersonationService interface {
@@ -161,6 +159,10 @@ type ImpersonationService interface {
 // AdminHandler handles admin-only HTTP endpoints for user management,
 // session listing, unmatched files, and system stats.
 type AdminHandler struct {
+	// BaseContext is the server's lifetime context for background work the
+	// handler starts, such as a Jellyfin Web install. Nil means
+	// context.Background().
+	BaseContext        context.Context //nolint:containedctx // The handler starts background work that must stop with the server, not with the request.
 	ChatGPT            *chatgpt.Service
 	userRepo           UserRepository
 	pool               *pgxpool.Pool
@@ -178,9 +180,11 @@ type AdminHandler struct {
 	TopActivitySource            AdminTopActivitySource
 	TimeseriesSource             AdminTimeseriesSource
 	DownloadsStatsSource         AdminDownloadsStatsSource
+	InsightsSource               AdminInsightsSource
 	RedisClient                  *redis.Client // health reporting only; nil means this deployment runs without Redis
 	Config                       *config.Config
-	ArtworkBackend               string // resolved artwork backend for the settings status; empty when unopened
+	ArtworkBackend               string          // resolved artwork backend for the settings status; empty when unopened
+	ArtworkStore                 blobstore.Store // personal collection artwork, removed with a deleted account's collections
 	EventBus                     cache.EventBus
 	EventsHub                    *evt.Hub
 	SettingsRepo                 ServerSettingsStore
@@ -191,15 +195,15 @@ type AdminHandler struct {
 	RealtimeHub                  *notifications.Hub
 	AccessGroups                 AccessGroupValidator
 	BootstrapSensitiveConfigured map[string]bool
-	// BootstrapEnvVars names, for each key the environment sets, the variable
-	// that supplied it (REDIS_URL, SILO_MEILISEARCH_URL, …).
-	BootstrapEnvVars         map[string]string
-	BootstrapSensitiveValues map[string]string
-	RedisBootstrapAvailable  bool
-	OnUserSessionsRevoked    func(ctx context.Context, userID int)
-	OnServerSettingUpdated   func(ctx context.Context, key, value string)
-	RestartStatus            *ServerRestartStatusTracker
-	CatalogSearchStatus      catalog.CatalogSearchStatusProvider
+	BootstrapSensitiveValues     map[string]string
+	// BootstrapEnvVars names the environment variable that sets each key in
+	// BootstrapSensitiveConfigured, for the admin UI to show.
+	BootstrapEnvVars        map[string]string
+	RedisBootstrapAvailable bool
+	OnUserSessionsRevoked   func(ctx context.Context, userID int)
+	OnServerSettingUpdated  func(ctx context.Context, key, value string)
+	RestartStatus           *ServerRestartStatusTracker
+	CatalogSearchStatus     catalog.CatalogSearchStatusProvider
 	// BeforeServerSettingCommit runs inside the settings transaction for each
 	// setting whose effective value changes. An error rolls the save back. tx
 	// is nil when the settings store has no transactional update.
@@ -217,10 +221,17 @@ type AdminHandler struct {
 	// RecWorker is told when an account update changes its profiles' access
 	// scope, so their recommendations are rebuilt. Optional.
 	RecWorker AccountsScopeNotifier
+	// DirectRevoker, when set, withdraws the direct-connection entry of a login
+	// session that an administrator ends on its own.
+	DirectRevoker DirectRevoker
 	// ProfileAvatars resolves the avatar on admin profile listings the way
 	// the profile endpoints do. Nil leaves uploaded avatars without a URL.
+	// It also runs an account delete under the avatar lock when avatar storage
+	// is configured, so no upload lands after the account is gone.
 	ProfileAvatars interface {
 		ResolveAvatar(ctx context.Context, ref string) (source, url string)
+		AvatarUploadEnabled() bool
+		WithAccountDelete(ctx context.Context, userID int, del func(context.Context, pglock.Session) error) error
 	}
 	// logLevelCounts caches the 24h error/warning tallies served on
 	// /admin/server/status. The dashboard polls that route every 15s, and the
@@ -251,124 +262,6 @@ func NewAdminHandler(
 }
 
 // --- Request/Response types ---
-
-// createUserRequest represents the JSON body for POST /admin/users.
-type createUserRequest struct {
-	Username                 string                 `json:"username"`
-	Email                    string                 `json:"email"`
-	Password                 string                 `json:"password"`
-	Role                     string                 `json:"role"`
-	Permissions              createStringSliceField `json:"permissions"`
-	CreateDefaultProfile     bool                   `json:"create_default_profile"`
-	DefaultProfileName       string                 `json:"default_profile_name,omitempty"`
-	LibraryIDs               []int                  `json:"library_ids"`
-	MaxPlaybackQuality       *string                `json:"max_playback_quality,omitempty"`
-	MaxStreams               *int                   `json:"max_streams,omitempty"`
-	MaxTranscodes            *int                   `json:"max_transcodes,omitempty"`
-	TranscodeAllowed         *bool                  `json:"transcode_allowed,omitempty"`
-	AudioTranscodeAllowed    *bool                  `json:"audio_transcode_allowed,omitempty"`
-	MaxProfiles              *int                   `json:"max_profiles,omitempty"`
-	DownloadAllowed          *bool                  `json:"download_allowed,omitempty"`
-	DownloadTranscodeAllowed *bool                  `json:"download_transcode_allowed,omitempty"`
-	RequestsAllowed          *bool                  `json:"requests_allowed,omitempty"`
-	AccessGroupID            *int64                 `json:"access_group_id,omitempty"`
-}
-
-// optionalField is a tri-state JSON field for nullable policy columns: absent
-// leaves the column alone, explicit null clears it back to "inherit from the
-// access group", and a value stores an explicit override.
-type optionalField[T any] struct {
-	Set   bool
-	Value *T
-}
-
-func (f *optionalField[T]) UnmarshalJSON(data []byte) error {
-	f.Set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		f.Value = nil
-		return nil
-	}
-	var value T
-	if err := json.Unmarshal(data, &value); err != nil {
-		return err
-	}
-	f.Value = &value
-	return nil
-}
-
-func (f optionalField[T]) Optional() models.Optional[T] {
-	return models.Optional[T]{Set: f.Set, Value: f.Value}
-}
-
-type createStringSliceField struct {
-	Set   bool
-	Value []string
-}
-
-func (f *createStringSliceField) UnmarshalJSON(data []byte) error {
-	f.Set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		f.Value = []string{}
-		return nil
-	}
-	return json.Unmarshal(data, &f.Value)
-}
-
-type updateStringSliceField struct {
-	Set   bool
-	Value []string
-}
-
-func (f *updateStringSliceField) UnmarshalJSON(data []byte) error {
-	f.Set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		f.Value = []string{}
-		return nil
-	}
-	return json.Unmarshal(data, &f.Value)
-}
-
-func (f updateStringSliceField) Ptr() *[]string {
-	if !f.Set {
-		return nil
-	}
-	value := append([]string(nil), f.Value...)
-	return &value
-}
-
-// updateUserRequest represents the JSON body for PUT /admin/users/{id}.
-type updateUserRequest struct {
-	Username                 *string                `json:"username,omitempty"`
-	Email                    *string                `json:"email,omitempty"`
-	Password                 *string                `json:"password,omitempty"`
-	Role                     *string                `json:"role,omitempty"`
-	Permissions              updateStringSliceField `json:"permissions,omitempty"`
-	Enabled                  *bool                  `json:"enabled,omitempty"`
-	LibraryIDs               optionalField[[]int]   `json:"library_ids,omitempty"`
-	MaxPlaybackQuality       optionalField[string]  `json:"max_playback_quality,omitempty"`
-	MaxStreams               optionalField[int]     `json:"max_streams,omitempty"`
-	MaxTranscodes            optionalField[int]     `json:"max_transcodes,omitempty"`
-	TranscodeAllowed         optionalField[bool]    `json:"transcode_allowed,omitempty"`
-	AudioTranscodeAllowed    optionalField[bool]    `json:"audio_transcode_allowed,omitempty"`
-	MaxProfiles              optionalField[int]     `json:"max_profiles,omitempty"`
-	DownloadAllowed          optionalField[bool]    `json:"download_allowed,omitempty"`
-	DownloadTranscodeAllowed optionalField[bool]    `json:"download_transcode_allowed,omitempty"`
-	RequestsAllowed          optionalField[bool]    `json:"requests_allowed,omitempty"`
-	AccessGroupID            optionalField[int64]   `json:"access_group_id,omitempty"`
-}
-
-// libraryIDsOptional maps library_ids to the repository tri-state: null (or
-// absent) clears the override so the account inherits the group's libraries;
-// an array — including an empty one — is an explicit override. The slice is
-// copied so the stored override never aliases the decoded request body.
-func (r *updateUserRequest) libraryIDsOptional() models.Optional[[]int] {
-	optional := r.LibraryIDs.Optional()
-	if optional.Value != nil {
-		value := append([]int{}, *optional.Value...)
-		optional.Value = &value
-	}
-	return optional
-}
 
 // AdminUserView represents a user in admin JSON responses.
 //
@@ -411,6 +304,9 @@ type AdminUserView struct {
 	// BreakGlass is v2-only: the account keeps local password sign-in when
 	// the server turns it off.
 	BreakGlass bool `json:"-"`
+	// LocalPasswordAllowed is v2-only: the server lets the account sign in
+	// with a local password (the switch is on, or it is break-glass).
+	LocalPasswordAllowed bool `json:"-"`
 }
 
 // EffectivePolicyView is the resolved policy block on admin user responses.
@@ -430,29 +326,6 @@ type EffectivePolicyView struct {
 	Permissions                []string `json:"permissions"`
 }
 
-type adminPlaybackHistoryRow struct {
-	SessionID       string    `json:"session_id"`
-	UserID          int       `json:"user_id"`
-	Username        string    `json:"username"`
-	ProfileID       string    `json:"profile_id"`
-	ProfileName     string    `json:"profile_name"`
-	MediaItemID     string    `json:"media_item_id"`
-	MediaFileID     int       `json:"media_file_id"`
-	MediaTitle      string    `json:"media_title"`
-	MediaType       string    `json:"media_type"`
-	PlayMethod      string    `json:"play_method"`
-	StartedAt       time.Time `json:"started_at"`
-	EndedAt         time.Time `json:"ended_at"`
-	WatchedSeconds  float64   `json:"watched_seconds"`
-	DurationSeconds *float64  `json:"duration_seconds"`
-	Completed       bool      `json:"completed"`
-}
-
-type adminUserProfileRow struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 // unmatchedFileRow represents a media file with no content_id.
 type unmatchedFileRow struct {
 	ID            int    `json:"id"`
@@ -463,17 +336,6 @@ type unmatchedFileRow struct {
 }
 
 // --- Helper ---
-
-// presignPosterURL generates a presigned poster URL for admin sessions.
-// Returns empty string if no detail service is configured or the path is empty.
-//
-//nolint:unused // Retained for compatibility with dormant integration paths.
-func (h *AdminHandler) presignPosterURL(r *http.Request, path string) string {
-	if h.DetailSvc != nil {
-		return h.DetailSvc.PresignURL(r.Context(), cardThumbnailPath(path), "card")
-	}
-	return ""
-}
 
 // toAdminUserResponse converts a User model to an admin API response. group
 // is the user's access-group policy (nil when ungrouped or unknown).
@@ -500,7 +362,7 @@ func toAdminUserResponse(u *models.User, group *access.GroupPolicy) AdminUserVie
 		DownloadTranscodeAllowed:   clonePtr(u.DownloadTranscodeAllowed),
 		RequestsAllowed:            clonePtr(u.RequestsAllowed),
 		AccessGroupID:              clonePtr(u.AccessGroupID),
-		PasswordLogin:              u.LocalPasswordLoginEnabled && u.PasswordHash != "",
+		PasswordLogin:              u.HasLocalPassword(),
 		PasswordChangeRequired:     u.PasswordChangeRequired,
 		IsOwner:                    u.IsOwner,
 		BreakGlass:                 u.BreakGlass,
@@ -545,7 +407,7 @@ func cloneIntSlice(values []int) []int {
 }
 
 // roleAdmin is the server-wide admin account role.
-const roleAdmin = "admin"
+const roleAdmin = models.RoleAdmin
 
 // validateStreamLimits rejects negative concurrency caps. nil means "inherit
 // from the access group" and 0 means an explicit "unlimited" override, so only
@@ -555,19 +417,6 @@ func validateStreamLimits(maxStreams, maxTranscodes *int) error {
 		return errors.New("max_streams and max_transcodes must be 0 (unlimited) or positive")
 	}
 	return nil
-}
-
-// rejectScopedAPIKeyCreate stops a scoped API key from minting an admin
-// account, which it could then log into for an unscoped session. Provisioning
-// ordinary accounts — password included — stays in scope. It reports whether
-// it wrote a response.
-func rejectScopedAPIKeyCreate(w http.ResponseWriter, r *http.Request, role string) bool {
-	if !apimw.IsScopedAPIKey(r.Context()) || role != roleAdmin {
-		return false
-	}
-	writeError(w, http.StatusForbidden, "insufficient_scope",
-		"A scoped API key may not create an admin account")
-	return true
 }
 
 // checkScopedAPIKeyUpdate is the mutation policy shared by both API versions.
@@ -585,85 +434,6 @@ func checkScopedAPIKeyUpdate(ctx context.Context, target *models.User, input mod
 		return apiError(http.StatusForbidden, "insufficient_scope", "A scoped API key may not change admin credentials or grant admin")
 	}
 	return nil
-}
-
-// rejectScopedAPIKeyUpdate applies the shared policy before v1 validation.
-//
-// It returns the target account when it had to load one, so rejectGroupedAdmin
-// can reuse it instead of reading the row twice, and reports whether it wrote
-// a response.
-func (h *AdminHandler) rejectScopedAPIKeyUpdate(
-	w http.ResponseWriter,
-	r *http.Request,
-	id int,
-	req *updateUserRequest,
-) (*models.User, bool) {
-	if !apimw.IsScopedAPIKey(r.Context()) {
-		return nil, false
-	}
-	target, blocked := h.loadTargetUser(w, r, id)
-	if blocked {
-		return nil, true
-	}
-	input := models.UpdateUserInput{Password: req.Password, Email: req.Email, Role: req.Role}
-	if err := checkScopedAPIKeyUpdate(r.Context(), target, input); err != nil {
-		writeAPIError(w, err)
-		return nil, true
-	}
-	return target, false
-}
-
-// loadTargetUser reads the account an admin write targets, writing 404/500 on
-// failure. It reports whether it wrote a response.
-func (h *AdminHandler) loadTargetUser(w http.ResponseWriter, r *http.Request, id int) (*models.User, bool) {
-	target, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		if auth.IsNotFound(err) {
-			writeError(w, http.StatusNotFound, "not_found", "User not found")
-			return nil, true
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to fetch user")
-		return nil, true
-	}
-	return target, false
-}
-
-// rejectGroupedAdmin refuses an update that would leave an admin account in
-// an access group: a group named in the request together with the admin role,
-// or for an account that already holds it. Writes that only change the role
-// are not its concern — the repository clears the group on promote and falls
-// back to the default group on demote. It loads the target when neither the
-// request nor current carries the role, and reports whether it wrote a
-// response.
-func (h *AdminHandler) rejectGroupedAdmin(
-	w http.ResponseWriter,
-	r *http.Request,
-	id int,
-	req *updateUserRequest,
-	current *models.User,
-) bool {
-	if !req.AccessGroupID.Set || req.AccessGroupID.Value == nil {
-		return false
-	}
-	var role string
-	switch {
-	case req.Role != nil:
-		role = *req.Role
-	case current != nil:
-		role = current.Role
-	default:
-		target, blocked := h.loadTargetUser(w, r, id)
-		if blocked {
-			return true
-		}
-		role = target.Role
-	}
-	if role == roleAdmin {
-		writeError(w, http.StatusUnprocessableEntity, "unprocessable_entity",
-			"Admin accounts cannot belong to an access group")
-		return true
-	}
-	return false
 }
 
 // clonePtr copies a policy override pointer so a response never aliases the
@@ -704,26 +474,8 @@ func (h *AdminHandler) groupPolicies(ctx context.Context) (map[int64]access.Grou
 	return policies, nil
 }
 
-// groupPolicyFor returns the user's group policy, or nil when the user is
-// ungrouped (or the group row is gone — the FK clears membership on delete,
-// so a residual not-found is treated as ungrouped, not an error).
-func (h *AdminHandler) groupPolicyFor(ctx context.Context, u *models.User) (*access.GroupPolicy, error) {
-	if u == nil || u.AccessGroupID == nil || h == nil || h.AccessGroups == nil {
-		return nil, nil
-	}
-	group, err := h.AccessGroups.Get(ctx, *u.AccessGroupID)
-	if err != nil {
-		if errors.Is(err, access.ErrGroupNotFound) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("loading access group for effective policy: %w", err)
-	}
-	policy := group.Policy()
-	return &policy, nil
-}
-
 func lookupGroupPolicy(policies map[int64]access.GroupPolicy, u *models.User) *access.GroupPolicy {
-	if u == nil || u.AccessGroupID == nil {
+	if !access.GroupApplies(u) {
 		return nil
 	}
 	policy, ok := policies[*u.AccessGroupID]
@@ -774,27 +526,6 @@ func applyLastActiveAt(resp *AdminUserView, lastActive map[int]time.Time) {
 
 // --- Handler methods ---
 
-// HandleListUsers handles GET /admin/users.
-func (h *AdminHandler) HandleListUsers(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.ListAdminUsers(r.Context())
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// ListAdminUsers builds the administrator's view of every account. v1 GET
-// /admin/users calls it; a failure is an *APIError.
-func (h *AdminHandler) ListAdminUsers(ctx context.Context) ([]AdminUserView, error) {
-	users, err := h.userRepo.List(ctx)
-	if err != nil {
-		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to list users")
-	}
-	return h.adminUserViews(ctx, users)
-}
-
 // ListAdminUsersPage is the keyset page v2 listAdminUsers uses: up to limit
 // accounts with id above afterID, in id order, enriched the same way as
 // ListAdminUsers, plus whether more accounts follow.
@@ -814,6 +545,35 @@ func (h *AdminHandler) ListAdminUsersPage(ctx context.Context, afterID, limit in
 	return views, hasMore, nil
 }
 
+// localPasswordAllowed sets each view's local_password_allowed by the rule
+// password sign-in reads (auth.LocalPasswordRefusal): one read of the
+// switch and one query for network providers' refusals per batch.
+func (h *AdminHandler) localPasswordAllowed(ctx context.Context, users []*models.User, views []AdminUserView) error {
+	if h.pool == nil {
+		for i := range views {
+			views[i].LocalPasswordAllowed = true
+		}
+		return nil
+	}
+	failed := apiError(http.StatusInternalServerError, "internal_error", "Failed to read the local password setting")
+	on, err := auth.LocalPasswordLoginSwitch(ctx, h.pool)
+	if err != nil {
+		return failed
+	}
+	ids := make([]int, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	refused, err := auth.NetworkRefusedAccounts(ctx, h.pool, ids)
+	if err != nil {
+		return failed
+	}
+	for i, u := range users {
+		views[i].LocalPasswordAllowed = auth.LocalPasswordRefusal(u, on, refused[u.ID]) == nil
+	}
+	return nil
+}
+
 // adminUserViews resolves the effective policy and last activity for a batch
 // of accounts, in the batch's order.
 func (h *AdminHandler) adminUserViews(ctx context.Context, users []*models.User) ([]AdminUserView, error) {
@@ -827,6 +587,9 @@ func (h *AdminHandler) adminUserViews(ctx context.Context, users []*models.User)
 		userIDs = append(userIDs, u.ID)
 		resp = append(resp, toAdminUserResponse(u, lookupGroupPolicy(policies, u)))
 	}
+	if err := h.localPasswordAllowed(ctx, users, resp); err != nil {
+		return nil, err
+	}
 	lastActive, err := h.loadUserLastActiveAt(ctx, userIDs)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to load admin user last activity", "component", "api", "error", err)
@@ -837,414 +600,15 @@ func (h *AdminHandler) adminUserViews(ctx context.Context, users []*models.User)
 	return resp, nil
 }
 
-// HandleGetUser handles GET /admin/users/{id}.
-func (h *AdminHandler) HandleGetUser(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user ID")
-		return
+// deletedAccountCollections lists, in the delete's transaction, the personal
+// collections the account delete removes through the users foreign key. A
+// handler without an artwork store, or a test repository without a
+// transaction, has nothing to clean up.
+func (h *AdminHandler) deletedAccountCollections(ctx context.Context, tx pgx.Tx, userID int) ([]string, error) {
+	if h.ArtworkStore == nil || tx == nil {
+		return nil, nil
 	}
-
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "User not found")
-		return
-	}
-
-	groupPolicy, err := h.groupPolicyFor(r.Context(), user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve effective policy")
-		return
-	}
-	resp := toAdminUserResponse(user, groupPolicy)
-	lastActive, err := h.loadUserLastActiveAt(r.Context(), []int{user.ID})
-	if err != nil {
-		slog.WarnContext(r.Context(), "failed to load admin user last activity", "component", "api", "user_id", user.ID, "error", err)
-	}
-	applyLastActiveAt(&resp, lastActive)
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// HandleCreateUser handles POST /admin/users.
-func (h *AdminHandler) HandleCreateUser(w http.ResponseWriter, r *http.Request) {
-	var req createUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-
-	req.Username = auth.NormalizeUsername(req.Username)
-	req.Email = auth.NormalizeEmail(req.Email)
-
-	if rejectScopedAPIKeyCreate(w, r, req.Role) {
-		return
-	}
-	if req.Role == roleAdmin {
-		actor, err := requestOwnerActor(r.Context(), h.userRepo)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to fetch user")
-			return
-		}
-		if err := auth.CheckGrantAdmin(actor, req.Role); err != nil {
-			writeAPIError(w, ownerError(err))
-			return
-		}
-	}
-
-	if req.Username == "" || req.Email == "" || req.Password == "" || req.Role == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Username, email, password, and role are required")
-		return
-	}
-
-	var maxPlaybackQuality *string
-	if req.MaxPlaybackQuality != nil {
-		normalized, ok := access.ParsePlaybackQualityPreset(*req.MaxPlaybackQuality)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid max_playback_quality")
-			return
-		}
-		maxPlaybackQuality = &normalized
-	}
-	if req.MaxProfiles != nil && *req.MaxProfiles < 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "max_profiles must be at least 1")
-		return
-	}
-	if err := validateStreamLimits(req.MaxStreams, req.MaxTranscodes); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	permissions := auth.DefaultUserPermissions()
-	if req.Permissions.Set {
-		permissions = req.Permissions.Value
-	}
-	permissions, err := auth.NormalizePermissions(permissions)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	if req.AccessGroupID != nil {
-		if req.Role == roleAdmin {
-			writeError(w, http.StatusUnprocessableEntity, "unprocessable_entity", "Admin accounts cannot belong to an access group")
-			return
-		}
-		if h.AccessGroups == nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Access groups are not configured")
-			return
-		}
-		if _, err := h.AccessGroups.Get(r.Context(), *req.AccessGroupID); err != nil {
-			if errors.Is(err, access.ErrGroupNotFound) {
-				writeError(w, http.StatusUnprocessableEntity, "unprocessable_entity", "Invalid access_group_id")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to validate access group")
-			return
-		}
-	}
-
-	user, err := h.accountProvisioner.CreateAccount(r.Context(), auth.CreateAccountInput{
-		User: models.CreateUserInput{
-			Username:                 req.Username,
-			Email:                    req.Email,
-			Password:                 req.Password,
-			Role:                     req.Role,
-			Permissions:              permissions,
-			AccessGroupID:            req.AccessGroupID,
-			LibraryIDs:               req.LibraryIDs,
-			MaxPlaybackQuality:       maxPlaybackQuality,
-			MaxStreams:               req.MaxStreams,
-			MaxTranscodes:            req.MaxTranscodes,
-			TranscodeAllowed:         req.TranscodeAllowed,
-			AudioTranscodeAllowed:    req.AudioTranscodeAllowed,
-			MaxProfiles:              req.MaxProfiles,
-			DownloadAllowed:          req.DownloadAllowed,
-			DownloadTranscodeAllowed: req.DownloadTranscodeAllowed,
-			RequestsAllowed:          req.RequestsAllowed,
-		},
-		DefaultProfile: auth.DefaultProfileOptions{
-			Enabled: req.CreateDefaultProfile,
-			Name:    req.DefaultProfileName,
-		},
-	})
-	if err != nil {
-		if auth.IsDuplicate(err) {
-			writeError(w, http.StatusConflict, "duplicate", "A user with that username or email already exists")
-			return
-		}
-		if apiErr := busyError(err); apiErr != nil {
-			writeAPIError(w, apiErr)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create user")
-		return
-	}
-	h.invalidateStats(r.Context(), cache.ChannelAdmin, cache.EventAdminStatsInvalidated, strconv.Itoa(user.ID))
-
-	createdGroupPolicy, err := h.groupPolicyFor(r.Context(), user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve effective policy")
-		return
-	}
-	writeJSON(w, http.StatusCreated, toAdminUserResponse(user, createdGroupPolicy))
-}
-
-// HandleUpdateUser handles PUT /admin/users/{id}.
-func (h *AdminHandler) HandleUpdateUser(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user ID")
-		return
-	}
-
-	var req updateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-
-	currentUser, blocked := h.rejectScopedAPIKeyUpdate(w, r, id, &req)
-	if blocked {
-		return
-	}
-
-	maxPlaybackQuality := req.MaxPlaybackQuality.Optional()
-	if maxPlaybackQuality.Value != nil {
-		normalized, ok := access.ParsePlaybackQualityPreset(*maxPlaybackQuality.Value)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid max_playback_quality")
-			return
-		}
-		maxPlaybackQuality.Value = &normalized
-	}
-	if req.MaxProfiles.Value != nil && *req.MaxProfiles.Value < 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "max_profiles must be at least 1")
-		return
-	}
-	if err := validateStreamLimits(req.MaxStreams.Value, req.MaxTranscodes.Value); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	if req.AccessGroupID.Set {
-		if req.AccessGroupID.Value != nil && *req.AccessGroupID.Value <= 0 {
-			writeError(w, http.StatusUnprocessableEntity, "unprocessable_entity", "Invalid access_group_id")
-			return
-		}
-		if h.rejectGroupedAdmin(w, r, id, &req, currentUser) {
-			return
-		}
-		if req.AccessGroupID.Value != nil {
-			if h.AccessGroups == nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "Access groups are not configured")
-				return
-			}
-			if _, err := h.AccessGroups.Get(r.Context(), *req.AccessGroupID.Value); err != nil {
-				if errors.Is(err, access.ErrGroupNotFound) {
-					writeError(w, http.StatusUnprocessableEntity, "unprocessable_entity", "Invalid access_group_id")
-					return
-				}
-				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to validate access group")
-				return
-			}
-		}
-	}
-	var permissions *[]string
-	if req.Permissions.Set {
-		normalized, err := auth.NormalizePermissions(req.Permissions.Value)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-			return
-		}
-		permissions = &normalized
-	}
-
-	updateInput := models.UpdateUserInput{
-		Username:                 req.Username,
-		Email:                    req.Email,
-		Password:                 req.Password,
-		Role:                     req.Role,
-		Permissions:              permissions,
-		Enabled:                  req.Enabled,
-		LibraryIDs:               req.libraryIDsOptional(),
-		MaxPlaybackQuality:       maxPlaybackQuality,
-		MaxStreams:               req.MaxStreams.Optional(),
-		MaxTranscodes:            req.MaxTranscodes.Optional(),
-		TranscodeAllowed:         req.TranscodeAllowed.Optional(),
-		AudioTranscodeAllowed:    req.AudioTranscodeAllowed.Optional(),
-		MaxProfiles:              req.MaxProfiles.Optional(),
-		DownloadAllowed:          req.DownloadAllowed.Optional(),
-		DownloadTranscodeAllowed: req.DownloadTranscodeAllowed.Optional(),
-		RequestsAllowed:          req.RequestsAllowed.Optional(),
-		AccessGroupID:            req.AccessGroupID.Optional(),
-	}
-
-	enableLocalLoginWithPassword(&updateInput)
-
-	// As in v2, the Owner rules run against the target account locked in the
-	// transaction that updates it and revokes its sign-ins.
-	repo, ok := h.userRepo.(adminAccountRepository)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update user")
-		return
-	}
-	actor, err := requestOwnerActor(r.Context(), h.userRepo)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to fetch user")
-		return
-	}
-	revoked := false
-	_, err = repo.MutateAdminAccount(r.Context(), id, -1, &updateInput, func(current *models.User, tx pgx.Tx) (bool, error) {
-		if err := h.keepInheritedProfileLimit(r.Context(), tx, current, &updateInput); err != nil {
-			return false, err
-		}
-		if err := auth.CheckOwnerUpdate(actor, current, updateInput); err != nil {
-			return false, ownerError(err)
-		}
-		// Recheck the scoped-key limits against the locked account: the
-		// target may have been promoted since rejectScopedAPIKeyUpdate read it.
-		if err := checkScopedAPIKeyUpdate(r.Context(), current, updateInput); err != nil {
-			return false, err
-		}
-		// The frozen v1 route keeps the break-glass invariant v2 enforces:
-		// with local password sign-in off, the last usable break-glass admin
-		// cannot be demoted or disabled.
-		if err := auth.EnsureBreakGlassAfterAdminChange(r.Context(), tx, current, &updateInput); err != nil {
-			return false, breakGlassError(err)
-		}
-		revoked = updateRequiresSessionRevocation(current, updateInput)
-		return revoked, nil
-	})
-	if err != nil {
-		var apiErr *APIError
-		switch {
-		case errors.As(err, &apiErr):
-			writeAPIError(w, apiErr)
-		case auth.IsNotFound(err):
-			writeError(w, http.StatusNotFound, "not_found", "User not found")
-		case auth.IsDuplicate(err):
-			writeError(w, http.StatusConflict, "duplicate", "A user with that username or email already exists")
-		case errors.Is(err, passwordhash.ErrBusy):
-			writeAPIError(w, busyError(err))
-		default:
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update user")
-		}
-		return
-	}
-	if revoked && h.OnUserSessionsRevoked != nil {
-		h.OnUserSessionsRevoked(r.Context(), id)
-	}
-	if accountScopeChanged(updateInput) {
-		notifyAccountsScopeChanged(r.Context(), h.RecWorker, id)
-	}
-
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to fetch updated user")
-		return
-	}
-
-	updatedGroupPolicy, err := h.groupPolicyFor(r.Context(), user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve effective policy")
-		return
-	}
-	writeJSON(w, http.StatusOK, toAdminUserResponse(user, updatedGroupPolicy))
-}
-
-// keepInheritedProfileLimit drops a v1 max_profiles equal to the limit that
-// applies to an account that inherits it. The frozen v1 body reports that
-// limit rather than an inherit state, so a client that sends back what it read
-// would otherwise pin the inherited limit as an override and, for an admin
-// editing its own account, be refused for changing its access policy. The
-// reported limit belongs to the role and group the account had when the
-// client read it, so a request that moves either in the same call is sending
-// an explicit override for the new context, not an echo. The group is read
-// through tx, the transaction that updates the account: a pool read here
-// would take a second connection while that transaction holds its own. A nil
-// tx (test fakes) falls back to the pool.
-func (h *AdminHandler) keepInheritedProfileLimit(ctx context.Context, tx pgx.Tx, current *models.User, input *models.UpdateUserInput) error {
-	if !input.MaxProfiles.Set || input.MaxProfiles.Value == nil || current.MaxProfiles != nil {
-		return nil
-	}
-	if profileLimitContextChanges(current, input) {
-		return nil
-	}
-	var group *access.GroupPolicy
-	var err error
-	if tx != nil {
-		group, err = access.GroupPolicyInTransaction(ctx, tx, current.ID)
-	} else {
-		group, err = h.groupPolicyFor(ctx, current)
-	}
-	if err != nil {
-		return err
-	}
-	if *input.MaxProfiles.Value == access.ApplyGroupPolicy(current, group).MaxProfiles {
-		input.MaxProfiles = models.Optional[int]{}
-	}
-	return nil
-}
-
-func profileLimitContextChanges(current *models.User, input *models.UpdateUserInput) bool {
-	if input.Role != nil && *input.Role != current.Role {
-		return true
-	}
-	if !input.AccessGroupID.Set {
-		return false
-	}
-	next, now := input.AccessGroupID.Value, current.AccessGroupID
-	return (next == nil) != (now == nil) || (next != nil && now != nil && *next != *now)
-}
-
-// HandleDeleteUser handles DELETE /admin/users/{id}.
-func (h *AdminHandler) HandleDeleteUser(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user ID")
-		return
-	}
-	repo, ok := h.userRepo.(adminAccountRepository)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to delete user")
-		return
-	}
-	actor, err := requestOwnerActor(r.Context(), h.userRepo)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to fetch user")
-		return
-	}
-	// As for updates, the Owner rules run against the target account locked
-	// in the transaction that deletes it and revokes its sign-ins.
-	_, err = repo.MutateAdminAccount(r.Context(), id, -1, nil, func(current *models.User, tx pgx.Tx) (bool, error) {
-		if err := auth.CheckOwnerDelete(actor, current); err != nil {
-			return false, ownerError(err)
-		}
-		if err := auth.EnsureBreakGlassAfterAdminChange(r.Context(), tx, current, nil); err != nil {
-			return false, breakGlassError(err)
-		}
-		return true, nil
-	})
-	if err != nil {
-		var apiErr *APIError
-		switch {
-		case errors.As(err, &apiErr):
-			writeAPIError(w, apiErr)
-		case auth.IsNotFound(err):
-			writeError(w, http.StatusNotFound, "not_found", "User not found")
-		default:
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to delete user")
-		}
-		return
-	}
-	if h.OnUserSessionsRevoked != nil {
-		h.OnUserSessionsRevoked(r.Context(), id)
-	}
-	h.sweepWatchlistTitles(r.Context(), id)
-	h.invalidateStats(r.Context(), cache.ChannelAdmin, cache.EventAdminStatsInvalidated, strconv.Itoa(id))
-
-	w.WriteHeader(http.StatusNoContent)
+	return pgstore.AccountCollectionIDs(ctx, tx, userID)
 }
 
 // sweepWatchlistTitles removes the watchlist titles a deleted account's
@@ -1261,256 +625,32 @@ func (h *AdminHandler) sweepWatchlistTitles(ctx context.Context, userID int) {
 	}
 }
 
-// HandleImpersonateUser handles POST /admin/users/{id}/impersonate.
-func (h *AdminHandler) HandleImpersonateUser(w http.ResponseWriter, r *http.Request) {
-	if h.ImpersonationService == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Impersonation service unavailable")
-		return
-	}
-
-	claims := apimw.GetClaims(r.Context())
-	if claims == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-	if claims.TokenType == auth.TokenTypeAPIKey || claims.SessionID == "" {
-		writeError(w, http.StatusForbidden, "impersonation_not_allowed", "Impersonation is not allowed")
-		return
-	}
-
-	targetID, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user ID")
-		return
-	}
-
-	pair, impersonator, effectiveUser, err := h.ImpersonationService.StartImpersonation(
-		auth.WithClaims(r.Context(), claims),
-		claims.UserID,
-		targetID,
-		r.UserAgent(),
-		clientip.FromContext(r.Context()),
-	)
-	if err != nil {
-		if auth.IsNotFound(err) {
-			writeError(w, http.StatusNotFound, "not_found", "User not found")
-			return
-		}
-		if errors.Is(err, auth.ErrAlreadyImpersonating) {
-			writeError(w, http.StatusConflict, "already_impersonating", "An impersonation session is already active")
-			return
-		}
-		if errors.Is(err, auth.ErrSessionRevoked) {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "Login session is no longer valid")
-			return
-		}
-		if errors.Is(err, auth.ErrImpersonationNotAllowed) {
-			writeError(w, http.StatusForbidden, "impersonation_not_allowed", "Impersonation is not allowed")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to start impersonation")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, buildLoginResponse(pair, effectiveUser, effectiveAccountPolicy(r.Context(), effectiveUser, h.groupPolicyProvider()), impersonator))
-}
-
-// HandleListSessions handles GET /admin/sessions.
-// Lists active playback sessions enriched with user and media information.
-func (h *AdminHandler) HandleListSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := h.loadPlaybackSessions(r.Context(), r)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list sessions")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, sessions)
-}
-
-func (h *AdminHandler) loadPlaybackSessions(ctx context.Context, r *http.Request) ([]playbackSessionRow, error) {
-	loader, err := resolvePlaybackSessionsLoader(h.SessionsLoader, h.pool, h.storeProv, h.DetailSvc)
-	if err != nil {
-		return nil, err
-	}
-	return loader.Load(ctx, PlaybackSessionsQuery{})
-}
-
-// HandleListPlaybackHistory handles GET /admin/playback-history.
-func (h *AdminHandler) HandleListPlaybackHistory(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Database not configured")
-		return
-	}
-
-	limit, offset := parsePagination(r)
-	q := r.URL.Query()
-
-	var (
-		args       []any
-		conditions []string
-		argIndex   = 1
-	)
-
-	if userIDStr := strings.TrimSpace(q.Get("user_id")); userIDStr != "" {
-		userID, err := strconv.Atoi(userIDStr)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid user_id")
-			return
-		}
-		conditions = append(conditions, "h.user_id = $"+strconv.Itoa(argIndex))
-		args = append(args, userID)
-		argIndex++
-	}
-
-	if profileID := strings.TrimSpace(q.Get("profile_id")); profileID != "" {
-		conditions = append(conditions, "h.profile_id = $"+strconv.Itoa(argIndex))
-		args = append(args, profileID)
-		argIndex++
-	}
-
-	if mediaItemID := strings.TrimSpace(q.Get("media_item_id")); mediaItemID != "" {
-		conditions = append(conditions, "h.media_item_id = $"+strconv.Itoa(argIndex))
-		args = append(args, mediaItemID)
-		argIndex++
-	}
-
-	switch strings.TrimSpace(q.Get("completed")) {
-	case "", "all":
-	case "true":
-		conditions = append(conditions, "h.completed = TRUE")
-	case "false":
-		conditions = append(conditions, "h.completed = FALSE")
-	default:
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid completed filter")
-		return
-	}
-
-	query := `
-		SELECT
-			h.session_id,
-			h.user_id,
-			COALESCE(u.username, ''),
-			h.profile_id,
-			COALESCE(NULLIF(h.profile_name, ''), h.profile_id),
-			h.media_item_id,
-			h.media_file_id,
-			COALESCE(ep.title, mi.title, ''),
-			COALESCE(CASE WHEN ep.content_id IS NOT NULL THEN 'episode' ELSE mi.type END, ''),
-			h.play_method,
-			h.started_at,
-			h.ended_at,
-			h.watched_seconds,
-			h.duration_seconds,
-			h.completed
-		FROM admin_playback_history h
-		LEFT JOIN users u ON u.id = h.user_id
-		LEFT JOIN media_items mi ON mi.content_id = h.media_item_id
-		LEFT JOIN episodes ep ON ep.content_id = h.media_item_id
-	`
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-	query += " ORDER BY h.ended_at DESC"
-	query += " LIMIT $" + strconv.Itoa(argIndex)
-	args = append(args, limit)
-	argIndex++
-	query += " OFFSET $" + strconv.Itoa(argIndex)
-	args = append(args, offset)
-
-	rows, err := h.pool.Query(r.Context(), query, args...)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list playback history")
-		return
-	}
-	defer rows.Close()
-
-	history := make([]adminPlaybackHistoryRow, 0)
-	for rows.Next() {
-		var row adminPlaybackHistoryRow
-		if err := rows.Scan(
-			&row.SessionID,
-			&row.UserID,
-			&row.Username,
-			&row.ProfileID,
-			&row.ProfileName,
-			&row.MediaItemID,
-			&row.MediaFileID,
-			&row.MediaTitle,
-			&row.MediaType,
-			&row.PlayMethod,
-			&row.StartedAt,
-			&row.EndedAt,
-			&row.WatchedSeconds,
-			&row.DurationSeconds,
-			&row.Completed,
-		); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to scan playback history row")
-			return
-		}
-		history = append(history, row)
-	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to iterate playback history")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, history)
-}
-
-// HandleListUserProfiles handles GET /admin/users/{id}/profiles.
-func (h *AdminHandler) HandleListUserProfiles(w http.ResponseWriter, r *http.Request) {
-	if h.storeProv == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "User store not configured")
-		return
-	}
-
-	idStr := chi.URLParam(r, "id")
-	userID, err := strconv.Atoi(idStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user ID")
-		return
-	}
-
-	store, ok := h.adminUserStore(w, r, userID)
-	if !ok {
-		return
-	}
-	if store == nil {
-		writeError(w, http.StatusNotFound, "not_found", "User store not found")
-		return
-	}
-
-	profiles, err := store.ListProfiles(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list profiles")
-		return
-	}
-
-	resp := make([]adminUserProfileRow, 0, len(profiles))
-	for _, profile := range profiles {
-		resp = append(resp, adminUserProfileRow{ID: profile.ID, Name: profile.Name})
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // updateMayRequireSessionRevocation is updateRequiresSessionRevocation without
-// the current account to compare against: any credential or enabled change
-// might sign the user out.
+// the current account to compare against: any credential or enabled change,
+// or a role set to admin, might sign the user out.
 func updateMayRequireSessionRevocation(input models.UpdateUserInput) bool {
 	return input.Password != nil ||
-		input.Enabled != nil
+		input.Enabled != nil ||
+		(input.Role != nil && *input.Role == roleAdmin)
 }
 
 // updateRequiresSessionRevocation reports whether an account update signs the
-// user out everywhere: a new password or an enabled change.
+// user out everywhere: a new password, an enabled change, or a promotion to
+// admin.
+//
+// A promotion signs the account out because a session may have been opened by
+// someone the operator never meant to make an administrator: on a public demo,
+// every visitor holds a session on the shared account, and on any server a
+// session opened before the promotion was authorized for an ordinary account.
+// Every session starts again under the new role, as provider role mapping and
+// owner recovery already do.
 //
 // Policy changes (permissions, playback-quality override, access group) do
 // not; they bump access_policy_revision, every request resolves the current
-// policy, and connected realtime sockets tell their clients to refresh. A role
-// change does not either: RequireAuth refuses access tokens minted under the
-// old role with token_refresh_required, and a refresh issues the new role.
-// The impersonation sessions a demoted admin started end in the same
+// policy, and connected realtime sockets tell their clients to refresh.
+// A demotion does not either: RequireAuth refuses access tokens minted under
+// the old role with token_refresh_required, and a refresh issues the lower
+// role. The impersonation sessions a demoted admin started end in the same
 // transaction (auth.UserRepository.MutateAdminAccount).
 func updateRequiresSessionRevocation(current *models.User, input models.UpdateUserInput) bool {
 	if input.Password != nil {
@@ -1522,37 +662,10 @@ func updateRequiresSessionRevocation(current *models.User, input models.UpdateUs
 	if input.Enabled != nil && *input.Enabled != current.Enabled {
 		return true
 	}
+	if input.Role != nil && *input.Role == roleAdmin && current.Role != roleAdmin {
+		return true
+	}
 	return false
-}
-
-// HandleListUnmatched handles GET /admin/unmatched.
-// Lists media files that have not been matched to content (content_id IS NULL).
-func (h *AdminHandler) HandleListUnmatched(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Database not configured")
-		return
-	}
-
-	q := r.URL.Query()
-	limit := 100
-	if v := q.Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 500 {
-			limit = n
-		}
-	}
-	offset := 0
-	if v := q.Get("offset"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			offset = n
-		}
-	}
-
-	files, err := h.listUnmatchedFiles(r.Context(), limit, offset, nil)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, files)
 }
 
 type AdminUnmatchedFileView = unmatchedFileRow
@@ -1605,21 +718,6 @@ var (
 	errAdminStatsCountUsers = errors.New("failed to count users")
 )
 
-// HandleGetStats handles GET /admin/stats.
-// Returns system statistics for the admin dashboard.
-func (h *AdminHandler) HandleGetStats(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.ReadAdminStats(r.Context(), isTruthyQuery(r.URL.Query().Get("refresh")))
-	if err != nil {
-		message := "Failed to get stats"
-		if errors.Is(err, errAdminStatsCountUsers) {
-			message = "Failed to count users"
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", message)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // ReadAdminStats shares the existing cache, PostgreSQL and account-repository fallback.
 func (h *AdminHandler) ReadAdminStats(ctx context.Context, refresh bool) (AdminStats, error) {
 	if h.StatsSource != nil {
@@ -1649,15 +747,6 @@ func (h *AdminHandler) ReadAdminStats(ctx context.Context, refresh bool) (AdminS
 	return AdminStats{TotalUsers: len(users)}, nil
 }
 
-func isTruthyQuery(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
 func (h *AdminHandler) invalidateStats(ctx context.Context, channel, eventType, payload string) {
 	if h.StatsSource != nil {
 		h.StatsSource.Invalidate()
@@ -1676,53 +765,6 @@ func (h *AdminHandler) publishStatsEvent(ctx context.Context, channel, eventType
 			"error", err,
 		)
 	}
-}
-
-type refreshItemMetadataRequest struct {
-	Mode string `json:"mode"`
-}
-
-// HandleRefreshItemMetadata handles POST /admin/items/{id}/refresh-metadata.
-func (h *AdminHandler) HandleRefreshItemMetadata(w http.ResponseWriter, r *http.Request) {
-	if h.JobRepo == nil || h.ItemRefreshResolver == nil {
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "Item refresh jobs are not configured")
-		return
-	}
-
-	contentID := chi.URLParam(r, "id")
-	if contentID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-
-	mode := adminjob.ItemRefreshModeQuick
-	if r.Body != nil {
-		var req refreshItemMetadataRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-			return
-		}
-		if req.Mode != "" {
-			switch adminjob.ItemRefreshMode(req.Mode) {
-			case adminjob.ItemRefreshModeQuick, adminjob.ItemRefreshModeComplete:
-				mode = adminjob.ItemRefreshMode(req.Mode)
-			default:
-				writeError(w, http.StatusBadRequest, "bad_request", "Invalid refresh mode")
-				return
-			}
-		}
-	}
-
-	job, err := h.CreateItemMetadataRefresh(r.Context(), contentID, mode, currentAdminUserID(r))
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-
-	// The job already exists; a failed acting-admin lookup only narrows what
-	// the response shows.
-	actingAdmin, _ := apimw.ActingAdmin(r.Context())
-	writeJSON(w, http.StatusAccepted, adminJobToResponseFor(r, job, nil, actingAdmin))
 }
 
 // UpdateItemMetadataRequest contains the fields that can be updated via
@@ -1757,29 +799,6 @@ type UpdateItemMetadataRequest struct {
 	SeasonNumber     *int      `json:"season_number"`
 	EpisodeNumber    *int      `json:"episode_number"`
 	LockedFields     *[]int    `json:"locked_fields"`
-}
-
-// HandleUpdateItemMetadata handles PATCH /admin/items/{id}/metadata.
-func (h *AdminHandler) HandleUpdateItemMetadata(w http.ResponseWriter, r *http.Request) {
-	contentID := chi.URLParam(r, "id")
-	if contentID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-
-	var req UpdateItemMetadataRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	// The frozen v1 contract treats null like omission, so v1 clears nothing.
-	detail, err := h.UpdateCatalogItemMetadata(r.Context(), contentID, req, nil)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, detail)
 }
 
 // --- Server Settings endpoints ---
@@ -1844,6 +863,18 @@ var errArtworkStorageLocked = &APIError{
 	Message: "recorded storage locations cannot be changed directly; use a managed storage transition",
 }
 
+// checkArtworkLocalPath refuses a local artwork root that startup could not
+// open (a file, a symbolic link, or a path inside a file). Startup exits on
+// such a root before the admin UI can fix it. The check runs on the node that
+// takes the save and creates nothing. field names the rejected request member.
+func checkArtworkLocalPath(path, field string) error {
+	if err := blobstore.CheckLocalRoot(path); err != nil {
+		slog.Warn("refused unusable artwork.local_path", "error", err)
+		return fieldError(field, artworkLocalPathKey+" must be a folder Silo can open, not a file, a symbolic link, or a path inside a file")
+	}
+	return nil
+}
+
 // artworkIdentityInputs names the effective settings that decide where public
 // artwork and private operational objects live. The S3 keys are canonical; the
 // effective map already applies the legacy operational aliases. A private
@@ -1882,34 +913,74 @@ func artworkIdentityInputs(effective map[string]string) (backend string, inputs 
 }
 
 // rejectArtworkIdentityChange refuses a write that would move artwork storage
-// after it has been recorded: a backend other than the recorded one, or a
-// different value for any setting that backend's identity is built from.
-// Writes that leave the location as it is, including re-saving the same
-// values or adding a bucket an explicit local backend ignores, are allowed so
-// a settings form that includes the keys can still submit.
-func rejectArtworkIdentityChange(recorded string, before, after map[string]string) error {
-	recordedBackend, _, _ := strings.Cut(strings.TrimSpace(recorded), "|")
-	_, beforeInputs := artworkIdentityInputs(before)
+// after it has been recorded. A write that leaves the location settings as they
+// are saves, including re-saving the same values or adding a bucket an explicit
+// local backend ignores, so a settings form that includes the keys can still
+// submit. That holds even when the saved settings already name another
+// location: one saved before the first write recorded the running store, while
+// a restart was pending. A write that changes them must name the recorded
+// location, which is how such a pending change is put back. The assets and
+// private locations are judged separately against their own recorded rows.
+func rejectArtworkIdentityChange(recordedAssets, recordedPrivate string, before, after map[string]string) error {
+	beforeBackend, beforeInputs := artworkIdentityInputs(before)
 	afterBackend, afterInputs := artworkIdentityInputs(after)
-	if recordedBackend == "" {
-		// Only the private bucket is recorded. The assets location can still
-		// be chosen until the first artwork write.
-		for key, value := range beforeInputs {
-			if strings.HasPrefix(key, "s3.private_") && afterInputs[key] != value {
-				return errArtworkStorageLocked
-			}
+	privateUnchanged := true
+	assetsUnchanged := afterBackend == beforeBackend
+	for key, value := range beforeInputs {
+		if afterInputs[key] == value {
+			continue
 		}
-		return nil
+		if strings.HasPrefix(key, "s3.private_") {
+			privateUnchanged = false
+		} else {
+			assetsUnchanged = false
+		}
 	}
-	if afterBackend != recordedBackend {
+	// Startup accepts only these exact forms: it rewrites a legacy assets row
+	// before serving, and binds the private row by exact match.
+	if !privateUnchanged && (privateIdentity(afterInputs) != recordedPrivate ||
+		ambiguousS3Location(afterInputs[s3PrivateEndpointKey], afterInputs[s3PrivateBucketKey])) {
 		return errArtworkStorageLocked
 	}
-	for key, value := range beforeInputs {
-		if afterInputs[key] != value {
-			return errArtworkStorageLocked
-		}
+	// Without a recorded assets row only the private bucket is locked; the
+	// assets location can still be chosen until the first artwork write.
+	if strings.TrimSpace(recordedAssets) == "" || assetsUnchanged {
+		return nil
+	}
+	if afterBackend == blobstore.BackendS3 && ambiguousS3Location(afterInputs[s3PublicEndpointKey], afterInputs[s3PublicBucketKey]) {
+		return errArtworkStorageLocked
+	}
+	if identity := assetsIdentity(afterBackend, afterInputs); identity != recordedAssets && !blobstore.SameLocalRoot(recordedAssets, identity) {
+		return errArtworkStorageLocked
 	}
 	return nil
+}
+
+// ambiguousS3Location reports whether an S3 endpoint or bucket contains the
+// "|" that separates identity parts. Only then can another location spell the
+// same identity, such as bucket "a|b" with prefix "c" for bucket "a" with
+// prefix "b|c", so a changed location with one never counts as the recorded
+// one.
+func ambiguousS3Location(endpoint, bucket string) bool {
+	return strings.Contains(endpoint, "|") || strings.Contains(bucket, "|")
+}
+
+// assetsIdentity is the identity the assets store would report for the
+// normalized inputs artworkIdentityInputs returns.
+func assetsIdentity(backend string, inputs map[string]string) string {
+	if backend == blobstore.BackendS3 {
+		return blobstore.S3Identity(inputs[s3PublicEndpointKey], inputs[s3PublicBucketKey], inputs[s3PublicKeyPrefixKey])
+	}
+	return blobstore.BackendLocal + "|" + inputs[artworkLocalPathKey]
+}
+
+// privateIdentity is the identity startup records for the private bucket the
+// inputs name: empty without one, as storage.operational_identity is.
+func privateIdentity(inputs map[string]string) string {
+	if inputs[s3PrivateBucketKey] == "" {
+		return ""
+	}
+	return blobstore.S3Identity(inputs[s3PrivateEndpointKey], inputs[s3PrivateBucketKey], inputs[s3PrivateKeyPrefixKey])
 }
 
 func redactAdminSettings(values map[string]string) {
@@ -1919,79 +990,6 @@ func redactAdminSettings(values map[string]string) {
 	for key := range machineManagedSettingKeys {
 		delete(values, key)
 	}
-}
-
-// HandleGetSettings handles GET /admin/settings.
-func (h *AdminHandler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
-	if h.SettingsRepo == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Settings store not configured")
-		return
-	}
-	all, err := h.SettingsRepo.GetAll(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load settings")
-		return
-	}
-	redactAdminSettings(all)
-	writeJSON(w, http.StatusOK, all)
-}
-
-// HandleGetEffectiveSettings handles GET /admin/settings/effective. Unlike the
-// legacy raw endpoint, missing rows are populated with the exact defaults used
-// by runtime readers so an untouched form always describes active behavior.
-func (h *AdminHandler) HandleGetEffectiveSettings(w http.ResponseWriter, r *http.Request) {
-	if h.SettingsRepo == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Settings store not configured")
-		return
-	}
-	all, err := h.SettingsRepo.GetAll(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load settings")
-		return
-	}
-	effective := h.effectiveAdminSettings(all)
-	redactAdminSettings(effective)
-	writeJSON(w, http.StatusOK, effective)
-}
-
-type restartKeysResponse struct {
-	Keys     []string `json:"keys"`
-	Prefixes []string `json:"prefixes"`
-}
-
-// HandleGetRestartKeys handles GET /admin/settings/restart-keys. The registry
-// is compiled into the binary (internal/config), so the response only changes
-// across deploys; the admin UI caches it and uses it to badge the fields whose
-// saved value waits on a restart.
-func (h *AdminHandler) HandleGetRestartKeys(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, restartKeysResponse{
-		Keys:     config.RestartRequiredKeys(),
-		Prefixes: config.RestartRequiredPrefixes(),
-	})
-}
-
-type sensitiveStatusResponse struct {
-	Configured   []string `json:"configured"`
-	ManagedByEnv []string `json:"managed_by_env,omitempty"`
-}
-
-// HandleGetSensitiveStatus handles GET /admin/settings/sensitive-status.
-// Returns which sensitive keys are configured and which are managed by env.
-func (h *AdminHandler) HandleGetSensitiveStatus(w http.ResponseWriter, r *http.Request) {
-	if h.SettingsRepo == nil {
-		writeError(w, http.StatusInternalServerError, "settings_error", "settings not configured")
-		return
-	}
-	all, err := h.SettingsRepo.GetAll(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
-		return
-	}
-	status := h.adminSensitiveSettingsStatus(all)
-	writeJSON(w, http.StatusOK, sensitiveStatusResponse{
-		Configured:   status.Configured,
-		ManagedByEnv: status.ManagedByEnv,
-	})
 }
 
 type adminSettingResponse = AdminSettingValue
@@ -2044,12 +1042,6 @@ type AdminDeviceSummaryView struct {
 	LastUpdated    string                      `json:"last_updated"`
 }
 
-type adminDevicesListResponse struct {
-	Devices []adminDeviceSummaryResponse `json:"devices"`
-}
-
-type adminDeviceDetailResponse = AdminDeviceDetailView
-
 type AdminDeviceDetailView struct {
 	UserID         int                          `json:"user_id"`
 	Username       string                       `json:"username"`
@@ -2062,26 +1054,6 @@ type AdminDeviceDetailView struct {
 	Profiles       []adminDeviceProfileSummary  `json:"profiles"`
 	LastUpdated    string                       `json:"last_updated"`
 	Settings       []adminDeviceSettingResponse `json:"settings"`
-}
-
-// HandleListDevices preserves the frozen administrator device list.
-func (h *AdminHandler) HandleListDevices(w http.ResponseWriter, r *http.Request) {
-	views, err := h.ReadAdminDevices(r.Context())
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, adminDevicesListResponse{Devices: views})
-}
-
-// HandleGetDevice preserves the bridge's legacy settings array.
-func (h *AdminHandler) HandleGetDevice(w http.ResponseWriter, r *http.Request) {
-	view, err := h.ReadAdminDevice(r.Context(), chi.URLParam(r, "user_id"), chi.URLParam(r, "device_id"))
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
 }
 
 func listRegisteredDevices(ctx context.Context, store userstore.UserStore) ([]userstore.DeviceEntry, error) {
@@ -2306,56 +1278,6 @@ func listProfileNamesByID(ctx context.Context, store userstore.UserStore) (map[s
 		profileNames[profile.ID] = strings.TrimSpace(profile.Name)
 	}
 	return profileNames, nil
-}
-
-func adminProfileExists(w http.ResponseWriter, r *http.Request, store userstore.UserStore, profileID string) bool {
-	profile, err := store.GetProfile(r.Context(), profileID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load profile")
-		return false
-	}
-	if profile == nil {
-		writeError(w, http.StatusNotFound, "not_found", "Profile not found")
-		return false
-	}
-	return true
-}
-
-func (h *AdminHandler) adminUserStore(w http.ResponseWriter, r *http.Request, userID int) (userstore.UserStore, bool) {
-	if h.storeProv == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "User store not configured")
-		return nil, false
-	}
-	store, err := h.storeProv.ForUser(r.Context(), userID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to access user store")
-		return nil, false
-	}
-	if store == nil {
-		writeError(w, http.StatusNotFound, "not_found", "User store not found")
-		return nil, false
-	}
-	return store, true
-}
-
-func parseAdminUserIDParam(w http.ResponseWriter, r *http.Request) (int, bool) {
-	raw := chi.URLParam(r, "id")
-	userID, err := strconv.Atoi(raw)
-	if err != nil || userID <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid user id")
-		return 0, false
-	}
-	return userID, true
-}
-
-// HandleGetSetting handles GET /admin/settings/{key}.
-func (h *AdminHandler) HandleGetSetting(w http.ResponseWriter, r *http.Request) {
-	value, err := h.ReadAdminSetting(r.Context(), chi.URLParam(r, "key"))
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, value)
 }
 
 type updateSettingRequest struct {
@@ -2659,28 +1581,39 @@ func shouldPersistAdminSetting(stored map[string]string, key, normalized string,
 	return normalized != "" && effectiveChanged
 }
 
-// checkLocalLoginSetting refuses turning local password sign-in off while no
-// break-glass admin could still sign in with a password. It runs inside the
-// settings mutation, which holds the settings lock that break-glass changes
-// also take.
+// checkLocalLoginSetting refuses a save that would leave local password
+// sign-in off with no break-glass admin or no sign-in provider people can
+// use (auth.CheckLocalLoginSettingChange). It runs inside the settings
+// mutation, which holds the settings lock that break-glass and sign-in
+// provider changes also take.
 func (h *AdminHandler) checkLocalLoginSetting(ctx context.Context, tx pgx.Tx, before, after map[string]string) error {
-	key := config.AuthLocalPasswordLoginSettingKey
-	if before[key] == after[key] && before[config.ServerPublicURLSettingKey] == after[config.ServerPublicURLSettingKey] {
+	local, url := config.AuthLocalPasswordLoginSettingKey, config.ServerPublicURLSettingKey
+	if before[local] == after[local] && before[url] == after[url] {
 		return nil
 	}
-	toLocalLogin := func(settings map[string]string) auth.LocalLoginSettings {
-		return auth.LocalLoginSettings{
-			LocalPasswordLogin: settings[key],
-			PublicURL:          settings[config.ServerPublicURLSettingKey],
-		}
-	}
+	was := auth.LocalLoginSettings{LocalPasswordLogin: before[local], PublicURL: before[url]}
+	will := auth.LocalLoginSettings{LocalPasswordLogin: after[local], PublicURL: after[url]}
 	if tx != nil {
-		return breakGlassError(auth.CheckLocalLoginSettingChange(ctx, tx, toLocalLogin(before), toLocalLogin(after)))
+		return localLoginSettingError(auth.CheckLocalLoginSettingChange(ctx, tx, was, will), was)
 	}
 	if h.pool == nil {
 		return ErrAdminSettingsUnavailable
 	}
-	return breakGlassError(auth.CheckLocalLoginSettingChange(ctx, h.pool, toLocalLogin(before), toLocalLogin(after)))
+	return localLoginSettingError(auth.CheckLocalLoginSettingChange(ctx, h.pool, was, will), was)
+}
+
+// localLoginSettingError answers a refused change. was is what the save
+// changes from: a save turning password sign-in off is told to turn a
+// provider on, and one that would take the provider's public URL away while
+// passwords are already off is told to turn passwords back on first.
+func localLoginSettingError(err error, was auth.LocalLoginSettings) error {
+	if !errors.Is(err, auth.ErrSignInProviderRequired) {
+		return breakGlassError(err)
+	}
+	if on, parseErr := strconv.ParseBool(strings.TrimSpace(was.LocalPasswordLogin)); parseErr == nil && !on {
+		return apiError(http.StatusConflict, "sign_in_provider_required", "Password sign-in is off, and an OpenID Connect provider needs server.public_url to sign anyone in. Turn password sign-in back on first. Break-glass administrators can sign in with a password either way")
+	}
+	return apiError(http.StatusConflict, "sign_in_provider_required", "Turn on a sign-in provider that can sign people in before turning local password sign-in off; an OpenID Connect provider also needs server.public_url")
 }
 
 // errBackupKeyNotConfirmed refuses switching backups to S3 before the admin
@@ -2722,32 +1655,28 @@ func (h *AdminHandler) beforeServerSettingCommit(ctx context.Context, tx pgx.Tx,
 	return h.BeforeServerSettingCommit(ctx, tx, key, value)
 }
 
-// HandleUpdateSettings handles PUT /admin/settings. Every requested value is
-// normalized and validated with the prospective values it depends on before
-// SetMany performs one transaction, so a multi-field save is all-or-nothing.
-func (h *AdminHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	if h.SettingsRepo == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Settings store not configured")
-		return
-	}
-
-	var req updateSettingsRequest
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	result, err := h.UpdateAdminSettings(r.Context(), req.Values, nil)
-	if err != nil {
-		writeAdminSettingsServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
 func (h *AdminHandler) UpdateAdminSettings(ctx context.Context, values map[string]string, guard func(AdminSettingsSnapshot) error) (AdminSettingsUpdateResult, error) {
-	result, publish, err := h.updateAdminSettings(ctx, nil, values, guard)
+	var (
+		result  AdminSettingsUpdateResult
+		publish func(context.Context)
+	)
+	if err := h.settingsLeadingChecks(values); err != nil {
+		return AdminSettingsUpdateResult{}, err
+	}
+	if err := h.precheck(ctx, guard); err != nil {
+		return AdminSettingsUpdateResult{}, err
+	}
+	// The preparation reads through the pool and probes Redis and ChatGPT, so
+	// it runs before the switch write holds a connection and its locks.
+	prepared, err := h.prepareAdminSettings(ctx, values)
+	if err != nil {
+		return AdminSettingsUpdateResult{}, err
+	}
+	err = h.inSwitchWriteTx(ctx, touchesAppKeySwitch(slices.Collect(maps.Keys(values))...), func(tx pgx.Tx) error {
+		var err error
+		result, publish, err = h.applyAdminSettings(ctx, tx, prepared, guard)
+		return err
+	})
 	if err != nil {
 		return AdminSettingsUpdateResult{}, err
 	}
@@ -2755,8 +1684,87 @@ func (h *AdminHandler) UpdateAdminSettings(ctx context.Context, values map[strin
 	return result, nil
 }
 
+// UpdateAdminSetting validates and writes one setting (updateAdminSetting).
+func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string, guard func(AdminSettingsSnapshot) error) (AdminSettingUpdateResult, error) {
+	var (
+		result  AdminSettingUpdateResult
+		publish func(context.Context)
+	)
+	if err := h.settingLeadingChecks(key, value); err != nil {
+		return AdminSettingUpdateResult{}, err
+	}
+	if err := h.precheck(ctx, guard); err != nil {
+		return AdminSettingUpdateResult{}, err
+	}
+	err := h.inSwitchWriteTx(ctx, touchesAppKeySwitch(key), func(tx pgx.Tx) error {
+		var err error
+		result, publish, err = h.updateAdminSetting(ctx, tx, key, value, guard)
+		return err
+	})
+	if err != nil {
+		return AdminSettingUpdateResult{}, err
+	}
+	publish(ctx)
+	return result, nil
+}
+
+// precheck runs a non-nil guard on the stored settings before the write
+// opens its transaction, so a stale write answers 412 before any validation
+// error, as it always has. It reads through the store with no transaction
+// held, so the write never waits for a second connection while it holds one;
+// the guard runs again under the settings lock.
+func (h *AdminHandler) precheck(ctx context.Context, guard func(AdminSettingsSnapshot) error) error {
+	if guard == nil {
+		return nil
+	}
+	stored, err := h.SettingsRepo.GetAll(ctx)
+	if err != nil {
+		return err
+	}
+	return guard(h.adminSettingsSnapshot(stored))
+}
+
+// settingsLeadingChecks are the batch's refusals that come before its
+// precondition: no store, no values, too many values.
+func (h *AdminHandler) settingsLeadingChecks(values map[string]string) error {
+	if h.SettingsRepo == nil {
+		return &APIError{Status: 500, Code: codeInternalError, Message: "Settings store not configured"}
+	}
+	if len(values) == 0 {
+		return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "At least one setting is required"}
+	}
+	if len(values) > 250 {
+		return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "A settings update may contain at most 250 values"}
+	}
+	return nil
+}
+
+// settingLeadingChecks are the single-setting write's refusals that come
+// before its precondition.
+func (h *AdminHandler) settingLeadingChecks(key, value string) error {
+	if h.SettingsRepo == nil {
+		return &APIError{Status: http.StatusInternalServerError, Code: codeInternalError, Message: "Settings store not configured"}
+	}
+	if key == "" {
+		return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "Setting key is required"}
+	}
+	if machineManagedSettingKeys[key] {
+		return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed internally"}
+	}
+	if h.environmentRefusesSave(key, value) {
+		return &APIError{Status: http.StatusBadRequest, Code: "managed_by_environment", Message: key + " is managed by an environment variable"}
+	}
+	if strings.HasPrefix(key, "ratelimit.") {
+		return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed by /admin/rate-limits/config"}
+	}
+	return nil
+}
+
 // codeInternalError is the API error code of a server-side failure.
 const codeInternalError = "internal_error"
+
+// codeConflict is the error code of a write to make again.
+const codeConflict = "conflict"
 
 // ApplyAdminSettingsInTx writes values through the admin settings write path
 // (the same normalization, validation, and settings lock) inside the caller's
@@ -2768,72 +1776,45 @@ func (h *AdminHandler) ApplyAdminSettingsInTx(ctx context.Context, tx pgx.Tx, va
 	if tx == nil {
 		return AdminSettingsUpdateResult{}, nil, errors.New("a transaction is required")
 	}
+	// A write that could turn the app key switch off takes every plugin
+	// installation row now, before the settings lock, as the other
+	// switch-off paths do (a plugin write takes its installation row and
+	// then the settings lock). The sweep takes no installation row and does
+	// not depend on these; they keep one order on every path, so a later
+	// change that locks an installation row under the settings lock can't
+	// bring back a cycle with a plugin write.
+	if touchesAppKeySwitch(slices.Collect(maps.Keys(values))...) {
+		if err := auth.LockPluginInstallationsShared(ctx, tx); err != nil {
+			return AdminSettingsUpdateResult{}, nil, err
+		}
+	}
 	return h.updateAdminSettings(ctx, tx, values, guard)
 }
 
 // updateAdminSettings validates and writes values, in tx when it is set and
-// in a transaction of its own otherwise. publish announces the committed
-// changes: events, the settings hook, and restart flags.
+// in a transaction of its own otherwise (prepareAdminSettings, then
+// applyAdminSettings).
+func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, values map[string]string, guard func(AdminSettingsSnapshot) error) (AdminSettingsUpdateResult, func(context.Context), error) {
+	prepared, err := h.prepareAdminSettings(ctx, values)
+	if err != nil {
+		return AdminSettingsUpdateResult{}, nil, err
+	}
+	return h.applyAdminSettings(ctx, tx, prepared, guard)
+}
+
+// applyAdminSettings writes a prepared batch, in tx when it is set and in a
+// transaction of its own otherwise. A non-nil guard runs under the settings
+// lock; the public entry points also run it first (precheck). publish
+// announces the committed changes: events, the settings hook, and restart
+// flags.
 //
 //nolint:funlen,gocyclo // UpdateAdminSettings' body, moved as is behind the caller-transaction entry points
-func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, values map[string]string, guard func(AdminSettingsSnapshot) error) (AdminSettingsUpdateResult, func(context.Context), error) {
+func (h *AdminHandler) applyAdminSettings(ctx context.Context, tx pgx.Tx, prepared preparedAdminSettings, guard func(AdminSettingsSnapshot) error) (AdminSettingsUpdateResult, func(context.Context), error) {
 	fail := func(err error) (AdminSettingsUpdateResult, func(context.Context), error) {
 		return AdminSettingsUpdateResult{}, nil, err
 	}
-	if h.SettingsRepo == nil {
-		return fail(&APIError{Status: 500, Code: codeInternalError, Message: "Settings store not configured"})
-	}
-	req := updateSettingsRequest{Values: values}
-
-	if len(req.Values) == 0 {
-		return fail(&APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "At least one setting is required"})
-	}
-	if len(req.Values) > 250 {
-		return fail(&APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "A settings update may contain at most 250 values"})
-	}
-
-	if guard != nil && tx == nil {
-		stored, err := h.SettingsRepo.GetAll(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		if err := guard(h.adminSettingsSnapshot(stored)); err != nil {
-			return fail(err)
-		}
-	}
-
-	keys := make([]string, 0, len(req.Values))
-	for key := range req.Values {
-		if strings.TrimSpace(key) == "" {
-			return fail(&APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "Setting key is required"})
-		}
-		if machineManagedSettingKeys[key] {
-			return fail(&APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed internally"})
-		}
-		if h.environmentRefusesSave(key, req.Values[key]) {
-			return fail(&APIError{Status: http.StatusBadRequest, Code: "managed_by_environment", Message: key + " is managed by an environment variable"})
-		}
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	normalized := make(map[string]string, len(req.Values))
-	for _, key := range keys {
-		value, code, err := h.normalizeBatchSetting(ctx, key, req.Values[key])
-		if err != nil {
-			return fail(&APIError{Status: http.StatusBadRequest, Code: code, Message: err.Error()})
-		}
-		normalized[key] = value
-	}
-	checkedRedis, err := h.checkRedisSave(ctx, normalized)
-	if err != nil {
-		return fail(err)
-	}
-
-	modelValidation, err := h.prepareAIModelValidation(ctx, normalized)
-	if err != nil {
-		return fail(err)
-	}
+	keys, normalized := prepared.keys, prepared.normalized
+	checkedRedis, modelValidation := prepared.checkedRedis, prepared.modelValidation
 
 	var (
 		after            map[string]string
@@ -2843,7 +1824,8 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 	)
 	var preconditionErr error
 	var committedSnapshot *AdminSettingsSnapshot
-	err = updateServerSettingsWithTx(ctx, h.SettingsRepo, tx,
+	var sweptKeySessions *switchOffSweep
+	err := updateServerSettingsWithTx(ctx, h.SettingsRepo, tx,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
 				if err := guard(h.adminSettingsSnapshot(stored)); err != nil {
@@ -2864,7 +1846,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 				}
 			}
 			if artworkStorageLocked(stored) {
-				if err := rejectArtworkIdentityChange(stored[blobstore.IdentitySettingKey], h.effectiveAdminSettings(stored), h.effectiveAdminSettings(prospective)); err != nil {
+				if err := rejectArtworkIdentityChange(stored[blobstore.IdentitySettingKey], stored[blobstore.OperationalIdentitySettingKey], h.effectiveAdminSettings(stored), h.effectiveAdminSettings(prospective)); err != nil {
 					preconditionErr = err
 					return nil, err
 				}
@@ -2873,6 +1855,16 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 			before := h.effectiveAdminSettings(stored)
 			after = h.effectiveAdminSettings(prospective)
 			if err := h.checkLocalLoginSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
 			}
@@ -2960,6 +1952,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 		for _, restartKey := range restartKeys {
 			h.markServerRestartRequired("setting:" + restartKey)
 		}
+		h.afterSwitchOff(ctx, sweptKeySessions)
 	}
 	return updateSettingsResponse{
 		CommittedSnapshot:   committedSnapshot,
@@ -2969,94 +1962,40 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 	}, publish, nil
 }
 
-// HandleUpdateSetting handles PUT /admin/settings/{key}.
-func (h *AdminHandler) HandleUpdateSetting(w http.ResponseWriter, r *http.Request) {
-	if h.SettingsRepo == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Settings store not configured")
-		return
-	}
-
-	key := chi.URLParam(r, "key")
-	if key == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Setting key is required")
-		return
-	}
-	if machineManagedSettingKeys[key] {
-		writeError(w, http.StatusBadRequest, "bad_request", key+" is managed internally")
-		return
-	}
-	// Whether the environment refuses redis.db depends on the value, which
-	// UpdateAdminSetting checks once the body is read.
-	if key != config.RedisDBSettingKey && h.BootstrapSensitiveConfigured[key] {
-		writeError(w, http.StatusBadRequest, "managed_by_environment", key+" is managed by an environment variable")
-		return
-	}
-	if strings.HasPrefix(key, "ratelimit.") {
-		writeError(w, http.StatusBadRequest, "bad_request", key+" is managed by /admin/rate-limits/config")
-		return
-	}
-
-	var req updateSettingRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	result, err := h.UpdateAdminSetting(r.Context(), key, req.Value, nil)
-	if err != nil {
-		writeAdminSettingsServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string, guard func(AdminSettingsSnapshot) error) (AdminSettingUpdateResult, error) {
+// updateAdminSetting validates and writes one setting, in tx when it is set
+// and in a transaction of its own otherwise. publish announces the committed
+// change, as updateAdminSettings' does.
+//
+//nolint:funlen,gocyclo // UpdateAdminSetting's body, moved as is behind the caller-transaction entry point
+func (h *AdminHandler) updateAdminSetting(ctx context.Context, tx pgx.Tx, key, value string, guard func(AdminSettingsSnapshot) error) (AdminSettingUpdateResult, func(context.Context), error) {
 	req := updateSettingRequest{Value: value}
-
-	if h.SettingsRepo == nil {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "Settings store not configured"}
-	}
-
-	if key == "" {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "Setting key is required"}
-	}
-	if machineManagedSettingKeys[key] {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed internally"}
-	}
-	if h.environmentRefusesSave(key, value) {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "managed_by_environment", Message: key + " is managed by an environment variable"}
-	}
-	if strings.HasPrefix(key, "ratelimit.") {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed by /admin/rate-limits/config"}
-	}
-
-	if guard != nil {
-		stored, err := h.SettingsRepo.GetAll(ctx)
-		if err != nil {
-			return AdminSettingUpdateResult{}, err
-		}
-		if err := guard(h.adminSettingsSnapshot(stored)); err != nil {
-			return AdminSettingUpdateResult{}, err
-		}
+	if err := h.settingLeadingChecks(key, value); err != nil {
+		return AdminSettingUpdateResult{}, nil, err
 	}
 
 	if normalized, err := config.NormalizeAdminSetting(key, req.Value); err != nil {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+		return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 	} else {
 		req.Value = normalized
+	}
+	if key == artworkLocalPathKey {
+		if err := checkArtworkLocalPath(req.Value, "value"); err != nil {
+			return AdminSettingUpdateResult{}, nil, err
+		}
 	}
 
 	switch key {
 	case markers.SettingMode, markers.SettingLazyPlayback, markers.SettingOnlineStorage,
 		markers.SettingDetectIntros, markers.SettingDetectCredits, markers.SettingShareByDefault:
 		if normalized, err := markers.NormalizeSetting(key, req.Value); err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		} else {
 			req.Value = normalized
 		}
 	case clientip.SettingTrustedProxies:
 		normalized, err := clientip.NormalizeCIDRList(req.Value)
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "clientip.trusted_proxies must be a comma-separated list of CIDRs: " + err.Error()}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "clientip.trusted_proxies must be a comma-separated list of CIDRs: " + err.Error()}
 		}
 		req.Value = normalized
 	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model":
@@ -3065,30 +2004,30 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		switch req.Value {
 		case "off", "button", "auto":
 		default:
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "metadata_ai.on_view must be off, button, or auto"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "metadata_ai.on_view must be off, button, or auto"}
 		}
 	case policy.SettingDecisionLogVerbosity:
 		switch strings.TrimSpace(strings.ToLower(req.Value)) {
 		case policy.DecisionLogVerbosityDigest, policy.DecisionLogVerbosityVerbose:
 			req.Value = strings.TrimSpace(strings.ToLower(req.Value))
 		default:
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_verbosity must be digest or verbose"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_verbosity must be digest or verbose"}
 		}
 	case "policy.editor_enabled":
 		enabled, err := strconv.ParseBool(strings.TrimSpace(req.Value))
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.editor_enabled must be true or false"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.editor_enabled must be true or false"}
 		}
 		req.Value = strconv.FormatBool(enabled)
 	case diagnostics.KeyUploadsEnabled:
 		enabled, err := strconv.ParseBool(strings.TrimSpace(req.Value))
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: diagnostics.KeyUploadsEnabled + " must be true or false"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: diagnostics.KeyUploadsEnabled + " must be true or false"}
 		}
 		req.Value = strconv.FormatBool(enabled)
 		if enabled {
 			if err := h.validateDiagnosticsUploadsEnabled(ctx); err != nil {
-				return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: errCodeStorageUnavailable, Message: err.Error()}
+				return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: errCodeStorageUnavailable, Message: err.Error()}
 			}
 		}
 	case diagnostics.KeyMaxBundleBytes,
@@ -3099,42 +2038,42 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		normalized, err := h.normalizeDiagnosticsNumericSetting(ctx, key, req.Value)
 		if err != nil {
 			if _, readFailed := errors.AsType[*adminSettingsReadError](err); guard != nil && readFailed {
-				return AdminSettingUpdateResult{}, err
+				return AdminSettingUpdateResult{}, nil, err
 			}
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		}
 		req.Value = normalized
 	case diagnostics.KeyConsentNoticeVersion:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n < 1 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: diagnostics.KeyConsentNoticeVersion + " must be an integer greater than 0"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: diagnostics.KeyConsentNoticeVersion + " must be an integer greater than 0"}
 		}
 		req.Value = strconv.Itoa(n)
 	case policy.SettingDecisionLogScopeSampleRate:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n <= 0 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_scope_sample_rate must be an integer greater than 0"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_scope_sample_rate must be an integer greater than 0"}
 		}
 		req.Value = strconv.Itoa(n)
 	case policy.SettingDecisionLogRetentionDays:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n <= 0 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_retention_days must be an integer greater than 0"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "policy.decision_log_retention_days must be an integer greater than 0"}
 		}
 		req.Value = strconv.Itoa(n)
 	case "subtitle_ai.transcribe_quota_jobs":
 		if n, err := strconv.Atoi(req.Value); err != nil || n < 0 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "subtitle_ai.transcribe_quota_jobs must be an integer >= 0 (0 = unlimited)"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "subtitle_ai.transcribe_quota_jobs must be an integer >= 0 (0 = unlimited)"}
 		}
 	case "subtitle_ai.transcribe_quota_period":
 		if !subtitleai.ValidQuotaPeriod(req.Value) {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "subtitle_ai.transcribe_quota_period must be day, week, or month"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "subtitle_ai.transcribe_quota_period must be day, week, or month"}
 		}
 	case notifications.SettingApplePushDeliveryEnabled,
 		notifications.SettingAndroidPushDeliveryEnabled:
 		enabled, err := strconv.ParseBool(strings.TrimSpace(req.Value))
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " must be true or false"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " must be true or false"}
 		}
 		req.Value = strconv.FormatBool(enabled)
 	case notifications.SettingPushRelayURL,
@@ -3147,32 +2086,32 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		// key together; a direct write to any of them desyncs the stored URL
 		// from the credentials the relay minted for it (and feeds an arbitrary
 		// id into the next rotation request).
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed by the push relay registration flow; use POST /admin/notifications/push/relay/register"}
+		return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: key + " is managed by the push relay registration flow; use POST /admin/notifications/push/relay/register"}
 	case catalog.SearchSettingProvider:
 		switch strings.TrimSpace(strings.ToLower(req.Value)) {
 		case catalog.SearchProviderPostgres, catalog.SearchProviderMeilisearch:
 			req.Value = strings.TrimSpace(strings.ToLower(req.Value))
 		default:
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.provider must be postgres or meilisearch"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.provider must be postgres or meilisearch"}
 		}
 	case catalog.SearchSettingMeilisearchURL:
 		value := strings.TrimSpace(req.Value)
 		if value != "" {
 			parsed, err := url.Parse(value)
 			if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-				return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.url must include scheme and host"}
+				return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.url must include scheme and host"}
 			}
 		}
 		req.Value = value
 	case catalog.SearchSettingMeilisearchIndex:
 		req.Value = strings.TrimSpace(req.Value)
 		if req.Value == "" {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.index is required"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.index is required"}
 		}
 	case catalog.SearchSettingMeilisearchTimeoutMS:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n <= 0 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.timeout_ms must be an integer greater than 0"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.timeout_ms must be an integer greater than 0"}
 		}
 		req.Value = strconv.Itoa(n)
 	case catalog.SearchSettingMeilisearchMatchingStrategy:
@@ -3180,66 +2119,66 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		case "last", "all":
 			req.Value = strings.TrimSpace(strings.ToLower(req.Value))
 		default:
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.matching_strategy must be last or all"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.matching_strategy must be last or all"}
 		}
 	case catalog.SearchSettingMeilisearchSyncBatchSize:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n < 1 || n > catalog.MaxMeilisearchSyncBatchSize {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.sync_batch_size must be an integer between 1 and 10000"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.sync_batch_size must be an integer between 1 and 10000"}
 		}
 		req.Value = strconv.Itoa(n)
 	case catalog.SearchSettingMeilisearchRebuildBatchSize:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n < 1 || n > catalog.MaxMeilisearchRebuildBatchSize {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.rebuild_batch_size must be an integer between 1 and 25000"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.rebuild_batch_size must be an integer between 1 and 25000"}
 		}
 		req.Value = strconv.Itoa(n)
 	case catalog.SearchSettingMeilisearchRebuildQueue:
 		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
 		if err != nil || n < 1 || n > catalog.MaxMeilisearchRebuildQueueDepth {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.rebuild_task_queue_depth must be an integer between 1 and 16"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.rebuild_task_queue_depth must be an integer between 1 and 16"}
 		}
 		req.Value = strconv.Itoa(n)
 	case catalog.SearchSettingMeilisearchIndexTypes:
 		itemTypes, err := catalog.NormalizeCatalogSearchIndexTypesValue(req.Value)
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		}
 		req.Value = catalog.FormatCatalogSearchIndexTypesValue(itemTypes)
 	case catalog.SearchSettingMeilisearchSemanticEnabled:
 		enabled, err := strconv.ParseBool(strings.TrimSpace(req.Value))
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.semantic_enabled must be true or false"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.semantic_enabled must be true or false"}
 		}
 		req.Value = strconv.FormatBool(enabled)
 	case catalog.SearchSettingMeilisearchSemanticRatio:
 		ratio, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
 		if err != nil || math.IsNaN(ratio) || ratio < 0 || ratio > 1 {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.semantic_ratio must be a number between 0 and 1"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.semantic_ratio must be a number between 0 and 1"}
 		}
 		req.Value = strconv.FormatFloat(ratio, 'f', -1, 64)
 	case catalog.SearchSettingMeilisearchEmbedder:
 		embedder, err := catalog.NormalizeCatalogSearchEmbedderName(req.Value)
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		}
 		req.Value = embedder
 	case catalog.SearchSettingMeilisearchBinaryQuantized:
 		enabled, err := strconv.ParseBool(strings.TrimSpace(req.Value))
 		if err != nil {
-			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.binary_quantized must be true or false"}
+			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "catalog.search.meilisearch.binary_quantized must be true or false"}
 		}
 		req.Value = strconv.FormatBool(enabled)
 	}
 	change := map[string]string{key: req.Value}
 	checkedRedis, err := h.checkRedisSave(ctx, change)
 	if err != nil {
-		return AdminSettingUpdateResult{}, err
+		return AdminSettingUpdateResult{}, nil, err
 	}
 
 	modelValidation, err := h.prepareAIModelValidation(ctx, map[string]string{key: req.Value})
 	if err != nil {
-		return AdminSettingUpdateResult{}, err
+		return AdminSettingUpdateResult{}, nil, err
 	}
 
 	var (
@@ -3249,7 +2188,8 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		validationCode   string
 	)
 	var preconditionErr error
-	err = updateServerSettingsInTransaction(ctx, h.SettingsRepo,
+	var sweptKeySessions *switchOffSweep
+	err = updateServerSettingsWithTx(ctx, h.SettingsRepo, tx,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
 				if err := guard(h.adminSettingsSnapshot(stored)); err != nil {
@@ -3271,7 +2211,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 				}
 			}
 			if artworkStorageLocked(stored) {
-				if err := rejectArtworkIdentityChange(stored[blobstore.IdentitySettingKey], h.effectiveAdminSettings(stored), h.effectiveAdminSettings(prospective)); err != nil {
+				if err := rejectArtworkIdentityChange(stored[blobstore.IdentitySettingKey], stored[blobstore.OperationalIdentitySettingKey], h.effectiveAdminSettings(stored), h.effectiveAdminSettings(prospective)); err != nil {
 					preconditionErr = err
 					return nil, err
 				}
@@ -3320,6 +2260,16 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 				preconditionErr = err
 				return nil, err
 			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
 			if err := h.checkBackupDestination(change, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
@@ -3336,32 +2286,35 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 			return nil, nil
 		})
 	if preconditionErr != nil {
-		return AdminSettingUpdateResult{}, preconditionErr
+		return AdminSettingUpdateResult{}, nil, preconditionErr
 	}
 	if validationErr != nil {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: validationCode, Message: validationErr.Error()}
+		return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: validationCode, Message: validationErr.Error()}
 	}
 	if err != nil {
-		return AdminSettingUpdateResult{}, &APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "Failed to update setting"}
-	}
-	if effectiveChanged {
-		if h.EventBus != nil {
-			_ = h.EventBus.Publish(ctx, cache.ChannelAdmin,
-				cache.Event{Type: cache.EventSettingsChanged, Payload: key})
-		}
-		if h.OnServerSettingUpdated != nil {
-			h.OnServerSettingUpdated(ctx, key, after[key])
-		}
-		publishAdminDefaultEvent(ctx, h.EventsHub, key)
+		return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusInternalServerError, Code: codeInternalError, Message: "Failed to update setting"}
 	}
 	restartRequired := effectiveChanged && config.RestartRequired(key)
-	if restartRequired {
-		h.markServerRestartRequired("setting:" + key)
+	publish := func(ctx context.Context) {
+		if effectiveChanged {
+			if h.EventBus != nil {
+				_ = h.EventBus.Publish(ctx, cache.ChannelAdmin,
+					cache.Event{Type: cache.EventSettingsChanged, Payload: key})
+			}
+			if h.OnServerSettingUpdated != nil {
+				h.OnServerSettingUpdated(ctx, key, after[key])
+			}
+			publishAdminDefaultEvent(ctx, h.EventsHub, key)
+		}
+		if restartRequired {
+			h.markServerRestartRequired("setting:" + key)
+		}
+		h.afterSwitchOff(ctx, sweptKeySessions)
 	}
 	if sensitiveSettingKeys[key] {
-		return adminSettingResponse{Key: key, RestartRequired: restartRequired}, nil
+		return adminSettingResponse{Key: key, RestartRequired: restartRequired}, publish, nil
 	}
-	return adminSettingResponse{Key: key, Value: after[key], RestartRequired: restartRequired}, nil
+	return adminSettingResponse{Key: key, Value: after[key], RestartRequired: restartRequired}, publish, nil
 }
 
 func (h *AdminHandler) validateDiagnosticsUploadsEnabled(ctx context.Context) error {
@@ -3537,11 +2490,3 @@ func validateProspectiveDiagnosticsSettings(values map[string]string) error {
 // These aliases expose the established receipts without changing bridge JSON.
 type AdminSettingsUpdateResult = updateSettingsResponse
 type AdminSettingUpdateResult = adminSettingResponse
-
-func writeAdminSettingsServiceError(w http.ResponseWriter, err error) {
-	if apiErr, ok := errors.AsType[*APIError](err); ok {
-		writeError(w, apiErr.Status, apiErr.Code, apiErr.Message)
-		return
-	}
-	writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update settings")
-}

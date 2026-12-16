@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -30,7 +28,6 @@ const (
 	opStopPlayback             = "stopPlayback"
 	opReplanPlayback           = "replanPlayback"
 	opReportPlaybackRouteEvent = "reportPlaybackRouteEvent"
-	opGetPlaybackInventory     = "getPlaybackInventory"
 )
 
 // PlaybackService is the application seam behind the v2 playback operations.
@@ -43,7 +40,6 @@ type PlaybackService interface {
 	StopPlaybackV2(context.Context, handlers.PlaybackCaller, string, handlers.PlaybackStopCommand) (handlers.PlaybackMutationView, error)
 	ReplanPlaybackV2(context.Context, handlers.PlaybackCaller, string, handlers.PlaybackReplanCommand) (playback.DecisionResponseV3, error)
 	ReportRouteEventV2(context.Context, handlers.PlaybackCaller, handlers.PlaybackRouteEventCommand) error
-	GetPlaybackInventoryV2(context.Context, handlers.PlaybackCaller, string) (playback.PlaybackInventoryV3, error)
 }
 
 type PlaybackCapabilities struct {
@@ -56,39 +52,36 @@ type PlaybackCapabilities struct {
 	ProtocolVersions []int                 `json:"protocol_versions"`
 	Features         []string              `json:"features"`
 	Deliveries       []playback.DeliveryV3 `json:"deliveries"`
-	// Version picker support. A client renders the item's versions and probes
-	// only the row it is about to play; these flags say which calls this
-	// installation answers.
-	VersionChecks   bool `json:"version_checks,omitempty" doc:"checkCatalogVersions answers version liveness and, with a client capability block, client playability"`
-	VersionPreprobe bool `json:"version_preprobe,omitempty" doc:"checkCatalogVersions accepts preprobe with exactly one file_id and returns that version's enumerated video, audio and subtitle tracks under a short bound"`
 }
+type WatchPartyPreparationV3 struct {
+	RoomID       string `json:"room_id" minLength:"1" maxLength:"128"`
+	TransitionID string `json:"transition_id" minLength:"1" maxLength:"128"`
+}
+
 type PlaybackStartBody struct {
+	WatchPartyPreparation      *WatchPartyPreparationV3           `json:"watch_party_preparation,omitempty" nullable:"false" doc:"Prepare the next Watch Party episode paused. The connected profile, transition and pinned file must match the room. Viewing begins on the first advancing frame after release."`
 	InstallationID             ID                                 `json:"installation_id" minLength:"1"`
 	ProtocolVersion            int                                `json:"protocol_version"`
 	ClientFeatures             []string                           `json:"client_features"`
 	FileID                     ID                                 `json:"file_id"`
 	ProfileID                  ID                                 `json:"profile_id"`
 	PlaybackAttemptID          string                             `json:"playback_attempt_id"`
-	PreviousPlaybackAttemptID  string                             `json:"previous_playback_attempt_id,omitempty" doc:"The attempt whose explicit audio and subtitle selections this restart should carry when the request names neither. Omit it for legacy client-identity carry."`
 	QualityPreference          string                             `json:"quality_preference" doc:"auto (the default), a resolution such as 1080p, or a rung label from available_qualities. auto plays the source unless the device cannot, a measured bandwidth_estimate_kbps cannot carry it, or it is above bandwidth_cap_kbps. original is a deprecated alias of auto."`
 	AllowAlternateVersions     *bool                              `json:"allow_alternate_versions,omitempty" nullable:"false" doc:"False keeps the requested source file for this attempt, including quality changes and failure recovery. Omitted or true allows alternate versions."`
 	SubtitleFidelityPreference playback.SubtitleFidelityV3        `json:"subtitle_fidelity_preference"`
 	StartPosition              *float64                           `json:"start_position,omitempty" nullable:"false"`
 	ProgressPersistence        playback.ProgressPersistenceV3     `json:"progress_persistence,omitempty" enum:"server,client"`
-	AudioTrackID               string                             `json:"audio_track_id,omitempty"`
-	AudioTrackIndex            *int                               `json:"audio_track_index,omitempty" nullable:"false"`
-	CarriedAudioTrackID        string                             `json:"carried_audio_track_id,omitempty"`
-	FileSelection              playback.FileSelectionV3           `json:"file_selection,omitempty" enum:"auto,explicit"`
-	OfferedVirtualURI          string                             `json:"offered_virtual_uri,omitempty" doc:"Virtual candidate URI the client offered; not validated as a URI"`
-	ForceRelink                bool                               `json:"force_relink,omitempty"`
-	SubtitleTrackID            string                             `json:"subtitle_track_id,omitempty"`
-	SubtitleTrackIndex         *int                               `json:"subtitle_track_index,omitempty" nullable:"false"`
+	AudioTrackID               string                             `json:"audio_track_id,omitempty" doc:"Explicit audio track identity picked by the viewer. Omit both audio_track_id and audio_track_index when the viewer did not pick a track (do not echo effective_audio_track_index) so the server resolves saved/profile preference and refines for unconverted playback."`
+	AudioTrackIndex            *int                               `json:"audio_track_index,omitempty" nullable:"false" doc:"Explicit zero-based audio track ordinal picked by the viewer. Omit when no track was picked so the server resolves preference and avoids unnecessary audio conversion."`
+	SubtitleTrackID            string                             `json:"subtitle_track_id,omitempty" doc:"Selected subtitle track identity. Omitting both subtitle_track_id and subtitle_track_index means subtitles off; clients rely on omission for off and for burn-in refusal retries."`
+	SubtitleTrackIndex         *int                               `json:"subtitle_track_index,omitempty" nullable:"false" doc:"Selected subtitle track index in the combined inventory. Omitting both subtitle_track_id and subtitle_track_index means subtitles off."`
 	Metered                    bool                               `json:"metered,omitempty" doc:"Deprecated; ignored. A client on a metered link sends its cellular quality as quality_preference and bandwidth_cap_kbps instead." deprecated:"true"`
 	BandwidthEstimateKbps      *int                               `json:"bandwidth_estimate_kbps,omitempty" nullable:"false" doc:"Measured throughput to this server, such as a bandwidth probe result. auto sends a source whose bitrate fits 80% of it as-is and lowers only one that does not. Omit it rather than send a guess."`
 	BandwidthEstimateSource    string                             `json:"bandwidth_estimate_source,omitempty" enum:"probe,observed_rebuffer"`
 	ObservedThroughputKbps     *int                               `json:"observed_throughput_kbps,omitempty" nullable:"false" minimum:"100" maximum:"1000000" doc:"What the plan that kept buffering received, measured as plan_summary throughput_kbps. Only with bandwidth_estimate_source observed_rebuffer; the server plans with, and learns, the lower of it and bandwidth_estimate_kbps."`
 	LearnedLimit               string                             `json:"learned_limit,omitempty" enum:"ignore,clear"`
 	BandwidthCapKbps           *int                               `json:"bandwidth_cap_kbps,omitempty" nullable:"false"`
+	MediaTransport             string                             `json:"media_transport,omitempty" enum:"regular,direct" doc:"The transport the client asks the media to use. direct asks for the direct path to this server; send it only when the local route is not active, the device is enrolled and the engine is up. Omitted means regular."`
 	Capabilities               playback.ClientCodecCapabilitiesV3 `json:"client_capabilities"`
 	ClientPlaybackContext      playback.ClientPlaybackContextV3   `json:"client_playback_context"`
 }
@@ -99,108 +92,32 @@ type PlaybackBandwidthLimit struct {
 }
 
 type PlaybackPlan struct {
-	BandwidthLimit       *PlaybackBandwidthLimit         `json:"bandwidth_limit,omitempty"`
-	ProtocolVersion      int                             `json:"protocol_version"`
-	PlanID               string                          `json:"plan_id"`
-	PlanAttemptKey       string                          `json:"plan_attempt_key"`
-	SessionID            string                          `json:"session_id,omitempty"`
-	ExpiresAt            string                          `json:"expires_at,omitempty"`
-	Delivery             playback.DeliveryV3             `json:"delivery"`
-	Stream               playback.StreamV3               `json:"stream"`
-	Timeline             playback.TimelineV3             `json:"timeline"`
-	SelectedTracks       playback.SelectedTracksV3       `json:"selected_tracks"`
-	AudioTracks          []playback.AudioInventoryItemV3 `json:"audio_tracks,omitempty"`
-	EffectiveRecipe      playback.EffectiveRecipeV3      `json:"effective_recipe"`
-	Claims               playback.ValidationClaimsV3     `json:"claims"`
-	Subtitle             playback.SubtitleDecisionV3     `json:"subtitle"`
-	Transformations      []playback.TransformationV3     `json:"transformations"`
-	AppliedQuirks        []playback.AppliedQuirkV3       `json:"applied_quirks"`
-	RuntimeCorrections   []string                        `json:"runtime_corrections"`
-	AvailableQualities   []playback.AvailableQualityV3   `json:"available_qualities" doc:"Fixed quality rungs a quality_change replan may request, in menu order. The source is not listed: quality_preference auto returns to it. Empty when no rung applies."`
-	DegradationWarnings  []playback.DegradationWarningV3 `json:"degradation_warnings"`
-	DecisionReason       string                          `json:"decision_reason"`
-	RequestedMediaFileID ID                              `json:"requested_media_file_id"`
-	EffectiveMediaFileID ID                              `json:"effective_media_file_id"`
-	// SubstitutedFromFileID names the catalog row the client asked for when the
-	// effective release differs from it, so a client can surface an honest
-	// substitution notice without diffing the two ids first. It is the
-	// requested row id and is omitted when the effective row is the requested
-	// one. UI-only, additive: it mirrors PlanV3.SubstitutedFromFileID and is
-	// deliberately excluded from plan identity hashing.
-	SubstitutedFromFileID ID `json:"substituted_from_file_id,omitempty"`
-	// SubstitutionReason is the machine-readable cause that accompanies
-	// SubstitutedFromFileID: a dead release, a provider listing failure, a
-	// transport failure, a decode rejection, or a release the planner cannot
-	// deliver to this client. The set is additive; a client treats an unknown
-	// value as a generic substitution rather than failing to render.
-	SubstitutionReason     string         `json:"substitution_reason,omitempty" doc:"Machine-readable cause of a version substitution; only present with substituted_from_file_id. A client must treat an unknown value as a generic substitution."`
-	Source                 PlaybackSource `json:"source"`
-	SubtitleFidelityPolicy string         `json:"subtitle_fidelity_policy"`
-	// EffectiveVirtualURI is the provider-neutral virtual:// candidate URI the
-	// planner selected and probed when it substituted a real candidate for a
-	// neutral catalog row, so a client can adopt the substituted candidate in
-	// its version menu. Empty for a non-virtual source. It carries no provider
-	// URL, token, or header.
-	EffectiveVirtualURI string `json:"effective_virtual_uri,omitempty" doc:"Virtual candidate URI that is playing; not validated as a URI"`
-	// DeliveryChange, when present, records that this replan changed the
-	// serving route mid-session (the delivery and/or play method differs from
-	// the plan the session was previously serving). It mirrors
-	// PlanV3.DeliveryChange so a v2 client can tell a planned route change from
-	// a silent mid-play swap. UI-only, additive. It is projected into this
-	// apiv2-owned DTO (rather than reusing the domain type) so the native v2
-	// schema is owned by the transport package, not a shared domain struct.
-	DeliveryChange *DeliveryChange `json:"delivery_change,omitempty"`
-	// VirtualSourceRevision is an opaque, non-secret revision of the resolved
-	// virtual source candidate; it changes on a release rotation and stays fixed
-	// while the same candidate is served. Empty for a non-virtual source.
-	VirtualSourceRevision string `json:"virtual_source_revision,omitempty"`
-	// TracksPending marks a plan whose audio and subtitle inventory is
-	// deliberately provisional: the first-byte URL was handed back with the
-	// minimal executable recipe (video plus the default audio) and the full
-	// track enumeration is still being probed. It mirrors PlanV3.TracksPending
-	// so the promised v2 wire contract carries it; a client that negotiated
-	// deferred_track_inventory_v1 reads it and keeps the menu loading until the
-	// follow-up inventory_updated push (or a poll of InventoryURL) lands. It
-	// never changes stream selection.
-	TracksPending bool `json:"tracks_pending,omitempty"`
-	// AudioSelectionPending marks a plan whose selected audio track is
-	// unverified: a cross-release fallback committed the request's ordinal onto
-	// a replacement whose audio inventory could not be measured. It mirrors
-	// PlanV3.AudioSelectionPending so a v2 client can render the selection as
-	// pending instead of confirmed; the plan also carries the
-	// audio_track_unverified degradation warning. It never changes stream
-	// selection.
-	AudioSelectionPending bool `json:"audio_selection_pending,omitempty"`
-	// InventoryURL is the relative URL a client fetches (with ETag /
-	// If-None-Match) to retrieve the refreshed audio and subtitle inventories
-	// without replanning. It mirrors PlanV3.InventoryURL so a deferred v2 client
-	// can poll for the pending → terminal inventory transition.
-	InventoryURL  string `json:"inventory_url,omitempty" format:"uri-reference"`
-	ActiveQuality string `json:"active_quality,omitempty" doc:"The available_qualities label this plan delivers, so a client can mark that menu entry: the label quality_preference named while the menu lists it and the encode keeps its resolution, otherwise the rung whose resolution class and bitrate the encode matches. Absent when the plan delivers no listed entry, such as the source played unchanged or a plain-resolution or auto request whose capped encode falls between two rungs. Present on servers that advertise plan_active_quality_v1."`
+	BandwidthLimit         *PlaybackBandwidthLimit         `json:"bandwidth_limit,omitempty"`
+	ProtocolVersion        int                             `json:"protocol_version"`
+	PlanID                 string                          `json:"plan_id"`
+	PlanAttemptKey         string                          `json:"plan_attempt_key"`
+	SessionID              string                          `json:"session_id,omitempty"`
+	ExpiresAt              string                          `json:"expires_at,omitempty"`
+	Delivery               playback.DeliveryV3             `json:"delivery"`
+	Stream                 playback.StreamV3               `json:"stream"`
+	Timeline               playback.TimelineV3             `json:"timeline"`
+	SelectedTracks         playback.SelectedTracksV3       `json:"selected_tracks"`
+	EffectiveRecipe        playback.EffectiveRecipeV3      `json:"effective_recipe"`
+	Claims                 playback.ValidationClaimsV3     `json:"claims"`
+	Subtitle               playback.SubtitleDecisionV3     `json:"subtitle"`
+	Transformations        []playback.TransformationV3     `json:"transformations"`
+	AppliedQuirks          []playback.AppliedQuirkV3       `json:"applied_quirks"`
+	RuntimeCorrections     []string                        `json:"runtime_corrections"`
+	AvailableQualities     []playback.AvailableQualityV3   `json:"available_qualities" doc:"Fixed quality rungs a quality_change replan may request, in menu order. The source is not listed: quality_preference auto returns to it. Empty when no rung applies."`
+	DegradationWarnings    []playback.DegradationWarningV3 `json:"degradation_warnings"`
+	DecisionReason         string                          `json:"decision_reason"`
+	RequestedMediaFileID   ID                              `json:"requested_media_file_id"`
+	EffectiveMediaFileID   ID                              `json:"effective_media_file_id"`
+	Source                 PlaybackSource                  `json:"source"`
+	SubtitleFidelityPolicy string                          `json:"subtitle_fidelity_policy"`
+	ActiveQuality          string                          `json:"active_quality,omitempty" doc:"The available_qualities label this plan delivers, so a client can mark that menu entry: the label quality_preference named while the menu lists it and the encode keeps its resolution, otherwise the rung whose resolution class and bitrate the encode matches. Absent when the plan delivers no listed entry, such as the source played unchanged or a plain-resolution or auto request whose capped encode falls between two rungs. Present on servers that advertise plan_active_quality_v1."`
+	MediaTransport         string                          `json:"media_transport" enum:"regular,direct" doc:"The transport this plan's media uses. direct means the client carries the media requests it would send to its saved base URL through the direct path to the api host; regular means the saved base URL, or the local route."`
 }
-
-// DeliveryChange is the v2 projection of a mid-session serving-route change on
-// a replan. It is a transport-owned DTO: the native schema name
-// DeliveryChangeV3 must be owned by the apiv2 package, so the domain
-// playback.DeliveryChangeV3 is projected into it at the handler boundary
-// instead of being published directly. The wire shape is identical (it carries
-// wire tokens only, no URLs, tokens, or headers).
-type DeliveryChange struct {
-	// PreviousDelivery is the delivery the session served before this plan, and
-	// Delivery is the delivery this plan will serve.
-	PreviousDelivery playback.DeliveryV3 `json:"previous_delivery,omitempty"`
-	Delivery         playback.DeliveryV3 `json:"delivery,omitempty"`
-	// PreviousPlayMethod and PlayMethod are the serve path before and after
-	// (direct, remux, or transcode).
-	PreviousPlayMethod playback.PlayMethod `json:"previous_play_method,omitempty"`
-	PlayMethod         playback.PlayMethod `json:"play_method,omitempty"`
-	// DeliveryChanged and PlayMethodChanged name which of the two actually
-	// moved, so a client can react to a route-shape change without diffing the
-	// tokens itself.
-	DeliveryChanged   bool `json:"delivery_changed,omitempty"`
-	PlayMethodChanged bool `json:"play_method_changed,omitempty"`
-}
-
 type PlaybackSource struct {
 	MediaFileID        ID                          `json:"media_file_id"`
 	DurationSeconds    *float64                    `json:"duration_seconds,omitempty"`
@@ -248,10 +165,6 @@ type PlaybackRequestHeaders struct {
 	ClientModel     string `header:"X-Client-Model"`
 	ClientPlatform  string `header:"X-Client-Platform"`
 	ClientOSVersion string `header:"X-Client-OS-Version"`
-	VioClient       string `header:"X-Vio-Client" doc:"App name first-party Vio clients send"`
-	VioVersion      string `header:"X-Vio-Client-Version" doc:"Marketing version paired with X-Vio-Client"`
-	VioBuild        string `header:"X-Vio-Client-Build" doc:"Opaque build identifier paired with X-Vio-Client"`
-	VioChannel      string `header:"X-Vio-Client-Channel" doc:"Opaque distribution channel paired with X-Vio-Client"`
 	SiloClient      string `header:"X-Silo-Client" doc:"App name the first-party clients send on every request; when non-blank and X-Client-Name is absent or blank, the X-Silo-Client* headers supply the client identity" example:"Silo Android TV"`
 	SiloVersion     string `header:"X-Silo-Client-Version" doc:"Marketing version paired with X-Silo-Client" example:"1.0.0"`
 	SiloBuild       string `header:"X-Silo-Client-Build" doc:"Opaque build identifier paired with X-Silo-Client" example:"5"`
@@ -261,16 +174,12 @@ type PlaybackRequestHeaders struct {
 // clientInfo resolves the caller's app identity from one header set, never a
 // mix of both. X-Client-Name is the declared v2 header, so a caller that sends
 // it keeps its X-Client-* values; the first-party apps and the web player send
-// only X-Vio-Client* / X-Silo-Client*, the app identity headers the v1 bridge reads. Values are
+// only X-Silo-Client*, the app identity headers the v1 bridge reads. Values are
 // clamped here, where the request is read, like the bridge does.
 func (h PlaybackRequestHeaders) clientInfo() playback.ClientInfo {
 	info := playback.ClientInfo{Name: h.ClientName, Version: h.ClientVersion, Build: h.ClientBuild, Channel: h.ClientChannel}
-	if strings.TrimSpace(h.ClientName) == "" {
-		if strings.TrimSpace(h.VioClient) != "" {
-			info = playback.ClientInfo{Name: h.VioClient, Version: h.VioVersion, Build: h.VioBuild, Channel: h.VioChannel}
-		} else if strings.TrimSpace(h.SiloClient) != "" {
-			info = playback.ClientInfo{Name: h.SiloClient, Version: h.SiloVersion, Build: h.SiloBuild, Channel: h.SiloChannel}
-		}
+	if strings.TrimSpace(h.ClientName) == "" && strings.TrimSpace(h.SiloClient) != "" {
+		info = playback.ClientInfo{Name: h.SiloClient, Version: h.SiloVersion, Build: h.SiloBuild, Channel: h.SiloChannel}
 	}
 	return info.Normalized()
 }
@@ -359,13 +268,12 @@ type PlaybackReplanBody struct {
 	QualityPreference       string                             `json:"quality_preference" doc:"auto (the default), a resolution such as 1080p, or a rung label from available_qualities. auto plays the source unless the device cannot, a measured bandwidth_estimate_kbps cannot carry it, or it is above bandwidth_cap_kbps. original is a deprecated alias of auto."`
 	PositionSeconds         float64                            `json:"position_seconds" minimum:"0"`
 	Metered                 bool                               `json:"metered,omitempty" doc:"Deprecated; ignored. A client on a metered link sends its cellular quality as quality_preference and bandwidth_cap_kbps instead." deprecated:"true"`
-	AutoFallback            *bool                              `json:"auto_fallback,omitempty" nullable:"false" doc:"Re-negotiates the session's version-fallback intent. Set true when the viewer re-arms Auto mid-session; omitted leaves the start-time intent unchanged. Never authorizes a healthy mid-play switch."`
 	BandwidthEstimateKbps   *int                               `json:"bandwidth_estimate_kbps,omitempty" nullable:"false" doc:"Measured throughput to this server, such as a bandwidth probe result. auto sends a source whose bitrate fits 80% of it as-is and lowers only one that does not. Omit it rather than send a guess."`
 	BandwidthEstimateSource string                             `json:"bandwidth_estimate_source,omitempty" enum:"probe,observed_rebuffer"`
 	ObservedThroughputKbps  *int                               `json:"observed_throughput_kbps,omitempty" nullable:"false" minimum:"100" maximum:"1000000" doc:"What the plan that kept buffering received, measured as plan_summary throughput_kbps. Only with bandwidth_estimate_source observed_rebuffer; the server plans with, and learns, the lower of it and bandwidth_estimate_kbps."`
 	LearnedLimit            string                             `json:"learned_limit,omitempty" enum:"ignore,clear"`
-	AnswersPlanInvalidation string                             `json:"answers_plan_invalidation,omitempty" maxLength:"64" doc:"Echoes the reason from the plan_invalidated command this replan answers. Correlates a client that negotiated default_audio_reconcile_response_v1's response with the server's own withdrawal; omitting it on such a replan leaves the viewer's selection in place. Not trust-sensitive: at worst it names a correction the server already decided and announced."`
 	BandwidthCapKbps        *int                               `json:"bandwidth_cap_kbps,omitempty" nullable:"false"`
+	MediaTransport          string                             `json:"media_transport,omitempty" enum:"regular,direct" doc:"The transport the client asks the media to use. direct asks for the direct path to this server; send it only when the local route is not active, the device is enrolled and the engine is up. Omitted means regular."`
 	SelectedTracks          playback.SelectedTracksV3          `json:"selected_tracks"`
 	Failure                 playback.FailureV3                 `json:"failure,omitzero"`
 	Capabilities            playback.ClientCodecCapabilitiesV3 `json:"client_capabilities"`
@@ -424,7 +332,6 @@ func registerPlayback(reg *Registry) {
 		opStopPlayback:             "Stop the session with a client-minted stop id and an optional final sample. Every later stop for the session replays the stored receipt.",
 		opReplanPlayback:           "Replan the session after a route failure, a seek, or a track, quality or output change. The reply is a whole replacement plan.",
 		opReportPlaybackRouteEvent: "Record one playback route diagnostic for an attempt this profile owns. Never retried automatically; a 429 means drop the event.",
-		opGetPlaybackInventory:     "Retrieve the live audio and subtitle track inventory for an active playback session without restarting playback.",
 	}
 	op := func(method, path, id string) Operation {
 		operation := Operation{Operation: humaOp(method, Prefix+"/playback"+path, id, "playback", summaries[id]), Class: ClassProfileScoped, ServiceBacked: true}
@@ -435,7 +342,7 @@ func registerPlayback(reg *Registry) {
 		switch id {
 		case opStartPlayback:
 			operation.DefaultStatus = http.StatusCreated
-		case opReplanPlayback, opGetPlaybackInventory:
+		case opReplanPlayback:
 			operation.Errors = append(operation.Errors, http.StatusNotFound)
 		case opReportPlaybackRouteEvent:
 			operation.RetrySafety = RetrySafetyNonRetryable
@@ -444,7 +351,7 @@ func registerPlayback(reg *Registry) {
 		}
 		return operation
 	}
-	Register(reg, op(http.MethodGet, "/capabilities", opGetPlaybackCapabilities), func(ctx context.Context, _ *CapabilityInput) (*PlaybackCapabilitiesOutput, error) {
+	Register(reg, withOrigins(op(http.MethodGet, "/capabilities", opGetPlaybackCapabilities), grantedCapability), func(ctx context.Context, _ *CapabilityInput) (*PlaybackCapabilitiesOutput, error) {
 		userID, profileID, p := viewerIdentity(ctx)
 		if p != nil {
 			return nil, p
@@ -457,10 +364,6 @@ func registerPlayback(reg *Registry) {
 			return nil, playbackProblem(err)
 		}
 		body := PlaybackCapabilities{InstallationID: ID(view.InstallationID), Capability: Capability{State: view.State, Allowed: new(view.Allowed)}, ProtocolVersions: append([]int{}, view.ProtocolVersions...), Features: append([]string{}, view.Features...), Deliveries: append([]playback.DeliveryV3{}, view.Deliveries...)}
-		if svc := reg.deps.CatalogVersionsCheck; svc != nil {
-			body.VersionChecks = true
-			_, body.VersionPreprobe = svc.(catalogVersionsInventory)
-		}
 		if playback.HasFeatureV3(view.Features, playback.FeatureConnectionSpeedV1) {
 			if r := requestFrom(ctx); r != nil {
 				body.BandwidthProbeURL = reg.bandwidthProbeBaseURL(r) + Prefix + "/playback/bandwidth-probe?media_path=true"
@@ -473,25 +376,25 @@ func registerPlayback(reg *Registry) {
 		}
 		return &PlaybackCapabilitiesOutput{CacheControl: playbackCacheControl, Body: body}, nil
 	})
-	Register(reg, op(http.MethodPost, "/start", opStartPlayback), func(ctx context.Context, in *PlaybackStartInput) (*PlaybackStartOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/start", opStartPlayback), grantedPlayback), func(ctx context.Context, in *PlaybackStartInput) (*PlaybackStartOutput, error) {
 		if in.Body.BandwidthEstimateSource != "" && in.Body.BandwidthEstimateKbps == nil {
 			return nil, NewProblem(TypeMalformedRequest, "bandwidth_estimate_source requires bandwidth_estimate_kbps")
 		}
 		caller, p := reg.playbackCaller(ctx, in.PlaybackRequestHeaders, in.Body.InstallationID)
 		if p != nil {
-			slog.WarnContext(ctx, "playback start rejected", "phase", "caller", "error", p.Title)
 			return nil, p
 		}
 		fileID, p := in.Body.FileID.positive("body.file_id")
 		if p != nil {
-			slog.WarnContext(ctx, "playback start rejected", "phase", "file_id", "error", "invalid file_id")
 			return nil, p
 		}
 		if string(in.Body.ProfileID) != caller.ProfileID {
-			slog.WarnContext(ctx, "playback start rejected", "phase", "profile", "error", "profile mismatch")
 			return nil, validationProblem("body.profile_id", "invalid", "Profile must match the authenticated viewer.")
 		}
 		request := in.Body.domain(fileID)
+		if grantedAppSession(claimsFrom(ctx)) {
+			request.ClientPlaybackContext = withDeclaredVersionsOnly(request.ClientPlaybackContext)
+		}
 		validationData, err := json.Marshal(request)
 		if err != nil {
 			return nil, validationProblem("body", "invalid", "Invalid playback request.")
@@ -501,7 +404,6 @@ func registerPlayback(reg *Registry) {
 			return nil, validationProblem("body", "invalid", "Invalid playback request.")
 		}
 		if _, err := validationRequest.NormalizeAndValidate(); err != nil {
-			slog.WarnContext(ctx, "playback start rejected", "phase", "validation", "error", err.Error())
 			return nil, validationProblem("body", "invalid", err.Error())
 		}
 		caller.DeclaredDevice = handlers.NewDeviceMetadata(in.SiloDeviceID, in.SiloDeviceName, in.SiloDevicePlatform)
@@ -511,7 +413,7 @@ func registerPlayback(reg *Registry) {
 		}
 		return &PlaybackStartOutput{Body: playbackDecision(response)}, nil
 	})
-	Register(reg, op(http.MethodPost, "/{session_id}/progress", opUpdatePlaybackProgress), func(ctx context.Context, in *PlaybackProgressInput) (*PlaybackMutationOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/{session_id}/progress", opUpdatePlaybackProgress), grantedOwnStream), func(ctx context.Context, in *PlaybackProgressInput) (*PlaybackMutationOutput, error) {
 		caller, p := reg.playbackCaller(ctx, in.PlaybackRequestHeaders, in.Body.InstallationID)
 		if p != nil {
 			return nil, p
@@ -521,8 +423,7 @@ func registerPlayback(reg *Registry) {
 	})
 	registerPlaybackReplan(reg, op)
 	registerPlaybackRouteEvents(reg, op)
-	registerPlaybackInventory(reg, op)
-	Register(reg, op(http.MethodDelete, "/{session_id}", opStopPlayback), func(ctx context.Context, in *PlaybackStopInput) (*PlaybackMutationOutput, error) {
+	Register(reg, withOrigins(op(http.MethodDelete, "/{session_id}", opStopPlayback), grantedOwnStream), func(ctx context.Context, in *PlaybackStopInput) (*PlaybackMutationOutput, error) {
 		caller, p := reg.playbackCaller(ctx, in.PlaybackRequestHeaders, in.Body.InstallationID)
 		if p != nil {
 			return nil, p
@@ -538,7 +439,7 @@ func registerPlayback(reg *Registry) {
 	})
 }
 func registerPlaybackReplan(reg *Registry, op func(method, path, id string) Operation) {
-	Register(reg, op(http.MethodPost, "/{session_id}/replan", opReplanPlayback), func(ctx context.Context, in *PlaybackReplanInput) (*PlaybackReplanOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/{session_id}/replan", opReplanPlayback), grantedOwnStream), func(ctx context.Context, in *PlaybackReplanInput) (*PlaybackReplanOutput, error) {
 		if in.Body.BandwidthEstimateSource != "" && in.Body.BandwidthEstimateKbps == nil {
 			return nil, NewProblem(TypeMalformedRequest, "bandwidth_estimate_source requires bandwidth_estimate_kbps")
 		}
@@ -564,10 +465,10 @@ func registerPlaybackReplan(reg *Registry, op func(method, path, id string) Oper
 	})
 }
 func (in PlaybackReplanBody) domain() playback.ReplanRequestV3 {
-	return playback.ReplanRequestV3{ProtocolVersion: in.ProtocolVersion, ClientFeatures: in.ClientFeatures, Operation: in.Operation, PlaybackAttemptID: in.PlaybackAttemptID, ReplanRequestID: in.ReplanRequestID, FailedPlanID: in.FailedPlanID, PlanAttemptID: in.PlanAttemptID, PlanAttemptKey: in.PlanAttemptKey, AttemptedPlanKeys: in.AttemptedPlanKeys, LocalMutations: in.LocalMutations, AttemptCount: in.AttemptCount, QualityPreference: in.QualityPreference, PositionSeconds: in.PositionSeconds, Metered: in.Metered, AutoFallback: in.AutoFallback, BandwidthEstimateKbps: in.BandwidthEstimateKbps, BandwidthEstimateSource: in.BandwidthEstimateSource, ObservedThroughputKbps: in.ObservedThroughputKbps, LearnedLimit: in.LearnedLimit, AnswersPlanInvalidation: in.AnswersPlanInvalidation, BandwidthCapKbps: in.BandwidthCapKbps, SelectedTracks: in.SelectedTracks, Failure: in.Failure, Capabilities: in.Capabilities, ClientPlaybackContext: in.ClientPlaybackContext}
+	return playback.ReplanRequestV3{ProtocolVersion: in.ProtocolVersion, ClientFeatures: in.ClientFeatures, Operation: in.Operation, PlaybackAttemptID: in.PlaybackAttemptID, ReplanRequestID: in.ReplanRequestID, FailedPlanID: in.FailedPlanID, PlanAttemptID: in.PlanAttemptID, PlanAttemptKey: in.PlanAttemptKey, AttemptedPlanKeys: in.AttemptedPlanKeys, LocalMutations: in.LocalMutations, AttemptCount: in.AttemptCount, QualityPreference: in.QualityPreference, PositionSeconds: in.PositionSeconds, Metered: in.Metered, BandwidthEstimateKbps: in.BandwidthEstimateKbps, BandwidthEstimateSource: in.BandwidthEstimateSource, ObservedThroughputKbps: in.ObservedThroughputKbps, LearnedLimit: in.LearnedLimit, BandwidthCapKbps: in.BandwidthCapKbps, MediaTransport: in.MediaTransport, SelectedTracks: in.SelectedTracks, Failure: in.Failure, Capabilities: in.Capabilities, ClientPlaybackContext: in.ClientPlaybackContext}
 }
 func registerPlaybackRouteEvents(reg *Registry, op func(method, path, id string) Operation) {
-	Register(reg, op(http.MethodPost, "/route-events", opReportPlaybackRouteEvent), func(ctx context.Context, in *PlaybackRouteEventInput) (*PlaybackRouteEventOutput, error) {
+	Register(reg, withOrigins(op(http.MethodPost, "/route-events", opReportPlaybackRouteEvent), grantedOwnRouteEvent), func(ctx context.Context, in *PlaybackRouteEventInput) (*PlaybackRouteEventOutput, error) {
 		caller, p := reg.playbackCaller(ctx, in.PlaybackRequestHeaders, in.Body.InstallationID)
 		if p != nil {
 			return nil, p
@@ -583,60 +484,6 @@ func registerPlaybackRouteEvents(reg *Registry, op func(method, path, id string)
 		return &PlaybackRouteEventOutput{Status: http.StatusAccepted, Body: PlaybackRouteEventReceipt{EventID: b.EventID, Outcome: adminHistoryAccepted}}, nil
 	})
 }
-
-type PlaybackInventoryInput struct {
-	SessionID   ID     `path:"session_id" minLength:"1" doc:"Playback session identifier"`
-	IfNoneMatch string `header:"If-None-Match" doc:"Entity tag of the client's current cached inventory"`
-}
-
-type PlaybackInventoryOutput struct {
-	CacheControl string `header:"Cache-Control"`
-	ETag         string `header:"ETag"`
-	Status       int
-	Body         playback.PlaybackInventoryV3
-}
-
-func registerPlaybackInventory(reg *Registry, op func(method, path, id string) Operation) {
-	operation := op(http.MethodGet, "/{session_id}/inventory", opGetPlaybackInventory)
-	operation.Errors = append(operation.Errors, http.StatusNotFound)
-	Register(reg, operation, func(ctx context.Context, in *PlaybackInventoryInput) (*PlaybackInventoryOutput, error) {
-		if reg.deps.Playback == nil {
-			return nil, NewProblem(TypeCapabilityNotConfigured, "Playback is not configured.")
-		}
-		userID, profileID, p := viewerIdentity(ctx)
-		if p != nil {
-			return nil, p
-		}
-		caller := handlers.PlaybackCaller{
-			UserID:     userID,
-			ProfileID:  profileID,
-			RemoteAddr: clientip.FromContext(ctx),
-		}
-		inv, err := reg.deps.Playback.GetPlaybackInventoryV2(ctx, caller, string(in.SessionID))
-		if err != nil {
-			return nil, playbackProblem(err)
-		}
-		for i := range inv.SubtitleInventory {
-			inv.SubtitleInventory[i].URL = playbackV2MediaURL(inv.SubtitleInventory[i].URL)
-			inv.SubtitleInventory[i].FontBundleURL = playbackV2MediaURL(inv.SubtitleInventory[i].FontBundleURL)
-		}
-		etag := fmt.Sprintf("%q", inv.InventoryRevision)
-		if in.IfNoneMatch != "" && (in.IfNoneMatch == etag || in.IfNoneMatch == inv.InventoryRevision || in.IfNoneMatch == "*") {
-			return &PlaybackInventoryOutput{
-				Status:       http.StatusNotModified,
-				CacheControl: cacheControlPrivateNoCache,
-				ETag:         etag,
-			}, nil
-		}
-		return &PlaybackInventoryOutput{
-			Status:       http.StatusOK,
-			CacheControl: cacheControlPrivateNoCache,
-			ETag:         etag,
-			Body:         inv,
-		}, nil
-	})
-}
-
 func playbackUUID(raw string) bool {
 	id, err := uuid.Parse(raw)
 	return err == nil && id != uuid.Nil && id.String() == raw
@@ -653,7 +500,9 @@ func (reg *Registry) playbackCaller(ctx context.Context, headers PlaybackRequest
 		return handlers.PlaybackCaller{}, validationProblem("body.installation_id", "invalid", "Expected the installation identifier from capabilities.")
 	}
 	client := headers.clientInfo()
-	return handlers.PlaybackCaller{UserID: userID, ProfileID: profileID, InstallationID: string(installation), DeviceID: headers.DeviceID, ConnectionDeviceID: headers.SiloDeviceID, UserAgent: headers.UserAgent, ClientName: client.Name, ClientVersion: client.Version, ClientBuild: client.Build, ClientChannel: client.Channel, DeviceName: headers.ClientModel, Platform: headers.ClientPlatform, RemoteAddr: clientip.FromContext(ctx)}, nil
+	caller := handlers.PlaybackCaller{UserID: userID, ProfileID: profileID, InstallationID: string(installation), DeviceID: headers.DeviceID, ConnectionDeviceID: headers.SiloDeviceID, UserAgent: headers.UserAgent, ClientName: client.Name, ClientVersion: client.Version, ClientBuild: client.Build, ClientChannel: client.Channel, DeviceName: headers.ClientModel, Platform: headers.ClientPlatform, RemoteAddr: clientip.FromContext(ctx)}
+	caller.LoginSessionID, caller.MayReachOtherDevices = reg.otherDevicesRule(ctx)
+	return caller, nil
 }
 
 // playbackProblem maps a service error onto the shared problem catalog: the
@@ -664,7 +513,11 @@ func playbackProblem(err error) *Problem {
 	if !ok {
 		return NewProblem(TypeDependencyUnavailable, "Playback is temporarily unavailable.")
 	}
-	problem := NewProblem(playbackProblemType(operation.Status, operation.Code), operation.Message)
+	kind := playbackProblemType(operation.Status, operation.Code)
+	problem := NewProblem(kind, operation.Message)
+	if operation.Reason != "" && kind == TypePlaybackSessionEnded {
+		problem = problem.WithReason(operation.Reason)
+	}
 	if operation.RetryAfter > 0 {
 		problem = problem.WithRetryAfter(operation.RetryAfter)
 	}
@@ -695,33 +548,8 @@ func playbackMutation(view handlers.PlaybackMutationView, err error) (*PlaybackM
 	}
 	return &PlaybackMutationOutput{Body: body}, nil
 }
-
-// domain projects the v2 body onto the planner's start request. Every declared
-// field belongs here: the frozen /api/v1 bridge unmarshals the same body
-// straight into the domain type, so a field that survives on v1 but is dropped
-// here makes one surface silently behave differently from the other. Dropping
-// file_selection alone turned every explicit version pick on /api/v2 into auto,
-// which re-arms cross-version substitution, decode rotation and the
-// known-failed-candidate retry.
 func (in PlaybackStartBody) domain(fileID int) playback.StartRequestV3 {
-	return playback.StartRequestV3{
-		ProtocolVersion: in.ProtocolVersion, ClientFeatures: in.ClientFeatures, FileID: fileID,
-		ProfileID: string(in.ProfileID), PlaybackAttemptID: in.PlaybackAttemptID,
-		PreviousPlaybackAttemptID: in.PreviousPlaybackAttemptID,
-		QualityPreference:         in.QualityPreference, AllowAlternateVersions: in.AllowAlternateVersions,
-		SubtitleFidelityPreference: in.SubtitleFidelityPreference, StartPosition: in.StartPosition,
-		ProgressPersistence: in.ProgressPersistence,
-		AudioTrackID:        in.AudioTrackID, AudioTrackIndex: in.AudioTrackIndex,
-		CarriedAudioTrackID: in.CarriedAudioTrackID,
-		SubtitleTrackID:     in.SubtitleTrackID, SubtitleTrackIndex: in.SubtitleTrackIndex,
-		FileSelection: in.FileSelection, ForceRelink: in.ForceRelink,
-		OfferedVirtualURI:     in.OfferedVirtualURI,
-		Metered:               in.Metered,
-		BandwidthEstimateKbps: in.BandwidthEstimateKbps, BandwidthEstimateSource: in.BandwidthEstimateSource,
-		ObservedThroughputKbps: in.ObservedThroughputKbps, LearnedLimit: in.LearnedLimit,
-		BandwidthCapKbps: in.BandwidthCapKbps, Capabilities: in.Capabilities,
-		ClientPlaybackContext: in.ClientPlaybackContext,
-	}
+	return playback.StartRequestV3{WatchPartyPreparation: (*playback.WatchPartyPreparationV3)(in.WatchPartyPreparation), ProtocolVersion: in.ProtocolVersion, ClientFeatures: in.ClientFeatures, FileID: fileID, ProfileID: string(in.ProfileID), PlaybackAttemptID: in.PlaybackAttemptID, QualityPreference: in.QualityPreference, AllowAlternateVersions: in.AllowAlternateVersions, SubtitleFidelityPreference: in.SubtitleFidelityPreference, StartPosition: in.StartPosition, ProgressPersistence: in.ProgressPersistence, AudioTrackID: in.AudioTrackID, AudioTrackIndex: in.AudioTrackIndex, SubtitleTrackID: in.SubtitleTrackID, SubtitleTrackIndex: in.SubtitleTrackIndex, Metered: in.Metered, BandwidthEstimateKbps: in.BandwidthEstimateKbps, BandwidthEstimateSource: in.BandwidthEstimateSource, ObservedThroughputKbps: in.ObservedThroughputKbps, LearnedLimit: in.LearnedLimit, BandwidthCapKbps: in.BandwidthCapKbps, MediaTransport: in.MediaTransport, Capabilities: in.Capabilities, ClientPlaybackContext: in.ClientPlaybackContext}
 }
 func playbackDecision(in playback.DecisionResponseV3) PlaybackDecision {
 	out := PlaybackDecision{ProtocolVersion: in.ProtocolVersion, ServerFeatures: in.ServerFeatures, Outcome: in.Outcome, SessionID: in.SessionID, Terminal: in.Terminal}
@@ -729,9 +557,18 @@ func playbackDecision(in playback.DecisionResponseV3) PlaybackDecision {
 		p := in.PlaybackPlan
 		stream := p.Stream
 		stream.URL = playbackV2MediaURL(stream.URL)
-		out.PlaybackPlan = &PlaybackPlan{ProtocolVersion: p.ProtocolVersion, PlanID: p.PlanID, PlanAttemptKey: p.PlanAttemptKey, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt, Delivery: p.Delivery, Stream: stream, Timeline: p.Timeline, SelectedTracks: p.SelectedTracks, EffectiveRecipe: p.EffectiveRecipe, BandwidthLimit: playbackBandwidthLimit(p.BandwidthLimit), Claims: p.Claims, Subtitle: playbackV2Subtitle(p.Subtitle), AudioTracks: p.AudioTracks, Transformations: p.Transformations, AppliedQuirks: p.AppliedQuirks, RuntimeCorrections: p.RuntimeCorrections, AvailableQualities: playbackQualities(p.AvailableQualities), DegradationWarnings: p.DegradationWarnings, DecisionReason: p.DecisionReason, RequestedMediaFileID: ID(strconv.Itoa(p.RequestedMediaFileID)), EffectiveMediaFileID: ID(strconv.Itoa(p.EffectiveMediaFileID)), SubstitutedFromFileID: playbackV2FileID(p.SubstitutedFromFileID), SubstitutionReason: p.SubstitutionReason, EffectiveVirtualURI: p.EffectiveVirtualURI, DeliveryChange: playbackV2DeliveryChange(p.DeliveryChange), VirtualSourceRevision: p.VirtualSourceRevision, TracksPending: p.TracksPending, AudioSelectionPending: p.AudioSelectionPending, InventoryURL: playbackV2InventoryURL(p.InventoryURL), Source: playbackSource(p.Source), SubtitleFidelityPolicy: p.SubtitleFidelityPolicy, ActiveQuality: p.ActiveQuality}
+		out.PlaybackPlan = &PlaybackPlan{ProtocolVersion: p.ProtocolVersion, PlanID: p.PlanID, PlanAttemptKey: p.PlanAttemptKey, SessionID: p.SessionID, ExpiresAt: p.ExpiresAt, Delivery: p.Delivery, Stream: stream, Timeline: p.Timeline, SelectedTracks: p.SelectedTracks, EffectiveRecipe: p.EffectiveRecipe, BandwidthLimit: playbackBandwidthLimit(p.BandwidthLimit), Claims: p.Claims, Subtitle: playbackV2Subtitle(p.Subtitle), Transformations: p.Transformations, AppliedQuirks: p.AppliedQuirks, RuntimeCorrections: p.RuntimeCorrections, AvailableQualities: playbackQualities(p.AvailableQualities), DegradationWarnings: p.DegradationWarnings, DecisionReason: p.DecisionReason, RequestedMediaFileID: ID(strconv.Itoa(p.RequestedMediaFileID)), EffectiveMediaFileID: ID(strconv.Itoa(p.EffectiveMediaFileID)), Source: playbackSource(p.Source), SubtitleFidelityPolicy: p.SubtitleFidelityPolicy, ActiveQuality: p.ActiveQuality, MediaTransport: playbackMediaTransport(p.MediaTransport)}
 	}
 	return out
+}
+
+// playbackMediaTransport is the transport a plan publishes: a plan that
+// carries none is regular.
+func playbackMediaTransport(transport string) string {
+	if transport == "" {
+		return playback.MediaTransportRegularV3
+	}
+	return transport
 }
 
 // playbackQualities drops the source entry from the v2 menu: auto already
@@ -743,35 +580,6 @@ func playbackQualities(in []playback.AvailableQualityV3) []playback.AvailableQua
 		return quality.Label == playback.QualityOriginalV3
 	})
 }
-
-// playbackV2FileID renders a catalog row id as an opaque ID, or "" when there
-// is no row. The substitution fields use it so an unsubstituted plan omits them
-// entirely instead of publishing "0".
-func playbackV2FileID(id int) ID {
-	if id <= 0 {
-		return ""
-	}
-	return IDFromInt(int64(id))
-}
-
-// playbackV2DeliveryChange projects the domain route-change marker into the
-// apiv2-owned DTO. It returns nil for an absent marker so the field stays
-// omitted on the wire, and carries every field through unchanged so the two
-// shapes cannot drift.
-func playbackV2DeliveryChange(in *playback.DeliveryChangeV3) *DeliveryChange {
-	if in == nil {
-		return nil
-	}
-	return &DeliveryChange{
-		PreviousDelivery:   in.PreviousDelivery,
-		Delivery:           in.Delivery,
-		PreviousPlayMethod: in.PreviousPlayMethod,
-		PlayMethod:         in.PlayMethod,
-		DeliveryChanged:    in.DeliveryChanged,
-		PlayMethodChanged:  in.PlayMethodChanged,
-	}
-}
-
 func playbackSource(in playback.SourceDescriptorV3) PlaybackSource {
 	return PlaybackSource{MediaFileID: ID(strconv.Itoa(in.MediaFileID)), DurationSeconds: in.DurationSeconds, Container: in.Container, VideoCodec: in.VideoCodec, VideoProfile: in.VideoProfile, VideoLevel: in.VideoLevel, BitDepth: in.BitDepth, ColorRange: in.ColorRange, Width: in.Width, Height: in.Height, FrameRate: in.FrameRate, BitrateKbps: in.BitrateKbps, DynamicRange: in.DynamicRange, HDR10Plus: in.HDR10Plus, DVProfile: in.DVProfile, DVLevel: in.DVLevel, DVBLCompatID: in.DVBLCompatID, DVBaseLayerProven: in.DVBaseLayerProven, DVEnhancementLayer: in.DVEnhancementLayer, AudioCodec: in.AudioCodec, AudioChannels: in.AudioChannels, AudioLayout: in.AudioLayout, VideoCopyUnsafe: in.VideoCopyUnsafe}
 }
@@ -784,18 +592,6 @@ func playbackV2MediaURL(raw string) string {
 		return Prefix + raw
 	}
 	if strings.HasPrefix(raw, "/api/v1/stream/") || strings.HasPrefix(raw, "/api/v1/playback/transcode/") {
-		return Prefix + strings.TrimPrefix(raw, "/api/v1")
-	}
-	return raw
-}
-
-// playbackV2InventoryURL projects the plan's inventory URL into the v2
-// namespace. The handler already builds it as an /api/v2 path, so this is
-// idempotent there; the helper also normalizes a v1-prefixed value so the
-// field cannot leak a frozen-surface path. Any other value (empty, absolute) is
-// returned unchanged.
-func playbackV2InventoryURL(raw string) string {
-	if strings.HasPrefix(raw, "/api/v1/playback/") {
 		return Prefix + strings.TrimPrefix(raw, "/api/v1")
 	}
 	return raw
@@ -844,4 +640,20 @@ func (reg *Registry) bandwidthProbeBaseURL(r *http.Request) string {
 		return base
 	}
 	return handlers.RequestBaseURL(r)
+}
+
+// withDeclaredVersionsOnly drops the body's app version and build when one
+// does not look like a version (playback.LooksLikeClientVersion), and its app
+// channel when it is not a known channel (playback.IsKnownClientChannel). The
+// start falls back to them when the headers carry none, and the label beside
+// a client name shows them, so for a session another app's key opened
+// (recorded as playback.GrantedAppClientName) they could otherwise carry a
+// client name into it. The origin gate does the same to the headers.
+func withDeclaredVersionsOnly(c playback.ClientPlaybackContextV3) playback.ClientPlaybackContextV3 {
+	for v, keeps := range map[*string]func(string) bool{&c.AppVersion: playback.LooksLikeClientVersion, &c.AppBuild: playback.LooksLikeClientVersion, &c.AppChannel: playback.IsKnownClientChannel} {
+		if !keeps(strings.TrimSpace(*v)) {
+			*v = ""
+		}
+	}
+	return c
 }

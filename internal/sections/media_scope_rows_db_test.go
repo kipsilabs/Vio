@@ -151,6 +151,123 @@ func TestEpisodeScopeRowReadsPastOneCursorPagePostgres(t *testing.T) {
 	}
 }
 
+// A custom filter row whose query sorts by a rating the administrator hides
+// lists the titles its own sort and limit select, newest first, on the row
+// and on its See All page alike. The row's size is below the query's limit, so
+// a row that took its members from its size would show the top title by the
+// hidden score instead of the first card of See All.
+func TestCustomRowHiddenRatingSortMatchesSeeAllPostgres(t *testing.T) {
+	pool, prefix := mediaScopeTestPool(t)
+	ctx := context.Background()
+	library := seedScopeLibrary(t, pool, prefix, "movies")
+	x, y, _ := seedHiddenRatingTitles(t, pool, prefix, library)
+
+	config := json.RawMessage(`{"media_scope":"movie","sort":{"field":"rating_rt_critic","order":"desc"},"limit":2}`)
+	section := ResolvedSection{ID: "hidden-rating", SectionType: SectionCustomFilter, Title: "Row", ItemLimit: 1, Config: config}
+	row, err := NewFetcher(pool).FetchOne(ctx, section, &library, nil, 0, "", catalog.AccessFilter{})
+	if err != nil {
+		t.Fatalf("FetchOne: %v", err)
+	}
+	if got := contentIDs(row.Items); !slices.Equal(got, []string{y}) {
+		t.Errorf("row = %v, want the first card of See All %v", got, []string{y})
+	}
+	// The row holds one card of the two titles its query selects, so it reports
+	// one more than it lists.
+	if row.TotalCount != 2 {
+		t.Errorf("row total = %d, want 2", row.TotalCount)
+	}
+
+	resolver := catalog.NewCatalogResolver(catalog.NewBrowseRepository(pool), catalog.NewItemRepository(pool)).
+		WithSectionResolver(seeAllSection{sectionType: SectionCustomFilter, config: config})
+	page, err := resolver.Resolve(ctx, catalog.CatalogRequest{
+		Source: catalog.CatalogSourceSection, Scope: "library", LibraryID: library, SectionID: "hidden-rating", Limit: 100, CursorPaging: true,
+	}, catalog.AccessFilter{})
+	if err != nil {
+		t.Fatalf("resolve See All: %v", err)
+	}
+	if got := contentIDs(page.Items); !slices.Equal(got, []string{y, x}) {
+		t.Errorf("See All = %v, want %v", got, []string{y, x})
+	}
+	if page.Total != 2 {
+		t.Errorf("See All total = %d, want 2", page.Total)
+	}
+}
+
+// A custom filter row with a query limit and a hidden rating sort lists its
+// titles by the date each entered the row's library, as a row with no sort
+// does, even when the catalog dates them the other way round. The titles are
+// imported ones: X is older in the library and newer in the catalog.
+func TestCustomRowHiddenRatingSortKeepsLibraryDateAddedPostgres(t *testing.T) {
+	pool, prefix := mediaScopeTestPool(t)
+	ctx := context.Background()
+	library := seedScopeLibrary(t, pool, prefix, "movies")
+	x, y, _ := seedHiddenRatingTitles(t, pool, prefix, library)
+	// The library dates are X 2024-01-01 and Y 2024-02-01; the catalog dates
+	// reverse them.
+	exec := seedExec(t, pool)
+	exec(`UPDATE media_items
+		SET created_at = CASE WHEN content_id = $1 THEN '2024-04-01'::timestamptz ELSE '2024-01-01'::timestamptz END
+		WHERE content_id IN ($1, $2)`, x, y)
+
+	config := json.RawMessage(`{"media_scope":"movie","sort":{"field":"rating_rt_critic","order":"desc"},"limit":2}`)
+	section := ResolvedSection{ID: "hidden-rating", SectionType: SectionCustomFilter, Title: "Row", ItemLimit: 1, Config: config}
+	row, err := NewFetcher(pool).FetchOne(ctx, section, &library, nil, 0, "", catalog.AccessFilter{})
+	if err != nil {
+		t.Fatalf("FetchOne: %v", err)
+	}
+	if got := contentIDs(row.Items); !slices.Equal(got, []string{y}) {
+		t.Errorf("row = %v, want the library's newest title %v", got, []string{y})
+	}
+	if row.TotalCount != 2 {
+		t.Errorf("row total = %d, want 2", row.TotalCount)
+	}
+
+	resolver := catalog.NewCatalogResolver(catalog.NewBrowseRepository(pool), catalog.NewItemRepository(pool)).
+		WithSectionResolver(seeAllSection{sectionType: SectionCustomFilter, config: config})
+	page, err := resolver.Resolve(ctx, catalog.CatalogRequest{
+		Source: catalog.CatalogSourceSection, Scope: "library", LibraryID: library, SectionID: "hidden-rating", Limit: 100, CursorPaging: true,
+	}, catalog.AccessFilter{})
+	if err != nil {
+		t.Fatalf("resolve See All: %v", err)
+	}
+	if got := contentIDs(page.Items); !slices.Equal(got, []string{y, x}) {
+		t.Errorf("See All = %v, want library date-added order %v", got, []string{y, x})
+	}
+	if page.Total != 2 {
+		t.Errorf("See All total = %d, want 2", page.Total)
+	}
+}
+
+// A watched-state row with a query limit and a hidden rating sort selects its
+// titles through a membership subquery on PostgreSQL viewer state. Its See All
+// page refuses a user store whose viewer state is elsewhere, as a direct
+// personalized query does, rather than reading unrelated PostgreSQL rows.
+func TestCustomRowHiddenRatingSortRefusesStoreWithoutCatalogSQLPostgres(t *testing.T) {
+	pool, prefix := mediaScopeTestPool(t)
+	library := seedScopeLibrary(t, pool, prefix, "movies")
+	seedHiddenRatingTitles(t, pool, prefix, library)
+
+	config := json.RawMessage(`{"media_scope":"movie","groups":[{"match":"all","rules":[{"field":"watched","op":"is","value":false}]}],"sort":{"field":"rating_rt_critic","order":"desc"},"limit":2}`)
+	resolver := catalog.NewCatalogResolver(catalog.NewBrowseRepository(pool), catalog.NewItemRepository(pool)).
+		WithUserStoreProvider(storeWithoutCatalogSQL{}).
+		WithSectionResolver(seeAllSection{sectionType: SectionCustomFilter, config: config})
+	_, err := resolver.Resolve(context.Background(), catalog.CatalogRequest{
+		Source: catalog.CatalogSourceSection, Scope: "library", LibraryID: library, SectionID: "hidden-rating", Limit: 100, CursorPaging: true,
+	}, catalog.AccessFilter{UserID: 1, ProfileID: "scope"})
+	if !errors.Is(err, catalog.ErrCatalogStorageUnsupported) {
+		t.Fatalf("resolve See All = %v, want %v", err, catalog.ErrCatalogStorageUnsupported)
+	}
+}
+
+// storeWithoutCatalogSQL is a user store provider whose viewer state is not in
+// PostgreSQL, as the SQLite store's is not.
+type storeWithoutCatalogSQL struct{}
+
+func (storeWithoutCatalogSQL) ForUser(context.Context, int) (userstore.UserStore, error) {
+	return struct{ userstore.UserStore }{}, nil
+}
+func (storeWithoutCatalogSQL) Close() error { return nil }
+
 const scopeMembershipSQL = `INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at) VALUES ($1, $2, NOW())`
 
 // mediaScopeTestPool connects to the test database and returns a unique
@@ -232,53 +349,4 @@ func sortedContentIDs(items []*models.MediaItem) []string {
 	ids := contentIDs(items)
 	slices.Sort(ids)
 	return ids
-}
-
-// A watched-state row with a query limit and a hidden rating sort selects its
-// titles through a membership subquery on PostgreSQL viewer state. Its See All
-// page refuses a user store whose viewer state is elsewhere, as a direct
-// personalized query does, rather than reading unrelated PostgreSQL rows.
-func TestCustomRowHiddenRatingSortRefusesStoreWithoutCatalogSQLPostgres(t *testing.T) {
-	pool, prefix := mediaScopeTestPool(t)
-	library := seedScopeLibrary(t, pool, prefix, "movies")
-	seedHiddenRatingTitles(t, pool, prefix, library)
-
-	config := json.RawMessage(`{"media_scope":"movie","groups":[{"match":"all","rules":[{"field":"watched","op":"is","value":false}]}],"sort":{"field":"rating_rt_critic","order":"desc"},"limit":2}`)
-	resolver := catalog.NewCatalogResolver(catalog.NewBrowseRepository(pool), catalog.NewItemRepository(pool)).
-		WithUserStoreProvider(storeWithoutCatalogSQL{}).
-		WithSectionResolver(seeAllSection{sectionType: SectionCustomFilter, config: config})
-	_, err := resolver.Resolve(context.Background(), catalog.CatalogRequest{
-		Source: catalog.CatalogSourceSection, Scope: "library", LibraryID: library, SectionID: "hidden-rating", Limit: 100, CursorPaging: true,
-	}, catalog.AccessFilter{UserID: 1, ProfileID: "scope"})
-	if !errors.Is(err, catalog.ErrCatalogStorageUnsupported) {
-		t.Fatalf("resolve See All = %v, want %v", err, catalog.ErrCatalogStorageUnsupported)
-	}
-}
-
-type storeWithoutCatalogSQL struct{}
-
-func (storeWithoutCatalogSQL) ForUser(context.Context, int) (userstore.UserStore, error) {
-	return struct{ userstore.UserStore }{}, nil
-}
-
-func (storeWithoutCatalogSQL) Close() error { return nil }
-
-// seedHiddenRatingTitles seeds three movies for a hidden rating sort: critic
-// order is X, Y, Z; newest first is Z, Y, X.
-func seedHiddenRatingTitles(t *testing.T, pool *pgxpool.Pool, prefix string, library int) (x, y, z string) {
-	t.Helper()
-	exec := seedExec(t, pool)
-	for _, title := range []struct {
-		key, release, added string
-		critic              int
-	}{
-		{"x", "2003-06-01", "2024-01-01T00:00:00Z", 90},
-		{"y", "2001-06-01", "2024-02-01T00:00:00Z", 80},
-		{"z", "2002-06-01", "2024-03-01T00:00:00Z", 10},
-	} {
-		exec(`INSERT INTO media_items (content_id, type, title, status, genres, release_date, rating_rt_critic, created_at)
-			VALUES ($1, 'movie', $1, 'released', '{}', $2::date, $3, $4::timestamptz)`, prefix+title.key, title.release, title.critic, title.added)
-		exec(`INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at) VALUES ($1, $2, $3::timestamptz)`, prefix+title.key, library, title.added)
-	}
-	return prefix + "x", prefix + "y", prefix + "z"
 }

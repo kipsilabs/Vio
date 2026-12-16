@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -16,12 +15,13 @@ import (
 	"github.com/Silo-Server/silo-server/internal/collectionutil"
 	"github.com/Silo-Server/silo-server/internal/idgen"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/requestlock"
 )
 
 var ErrLibraryCollectionNotFound = errors.New("library collection not found")
 
 type CreateLibraryCollectionInput struct {
+	// ID is a preassigned id (a restore writes artwork keyed by it before
+	// the collection exists); empty assigns one.
 	ID                  string
 	LibraryID           int
 	LibraryIDs          []int
@@ -47,6 +47,10 @@ type CreateLibraryCollectionInput struct {
 	ManagementSource    string
 	ManagementKey       string
 	SyncSchedule        *string
+	// UniqueTitle refuses, with *LibraryCollectionTitleTakenError, a title
+	// another collection already has in one of this one's libraries. The
+	// admin editor sets it; imports, templates and restores do not.
+	UniqueTitle bool
 }
 
 type UpdateLibraryCollectionInput struct {
@@ -76,6 +80,14 @@ type UpdateLibraryCollectionInput struct {
 	ManagementKey       *string
 	SyncSchedule        *string
 	NextSyncAt          *time.Time
+	// UniqueTitle applies the admin editor's name rule: it refuses, with
+	// *LibraryCollectionTitleTakenError, an update that renames the
+	// collection (beyond case and spaces) to a title another collection has
+	// in one of its libraries, or adds a library where another collection
+	// has its title. Collections that already share a title keep saving
+	// their other fields. The rule reads the collection's locked row, so a
+	// rename or move by another request can't leave it checking stale state.
+	UniqueTitle bool
 }
 
 type ListLibraryCollectionsOptions struct {
@@ -108,44 +120,6 @@ type LibraryCollectionRepository struct {
 func NewLibraryCollectionRepository(pool *pgxpool.Pool) *LibraryCollectionRepository {
 	return &LibraryCollectionRepository{pool: pool}
 }
-
-// HasItem reports whether an item is currently a member of a collection.
-// Admin repair actions use this to remain scoped to the collection that owns
-// the virtual materialization request.
-func (r *LibraryCollectionRepository) HasItem(ctx context.Context, collectionID, itemID string) (bool, error) {
-	if r == nil || r.pool == nil {
-		return false, errors.New("library collection repository is not configured")
-	}
-	var exists bool
-	if err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM library_collection_items
-		              WHERE collection_id=$1 AND media_item_id=$2)`, collectionID, itemID).Scan(&exists); err != nil {
-		return false, fmt.Errorf("check collection item membership: %w", err)
-	}
-	return exists, nil
-}
-
-// TouchCollectionItem updates the updated_at timestamp of a collection membership row.
-// This is used by reconciliation to advance round-robin progress across batches and
-// prevent failing items from starving later eligible items.
-func (r *LibraryCollectionRepository) TouchCollectionItem(ctx context.Context, collectionID, itemID string) error {
-	if r == nil || r.pool == nil {
-		return errors.New("library collection repository is not configured")
-	}
-	_, err := r.pool.Exec(ctx, `
-		UPDATE library_collection_items
-		SET updated_at = NOW()
-		WHERE collection_id = $1 AND media_item_id = $2`, collectionID, itemID)
-	if err != nil {
-		return fmt.Errorf("touch collection item: %w", err)
-	}
-	return nil
-}
-
-// libraryCollectionScopedItemCount is the listing count: members without a
-// library membership row keep their catalog grace window and are not counted.
-const libraryCollectionScopedItemCount = `COALESCE(COUNT(DISTINCT lci.media_item_id) FILTER (WHERE EXISTS (
-	         SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)), 0)`
 
 // libraryCollectionColumns selects one collection per lc row (with its
 // scope_lcl). The member count and library IDs are per-collection subqueries,
@@ -238,147 +212,16 @@ func scanLibraryCollections(rows pgx.Rows) ([]*models.LibraryCollection, error) 
 }
 
 func (r *LibraryCollectionRepository) Create(ctx context.Context, input CreateLibraryCollectionInput) (*models.LibraryCollection, error) {
-	input.LibraryIDs = normalizeCollectionLibraryIDs(input.LibraryID, input.LibraryIDs)
-	if len(input.SourceConfig) == 0 {
-		input.SourceConfig = json.RawMessage(`{}`)
-	}
-	if len(input.QueryDefinition) == 0 {
-		input.QueryDefinition = json.RawMessage(`{}`)
-	}
-	if len(input.SortConfig) == 0 {
-		input.SortConfig = json.RawMessage(`{}`)
-	}
-	if input.Visibility == "" {
-		input.Visibility = LibraryCollectionVisibilityVisible
-	}
-	if input.CollectionType == "" {
-		input.CollectionType = libraryCollectionTypeManual
-	}
-	if input.ManagementMode == "" {
-		input.ManagementMode = "manual"
-	}
-
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning library collection create: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	query := `
-		INSERT INTO library_collections (
-			id, library_id, slug, title, description, collection_type, visibility,
-			sort_order, group_label, featured, poster_url, backdrop_url,
-			poster_thumbhash, backdrop_thumbhash, poster_auto_generated, poster_from_template,
-			source_url, query_definition, sort_config, source_config,
-			management_mode, management_source, management_key,
-			sync_schedule, next_sync_at
-		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
-			$8, '', $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19,
-			$20, $21, $22,
-			$23, $24
-		)
-		RETURNING id`
-
-	// A caller that names the collection ID (a seed, a restore plan) gets
-	// that ID; an editor's create leaves it empty and gets a fresh one.
-	id := strings.TrimSpace(input.ID)
-	if id == "" {
-		var err error
-		id, err = idgen.NextID()
-		if err != nil {
-			return nil, fmt.Errorf("generate id: %w", err)
-		}
-	}
-	legacyLibraryID := input.LibraryID
-	if legacyLibraryID <= 0 && len(input.LibraryIDs) > 0 {
-		legacyLibraryID = input.LibraryIDs[0]
-	}
-
-	if err := tx.QueryRow(
-		ctx,
-		query,
-		id,
-		legacyLibraryID,
-		input.Slug,
-		input.Title,
-		input.Description,
-		input.CollectionType,
-		input.Visibility,
-		input.SortOrder,
-		input.Featured,
-		input.PosterURL,
-		input.BackdropURL,
-		input.PosterThumbhash,
-		input.BackdropThumbhash,
-		input.PosterAutoGenerated,
-		input.PosterFromTemplate,
-		input.SourceURL,
-		input.QueryDefinition,
-		input.SortConfig,
-		input.SourceConfig,
-		input.ManagementMode,
-		input.ManagementSource,
-		input.ManagementKey,
-		input.SyncSchedule,
-		computeNextSyncAt(input.SyncSchedule),
-	).Scan(&id); err != nil {
-		return nil, fmt.Errorf("creating library collection: %w", err)
-	}
-
-	var groupLibraryID *int
-	if input.GroupID != nil {
-		var (
-			libraryID int
-			kind      models.LibraryCollectionGroupKind
-		)
-		if err := tx.QueryRow(ctx, `
-			SELECT library_id, kind
-			FROM library_collection_groups
-			WHERE id = $1
-		`, *input.GroupID).Scan(&libraryID, &kind); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, ErrLibraryCollectionGroupNotFound
-			}
-			return nil, fmt.Errorf("loading collection group: %w", err)
-		}
-		if kind == models.GroupKindUserCollections {
-			return nil, fmt.Errorf("user-collections group cannot accept admin collections")
-		}
-		groupLibraryID = &libraryID
-	}
-
-	if err := lockLibraryCollectionOrderRevisions(ctx, tx, input.LibraryIDs); err != nil {
+	id, err := CreateLibraryCollectionInTx(ctx, tx, input)
+	if err != nil {
 		return nil, err
 	}
-
-	groupMatchedLibrary := input.GroupID == nil
-	for _, libraryID := range input.LibraryIDs {
-		var membershipGroupID *string
-		if groupLibraryID != nil && libraryID == *groupLibraryID {
-			membershipGroupID = input.GroupID
-			groupMatchedLibrary = true
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO library_collection_libraries (collection_id, library_id, group_id, sort_order)
-			SELECT $1, $2, $3,
-			       COALESCE((
-			           SELECT MAX(sort_order) + 1
-			           FROM library_collection_libraries
-			           WHERE library_id = $2
-			             AND group_id IS NOT DISTINCT FROM $3
-			       ), 0)
-			ON CONFLICT (collection_id, library_id) DO NOTHING
-		`, id, libraryID, membershipGroupID); err != nil {
-			return nil, fmt.Errorf("creating collection library scope: %w", err)
-		}
-	}
-	if !groupMatchedLibrary {
-		return nil, fmt.Errorf("collection group library is not included in collection scope")
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("committing library collection create: %w", err)
 	}
@@ -425,16 +268,12 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 			$16, $17, $18, $19,
 			$20, $21, $22,
 			$23, $24
-		)
-		RETURNING id`
+		)`
 
-	// A restore plan names the collection ID it will lock and report on;
-	// an editor's create leaves it empty and gets a fresh one.
-	id := strings.TrimSpace(input.ID)
+	id := input.ID
 	if id == "" {
 		var err error
-		id, err = idgen.NextID()
-		if err != nil {
+		if id, err = idgen.NextID(); err != nil {
 			return "", fmt.Errorf("generate id: %w", err)
 		}
 	}
@@ -443,44 +282,60 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 		legacyLibraryID = input.LibraryIDs[0]
 	}
 
-	if err := tx.QueryRow(
-		ctx,
-		query,
-		id,
-		legacyLibraryID,
-		input.Slug,
-		input.Title,
-		input.Description,
-		input.CollectionType,
-		input.Visibility,
-		input.SortOrder,
-		input.Featured,
-		input.PosterURL,
-		input.BackdropURL,
-		input.PosterThumbhash,
-		input.BackdropThumbhash,
-		input.PosterAutoGenerated,
-		input.PosterFromTemplate,
-		input.SourceURL,
-		input.QueryDefinition,
-		input.SortConfig,
-		input.SourceConfig,
-		input.ManagementMode,
-		input.ManagementSource,
-		input.ManagementKey,
-		input.SyncSchedule,
-		computeNextSyncAt(input.SyncSchedule),
-	).Scan(&id); err != nil {
-		return "", fmt.Errorf("creating library collection: %w", err)
+	// Take the libraries' order locks before writing the row, as an update
+	// does before it writes a slug, so the two can't deadlock on the slug.
+	// Hold their folder rows first, as a library delete does before its
+	// cascade takes the same order locks, so a create can't deadlock with it.
+	lockLibraries := slices.Clone(input.LibraryIDs)
+	if legacyLibraryID > 0 {
+		lockLibraries = append(lockLibraries, legacyLibraryID)
 	}
-
-	groupLibraryID, err := libraryCollectionGroupLibraryID(ctx, tx, input.GroupID)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM media_folders WHERE id = ANY($1::int[]) ORDER BY id FOR KEY SHARE`, lockLibraries); err != nil {
+		return "", fmt.Errorf("locking collection libraries: %w", err)
+	}
+	if err := lockLibraryCollectionOrderRevisions(ctx, tx, lockLibraries); err != nil {
 		return "", err
 	}
 
-	if err := lockLibraryCollectionOrderRevisions(ctx, tx, input.LibraryIDs); err != nil {
-		return "", err
+	// The slug only has to be unique within the legacy library, and it is
+	// derived from the title, so take a free one rather than fail the save.
+	// A writer that claims it first is retried.
+	var taken []string
+	for attempt := 1; ; attempt++ {
+		slug, err := freeLibraryCollectionSlug(ctx, tx, legacyLibraryID, input.Slug, taken)
+		if err != nil {
+			return "", err
+		}
+		err = insertLibraryCollectionRow(ctx, tx, query, id, legacyLibraryID, slug, input)
+		if err == nil {
+			break
+		}
+		if !IsLibraryCollectionSlugConflict(err) || attempt == 5 {
+			return "", fmt.Errorf("creating library collection: %w", err)
+		}
+		taken = append(taken, slug)
+	}
+
+	var groupLibraryID *int
+	if input.GroupID != nil {
+		var (
+			libraryID int
+			kind      models.LibraryCollectionGroupKind
+		)
+		if err := tx.QueryRow(ctx, `
+			SELECT library_id, kind
+			FROM library_collection_groups
+			WHERE id = $1
+		`, *input.GroupID).Scan(&libraryID, &kind); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", ErrLibraryCollectionGroupNotFound
+			}
+			return "", fmt.Errorf("loading collection group: %w", err)
+		}
+		if kind == models.GroupKindUserCollections {
+			return "", errors.New("user-collections group cannot accept admin collections")
+		}
+		groupLibraryID = &libraryID
 	}
 
 	groupMatchedLibrary := input.GroupID == nil
@@ -507,35 +362,54 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 	if !groupMatchedLibrary {
 		return "", errors.New("collection group library is not included in collection scope")
 	}
+	if input.UniqueTitle {
+		if err := checkLibraryCollectionTitleFree(ctx, tx, id, nil); err != nil {
+			return "", err
+		}
+	}
 
 	return id, nil
 }
 
-// libraryCollectionGroupLibraryID reads the library an admin collection's
-// group belongs to. A nil groupID has no library. A user-collections group
-// cannot take admin collections.
-func libraryCollectionGroupLibraryID(ctx context.Context, tx pgx.Tx, groupID *string) (*int, error) {
-	if groupID == nil {
-		return nil, nil
+// insertLibraryCollectionRow writes a new collection's row under a savepoint,
+// so a slug another writer claimed first leaves the transaction usable.
+func insertLibraryCollectionRow(ctx context.Context, tx pgx.Tx, query, id string, legacyLibraryID int, slug string, input CreateLibraryCollectionInput) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	var (
-		libraryID int
-		kind      models.LibraryCollectionGroupKind
-	)
-	if err := tx.QueryRow(ctx, `
-		SELECT library_id, kind
-		FROM library_collection_groups
-		WHERE id = $1
-	`, *groupID).Scan(&libraryID, &kind); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrLibraryCollectionGroupNotFound
-		}
-		return nil, fmt.Errorf("loading collection group: %w", err)
+	defer func() { _ = sp.Rollback(ctx) }()
+	if _, err := sp.Exec(
+		ctx,
+		query,
+		id,
+		legacyLibraryID,
+		slug,
+		input.Title,
+		input.Description,
+		input.CollectionType,
+		input.Visibility,
+		input.SortOrder,
+		input.Featured,
+		input.PosterURL,
+		input.BackdropURL,
+		input.PosterThumbhash,
+		input.BackdropThumbhash,
+		input.PosterAutoGenerated,
+		input.PosterFromTemplate,
+		input.SourceURL,
+		input.QueryDefinition,
+		input.SortConfig,
+		input.SourceConfig,
+		input.ManagementMode,
+		input.ManagementSource,
+		input.ManagementKey,
+		input.SyncSchedule,
+		computeNextSyncAt(input.SyncSchedule),
+	); err != nil {
+		return err
 	}
-	if kind == models.GroupKindUserCollections {
-		return nil, errors.New("user-collections group cannot accept admin collections")
-	}
-	return &libraryID, nil
+	return sp.Commit(ctx)
 }
 
 func (r *LibraryCollectionRepository) GetByID(ctx context.Context, id string) (*models.LibraryCollection, error) {
@@ -648,11 +522,6 @@ func (r *LibraryCollectionRepository) ListVisibleByIDs(ctx context.Context, ids 
 // collections derive their members at read time and store no rows, so they are
 // not reported.
 func (r *LibraryCollectionRepository) ListContainingItem(ctx context.Context, mediaItemID string) ([]*models.LibraryCollection, error) {
-	// The reverse lookup answers "how many items are in this set", not what a
-	// listing page would show: a member in its post-scan grace window still
-	// counts here, so the count is every membership row.
-	columns := strings.Replace(libraryCollectionColumns, libraryCollectionScopedItemCount,
-		`COALESCE(COUNT(DISTINCT lci.media_item_id), 0)`, 1)
 	query := fmt.Sprintf(`
 		SELECT %s
 		FROM library_collections lc
@@ -664,7 +533,7 @@ func (r *LibraryCollectionRepository) ListContainingItem(ctx context.Context, me
 			WHERE member.media_item_id = $1
 		  )
 		ORDER BY lower(lc.title) ASC, lc.title ASC, lc.id ASC
-	`, columns, libraryCollectionScopeFallbackJoin)
+	`, libraryCollectionColumns, libraryCollectionScopeFallbackJoin)
 
 	rows, err := r.pool.Query(ctx, query, mediaItemID)
 	if err != nil {
@@ -708,12 +577,12 @@ func (r *LibraryCollectionRepository) AnyVisibleInLibraries(ctx context.Context,
 	return exists, nil
 }
 
-func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLibraryCollectionInput) error {
-	var (
-		sets []string
-		args []any
-	)
-	argIdx := 1
+// libraryCollectionColumnSets builds the column assignments of an update:
+// every field but the library scope and group, which need their own writes.
+//
+//nolint:funlen // one assignment per column, moved out of Update
+func libraryCollectionColumnSets(input UpdateLibraryCollectionInput) (sets []string, args []any, argIdx int) {
+	argIdx = 1
 
 	if input.Slug != nil {
 		sets = append(sets, fmt.Sprintf("slug = $%d", argIdx))
@@ -848,6 +717,46 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 		sets = append(sets, "smart_rule_generation = smart_rule_generation + 1")
 	}
 
+	return sets, args, argIdx
+}
+
+// UpdateLibraryCollectionColumnsInTx writes an update's column fields in the
+// caller's transaction, after locking the collection as every collection
+// writer does. The library scope and group are not columns: an input that
+// sets them is refused.
+func UpdateLibraryCollectionColumnsInTx(ctx context.Context, tx pgx.Tx, input UpdateLibraryCollectionInput) error {
+	if input.LibraryIDs != nil || input.SetGroupID != nil || input.ExpectedRevision != nil {
+		return errors.New("updating a collection's scope or group needs Update")
+	}
+	sets, args, argIdx := libraryCollectionColumnSets(input)
+	if len(sets) == 0 {
+		return nil
+	}
+	if err := lockLibraryCollectionParent(ctx, tx, input.ID); err != nil {
+		return err
+	}
+	query := fmt.Sprintf("UPDATE library_collections SET %s, updated_at = NOW() WHERE id = $%d", strings.Join(sets, ", "), argIdx)
+	tag, err := tx.Exec(ctx, query, append(args, input.ID)...)
+	if err != nil {
+		return fmt.Errorf("updating library collection: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLibraryCollectionNotFound
+	}
+	return nil
+}
+
+//nolint:funlen,gocyclo // the scope and group writes of one transaction; its column assignments moved to libraryCollectionColumnSets
+func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLibraryCollectionInput) error {
+	// A slug that comes with a scope change is checked in the library the
+	// collection ends up in, so it is written after the move.
+	slugAfterMove := input.Slug != nil && input.LibraryIDs != nil
+	columns := input
+	if slugAfterMove {
+		columns.Slug = nil
+	}
+	sets, args, argIdx := libraryCollectionColumnSets(columns)
+
 	if len(sets) == 0 && input.LibraryIDs == nil && input.SetGroupID == nil && input.ExpectedRevision == nil {
 		_, err := r.GetByID(ctx, input.ID)
 		return err
@@ -856,6 +765,21 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 	return (libraryCollectionMutation{pool: r.pool, collectionID: input.ID}).run(ctx, input.ExpectedRevision, func(tx pgx.Tx) error {
 		if err := lockLibraryCollectionParent(ctx, tx, input.ID); err != nil {
 			return err
+		}
+		var titleCheck libraryCollectionTitleCheck
+		if input.UniqueTitle {
+			var err error
+			if titleCheck, err = planLibraryCollectionTitleCheck(ctx, tx, input.ID, input.Title, input.LibraryIDs); err != nil {
+				return err
+			}
+		}
+		if titleCheck.renamed && input.LibraryIDs == nil && input.SetGroupID == nil {
+			// A rename takes its libraries' order locks, as a create and a
+			// scope change do, so two renames into one name can't both pass
+			// the title check.
+			if err := lockLibraryCollectionMembershipOrders(ctx, tx, input.ID, []int{titleCheck.legacyLibraryID}); err != nil {
+				return err
+			}
 		}
 
 		if input.LibraryIDs != nil || input.SetGroupID != nil {
@@ -907,14 +831,27 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 			if len(updatedLibraryIDs) > 0 {
 				legacyLibraryID = updatedLibraryIDs[0]
 			}
+			// A client that sends the whole collection echoes the slug it read;
+			// that one is not a request, so the move's free slug stands.
+			var slugBeforeMove string
+			if slugAfterMove {
+				if err := tx.QueryRow(ctx, `SELECT slug FROM library_collections WHERE id = $1`, input.ID).Scan(&slugBeforeMove); err != nil {
+					return fmt.Errorf("loading collection slug: %w", err)
+				}
+			}
 			// Keep a legacy library_id that is still in scope: the collection's
 			// slug is unique within it, and another scope library may already
-			// use the same slug.
-			if _, err := tx.Exec(ctx, `
-				UPDATE library_collections
-				SET library_id = CASE WHEN library_id = ANY($3::int[]) THEN library_id ELSE $2 END
-				WHERE id = $1`, input.ID, legacyLibraryID, updatedLibraryIDs); err != nil {
-				return fmt.Errorf("updating legacy library_id: %w", err)
+			// use the same slug. A collection leaving it moves to the first
+			// scope library, with a free "<slug>-<n>" when its slug is taken there.
+			if legacyLibraryID > 0 {
+				if err := keepLegacyLibraryInScope(ctx, tx, input.ID, legacyLibraryID, updatedLibraryIDs); err != nil {
+					return fmt.Errorf("updating legacy library_id: %w", err)
+				}
+			}
+			if slugAfterMove && *input.Slug != slugBeforeMove {
+				if _, err := tx.Exec(ctx, `UPDATE library_collections SET slug = $2, updated_at = NOW() WHERE id = $1`, input.ID, *input.Slug); err != nil {
+					return fmt.Errorf("updating library collection slug: %w", err)
+				}
 			}
 		}
 		if input.SetGroupID != nil {
@@ -984,216 +921,16 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 				}
 			}
 		}
+		if titleCheck.needed() {
+			return checkLibraryCollectionTitleFree(ctx, tx, input.ID, titleCheck.within)
+		}
 		return nil
 	})
 }
 
 func (r *LibraryCollectionRepository) Delete(ctx context.Context, id string) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("beginning library collection deletion: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var lockedID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM library_collections WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrLibraryCollectionNotFound
-		}
-		return fmt.Errorf("locking library collection for deletion: %w", err)
-	}
-	sourceKey := "collection:" + id
-	if err := captureCollectionVirtualItems(ctx, tx, sourceKey); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM virtual_media_source_claims WHERE source_key=$1`, sourceKey); err != nil {
-		return fmt.Errorf("clearing deleted collection virtual claims: %w", err)
-	}
-	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM library_collections WHERE id=$1`, id); err != nil {
-		return fmt.Errorf("deleting library collection: %w", err)
-	}
-	if err := cleanupUnclaimedCollectionVirtualMedia(ctx, tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("committing library collection deletion: %w", err)
-	}
-	return nil
-}
-
-var ErrCollectionSyncConfigurationChanged = errors.New("collection configuration changed during sync preparation")
-
-// acceptPreparedItemsPostLockHook, when non-nil, runs after AcceptPreparedItems
-// has acquired its advisory locks and before it materializes or mutates
-// membership. It is nil in production; tests use it to inspect the
-// transaction's advisory-lock footprint while the transaction is paused.
-var acceptPreparedItemsPostLockHook func()
-
-func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var valid bool
-	if err := tx.QueryRow(ctx, `
-		SELECT source_config = $2::jsonb AND COALESCE(source_url, '') = $3
-		       AND library_id = $4 AND collection_type = $5
-		FROM library_collections WHERE id = $1 FOR UPDATE`, snapshot.ID, snapshot.SourceConfig, snapshot.SourceURL, snapshot.LibraryID, snapshot.CollectionType).Scan(&valid); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrLibraryCollectionNotFound
-		}
-		return err
-	}
-	rows, err := tx.Query(ctx, `SELECT library_id FROM library_collection_libraries WHERE collection_id=$1 ORDER BY library_id`, snapshot.ID)
-	if err != nil {
-		return err
-	}
-	libraries, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return err
-	}
-	expected := slices.Clone(snapshot.LibraryIDs)
-	if len(expected) == 0 {
-		expected = []int{snapshot.LibraryID}
-	}
-	if len(libraries) == 0 {
-		libraries = []int{snapshot.LibraryID}
-	}
-	slices.Sort(expected)
-	if !valid || !slices.Equal(expected, libraries) {
-		return ErrCollectionSyncConfigurationChanged
-	}
-	sourceKey := "collection:" + snapshot.ID
-	if err := captureCollectionVirtualItems(ctx, tx, sourceKey); err != nil {
-		return err
-	}
-	desiredIDs := make([]string, 0, len(members))
-	for _, member := range members {
-		desiredIDs = append(desiredIDs, member.MediaItemID)
-	}
-	// Scope the advisory-lock set to the items this transaction actually
-	// reads or writes: the captured previous virtual items and the prepared
-	// members. Membership changes are already serialized by the collection
-	// row lock taken above, which ReplaceItems and RemoveItem also take before
-	// any item lock, so current and desired non-virtual members need no
-	// per-item advisory lock. Locking the whole membership here consumes
-	// roughly three transaction-scoped lock-table entries per member and can
-	// exhaust max_locks_per_transaction on a large collection re-sync.
-	rows, err = tx.Query(ctx, `SELECT content_id FROM affected_collection_virtual_items`)
-	if err != nil {
-		return err
-	}
-	lockIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for id := range prepared {
-		lockIDs = append(lockIDs, id)
-	}
-	if len(lockIDs) > 0 {
-		slices.Sort(lockIDs)
-		lockIDs = slices.Compact(lockIDs)
-		// Content locks first (see lockReleaseContentTx): alias writers take
-		// these exclusively, so alias sets observed below cannot change under us.
-		for _, id := range lockIDs {
-			if err := lockReleaseContentTx(ctx, tx, id, false); err != nil {
-				return err
-			}
-		}
-		for _, id := range lockIDs {
-			if err := requestlock.LockItem(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-	}
-	if acceptPreparedItemsPostLockHook != nil {
-		acceptPreparedItemsPostLockHook()
-	}
-	// Phase 1: materialize every member with debt writes deferred, so no
-	// new release identity is acquired after the first debt write (see
-	// lockReleaseContentTx ordering). Phase 2 below emits all debt rows
-	// in deterministic order.
-	var debtContentIDs []string
-	skipped := make(map[string]string, 0)
-	for _, id := range slices.Sorted(slices.Values(desiredIDs)) {
-		candidate, ok := prepared[id]
-		if !ok || !sourceEnablesVirtualPlayback(snapshot.SourceConfig) {
-			continue
-		}
-		if candidate.item == nil || candidate.item.ContentID != id {
-			return errors.New("invalid prepared collection item")
-		}
-		if _, err := items.ensureVirtualCollectionItemMaterializedTx(ctx, tx, snapshot.ID, candidate.item, libraries, candidate.variants, VirtualMaterializeOptions{accepting: true, releaseSnapshot: candidate.releaseSnapshot, preparedExplicitly: true, deferDebtWrite: true}); err != nil {
-			if errors.Is(err, ErrIncompatibleLibrary) {
-				// A member whose media type has no compatible target library
-				// (e.g. a series in a collection bound only to a movies
-				// library) is skipped for this run rather than failing the
-				// whole accept: every other member still lands, and the
-				// warning travels in the sync run record.
-				skipped[id] = err.Error()
-				continue
-			}
-			return err
-		}
-		debtContentIDs = append(debtContentIDs, id)
-	}
-	if len(skipped) > 0 {
-		filtered := desiredIDs[:0]
-		for _, id := range desiredIDs {
-			if _, ok := skipped[id]; !ok {
-				filtered = append(filtered, id)
-			}
-		}
-		desiredIDs = filtered
-		filteredMembers := members[:0]
-		for _, member := range members {
-			if _, ok := skipped[member.MediaItemID]; !ok {
-				filteredMembers = append(filteredMembers, member)
-			}
-		}
-		members = filteredMembers
-		var skippedIDs []string
-		for id := range skipped {
-			skippedIDs = append(skippedIDs, id)
-		}
-		slices.Sort(skippedIDs)
-		slog.WarnContext(ctx, "collection sync: skipped members with no compatible target library",
-			"component", "catalog", "collection_id", snapshot.ID, "skipped_count", len(skippedIDs), "skipped_ids", skippedIDs)
-	}
-	for _, id := range debtContentIDs {
-		if err := queueVirtualItemRefreshDebtTx(ctx, tx, id); err != nil {
-			return fmt.Errorf("queueing accepted item metadata refresh: %w", err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM library_collection_items WHERE collection_id=$1`, snapshot.ID); err != nil {
-		return err
-	}
-	seen := make(map[string]bool, len(members))
-	for _, member := range members {
-		if seen[member.MediaItemID] {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO library_collection_items(collection_id,media_item_id,position,source_rank) VALUES($1,$2,$3,$4)`, snapshot.ID, member.MediaItemID, len(seen), member.SourceRank); err != nil {
-			return err
-		}
-		seen[member.MediaItemID] = true
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM virtual_media_source_claims claim WHERE source_key=$1 AND ($3 OR NOT (content_id=ANY($2::text[])) OR EXISTS (SELECT 1 FROM media_files physical WHERE physical.content_id=claim.content_id AND physical.container IS DISTINCT FROM 'virtual' AND physical.file_path NOT LIKE 'virtual://%'))`, sourceKey, desiredIDs, !sourceEnablesVirtualPlayback(snapshot.SourceConfig)); err != nil {
-		return err
-	}
-	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
-		return err
-	}
-	if err := cleanupUnclaimedCollectionVirtualMedia(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE library_collections SET updated_at=NOW() WHERE id=$1`, snapshot.ID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := r.deleteCollection(ctx, id, nil, false)
+	return err
 }
 
 // ReplaceItems makes items the collection's membership. It writes only the
@@ -1203,10 +940,6 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 // collection, so the item triggers leave the collection revision alone. The
 // statement count does not grow with the list size.
 func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collectionID string, items []LibraryCollectionItemInput) error {
-	collectionSourceKey := "collection:" + collectionID
-	if len([]byte(collectionSourceKey)) > 128 {
-		return fmt.Errorf("collection ID is too long for virtual source ownership")
-	}
 	// Dedupe by media_item_id. Different source entries can resolve to the
 	// same library item (e.g. an IMDb and a TMDB entry pointing at the same
 	// local content_id, or one item present in several of the collection's
@@ -1231,12 +964,10 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 	if err != nil {
 		return fmt.Errorf("beginning collection item replacement: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Shared purge barrier: allows concurrent writers but excludes them
-	// during the purge sweep. Taken first so both sides order the shared
-	// lock before any row lock.
-	if err := requestlock.LockPurgeBarrierShared(ctx, tx); err != nil {
-		return fmt.Errorf("lock purge barrier: %w", err)
+	defer tx.Rollback(ctx)
+
+	if err := lockLibraryCollectionParent(ctx, tx, collectionID); err != nil {
+		return err
 	}
 	// Lock the current members before the first write. Each item statement's
 	// trigger then holds the revision row until commit, and a concurrent
@@ -1283,158 +1014,6 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 	`, collectionID, ids, positions, ranks)
 	if err != nil {
 		return fmt.Errorf("inserting collection items: %w", err)
-	}
-
-	if err := captureCollectionVirtualItems(ctx, tx, collectionSourceKey); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO affected_collection_virtual_items(content_id)
-		SELECT media_item_id FROM library_collection_items WHERE collection_id=$1
-		ON CONFLICT DO NOTHING`, collectionID); err != nil {
-		return fmt.Errorf("capturing current collection virtual items: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM virtual_media_source_claims
-		WHERE source_key=$1`, collectionSourceKey); err != nil {
-		return fmt.Errorf("clearing previous collection virtual claims: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO virtual_media_source_claims(
-			plugin_installation_id,source_key,content_id,media_folder_id,
-			owns_item_metadata,last_seen_at,updated_at
-		)
-		SELECT DISTINCT
-			file_claim.plugin_installation_id,$1,file_claim.content_id,file_claim.media_folder_id,
-			false,
-			NOW(),NOW()
-		FROM (
-			SELECT plugin_installation_id, content_id, media_folder_id, file_path
-			FROM previous_collection_virtual_files
-			UNION
-			-- Legacy adoption: files carrying an unscoped legacy claim are
-			-- adopted explicitly by identity.
-			SELECT legacy_claim.plugin_installation_id, legacy_claim.content_id,
-			       legacy_claim.media_folder_id, legacy_claim.file_path
-			FROM virtual_media_file_source_claims legacy_claim
-			WHERE legacy_claim.source_key = 'collection'
-			UNION
-			-- Claimless adoption: virtual_collection files with no ownership
-			-- claims at all (legacy materialization output) are adopted for
-			-- accepted members in target folders. Files claimed by any other
-			-- owner are never adopted here. Core-owned files (owner 0) adopt
-			-- like plugin-owned ones; local files (NULL owner) never do.
-			SELECT mf.virtual_owner_installation_id, mf.content_id,
-			       mf.media_folder_id, mf.file_path
-			FROM media_files mf
-			WHERE mf.probe_source = 'virtual_collection'
-			  AND mf.virtual_owner_installation_id >= 0
-			  AND NOT EXISTS (
-			      SELECT 1 FROM virtual_media_file_source_claims existing_claim
-			      WHERE existing_claim.plugin_installation_id = mf.virtual_owner_installation_id
-			        AND existing_claim.content_id = mf.content_id
-			        AND existing_claim.media_folder_id = mf.media_folder_id
-			        AND existing_claim.file_path = mf.file_path
-			  )
-		) file_claim
-		JOIN library_collection_items lci
-		  ON lci.collection_id=$2 AND lci.media_item_id=file_claim.content_id
-		JOIN library_collection_libraries lcl
-		  ON lcl.collection_id=$2 AND lcl.library_id=file_claim.media_folder_id
-		WHERE file_claim.plugin_installation_id>=0
-		ON CONFLICT(plugin_installation_id,source_key,content_id,media_folder_id)
-		DO UPDATE SET
-			owns_item_metadata=EXCLUDED.owns_item_metadata,
-			last_seen_at=EXCLUDED.last_seen_at,
-			staged_until=NULL,
-			updated_at=NOW()`, collectionSourceKey, collectionID); err != nil {
-		return fmt.Errorf("claiming collection virtual sources: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO virtual_media_file_source_claims(
-			plugin_installation_id,source_key,content_id,media_folder_id,
-			file_path,last_seen_at,updated_at
-		)
-		SELECT
-			file_claim.plugin_installation_id,$1,file_claim.content_id,file_claim.media_folder_id,
-			file_claim.file_path,NOW(),NOW()
-		FROM (
-			SELECT plugin_installation_id, content_id, media_folder_id, file_path
-			FROM previous_collection_virtual_files
-			UNION
-			-- Legacy adoption: see the source-claim rebuild above.
-			SELECT legacy_claim.plugin_installation_id, legacy_claim.content_id,
-			       legacy_claim.media_folder_id, legacy_claim.file_path
-			FROM virtual_media_file_source_claims legacy_claim
-			WHERE legacy_claim.source_key = 'collection'
-			UNION
-			-- Claimless adoption: see the source-claim rebuild above.
-			SELECT mf.virtual_owner_installation_id, mf.content_id,
-			       mf.media_folder_id, mf.file_path
-			FROM media_files mf
-			WHERE mf.probe_source = 'virtual_collection'
-			  AND mf.virtual_owner_installation_id >= 0
-			  AND NOT EXISTS (
-			      SELECT 1 FROM virtual_media_file_source_claims existing_claim
-			      WHERE existing_claim.plugin_installation_id = mf.virtual_owner_installation_id
-			        AND existing_claim.content_id = mf.content_id
-			        AND existing_claim.media_folder_id = mf.media_folder_id
-			        AND existing_claim.file_path = mf.file_path
-			  )
-		) file_claim
-		JOIN library_collection_items lci
-		  ON lci.collection_id=$2 AND lci.media_item_id=file_claim.content_id
-		JOIN library_collection_libraries lcl
-		  ON lcl.collection_id=$2 AND lcl.library_id=file_claim.media_folder_id
-		WHERE file_claim.plugin_installation_id>=0
-		ON CONFLICT(plugin_installation_id,source_key,content_id,media_folder_id,file_path)
-		DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at,staged_until=NULL,updated_at=NOW()`,
-		collectionSourceKey, collectionID); err != nil {
-		return fmt.Errorf("claiming collection virtual files: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE media_files mf
-		SET missing_since = NULL
-		FROM virtual_media_file_source_claims file_claim
-		JOIN library_collection_items lci ON lci.collection_id = $1 AND lci.media_item_id = file_claim.content_id
-		JOIN library_collection_libraries lcl ON lcl.collection_id = $1 AND lcl.library_id = file_claim.media_folder_id
-		WHERE file_claim.source_key = $2
-		  AND file_claim.plugin_installation_id = mf.virtual_owner_installation_id
-		  AND file_claim.content_id = mf.content_id
-		  AND file_claim.media_folder_id = mf.media_folder_id
-		  AND file_claim.file_path = mf.file_path
-		  AND mf.probe_source = 'virtual_collection'`, collectionID, collectionSourceKey); err != nil {
-		return fmt.Errorf("activating collection virtual files: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO media_item_libraries(content_id, media_folder_id, first_seen_at)
-		SELECT DISTINCT file_claim.content_id, file_claim.media_folder_id, NOW()
-		FROM virtual_media_file_source_claims file_claim
-		JOIN library_collection_items lci ON lci.collection_id = $1 AND lci.media_item_id = file_claim.content_id
-		JOIN library_collection_libraries lcl ON lcl.collection_id = $1 AND lcl.library_id = file_claim.media_folder_id
-		WHERE file_claim.source_key = $2
-		ON CONFLICT DO NOTHING`, collectionID, collectionSourceKey); err != nil {
-		return fmt.Errorf("linking collection virtual items to libraries: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO episode_libraries(episode_id, media_folder_id)
-		SELECT DISTINCT mf.episode_id, file_claim.media_folder_id
-		FROM virtual_media_file_source_claims file_claim
-		JOIN media_files mf ON mf.content_id = file_claim.content_id
-		                   AND mf.media_folder_id = file_claim.media_folder_id
-		                   AND mf.file_path = file_claim.file_path
-		JOIN library_collection_items lci ON lci.collection_id = $1 AND lci.media_item_id = file_claim.content_id
-		JOIN library_collection_libraries lcl ON lcl.collection_id = $1 AND lcl.library_id = file_claim.media_folder_id
-		WHERE file_claim.source_key = $2
-		  AND mf.episode_id IS NOT NULL
-		ON CONFLICT DO NOTHING`, collectionID, collectionSourceKey); err != nil {
-		return fmt.Errorf("linking collection virtual episodes to libraries: %w", err)
-	}
-	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
-		return err
-	}
-	if err := cleanupUnclaimedCollectionVirtualMedia(ctx, tx); err != nil {
-		return err
 	}
 
 	if deleted.RowsAffected()+updated.RowsAffected()+inserted.RowsAffected() > 0 {
@@ -1492,7 +1071,7 @@ func (r *LibraryCollectionRepository) AddItem(ctx context.Context, collectionID,
 	if err != nil {
 		return fmt.Errorf("beginning add collection item: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	if err := lockLibraryCollectionParent(ctx, tx, collectionID); err != nil {
 		return err
@@ -1510,6 +1089,52 @@ func (r *LibraryCollectionRepository) AddItem(ctx context.Context, collectionID,
 		return fmt.Errorf("touching library collection: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+// AddMissingItemsInTx appends the items a collection lacks, in order, after
+// its last item, in the caller's transaction. Items already in it keep their
+// place, and ids with no catalog item are skipped. It returns the ids added.
+func AddMissingItemsInTx(ctx context.Context, tx pgx.Tx, collectionID string, mediaItemIDs []string) ([]string, error) {
+	if len(mediaItemIDs) == 0 {
+		return nil, nil
+	}
+	if err := lockLibraryCollectionParent(ctx, tx, collectionID); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		WITH wanted AS (
+			SELECT id, ord FROM unnest($2::text[]) WITH ORDINALITY AS w(id, ord)
+		), base AS (
+			SELECT COALESCE(MAX(position), -1) AS last FROM library_collection_items WHERE collection_id = $1
+		)
+		INSERT INTO library_collection_items (collection_id, media_item_id, position, source_rank)
+		SELECT $1, w.id, base.last + row_number() OVER (ORDER BY w.ord), 0
+		FROM wanted w CROSS JOIN base
+		JOIN media_items m ON m.content_id = w.id
+		WHERE NOT EXISTS (SELECT 1 FROM library_collection_items i WHERE i.collection_id = $1 AND i.media_item_id = w.id)
+		ON CONFLICT (collection_id, media_item_id) DO NOTHING
+		RETURNING media_item_id`, collectionID, mediaItemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("adding collection items: %w", err)
+	}
+	defer rows.Close()
+	var added []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		added = append(added, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("adding collection items: %w", err)
+	}
+	if len(added) > 0 {
+		if _, err := tx.Exec(ctx, "UPDATE library_collections SET updated_at = NOW() WHERE id = $1", collectionID); err != nil {
+			return nil, fmt.Errorf("touching library collection: %w", err)
+		}
+	}
+	return added, nil
 }
 
 // GroupUngroupedMembershipInTx puts a collection's membership in one library
@@ -1801,7 +1426,7 @@ func (r *LibraryCollectionRepository) RecordSyncRun(ctx context.Context, input R
 	if err != nil {
 		return nil, fmt.Errorf("beginning sync run insert: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	id, err := idgen.NextID()
 	if err != nil {
@@ -2014,334 +1639,40 @@ func int32SliceToInts(values []int32) []int {
 	return result
 }
 
-func UpdateLibraryCollectionColumnsInTx(ctx context.Context, tx pgx.Tx, input UpdateLibraryCollectionInput) error {
-	if input.LibraryIDs != nil || input.SetGroupID != nil || input.ExpectedRevision != nil {
-		return errors.New("updating a collection's scope or group needs Update")
-	}
-	sets, args, argIdx := libraryCollectionColumnSets(input)
-	if len(sets) == 0 {
-		return nil
-	}
-	if err := lockLibraryCollectionParent(ctx, tx, input.ID); err != nil {
+// keepLegacyLibraryInScope points a collection whose legacy library_id left
+// its scope at legacyLibraryID, keeping its slug when it is free there and
+// otherwise taking a free "<slug>-<n>". A writer that claims the slug first
+// is retried.
+func keepLegacyLibraryInScope(ctx context.Context, tx pgx.Tx, collectionID string, legacyLibraryID int, scope []int) error {
+	var currentLibraryID int
+	var slug string
+	if err := tx.QueryRow(ctx, `SELECT library_id, slug FROM library_collections WHERE id = $1`, collectionID).Scan(&currentLibraryID, &slug); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrLibraryCollectionNotFound
+		}
 		return err
 	}
-	query := fmt.Sprintf("UPDATE library_collections SET %s, updated_at = NOW() WHERE id = $%d", strings.Join(sets, ", "), argIdx)
-	tag, err := tx.Exec(ctx, query, append(args, input.ID)...)
-	if err != nil {
-		return fmt.Errorf("updating library collection: %w", err)
+	if slices.Contains(scope, currentLibraryID) {
+		return nil
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrLibraryCollectionNotFound
-	}
-	return nil
-}
-
-func AddMissingItemsInTx(ctx context.Context, tx pgx.Tx, collectionID string, mediaItemIDs []string) ([]string, error) {
-	if len(mediaItemIDs) == 0 {
-		return nil, nil
-	}
-	if err := lockLibraryCollectionParent(ctx, tx, collectionID); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `
-		WITH wanted AS (
-			SELECT id, ord FROM unnest($2::text[]) WITH ORDINALITY AS w(id, ord)
-		), base AS (
-			SELECT COALESCE(MAX(position), -1) AS last FROM library_collection_items WHERE collection_id = $1
-		)
-		INSERT INTO library_collection_items (collection_id, media_item_id, position, source_rank)
-		SELECT $1, w.id, base.last + row_number() OVER (ORDER BY w.ord), 0
-		FROM wanted w CROSS JOIN base
-		JOIN media_items m ON m.content_id = w.id
-		WHERE NOT EXISTS (SELECT 1 FROM library_collection_items i WHERE i.collection_id = $1 AND i.media_item_id = w.id)
-		ON CONFLICT (collection_id, media_item_id) DO NOTHING
-		RETURNING media_item_id`, collectionID, mediaItemIDs)
-	if err != nil {
-		return nil, fmt.Errorf("adding collection items: %w", err)
-	}
-	defer rows.Close()
-	var added []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+	var taken []string
+	for attempt := 1; ; attempt++ {
+		target, err := freeLibraryCollectionSlug(ctx, tx, legacyLibraryID, slug, taken)
+		if err != nil {
+			return err
 		}
-		added = append(added, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("adding collection items: %w", err)
-	}
-	if len(added) > 0 {
-		if _, err := tx.Exec(ctx, "UPDATE library_collections SET updated_at = NOW() WHERE id = $1", collectionID); err != nil {
-			return nil, fmt.Errorf("touching library collection: %w", err)
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	return added, nil
-}
-
-// GroupUngroupedMembershipInTx puts a collection's membership in one library
-// into groupID, at the end of that group's order, only while the membership
-// is ungrouped, in the caller's transaction. It reports whether it changed
-// anything; a membership an admin grouped is left alone. It takes the
-// collection-editing locks in their order: the collection parent, then the
-// library's order revision, then the membership row. MoveAndReorder takes
-// the library's parents before anything else, so it waits on the parent
-// here instead of holding the membership row this needs.
-
-func libraryCollectionColumnSets(input UpdateLibraryCollectionInput) (sets []string, args []any, argIdx int) {
-	argIdx = 1
-	add := func(column string, value any) {
-		sets = append(sets, fmt.Sprintf("%s = $%d", column, argIdx))
-		args = append(args, value)
-		argIdx++
-	}
-
-	if input.Slug != nil {
-		add("slug", *input.Slug)
-	}
-	if input.Title != nil {
-		add("title", *input.Title)
-	}
-	if input.Description != nil {
-		add("description", *input.Description)
-	}
-	if input.CollectionType != nil {
-		add("collection_type", *input.CollectionType)
-	}
-	if input.Visibility != nil {
-		add("visibility", *input.Visibility)
-	}
-	if input.SortOrder != nil {
-		add("sort_order", *input.SortOrder)
-	}
-	if input.Featured != nil {
-		add("featured", *input.Featured)
-	}
-	if input.PosterURL != nil {
-		add("poster_url", *input.PosterURL)
-	}
-	if input.BackdropURL != nil {
-		add("backdrop_url", *input.BackdropURL)
-	}
-	if input.PosterThumbhash != nil {
-		add("poster_thumbhash", *input.PosterThumbhash)
-	}
-	if input.BackdropThumbhash != nil {
-		add("backdrop_thumbhash", *input.BackdropThumbhash)
-	}
-	if input.PosterAutoGenerated != nil {
-		add("poster_auto_generated", *input.PosterAutoGenerated)
-	}
-	if input.PosterFromTemplate != nil {
-		add("poster_from_template", *input.PosterFromTemplate)
-	}
-	if input.SourceURL != nil {
-		add("source_url", *input.SourceURL)
-	}
-	if len(input.QueryDefinition) > 0 {
-		add("query_definition", input.QueryDefinition)
-	}
-	if len(input.SortConfig) > 0 {
-		add("sort_config", input.SortConfig)
-	}
-	if len(input.SourceConfig) > 0 {
-		add("source_config", input.SourceConfig)
-	}
-	if input.ManagementMode != nil {
-		add("management_mode", *input.ManagementMode)
-	}
-	if input.ManagementSource != nil {
-		add("management_source", *input.ManagementSource)
-	}
-	if input.ManagementKey != nil {
-		add("management_key", *input.ManagementKey)
-	}
-	if input.SyncSchedule != nil {
-		if *input.SyncSchedule == "" {
-			// Clearing schedule: null both columns.
-			add("sync_schedule", nil)
-			add("next_sync_at", nil)
-		} else {
-			add("sync_schedule", *input.SyncSchedule)
-			add("next_sync_at", computeNextSyncAt(input.SyncSchedule))
+		_, err = sp.Exec(ctx, `UPDATE library_collections SET library_id = $2, slug = $3 WHERE id = $1`, collectionID, legacyLibraryID, target)
+		if err == nil {
+			return sp.Commit(ctx)
 		}
+		_ = sp.Rollback(ctx)
+		if !IsLibraryCollectionSlugConflict(err) || attempt == 5 {
+			return err
+		}
+		taken = append(taken, target)
 	}
-	// Only set NextSyncAt directly if SyncSchedule was not already handled above
-	// (which computes next_sync_at automatically).
-	if input.NextSyncAt != nil && input.SyncSchedule == nil {
-		add("next_sync_at", *input.NextSyncAt)
-	}
-
-	return sets, args, argIdx
-}
-
-// UpdateLibraryCollectionColumnsInTx writes an update's column fields in the
-// caller's transaction, after locking the collection as every collection
-// writer does. The library scope and group are not columns: an input that
-// sets them is refused.
-func captureCollectionVirtualItems(ctx context.Context, tx pgx.Tx, sourceKey string) error {
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE affected_collection_virtual_items(
-			content_id text PRIMARY KEY
-		) ON COMMIT DROP`); err != nil {
-		return fmt.Errorf("create affected collection virtual items: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO affected_collection_virtual_items(content_id)
-		SELECT DISTINCT content_id
-		FROM virtual_media_source_claims
-		WHERE source_key=$1`, sourceKey); err != nil {
-		return fmt.Errorf("capturing previous collection virtual items: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE previous_collection_virtual_files ON COMMIT DROP AS
-		SELECT plugin_installation_id,content_id,media_folder_id,file_path
-		FROM virtual_media_file_source_claims
-		WHERE source_key=$1`, sourceKey); err != nil {
-		return fmt.Errorf("capturing previous collection virtual files: %w", err)
-	}
-	return nil
-}
-
-// reconcileAffectedVirtualMetadataOwnership guarantees one compatibility
-// owner for each affected virtual-only item. Collection claims describe file
-// lifecycle, not competing metadata authorities, so an existing owner wins;
-// otherwise the newest remaining claim is promoted deterministically. Local
-// files always remain authoritative and clear the compatibility owner fields.
-func reconcileAffectedVirtualMetadataOwnership(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		WITH chosen AS (
-			SELECT DISTINCT ON (claim.content_id)
-				claim.content_id,claim.plugin_installation_id,claim.source_key,
-				claim.media_folder_id,claim.last_seen_at
-			FROM virtual_media_source_claims claim
-			JOIN affected_collection_virtual_items affected
-			  ON affected.content_id=claim.content_id
-			WHERE NOT EXISTS (
-				SELECT 1 FROM media_files physical
-				WHERE physical.content_id=claim.content_id
-				  AND physical.container IS DISTINCT FROM 'virtual'
-				  AND physical.file_path NOT LIKE 'virtual://%'
-			)
-			ORDER BY claim.content_id,claim.owns_item_metadata DESC,
-			         claim.last_seen_at DESC,claim.plugin_installation_id,
-			         claim.source_key,claim.media_folder_id
-		)
-		UPDATE virtual_media_source_claims claim
-		SET owns_item_metadata=(
-			chosen.plugin_installation_id IS NOT NULL
-			AND claim.plugin_installation_id=chosen.plugin_installation_id
-			AND claim.source_key=chosen.source_key
-			AND claim.media_folder_id=chosen.media_folder_id
-		),updated_at=CASE
-			WHEN claim.owns_item_metadata IS DISTINCT FROM (
-				chosen.plugin_installation_id IS NOT NULL
-				AND claim.plugin_installation_id=chosen.plugin_installation_id
-				AND claim.source_key=chosen.source_key
-				AND claim.media_folder_id=chosen.media_folder_id
-			) THEN NOW() ELSE claim.updated_at END
-		FROM affected_collection_virtual_items affected
-		LEFT JOIN chosen ON chosen.content_id=affected.content_id
-		WHERE claim.content_id=affected.content_id`); err != nil {
-		return fmt.Errorf("reconciling collection virtual metadata claims: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		WITH chosen AS (
-			SELECT DISTINCT ON (claim.content_id)
-				claim.content_id,claim.plugin_installation_id,claim.source_key,
-				claim.last_seen_at
-			FROM virtual_media_source_claims claim
-			JOIN affected_collection_virtual_items affected
-			  ON affected.content_id=claim.content_id
-			WHERE claim.owns_item_metadata
-			ORDER BY claim.content_id,claim.last_seen_at DESC,
-			         claim.plugin_installation_id,claim.source_key
-		)
-		UPDATE media_items item
-		SET virtual_owner_installation_id=chosen.plugin_installation_id,
-			virtual_source=COALESCE(chosen.source_key,''),
-			virtual_last_seen_at=COALESCE(chosen.last_seen_at, item.virtual_last_seen_at),
-			updated_at=NOW()
-		FROM affected_collection_virtual_items affected
-		LEFT JOIN chosen ON chosen.content_id=affected.content_id
-		WHERE item.content_id=affected.content_id`); err != nil {
-		return fmt.Errorf("reconciling collection virtual metadata owner: %w", err)
-	}
-	return nil
-}
-
-func cleanupUnclaimedCollectionVirtualMedia(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM media_files mf
-		USING previous_collection_virtual_files previous
-		WHERE mf.virtual_owner_installation_id=previous.plugin_installation_id
-		  AND mf.content_id=previous.content_id
-		  AND mf.media_folder_id=previous.media_folder_id
-		  AND mf.file_path=previous.file_path
-		  AND (mf.container='virtual' OR mf.file_path LIKE 'virtual://%')
-		  AND NOT EXISTS (
-		      SELECT 1 FROM virtual_media_file_source_claims claim
-		      WHERE claim.plugin_installation_id=mf.virtual_owner_installation_id
-		        AND claim.content_id=mf.content_id
-		        AND claim.media_folder_id=mf.media_folder_id
-		        AND claim.file_path=mf.file_path
-		  )`); err != nil {
-		return fmt.Errorf("deleting unclaimed collection virtual files: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM media_item_libraries mil
-		WHERE mil.content_id IN (SELECT content_id FROM affected_collection_virtual_items)
-		  AND NOT EXISTS (
-		      SELECT 1 FROM media_files mf
-		      WHERE mf.content_id = mil.content_id
-		        AND mf.media_folder_id = mil.media_folder_id
-		  )
-		  AND NOT EXISTS (
-		      SELECT 1 FROM virtual_media_source_claims claim
-		      WHERE claim.content_id = mil.content_id AND claim.media_folder_id = mil.media_folder_id
-		  )
-		  AND EXISTS (
-		      SELECT 1 FROM previous_collection_virtual_files previous
-		      WHERE previous.content_id = mil.content_id AND previous.media_folder_id = mil.media_folder_id
-		  )
-		  AND NOT EXISTS (
-		      SELECT 1
-		      FROM library_collection_items lci
-		      JOIN library_collection_libraries lcl ON lcl.collection_id = lci.collection_id
-		      WHERE lci.media_item_id = mil.content_id
-		        AND lcl.library_id = mil.media_folder_id
-		  )`); err != nil {
-		return fmt.Errorf("deleting unreferenced collection library links: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM episode_libraries el
-		WHERE el.episode_id IN (
-		    SELECT ep.content_id FROM episodes ep
-		    WHERE ep.series_id IN (SELECT content_id FROM affected_collection_virtual_items)
-		)
-		  AND NOT EXISTS (
-		      SELECT 1 FROM media_files mf
-		      WHERE mf.episode_id = el.episode_id
-		        AND mf.media_folder_id = el.media_folder_id
-		  )`); err != nil {
-		return fmt.Errorf("deleting unreferenced collection episode library links: %w", err)
-	}
-	rows, err := tx.Query(ctx, `
-		DELETE FROM media_items mi
-		WHERE mi.content_id IN (SELECT content_id FROM affected_collection_virtual_items)
-		  AND NOT EXISTS (SELECT 1 FROM library_collection_items membership WHERE membership.media_item_id=mi.content_id)
-		  AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.content_id=mi.content_id)
-		  AND NOT EXISTS (SELECT 1 FROM virtual_media_source_claims claim WHERE claim.content_id=mi.content_id)
-		RETURNING mi.content_id`)
-	if err != nil {
-		return fmt.Errorf("cleaning removed collection virtual items: %w", err)
-	}
-	deletedIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("collecting removed collection virtual items: %w", err)
-	}
-	if err := EnqueueSearchIndexDeletes(ctx, tx, deletedIDs); err != nil {
-		return fmt.Errorf("enqueueing removed collection search deletes: %w", err)
-	}
-	return nil
 }

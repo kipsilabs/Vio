@@ -1,7 +1,6 @@
 package userdb
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -14,8 +13,8 @@ import (
 
 // MarkNotInterested records a profile's Not interested mark on a media item
 // and reports whether it was new.
-func MarkNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID string) (bool, error) {
-	result, err := db.ExecContext(ctx,
+func MarkNotInterested(db *sql.DB, profileID, mediaItemID string) (bool, error) {
+	result, err := db.Exec(
 		`INSERT OR IGNORE INTO not_interested (profile_id, media_item_id, added_at) VALUES (?, ?, ?)`,
 		profileID, mediaItemID, time.Now().UTC().Format(time.RFC3339),
 	)
@@ -31,8 +30,8 @@ func MarkNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID s
 
 // UnmarkNotInterested removes a profile's mark and reports whether it was
 // there.
-func UnmarkNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID string) (bool, error) {
-	result, err := db.ExecContext(ctx,
+func UnmarkNotInterested(db *sql.DB, profileID, mediaItemID string) (bool, error) {
+	result, err := db.Exec(
 		`DELETE FROM not_interested WHERE profile_id = ? AND media_item_id = ?`,
 		profileID, mediaItemID,
 	)
@@ -48,9 +47,9 @@ func UnmarkNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID
 
 // GetNotInterested answers a profile's mark on a media item, nil when the
 // item is not marked.
-func GetNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID string) (*userstore.NotInterestedEntry, error) {
+func GetNotInterested(db *sql.DB, profileID, mediaItemID string) (*userstore.NotInterestedEntry, error) {
 	var e userstore.NotInterestedEntry
-	err := db.QueryRowContext(ctx,
+	err := db.QueryRow(
 		`SELECT profile_id, media_item_id, added_at FROM not_interested WHERE profile_id = ? AND media_item_id = ?`,
 		profileID, mediaItemID,
 	).Scan(&e.ProfileID, &e.MediaItemID, &e.AddedAt)
@@ -64,9 +63,9 @@ func GetNotInterested(ctx context.Context, db *sql.DB, profileID, mediaItemID st
 }
 
 // ListNotInterestedPage pages by keyset like ListFavoritesPage.
-func ListNotInterestedPage(ctx context.Context, db *sql.DB, profileID string, after *userstore.ListKey, limit int) ([]userstore.NotInterestedEntry, error) {
+func ListNotInterestedPage(db *sql.DB, profileID string, after *userstore.ListKey, limit int) ([]userstore.NotInterestedEntry, error) {
 	query, args := listKeysetQuery(`SELECT profile_id, media_item_id, added_at FROM not_interested`, profileID, after, limit)
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +84,7 @@ func ListNotInterestedPage(ctx context.Context, db *sql.DB, profileID string, af
 
 // ListNotInterestedByMediaItems reports which of mediaItemIDs the profile
 // marked.
-func ListNotInterestedByMediaItems(ctx context.Context, db *sql.DB, profileID string, mediaItemIDs []string) (map[string]bool, error) {
+func ListNotInterestedByMediaItems(db *sql.DB, profileID string, mediaItemIDs []string) (map[string]bool, error) {
 	result := make(map[string]bool, len(mediaItemIDs))
 	if len(mediaItemIDs) == 0 {
 		return result, nil
@@ -97,8 +96,7 @@ func ListNotInterestedByMediaItems(ctx context.Context, db *sql.DB, profileID st
 		placeholders[i] = "?"
 		args = append(args, mediaItemID)
 	}
-	rows, err := db.QueryContext(ctx,
-		//nolint:gosec // Only literal placeholders are concatenated; profile and item IDs stay bound parameters.
+	rows, err := db.Query(
 		`SELECT media_item_id FROM not_interested WHERE profile_id = ? AND media_item_id IN (`+strings.Join(placeholders, ",")+`)`,
 		args...,
 	)

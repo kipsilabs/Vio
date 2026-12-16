@@ -98,30 +98,19 @@ func TestLoginLimiterTrustedProxyIsolatesClients(t *testing.T) {
 	if rec := sendABSAuthRequest(router, http.MethodPost, "/login", creds, proxy, "203.0.113.11", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("client B /login behind same proxy = %d, want 401", rec.Code)
 	}
-	// The fork's refresh path does not use this limiter, so it answers its own
-	// missing-token error; the property here is that client A cannot lock it.
-	if rec := sendABSAuthRequest(router, http.MethodPost, "/auth/refresh", "", proxy, "203.0.113.11", ""); rec.Code == http.StatusTooManyRequests {
-		t.Fatalf("client B /auth/refresh behind same proxy = 429, want non-429")
+	if rec := sendABSAuthRequest(router, http.MethodPost, "/auth/refresh", "", proxy, "203.0.113.11", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("client B /auth/refresh behind same proxy = %d, want 401", rec.Code)
 	}
 	if rec := sendABSAuthRequest(router, http.MethodPatch, "/api/me/password", `{"password":"old","newPassword":"new"}`, proxy, "203.0.113.11", bearer); rec.Code == http.StatusTooManyRequests {
 		t.Fatalf("client B /api/me/password behind same proxy = 429, want non-429")
 	}
-	// Client B's bucket is its own. It may have spent a token on the password
-	// path the fork shares; whatever the remainder, one burst of /login
-	// attempts must exhaust it.
-	got429 := false
-	for i := 0; i < loginLimitBurst; i++ {
-		rec := sendABSAuthRequest(router, http.MethodPost, "/login", creds, proxy, "203.0.113.11", "")
-		if rec.Code == http.StatusTooManyRequests {
-			got429 = true
-			break
-		}
-		if rec.Code != http.StatusUnauthorized {
+	for i := 3; i < loginLimitBurst; i++ {
+		if rec := sendABSAuthRequest(router, http.MethodPost, "/login", creds, proxy, "203.0.113.11", ""); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("client B attempt %d = %d, want 401", i+1, rec.Code)
 		}
 	}
-	if !got429 {
-		t.Fatal("client B never hit its login burst")
+	if rec := sendABSAuthRequest(router, http.MethodPost, "/login", creds, proxy, "203.0.113.11", ""); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("client B attempt past its burst = %d, want 429", rec.Code)
 	}
 
 	// IPv6 clients in the same /64 behind the proxy share one per-client bucket,

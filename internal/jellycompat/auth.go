@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/logredact"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 
 	"github.com/go-chi/chi/v5"
 
@@ -270,6 +271,7 @@ func attributeActivity(r *http.Request, session *Session) {
 	if session == nil {
 		return
 	}
+	profileedits.FromContext(r.Context()).SetActor(session.StreamAppUserID, false, nil)
 	if lc := activitylog.GetLogContext(r.Context()); lc != nil {
 		uid := session.StreamAppUserID
 		lc.UserID = &uid
@@ -304,7 +306,9 @@ func compatPlaybackClientInfo(r *http.Request) playback.ClientInfo {
 		return playback.ClientInfo{}
 	}
 	return playback.ClientInfo{
-		Name:      firstMediaBrowserAuthorizationValue(r, "Client"),
+		// No compat client is recorded under the name reserved for another
+		// app's session on the native API.
+		Name:      playback.WithoutGrantedAppClientName(firstMediaBrowserAuthorizationValue(r, "Client")),
 		Version:   firstMediaBrowserAuthorizationValue(r, "Version"),
 		UserAgent: r.UserAgent(),
 		IsCompat:  true,
