@@ -1994,7 +1994,10 @@ html[data-navigation-direction]::view-transition-new(main-content) {
        center it. sm+ overrides back to space-between once the eyebrow shows. */
     justify-content: center;
     gap: 1.5rem;
-    padding: 0.9rem 1rem;
+    --marquee-pad-x: 1rem;
+    /* The A–Z rail is fixed at the page end, so the header keeps its width
+       free at the end, the same 3.5rem the library grid reserves beside it. */
+    padding: 0.9rem calc(var(--marquee-pad-x) + 3.5rem) 0.9rem var(--marquee-pad-x);
     border-bottom: 1px solid transparent;
     background: color-mix(in srgb, var(--background) 82%, transparent);
     -webkit-backdrop-filter: blur(18px) saturate(1.15);
@@ -2027,17 +2030,20 @@ html[data-navigation-direction]::view-transition-new(main-content) {
   @media (min-width: 640px) {
     .library-marquee-header {
       justify-content: space-between;
-      padding: 1rem 1.5rem;
+      --marquee-pad-x: 1.5rem;
+      padding: 1rem var(--marquee-pad-x);
     }
   }
   @media (min-width: 1024px) {
     .library-marquee-header {
-      padding: 1.1rem 2.5rem;
+      --marquee-pad-x: 2.5rem;
+      padding: 1.1rem var(--marquee-pad-x);
     }
   }
   @media (min-width: 1280px) {
     .library-marquee-header {
-      padding: 1.1rem 3rem;
+      --marquee-pad-x: 3rem;
+      padding: 1.1rem var(--marquee-pad-x);
     }
   }
 
