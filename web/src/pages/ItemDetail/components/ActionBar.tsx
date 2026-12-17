@@ -1566,6 +1566,7 @@ export default function ActionBar({
         {showMarkerEditor && contentId && (
           <MarkerEditor
             itemId={contentId}
+            fileId={selectedVersion?.file_id}
             open={markerEditorOpen}
             onOpenChange={setMarkerEditorOpen}
           />

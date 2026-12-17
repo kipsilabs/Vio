@@ -19,12 +19,22 @@ import type {
 } from "@/api/types";
 import { MARKER_KINDS, MARKER_LABEL_KEYS, formatClock, parseClock } from "@/lib/markers";
 import { type MessageKey, numberText, type Translate, useT } from "@/i18n";
-import { useItemMarkerHistory, useItemMarkers, useSetItemMarkers } from "@/hooks/queries/markers";
+import {
+  useFileMarkerHistory,
+  useFileMarkers,
+  useItemMarkerHistory,
+  useItemMarkers,
+  useSetFileMarkers,
+  useSetItemMarkers,
+} from "@/hooks/queries/markers";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { formatTime, preferredDateLocale } from "@/lib/datetime";
 
 interface MarkerEditorProps {
   itemId: string;
+  /** The version file the item page is showing; when set, markers load and
+   * save on that file instead of the item's default. */
+  fileId?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -41,15 +51,25 @@ function fieldsFromResponse(data: FileMarkersResponse): FieldState {
 }
 
 /**
- * Curator dialog for editing a catalog item's intro/recap/credits/preview
- * markers by typing timecodes. Edits save as source="manual" via the
- * authenticated markers API.
+ * Curator dialog for editing the markers of the item page's displayed file by
+ * typing timecodes. Edits save as source="manual" via the authenticated
+ * markers API; a file chosen in the version picker keeps its own markers.
  */
-export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) {
+export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEditorProps) {
   const t = useT();
   const isAdmin = useIsActingAdmin();
-  const { data, isLoading, isError } = useItemMarkers(itemId, { enabled: open });
-  const history = useItemMarkerHistory(itemId, { enabled: open && isAdmin, limit: 25 });
+  const itemMarkers = useItemMarkers(itemId, { enabled: open && fileId == null });
+  const fileMarkers = useFileMarkers(itemId, fileId, { enabled: open && fileId != null });
+  const { data, isLoading, isError } = fileId != null ? fileMarkers : itemMarkers;
+  const itemHistory = useItemMarkerHistory(itemId, {
+    enabled: open && isAdmin && fileId == null,
+    limit: 25,
+  });
+  const fileHistory = useFileMarkerHistory(itemId, fileId, {
+    enabled: open && isAdmin && fileId != null,
+    limit: 25,
+  });
+  const history = fileId != null ? fileHistory : itemHistory;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -73,6 +93,7 @@ export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) 
           <MarkerEditorForm
             key={data.file_id}
             itemId={itemId}
+            fileId={fileId}
             data={data}
             history={isAdmin ? (history.data ?? []) : []}
             historyLoading={isAdmin && history.isLoading}
@@ -87,6 +108,7 @@ export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) 
 
 function MarkerEditorForm({
   itemId,
+  fileId,
   data,
   history,
   historyLoading,
@@ -94,6 +116,7 @@ function MarkerEditorForm({
   onClose,
 }: {
   itemId: string;
+  fileId?: number;
   data: FileMarkersResponse;
   history: MarkerEditAuditEntry[];
   historyLoading: boolean;
@@ -101,7 +124,9 @@ function MarkerEditorForm({
   onClose: () => void;
 }) {
   const t = useT();
-  const setMarkers = useSetItemMarkers(itemId);
+  const setItemMarkers = useSetItemMarkers(itemId);
+  const setFileMarkers = useSetFileMarkers(itemId, fileId);
+  const setMarkers = fileId != null ? setFileMarkers : setItemMarkers;
   const [fields, setFields] = useState<FieldState>(() => fieldsFromResponse(data));
   const [error, setError] = useState<string | null>(null);
 
