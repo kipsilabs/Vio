@@ -202,6 +202,7 @@
 # A full scan with a configured root emptied (a dropped mount) keeps that
 # root's cataloged files and reports it suspect, and still scans the other root.
 ./internal/scanner TestScanFolderEmptyRootKeepsCatalogedFilesDB
+./internal/scanner TestScanFolderKeepsCatalogWhenEveryReplacementRootIsUnreachableDB
 
 # The roots that count as holding cataloged files: present or missing files at
 # or under the root, never a sibling that only shares a string prefix.

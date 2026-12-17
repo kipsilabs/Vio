@@ -725,3 +725,43 @@ JSON
 		t.Fatalf("renamed book first_seen_at = %v, want %v", renamedFirstSeen, firstSeen)
 	}
 }
+
+// TestScanFolderKeepsCatalogWhenEveryReplacementRootIsUnreachableDB: a
+// library whose configured path moved keeps its catalog while the new path
+// cannot be reached. Treating the unreadable replacement as an empty walk
+// would mark every file missing and delete the titles.
+func TestScanFolderKeepsCatalogWhenEveryReplacementRootIsUnreachableDB(t *testing.T) {
+	pool := newScannerTestPool(t)
+	ctx := t.Context()
+	oldRoot := t.TempDir()
+	parent := t.TempDir()
+	unreachable := filepath.Join(parent, "not-mounted")
+	folderID := seedDeadRootTestFolder(t, pool, "movies", fmt.Sprintf("replacement-root-%d", time.Now().UnixNano()))
+	folder := &models.MediaFolder{ID: folderID, Type: "movies", Paths: []string{oldRoot}}
+	s := NewScanner(NewFileRepository(pool), "", nil, 2, false, time.Hour)
+
+	file := filepath.Join(oldRoot, "Kept (2001)", "Kept (2001).mkv")
+	writeRelinkTestMedia(t, file, 1)
+	if _, err := s.ScanFolder(ctx, folder); err != nil {
+		t.Fatalf("first scan: %v", err)
+	}
+
+	folder.Paths = []string{unreachable}
+	result, err := s.ScanFolder(ctx, folder)
+	if err != nil {
+		t.Fatalf("replacement scan: %v", err)
+	}
+	if len(result.UnreachableRoots) != 1 || filepath.Clean(result.UnreachableRoots[0]) != filepath.Clean(unreachable) {
+		t.Fatalf("UnreachableRoots = %v, want only the replacement root", result.UnreachableRoots)
+	}
+	if result.ItemsDeleted != 0 {
+		t.Fatalf("ItemsDeleted = %d, want the catalog kept while the replacement root is unreachable", result.ItemsDeleted)
+	}
+	var missing bool
+	if err := pool.QueryRow(ctx, `SELECT missing_since IS NOT NULL FROM media_files WHERE file_path = $1`, file).Scan(&missing); err != nil {
+		t.Fatalf("read file row: %v", err)
+	}
+	if missing {
+		t.Fatal("file under the previous path marked missing while the replacement root is unreachable")
+	}
+}
