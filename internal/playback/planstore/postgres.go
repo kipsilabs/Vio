@@ -231,10 +231,14 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		return nil, err
 	}
 	if len(attributionJSON) > 0 {
-		record.PlanAttribution = &playback.PlanAttributionV3{}
-		if err := json.Unmarshal(attributionJSON, record.PlanAttribution); err != nil {
-			return nil, err
+		// Attribution is advisory: a value written by an older or newer build
+		// must never make the attempt unreadable. An undecodable value reads as
+		// untrusted, which callers already handle.
+		value := &playback.PlanAttributionV3{}
+		if err := json.Unmarshal(attributionJSON, value); err != nil {
+			value = nil
 		}
+		record.PlanAttribution = value
 	}
 	if len(recoveryJSON) > 0 {
 		if err := json.Unmarshal(recoveryJSON, &record.RecoveryState); err != nil {
