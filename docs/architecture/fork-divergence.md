@@ -680,4 +680,6 @@ surface they need is re-derived in the fork's shape.
 | #6107 Jellyfin Web build env | `jellycompat/web_component.go` | The fork's installer runner has a different signature and test helpers. |
 | #6237 scanner replacement roots | scanner | Landed after a fork-shaped DB test replaced the upstream file the fork does not carry. |
 | #6198 scanner parallel walks | `scanner`, `libraryingest` | Seven conflicts in the fork's scanner core; the parallel walk and batched write path need re-derivation against the fork's root/snapshot handling. |
+| #6293 slow-encoder segment wait | `playback` recovery | Depends on the prefetch subsystem (`segment_prefetch.go`, `waitForSlowEncoder`, waiter accounting) that this fork never carried, over a recovery branch it re-derived. |
+| #6379 one hero banner per page | sections, admin API, web | The schema field it needs lives in `contracts/api/v2/openapi.json` and `web/src/api/v2/schema.ts`, which the sync branch owns. It can land once the sync carries the field. |
 | #6350 series-page season and episode browsing | `web/src/pages/ItemDetail` | Redundant for this fork: `SeriesContent` already renders `SeasonCarousel`/`SeasonRail` and the fork has `SeasonContent` and `EpisodeContent`. Adopting upstream's page would replace the fork's implementation instead of extending it. |
