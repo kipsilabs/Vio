@@ -673,7 +673,7 @@ surface they need is re-derived in the fork's shape.
 | #6066 local art across libraries and mounts | `catalog`, metadata image jobs | 56 files; the fork's multi-library artwork selection and virtual-library roots differ. Also the base for #6195's `errLocalImageChanged`. |
 | #6195 decode artwork once | `imagecache`, `imageutil`, metadata cache processor | Depends on #5928 and #6066; re-derived after them. |
 | #6115 Matroska keyframe bounds | `playback/keyframes` | Eleven conflicts in the fork's keyframe index; playback, so it needs the full matrix. |
-| #5764 MPEG-TS copy playlists | `playback` planner and v3 handlers | The fork's copy planner and virtual dispatch diverge; full matrix required. |
+| #5764 MPEG-TS copy playlists | `playback` planner and v3 handlers | Already present in fork shape: `configurePlannedCopyTimelineV3` and the `KeyframePlanned`/`KeyframePlanResume`/`KeyframePlanSeconds` transport fields publish planned copy remuxes as seekable timelines. Upstream's hunks collide with existing code, so nothing to port. |
 | #6073 node report gzip | `streamtelemetry` codec, `nodecontrol` | The fork's telemetry wire format was rewritten for virtual playback sessions. |
 | #6109 media no-store headers | ABS media handlers, jellycompat router | Landed as a fork-shaped pass over the byte-serving routes (`private, no-store` plus CDN/Surrogate, Vary on the auth headers); the ABS JSON routes keep their weak ETags. |
 | #6230 already landed; #6263 NFO edit after a match | metadata service sidecars | Seven conflicts in the fork's local-sidecar lock and re-apply path; needs its own branch. |
