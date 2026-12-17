@@ -143,6 +143,17 @@ func (s *sampler) runRemote(ctx context.Context, endpoint, secret string, req me
 	return s.remote.Run(ctx, endpoint, keyring, req)
 }
 
+// runLocalOnly runs reqs on this server regardless of the execution setting.
+// A virtual file's input is a loopback relay URL that only this server can
+// reach, so it never goes to a transcode node.
+func (s *sampler) runLocalOnly(ctx context.Context, reqs []mediasample.Request, done func(int)) ([]mediasample.Result, string, error) {
+	if done == nil {
+		done = func(int) {}
+	}
+	results, err := s.runLocal(ctx, reqs, nil, done)
+	return results, ExecutionLocal, err
+}
+
 // runLocal runs reqs here, appending their results to those already done.
 func (s *sampler) runLocal(ctx context.Context, reqs []mediasample.Request, results []mediasample.Result, done func(int)) ([]mediasample.Result, error) {
 	for _, req := range reqs {

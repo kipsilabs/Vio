@@ -2921,7 +2921,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			subtitleSearchHandler.SetSubtitleReadyAnnouncer(subtitleAINotifier)
 		}
 		if deps.FileRepo != nil && settingsRepo != nil {
-			syncService := newSubtitleSyncService(&deps, subtitleManager, subtitleRepo, settingsRepo, subtitleAINotifier)
+			syncService := newSubtitleSyncService(&deps, subtitleManager, subtitleRepo, settingsRepo, subtitleAINotifier, playbackHandler)
 			subtitleSearchHandler.SetSyncService(syncService, subtitleRepo)
 			if deps.SubtitlePlaySync != nil {
 				deps.SubtitlePlaySync.Set(syncService)

@@ -116,6 +116,10 @@ type Deps struct {
 	Notifier   Notifier
 	// Node names this server in artifact failure records.
 	Node string
+	// ResolveInput turns a virtual media file (whose FilePath is a
+	// virtual:// handle) into an ffmpeg-readable URL and a release function.
+	// nil leaves the file path unchanged.
+	ResolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // Service runs subtitle sync jobs.
@@ -140,6 +144,9 @@ type Service struct {
 	notifier  Notifier
 	node      string
 	now       func() time.Time
+	// resolveInput resolves a virtual media file's input for ffmpeg; nil
+	// means virtual files have no readable input.
+	resolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // NewService builds a Service and starts its stale-job recovery.
@@ -149,6 +156,7 @@ func NewService(d Deps) *Service {
 		files: d.Files, artifacts: d.Artifacts,
 		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath, d.NodeKeys),
 		notifier: d.Notifier, node: d.Node, now: time.Now,
+		resolveInput: d.ResolveInput,
 	}
 	if s.node == "" {
 		s.node = "silo"
@@ -824,12 +832,34 @@ func (s *Service) speech(ctx context.Context, file *models.MediaFile, language s
 			}
 		}
 
-		reqs := p.requests(file.FilePath, background)
+		input := file.FilePath
+		virtual := isVirtualMediaFile(file)
+		release := func() {}
+		if virtual {
+			if s.resolveInput == nil {
+				return nil, p, "", errors.New("virtual media input is not configured for subtitle sync")
+			}
+			resolved, rel, resolveErr := s.resolveInput(ctx, file)
+			if resolveErr != nil {
+				return nil, p, "", fmt.Errorf("resolve virtual media input: %w", resolveErr)
+			}
+			input, release = resolved, rel
+		}
+		reqs := p.requests(input, background)
 		var done func(int)
 		if decoded != nil {
 			done = func(n int) { decoded(n, len(reqs)) }
 		}
-		results, executedOn, err := s.sampler.run(ctx, reqs, done)
+		var results []mediasample.Result
+		var executedOn string
+		if virtual {
+			// The resolved input is a loopback relay URL that only this
+			// server can reach, so virtual files always decode locally.
+			results, executedOn, err = s.sampler.runLocalOnly(ctx, reqs, done)
+		} else {
+			results, executedOn, err = s.sampler.run(ctx, reqs, done)
+		}
+		release()
 		if err == nil {
 			windows := make([]mediasample.SpeechLevels, 0, len(results))
 			for _, r := range results {
