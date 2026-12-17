@@ -184,7 +184,7 @@ func (s *Postgres) getAttemptIdentity(ctx context.Context, predicate string, val
 
 func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) (*playback.AttemptRecordV3, error) {
 	var record playback.AttemptRecordV3
-	var planJSON, recipeJSON, requestJSON, responseJSON, sampleJSON, recoveryJSON, selectionJSON, ledgerJSON, desiredJSON []byte
+	var planJSON, recipeJSON, requestJSON, responseJSON, sampleJSON, recoveryJSON, selectionJSON, ledgerJSON, desiredJSON, attributionJSON []byte
 	err := s.db.QueryRow(ctx, `
 		SELECT playback_attempt_id, COALESCE(session_id::text, ''), user_id, profile_id,
 		       requested_media_file_id, effective_media_file_id,
@@ -192,7 +192,7 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		       normalized_request, start_response, request_digest, expires_at, server_bitrate_cap_kbps,
 		       last_sequence, last_sample, stopped_at, COALESCE(stop_receipt->>'stop_id', ''), updated_at,
 		       recovery_state, recovery_revision, audio_selection, audio_reconcile_ledger,
-		       desired_tracks, login_session_id, created_at
+		       desired_tracks, login_session_id, created_at, plan_attribution
 		FROM playback_v3_attempts
 		WHERE `+predicate+` AND expires_at > NOW()`, value).Scan(
 		&record.PlaybackAttemptID, &record.SessionID, &record.UserID, &record.ProfileID,
@@ -201,7 +201,7 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		&requestJSON, &responseJSON, &record.RequestDigest, &record.ExpiresAt, &record.ServerBitrateCapKbps,
 		&record.LastSequence, &sampleJSON, &record.StoppedAt, &record.StopID, &record.LastSampleAt,
 		&recoveryJSON, &record.RecoveryRevision, &selectionJSON, &ledgerJSON,
-		&desiredJSON, &record.LoginSessionID, &record.CreatedAt,
+		&desiredJSON, &record.LoginSessionID, &record.CreatedAt, &attributionJSON,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, playback.ErrSessionNotFound
@@ -229,6 +229,16 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 	}
 	if err := json.Unmarshal(responseJSON, &record.StartResponse); err != nil {
 		return nil, err
+	}
+	if len(attributionJSON) > 0 {
+		// Attribution is advisory: a value written by an older or newer build
+		// must never make the attempt unreadable. An undecodable value reads as
+		// untrusted, which callers already handle.
+		value := &playback.PlanAttributionV3{}
+		if err := json.Unmarshal(attributionJSON, value); err != nil {
+			value = nil
+		}
+		record.PlanAttribution = value
 	}
 	if len(recoveryJSON) > 0 {
 		if err := json.Unmarshal(recoveryJSON, &record.RecoveryState); err != nil {
