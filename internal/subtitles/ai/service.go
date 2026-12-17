@@ -735,6 +735,47 @@ func progressInBand(start, width float64, done, total int) float64 {
 	return start + width*float64(done)/float64(total)
 }
 
+// embeddedSubtitleText returns the text of one embedded subtitle track as SRT.
+// Virtual files are decoded from the resolved relay URL while the cache stays
+// keyed by the virtual:// handle.
+func (s *Service) embeddedSubtitleText(ctx context.Context, file *models.MediaFile, embeddedIndex int) ([]byte, error) {
+	input, release, err := s.inputFor(ctx, file)
+	if err != nil {
+		return nil, fmt.Errorf("resolve virtual input: %w", err)
+	}
+	defer release()
+	extract := func(ctx context.Context) ([]byte, error) {
+		if s.extractEmbedded != nil {
+			return s.extractEmbedded(ctx, input, embeddedIndex)
+		}
+		data, _, err := playback.ExtractSubtitle(ctx, input, embeddedIndex, s.ffmpegPath)
+		return data, err
+	}
+	if isVirtualMediaFile(file) {
+		if s.subtitleCache == nil {
+			return extract(ctx)
+		}
+		return s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+	}
+	if s.subtitleCache == nil {
+		return extract(ctx)
+	}
+	if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
+		// Native playback already demuxed this track as WebVTT; ParseCues
+		// reads it, so the source is not demuxed again.
+		return cached, nil
+	}
+	// A kept copy of the track, or one read through the file's index,
+	// saves demuxing the whole source.
+	data, sourced, err := s.subtitleCache.ExtractSourcedText(ctx, file.FilePath,
+		playback.EmbeddedSubtitleRefFor(file, embeddedIndex), embeddedIndex, "srt", s.ffmpegPath)
+	if data != nil || sourced || err != nil {
+		return data, err
+	}
+	// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
+	return s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+}
+
 // loadSource resolves the combined player subtitle index to translatable cues,
 // mirroring the index space used by the playback subtitle endpoints
 // (external → embedded → downloaded). Embedded tracks are extracted to SRT via
@@ -778,49 +819,7 @@ func (s *Service) loadSource(ctx context.Context, job *Job) ([]SubtitleCue, stri
 		if playback.NeedsBurnIn(track.Codec) {
 			return nil, "", fmt.Errorf("%w: bitmap track", ErrSourceUnsupported)
 		}
-		input, release, err := s.inputFor(ctx, file)
-		if err != nil {
-			return nil, "", fmt.Errorf("resolve virtual input: %w", err)
-		}
-		defer release()
-		extract := func(ctx context.Context) ([]byte, error) {
-			if s.extractEmbedded != nil {
-				return s.extractEmbedded(ctx, input, embeddedIndex)
-			}
-			data, _, err := playback.ExtractSubtitle(ctx, input, embeddedIndex, s.ffmpegPath)
-			return data, err
-		}
-		var data []byte
-		var sourced bool
-		if isVirtualMediaFile(file) {
-			// The source's bytes live behind the provider stream, not the
-			// virtual:// handle; keep the cache keyed by that handle but
-			// decode from the resolved relay URL.
-			if s.subtitleCache != nil {
-				data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
-			} else {
-				data, err = extract(ctx)
-			}
-		} else if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
-			// Native playback already demuxed this track as WebVTT; ParseCues
-			// reads it, so the source is not demuxed again.
-			data = cached
-		} else {
-			// A kept copy of the track, or one read through the file's index,
-			// saves demuxing the whole source.
-			data, sourced, err = s.subtitleCache.ExtractSourcedText(ctx, file.FilePath,
-				playback.EmbeddedSubtitleRefFor(file, embeddedIndex), embeddedIndex, "srt", s.ffmpegPath)
-		}
-		if !isVirtualMediaFile(file) {
-			switch {
-			case data != nil || sourced || err != nil:
-			case s.subtitleCache != nil:
-				// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
-				data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
-			default:
-				data, err = extract(ctx)
-			}
-		}
+		data, err := s.embeddedSubtitleText(ctx, file, embeddedIndex)
 		if err != nil {
 			return nil, "", fmt.Errorf("extract embedded subtitle: %w", err)
 		}
