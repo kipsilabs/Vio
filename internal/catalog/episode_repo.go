@@ -915,10 +915,75 @@ func (r *EpisodeRepository) ListBySeriesAndAirDates(ctx context.Context, seriesI
 
 // GetByID retrieves a specific episode by its content ID.
 func (r *EpisodeRepository) GetByID(ctx context.Context, contentID string) (*models.Episode, error) {
-	query := `SELECT ` + episodeColumns + `
+	query := `SELECT ` + episodeColumns + `,
+		provider_season_number, provider_episode_number
 		FROM episodes
 		WHERE content_id = $1`
-	return scanEpisode(r.pool.QueryRow(ctx, query, contentID))
+	ep, err := scanEpisodeWithProviderNumbers(r.pool.QueryRow(ctx, query, contentID))
+	return ep, err
+}
+
+// scanEpisodeWithProviderNumbers is scanEpisode for a row that carries the
+// episode's provider numbers after its shared columns. Only the single-row
+// lookup reads them; list queries keep the shared column list.
+func scanEpisodeWithProviderNumbers(row pgx.Row) (*models.Episode, error) {
+	var ep models.Episode
+	var seasonID *string
+	var runtime *int
+	var overview *string
+	var imdbID, tmdbID, tvdbID *string
+	var stillPath, stillSourcePath, stillThumbhash *string
+	var metadataS3Path, metadataEtag *string
+	err := row.Scan(
+		&ep.ContentID, &ep.SeriesID, &seasonID, &ep.SeasonNumber, &ep.EpisodeNumber,
+		&ep.Title, &ep.DefaultMetadataLanguage, &overview, &ep.AirDate, &runtime,
+		&ep.RatingIMDB, &ep.RatingTMDB, &imdbID, &tmdbID, &tvdbID,
+		&stillPath, &stillSourcePath, &stillThumbhash,
+		&metadataS3Path, &metadataEtag, &ep.MetadataSource,
+		&ep.CreatedAt, &ep.UpdatedAt, &ep.LockedFields,
+		&ep.SortTitle, &ep.OriginalTitle, &ep.Tagline,
+		&ep.ProviderSeasonNumber, &ep.ProviderEpisodeNumber,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrEpisodeNotFound
+		}
+		return nil, fmt.Errorf("scanning episode row: %w", err)
+	}
+	if seasonID != nil {
+		ep.SeasonID = *seasonID
+	}
+	if runtime != nil {
+		ep.Runtime = *runtime
+	}
+	if overview != nil {
+		ep.Overview = *overview
+	}
+	if imdbID != nil {
+		ep.ImdbID = *imdbID
+	}
+	if tmdbID != nil {
+		ep.TmdbID = *tmdbID
+	}
+	if tvdbID != nil {
+		ep.TvdbID = *tvdbID
+	}
+	if stillPath != nil {
+		ep.StillPath = *stillPath
+	}
+	if stillSourcePath != nil {
+		ep.StillSourcePath = *stillSourcePath
+	}
+	if stillThumbhash != nil {
+		ep.StillThumbhash = *stillThumbhash
+	}
+	if metadataS3Path != nil {
+		ep.MetadataS3Path = *metadataS3Path
+	}
+	if metadataEtag != nil {
+		ep.MetadataEtag = *metadataEtag
+	}
+	return &ep, nil
 }
 
 // GetByIDs retrieves multiple episodes by their content IDs.

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/metadata"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 const (
@@ -217,4 +218,12 @@ func TestAdminLocalImagesAreLimitedToMoviesAndSeries(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || len(svc.applyLocal) != 0 {
 		t.Fatalf("err = %v, local calls %d, want 400 and none", err, len(svc.applyLocal))
 	}
+}
+
+func (f *localImageServiceFake) ImageProviderIDs(_ context.Context, item *models.MediaItem, _ *models.Season, _ *models.Episode) map[string]string {
+	return fakeImageProviderIDs(item)
+}
+
+func (f *localImageServiceFake) FetchEpisodeImages(ctx context.Context, providerIDs map[string]string, language string, folderID int, _, _ int, _ map[string]string) ([]metadata.RemoteImage, map[string]string, error) {
+	return f.FetchItemImages(ctx, providerIDs, "episode", language, folderID)
 }
