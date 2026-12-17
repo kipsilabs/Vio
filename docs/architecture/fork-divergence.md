@@ -675,7 +675,7 @@ surface they need is re-derived in the fork's shape.
 | #6115 Matroska keyframe bounds | `playback/keyframes` | Eleven conflicts in the fork's keyframe index; playback, so it needs the full matrix. |
 | #5764 MPEG-TS copy playlists | `playback` planner and v3 handlers | The fork's copy planner and virtual dispatch diverge; full matrix required. |
 | #6073 node report gzip | `streamtelemetry` codec, `nodecontrol` | The fork's telemetry wire format was rewritten for virtual playback sessions. |
-| #6109 media no-store headers | ABS media handlers, jellycompat router | ABS handlers were split and rewritten here; needs a fork-shaped pass over every serving route. |
+| #6109 media no-store headers | ABS media handlers, jellycompat router | Landed as a fork-shaped pass over the byte-serving routes (`private, no-store` plus CDN/Surrogate, Vary on the auth headers); the ABS JSON routes keep their weak ETags. |
 | #6230 already landed; #6263 NFO edit after a match | metadata service sidecars | Seven conflicts in the fork's local-sidecar lock and re-apply path; needs its own branch. |
 | #6107 Jellyfin Web build env | `jellycompat/web_component.go` | The fork's installer runner has a different signature and test helpers. |
 | #6237 scanner replacement roots | scanner | Landed after a fork-shaped DB test replaced the upstream file the fork does not carry. |

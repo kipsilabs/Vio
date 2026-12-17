@@ -134,6 +134,7 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 	}
 
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	if err := playback.ServeDirectPlay(w, r, mediaFile.FilePath); err != nil {
 		// ServeDirectPlay has already written an error response; just log.
 		return
@@ -187,6 +188,7 @@ func (h *Handler) serveSidecarFile(w http.ResponseWriter, r *http.Request, a ctx
 	} else if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
@@ -340,6 +342,7 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	if ct := audioContentType(ext); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 
