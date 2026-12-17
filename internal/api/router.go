@@ -3000,6 +3000,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if streamHandler != nil && streamHandler.SubtitleCache != nil {
 			aiService.SetSubtitleCache(streamHandler.SubtitleCache)
 		}
+		if playbackHandler != nil {
+			aiService.SetInputResolver(virtualSyncInputResolver(playbackHandler))
+		}
 		aiService.Recover()
 		if deps.OnConfigChange != nil {
 			deps.OnConfigChange(func(_, updated *config.Config) {

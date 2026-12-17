@@ -89,6 +89,37 @@ type Service struct {
 	// extractEmbedded demuxes one embedded subtitle stream (ffmpeg's 0:s:N)
 	// as SRT. Nil uses playback.ExtractSubtitle; tests replace it.
 	extractEmbedded func(ctx context.Context, filePath string, ordinal int) ([]byte, error)
+	// resolveInput turns a virtual media file's virtual:// handle into an
+	// ffmpeg-readable URL and a release function. Nil leaves the path as is.
+	resolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
+}
+
+// SetInputResolver lets virtual media files (virtual:// handles) be read by
+// ffmpeg through the playback resolver and the loopback relay.
+func (s *Service) SetInputResolver(fn func(ctx context.Context, file *models.MediaFile) (string, func(), error)) {
+	s.resolveInput = fn
+}
+
+func isVirtualMediaFile(file *models.MediaFile) bool {
+	return file != nil && (strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
+}
+
+// inputFor returns the ffmpeg-readable input for file and a release callback.
+func (s *Service) inputFor(ctx context.Context, file *models.MediaFile) (string, func(), error) {
+	if !isVirtualMediaFile(file) {
+		return file.FilePath, func() {}, nil
+	}
+	if s.resolveInput == nil {
+		return "", nil, errors.New("virtual media input is not configured for subtitle AI")
+	}
+	input, release, err := s.resolveInput(ctx, file)
+	if err != nil {
+		return "", nil, err
+	}
+	if release == nil {
+		release = func() {}
+	}
+	return input, release, nil
 }
 
 // SetExternalTimings makes a sidecar source carry its timing correction, as
@@ -476,8 +507,13 @@ func (s *Service) runTranscribe(ctx context.Context, job *Job) {
 		liveChunkSeconds = cfg.LiveASRChunkSeconds
 	}
 	liveTranslate := liveTranslateState{sourceLanguage: hint}
+	input, release, err := s.inputFor(ctx, file)
+	if err != nil {
+		s.finishWithError(ctx, job, fmt.Errorf("resolve virtual input: %w", err))
+		return
+	}
 	cues, detected, err := s.transcriber.Transcribe(ctx, TranscribeJobRequest{
-		FilePath:        file.FilePath,
+		FilePath:        input,
 		AudioTrackIndex: audioIdx,
 		LanguageHint:    hint,
 		StartPosition:   job.StartPosition,
@@ -500,6 +536,7 @@ func (s *Service) runTranscribe(ctx context.Context, job *Job) {
 				toStreamCues(chunk), done, total)
 		}
 	})
+	release()
 	if err != nil {
 		s.finishWithError(ctx, job, err)
 		return
@@ -741,16 +778,30 @@ func (s *Service) loadSource(ctx context.Context, job *Job) ([]SubtitleCue, stri
 		if playback.NeedsBurnIn(track.Codec) {
 			return nil, "", fmt.Errorf("%w: bitmap track", ErrSourceUnsupported)
 		}
+		input, release, err := s.inputFor(ctx, file)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve virtual input: %w", err)
+		}
+		defer release()
 		extract := func(ctx context.Context) ([]byte, error) {
 			if s.extractEmbedded != nil {
-				return s.extractEmbedded(ctx, file.FilePath, embeddedIndex)
+				return s.extractEmbedded(ctx, input, embeddedIndex)
 			}
-			data, _, err := playback.ExtractSubtitle(ctx, file.FilePath, embeddedIndex, s.ffmpegPath)
+			data, _, err := playback.ExtractSubtitle(ctx, input, embeddedIndex, s.ffmpegPath)
 			return data, err
 		}
 		var data []byte
 		var sourced bool
-		if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
+		if isVirtualMediaFile(file) {
+			// The source's bytes live behind the provider stream, not the
+			// virtual:// handle; keep the cache keyed by that handle but
+			// decode from the resolved relay URL.
+			if s.subtitleCache != nil {
+				data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+			} else {
+				data, err = extract(ctx)
+			}
+		} else if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
 			// Native playback already demuxed this track as WebVTT; ParseCues
 			// reads it, so the source is not demuxed again.
 			data = cached
@@ -760,13 +811,15 @@ func (s *Service) loadSource(ctx context.Context, job *Job) ([]SubtitleCue, stri
 			data, sourced, err = s.subtitleCache.ExtractSourcedText(ctx, file.FilePath,
 				playback.EmbeddedSubtitleRefFor(file, embeddedIndex), embeddedIndex, "srt", s.ffmpegPath)
 		}
-		switch {
-		case data != nil || sourced || err != nil:
-		case s.subtitleCache != nil:
-			// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
-			data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
-		default:
-			data, err = extract(ctx)
+		if !isVirtualMediaFile(file) {
+			switch {
+			case data != nil || sourced || err != nil:
+			case s.subtitleCache != nil:
+				// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
+				data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+			default:
+				data, err = extract(ctx)
+			}
 		}
 		if err != nil {
 			return nil, "", fmt.Errorf("extract embedded subtitle: %w", err)
