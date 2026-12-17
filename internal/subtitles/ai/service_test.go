@@ -435,3 +435,71 @@ type singleFileResolver struct{ file *models.MediaFile }
 func (r singleFileResolver) GetByID(context.Context, int) (*models.MediaFile, error) {
 	return r.file, nil
 }
+
+func TestLoadSourceExtractsEmbeddedVirtualSubtitleThroughResolvedInput(t *testing.T) {
+	const resolved = "http://127.0.0.1:4321/source/vt/stream"
+	file := &models.MediaFile{
+		ID: 7, FilePath: "virtual://movie/tt1?result=x", Container: "virtual",
+		SubtitleTracks: []models.SubtitleTrack{{Language: "eng", Codec: "subrip"}},
+	}
+	released := 0
+	var gotInput string
+	svc := &Service{
+		files: runTranscribeFileResolver{file: file},
+		resolveInput: func(_ context.Context, f *models.MediaFile) (string, func(), error) {
+			if f != file {
+				t.Errorf("resolved wrong file %p", f)
+			}
+			return resolved, func() { released++ }, nil
+		},
+		extractEmbedded: func(_ context.Context, path string, ordinal int) ([]byte, error) {
+			gotInput = path
+			if ordinal != 0 {
+				t.Errorf("ordinal %d, want 0", ordinal)
+			}
+			return []byte("1\n00:00:01,000 --> 00:00:02,000\nHello\n"), nil
+		},
+	}
+	cues, lang, err := svc.loadSource(context.Background(), &Job{MediaFileID: 7, SourceIndex: 0})
+	if err != nil {
+		t.Fatalf("loadSource: %v", err)
+	}
+	if gotInput != resolved {
+		t.Fatalf("extract input %q, want %q", gotInput, resolved)
+	}
+	if released != 1 {
+		t.Fatalf("release called %d times, want 1", released)
+	}
+	if lang != "eng" || len(cues) != 1 || cues[0].Lines[0] != "Hello" {
+		t.Fatalf("cues=%v lang=%q", cues, lang)
+	}
+}
+
+func TestRunTranscribeUsesResolvedInputForVirtualMedia(t *testing.T) {
+	const resolved = "http://127.0.0.1:4321/source/vt/stream"
+	var trace []string
+	file := &models.MediaFile{
+		ID: 10, FilePath: "virtual://episode/tt1", Container: "virtual", Duration: 180,
+		AudioTracks: []models.AudioTrack{{Language: "eng", Default: true}},
+	}
+	transcriber := &chunkedTranscriber{
+		detected: "en", trace: &trace,
+		chunks: [][]SubtitleCue{{testCue(0, "hello")}},
+	}
+	svc := newRunTranscribeServiceWithFile(&recordingRepo{}, &recordingTranslator{trace: &trace},
+		transcriber, &recordingSubtitleStore{}, &recordingNotifier{trace: &trace}, Config{}, file)
+	released := 0
+	svc.SetInputResolver(func(_ context.Context, f *models.MediaFile) (string, func(), error) {
+		if f != file {
+			t.Errorf("resolved wrong file %p", f)
+		}
+		return resolved, func() { released++ }, nil
+	})
+	svc.runTranscribe(context.Background(), &Job{ID: 12, MediaFileID: 10, Kind: JobKindTranscribe, SourceIndex: -1})
+	if transcriber.lastReq.FilePath != resolved {
+		t.Fatalf("transcriber input %q, want %q", transcriber.lastReq.FilePath, resolved)
+	}
+	if released != 1 {
+		t.Fatalf("release called %d times, want 1", released)
+	}
+}
