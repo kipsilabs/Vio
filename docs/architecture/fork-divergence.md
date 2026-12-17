@@ -679,3 +679,5 @@ surface they need is re-derived in the fork's shape.
 | #6230 already landed; #6263 NFO edit after a match | metadata service sidecars | Seven conflicts in the fork's local-sidecar lock and re-apply path; needs its own branch. |
 | #6107 Jellyfin Web build env | `jellycompat/web_component.go` | The fork's installer runner has a different signature and test helpers. |
 | #6237 scanner replacement roots | scanner | Landed after a fork-shaped DB test replaced the upstream file the fork does not carry. |
+| #6198 scanner parallel walks | `scanner`, `libraryingest` | Seven conflicts in the fork's scanner core; the parallel walk and batched write path need re-derivation against the fork's root/snapshot handling. |
+| #6350 series-page season and episode browsing | `web/src/pages/ItemDetail` | Redundant for this fork: `SeriesContent` already renders `SeasonCarousel`/`SeasonRail` and the fork has `SeasonContent` and `EpisodeContent`. Adopting upstream's page would replace the fork's implementation instead of extending it. |
