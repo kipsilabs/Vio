@@ -783,6 +783,13 @@ func collectLogicalFilePathsAndSidecars(ctx context.Context, walkRoots []string,
 		sidecars = make(SidecarListing)
 	}
 
+	readDir := fspath.ReadDir
+	if walkPrefetchEnabled {
+		prefetch := newWalkPrefetch(ctx, walkRoots, fspath.ReadDir)
+		defer prefetch.Close()
+		readDir = prefetch.read
+	}
+
 	for _, rootPath := range walkRoots {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -806,7 +813,7 @@ func collectLogicalFilePathsAndSidecars(ctx context.Context, walkRoots []string,
 		if ignored {
 			continue
 		}
-		if err := walkLogicalTree(ctx, cleanRoot, cleanRoot, mode, visitedPhysicalDirs, rules, &filePaths, &walkFailures, sidecars, fspath.ReadDir); err != nil {
+		if err := walkLogicalTree(ctx, cleanRoot, cleanRoot, mode, visitedPhysicalDirs, rules, &filePaths, &walkFailures, sidecars, readDir); err != nil {
 			return nil, nil, nil, err
 		}
 	}
