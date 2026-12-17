@@ -193,3 +193,11 @@ func TestGetItemImagesReportsEpisodeTitleCard(t *testing.T) {
 		})
 	}
 }
+
+func (f *titlecardImageService) ImageProviderIDs(_ context.Context, item *models.MediaItem, _ *models.Season, _ *models.Episode) map[string]string {
+	return fakeImageProviderIDs(item)
+}
+
+func (f *titlecardImageService) FetchEpisodeImages(ctx context.Context, providerIDs map[string]string, language string, folderID int, _, _ int, _ map[string]string) ([]metadata.RemoteImage, map[string]string, error) {
+	return f.FetchItemImages(ctx, providerIDs, "episode", language, folderID)
+}

@@ -95,3 +95,11 @@ func TestAdminImageSharedBridgeAndEpisodePreflight(t *testing.T) {
 		t.Fatal("admin apply did not allow a local network image source")
 	}
 }
+
+func (f *curationImageService) ImageProviderIDs(_ context.Context, item *models.MediaItem, _ *models.Season, _ *models.Episode) map[string]string {
+	return fakeImageProviderIDs(item)
+}
+
+func (f *curationImageService) FetchEpisodeImages(ctx context.Context, providerIDs map[string]string, language string, folderID int, _, _ int, _ map[string]string) ([]metadata.RemoteImage, map[string]string, error) {
+	return f.FetchItemImages(ctx, providerIDs, "episode", language, folderID)
+}
