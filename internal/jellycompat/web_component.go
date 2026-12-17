@@ -1473,9 +1473,47 @@ func appendStatusError(existing, next string) string {
 	return existing + "; " + next
 }
 
+// webInstallEnvNames are the server environment variables forwarded to the
+// Jellyfin Web installer's git and npm subprocesses. Everything else,
+// including DATABASE_URL, SECRET_KEY, REDIS_URL and storage or API tokens, is
+// omitted so a build plugin or package lifecycle script cannot read it. The
+// list covers locating executables, user and temp directories, time zone and
+// locale, CA certificates, outbound proxies, and npm and git transport config.
+var webInstallEnvNames = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true,
+	"TMPDIR": true, "TEMP": true, "TMP": true, "TZ": true, "LANG": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
+	"GIT_SSL_CAINFO": true, "GIT_SSL_CAPATH": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true,
+	"npm_config_registry": true, "NPM_CONFIG_REGISTRY": true,
+	"npm_config_proxy": true, "NPM_CONFIG_PROXY": true,
+	"npm_config_https_proxy": true, "NPM_CONFIG_HTTPS_PROXY": true,
+	"npm_config_noproxy": true, "NPM_CONFIG_NOPROXY": true,
+	"npm_config_cafile": true, "NPM_CONFIG_CAFILE": true,
+	"npm_config_strict_ssl": true, "NPM_CONFIG_STRICT_SSL": true,
+}
+
+// webInstallBaseEnv keeps only the installer's allowlisted variables and any
+// LC_* locale, and disables git's terminal prompt.
+func webInstallBaseEnv(environ []string) []string {
+	env := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if webInstallEnvNames[name] || strings.HasPrefix(name, "LC_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
+}
+
 func commandOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	cmd.Env = webInstallBaseEnv(os.Environ())
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -1495,7 +1533,7 @@ func webInstallCommandRunner(cacheDir string) func(context.Context, string, []st
 		}
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: argv is the installer's own git and npm commands
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "npm_config_cache="+cacheDir)
+		cmd.Env = append(webInstallBaseEnv(os.Environ()), "npm_config_cache="+cacheDir)
 		if stdin != "" {
 			cmd.Stdin = strings.NewReader(stdin)
 		}

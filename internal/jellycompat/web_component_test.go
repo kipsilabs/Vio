@@ -722,3 +722,25 @@ func writeValidWebRelease(t *testing.T, release, version string) {
 		t.Fatalf("write source file: %v", err)
 	}
 }
+
+// TestWebInstallBaseEnvDropsServerSecrets: the installer's git and npm
+// subprocesses see an allowlisted environment, so a build plugin cannot read
+// the server's database URL, secret key or cache URL.
+func TestWebInstallBaseEnvDropsServerSecrets(t *testing.T) {
+	env := webInstallBaseEnv([]string{
+		"PATH=/usr/bin", "HOME=/root", "LANG=C", "LC_ALL=C.UTF-8",
+		"DATABASE_URL=postgres://secret", "SECRET_KEY=top-secret", "REDIS_URL=redis://cache",
+		"HTTP_PROXY=http://proxy:3128", "npm_config_cache=/tmp/x",
+	})
+	got := strings.Join(env, "\n")
+	for _, want := range []string{"PATH=/usr/bin", "HOME=/root", "LANG=C", "LC_ALL=C.UTF-8", "HTTP_PROXY=http://proxy:3128", "GIT_TERMINAL_PROMPT=0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("installer env is missing %q: %v", want, env)
+		}
+	}
+	for _, secret := range []string{"DATABASE_URL", "SECRET_KEY", "REDIS_URL", "npm_config_cache"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("installer env leaks %s: %v", secret, env)
+		}
+	}
+}
