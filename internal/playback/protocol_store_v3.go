@@ -229,6 +229,55 @@ type AudioSelectionV3 struct {
 	SelectedSignature *userstore.AudioTrackSignature `json:"selected_signature,omitempty"`
 }
 
+// Media transports an attempt can serve a plan over: the regular path through
+// the API host, or a direct path to the client.
+const MediaTransportDirectV3 = "direct"
+
+// PlanAttributionEntryV3 is one reported plan served by an attempt: which
+// transport carried it and at which path generation.
+type PlanAttributionEntryV3 struct {
+	PlanID         string `json:"plan_id"`
+	MediaTransport string `json:"media_transport"`
+	PathGeneration uint64 `json:"path_generation"`
+}
+
+// PlanAttributionV3 is the stored value of an attempt's plan_attribution
+// column: every distinct (plan, transport, generation) the attempt served, in
+// commit order. Rev is the current_replan_request_id the value is current
+// through, empty for a start. A writer that predates the column moves
+// current_replan_request_id without moving Rev, which is how a reader finds
+// the value stale.
+type PlanAttributionV3 struct {
+	Rev   string                   `json:"rev"`
+	Plans []PlanAttributionEntryV3 `json:"plans"`
+}
+
+// StartPlanAttribution is the value a start stores: one entry for a playable
+// plan, and nil (a SQL NULL) for a terminal start, which serves no plan.
+func StartPlanAttribution(entry *PlanAttributionEntryV3) *PlanAttributionV3 {
+	if entry == nil {
+		return nil
+	}
+	return &PlanAttributionV3{Plans: []PlanAttributionEntryV3{*entry}}
+}
+
+// ReportedPlanAttribution reads a stored value for one reported plan: that
+// plan's entries, and whether the value is trusted, meaning it exists and is
+// current through the row's current_replan_request_id. An untrusted value
+// yields no entries.
+func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, planID string) ([]PlanAttributionEntryV3, bool) {
+	if value == nil || value.Rev != currentReplanRequestID {
+		return nil, false
+	}
+	var entries []PlanAttributionEntryV3
+	for _, entry := range value.Plans {
+		if entry.PlanID == planID {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, true
+}
+
 type AttemptRecordV3 struct {
 	PlaybackAttemptID      string
 	SessionID              string
@@ -239,8 +288,11 @@ type AttemptRecordV3 struct {
 	CurrentPlanID          string
 	CurrentReplanRequestID string
 	CurrentPlan            PlanV3
-	FrozenRecipe           ExecutableRecipeV3
-	NormalizedRequest      StartRequestV3
+	// PlanAttribution is the stored attribution value, nil until a writer
+	// records one.
+	PlanAttribution   *PlanAttributionV3
+	FrozenRecipe      ExecutableRecipeV3
+	NormalizedRequest StartRequestV3
 	// ServerBitrateCapKbps is fixed when the attempt starts; replans must not
 	// pick up later administrator edits to the account or access group.
 	ServerBitrateCapKbps int
