@@ -504,6 +504,7 @@ func (h *Handler) handlePublicShareTrack(w http.ResponseWriter, r *http.Request)
 	if ct := audioContentType(ext); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Cookie")
 	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 

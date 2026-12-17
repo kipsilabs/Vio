@@ -570,5 +570,6 @@ func (h *Handler) handlePublicFeedFile(w http.ResponseWriter, r *http.Request) {
 	// capability and there is no authenticated caller, so the subject is the
 	// feed's owner rather than whoever fetched it.
 	attachABSTransfer(r.Context(), f.UserID, f.ProfileID, mf.ID)
+	setABSMediaNoStore(w.Header(), absMediaCacheControl)
 	http.ServeFile(w, r, fspath.Decode(mf.FilePath))
 }

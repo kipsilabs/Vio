@@ -222,6 +222,7 @@ func (h *Handler) handleEbookFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ebookContentType(entry.Path))
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	http.ServeContent(w, r, filepath.Base(entry.Path), info.ModTime(), f)
 }
 
