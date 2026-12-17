@@ -4743,6 +4743,17 @@ func (s *TranscodeSession) OutputBoundsClient() bool {
 	return progress.ProducedHead-progress.LastCompletedSegment <= 1
 }
 
+// slowEncoderStillWriting reports whether the running encoder has touched its
+// partial segment within the active wait: the encode is slow, not stuck, so a
+// request it is working on should wait rather than restart the process.
+func slowEncoderStillWriting(progress SegmentProgress, now time.Time) bool {
+	if progress.ActiveTempAt.IsZero() {
+		return false
+	}
+	age := now.Sub(progress.ActiveTempAt)
+	return age >= 0 && age <= activeSegmentWait
+}
+
 // SegmentRecoveryDecision determines whether a missing segment should briefly
 // wait for ffmpeg or immediately use the seek-restart path. It is the
 // unnumbered form; handlers use SegmentRecoveryDecisionForRequest so a newer
@@ -4864,7 +4875,19 @@ func (s *TranscodeSession) SegmentRecoveryDecisionForRequest(segNum int, seq uin
 			decision.Reason = SegmentRecoveryFarSeekReason
 		}
 	case progress.ProducedHead >= progress.StartSegmentNumber && now.Sub(progress.LastProducedAt) > staleProducedWindow(progress.SegmentDuration):
-		decision.Reason = "produced_output_stale"
+		// A slow encoder still writing the partial segment is working on the
+		// request, not stuck: a restarted run would begin the same segment
+		// again and cost the player more than waiting. Only a request near
+		// the produced head is helped by that wait; a far seek still restarts.
+		if !s.IsCopyVideo() && slowEncoderStillWriting(progress, now) &&
+			segNum <= progress.ProducedHead+maxSequentialMissingSegments {
+			decision.Wait = true
+			decision.WaitTimeout = activeSegmentWait
+			decision.RestartOnTimeout = false
+			decision.Reason = "slow_encoder_still_writing"
+		} else {
+			decision.Reason = "produced_output_stale"
+		}
 	default:
 		decision.Wait = true
 		decision.WaitTimeout = activeSegmentWait
