@@ -659,3 +659,23 @@ manifest writer, the recipe source fields, the NVENC pin, the download
 source fields all landed this way). A later pass that replaces the engine
 must bring the 41 virtual methods and their tests with it, and is gated by
 the full matrix before it merges.
+
+## Deferred upstream slices
+
+These upstream commits are not ports: each conflicts with a surface this
+fork rebuilt, and forcing the file drop would either revert a fork feature or
+land untested data-integrity logic. They stay on the adoption list until the
+surface they need is re-derived in the fork's shape.
+
+| Upstream | Surface | Why it waits |
+| --- | --- | --- |
+| #5928 image link retention | `artworkkey`, `artworkurl`, S3 headers, collection uploads | 55 files of fork-specific artwork keys and upload paths; also the base for #6195's `VariantResult.Revision`. |
+| #6066 local art across libraries and mounts | `catalog`, metadata image jobs | 56 files; the fork's multi-library artwork selection and virtual-library roots differ. Also the base for #6195's `errLocalImageChanged`. |
+| #6195 decode artwork once | `imagecache`, `imageutil`, metadata cache processor | Depends on #5928 and #6066; re-derived after them. |
+| #6115 Matroska keyframe bounds | `playback/keyframes` | Eleven conflicts in the fork's keyframe index; playback, so it needs the full matrix. |
+| #5764 MPEG-TS copy playlists | `playback` planner and v3 handlers | The fork's copy planner and virtual dispatch diverge; full matrix required. |
+| #6073 node report gzip | `streamtelemetry` codec, `nodecontrol` | The fork's telemetry wire format was rewritten for virtual playback sessions. |
+| #6109 media no-store headers | ABS media handlers, jellycompat router | ABS handlers were split and rewritten here; needs a fork-shaped pass over every serving route. |
+| #6230 already landed; #6263 NFO edit after a match | metadata service sidecars | Seven conflicts in the fork's local-sidecar lock and re-apply path; needs its own branch. |
+| #6107 Jellyfin Web build env | `jellycompat/web_component.go` | The fork's installer runner has a different signature and test helpers. |
+| #6237 scanner replacement roots | scanner | Landed after a fork-shaped DB test replaced the upstream file the fork does not carry. |
