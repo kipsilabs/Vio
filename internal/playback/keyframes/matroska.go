@@ -4,6 +4,7 @@
 package keyframes
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -82,7 +83,34 @@ const (
 const (
 	maxCuesSize     = 16 << 20
 	maxMetadataSize = 16 << 20
+	maxTracksSize   = 16 << 20
+	maxSeekHeadSize = 1 << 20
+	maxInfoSize     = 1 << 20
+	// maxTopLevelVisited and maxSeekHeads match mediaprobe and embeddedsub:
+	// real muxers place SeekHead, Info, Tracks and any front Cues in the first
+	// handful of elements ahead of the first Cluster.
+	maxTopLevelVisited = 64
+	maxSeekHeads       = 8
 )
+
+// ctxReaderAtFunc adapts a function to io.ReaderAt so a read can check the
+// context before touching the file.
+type ctxReaderAtFunc func(p []byte, off int64) (int, error)
+
+func (f ctxReaderAtFunc) ReadAt(p []byte, off int64) (int, error) { return f(p, off) }
+
+// wrapContextReader checks ctx before every read.
+func wrapContextReader(ctx context.Context, r io.ReaderAt) io.ReaderAt {
+	if ctx.Done() == nil {
+		return r
+	}
+	return ctxReaderAtFunc(func(p []byte, off int64) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return r.ReadAt(p, off)
+	})
+}
 
 // ReadMatroska returns the keyframe index of a Matroska or WebM file from its
 // Cues element. It reads the header, the seek head, segment info, tracks and
@@ -90,7 +118,14 @@ const (
 // check it reads the block headers of a few clusters (checkCueCoverage);
 // VerifyMatroska checks them all.
 func ReadMatroska(r io.ReaderAt, size int64) (Index, error) {
-	m, err := readMatroska(r, size)
+	return ReadMatroskaContext(context.Background(), r, size)
+}
+
+// ReadMatroskaContext is ReadMatroska that stops at the next read once ctx
+// ends. A crafted file with a long run of tiny elements cannot hold a scan
+// open past maxTopLevelVisited.
+func ReadMatroskaContext(ctx context.Context, r io.ReaderAt, size int64) (Index, error) {
+	m, err := readMatroska(wrapContextReader(ctx, r), size)
 	return m.Index, err
 }
 
@@ -157,8 +192,14 @@ func readMatroskaWithCoverage(r io.ReaderAt, size int64, checkCoverage bool) (ma
 		cues      []byte
 		haveInfo  bool
 		haveTrack bool
+		visited   int
+		seekHeads int
 	)
 	for at := segStart; at < segEnd; {
+		visited++
+		if visited > maxTopLevelVisited {
+			return matroskaIndex{}, ErrNoIndex
+		}
 		id, dataSize, headerLen, err := readElementHeader(r, at)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -169,7 +210,10 @@ func readMatroskaWithCoverage(r io.ReaderAt, size int64, checkCoverage bool) (ma
 		dataAt := at + headerLen
 		switch id {
 		case idSeekHead:
-			data, err := readElementData(r, dataAt, dataSize, maxMetadataSize)
+			if seekHeads++; seekHeads > maxSeekHeads {
+				return matroskaIndex{}, ErrNoIndex
+			}
+			data, err := readElementData(r, dataAt, dataSize, maxSeekHeadSize)
 			if err != nil {
 				return matroskaIndex{}, err
 			}
@@ -183,7 +227,7 @@ func readMatroskaWithCoverage(r io.ReaderAt, size int64, checkCoverage bool) (ma
 				tracksAt = segStart + p
 			}
 		case idInfo:
-			data, err := readElementData(r, dataAt, dataSize, maxMetadataSize)
+			data, err := readElementData(r, dataAt, dataSize, maxInfoSize)
 			if err != nil {
 				return matroskaIndex{}, err
 			}
@@ -193,7 +237,7 @@ func readMatroskaWithCoverage(r io.ReaderAt, size int64, checkCoverage bool) (ma
 			}
 			haveInfo = true
 		case idTracks:
-			data, err := readElementData(r, dataAt, dataSize, maxMetadataSize)
+			data, err := readElementData(r, dataAt, dataSize, maxTracksSize)
 			if err != nil {
 				return matroskaIndex{}, err
 			}
