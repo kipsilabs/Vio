@@ -780,6 +780,30 @@ The manifest's `allowed_scopes` decides where each key may be written, and its
 like clients. For example, a TV value applies to tvOS and Android TV but not to
 a phone or browser.
 
+Manifest revision 32 adds `playback.subtitle_brightness` to the generic setting value operations.
+It accepts a nonempty object with optional `sdr`, `hdr`, and `dolbyVision` fields, each an integer
+from 10 to 100. A value at `profile_device` scope takes precedence over the entire `profile`
+value. The resolver returns the selected object as stored, and clients use 100 for each omitted
+field. With no stored value, the resolver returns all three fields at 100.
+
+Manifest revision 35 changes what an unset `playback.audio_language` means. Null now plays each
+item's original language, so its `unset_label` reads "Original language". With no saved track for
+the title, playback picks the track in the item's original language, then the track the file flags
+as default, then the first track. Native settings accept null or `x-silo-original`. The server
+also recognizes legacy stored `original` values and maps Jellyfin's `OriginalLanguage` to that tag.
+When the original language is unknown, all these choices fall back to the file default.
+A null stored at `profile_library`, `profile_device` or `profile_series` overrides a wider scope's
+language. Deleting the row restores inheritance. The library and series preference endpoints
+return `x-silo-original` for an explicit null because writing an empty string clears the override.
+The series endpoint requires a saved audio track preference. Without one it returns `404`,
+even if the client set a language through the generic settings API. Use `getSettingValue`
+with `scope=profile_series` and `series_id` to read that override independently.
+
+Manifest revision 36 adds `tvos` to the `platforms` of `playback.connection_path`, so Apple TV
+offers the same Automatic and Direct only choice as iOS, macOS, Android and Android TV. The key's
+values, scope and default are unchanged. `platforms` only tells a client whether to show a
+control. Enrollment never read it and accepts either connection path from any device.
+
 ### Explicit values
 
 Use the explicit operations to edit or clear one scope, without resolving

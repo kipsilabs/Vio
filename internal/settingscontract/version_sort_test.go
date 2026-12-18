@@ -27,8 +27,10 @@ func TestVersionSortValueSchema(t *testing.T) {
 	if !def.ValueSchema.Nullable {
 		t.Fatal("playback.version_sort must be nullable so an unset profile inherits the ranking")
 	}
-	if string(def.DefaultValue) != "null" {
-		t.Fatalf("default_value = %s, want null", def.DefaultValue)
+	// Revision 36 defaults the preference to automatic, the client's ranking;
+	// an unset profile still inherits it, which is why the value stays nullable.
+	if string(def.DefaultValue) != `"automatic"` {
+		t.Fatalf("default_value = %s, want \"automatic\"", def.DefaultValue)
 	}
 	if def.Category != "playback" {
 		t.Fatalf("category = %q, want playback", def.Category)

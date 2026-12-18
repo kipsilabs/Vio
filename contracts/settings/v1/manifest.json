@@ -1,6 +1,6 @@
 {
   "api_version": 1,
-  "revision": 30,
+  "revision": 36,
   "option_sets": {
     "playback_audio_languages": {
       "type": "language_tag",
@@ -1699,7 +1699,8 @@
         "schema_ref": "version-sort.json",
         "nullable": true
       },
-      "default_value": null,
+      "default_value": "automatic",
+      "platforms": ["ios", "tvos", "macos", "android", "android_tv"],
       "category": "playback",
       "label": "Version order",
       "description": "Choose how the versions of an item are ordered for you.",

@@ -9,7 +9,7 @@
  */
 
 export const SETTINGS_API_VERSION = 1;
-export const SETTINGS_REVISION = 30;
+export const SETTINGS_REVISION = 36;
 
 export interface SettingSuggestedOption {
   value: string;
@@ -765,6 +765,26 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     ],
     ordered: true,
     constrainedBy: { policyInput: "max_playback_quality", constraint: "ceiling" },
+  },
+  "playback.connection_path": {
+    key: "playback.connection_path",
+    type: "enum",
+    nullable: false,
+    persistence: "client_local",
+    introducedIn: 31,
+    scopes: ["client_local"],
+    scopeIntroducedIn: [31],
+    resolutionOrder: ["client_local", "default"],
+    defaultValue: "automatic",
+    label: "Connection path",
+    description: "Direct only still uses the local network connection when one is available.",
+    category: "playback",
+    control: "select",
+    platforms: ["ios", "tvos", "macos", "android", "android_tv"],
+    values: [
+      { value: "automatic", label: "Automatic", introducedIn: 31 },
+      { value: "direct_only", label: "Direct only", introducedIn: 31 },
+    ],
   },
   "playback.intro_skip_mode": {
     key: "playback.intro_skip_mode",
