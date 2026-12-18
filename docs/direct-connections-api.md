@@ -332,7 +332,12 @@ Error codes under `422`:
 
 A media request that reaches the direct path while the server cannot tie the
 peer to an enrolled device is answered `421` with a plain-text body, before any
-router sees it. A client reads `421` as "the path is not ready".
+router sees it. A client reads `421` as "the path is not ready". A request from
+an enrolled peer that arrives before the API host has direct evidence of its own
+first waits up to 750 ms for it. When that wait runs out, the same peer's
+requests that still find no direct evidence get `421` at once for 30 seconds,
+unless the peer registers another engine or other endpoints, or the API host
+confirms it.
 
 ## Media Transport
 
