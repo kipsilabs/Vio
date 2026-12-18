@@ -289,7 +289,7 @@ type VirtualCandidatesRefreshExecutor struct {
 	// ReleaseStreamURL builds a direct AltMount stream URL for a release whose
 	// completed file AltMount's native health list reports. Nil disables
 	// materializing completed indexer requests.
-	ReleaseStreamURL func(releaseName string) (string, bool)
+	ReleaseStreamURL func(ctx context.Context, releaseName string) (string, bool)
 	// PersistCandidate inserts or updates one completed indexer release as a
 	// playable virtual candidate, without replacing the provider listing rows.
 	PersistCandidate func(ctx context.Context, source *models.MediaFile, candidate VirtualPlaybackStream) error
@@ -581,7 +581,7 @@ func (e *VirtualCandidatesRefreshExecutor) materializeCompletedIndexerReleases(c
 				continue
 			}
 		}
-		streamURL, ok := e.ReleaseStreamURL(name)
+		streamURL, ok := e.ReleaseStreamURL(ctx, name)
 		if !ok || strings.TrimSpace(streamURL) == "" {
 			continue
 		}

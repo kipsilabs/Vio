@@ -469,11 +469,12 @@ func (s *Monitor) EnqueueRelease(ctx context.Context, downloadURL, name string) 
 	return s.monitor.configuredAltmount().Enqueue(ctx, downloadURL, name)
 }
 
-// ReleaseStreamURL builds the direct AltMount stream URL for a release whose
-// completed file AltMount's native health list reports. It answers from the
-// last refreshed provider snapshot and performs no network call; the caller
+// ReleaseStreamURL builds the direct AltMount stream URL for a completed
+// release. It answers from the last refreshed provider snapshot when the
+// health list already names the file, and may probe AltMount's metadata
+// endpoint when only the completed queue directory is known. The caller
 // refreshes provider state before asking when it needs a current answer.
-func (s *Monitor) ReleaseStreamURL(releaseName string) (string, bool) {
+func (s *Monitor) ReleaseStreamURL(ctx context.Context, releaseName string) (string, bool) {
 	if s == nil || s.monitor == nil {
 		return "", false
 	}
@@ -481,7 +482,7 @@ func (s *Monitor) ReleaseStreamURL(releaseName string) (string, bool) {
 	if client == nil || client.URL() == "" {
 		return "", false
 	}
-	return client.ReleaseStreamURL(releaseName)
+	return client.ReleaseStreamURL(ctx, releaseName)
 }
 
 // ProwlarrConfigured reports whether a Prowlarr search client is wired with a

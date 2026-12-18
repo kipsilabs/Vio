@@ -126,7 +126,7 @@ func TestReleaseStreamURLUsesNativeHealthPathAndHashedKey(t *testing.T) {
 		apiKey: apiKey,
 	}
 	c.refreshNative(context.Background())
-	streamURL, ok := c.ReleaseStreamURL("Good.Movie.2024.1080p.WEB-DL.x264-GRP")
+	streamURL, ok := c.ReleaseStreamURL(context.Background(), "Good.Movie.2024.1080p.WEB-DL.x264-GRP")
 	if !ok {
 		t.Fatal("ReleaseStreamURL did not resolve the completed health item")
 	}
@@ -146,8 +146,51 @@ func TestReleaseStreamURLUsesNativeHealthPathAndHashedKey(t *testing.T) {
 		t.Fatalf("download_key = %q, want sha256(apiKey)", got)
 	}
 	for _, unknown := range []string{"Unlisted.Movie.2024.1080p.WEB-DL.x264-GRP", ""} {
-		if got, ok := c.ReleaseStreamURL(unknown); ok || strings.TrimSpace(got) != "" {
+		if got, ok := c.ReleaseStreamURL(context.Background(), unknown); ok || strings.TrimSpace(got) != "" {
 			t.Fatalf("ReleaseStreamURL(%q) = %q, %t; want no URL", unknown, got, ok)
 		}
+	}
+}
+
+func TestReleaseStreamURLLocatesCompletedQueueFileInReleaseDirectory(t *testing.T) {
+	const release = "Queue.Movie.2024.1080p.WEB-DL.x264-GRP"
+	const vfsDir = "complete/" + release
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/queue", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"status":"completed","nzb_display_name":"` + release + `.nzb","target_path":"` + release + `","storage_path":"/complete/` + release + `"}]}`))
+	})
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	mux.HandleFunc("/api/files/info", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("path") != vfsDir+"/"+release+".mkv" {
+			_, _ = w.Write([]byte(`{"success":false,"error":{"code":"NOT_FOUND","message":"File metadata not found"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":{"file_size":12345,"status":"healthy"}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	const apiKey = "test-altmount-key"
+	c := &altmountStateClient{
+		client: srv.Client(),
+		native: &nativeStatusClient{client: srv.Client()},
+		url:    srv.URL,
+		apiKey: apiKey,
+	}
+	c.refreshNative(context.Background())
+	streamURL, ok := c.ReleaseStreamURL(context.Background(), release)
+	if !ok {
+		t.Fatal("ReleaseStreamURL did not resolve the completed queue release")
+	}
+	parsed, err := url.Parse(streamURL)
+	if err != nil {
+		t.Fatalf("parse stream URL: %v", err)
+	}
+	if got := parsed.Query().Get("path"); got != vfsDir+"/"+release+".mkv" {
+		t.Fatalf("path query = %q, want the probed media file inside the release directory", got)
+	}
+	if got := c.native.dirs[ReleaseKey(release)]; got != vfsDir {
+		t.Fatalf("recorded directory = %q, want %q", got, vfsDir)
 	}
 }
