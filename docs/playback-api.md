@@ -458,7 +458,9 @@ concurrent refresh returns the existing job. The job is owned by the requesting
 user, and a non-administrator can read their own job status (and only their
 own). The pipeline runs, in order:
 
-1. re-list and persist the provider candidates; a failure here fails the job;
+1. re-list and persist the provider candidates; a provider failure fails the
+   job, while a successful empty answer leaves stored candidates untouched and
+   continues to the indexer search;
 2. an on-demand indexer search under its own short budget; a failure, timeout,
    or oversized answer is warned and the job continues with the provider-only
    result;
