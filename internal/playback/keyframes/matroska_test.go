@@ -676,3 +676,32 @@ func TestReadMatroskaContextCancellation(t *testing.T) {
 		t.Fatalf("canceled read = %v, want context.Canceled", err)
 	}
 }
+
+// A BlockGroup padded with many empty elements is bounded: a real group
+// carries a handful, and a crafted one must not walk every byte of its size.
+func TestReadBlockGroupBoundsChildren(t *testing.T) {
+	groupOf := func(voids int) ([]byte, int64, int64) {
+		var ts [2]byte
+		parts := [][]byte{el(idBlock, []byte{0x80 | byte(videoTrack)}, ts[:], []byte{0}, bytes.Repeat([]byte{0xBB}, 16))}
+		for range voids {
+			parts = append(parts, el(matroska.IDVoid))
+		}
+		group := el(idBlockGroup, parts...)
+		_, size, headerLen, err := matroska.ReadElementHeader(bytes.NewReader(group), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return group, size, headerLen
+	}
+	// A group within the bound still reads.
+	group, size, headerLen := groupOf(maxBlockGroupChildren - 2)
+	track, _, key, _, err := readBlockGroup(bytes.NewReader(group), headerLen, size)
+	if err != nil || track != videoTrack || !key {
+		t.Fatalf("group within the bound: %d, %v, %v", track, key, err)
+	}
+	// A group past the bound fails instead of walking every element.
+	group, size, headerLen = groupOf(maxBlockGroupChildren + 1)
+	if _, _, _, _, err := readBlockGroup(bytes.NewReader(group), headerLen, size); err == nil {
+		t.Fatal("a block group past the child bound must fail")
+	}
+}
