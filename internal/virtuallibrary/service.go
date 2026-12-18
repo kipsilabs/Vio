@@ -307,6 +307,17 @@ func (s *Service) EnqueueIndexerRelease(ctx context.Context, downloadURL, name s
 	return s.Monitor.EnqueueRelease(ctx, downloadURL, name)
 }
 
+// CompletedReleaseStreamURL returns a direct AltMount stream URL for a release
+// whose completed file AltMount's native health list reports. The URL is
+// server-internal and carries the download-key hash; callers must never hand it
+// to a client.
+func (s *Service) CompletedReleaseStreamURL(releaseName string) (string, bool) {
+	if s == nil || s.Monitor == nil {
+		return "", false
+	}
+	return s.Monitor.ReleaseStreamURL(releaseName)
+}
+
 // ClassifyProviderCandidates applies the provider's completion classification
 // to a candidate list. It exposes the monitor's classifier so the refresh job
 // can build a dedup set that includes badge-confirmed and cached streams. A

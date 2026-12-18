@@ -1747,6 +1747,133 @@ func (r *FileRepository) ReplaceVirtualCandidates(ctx context.Context, source *m
 	return nil
 }
 
+// UpsertVirtualCandidate inserts or updates one virtual candidate row under a
+// source without sweeping or rewriting the source's other candidates. It is
+// used when a completed indexer release becomes a playable version; the
+// provider listing replacement path remains ReplaceVirtualCandidates.
+func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) (int, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("file repository is not configured")
+	}
+	if source == nil || source.ContentID == "" {
+		return 0, errors.New("virtual candidate source is required")
+	}
+	if candidate.OwnerInstallationID <= 0 {
+		if source.VirtualOwnerInstallationID <= 0 {
+			if source.ContentID != "" {
+				_ = r.pool.QueryRow(ctx, `SELECT COALESCE(virtual_owner_installation_id, 0) FROM media_items WHERE content_id = $1`, source.ContentID).Scan(&source.VirtualOwnerInstallationID)
+			}
+			if source.VirtualOwnerInstallationID <= 0 {
+				_ = r.pool.QueryRow(ctx, `SELECT id FROM plugin_installations WHERE enabled = true ORDER BY id ASC LIMIT 1`).Scan(&source.VirtualOwnerInstallationID)
+			}
+		}
+	}
+	group, ok := virtualCandidateGroup(source.FilePath)
+	if !ok {
+		return 0, errors.New("virtual candidate source URI is invalid")
+	}
+	ownerInstallationID := candidate.OwnerInstallationID
+	if ownerInstallationID <= 0 {
+		ownerInstallationID = source.VirtualOwnerInstallationID
+	}
+	candidateGroup, candidateOK := virtualCandidateGroup(candidate.URI)
+	if !candidateOK || candidateGroup != group || !virtualCandidateSelection(candidate.URI) {
+		return 0, fmt.Errorf("virtual candidate URI is outside its source group")
+	}
+	fileSize := candidate.FileSize
+	if fileSize < 0 {
+		fileSize = 0
+	}
+	audioTracks, err := json.Marshal(syntheticAudioTracks(candidate))
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate audio tracks: %w", err)
+	}
+	subtitleTracks, err := json.Marshal(languageSubtitleTracks(candidate.SubtitleLanguages))
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate subtitle tracks: %w", err)
+	}
+	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate))
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate video tracks: %w", err)
+	}
+	audioChannels := virtualChannelsCount(candidate.AudioChannels)
+	bitrate := candidate.Bitrate
+	if bitrate < 0 {
+		bitrate = 0
+	}
+	var resolvedURLExpiresAt *time.Time
+	if strings.TrimSpace(candidate.ResolvedURL) != "" {
+		resolvedURLExpiresAt = candidate.ResolvedURLExpiresAt
+	}
+	providerRequestHeadersJSON, err := serializeJSONB(candidate.ProviderRequestHeaders)
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate request headers: %w", err)
+	}
+	var id int
+	err = r.pool.QueryRow(ctx, `
+		INSERT INTO media_files (
+			content_id, episode_id, media_folder_id, file_path, file_size,
+			resolution, codec_video, codec_audio, audio_channels, hdr, container, bitrate,
+			edition_raw, release_name, release_group, audio_tracks, subtitle_tracks, video_tracks, probe_source,
+			probe_updated_at, virtual_owner_installation_id,
+			resolved_url, resolved_url_expires_at,
+			provider_video_hash, provider_guid, provider_release_name, provider_release_size,
+			provider_request_headers
+		) VALUES (
+			$1, NULLIF($2,''), $3, $4, $5,
+			NULLIF($6,''), NULLIF($7,''), NULLIF($8,''), NULLIF($9,0), $10, 'virtual',
+			NULLIF($11,0), $12, '', '', $13, $14, $15, 'virtual', NULL, $16,
+			NULLIF($17,''), $18,
+			NULLIF($19,''), NULLIF($20,''), NULLIF($21,''), NULLIF($22::bigint,0),
+			$23
+		)
+		ON CONFLICT (file_path, virtual_owner_installation_id, media_folder_id)
+			WHERE virtual_owner_installation_id IS NOT NULL
+		DO UPDATE SET
+			content_id=EXCLUDED.content_id,
+			episode_id=EXCLUDED.episode_id,
+			media_folder_id=EXCLUDED.media_folder_id,
+			file_size=EXCLUDED.file_size,
+			resolution = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.resolution ELSE EXCLUDED.resolution END,
+			codec_video = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.codec_video ELSE EXCLUDED.codec_video END,
+			codec_audio = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.codec_audio ELSE EXCLUDED.codec_audio END,
+			audio_channels = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.audio_channels ELSE EXCLUDED.audio_channels END,
+			hdr = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.hdr ELSE EXCLUDED.hdr END,
+			container = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.container ELSE 'virtual' END,
+			bitrate = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.bitrate ELSE EXCLUDED.bitrate END,
+			edition_raw=EXCLUDED.edition_raw,
+			release_name='', release_group='',
+			audio_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.audio_tracks ELSE EXCLUDED.audio_tracks END,
+			subtitle_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.subtitle_tracks ELSE EXCLUDED.subtitle_tracks END,
+			video_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.video_tracks ELSE EXCLUDED.video_tracks END,
+			probe_source='virtual',
+			resolved_url = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url ELSE media_files.resolved_url END,
+			resolved_url_expires_at = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url_expires_at ELSE media_files.resolved_url_expires_at END,
+			provider_video_hash=COALESCE(EXCLUDED.provider_video_hash, media_files.provider_video_hash),
+			provider_guid=COALESCE(EXCLUDED.provider_guid, media_files.provider_guid),
+			provider_release_name=COALESCE(EXCLUDED.provider_release_name, media_files.provider_release_name),
+			provider_release_size=COALESCE(EXCLUDED.provider_release_size, media_files.provider_release_size),
+			provider_request_headers = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.provider_request_headers ELSE COALESCE(EXCLUDED.provider_request_headers, media_files.provider_request_headers) END,
+			probe_updated_at = CASE WHEN media_files.probe_updated_at IS NULL THEN NULL ELSE media_files.probe_updated_at END,
+			missing_since=NULL,
+			updated_at=NOW()
+		RETURNING id`,
+		source.ContentID, source.EpisodeID, source.MediaFolderID, candidate.URI,
+		fileSize, candidate.Resolution, candidate.CodecVideo,
+		candidate.CodecAudio, audioChannels, candidate.HDR != "", bitrate,
+		candidate.Label, audioTracks, subtitleTracks, videoTracks,
+		ownerInstallationID,
+		candidate.ResolvedURL, resolvedURLExpiresAt,
+		candidate.ProviderVideoHash, candidate.ProviderGUID,
+		candidate.ProviderReleaseName, candidate.ProviderReleaseSize,
+		providerRequestHeadersJSON,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("upsert virtual candidate: %w", err)
+	}
+	return id, nil
+}
+
 // virtualCandidateRetentionSQL returns the SQL predicate that protects a stale
 // or dead virtual-candidate row from deletion. windowArg names the placeholder
 // carrying the candidate store window in seconds. The re-list sweep in

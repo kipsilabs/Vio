@@ -461,6 +461,11 @@ own). The pipeline runs, in order:
 1. re-list and persist the provider candidates; a provider failure fails the
    job, while a successful empty answer leaves stored candidates untouched and
    continues to the indexer search;
+   a queued indexer request whose AltMount download has completed is
+   materialized as a playable virtual candidate with its direct stream URL and
+   removed from the indexer-release list; a provider-listed release is likewise
+   removed from the indexer list, and an AltMount failure marks the request
+   retryable;
 2. an on-demand indexer search under its own short budget; a failure, timeout,
    or oversized answer is warned and the job continues with the provider-only
    result;

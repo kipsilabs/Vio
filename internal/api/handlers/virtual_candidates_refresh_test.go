@@ -16,6 +16,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 )
 
 // fakeRefreshDetail is the watch-detail seam: it answers a fixed detail or a
@@ -923,5 +924,34 @@ func TestVirtualCandidatesPersistSerializedPerSource(t *testing.T) {
 	}
 	if got := scheduled.Load(); got != 1 {
 		t.Fatalf("scheduled preparations = %d, want the detail run's one", got)
+	}
+}
+
+func TestCompletedIndexerReleaseCandidateIsPlayableAndStable(t *testing.T) {
+	source := &models.MediaFile{ID: 1, ContentID: "movie-tmdb-44450", FilePath: "virtual://movie/tt0057846", MediaFolderID: 2, VirtualOwnerInstallationID: 5}
+	release := virtuallibrary.IndexerRelease{
+		ID: 228, GUID: "guid-angelique", Title: "Angelique.Marquise.Des.Anges.1964.1080p.BluRay.REMUX.AVC.DTS-HD-MA.2.0-UnKn0wn",
+		SizeBytes: 20002148409, NormalizedName: "angeliquemarquisedesanges19641080pblurayremuxavcdtshdma20unkn0wn",
+	}
+	streamURL := "http://altmount:8085/api/files/stream?path=complete%2FMovies%2FAngelique.mkv&download_key=abc"
+	first, ok := completedIndexerReleaseCandidate(release, source, streamURL)
+	if !ok {
+		t.Fatal("completedIndexerReleaseCandidate rejected a valid release")
+	}
+	second, ok := completedIndexerReleaseCandidate(release, source, streamURL)
+	if !ok || first.ID != second.ID || first.URI != second.URI {
+		t.Fatalf("candidate is not deterministic: %+v vs %+v", first, second)
+	}
+	if !strings.HasPrefix(first.URI, "virtual://movie/tt0057846?result=") {
+		t.Fatalf("candidate URI = %q, want a result= candidate under the source group", first.URI)
+	}
+	if first.ProviderURL != streamURL || first.ProviderReleaseName == "" || first.ProviderGUID != "indexer:guid-angelique" {
+		t.Fatalf("candidate provider identity incomplete: %+v", first)
+	}
+	if first.Resolution != "1080p" || first.FileSize != release.SizeBytes {
+		t.Fatalf("candidate metadata = resolution %q size %d, want 1080p and %d", first.Resolution, first.FileSize, release.SizeBytes)
+	}
+	if first.OwnerInstallationID != 5 {
+		t.Fatalf("owner = %d, want 5", first.OwnerInstallationID)
 	}
 }

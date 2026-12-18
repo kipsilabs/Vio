@@ -2,8 +2,12 @@ package altmount
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
@@ -108,5 +112,42 @@ func TestClassifyCandidatesLetsTheNativeVerdictOutrankSABnzbd(t *testing.T) {
 	}
 	if candidates[2].SourceFailed || candidates[2].SourcePending {
 		t.Fatal("healthy release was marked failed or pending")
+	}
+}
+
+func TestReleaseStreamURLUsesNativeHealthPathAndHashedKey(t *testing.T) {
+	srv := nativeStatusTestServer(t, nativeQueueFixture, nativeHealthFixture)
+	defer srv.Close()
+	const apiKey = "test-altmount-key"
+	c := &altmountStateClient{
+		client: srv.Client(),
+		native: &nativeStatusClient{client: srv.Client()},
+		url:    srv.URL,
+		apiKey: apiKey,
+	}
+	c.refreshNative(context.Background())
+	streamURL, ok := c.ReleaseStreamURL("Good.Movie.2024.1080p.WEB-DL.x264-GRP")
+	if !ok {
+		t.Fatal("ReleaseStreamURL did not resolve the completed health item")
+	}
+	parsed, err := url.Parse(streamURL)
+	if err != nil {
+		t.Fatalf("parse stream URL: %v", err)
+	}
+	if parsed.Path != "/api/files/stream" {
+		t.Fatalf("path = %q, want /api/files/stream", parsed.Path)
+	}
+	const wantPath = "complete/Movies/Good.Movie.2024.1080p.WEB-DL.x264-GRP-fedcba9876543210/Good.Movie.2024.1080p.WEB-DL.x264-GRP.mkv"
+	if got := parsed.Query().Get("path"); got != wantPath {
+		t.Fatalf("path query = %q, want %q", got, wantPath)
+	}
+	digest := sha256.Sum256([]byte(apiKey))
+	if got := parsed.Query().Get("download_key"); got != hex.EncodeToString(digest[:]) {
+		t.Fatalf("download_key = %q, want sha256(apiKey)", got)
+	}
+	for _, unknown := range []string{"Unlisted.Movie.2024.1080p.WEB-DL.x264-GRP", ""} {
+		if got, ok := c.ReleaseStreamURL(unknown); ok || strings.TrimSpace(got) != "" {
+			t.Fatalf("ReleaseStreamURL(%q) = %q, %t; want no URL", unknown, got, ok)
+		}
 	}
 }
