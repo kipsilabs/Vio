@@ -1849,7 +1849,7 @@ func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *mod
 	if err != nil {
 		return 0, fmt.Errorf("marshal virtual candidate subtitle tracks: %w", err)
 	}
-	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate))
 	if err != nil {
 		return 0, fmt.Errorf("marshal virtual candidate video tracks: %w", err)
 	}
