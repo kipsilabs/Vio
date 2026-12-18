@@ -368,7 +368,14 @@ in `internal/directconn/wrapper.go` performs these steps:
    ingress headers.
 2. Read the admitted peer from `peerhttp3.PeerFromContext` and its observed UDP endpoint
    from `Engine.Path(peer).Endpoint`. A missing peer or endpoint returns
-   `421 Misdirected Request` without calling the router.
+   `421 Misdirected Request` without calling the router. When the cache and the
+   engine hold the peer but the host has not confirmed its own path yet, the
+   listener waits up to `pathSettleBudget` (750 ms) for that confirmation
+   (`internal/directconn/settle.go`), then checks enrollment again before
+   admitting the request. A wait that times out is remembered for 30 s under
+   the claim it waited for; a changed claim or a fresh confirmation lets the
+   next request wait again. The handler-side waits of upstream #6435 belong to
+   the direct-request planning path, which this fork does not carry.
 3. Look the peer up in the peer cache. A peer that the cache does not hold, or
    whose account is not numeric, also returns `421`.
 4. Set `RemoteAddr` to the observed endpoint.
