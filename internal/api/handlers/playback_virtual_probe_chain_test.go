@@ -565,7 +565,7 @@ func TestListSourceSchedulesChainAfterPersistOnlyForDiscover(t *testing.T) {
 		fired <- passed
 	}
 
-	if _, err := svc.listSource(context.Background(), row, 2, "p-1", svc.ListCached, probeChainTestContent, catalog.AccessFilter{}); err != nil {
+	if _, err := svc.listSource(context.Background(), row, 2, "p-1", svc.ListCached, probeChainTestContent, catalog.AccessFilter{}, false); err != nil {
 		t.Fatalf("discover listSource: %v", err)
 	}
 	select {
@@ -577,7 +577,7 @@ func TestListSourceSchedulesChainAfterPersistOnlyForDiscover(t *testing.T) {
 		t.Fatal("discover persist did not schedule the probe chain")
 	}
 
-	if _, err := svc.listSource(context.Background(), row, 2, "p-1", svc.ListFresh, "", catalog.AccessFilter{}); err != nil {
+	if _, err := svc.listSource(context.Background(), row, 2, "p-1", svc.ListFresh, "", catalog.AccessFilter{}, false); err != nil {
 		t.Fatalf("refresh listSource: %v", err)
 	}
 	select {
@@ -607,7 +607,7 @@ func TestDiscoverScheduleSurvivesWaiterDisconnect(t *testing.T) {
 
 	deadCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := svc.listSource(deadCtx, probeChainSourceRow(), 2, "p-1", svc.ListCached, probeChainTestContent, catalog.AccessFilter{}); err != nil {
+	if _, err := svc.listSource(deadCtx, probeChainSourceRow(), 2, "p-1", svc.ListCached, probeChainTestContent, catalog.AccessFilter{}, false); err != nil {
 		t.Fatalf("listSource with a dead caller context: %v", err)
 	}
 	h.probeChainWG.Wait()

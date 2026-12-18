@@ -299,7 +299,7 @@ func (s *VirtualCandidatesRefreshService) listVirtualCandidates(ctx context.Cont
 		refreshCh := s.flight.DoChan(key, func() (any, error) {
 			releaseSource := s.lockSource(virtualSourceRefreshKey(source))
 			defer releaseSource()
-			_, err := s.listSource(workCtx, source, userID, profileID, lister, chainKey, filter)
+			_, err := s.listSource(workCtx, source, userID, profileID, lister, chainKey, filter, false)
 			return nil, err
 		})
 		var refreshRes singleflight.Result
@@ -417,7 +417,7 @@ func (s *VirtualCandidatesRefreshService) refreshSources(ctx context.Context, co
 		refreshCh := s.flight.DoChan(key, func() (any, error) {
 			releaseSource := s.lockSource(virtualSourceRefreshKey(source))
 			defer releaseSource()
-			fresh, err := s.refreshSource(workCtx, source, userID, profileID)
+			fresh, err := s.refreshSource(workCtx, source, userID, profileID, allowEmpty)
 			if err != nil {
 				return nil, err
 			}
@@ -455,11 +455,11 @@ func (s *VirtualCandidatesRefreshService) refreshSources(ctx context.Context, co
 // returning the persisted streams so the caller can reuse the listing. The
 // empty chain key schedules nothing: refresh runs target rows through their
 // own job machinery.
-func (s *VirtualCandidatesRefreshService) refreshSource(ctx context.Context, source *models.MediaFile, userID int, profileID string) ([]VirtualPlaybackStream, error) {
-	return s.listSource(ctx, source, userID, profileID, s.ListFresh, "", catalog.AccessFilter{})
+func (s *VirtualCandidatesRefreshService) refreshSource(ctx context.Context, source *models.MediaFile, userID int, profileID string, allowEmpty bool) ([]VirtualPlaybackStream, error) {
+	return s.listSource(ctx, source, userID, profileID, s.ListFresh, "", catalog.AccessFilter{}, allowEmpty)
 }
 
-func (s *VirtualCandidatesRefreshService) listSource(ctx context.Context, source *models.MediaFile, userID int, profileID string, lister VirtualPlaybackStreamLister, chainKey string, filter catalog.AccessFilter) ([]VirtualPlaybackStream, error) {
+func (s *VirtualCandidatesRefreshService) listSource(ctx context.Context, source *models.MediaFile, userID int, profileID string, lister VirtualPlaybackStreamLister, chainKey string, filter catalog.AccessFilter, allowEmpty bool) ([]VirtualPlaybackStream, error) {
 	if source == nil {
 		return nil, nil
 	}
@@ -475,8 +475,13 @@ func (s *VirtualCandidatesRefreshService) listSource(ctx context.Context, source
 		// A zero-count listing is a valid empty provider answer, not a
 		// reachability failure. It must not reach ReplaceVirtualCandidates:
 		// persisting it would sweep or rewrite healthy stored candidates.
-		// Discovery treats the sentinel as an empty success; the explicit
-		// refresh surfaces keep answering it as retryable.
+		// Discovery handles the sentinel as an empty success, and the async
+		// refresh job passes allowEmpty so an empty provider does not abort
+		// before its indexer search; explicit synchronous refresh surfaces
+		// keep answering it as retryable.
+		if allowEmpty {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%w: %w", ErrVirtualRefreshProvider, errVirtualNoCandidates)
 	}
 	// Persist under the listing timeout, not the detached caller context: the
