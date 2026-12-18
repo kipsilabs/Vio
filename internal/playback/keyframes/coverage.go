@@ -33,6 +33,11 @@ const (
 	coverageSamples = 4
 	// maxClusterChildren bounds the elements read from one cluster.
 	maxClusterChildren = 20_000
+	// maxBlockGroupChildren bounds the children read from one BlockGroup. A
+	// real group carries a handful: the Block, its duration and a reference
+	// per referenced frame. Without the bound a crafted group under a large
+	// size walks every byte one header at a time.
+	maxBlockGroupChildren = 64
 )
 
 // checkCueCoverage reads the video keyframes of a few clusters spread
@@ -195,7 +200,12 @@ func readBlockGroup(r io.ReaderAt, off, size int64) (track uint64, rel int64, ke
 	end := off + size
 	key = true
 	haveBlock := false
+	children := 0
 	for at := off; at < end; {
+		if children >= maxBlockGroupChildren {
+			return 0, 0, false, 0, fmt.Errorf("block group at %d has more than %d elements", off, maxBlockGroupChildren)
+		}
+		children++
 		id, childSize, headerLen, err := matroska.ReadElementHeader(r, at)
 		if err != nil {
 			return 0, 0, false, 0, err
