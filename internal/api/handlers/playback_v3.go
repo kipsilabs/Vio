@@ -10662,7 +10662,20 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	// A recovery whose node stopped answering failed on the node, not on its
 	// recipe: keep the failed plan eligible so the replacement can run the same
 	// recipe on another node instead of stepping down or running out of plans.
-	nodeRecovery := !userIntentOperation && len(unreachableNodes) > 0
+	// So does a replan that moves the media between the direct path and the
+	// regular one: the path failed, not the recipe. A move onto the direct path
+	// counts only when the API host served the failed plan and the request
+	// arrived over that direct path, so the replacement never retries on the
+	// path that failed. It counts once for a plan in an attempt: when the
+	// attempt already served the plan over the direct path, or the attribution
+	// cannot tell, the plan is excluded, so a recipe that fails on its own is
+	// not handed between the two paths at every recovery.
+	currentDirect := record.CurrentPlan.MediaTransport == playback.MediaTransportDirectV3
+	requestDirect := mediaTransportV3(r.Context()) == playback.MediaTransportDirectV3
+	pathFailureRecovery := !userIntentOperation && (currentDirect && !requestDirect ||
+		!currentDirect && requestDirect && !planMayHaveRunOnDirectPathV3(record) &&
+			strings.HasPrefix(record.CurrentPlan.Stream.URL, "/"))
+	nodeRecovery := !userIntentOperation && (len(unreachableNodes) > 0 || pathFailureRecovery)
 	intentChange := false
 	if seekScopedRecovery {
 		if err := validateSeekRecoveryRequestV3(record, req); err != nil {
@@ -10995,7 +11008,8 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	// A recovery whose node stopped answering failed on the node, not on its
 	// recipe: keep the failed plan eligible so the replacement can run the same
 	// recipe on another node instead of stepping down or running out of plans.
-	nodeRecovery = !userIntentOperation && len(unreachableNodes) > 0
+	// A path failure counts here too: see pathFailureRecovery.
+	nodeRecovery = !userIntentOperation && (len(unreachableNodes) > 0 || pathFailureRecovery)
 	currentKey := playback.PlanAttemptKeyV3(record.CurrentPlan, record.NormalizedRequest.ClientPlaybackContext.Output.OutputContextID, req.LocalMutations)
 	unmutatedKey := playback.PlanAttemptKeyV3(record.CurrentPlan, record.NormalizedRequest.ClientPlaybackContext.Output.OutputContextID, nil)
 	if abandonedRecipe {
