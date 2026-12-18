@@ -2,11 +2,14 @@ package altmount
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -54,6 +57,7 @@ type nativeStatusClient struct {
 	client    *http.Client
 	mu        sync.Mutex
 	verdicts  map[string]NativeReleaseState
+	paths     map[string]string
 	lastFetch time.Time
 	lastErr   error
 }
@@ -119,26 +123,59 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 		return err
 	}
 	verdicts := make(map[string]NativeReleaseState)
+	paths := make(map[string]string)
+	recordPath := func(keys []string, item nativeStatusItem) {
+		filePath := strings.TrimSpace(item.FilePath)
+		if filePath == "" {
+			filePath = strings.TrimSpace(item.LibraryPath)
+		}
+		if filePath == "" {
+			filePath = strings.TrimSpace(item.TargetPath)
+		}
+		if filePath == "" {
+			return
+		}
+		for _, key := range keys {
+			if key != "" && paths[key] == "" {
+				paths[key] = filePath
+			}
+		}
+	}
 	for _, item := range queue {
+		keys := nativeQueueKeys(item)
+		recordPath(keys, item)
 		state := nativeQueueState(item.Status)
 		if state == "" {
 			continue
 		}
-		for _, key := range nativeQueueKeys(item) {
+		for _, key := range keys {
 			mergeNativeState(verdicts, key, state)
 		}
 	}
 	for _, item := range health {
+		keys := nativeHealthKeys(item)
+		recordPath(keys, item)
 		state := nativeHealthState(item.Status)
 		if state == "" {
 			continue
 		}
-		for _, key := range nativeHealthKeys(item) {
+		for _, key := range keys {
 			mergeNativeState(verdicts, key, state)
 		}
 	}
 	n.mu.Lock()
+	if healthErr != nil {
+		// Keep the last known file paths when only the health list failed:
+		// verdicts can still update from the queue, but a completed release's
+		// VFS path must not be forgotten because of a transient health outage.
+		for key, value := range n.paths {
+			if paths[key] == "" {
+				paths[key] = value
+			}
+		}
+	}
 	n.verdicts = verdicts
+	n.paths = paths
 	n.lastFetch = time.Now()
 	n.lastErr = nil
 	n.mu.Unlock()
@@ -279,4 +316,48 @@ func nativeReleaseKeys(values ...string) []string {
 		add(value)
 	}
 	return keys
+}
+
+// ReleaseFilePath returns the VFS-relative media path AltMount's native
+// queue/health API reports for the named release, when present.
+func (c *altmountStateClient) ReleaseFilePath(releaseName string) (string, bool) {
+	if c == nil || c.native == nil {
+		return "", false
+	}
+	key := ReleaseKey(releaseName)
+	if key == "" {
+		return "", false
+	}
+	c.native.mu.Lock()
+	defer c.native.mu.Unlock()
+	filePath := strings.TrimSpace(c.native.paths[key])
+	if filePath == "" {
+		return "", false
+	}
+	return filePath, true
+}
+
+// ReleaseStreamURL builds the direct AltMount file-stream URL for a completed
+// release using the VFS path from AltMount's native health list. The URL is
+// server-internal: it carries the download key hash and must never be exposed
+// to a client.
+func (c *altmountStateClient) ReleaseStreamURL(releaseName string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	filePath, ok := c.ReleaseFilePath(releaseName)
+	if !ok {
+		return "", false
+	}
+	c.mu.Lock()
+	base := strings.TrimRight(strings.TrimSpace(c.url), "/")
+	apiKey := strings.TrimSpace(c.apiKey)
+	c.mu.Unlock()
+	if base == "" || apiKey == "" {
+		return "", false
+	}
+	digest := sha256.Sum256([]byte(apiKey))
+	streamURL := base + "/api/files/stream?path=" + url.QueryEscape(filePath) +
+		"&download_key=" + url.QueryEscape(hex.EncodeToString(digest[:]))
+	return streamURL, true
 }

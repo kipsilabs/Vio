@@ -365,6 +365,21 @@ func (s *IndexerReleaseStore) MarkIndexerReleaseQueued(ctx context.Context, scop
 	return "", false, ErrIndexerReleaseNotFound
 }
 
+// DeleteIndexerRelease removes one listed release from the scope. It is used
+// once a queued request has completed and been materialized as a playable
+// virtual candidate, so the row is not offered for a second request.
+func (s *IndexerReleaseStore) DeleteIndexerRelease(ctx context.Context, scope IndexerReleaseScope, guid string) error {
+	if s == nil || s.pool == nil {
+		return errors.New("indexer release store is not configured")
+	}
+	where, args := scopeWhere(scope)
+	if _, err := s.pool.Exec(ctx, `DELETE FROM virtual_indexer_releases WHERE `+where+` AND guid = $3`,
+		append(args, guid)...); err != nil {
+		return fmt.Errorf("delete indexer release: %w", err)
+	}
+	return nil
+}
+
 // MarkIndexerReleaseFailed records a failed enqueue attempt. reason is accepted
 // for the caller's logging and is not persisted (the table has no column for
 // it); only the state transition matters for display. A missing or expired row

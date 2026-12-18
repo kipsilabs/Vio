@@ -1663,23 +1663,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 						if !strings.HasPrefix(stream.URI, "virtual://") || stream.URI == source.FilePath {
 							continue
 						}
-						candidates = append(candidates, scanner.VirtualCandidate{
-							OwnerInstallationID: stream.OwnerInstallationID,
-							URI:                 stream.URI, Label: stream.Label, Resolution: stream.Resolution,
-							CodecVideo: stream.CodecVideo, CodecAudio: stream.CodecAudio,
-							HDR: stream.HDR, FileSize: stream.FileSize, Bitrate: stream.Bitrate,
-							AudioLanguages: stream.AudioLanguages, SubtitleLanguages: stream.SubtitleLanguages,
-							AudioChannels: stream.AudioChannels, HasAtmos: stream.HasAtmos,
-							Is10Bit: stream.Is10Bit, IsMultiAudio: stream.IsMultiAudio,
-							VisualTags:             stream.VisualTags,
-							ResolvedURL:            stream.ProviderURL,
-							ResolvedURLExpiresAt:   stream.ProviderExpiresAt,
-							ProviderVideoHash:      stream.ProviderVideoHash,
-							ProviderGUID:           stream.ProviderGUID,
-							ProviderReleaseName:    stream.ProviderReleaseName,
-							ProviderReleaseSize:    stream.FileSize,
-							ProviderRequestHeaders: stream.RequestHeaders,
-						})
+						candidates = append(candidates, virtualCandidateFromPlaybackStream(stream))
 					}
 					return deps.FileRepo.ReplaceVirtualCandidates(ctx, source, candidates)
 				}
@@ -1751,8 +1735,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 							EpisodeFiles: deps.FileRepo.GetByEpisodeID,
 						}
 						virtualRefreshExecutor = &handlers.VirtualCandidatesRefreshExecutor{
-							Refresh:                    virtualCandidatesRefresh,
-							ProviderRefresher:          deps.VirtualLibraryService,
+							Refresh:           virtualCandidatesRefresh,
+							ProviderRefresher: deps.VirtualLibraryService,
+							ReleaseStreamURL:  deps.VirtualLibraryService.CompletedReleaseStreamURL,
+							PersistCandidate: func(ctx context.Context, source *models.MediaFile, stream handlers.VirtualPlaybackStream) error {
+								_, err := deps.FileRepo.UpsertVirtualCandidate(ctx, source, virtualCandidateFromPlaybackStream(stream))
+								return err
+							},
 							ReleaseDownloading:         deps.VirtualLibraryService.ReleaseDownloading,
 							ReleaseFailed:              deps.VirtualLibraryService.ReleaseFailed,
 							MarkFailed:                 deps.FileRepo.MarkVirtualCandidateFailed,
@@ -5085,5 +5074,29 @@ type boxSetSyncStarter struct {
 func (s boxSetSyncStarter) SyncBoxSetsSoon() {
 	if _, err := s.tasks.StartTask(tasks.SyncMovieBoxSetsTaskKey); err != nil {
 		slog.Debug("box set sync not started", "component", "api", "error", err)
+	}
+}
+
+// virtualCandidateFromPlaybackStream converts the playback port's candidate
+// shape into the catalog persistence shape. Both the provider-list replacement
+// sink and the completed-indexer single-row upsert use this so the two paths
+// cannot drift on provider identity, URL or header fields.
+func virtualCandidateFromPlaybackStream(stream handlers.VirtualPlaybackStream) scanner.VirtualCandidate {
+	return scanner.VirtualCandidate{
+		OwnerInstallationID: stream.OwnerInstallationID,
+		URI:                 stream.URI, Label: stream.Label, Resolution: stream.Resolution,
+		CodecVideo: stream.CodecVideo, CodecAudio: stream.CodecAudio,
+		HDR: stream.HDR, FileSize: stream.FileSize, Bitrate: stream.Bitrate,
+		AudioLanguages: stream.AudioLanguages, SubtitleLanguages: stream.SubtitleLanguages,
+		AudioChannels: stream.AudioChannels, HasAtmos: stream.HasAtmos,
+		Is10Bit: stream.Is10Bit, IsMultiAudio: stream.IsMultiAudio,
+		VisualTags:             stream.VisualTags,
+		ResolvedURL:            stream.ProviderURL,
+		ResolvedURLExpiresAt:   stream.ProviderExpiresAt,
+		ProviderVideoHash:      stream.ProviderVideoHash,
+		ProviderGUID:           stream.ProviderGUID,
+		ProviderReleaseName:    stream.ProviderReleaseName,
+		ProviderReleaseSize:    stream.FileSize,
+		ProviderRequestHeaders: stream.RequestHeaders,
 	}
 }
