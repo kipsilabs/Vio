@@ -807,3 +807,33 @@ func TestMediaTransportFollowsTheRequestPath(t *testing.T) {
 		t.Fatalf("direct request key = %q/%q, want direct/direct", key, label)
 	}
 }
+
+// The move onto the direct path keeps a plan's recipe once per attempt: a plan
+// that already ran over the direct path, or an attribution that cannot say,
+// excludes it.
+func TestPlanMayHaveRunOnDirectPath(t *testing.T) {
+	entry := func(plan, transport string) playback.PlanAttributionEntryV3 {
+		return playback.PlanAttributionEntryV3{PlanID: plan, MediaTransport: transport, PathGeneration: 1}
+	}
+	current := func(entries ...playback.PlanAttributionEntryV3) *playback.AttemptRecordV3 {
+		return &playback.AttemptRecordV3{CurrentPlanID: "plan-a", CurrentReplanRequestID: "rev-2",
+			PlanAttribution: &playback.PlanAttributionV3{Rev: "rev-2", Plans: entries}}
+	}
+	cases := []struct {
+		name   string
+		record *playback.AttemptRecordV3
+		want   bool
+	}{
+		{name: "no attribution cannot tell", record: &playback.AttemptRecordV3{CurrentPlanID: "plan-a"}, want: true},
+		{name: "stale attribution cannot tell", record: &playback.AttemptRecordV3{CurrentPlanID: "plan-a", CurrentReplanRequestID: "rev-3",
+			PlanAttribution: &playback.PlanAttributionV3{Rev: "rev-2", Plans: []playback.PlanAttributionEntryV3{entry("plan-a", "regular")}}}, want: true},
+		{name: "served over the regular path", record: current(entry("plan-a", "regular")), want: false},
+		{name: "already ran over the direct path", record: current(entry("plan-a", "direct")), want: true},
+		{name: "another plan's entries do not count", record: current(entry("plan-b", "direct")), want: false},
+	}
+	for _, tc := range cases {
+		if got := planMayHaveRunOnDirectPathV3(tc.record); got != tc.want {
+			t.Errorf("%s: planMayHaveRunOnDirectPathV3 = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
