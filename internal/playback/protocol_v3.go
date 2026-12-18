@@ -1513,6 +1513,10 @@ type PlanV3 struct {
 	BandwidthLimit  *BandwidthLimitV3 `json:"bandwidth_limit,omitempty"`
 	ProtocolVersion int               `json:"protocol_version"`
 	PlanID          string            `json:"plan_id"`
+	// MediaTransport is how the plan reaches the client: MediaTransportDirectV3
+	// over a direct path, else MediaTransportRegularV3. A plan built before the
+	// attribution work carries the empty string, which readers treat as regular.
+	MediaTransport string `json:"media_transport,omitempty"`
 	// CanonicalPlanID is the unsalted plan ID that identifies the recipe for
 	// this attempt. Replan installations incorporate a unique generation salt
 	// into PlanID for transport identity; CanonicalPlanID stays invariant so

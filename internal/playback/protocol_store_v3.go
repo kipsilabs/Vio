@@ -231,7 +231,10 @@ type AudioSelectionV3 struct {
 
 // Media transports an attempt can serve a plan over: the regular path through
 // the API host, or a direct path to the client.
-const MediaTransportDirectV3 = "direct"
+const (
+	MediaTransportDirectV3  = "direct"
+	MediaTransportRegularV3 = "regular"
+)
 
 // PlanAttributionEntryV3 is one reported plan served by an attempt: which
 // transport carried it and at which path generation.
@@ -250,6 +253,23 @@ type PlanAttributionEntryV3 struct {
 type PlanAttributionV3 struct {
 	Rev   string                   `json:"rev"`
 	Plans []PlanAttributionEntryV3 `json:"plans"`
+}
+
+// StartAttribution is the attribution value a start stores: the plan it
+// serves, over the transport the request came by, at its first generation. A
+// terminal start serves no plan and stores nil.
+func (r *AttemptRecordV3) StartAttribution() *PlanAttributionV3 {
+	if r.CurrentPlanID == "" {
+		return nil
+	}
+	transport := r.CurrentPlan.MediaTransport
+	if transport == "" {
+		transport = MediaTransportRegularV3
+	}
+	return StartPlanAttribution(&PlanAttributionEntryV3{
+		PlanID:         r.CurrentPlanID,
+		MediaTransport: transport,
+	})
 }
 
 // StartPlanAttribution is the value a start stores: one entry for a playable
