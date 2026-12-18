@@ -34,3 +34,20 @@ func TestStartPlanAttribution(t *testing.T) {
 		t.Fatalf("start attribution = %+v, want one entry with an empty rev", got)
 	}
 }
+
+// A start records the plan it serves over the transport the request came by;
+// an empty transport is the regular path, and a terminal start records none.
+func TestAttemptRecordStartAttribution(t *testing.T) {
+	regular := &AttemptRecordV3{CurrentPlanID: "plan-a"}
+	if got := regular.StartAttribution(); got == nil || len(got.Plans) != 1 ||
+		got.Plans[0].MediaTransport != MediaTransportRegularV3 || got.Plans[0].PlanID != "plan-a" {
+		t.Fatalf("start attribution = %+v, want plan-a over the regular path", got)
+	}
+	direct := &AttemptRecordV3{CurrentPlanID: "plan-b", CurrentPlan: PlanV3{MediaTransport: MediaTransportDirectV3}}
+	if got := direct.StartAttribution(); got == nil || got.Plans[0].MediaTransport != MediaTransportDirectV3 {
+		t.Fatalf("direct start attribution = %+v, want the direct transport", got)
+	}
+	if got := (&AttemptRecordV3{}).StartAttribution(); got != nil {
+		t.Fatalf("terminal start attribution = %+v, want nil", got)
+	}
+}
