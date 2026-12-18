@@ -17,6 +17,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 )
@@ -787,5 +788,22 @@ func TestConnectionReadingsDB(t *testing.T) {
 	}
 	if got := estimated(nil, ""); got != nil {
 		t.Fatalf("expired readings planned under %d, want no estimate", *got)
+	}
+}
+
+// A request that arrived over the direct path is labeled direct on the plan it
+// produces and keyed as a direct connection; every other request stays on the
+// regular path.
+func TestMediaTransportFollowsTheRequestPath(t *testing.T) {
+	regular := mediaTransportV3(context.Background())
+	if regular != playback.MediaTransportRegularV3 {
+		t.Fatalf("default request transport = %q, want %q", regular, playback.MediaTransportRegularV3)
+	}
+	directCtx := netaccess.WithPath(context.Background(), netaccess.Path{Direct: &netaccess.DirectPath{Class: "direct", PeerKey: "peer-a"}})
+	if got := mediaTransportV3(directCtx); got != playback.MediaTransportDirectV3 {
+		t.Fatalf("direct request transport = %q, want %q", got, playback.MediaTransportDirectV3)
+	}
+	if key, label := connectionstore.Key(directCtx, "secret"); key != "direct" || label != "direct" {
+		t.Fatalf("direct request key = %q/%q, want direct/direct", key, label)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/clientip"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 )
 
 func TestConnectionIdentity(t *testing.T) {
@@ -34,6 +35,41 @@ func TestConnectionIdentity(t *testing.T) {
 	}
 	if key("invalid", "secret") != "" || key("8.8.8.8", "") != "" {
 		t.Fatal("unknown identity must not share a key")
+	}
+	direct, _ := Key(netaccess.WithPath(context.Background(), netaccess.Path{Direct: &netaccess.DirectPath{Class: "direct", PeerKey: "peer-a"}}), "secret")
+	if direct != "direct" {
+		t.Fatalf("a direct-path request must key as %q, got %q", labelDirect, direct)
+	}
+	provider, _ := Key(netaccess.WithPath(context.Background(), netaccess.Path{Provider: "tailscale"}), "secret")
+	if provider != "provider:tailscale" {
+		t.Fatalf("a provider request must keep its provider key, got %q", provider)
+	}
+}
+
+// A playback sample is a lower bound, so on a direct connection it may raise a
+// probe but cannot be the whole reading: the automatic probe measures the
+// regular path, and one title's player must not cap every later direct start.
+func TestPlanningReadingOnDirect(t *testing.T) {
+	now := time.Now()
+	probe := &Probe{Kbps: 40_000, MeasuredAt: now}
+	sample := &Sample{Kbps: 20_000, MeasuredAt: now}
+	cases := []struct {
+		name   string
+		key    string
+		probe  *Probe
+		sample *Sample
+		want   int
+	}{
+		{name: "regular sample alone counts", key: "remote:abc", sample: sample, want: 20_000},
+		{name: "regular probe wins over a lower sample", key: labelLocal, probe: probe, sample: sample, want: 40_000},
+		{name: "direct sample alone gives no estimate", key: labelDirect, sample: sample, want: 0},
+		{name: "direct sample raises a probe", key: labelDirect, probe: &Probe{Kbps: 10_000, MeasuredAt: now}, sample: sample, want: 20_000},
+		{name: "direct with neither gives none", key: labelDirect, want: 0},
+	}
+	for _, tc := range cases {
+		if got := PlanningReading(tc.key, tc.probe, tc.sample); got != tc.want {
+			t.Errorf("%s: PlanningReading = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 

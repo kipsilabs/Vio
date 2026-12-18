@@ -23,6 +23,7 @@ import (
 const (
 	labelRemote = "remote"
 	labelLocal  = "local"
+	labelDirect = "direct"
 )
 
 const (
@@ -84,7 +85,14 @@ type Store struct{ Pool *pgxpool.Pool }
 
 // Key never retains a public address. IPv6 rotations within a /64 share a key.
 // An unresolved address has no identity and must not share another viewer's limit.
+// A request that arrived over a direct path has a key of its own: that path's
+// speed says nothing about the address it happens to leave from, and a reading
+// learned over one path must not cap the other. The row is already per device,
+// so the direct label alone identifies it.
 func Key(ctx context.Context, secret string) (key, label string) {
+	if path := netaccess.PathFromContext(ctx); path.Direct != nil {
+		return labelDirect, labelDirect
+	}
 	if provider := netaccess.PathFromContext(ctx).Provider; provider != "" {
 		return "provider:" + provider, "provider:" + provider
 	}
@@ -185,6 +193,27 @@ func Reading(probe *Probe, sample *Sample) int {
 		kbps = sample.Kbps
 	}
 	return kbps
+}
+
+// PlanningReading is the reading an Auto request without an estimate plans
+// under on the connection key: the Reading, except that on a direct connection a
+// playback sample counts only beside a probe. A sample is a lower bound, at
+// least the rate one title's player read at, so it can raise a probe but cannot
+// say the link is short. The automatic probe measures the regular path, so a
+// direct path's sample is usually alone, and treating it as the path's speed
+// would cap Auto at 80% of what the last title happened to read. Callers pass
+// only readings within their lifetime.
+func PlanningReading(key string, probe *Probe, sample *Sample) int {
+	if probe == nil && isDirectKey(key) {
+		return 0
+	}
+	return Reading(probe, sample)
+}
+
+// isDirectKey reports whether key is a direct connection's: the key Key
+// returns for a request that arrived over the direct path.
+func isDirectKey(key string) bool {
+	return key == labelDirect
 }
 
 // Budget uses the same margin as Auto (playback.StreamBudgetKbpsV3): 80% of

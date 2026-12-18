@@ -17,9 +17,9 @@ Jellyfin-compatible surface has no matching operation.
 | `listAdminDirectConnectionPeers` | GET `/api/v2/admin/direct-connections/peers` | acting administrator | `200` peer page |
 | `getAdminDirectConnectionsStatus`, `getAdminDirectConnectionsCapabilities` | GET `/api/v2/admin/direct-connections/status` and `/capabilities` | acting administrator | `200` |
 
-The playback operations `startPlayback`, `replanPlayback`,
-`getPlaybackBandwidthProbe` and `reportPlaybackBandwidthProbe` also carry the
-transport fields in [Media Transport](#media-transport).
+A `playback_plan` reports the path that carries its media as `media_transport`,
+and `getPlaybackBandwidthProbe` takes a `media_path` query parameter; see
+[Media Transport](#media-transport).
 
 ## Capability Document
 
@@ -328,13 +328,35 @@ Error codes under `422`:
 - `body.node_key` with `invalid`: the key is malformed or zero.
 - `body.connection_receipt` with `missing`: an enrolled device sent no receipt.
 - `body.connection_receipt` with `invalid`: the receipt is not the probe host's for this account and device.
-- `query.media_transport` with `invalid`: the value is not `regular` or `direct`.
+- `query.media_path` with `invalid`: the value is not a boolean.
 
 A media request that reaches the direct path while the server cannot tie the
 peer to an enrolled device is answered `421` with a plain-text body, before any
 router sees it. A client reads `421` as "the path is not ready".
 
 ## Media Transport
+
+### What this fork implements
+
+The path is decided by the server from the request, not declared by the client.
+A request that arrived over the direct path plays over it; every other request
+plays over the regular path. `playback_plan.media_transport` reports that value,
+and a start records it with the attempt's attribution.
+
+The direct path keeps its own connection readings. A request that arrived over it
+is keyed as `direct`, so a playback sample learned on the regular path cannot cap
+Auto on the direct path. On the direct path a sample alone gives no estimate; it
+can only raise a probe, because the automatic probe measures the regular path
+(`connectionstore.PlanningReading`).
+
+The rest of this section describes the upstream contract for a client-declared
+path, which this fork has not implemented: a `media_transport` field on
+`startPlayback` and `replanPlayback` (the server ignores the field when one is
+sent), a `media_transport` query parameter on the bandwidth probe, and the
+`Silo-Connection-Receipt` class rules. This fork's probe takes `media_path`: a
+boolean that asks for a redirect to a media proxy able to serve the measurement.
+
+### Upstream contract
 
 `media_transport` names the path that carries the media. The values are `regular`
 and `direct`. A missing field means `regular`.
