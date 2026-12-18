@@ -311,11 +311,11 @@ func (s *Service) EnqueueIndexerRelease(ctx context.Context, downloadURL, name s
 // whose completed file AltMount's native health list reports. The URL is
 // server-internal and carries the download-key hash; callers must never hand it
 // to a client.
-func (s *Service) CompletedReleaseStreamURL(releaseName string) (string, bool) {
+func (s *Service) CompletedReleaseStreamURL(ctx context.Context, releaseName string) (string, bool) {
 	if s == nil || s.Monitor == nil {
 		return "", false
 	}
-	return s.Monitor.ReleaseStreamURL(releaseName)
+	return s.Monitor.ReleaseStreamURL(ctx, releaseName)
 }
 
 // ClassifyProviderCandidates applies the provider's completion classification

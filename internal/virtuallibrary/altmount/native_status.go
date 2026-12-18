@@ -58,6 +58,7 @@ type nativeStatusClient struct {
 	mu        sync.Mutex
 	verdicts  map[string]NativeReleaseState
 	paths     map[string]string
+	dirs      map[string]string
 	lastFetch time.Time
 	lastErr   error
 }
@@ -92,6 +93,7 @@ type nativeStatusItem struct {
 	NZBDisplayName string `json:"nzb_display_name"`
 	NZBPath        string `json:"nzb_path"`
 	TargetPath     string `json:"target_path"`
+	StoragePath    string `json:"storage_path"`
 	FilePath       string `json:"file_path"`
 	LibraryPath    string `json:"library_path"`
 	SourceNZBPath  string `json:"source_nzb_path"`
@@ -124,14 +126,8 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 	}
 	verdicts := make(map[string]NativeReleaseState)
 	paths := make(map[string]string)
-	recordPath := func(keys []string, item nativeStatusItem) {
-		filePath := strings.TrimSpace(item.FilePath)
-		if filePath == "" {
-			filePath = strings.TrimSpace(item.LibraryPath)
-		}
-		if filePath == "" {
-			filePath = strings.TrimSpace(item.TargetPath)
-		}
+	dirs := make(map[string]string)
+	recordFile := func(keys []string, filePath string) {
 		if filePath == "" {
 			return
 		}
@@ -141,9 +137,35 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 			}
 		}
 	}
+	recordDir := func(keys []string, item nativeStatusItem) {
+		// A completed queue item's storage_path is the VFS release directory,
+		// not a file: its inner media filename is only resolvable through
+		// AltMount's metadata service. Keep the directory so ReleaseStreamURL
+		// can probe for the file, and never use target_path alone as a stream
+		// path (opening the directory fails with "Cannot stream directory").
+		dir := strings.TrimSpace(item.StoragePath)
+		if dir == "" {
+			target := strings.TrimSpace(item.TargetPath)
+			if target == "" {
+				return
+			}
+			dir = "complete/" + strings.Trim(target, "/")
+		}
+		dir = strings.Trim(strings.ReplaceAll(dir, "\\", "/"), "/")
+		if dir == "" {
+			return
+		}
+		for _, key := range keys {
+			if key != "" && dirs[key] == "" {
+				dirs[key] = dir
+			}
+		}
+	}
 	for _, item := range queue {
 		keys := nativeQueueKeys(item)
-		recordPath(keys, item)
+		if strings.EqualFold(strings.TrimSpace(item.Status), altmountStatusCompleted) {
+			recordDir(keys, item)
+		}
 		state := nativeQueueState(item.Status)
 		if state == "" {
 			continue
@@ -154,7 +176,7 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 	}
 	for _, item := range health {
 		keys := nativeHealthKeys(item)
-		recordPath(keys, item)
+		recordFile(keys, strings.TrimSpace(item.FilePath))
 		state := nativeHealthState(item.Status)
 		if state == "" {
 			continue
@@ -173,9 +195,15 @@ func (n *nativeStatusClient) refresh(ctx context.Context, baseURL, apiKey string
 				paths[key] = value
 			}
 		}
+		for key, value := range n.dirs {
+			if dirs[key] == "" {
+				dirs[key] = value
+			}
+		}
 	}
 	n.verdicts = verdicts
 	n.paths = paths
+	n.dirs = dirs
 	n.lastFetch = time.Now()
 	n.lastErr = nil
 	n.mu.Unlock()
@@ -318,8 +346,8 @@ func nativeReleaseKeys(values ...string) []string {
 	return keys
 }
 
-// ReleaseFilePath returns the VFS-relative media path AltMount's native
-// queue/health API reports for the named release, when present.
+// ReleaseFilePath returns the VFS-relative media path AltMount's native health
+// API reports for the named release, when present.
 func (c *altmountStateClient) ReleaseFilePath(releaseName string) (string, bool) {
 	if c == nil || c.native == nil {
 		return "", false
@@ -338,15 +366,12 @@ func (c *altmountStateClient) ReleaseFilePath(releaseName string) (string, bool)
 }
 
 // ReleaseStreamURL builds the direct AltMount file-stream URL for a completed
-// release using the VFS path from AltMount's native health list. The URL is
-// server-internal: it carries the download key hash and must never be exposed
-// to a client.
-func (c *altmountStateClient) ReleaseStreamURL(releaseName string) (string, bool) {
+// release. Health-tracked files answer from the refreshed path snapshot; a
+// queue-completed release not yet in the health list is resolved by probing
+// the release directory for its media file. The URL is server-internal: it
+// carries the download key hash and must never be exposed to a client.
+func (c *altmountStateClient) ReleaseStreamURL(ctx context.Context, releaseName string) (string, bool) {
 	if c == nil {
-		return "", false
-	}
-	filePath, ok := c.ReleaseFilePath(releaseName)
-	if !ok {
 		return "", false
 	}
 	c.mu.Lock()
@@ -356,8 +381,72 @@ func (c *altmountStateClient) ReleaseStreamURL(releaseName string) (string, bool
 	if base == "" || apiKey == "" {
 		return "", false
 	}
+	filePath, ok := c.ReleaseFilePath(releaseName)
+	if !ok && c.native != nil {
+		key := ReleaseKey(releaseName)
+		c.native.mu.Lock()
+		dir := strings.TrimSpace(c.native.dirs[key])
+		c.native.mu.Unlock()
+		if dir != "" {
+			filePath, ok = c.probeCompletedFile(ctx, base, apiKey, dir)
+		}
+	}
+	if !ok || strings.TrimSpace(filePath) == "" {
+		return "", false
+	}
 	digest := sha256.Sum256([]byte(apiKey))
 	streamURL := base + "/api/files/stream?path=" + url.QueryEscape(filePath) +
 		"&download_key=" + url.QueryEscape(hex.EncodeToString(digest[:]))
 	return streamURL, true
+}
+
+// nativeMediaExtensions are the container extensions AltMount can import a
+// video release into; probing stops at the first file its metadata service
+// reports for the release directory.
+var nativeMediaExtensions = []string{".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv"}
+
+// probeCompletedFile asks AltMount's file metadata endpoint which media file
+// exists directly under a completed queue release directory. Only a 2xx
+// success response with a file metadata payload confirms a streamable file;
+// a directory or absent candidate answers not found and is rejected.
+func (c *altmountStateClient) probeCompletedFile(ctx context.Context, base, apiKey, dir string) (string, bool) {
+	stem := dir
+	if idx := strings.LastIndex(dir, "/"); idx >= 0 {
+		stem = dir[idx+1:]
+	}
+	if stem == "" {
+		return "", false
+	}
+	client := c.httpClient()
+	for _, ext := range nativeMediaExtensions {
+		candidate := dir + "/" + stem + ext
+		endpoint := base + "/api/files/info?path=" + url.QueryEscape(candidate)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return "", false
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-Api-Key", apiKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", false
+		}
+		var payload struct {
+			Success bool            `json:"success"`
+			Data    json.RawMessage `json:"data"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&payload)
+		_ = resp.Body.Close()
+		if decodeErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && payload.Success && len(payload.Data) > 0 && string(payload.Data) != "null" {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func (c *altmountStateClient) httpClient() *http.Client {
+	if c != nil && c.client != nil {
+		return c.client
+	}
+	return &http.Client{Timeout: 10 * time.Second}
 }
