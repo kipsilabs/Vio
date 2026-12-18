@@ -1747,70 +1747,10 @@ func (r *FileRepository) ReplaceVirtualCandidates(ctx context.Context, source *m
 	return nil
 }
 
-// UpsertVirtualCandidate inserts or updates one virtual candidate row under a
-// source without sweeping or rewriting the source's other candidates. It is
-// used when a completed indexer release becomes a playable version; the
-// provider listing replacement path remains ReplaceVirtualCandidates.
-func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) (int, error) {
-	if r == nil || r.pool == nil {
-		return 0, errors.New("file repository is not configured")
-	}
-	if source == nil || source.ContentID == "" {
-		return 0, errors.New("virtual candidate source is required")
-	}
-	if candidate.OwnerInstallationID <= 0 {
-		if source.VirtualOwnerInstallationID <= 0 {
-			if source.ContentID != "" {
-				_ = r.pool.QueryRow(ctx, `SELECT COALESCE(virtual_owner_installation_id, 0) FROM media_items WHERE content_id = $1`, source.ContentID).Scan(&source.VirtualOwnerInstallationID)
-			}
-			if source.VirtualOwnerInstallationID <= 0 {
-				_ = r.pool.QueryRow(ctx, `SELECT id FROM plugin_installations WHERE enabled = true ORDER BY id ASC LIMIT 1`).Scan(&source.VirtualOwnerInstallationID)
-			}
-		}
-	}
-	group, ok := virtualCandidateGroup(source.FilePath)
-	if !ok {
-		return 0, errors.New("virtual candidate source URI is invalid")
-	}
-	ownerInstallationID := candidate.OwnerInstallationID
-	if ownerInstallationID <= 0 {
-		ownerInstallationID = source.VirtualOwnerInstallationID
-	}
-	candidateGroup, candidateOK := virtualCandidateGroup(candidate.URI)
-	if !candidateOK || candidateGroup != group || !virtualCandidateSelection(candidate.URI) {
-		return 0, fmt.Errorf("virtual candidate URI is outside its source group")
-	}
-	fileSize := candidate.FileSize
-	if fileSize < 0 {
-		fileSize = 0
-	}
-	audioTracks, err := json.Marshal(syntheticAudioTracks(candidate))
-	if err != nil {
-		return 0, fmt.Errorf("marshal virtual candidate audio tracks: %w", err)
-	}
-	subtitleTracks, err := json.Marshal(languageSubtitleTracks(candidate.SubtitleLanguages))
-	if err != nil {
-		return 0, fmt.Errorf("marshal virtual candidate subtitle tracks: %w", err)
-	}
-	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate))
-	if err != nil {
-		return 0, fmt.Errorf("marshal virtual candidate video tracks: %w", err)
-	}
-	audioChannels := virtualChannelsCount(candidate.AudioChannels)
-	bitrate := candidate.Bitrate
-	if bitrate < 0 {
-		bitrate = 0
-	}
-	var resolvedURLExpiresAt *time.Time
-	if strings.TrimSpace(candidate.ResolvedURL) != "" {
-		resolvedURLExpiresAt = candidate.ResolvedURLExpiresAt
-	}
-	providerRequestHeadersJSON, err := serializeJSONB(candidate.ProviderRequestHeaders)
-	if err != nil {
-		return 0, fmt.Errorf("marshal virtual candidate request headers: %w", err)
-	}
-	var id int
-	err = r.pool.QueryRow(ctx, `
+// upsertVirtualCandidateSQL inserts one virtual candidate row under a source,
+// preserving probed evidence and provider identity exactly like the provider
+// listing replacement path.
+const upsertVirtualCandidateSQL = `
 		INSERT INTO media_files (
 			content_id, episode_id, media_folder_id, file_path, file_size,
 			resolution, codec_video, codec_audio, audio_channels, hdr, container, bitrate,
@@ -1857,7 +1797,74 @@ func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *mod
 			probe_updated_at = CASE WHEN media_files.probe_updated_at IS NULL THEN NULL ELSE media_files.probe_updated_at END,
 			missing_since=NULL,
 			updated_at=NOW()
-		RETURNING id`,
+		RETURNING id`
+
+// virtualCandidateOwnerInstallation resolves the owner installation for a
+// single candidate upsert, preferring the candidate's own owner, then the
+// source row, then the item's stored owner or the first enabled installation.
+func (r *FileRepository) virtualCandidateOwnerInstallation(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) int {
+	if candidate.OwnerInstallationID > 0 {
+		return candidate.OwnerInstallationID
+	}
+	if source.VirtualOwnerInstallationID > 0 {
+		return source.VirtualOwnerInstallationID
+	}
+	var ownerID int
+	if source.ContentID != "" {
+		_ = r.pool.QueryRow(ctx, `SELECT COALESCE(virtual_owner_installation_id, 0) FROM media_items WHERE content_id = $1`, source.ContentID).Scan(&ownerID)
+	}
+	if ownerID <= 0 {
+		_ = r.pool.QueryRow(ctx, `SELECT id FROM plugin_installations WHERE enabled = true ORDER BY id ASC LIMIT 1`).Scan(&ownerID)
+	}
+	source.VirtualOwnerInstallationID = ownerID
+	return ownerID
+}
+
+// UpsertVirtualCandidate inserts or updates one virtual candidate row under a
+// source without sweeping or rewriting the source's other candidates. It is
+// used when a completed indexer release becomes a playable version; the
+// provider listing replacement path remains ReplaceVirtualCandidates.
+func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) (int, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("file repository is not configured")
+	}
+	if source == nil || source.ContentID == "" {
+		return 0, errors.New("virtual candidate source is required")
+	}
+	ownerInstallationID := r.virtualCandidateOwnerInstallation(ctx, source, candidate)
+	group, ok := virtualCandidateGroup(source.FilePath)
+	if !ok {
+		return 0, errors.New("virtual candidate source URI is invalid")
+	}
+	candidateGroup, candidateOK := virtualCandidateGroup(candidate.URI)
+	if !candidateOK || candidateGroup != group || !virtualCandidateSelection(candidate.URI) {
+		return 0, errors.New("virtual candidate URI is outside its source group")
+	}
+	fileSize := max(candidate.FileSize, 0)
+	audioTracks, err := json.Marshal(syntheticAudioTracks(candidate)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate audio tracks: %w", err)
+	}
+	subtitleTracks, err := json.Marshal(languageSubtitleTracks(candidate.SubtitleLanguages)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate subtitle tracks: %w", err)
+	}
+	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate video tracks: %w", err)
+	}
+	audioChannels := virtualChannelsCount(candidate.AudioChannels)
+	bitrate := max(candidate.Bitrate, 0)
+	var resolvedURLExpiresAt *time.Time
+	if strings.TrimSpace(candidate.ResolvedURL) != "" {
+		resolvedURLExpiresAt = candidate.ResolvedURLExpiresAt
+	}
+	providerRequestHeadersJSON, err := serializeJSONB(candidate.ProviderRequestHeaders)
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate request headers: %w", err)
+	}
+	var id int
+	err = r.pool.QueryRow(ctx, upsertVirtualCandidateSQL,
 		source.ContentID, source.EpisodeID, source.MediaFolderID, candidate.URI,
 		fileSize, candidate.Resolution, candidate.CodecVideo,
 		candidate.CodecAudio, audioChannels, candidate.HDR != "", bitrate,
