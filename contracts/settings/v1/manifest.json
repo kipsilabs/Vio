@@ -1,6 +1,6 @@
 {
   "api_version": 1,
-  "revision": 30,
+  "revision": 36,
   "option_sets": {
     "playback_audio_languages": {
       "type": "language_tag",
@@ -1699,12 +1699,52 @@
         "schema_ref": "version-sort.json",
         "nullable": true
       },
-      "default_value": null,
+      "default_value": "automatic",
+      "platforms": ["ios", "tvos", "macos", "android", "android_tv"],
       "category": "playback",
       "label": "Version order",
       "description": "Choose how the versions of an item are ordered for you.",
       "recommended_control": "panel",
       "notes": "Profile-scope viewer preference for the per-item version list. The server stores and resolves it but never evaluates it: the watch payload carries the criteria, and the version list applies them client-side over the versions it already has, so an attribute the payload does not expose cannot be honoured. The attribute set is therefore restricted to size, bitrate, resolution, audio_channels, bit_depth, hdr and score, matching the watch payload's sortable fields rather than the wider quality-profile vocabulary (source, confirmed, language). An empty list and an absent/null value are equivalent and mean \"no override\": the list keeps the ranking the selected quality profile returns. The 16-entry cap matches the quality-profile sort cap (maxSortCriteria in internal/virtuallibrary/quality). Duplicate attribute/direction pairs are allowed, as they are in a quality profile; they simply do not change the order. No migration: this is a new key with no legacy column, and it is nullable so a profile with no row inherits the profile ranking."
-    }
+    },
+    {
+    "key": "playback.connection_path",
+    "introduced_in": 31,
+    "persistence": "client_local",
+    "allowed_scopes": [
+      "client_local"
+    ],
+    "resolution_order": [
+      "client_local",
+      "default"
+    ],
+    "value_schema": {
+      "type": "enum",
+      "ordered": false,
+      "values": [
+        {
+          "value": "automatic",
+          "label": "Automatic"
+        },
+        {
+          "value": "direct_only",
+          "label": "Direct only"
+        }
+      ]
+    },
+    "default_value": "automatic",
+    "platforms": [
+      "ios",
+      "tvos",
+      "macos",
+      "android",
+      "android_tv"
+    ],
+    "category": "playback",
+    "label": "Connection path",
+    "description": "Direct only still uses the local network connection when one is available.",
+    "recommended_control": "select",
+    "notes": "Contract-known local: the device chooses how its media reaches it, so the value does not roam. A client sends it as connection_path when it enrolls the device for direct connections (POST /api/v2/direct-connections/enrollment). Automatic lets the server fall back to the regular connection when no direct path is live; direct_only never plays over the regular connection except on a local-network route the client already holds."
+  }
   ]
 }
