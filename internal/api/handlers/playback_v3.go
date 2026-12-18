@@ -3156,6 +3156,13 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 	if result.Plan != nil && result.Plan.SubstitutionReason == "" {
 		result.Plan.SubstitutionReason = virtualDecision.substitutionReason
 	}
+	// Mark the path that carries the media before the commit records the plan,
+	// so the stored attribution and the wire agree on it. A request that arrived
+	// over the direct path plays over it; every other request uses the regular
+	// path.
+	if result.Plan != nil {
+		result.Plan.MediaTransport = mediaTransportV3(r.Context())
+	}
 	phasesCtx, phaseTimings := withTransportPhaseTimingsV3(r.Context())
 	response, statusErr := h.startPlannedPlaybackV3(r.WithContext(phasesCtx), userID, profileID, req, requestDigests, requestedFile, effectiveFile, audioIndex, intent, result, clientInfo)
 	timings.mark("session_transport_commit")
