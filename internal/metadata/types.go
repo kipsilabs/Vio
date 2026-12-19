@@ -121,6 +121,9 @@ type ProcessRequest struct {
 	// fallback is the fallback-language text processInternal fetched for the
 	// gaps its providers left; mergeAndPersist applies it to a base-row write.
 	fallback *fallbackText
+	// movieFileID is the primary file a movie worker matched. A later scan
+	// can convert it to an extra while the providers are answering.
+	movieFileID int
 }
 
 // writesFieldsOnly reports whether the request merges provider fields into an
