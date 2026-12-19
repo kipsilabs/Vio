@@ -372,6 +372,8 @@ export interface PlayerPlaybackStateChange {
   currentTime: number;
   duration: number;
   playing: boolean;
+  /** The end is no longer current after a replay or a seek back, even while paused. */
+  ended?: boolean;
 }
 
 export interface PlayerPlaybackTransport {
