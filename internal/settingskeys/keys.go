@@ -135,6 +135,8 @@ const (
 	UiCardQuickActions = "ui.card_quick_actions"
 	// Card quick actions enabled
 	UiCardQuickActionsEnabled = "ui.card_quick_actions_enabled"
+	// Episode counts on unstarted shows
+	UiCardUnstartedEpisodeCounts = "ui.card_unstarted_episode_counts"
 	// Custom CSS
 	UiCustomCss = "ui.custom_css"
 	// Custom theme variables
@@ -229,6 +231,7 @@ var Remote = []string{
 	UiCardPresentation,
 	UiCardQuickActions,
 	UiCardQuickActionsEnabled,
+	UiCardUnstartedEpisodeCounts,
 	UiCustomCss,
 	UiCustomThemeVars,
 	UiDateFormat,
