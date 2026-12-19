@@ -2,6 +2,7 @@ package libraryingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -160,6 +161,10 @@ func (s *settleStubScanner) ObserveFileRoot(_ context.Context, _ int, filePath, 
 	return observation, ok, nil
 }
 
+func (s *settleStubScanner) RetryDeferredExtras(context.Context, *models.MediaFolder, *scanner.ScanResult) error {
+	return nil
+}
+
 func (s *settleStubScanner) FinalizeVariantsByPathPrefix(context.Context, *models.MediaFolder, string) error {
 	return nil
 }
@@ -184,6 +189,7 @@ func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context
 }
 
 type finalizeRecordingScanner struct {
+	extraErr      error
 	finalizeCalls atomic.Int64
 }
 
@@ -202,6 +208,10 @@ func (s *finalizeRecordingScanner) ScanFile(context.Context, string, *models.Med
 func (s *finalizeRecordingScanner) ObserveFileRoot(_ context.Context, _ int, filePath, libraryType string, libraryRoots ...string) (scanner.RootObservation, bool, error) {
 	observation, ok := scanner.ObserveRoot(filePath, libraryType, libraryRoots...)
 	return observation, ok, nil
+}
+
+func (s *finalizeRecordingScanner) RetryDeferredExtras(context.Context, *models.MediaFolder, *scanner.ScanResult) error {
+	return s.extraErr
 }
 
 func (s *finalizeRecordingScanner) FinalizeVariantsByPathPrefix(context.Context, *models.MediaFolder, string) error {
@@ -448,5 +458,14 @@ func TestIngestFolderFlushesTVQuietWindowInsteadOfWaiting(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("ingest took %v; the 11s settle wait should not run when flush is available", elapsed)
+	}
+}
+
+func TestDeferredExtrasReadFailureDoesNotFailIngest(t *testing.T) {
+	scan := &finalizeRecordingScanner{extraErr: errors.New("cannot read extra scan state")}
+	exec := NewExecutor(scan, &retryRecordingMatcher{}, nil, nil, nil, nil)
+	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/movies"}}
+	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
+		t.Fatal(err)
 	}
 }

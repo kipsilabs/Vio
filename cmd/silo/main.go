@@ -2632,6 +2632,7 @@ func main() {
 		}
 		if movieQueueRepo != nil {
 			deps.Scanner.SetMovieQueueSyncer(movieQueueRepo)
+			movieQueueRepo.SetExtraAttacher(matchWorker.MovieExtraAttacher(deps.Scanner.AttachMovieExtras))
 		}
 		if seriesQueueRepo != nil {
 			deps.Scanner.SetSeriesQueueSyncer(seriesQueueRepo)
