@@ -89,7 +89,7 @@ func TestLiveContinueWatchingProgressFillsPastDroppedSeries(t *testing.T) {
 	)
 	h := &RecommendationsHandler{WatchTonightFetcher: droppedPrefixFetcher{}}
 
-	got, err := h.liveContinueWatchingProgress(t.Context(), store, 1, "p", 2)
+	got, err := h.liveContinueWatchingProgress(t.Context(), store, 1, "p", catalog.AccessFilter{}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestLiveContinueWatchingProgressStopsWhenSourceRunsOut(t *testing.T) {
 	store := &pagedProgressStore{entries: []userstore.WatchProgress{{MediaItemID: "dropped-1"}, {MediaItemID: "keep-1"}, {MediaItemID: "dropped-2"}}}
 	h := &RecommendationsHandler{WatchTonightFetcher: droppedPrefixFetcher{}}
 
-	got, err := h.liveContinueWatchingProgress(t.Context(), store, 1, "p", 2)
+	got, err := h.liveContinueWatchingProgress(t.Context(), store, 1, "p", catalog.AccessFilter{}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
