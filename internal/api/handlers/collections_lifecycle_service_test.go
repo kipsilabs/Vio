@@ -169,13 +169,15 @@ func TestDeletePersonalCollectionRemovesArtwork(t *testing.T) {
 				remaining = append(remaining, key)
 			}
 			slices.Sort(remaining)
+			// The poster goes at once; the collage is left to the revision
+			// collector, which keeps it for the retention period.
 			want := []string{
 				"user-collection-images/c/collage/def.webp",
-				"user-collection-images/c/poster/abc-small.webp",
 				"user-collection-images/c2/poster/abc-small.webp",
 			}
-			if tc.wantRemoved {
-				want = want[2:]
+			if !tc.wantRemoved {
+				want = append(want, "user-collection-images/c/poster/abc-small.webp")
+				slices.Sort(want)
 			}
 			if !slices.Equal(remaining, want) {
 				t.Fatalf("remaining artwork = %v, want %v", remaining, want)
@@ -268,26 +270,18 @@ func TestSyncPersonalCollectionNotFoundVersusForbidden(t *testing.T) {
 	}
 }
 
-// A variant that fails to delete must not leave the collection pointing at
-// partly deleted artwork: the poster is cleared first and the failed cleanup
-// only leaves orphans (issue #2419).
-func TestDeletePersonalCollectionImageClearsPosterWhenVariantDeleteFails(t *testing.T) {
+// Clearing a personal collection's poster updates the row and deletes no
+// objects: the row's update trigger queues the displaced image for the revision
+// collector, which keeps it for the retention period so existing links work.
+func TestDeletePersonalCollectionImageClearsPosterForTheCollector(t *testing.T) {
 	poster := "user-collection-images/c/poster/original.0000000000000001.webp"
 	store := &lifecycleStore{collection: userstore.Collection{ID: "c", CreatorProfileID: "owner", CollectionType: "manual", PosterURL: poster}}
-	artwork := &partialDeleteStore{okKeys: 1, stubListDeleteStore: stubListDeleteStore{keys: []string{
-		poster,
-		"user-collection-images/c/poster/w300.0000000000000001.webp",
-	}}}
 	h := NewCollectionHandler(lifecycleProvider{store: store})
-	h.ArtworkStore = artwork
 
 	if err := h.DeletePersonalCollectionImage(t.Context(), 1, "owner", "c", "poster"); err != nil {
 		t.Fatalf("DeletePersonalCollectionImage: %v", err)
 	}
 	if store.update.PosterURL == nil || *store.update.PosterURL != "" || store.update.PosterThumbhash == nil || *store.update.PosterThumbhash != "" {
 		t.Fatalf("poster reference not cleared: %#v", store.update)
-	}
-	if len(artwork.deleted) != 1 {
-		t.Fatalf("cleanup did not run after the clear: deleted %#v", artwork.deleted)
 	}
 }
