@@ -2527,6 +2527,15 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			return &ProcessResult{ContentID: result.ContentID}, err
 		}
 		s.recordEnrichedBy(ctx, result.ContentID, enrichedBy)
+		// A match can finish outside a scan: record the sidecars it applied so
+		// an NFO or artwork edit made after the match is seen as a change by
+		// the next sidecar check instead of becoming its baseline.
+		if !req.writesFieldsOnly() && !req.localReapply {
+			if err := s.recordLocalSidecarBaselineAfterMatch(ctx, result.ContentID); err != nil {
+				slog.WarnContext(ctx, "metadata: failed to record local sidecar baseline after match", "component", "metadata",
+					"content_id", result.ContentID, "error", err)
+			}
+		}
 	}
 
 	// Refresh stale ID records on successful refresh: clear anything explicitly

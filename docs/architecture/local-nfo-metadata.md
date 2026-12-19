@@ -830,7 +830,12 @@ unmatched (`match_ignored_at`) is not processed and takes none.
 - **First sight records.** An item with no stored row, or with one made while
   its level had no local provider, is recorded without re-applying, so
   enabling local metadata or upgrading never rewrites a library; edits made
-  after that are detected. The first record covers all of the item's seasons
+  after that are detected. A successful match or refresh also records the
+  item's first-sight baseline right after the item is written, with its
+  seasons' and episodes' records, so a match that finished outside a scan
+  still lets an NFO or artwork edit made after it be detected. That record is
+  written only where none exists, so a concurrent check's record is kept.
+  The first record covers all of the item's seasons
   and episodes, even when a scan of one season folder makes it. A season or
   episode that appears in an item already recorded is new, so its sidecars
   apply. An item whose media file cannot be read (an offline mount) is
