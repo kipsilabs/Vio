@@ -377,6 +377,26 @@ and `direct`. A missing field means `regular`.
   for it, the device is not enrolled, direct connections are off, the path is not
   live, or a media proxy serves the media. A reused session transport and a seek
   re-anchor keep the session's value.
+- The API host pings each device every 500 ms. For a start or replan that
+  requests `direct`, the host can wait up to 750 ms for its own confirmation.
+  The engine must hold the device as a peer and the live registration must
+  confirm this host engine. A `direct_only` device can also wait if it has
+  registered endpoints and no confirmations yet. Its playback request can
+  arrive before the registration carrying its first direct pong. A confirmation
+  for a different host or an earlier host engine does not qualify.
+  Concurrent requests for the same claim share the first request's deadline.
+  A seek re-anchor never waits.
+- Concurrent replans for one account and device share a preliminary lookup before
+  the confirmation wait. Each caller allows up to 100 ms for the lookup,
+  capped at half its remaining request time. A live retry can take over
+  if the first caller cancels. Waiting for confirmation frees the lookup
+  slot. If the lookup times out or all eight slots are busy reading other
+  devices, the replan skips the wait and uses the path available when it runs.
+- After a timeout the host answers immediately for 30 seconds for the same
+  device engine, registered endpoints and confirmed host endpoint, if any. A change
+  to any of these or a confirmation by the host allows another wait.
+  If enough devices fail to answer pings, one probe round can exceed the
+  wait. The server then chooses the transport using its current evidence.
 - When the plan says `direct`, the client sends the requests it would send to its
   saved base URL, and only those, through the engine to the API host.
 

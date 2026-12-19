@@ -363,3 +363,30 @@ func TestTasteSeedRechecksCachedTitlesDB(t *testing.T) {
 		t.Fatalf("got %d cards and %d candidates, %v, want only the visible card and a cursor past all four", len(cards), candidates, err)
 	}
 }
+
+func TestAnchoredRecommendationsHonorTheViewerScope(t *testing.T) {
+	filter := catalog.AccessFilter{UserID: 7, ProfileID: "profile-1", AllowedLibraryIDs: []int{4}}
+	engine := &fakeRecsEngine{items: scored("a", "b")}
+	h := NewRecommendationsHandler(engine, nil, nil, nil, nil, true)
+	h.accessibleIDs = fakeAccessibleIDs{hidden: map[string]struct{}{"hidden-anchor": {}}}
+	h.Fetcher = stubDiscoverFetcher{}
+
+	similar, err := h.SimilarCards(t.Context(), 7, "profile-1", "hidden-anchor", 10, filter)
+	if err != nil || len(similar) != 0 {
+		t.Fatalf("similar = %v, %v; want none", similar, err)
+	}
+	because, err := h.BecauseWatchedCards(t.Context(), 7, "profile-1", "hidden-anchor", 10, filter)
+	if err != nil || len(because) != 0 {
+		t.Fatalf("because watched = %v, %v; want none", because, err)
+	}
+	if engine.similarCalls != 0 || engine.becauseCalls != 0 {
+		t.Fatalf("engine ran %d similar and %d because-watched reads for a hidden anchor", engine.similarCalls, engine.becauseCalls)
+	}
+
+	if _, err := h.BecauseWatched(t.Context(), 7, "profile-1", "anchor", 10, filter); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.becauseWith; !slices.Equal(got.AllowedLibraryIDs, []int{4}) || got.UserID != 7 || got.ProfileID != "profile-1" {
+		t.Fatalf("engine filter = %+v, want the viewer's scope", got)
+	}
+}

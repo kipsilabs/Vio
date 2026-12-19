@@ -68,3 +68,6 @@ func TestSQLiteDeleteProfileRemovesProfileState(t *testing.T) {
 func TestSQLiteCollectionsHolding(t *testing.T) {
 	storetest.RunCollectionsHolding(t, newConformanceStore(t))
 }
+func TestSQLiteExpiryOrder(t *testing.T) {
+	storetest.RunExpiryOrder(t, newConformanceStore(t))
+}

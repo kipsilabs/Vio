@@ -43,6 +43,8 @@ interface SeasonEpisodeGridProps {
    */
   playbackEpisodes?: EpisodeListItem[];
   isLoading: boolean;
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   episodeLinkState?: EpisodeNavigationState;
   /** The page's library scope, kept on each episode link. */
   libraryId?: number;
@@ -52,6 +54,7 @@ export default function SeasonEpisodeGrid({
   episodes,
   playbackEpisodes,
   isLoading,
+  pendingEpisodeId,
   episodeLinkState,
   libraryId,
 }: SeasonEpisodeGridProps) {
@@ -93,6 +96,7 @@ export default function SeasonEpisodeGrid({
           key={episode.content_id}
           episode={episode}
           playbackEpisode={playbackById.get(episode.content_id) ?? episode}
+          pending={episode.content_id === pendingEpisodeId}
           episodeLinkState={episodeLinkState}
           libraryId={libraryId}
           overlayPrefs={overlayPrefs}
@@ -113,6 +117,7 @@ export default function SeasonEpisodeGrid({
 function SeasonEpisodeCard({
   episode,
   playbackEpisode,
+  pending,
   episodeLinkState,
   libraryId,
   overlayPrefs,
@@ -123,6 +128,7 @@ function SeasonEpisodeCard({
 }: {
   episode: EpisodeListItem;
   playbackEpisode: EpisodeListItem;
+  pending: boolean;
   episodeLinkState?: EpisodeNavigationState;
   libraryId?: number;
   overlayPrefs: CardOverlayPrefs | null;
@@ -157,8 +163,18 @@ function SeasonEpisodeCard({
   return (
     <div ref={cardRef} className="group/card media-card media-card-longpress" {...prefetchHandlers}>
       <div className="group/media relative">
-        <ViewTransitionLink to={episodeHref} state={episodeLinkState} className="group block">
-          <div className="media-card-image relative aspect-video">
+        <ViewTransitionLink
+          to={episodeHref}
+          state={episodeLinkState}
+          aria-current={pending ? "page" : undefined}
+          className="group block"
+        >
+          <div
+            className={cn(
+              "media-card-image relative aspect-video",
+              pending && "ring-primary ring-offset-background ring-2 ring-offset-2",
+            )}
+          >
             {episode.still_url ? (
               <img
                 src={episode.still_url}
@@ -239,7 +255,12 @@ function SeasonEpisodeCard({
           itemTitle={episodeTitle}
         />
       </div>
-      <ViewTransitionLink to={episodeHref} state={episodeLinkState} className="block">
+      <ViewTransitionLink
+        to={episodeHref}
+        state={episodeLinkState}
+        aria-current={pending ? "page" : undefined}
+        className="block"
+      >
         <EpisodeCardCaption
           episode={episode}
           hideOverview={hideOverview}

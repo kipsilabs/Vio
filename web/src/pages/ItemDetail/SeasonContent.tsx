@@ -30,9 +30,12 @@ import { useT } from "@/i18n";
 
 export default function SeasonContent({
   item,
+  pendingEpisodeId,
   libraryId,
 }: {
   item: ItemDetail & { type: "season" };
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   /** The page's ?libraryId= scope; series and episode links keep it. */
   libraryId?: number;
 }) {
@@ -103,6 +106,7 @@ export default function SeasonContent({
   const episodeLinkState: EpisodeNavigationState = {
     parentSeasonHref: buildItemHref({ contentId: item.content_id, libraryId }),
     parentSeasonLabel: label,
+    episodeSeriesId: item.series_id,
   };
 
   const seasonIndicator =
@@ -112,7 +116,14 @@ export default function SeasonContent({
 
   const breadcrumb = (
     <DetailBreadcrumb
-      segments={[{ label: seriesTitle, href: seriesHref }, { label: seasonIndicator }]}
+      segments={[
+        {
+          label: seriesTitle,
+          href: seriesHref,
+          state: { episodeSeriesId: item.series_id },
+        },
+        { label: seasonIndicator },
+      ]}
     />
   );
 
@@ -224,6 +235,7 @@ export default function SeasonContent({
               episodes={episodes}
               playbackEpisodes={playbackEpisodes}
               isLoading={episodesLoading}
+              pendingEpisodeId={pendingEpisodeId}
               episodeLinkState={episodeLinkState}
               libraryId={libraryId}
             />

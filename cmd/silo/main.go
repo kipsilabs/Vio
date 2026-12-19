@@ -2632,6 +2632,7 @@ func main() {
 		}
 		if movieQueueRepo != nil {
 			deps.Scanner.SetMovieQueueSyncer(movieQueueRepo)
+			movieQueueRepo.SetExtraAttacher(matchWorker.MovieExtraAttacher(deps.Scanner.AttachMovieExtras))
 		}
 		if seriesQueueRepo != nil {
 			deps.Scanner.SetSeriesQueueSyncer(seriesQueueRepo)
@@ -2724,7 +2725,15 @@ func main() {
 				DataDir:     "/var/lib/silo/userdb",
 			}
 			pool := userdb.NewUserDBPool(poolConfig)
-			userStoreProvider = userdb.NewSQLiteProvider(pool)
+			sqlite := userdb.NewSQLiteProvider(pool)
+			if deps.DB != nil {
+				sqlite.WithPlaybackClock(func(ctx context.Context) (time.Time, error) {
+					var now time.Time
+					err := deps.DB.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now)
+					return now, err
+				})
+			}
+			userStoreProvider = sqlite
 			slog.Info("user store initialized", "backend", "sqlite", "max_open", poolConfig.MaxOpen)
 		default: // "postgres"
 			userStoreProvider = pgstore.NewPostgresProvider(deps.DB)

@@ -24,6 +24,7 @@ type Scanner interface {
 	ScanFolder(ctx context.Context, folder *models.MediaFolder) (*scanner.ScanResult, error)
 	ScanSubtree(ctx context.Context, folder *models.MediaFolder, subtreePath string) (*scanner.ScanResult, error)
 	ScanFile(ctx context.Context, filePath string, folder *models.MediaFolder) error
+	RetryDeferredExtras(ctx context.Context, folder *models.MediaFolder, result *scanner.ScanResult) error
 	FinalizeVariantsByPathPrefix(ctx context.Context, folder *models.MediaFolder, pathPrefix string) error
 	ObserveFileRoot(ctx context.Context, folderID int, filePath, libraryType string, libraryRoots ...string) (scanner.RootObservation, bool, error)
 }
@@ -429,6 +430,13 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 				return result, fmt.Errorf("finalize variants for scope %q: %w", scopePath, err)
 			}
 		}
+	}
+	if err := e.scanner.RetryDeferredExtras(scanCtx, folder, scanResult); err != nil {
+		slog.WarnContext(scanCtx, "library ingest: retrying deferred extras failed", "component", "libraryingest",
+			"folder_id", folder.ID, "error", err)
+	}
+	if err := scanCtx.Err(); err != nil {
+		return result, err
 	}
 	e.checkLocalSidecars(scanCtx, folder, matchScopes, scanResult, result)
 
