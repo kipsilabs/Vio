@@ -47,10 +47,13 @@ const SERIES_LEAD_JOBS = ["Creator", "Director"] as const;
 
 export default function SeriesContent({
   item,
+  pendingEpisodeId,
   libraryId,
   showAdvisoryAge,
 }: {
   item: ItemDetail & { type: "series" };
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   /**
    * The page's ?libraryId= scope. Season and episode links keep it, and the
    * match and split dialogs search in it.
@@ -135,6 +138,7 @@ export default function SeriesContent({
     ? {
         parentSeasonHref: buildItemHref({ contentId: singleSeason.content_id, libraryId }),
         parentSeasonLabel: getSeasonDisplayTitle(singleSeason),
+        episodeSeriesId: item.content_id,
       }
     : undefined;
 
@@ -282,12 +286,17 @@ export default function SeriesContent({
                     episodes={singleSeasonEpisodes}
                     playbackEpisodes={singleSeasonPlaybackEpisodes}
                     isLoading={singleSeasonEpisodesQuery.isLoading}
+                    pendingEpisodeId={pendingEpisodeId}
                     episodeLinkState={singleSeasonEpisodeLinkState}
                     libraryId={libraryId}
                   />
                 </section>
               ) : (
-                <SeasonCarousel seasons={seasons} libraryId={libraryId} />
+                <SeasonCarousel
+                  seasons={seasons}
+                  seriesId={item.content_id}
+                  libraryId={libraryId}
+                />
               )}
             </div>
           )}

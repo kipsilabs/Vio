@@ -131,8 +131,18 @@ export async function fetchCatalogSeasonEpisodes(
   return { episodes: episodes.items.map(episodeFromV2) };
 }
 
-export function useCatalogItemDetail(id: string | undefined, libraryId?: number, fileId?: number) {
-  return useQuery({
+export function useCatalogItemDetail(
+  id: string | undefined,
+  libraryId?: number,
+  fileId?: number,
+  /**
+   * The series these episodes belong to. A card opening an uncached episode
+   * names it so the previous episode, season or series page stays up instead
+   * of a skeleton: same series and library only, never across a failed read.
+   */
+  episodeSeriesId?: string,
+) {
+  return useQuery<ItemDetail>({
     queryKey: catalogKeys.itemDetail(id!, libraryId, fileId),
     // Passing the id only when one is selected keeps the argument list of every
     // existing call exactly as it was.
@@ -150,8 +160,20 @@ export function useCatalogItemDetail(id: string | undefined, libraryId?: number,
     // previous payload meanwhile, so picking a version never flashes the page
     // skeleton. A different item must not inherit that placeholder: showing the
     // previous title while the new one loads would be a wrong page.
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2] === id ? previous : undefined,
+    placeholderData: (previous, previousQuery) => {
+      if (!previous || !previousQuery) return;
+      if (previousQuery.queryKey[2] === id) return previous;
+      if (!episodeSeriesId || previousQuery.state.status !== "success") return;
+      // Only bridge from the record that page actually showed, in the same
+      // library, and only within one series.
+      if (
+        previousQuery.queryKey[2] !== previous.content_id ||
+        previousQuery.queryKey[4] !== (libraryId ?? "default")
+      )
+        return;
+      const seriesId = previous.type === "series" ? previous.content_id : previous.series_id;
+      return seriesId === episodeSeriesId ? previous : undefined;
+    },
   });
 }
 
