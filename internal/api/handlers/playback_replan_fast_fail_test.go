@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -469,5 +470,179 @@ func TestHandleReplanPlaybackV3StopDuringExecutionReturns404WithoutTerminal(t *t
 	}
 	if store.completeReplanCalls != 0 {
 		t.Fatalf("CompleteReplan called %d times, want 0: a session stopped mid-execution must not persist a terminal 200", store.completeReplanCalls)
+	}
+}
+
+// A replan request canceled while queued behind another replan on the same
+// session must release its slot and its waiter reference; otherwise a storm of
+// canceled requests can exhaust the replan capacity bound.
+func TestHandleReplanPlaybackV3CanceledWaiterReleasesSlotWhileSessionBusy(t *testing.T) {
+	manager := playback.NewSessionManager(0, 0)
+	file := v3HandlerFixtureFile(t)
+	handler := NewPlaybackHandler(manager, testPlaybackFileResolver{file: file})
+
+	live, err := manager.StartSession(1, "profile-1", file.ID, playback.PlayDirect, false)
+	if err != nil {
+		t.Fatalf("start session: %v", err)
+	}
+	sessionID := live.ID
+	const attemptID = "attempt-canceled-wait-0001"
+	const failedPlanID = "plan-failed-0001"
+	if err := handler.PlanStoreV3.SaveAttempt(context.Background(), playback.AttemptRecordV3{
+		SessionID:            sessionID,
+		PlaybackAttemptID:    attemptID,
+		UserID:               1,
+		ProfileID:            "profile-1",
+		CurrentPlanID:        failedPlanID,
+		RequestedMediaFileID: file.ID,
+		EffectiveMediaFileID: file.ID,
+		ExpiresAt:            time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("save attempt: %v", err)
+	}
+
+	base := v3HandlerStartRequest()
+	body, err := json.Marshal(playback.ReplanRequestV3{
+		ProtocolVersion:       playback.ProtocolV3,
+		Operation:             playback.ReplanOperationFailureRecoveryV3,
+		PlaybackAttemptID:     attemptID,
+		ReplanRequestID:       "replan-canceled-wait-0001",
+		FailedPlanID:          failedPlanID,
+		PlanAttemptID:         "plan-attempt-0001",
+		PlanAttemptKey:        "v3:plan-attempt-key-0001",
+		AttemptCount:          1,
+		PositionSeconds:       1,
+		Failure:               playback.FailureV3{Classification: "transcode_start_failed"},
+		Capabilities:          base.Capabilities,
+		ClientPlaybackContext: base.ClientPlaybackContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(newAuthorizedPlaybackContext())
+		defer cancel()
+		unlock, err := handler.lockReplanV3(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan int, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/"+sessionID+"/replan", strings.NewReader(string(body))).WithContext(ctx)
+			req = withPlaybackRouteParam(req, "session_id", sessionID)
+			rr := httptest.NewRecorder()
+			handler.HandleReplanPlaybackV3(rr, req)
+			done <- rr.Code
+		}()
+		synctest.Wait()
+		if len(handler.v3ReplanSlots) != 1 {
+			t.Error("fixture did not queue behind the active replan")
+		}
+		cancel()
+		synctest.Wait()
+		if len(handler.v3ReplanSlots) != 0 {
+			t.Error("canceled replan retained its slot")
+		}
+		unlock()
+		if code := <-done; code != http.StatusServiceUnavailable {
+			t.Errorf("status = %d, want 503", code)
+		}
+		handler.v3ReplanMu.Lock()
+		locks := len(handler.v3ReplanLocks)
+		handler.v3ReplanMu.Unlock()
+		if locks != 0 {
+			t.Errorf("canceled replan left %d lock entries behind", locks)
+		}
+	})
+}
+
+// stoppedOnSecondReadPlanStoreV3 marks the attempt stopped on the post-lock
+// re-read, modeling a stop that landed on another replica while this request
+// queued on the replan slot and locks.
+type stoppedOnSecondReadPlanStoreV3 struct {
+	playback.PlanStoreV3
+	reads            int
+	beginReplanCalls int
+}
+
+func (s *stoppedOnSecondReadPlanStoreV3) GetAttempt(ctx context.Context, sessionID string) (*playback.AttemptRecordV3, error) {
+	record, err := s.PlanStoreV3.GetAttempt(ctx, sessionID)
+	s.reads++
+	if err == nil && s.reads == 2 {
+		now := time.Now()
+		record.StoppedAt = &now
+		record.StopID = adminStopID(sessionID)
+	}
+	return record, err
+}
+
+func (s *stoppedOnSecondReadPlanStoreV3) BeginReplan(ctx context.Context, sessionID, replanRequestID, digest, baseReplanRequestID string, expiresAt time.Time) (playback.ReplanLeaseV3, error) {
+	s.beginReplanCalls++
+	return s.PlanStoreV3.BeginReplan(ctx, sessionID, replanRequestID, digest, baseReplanRequestID, expiresAt)
+}
+
+// A stop that lands while a replan waits for the locks must be caught by the
+// locked attempt read before a lease is reserved or a completed decision is
+// replayed.
+func TestHandleReplanPlaybackV3StoppedDuringLockWaitReturnsGoneWithoutLease(t *testing.T) {
+	manager := playback.NewSessionManager(0, 0)
+	file := v3HandlerFixtureFile(t)
+	handler := NewPlaybackHandler(manager, testPlaybackFileResolver{file: file})
+
+	live, err := manager.StartSession(1, "profile-1", file.ID, playback.PlayDirect, false)
+	if err != nil {
+		t.Fatalf("start session: %v", err)
+	}
+	sessionID := live.ID
+	const attemptID = "attempt-stopped-lock-wait-0001"
+	const failedPlanID = "plan-failed-0001"
+	if err := handler.PlanStoreV3.SaveAttempt(context.Background(), playback.AttemptRecordV3{
+		SessionID:            sessionID,
+		PlaybackAttemptID:    attemptID,
+		UserID:               1,
+		ProfileID:            "profile-1",
+		CurrentPlanID:        failedPlanID,
+		RequestedMediaFileID: file.ID,
+		EffectiveMediaFileID: file.ID,
+		ExpiresAt:            time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("save attempt: %v", err)
+	}
+	store := &stoppedOnSecondReadPlanStoreV3{PlanStoreV3: handler.PlanStoreV3}
+	handler.PlanStoreV3 = store
+
+	base := v3HandlerStartRequest()
+	body, err := json.Marshal(playback.ReplanRequestV3{
+		ProtocolVersion:       playback.ProtocolV3,
+		Operation:             playback.ReplanOperationFailureRecoveryV3,
+		PlaybackAttemptID:     attemptID,
+		ReplanRequestID:       "replan-stopped-lock-wait-0001",
+		FailedPlanID:          failedPlanID,
+		PlanAttemptID:         "plan-attempt-0001",
+		PlanAttemptKey:        "v3:plan-attempt-key-0001",
+		AttemptCount:          1,
+		PositionSeconds:       1,
+		Failure:               playback.FailureV3{Classification: "transcode_start_failed"},
+		Capabilities:          base.Capabilities,
+		ClientPlaybackContext: base.ClientPlaybackContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/"+sessionID+"/replan", strings.NewReader(string(body))).WithContext(newAuthorizedPlaybackContext())
+	req = withPlaybackRouteParam(req, "session_id", sessionID)
+	rr := httptest.NewRecorder()
+
+	handler.HandleReplanPlaybackV3(rr, req)
+
+	if rr.Code != http.StatusGone {
+		t.Fatalf("status = %d, want 410; body = %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), playbackSessionEndedErrorCode) {
+		t.Fatalf("body = %s, want %s", rr.Body.String(), playbackSessionEndedErrorCode)
+	}
+	if store.beginReplanCalls != 0 {
+		t.Fatalf("BeginReplan called %d times, want 0: a stopped attempt must not reserve a replan lease", store.beginReplanCalls)
 	}
 }

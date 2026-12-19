@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -712,7 +713,7 @@ func wrapSubtitleStoreErrorV3(err error) error {
 }
 
 type v3ReplanLock struct {
-	mu   sync.Mutex
+	gate *semaphore.Weighted
 	refs int
 }
 
@@ -9516,7 +9517,10 @@ func (h *PlaybackHandler) replanPlaybackApplicationV3(r *http.Request, sessionID
 		return playback.DecisionResponseV3{}, playbackOperationError(http.StatusServiceUnavailable, "replan_capacity_exhausted", "The server is replanning too many sessions; retry shortly")
 	}
 	defer releaseSlot()
-	unlockReplan := h.lockReplanV3(sessionID)
+	unlockReplan, err := h.lockReplanV3(r.Context(), sessionID)
+	if err != nil {
+		return playback.DecisionResponseV3{}, playbackOperationError(http.StatusServiceUnavailable, "replan_capacity_exhausted", "The server is replanning too many sessions; retry shortly")
+	}
 	defer unlockReplan()
 	unlockStore, err := h.PlanStoreV3.AcquireSessionLock(r.Context(), sessionID)
 	if err != nil {
@@ -9748,6 +9752,13 @@ func (h *PlaybackHandler) reserveReplanLeaseV3(r *http.Request, sessionID string
 	}
 	audit.record = record
 	var lease playback.ReplanLeaseV3
+	// A stop can land on another replica while this request queues on the
+	// replan slot and the per-session locks, and the local session can outlive
+	// that stop. Check the locked record before reserving a lease or replaying
+	// a completed decision.
+	if record.StoppedAt != nil {
+		return nil, playback.ReplanLeaseV3{}, nil, stoppedAttemptOperationErrorV3(sessionID, record)
+	}
 	// The durable attempt can outlive the in-memory session: a stop or an idle
 	// reap can land while this request waits on the replan slot and the
 	// per-session locks, between the pre-lock check and here. Re-check now so it
@@ -14651,21 +14662,21 @@ func hintExplicitSelectionAlternateAvailableV3(terminal *playback.TerminalV3, fi
 	terminal.Message += "A compatible version of this title is available; choose it from the version list."
 }
 
-func (h *PlaybackHandler) lockReplanV3(sessionID string) func() {
+// A canceled request must give up its slot even while a previous replan
+// still owns the session. Count both owners and waiters until they leave.
+func (h *PlaybackHandler) lockReplanV3(ctx context.Context, sessionID string) (func(), error) {
 	h.v3ReplanMu.Lock()
 	if h.v3ReplanLocks == nil {
 		h.v3ReplanLocks = make(map[string]*v3ReplanLock)
 	}
 	entry := h.v3ReplanLocks[sessionID]
 	if entry == nil {
-		entry = &v3ReplanLock{}
+		entry = &v3ReplanLock{gate: semaphore.NewWeighted(1)}
 		h.v3ReplanLocks[sessionID] = entry
 	}
 	entry.refs++
 	h.v3ReplanMu.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
+	unref := func() {
 		h.v3ReplanMu.Lock()
 		entry.refs--
 		if entry.refs == 0 {
@@ -14673,6 +14684,14 @@ func (h *PlaybackHandler) lockReplanV3(sessionID string) func() {
 		}
 		h.v3ReplanMu.Unlock()
 	}
+	if err := entry.gate.Acquire(ctx, 1); err != nil {
+		unref()
+		return nil, err
+	}
+	return func() {
+		entry.gate.Release(1)
+		unref()
+	}, nil
 }
 
 // maxConcurrentReplansV3 bounds simultaneous replan executions. Each replan
@@ -14693,6 +14712,9 @@ type sessionLockCapacityAdvisorV3 interface {
 // acquireReplanSlotV3 blocks until a replan slot frees or the request context
 // is cancelled; excess replans queue here holding no DB resources at all.
 func (h *PlaybackHandler) acquireReplanSlotV3(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	h.v3ReplanSlotsOnce.Do(func() {
 		capacity := maxConcurrentReplansV3
 		if advisor, ok := h.PlanStoreV3.(sessionLockCapacityAdvisorV3); ok {
