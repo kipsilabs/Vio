@@ -2415,11 +2415,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 			}
 			baseReq := req
 			baseAudioIndex := audioIndex
-			var firstFailureResult playback.PlannerResultV3
-			var firstFailureToneMapErr error
-			var firstFailureFile *models.MediaFile
-			var firstFailureReq playback.StartRequestV3
-			firstFailureAudioIndex := 0
 			var droppedSubtitle *alternateCandidateV3
 			// A candidate that cannot honor the subtitle selection is held as a
 			// last-resort degrade and only used after every candidate has been
@@ -2453,13 +2448,13 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 				var candidateToneMapErr error
 				subtitleDropped, err := h.remapSubtitleSelectionV3(r.Context(), requestedFile, candidateFile, &candidateReq)
 				if err != nil {
-					candidateResult = playback.PlannerResultV3{Terminal: &playback.TerminalV3{Reason: terminalSubtitleUnavailableInVersionV3, Message: err.Error(), Retryable: false}}
 					if errors.Is(err, errSubtitleUnavailableInTargetV3) && subtitleMissFile == nil {
 						subtitleMissFile = candidateFile
 						subtitleMissReq = candidateReq
 						subtitleMissProvenance = candidateProvenance
 						subtitleMissAudioIndex = candidateAudioIndex
 					}
+					continue
 				} else {
 					if err := preflightPlaybackFile(r.Context(), candidateFile, h.MissingMarker, h.EventsHub); err != nil {
 						continue
@@ -2495,13 +2490,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 					resolutionProvenance = candidateProvenance
 					break
 				}
-				if firstFailureFile == nil {
-					firstFailureResult = candidateResult
-					firstFailureToneMapErr = candidateToneMapErr
-					firstFailureFile = candidateFile
-					firstFailureReq = candidateReq
-					firstFailureAudioIndex = candidateAudioIndex
-				}
 			}
 			subtitleNotShown := false
 			if droppedSubtitle != nil && result.SubtitleRefusal() {
@@ -2525,12 +2513,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 				} else {
 					warnings = append(warnings, playback.SubtitleTrackUnavailableWarningV3())
 				}
-			} else if result.Terminal != nil && firstFailureFile != nil {
-				req = firstFailureReq
-				effectiveFile = firstFailureFile
-				audioIndex = firstFailureAudioIndex
-				result = firstFailureResult
-				toneMapCapabilityErr = firstFailureToneMapErr
 			}
 			if result.Terminal != nil && subtitleMissFile != nil {
 				// Every alternate that could honor the subtitle selection has
@@ -2604,9 +2586,6 @@ func (h *PlaybackHandler) planWithoutLowerVersionV3(ctx context.Context, input p
 	}
 	input.LowerVersion = nil
 	result, toneMapErr := h.planPlaybackWithCapabilitiesV3(ctx, input)
-	if result.Terminal != nil {
-		return nil
-	}
 	return &alternateCandidateV3{file: input.EffectiveFile, request: input.Request, audioIndex: input.AudioTrackIndex, result: result, toneMapErr: toneMapErr}
 }
 
@@ -10224,11 +10203,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 	baseStart := start
 	baseEffectiveFile := effectiveFile
 	baseAudioIndex := audioIndex
-	var firstFailureResult playback.PlannerResultV3
-	var firstFailureToneMapErr error
-	var firstFailureFile *models.MediaFile
-	var firstFailureStart playback.StartRequestV3
-	firstFailureAudioIndex := 0
 	var droppedSubtitle *alternateCandidateV3
 	for _, alternate := range alternates {
 		if alternate.ID == baseEffectiveFile.ID {
@@ -10254,11 +10228,7 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 			subtitleDropped, err = h.remapSubtitleSelectionV3(r.Context(), baseEffectiveFile, candidateFile, &candidateStart)
 		}
 		if err != nil {
-			candidateResult = playback.PlannerResultV3{Terminal: &playback.TerminalV3{
-				Reason:    terminalSubtitleUnavailableInVersionV3,
-				Message:   "The selected subtitle track is unavailable in the fallback media version.",
-				Retryable: false,
-			}}
+			continue
 		} else {
 			candidateStart.FileID = candidateFile.ID
 			if err := preflightPlaybackFile(r.Context(), candidateFile, h.MissingMarker, h.EventsHub); err != nil {
@@ -10284,13 +10254,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 			toneMapCapabilityErr = candidateToneMapErr
 			break
 		}
-		if firstFailureFile == nil {
-			firstFailureResult = candidateResult
-			firstFailureToneMapErr = candidateToneMapErr
-			firstFailureFile = candidateFile
-			firstFailureStart = candidateStart
-			firstFailureAudioIndex = candidateAudioIndex
-		}
 	}
 	// A held-back requested edition is already the picture the
 	// viewer asked for, so it keeps its place.
@@ -10311,12 +10274,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 		result = droppedSubtitle.result
 		toneMapCapabilityErr = droppedSubtitle.toneMapErr
 		subtitleDegraded = true
-	} else if result.Terminal != nil && firstFailureFile != nil {
-		start = firstFailureStart
-		effectiveFile = firstFailureFile
-		audioIndex = firstFailureAudioIndex
-		result = firstFailureResult
-		toneMapCapabilityErr = firstFailureToneMapErr
 	}
 	if result.Terminal != nil {
 		if fallback := h.planWithoutLowerVersionV3(r.Context(), h.replanInputV3(r, p, baseStart, baseEffectiveFile, baseAudioIndex)); fallback != nil {
@@ -12453,7 +12410,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 				}
 
 				baseEffectiveFile := effectiveFile
-				var firstFailureEval *candidateEvaluationV3
 				var subtitleMissAlternate *models.MediaFile
 				// A terminal that names a server-wide condition (no tone-map
 				// recipe, transcoding disabled) is not per-candidate: every
@@ -12512,9 +12468,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 						}
 						break
 					}
-					if firstFailureEval == nil && eval != nil {
-						firstFailureEval = eval
-					}
 				}
 				if result.Terminal != nil && subtitleMissAlternate != nil {
 					// Every candidate with an equivalent track is exhausted.
@@ -12530,12 +12483,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 						transportPrepared = true
 						reservationHeld = eval.reservationHeld
 					}
-				}
-				if result.Terminal != nil && firstFailureEval != nil {
-					start = firstFailureEval.start
-					effectiveFile = firstFailureEval.file
-					result = firstFailureEval.result
-					toneMapCapabilityErr = firstFailureEval.toneMapErr
 				}
 			}
 		}
@@ -14331,7 +14278,6 @@ const (
 	terminalNoAlternateVersionV3            = "no_alternate_version"
 	terminalHDRTranscodeUnsupportedV3       = playback.TerminalHDRTranscodeUnsupportedV3
 	terminalSubtitleConversionUnsupportedV3 = "subtitle_conversion_unsupported"
-	terminalSubtitleUnavailableInVersionV3  = "subtitle_unavailable_in_version"
 	terminalBitratePolicyUnavailableV3      = playback.TerminalBitratePolicyUnavailableV3
 	// sourceMetadataIncompleteReasonV3 is the planner terminal for a source
 	// missing video metadata. A version pick (not a subtitle/audio pick)

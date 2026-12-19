@@ -2109,7 +2109,7 @@ HDR, 4K, or transcode-policy reason — deselecting the subtitle restores playba
 
 *Subtitle policy:* `subtitle_burn_in_source_unsupported`,
 `subtitle_codec_unsupported`, `subtitle_track_invalid`,
-`subtitle_track_unavailable`, `subtitle_unavailable_in_version`.
+`subtitle_track_unavailable`. Earlier servers refused a version lacking or unable to list the selected subtitle with `subtitle_unavailable_in_version`, which clients still handle.
 
 *Transport and session:* `internal_error`, `session_expired`,
 `subtitle_artifact_unavailable`, `capacity_unavailable`,
@@ -2858,9 +2858,11 @@ rung. `auto` returns to the 4K version unless a bandwidth estimate, cap or
 device limit needs a lower quality; that reduction also comes from the lower
 version, transcoded to fit, rather than the 4K source at original quality.
 When no version can play the reduction, the 4K version plans as though it had
-no lower version. The menu stays the same while the lower version plays. It
-needs HLS and transcoding enabled, because the 4K refusal under any other
-policy is not one the fallback acts on.
+no lower version. If no alternate plays, start and replan report the refusal
+and retryability of the file that triggered the alternate search; a replan's
+final attempt on that file determines the refusal. The menu stays the same
+while the lower version plays. It needs HLS and transcoding enabled, because
+the 4K refusal under any other policy is not one the fallback acts on.
 
 | label | display_name | height | kbps |
 | --- | --- | --- | --- |
