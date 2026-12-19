@@ -57,6 +57,10 @@ type fakeSeriesQueueRepo struct {
 	scopedClaimCalls int
 	claimErr         error
 	releasedLeases   []string
+	flushCalls       int
+	flushCount       int
+	flushFolderID    int
+	flushPath        string
 }
 
 func newFakeSeriesQueueRepo(jobs ...models.SeriesRootMatchJob) *fakeSeriesQueueRepo {
@@ -99,6 +103,12 @@ func (r *fakeSeriesQueueRepo) ClaimByFolderAndPathPrefix(_ context.Context, fold
 		}
 	}
 	return out, nil
+}
+
+func (r *fakeSeriesQueueRepo) FlushQuietWindow(_ context.Context, folderID int, pathPrefix string) (int, error) {
+	r.flushCalls++
+	r.flushFolderID, r.flushPath = folderID, pathPrefix
+	return r.flushCount, nil
 }
 
 func (r *fakeSeriesQueueRepo) claim(limit int, _ time.Time) ([]models.SeriesRootMatchJob, error) {
@@ -749,5 +759,24 @@ func TestWorkerProcessAllByFolderAndPathPrefix_SeriesRootFailureKeepsQueueRow(t 
 				t.Fatalf("item.Status = %q, want unmatched", item.Status)
 			}
 		})
+	}
+}
+
+func TestFlushTVQuietWindowForwardsToTheSeriesQueue(t *testing.T) {
+	queue := newFakeSeriesQueueRepo(models.SeriesRootMatchJob{MediaFolderID: 7, ObservedRootPath: "/media/tv/Show"})
+	queue.flushCount = 0
+	worker := NewMatchWorker(nil, nil, 1, 10, time.Second)
+	worker.SetSeriesRootClaimer(queue, true)
+	if err := worker.FlushTVQuietWindow(context.Background(), 7, "/media/tv"); err != nil {
+		t.Fatalf("FlushTVQuietWindow: %v", err)
+	}
+	if queue.flushFolderID != 7 || queue.flushPath != "/media/tv" {
+		t.Fatalf("flushed folder=%d path=%q, want 7, /media/tv", queue.flushFolderID, queue.flushPath)
+	}
+	disabled := NewMatchWorker(nil, nil, 1, 10, time.Second)
+	disabled.SetSeriesRootClaimer(queue, false)
+	before := queue.flushCalls
+	if err := disabled.FlushTVQuietWindow(context.Background(), 7, "/media/tv"); err != nil || queue.flushCalls != before {
+		t.Fatalf("disabled flush = %v, calls %d want %d", err, queue.flushCalls, before)
 	}
 }

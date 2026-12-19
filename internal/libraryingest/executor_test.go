@@ -404,3 +404,49 @@ func TestIngestChecksLocalSidecarsAfterMatchingVideoScopes(t *testing.T) {
 		})
 	}
 }
+
+// flushingMatcher records a quiet-window flush instead of waiting the settle
+// window after a finished scan.
+type flushingMatcher struct {
+	flushed []struct {
+		folderID int
+		path     string
+	}
+}
+
+func (m *flushingMatcher) ProcessBatchByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (m *flushingMatcher) ProcessAllByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (m *flushingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context.Context, int, string) (int, int, error) {
+	return 0, 0, nil
+}
+func (m *flushingMatcher) FlushTVQuietWindow(_ context.Context, folderID int, pathPrefix string) error {
+	m.flushed = append(m.flushed, struct {
+		folderID int
+		path     string
+	}{folderID, pathPrefix})
+	return nil
+}
+
+func TestIngestFolderFlushesTVQuietWindowInsteadOfWaiting(t *testing.T) {
+	matcher := &flushingMatcher{}
+	exec := &Executor{
+		scanner: &settleStubScanner{result: &scanner.ScanResult{New: 1}},
+		matcher: matcher,
+		now:     time.Now,
+	}
+	folder := &models.MediaFolder{ID: 5, Type: "series", Paths: []string{"/tv"}}
+	started := time.Now()
+	if _, err := exec.IngestFolder(context.Background(), folder); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if len(matcher.flushed) == 0 {
+		t.Fatal("a matcher with FlushTVQuietWindow must be flushed, not waited on")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("ingest took %v; the 11s settle wait should not run when flush is available", elapsed)
+	}
+}

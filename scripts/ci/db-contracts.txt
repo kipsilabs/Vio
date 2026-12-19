@@ -1752,6 +1752,7 @@
 # A scoped series root queue sync queues the roots with an eligible file at or
 # under the scope: a file, a season directory, and a parent of two roots.
 ./internal/metadata TestSeriesRootSyncInScopeQueuesRootsUnderScopeDB
+./internal/metadata TestSeriesRootFlushQuietWindowScopeDB
 
 # Access groups from sign-in provider groups: rules, pins, releases, provider switches.
 ./internal/auth TestAccountGroupManagementReportsAssigningProviderDB

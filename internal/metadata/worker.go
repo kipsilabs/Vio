@@ -179,6 +179,35 @@ func (w *MatchWorker) processUnmatched(ctx context.Context) {
 	w.processFiles(ctx, files)
 }
 
+// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
+type tvQuietWindowFlusher interface {
+	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
+}
+
+// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
+// pathPrefix due now rather than after the queue's quiet window. A finished
+// library or subtree scan calls it, since the files that window waits for have
+// all been seen. An empty pathPrefix covers the whole folder. A root already
+// attempted, leased, or backed off keeps its schedule.
+func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
+	if w == nil || !w.enableTVSeriesRootQueue {
+		return nil
+	}
+	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
+	if !ok {
+		return nil
+	}
+	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
+	if err != nil {
+		return err
+	}
+	if flushed > 0 {
+		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
+			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
+	}
+	return nil
+}
+
 func (w *MatchWorker) processBackgroundSeriesQueue(ctx context.Context) {
 	remaining := w.claimBatchSize()
 	for remaining > 0 && ctx.Err() == nil {
