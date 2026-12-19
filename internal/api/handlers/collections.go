@@ -45,6 +45,9 @@ type CollectionHandler struct {
 	// imported collections and remembers the counts between reads; nil
 	// counts on every read.
 	MemberCounts *catalog.PersonalCollectionMemberCounts
+	// ArtworkReservations reserves an uploaded poster's objects with the
+	// revision collector before they are written; nil refuses poster uploads.
+	ArtworkReservations collectionArtworkReserver
 }
 
 // itemPosterSigner resolves item poster paths to delivery URLs in one batch;
@@ -608,13 +611,11 @@ func (h *CollectionHandler) processCollectionPoster(
 	if artwork == nil {
 		return true, fmt.Errorf("poster upload requires configured artwork storage")
 	}
-	existing, err := store.GetCollection(ctx, collectionID)
-	if err != nil {
-		return true, fmt.Errorf("loading collection: %w", err)
-	}
 	// Revisioned keys (issue #1258) put the replacement under a new key, so
-	// the current poster stays in place until the new path is committed.
-	s3Path, thumbhash, err := uploadCollectionImageVariants(ctx, artwork, userCollectionImagePrefix, collectionID, collectionImagePoster, fileData)
+	// the current poster stays in place until the new path is committed. The
+	// objects are reserved with the revision collector first, and the row's
+	// update trigger queues the poster it replaces.
+	s3Path, thumbhash, err := uploadCollectionImageVariants(ctx, artwork, h.ArtworkReservations, userCollectionImagePrefix, collectionID, collectionImagePoster, fileData)
 	if err != nil {
 		return true, fmt.Errorf("poster: %w", err)
 	}
@@ -630,13 +631,6 @@ func (h *CollectionHandler) processCollectionPoster(
 		}
 		return true, fmt.Errorf("persisting poster: %w", err)
 	}
-	cleanUpReplacedCollectionImage(ctx, artwork, userCollectionImagePrefix, collectionID, collectionImagePoster, existing.PosterURL, func(ctx context.Context) (string, error) {
-		current, err := store.GetCollection(ctx, collectionID)
-		if err != nil {
-			return "", err
-		}
-		return current.PosterURL, nil
-	})
 	return true, nil
 }
 
