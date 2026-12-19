@@ -15,9 +15,6 @@
   "src/components/EpisodeRow.tsx": {
     "formatjs/no-literal-string-in-jsx": {
       "count": 9
-    },
-    "silo/no-physical-direction": {
-      "count": 1
     }
   },
   "src/components/GlobalSearch.tsx": {
@@ -215,11 +212,6 @@
       "count": 15
     },
     "silo/no-physical-direction": {
-      "count": 1
-    }
-  },
-  "src/pages/ItemDetail/components/CollectionsSection.tsx": {
-    "formatjs/no-literal-string-in-jsx": {
       "count": 1
     }
   },

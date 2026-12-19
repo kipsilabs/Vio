@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { CalendarClock, Play, ChevronLeft, ChevronRight } from "lucide-react";
 import type { EpisodeListItem } from "@/api/types";
-import { WatchedCheckIndicator } from "@/components/CardWatchedBadge";
 import { toEpisodeUserState } from "@/components/episodeUserState";
 import { isEpisodeStill, isEpisodeUnwatched, SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
 import { decodeThumbhash } from "@/lib/thumbhash";
@@ -248,7 +247,6 @@ function EpisodeCarouselCard({
             episode={ep}
             hideOverview={hideOverviewIfUnwatched && isEpisodeUnwatched(ep.user_data)}
             isCurrent={isCurrent}
-            badges={ep.user_data?.played && <WatchedCheckIndicator />}
             notice={upcoming ? "Upcoming" : undefined}
           />
         </ViewTransitionLink>

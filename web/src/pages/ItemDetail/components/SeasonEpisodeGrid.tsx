@@ -2,7 +2,6 @@ import { useMemo, useRef } from "react";
 import { CalendarClock, Play } from "lucide-react";
 import type { EpisodeListItem } from "@/api/types";
 import CardPlayOverlay from "@/components/CardPlayOverlay";
-import { WatchedCheckIndicator } from "@/components/CardWatchedBadge";
 import { toEpisodeUserState } from "@/components/episodeUserState";
 import MediaItemMenu from "@/components/MediaItemMenu";
 import UnreadableFileBadge, { episodeFilesUnreadable } from "@/components/UnreadableFileBadge";
@@ -193,13 +192,13 @@ function SeasonEpisodeCard({
                 </span>
               </div>
             )}
-            {overlayPrefs && (
-              <CardOverlays
-                data={overlayDataFromEpisodeListItem(episode)}
-                prefs={overlayPrefs}
-                variant="wide"
-              />
-            )}
+            <CardOverlays
+              data={overlayPrefs ? overlayDataFromEpisodeListItem(episode) : null}
+              prefs={overlayPrefs}
+              userState={toEpisodeUserState(episode.user_data)}
+              variant="wide"
+              hasProgressBar={hasPartialProgress}
+            />
             {/* Hover dim behind the play button */}
             {playable && <div className="media-card-hover-dim absolute inset-0" />}
             {hasPartialProgress && (
@@ -244,7 +243,6 @@ function SeasonEpisodeCard({
         <EpisodeCardCaption
           episode={episode}
           hideOverview={hideOverview}
-          badges={episode.user_data?.played && <WatchedCheckIndicator />}
           notice={upcoming ? "Upcoming" : unreadable ? <UnreadableFileBadge /> : undefined}
         />
       </ViewTransitionLink>
