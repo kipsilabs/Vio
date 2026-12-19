@@ -901,3 +901,26 @@ func TestLocalSidecarCheck_ConflictingSeriesIdentitySkipsSeasonsAndEpisodes(t *t
 		t.Fatalf("episode title = %q, want the stored one", got)
 	}
 }
+
+// A match that finishes outside a scan leaves a sidecar baseline record, so
+// an NFO edit made after the match is seen as a change by the next check
+// instead of becoming its baseline and never applying.
+func TestLocalSidecarCheck_MatchRecordsBaselineSoALaterEditApplies(t *testing.T) {
+	f := newMovieFixture(t, "100")
+	if _, err := f.x.Service().ProcessWithProviders(context.Background(), metadata.ProcessRequest{
+		ContentID: f.contentID, Language: "en", Mode: metadata.ModeManualRefresh,
+	}, []metadata.Provider{f.local, f.remote}); err != nil {
+		t.Fatalf("match: %v", err)
+	}
+	if f.fingerprint() == "" {
+		t.Fatal("the match left no sidecar baseline record")
+	}
+
+	writeNewerFile(t, filepath.Join(f.dir, "movie.nfo"), movieNFO("Film NFO v2", "Plot v2", tmdbID("100")))
+	if n := f.scan(t); n != 1 {
+		t.Fatalf("a check after an edit made after the match re-applied %d items, want 1", n)
+	}
+	if item := f.item(t); item.Title != "Film NFO v2" {
+		t.Fatalf("title = %q, want Film NFO v2", item.Title)
+	}
+}

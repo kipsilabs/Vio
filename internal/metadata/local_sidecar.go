@@ -230,6 +230,51 @@ func (s *MetadataService) CheckLocalSidecarTarget(ctx context.Context, targetTyp
 	return currentID, nil
 }
 
+// recordLocalSidecarBaselineAfterMatch stores a first-sight sidecar record
+// for an item a match or refresh just applied, when none exists yet. A match
+// can finish outside a scan; without a record the next sidecar check would
+// take whatever sidecar files exist then as the baseline, so an NFO or
+// artwork edit made after the match would never be applied. Existing records
+// are kept: a concurrent check may have stored one, and it is newer than what
+// this pass read. A failure is the caller's to log; the match itself stands.
+func (s *MetadataService) recordLocalSidecarBaselineAfterMatch(ctx context.Context, contentID string) error {
+	if s == nil || s.localSidecars == nil || strings.TrimSpace(contentID) == "" {
+		return nil
+	}
+	contents, err := s.localSidecars.ListContents(ctx, contentID)
+	if err != nil || len(contents) == 0 {
+		return err
+	}
+	for _, content := range contents {
+		hasProviders, err := s.libraryHasLocalSidecarProviders(ctx, content.FolderID)
+		if err != nil {
+			return err
+		}
+		if !hasProviders {
+			continue
+		}
+		stored, err := s.localSidecars.Get(ctx, content.FolderID, RefreshTargetItem, []string{contentID})
+		if err != nil {
+			return err
+		}
+		if _, recorded := stored[contentID]; recorded {
+			continue
+		}
+		check := &localSidecarCheck{s: s, digests: make(map[string]string)}
+		digest := check.diskFolderDigest(content.Dirs)
+		if err := check.content(ctx, content, digest, nil, func(string) bool { return true }); err != nil {
+			if errors.Is(err, errLocalSidecarBusy) {
+				continue
+			}
+			return err
+		}
+		if err := check.flush(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // localSidecarCheck is one scan check of a library's items: the scan's
 // listing, the directory digests computed from it, the records waiting to be
 // stored, and the items re-applied.
