@@ -1,11 +1,24 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render as renderWithoutClient, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setAccessToken, setProfileId } from "@/api/client";
 import type { UserDevice } from "@/api/types";
 import type { SettingsCapabilities } from "@/hooks/queries/settingValues";
+
+// The page reads a query client for the Next Up choice's two writes.
+function render(ui: ReactElement) {
+  const client = new QueryClient();
+  return renderWithoutClient(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
 
 function device(overrides: Partial<UserDevice>): UserDevice {
   return {
@@ -29,6 +42,9 @@ const mocks = vi.hoisted(() => ({
   useEffectiveSettings: vi.fn(),
   useStoredSettingValues: vi.fn(),
   deviceSettingGroupsProps: vi.fn(),
+  setSettingAsync: vi.fn(),
+  clearSettingAsync: vi.fn(),
+  showDeviceSettingGroups: false,
   clearDevice: vi.fn(),
   renameDevice: vi.fn(),
   toastSuccess: vi.fn(),
@@ -66,8 +82,16 @@ vi.mock("@/hooks/queries/settingValues", async (importOriginal) => {
     }),
     useEffectiveSettings: (...args: unknown[]) => mocks.useEffectiveSettings(...args),
     useStoredSettingValues: (...args: unknown[]) => mocks.useStoredSettingValues(...args),
-    useSetSettingValue: () => ({ mutate: vi.fn(), isPending: false }),
-    useClearSettingValue: () => ({ mutate: vi.fn(), isPending: false }),
+    useSetSettingValue: () => ({
+      mutate: vi.fn(),
+      mutateAsync: mocks.setSettingAsync,
+      isPending: false,
+    }),
+    useClearSettingValue: () => ({
+      mutate: vi.fn(),
+      mutateAsync: mocks.clearSettingAsync,
+      isPending: false,
+    }),
   };
 });
 
@@ -85,12 +109,20 @@ vi.mock("@/components/settings/DeviceList", async (importOriginal) => ({
   lastSeenLabel: () => "recently",
 }));
 
-vi.mock("@/components/settings/DeviceSettingGroups", () => ({
-  DeviceSettingGroups: (props: unknown) => {
-    mocks.deviceSettingGroupsProps(props);
-    return <div>Editable device defaults</div>;
-  },
-}));
+vi.mock("@/components/settings/DeviceSettingGroups", async (importOriginal) => {
+  const { DeviceSettingGroups } =
+    await importOriginal<typeof import("@/components/settings/DeviceSettingGroups")>();
+  return {
+    DeviceSettingGroups: (props: Parameters<typeof DeviceSettingGroups>[0]) => {
+      mocks.deviceSettingGroupsProps(props);
+      return mocks.showDeviceSettingGroups ? (
+        <DeviceSettingGroups {...props} />
+      ) : (
+        <div>Editable device defaults</div>
+      );
+    },
+  };
+});
 
 vi.mock("@/components/settings/SubtitleAppearancePanelView", () => ({
   SubtitleAppearancePanelView: () => null,
@@ -108,6 +140,14 @@ describe("DeviceSettings capability discovery", () => {
   };
 
   beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     mocks.ownDevices = [device({})];
     mocks.householdDevices = [device({})];
     mocks.profile = { id: "profile-1", is_primary: false };
@@ -117,6 +157,9 @@ describe("DeviceSettings capability discovery", () => {
     mocks.useStoredSettingValues.mockReset();
     mocks.useStoredSettingValues.mockReturnValue({ data: undefined });
     mocks.deviceSettingGroupsProps.mockReset();
+    mocks.showDeviceSettingGroups = false;
+    mocks.setSettingAsync.mockReset();
+    mocks.clearSettingAsync.mockReset();
     mocks.clearDevice.mockReset();
     mocks.renameDevice.mockReset();
     mocks.toastSuccess.mockReset();
@@ -125,6 +168,12 @@ describe("DeviceSettings capability discovery", () => {
     mocks.capabilities.isLoading = false;
     mocks.capabilities.isError = true;
     mocks.capabilities.isFetching = false;
+  });
+
+  afterEach(() => {
+    setProfileId(null);
+    setAccessToken(null);
+    vi.unstubAllGlobals();
   });
 
   it("fails closed and offers a retry when capabilities cannot be loaded", async () => {
@@ -223,6 +272,30 @@ describe("DeviceSettings capability discovery", () => {
     expect(mocks.deviceSettingGroupsProps).toHaveBeenLastCalledWith(
       expect.objectContaining({ storedOnDevice: { "ui.title_art": false } }),
     );
+  });
+
+  it("shows Off and resets both Next Up overrides on the selected device", async () => {
+    const user = userEvent.setup();
+    setAccessToken("test");
+    setProfileId("profile-1");
+    mocks.capabilities.data = { ...compatibleCapabilities, manifest_revision: 33 };
+    mocks.showDeviceSettingGroups = true;
+    mocks.useEffectiveSettings.mockReturnValue({
+      data: {
+        "playback.next_up_enabled": { scope: "profile_device", value: false },
+        "playback.next_up_prompt_seconds": { scope: "profile_device", value: 60 },
+      },
+    });
+    render(<DeviceSettings />);
+    expect(screen.getByRole("combobox", { name: "Show Next Up" })).toHaveTextContent("Off");
+    await user.click(screen.getByRole("button", { name: "Use your setting" }));
+    await waitFor(() => expect(mocks.clearSettingAsync).toHaveBeenCalledTimes(2));
+    for (const key of ["playback.next_up_enabled", "playback.next_up_prompt_seconds"]) {
+      expect(mocks.clearSettingAsync).toHaveBeenCalledWith({
+        key,
+        identity: { scope: "profile_device", deviceId: "living-room" },
+      });
+    }
   });
 
   describe("using profile settings on a device", () => {
