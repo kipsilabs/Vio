@@ -86,6 +86,13 @@ type scopeClaim struct {
 }
 
 const scopedDrainInterval = 2 * time.Second
+
+// tvQuietWindowFlusher releases series roots after a directory scan has
+// delivered all the files in its scope.
+type tvQuietWindowFlusher interface {
+	FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error
+}
+
 const scopedTVDrainSettleWindow = 11 * time.Second
 
 // runningClaim pairs a scope claim with an optional cancel function so that
@@ -312,7 +319,10 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 		return nil, err
 	}
 	matchScopes = scanMatchScopes
-	if shouldWaitForTVQueueSettle(folder, scanResult, ingestsUnlinked(ctx)) {
+	settleTV := shouldWaitForTVQueueSettle(folder, scanResult, ingestsUnlinked(ctx))
+	flusher, canFlush := e.matcher.(tvQuietWindowFlusher)
+	flushTV := settleTV && mode != scopeModeFile && canFlush && e.tvDrainSettleWindow <= 0
+	if settleTV && !flushTV {
 		settleWindow := e.tvDrainSettleWindow
 		if settleWindow <= 0 {
 			settleWindow = scopedTVDrainSettleWindow
@@ -326,9 +336,13 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 		select {
 		case <-scanCtx.Done():
 			timer.Stop()
+			stopDrainers()
+			drainerWG.Wait()
 			return nil, scanCtx.Err()
 		case drainerErr := <-drainerErrCh:
 			timer.Stop()
+			stopDrainers()
+			drainerWG.Wait()
 			return nil, drainerErr
 		case <-timer.C:
 		}
@@ -347,6 +361,17 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 	case drainerErr := <-drainerErrCh:
 		return nil, drainerErr
 	default:
+	}
+	if flushTV {
+		for _, scopePath := range matchScopes {
+			if err := flusher.FlushTVQuietWindow(scanCtx, folder.ID, scopePath); err != nil {
+				slog.WarnContext(scanCtx, "library ingest: failed to flush TV queue quiet window; queued roots will drain on schedule", "component", "libraryingest",
+					"folder_id", folder.ID,
+					"scope", scopePath,
+					"error", err,
+				)
+			}
+		}
 	}
 	if err := e.reconcileSkippedRoots(scanCtx, folder.ID, folder.Type, mode, claim.path, matchScopes, scanResult, folder.Paths...); err != nil {
 		return nil, err

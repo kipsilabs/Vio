@@ -166,3 +166,40 @@ func TestSeriesRootSyncInScopeQueuesRootsUnderScopeDB(t *testing.T) {
 		})
 	}
 }
+
+// FlushQuietWindow makes only the never-attempted pending roots in the scan
+// scope due now; other roots keep their quiet window and attempted or leased
+// rows stay put.
+func TestSeriesRootFlushQuietWindowScopeDB(t *testing.T) {
+	pool := chainBuiltinTestPool(t)
+	base := fmt.Sprintf("/series-root-flush-%d", time.Now().UnixNano())
+	showA := base + "/Group/Show A (2001)"
+	showB := base + "/Group/Show B (2002)"
+	folderID := insertTestFolder(t, pool, "series")
+	seedSeriesRootScopeFiles(t, pool, folderID, []seriesRootScopeFile{
+		{showA, "Season 01/ep1.mkv"},
+		{showB, "Season 01/ep1.mkv"},
+	})
+	repo := NewSeriesRootMatchQueueRepository(pool)
+	if err := repo.SyncInScope(t.Context(), folderID, base); err != nil {
+		t.Fatalf("sync series roots: %v", err)
+	}
+	// Mark showB as already attempted, so even a whole-folder flush leaves it.
+	if _, err := pool.Exec(t.Context(), `UPDATE series_root_match_queue SET attempt_count = 1 WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showB); err != nil {
+		t.Fatal(err)
+	}
+	flushed, err := repo.FlushQuietWindow(t.Context(), folderID, showA)
+	if err != nil || flushed != 1 {
+		t.Fatalf("flush scope %q: %d, %v; want 1", showA, flushed, err)
+	}
+	var dueA, dueB bool
+	if err := pool.QueryRow(t.Context(), `SELECT available_at <= NOW() FROM series_root_match_queue WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showA).Scan(&dueA); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT available_at <= NOW() FROM series_root_match_queue WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showB).Scan(&dueB); err != nil {
+		t.Fatal(err)
+	}
+	if !dueA || dueB {
+		t.Fatalf("available now: showA=%v showB=%v; want only the flushed root due", dueA, dueB)
+	}
+}
