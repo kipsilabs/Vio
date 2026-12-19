@@ -650,6 +650,20 @@ The serving host decides the class of a path, never the client.
   `direct` only when the API host serves the media and its path to the device is
   live and confirmed (`internal/api/handlers/playback_direct.go`). A reused session
   transport or a seek re-anchor keeps the session's attribution.
+- Each engine counts the path as direct when its own ping gets a direct pong.
+  The host probes every 500 ms, so a device can see a working path first.
+  The listener (`internal/directconn/settle.go`) waits up to `pathSettleBudget`
+  (750 ms) when the cache and engine hold the peer but the host has not
+  confirmed its own path yet, and on cold start also for a `direct_only` peer
+  with registered endpoints and no confirmations yet; Automatic falls back
+  immediately in that gap. A stale host confirmation or a missing peer does not
+  qualify. Concurrent requests for the same claim share one deadline and poll
+  every 100 ms; a full timeout starts a 30 s `pathSettleBackoff` keyed by the
+  device's node key, both disco keys and the registered endpoints, and a fresh
+  confirmation or changed claim permits another wait. Cancellation drops the
+  wait; a replica without the engine never waits. The handler-side waits of
+  upstream #6435 belong to the direct-request planning path, which this fork
+  does not carry.
 - The probe receipt is signed by the serving host and names the account, the
   device, the host and the class. A result is recorded under the receipt's class.
   On the replica that runs the engine, a direct receipt records only while its
