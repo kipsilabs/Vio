@@ -25,6 +25,10 @@ type nativeEndClaim struct {
 	// attempt row (an unsequenced bridge play, or a store that keeps none)
 	// cannot be arbitrated, so its caller owns its end as before.
 	owned bool
+	// uncertain: stopping the attempt failed, and the stop may still have
+	// committed. A failed read changes nothing, so its caller owns the end
+	// as it would without an attempt row.
+	uncertain bool
 }
 
 // claimNativeEnd denies the session's tokens everywhere, stops its attempt
@@ -51,6 +55,7 @@ func claimNativeEnd(ctx context.Context, planStore playback.PlanStoreV3, deny *p
 	if err != nil {
 		if !errors.Is(err, playback.ErrSessionNotFound) {
 			slog.WarnContext(ctx, "failed to stop playback attempt server-side", "component", "api", "session", sessionID, "playback_session_id", sessionID, "error", err)
+			claim.uncertain = true
 		}
 		return claim
 	}
@@ -126,7 +131,7 @@ func (c nativeEndClaim) ownEnd(stopID string) bool {
 // attempt row with that stop's reason and accepted sample: its watch and
 // admin history and its provider event, as the stop's own finalizer would.
 func (h *PlaybackHandler) FinishOtherEnd(ctx context.Context, claim nativeEndClaim, sessionID string) {
-	historyID, err := h.finishStop(ctx, claim.record, sessionID, claim.receipt.Accepted, claim.receipt.HistoryID, claim.reason(sessionID, PlaybackEndStopped))
+	historyID, err := h.finishStop(ctx, claim.record, sessionID, claim.receipt)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to finish an earlier playback stop", "component", "api", "session", sessionID, "playback_session_id", sessionID, "error", err)
 		return
@@ -200,7 +205,7 @@ func (h *PlaybackHandler) endSessionAsAdmin(ctx context.Context, sessionID strin
 	compatEnded := compat != nil && compat.EndCompatPlayAsAdmin(ctx, sessionID)
 	switch {
 	case claim.store != nil:
-		historyID, err := h.finishStop(ctx, claim.record, sessionID, claim.receipt.Accepted, claim.receipt.HistoryID, claim.reason(sessionID, PlaybackEndTerminated))
+		historyID, err := h.finishStop(ctx, claim.record, sessionID, claim.receipt)
 		if err != nil {
 			// The teardown failed before the writers ran: leave the end
 			// unfinalized, so its lease lapses and a retry can finish it.

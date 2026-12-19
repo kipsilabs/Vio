@@ -49,6 +49,7 @@ type lifecycleCandidate struct {
 	attemptFound bool
 	attemptLive  bool
 	finalized    bool
+	noSample     bool
 	stopID       string
 }
 
@@ -117,7 +118,7 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 			SELECT lc.session_id, lc.frontend, lc.user_id, lc.profile_id, lc.state = 'paused' AS paused,
 				GREATEST(lc.updated_at, COALESCE(lc.activity_at, lc.updated_at), COALESCE(a.updated_at, lc.updated_at)) AS activity,
 				a.session_id IS NOT NULL AS attempt_found, a.session_id IS NOT NULL AND a.stopped_at IS NULL AS attempt_live,
-				COALESCE((a.stop_receipt->>'finalized')::boolean, FALSE) AS finalized, COALESCE(a.stop_receipt->>'stop_id', '') AS stop_id
+				COALESCE((a.stop_receipt->>'finalized')::boolean, FALSE) AS finalized, a.last_sample IS NULL AS no_sample, COALESCE(a.stop_receipt->>'stop_id', '') AS stop_id
 			FROM playback_session_lifecycle lc
 			LEFT JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.expires_at > $1
 			WHERE lc.state <> 'stopped' AND lc.updated_at < $2
@@ -126,7 +127,7 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 		)
 		-- Only rows the sweep can act on now: an attempt someone stopped, or a
 		-- session idle past its grace. Rows still active never fill the batch.
-		SELECT session_id::text, frontend, user_id, profile_id, paused, activity, attempt_found, attempt_live, finalized, stop_id
+		SELECT session_id::text, frontend, user_id, profile_id, paused, activity, attempt_found, attempt_live, no_sample, finalized, stop_id
 		FROM live
 		WHERE (attempt_found AND NOT attempt_live)
 		   OR activity < $1 - CASE
@@ -141,7 +142,7 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (lifecycleCandidate, error) {
 		var c lifecycleCandidate
 		err := row.Scan(&c.sessionID, &c.frontend, &c.userID, &c.profileID, &c.paused, &c.activity,
-			&c.attemptFound, &c.attemptLive, &c.finalized, &c.stopID)
+			&c.attemptFound, &c.attemptLive, &c.noSample, &c.finalized, &c.stopID)
 		return c, err
 	})
 }
@@ -160,6 +161,10 @@ func (h *PlaybackHandler) sweepLifecycleCandidate(ctx context.Context, pool *pgx
 	case c.attemptFound:
 		// The attempt's end was finalized without stopping the lifecycle
 		// (its writer failed, or ended before the upgrade): record it now.
+		// The start offset alone cannot establish completion on a retry.
+		if c.noSample {
+			ctx = withNativeStop(ctx, c.sessionID, playback.StopReceiptV3{StopID: c.stopID})
+		}
 		h.endLifecycleFromFacts(ctx, c.sessionID, endReasonForStop(c.sessionID, c.stopID))
 	case c.frontend == LifecycleFrontendJellyfin:
 		h.expireIdleJellyfinSession(ctx, pool, c, idleBefore)
@@ -246,7 +251,7 @@ func (h *PlaybackHandler) finishInterruptedNativeEnd(ctx context.Context, sessio
 	if err != nil {
 		return
 	}
-	historyID, err := h.finishStop(ctx, record, sessionID, receipt.Accepted, receipt.HistoryID, endReasonForStop(sessionID, receipt.StopID))
+	historyID, err := h.finishStop(ctx, record, sessionID, receipt)
 	if err != nil {
 		// Left unfinalized: the lease lapses and a later sweep retries.
 		slog.WarnContext(ctx, "lifecycle sweep could not finish a session's end", "component", "api", "session", sessionID, "error", err)

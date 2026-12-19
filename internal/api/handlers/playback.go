@@ -2047,7 +2047,7 @@ func (h *PlaybackHandler) progressPersistenceFile(ctx context.Context, session *
 // persistProgress saves the current playback position to the UserStore.
 // It resolves the mediaFileID to a mediaItemID via the file resolver.
 // Errors are logged but do not fail the HTTP request.
-func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback.Session, sample playback.ProgressSampleV3) {
+func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback.Session, sample playback.ProgressSampleV3, acceptedAt time.Time) {
 	if h.StoreProvider == nil || h.fileResolver == nil {
 		return
 	}
@@ -2091,7 +2091,8 @@ func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback
 		CodecVideo: file.CodecVideo,
 		EditionKey: file.EditionKey,
 	}
-	_, completed, err := userstore.WritePlaybackProgress(ctx, store, session.ID, sample.Sequence, session.ProfileID, targetID, sample.Position, duration, thresholds, hints)
+	accepted := userstore.PlaybackSample{SessionID: session.ID, Sequence: sample.Sequence, AcceptedAt: acceptedAt}
+	_, completed, err := userstore.WritePlaybackProgress(ctx, store, accepted, session.ProfileID, targetID, sample.Position, duration, thresholds, hints)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to persist progress", "component", "api", "session", session.ID, "error", err)
 	}
@@ -2101,6 +2102,33 @@ func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback
 		// and marking the item watched refreshes it here.
 		notifySignalsChanged(ctx, h.signalsNotifier, session.UserID, session.ProfileID)
 	}
+}
+
+type nativeStopKey struct{}
+
+// nativeStop is what an arbitrated native stop's receipt fixes for its watch
+// state, whichever server finishes it.
+type nativeStop struct {
+	historyID string
+	expiry    *userstore.PlaybackSample
+}
+
+var nativeStopHistoryNamespace = uuid.MustParse("fd1d7ea1-cd63-4ddd-98af-4b07fe0a5346")
+
+func withNativeStop(ctx context.Context, sessionID string, receipt playback.StopReceiptV3) context.Context {
+	stop := nativeStop{historyID: uuid.NewSHA1(nativeStopHistoryNamespace, []byte(sessionID+":"+receipt.StopID)).String()}
+	if endReasonForStop(sessionID, receipt.StopID) == PlaybackEndExpired {
+		stop.expiry = &userstore.PlaybackSample{SessionID: sessionID, AcceptedAt: receipt.AcceptedSampleAt}
+		if receipt.Accepted != nil {
+			stop.expiry.Sequence = receipt.Accepted.Sequence
+		}
+	}
+	return context.WithValue(ctx, nativeStopKey{}, stop)
+}
+
+func nativeStopFromContext(ctx context.Context) nativeStop {
+	stop, _ := ctx.Value(nativeStopKey{}).(nativeStop)
+	return stop
 }
 
 // persistStopAndHistory saves the final position and adds a watch history entry
@@ -2138,6 +2166,10 @@ func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *pl
 	if targetID == "" {
 		return watchstate.PlaybackStopResult{}, nil
 	}
+	nativeEnd := nativeStopFromContext(ctx)
+	if historyID == "" && nativeEnd.historyID != "" {
+		historyID = nativeEnd.historyID
+	}
 
 	duration := float64(file.Duration)
 	thresholds := h.playbackThresholds(ctx)
@@ -2159,6 +2191,18 @@ func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *pl
 			rowID = compatPlayHistoryID(session.ID)
 		}
 		result, err = watchSvc.RecordPlaybackStopOnce(ctx, session.UserID, session.ProfileID, targetID, duration, session.Position, stoppedAt, hints, thresholds, rowID)
+	} else if historyID != "" {
+		var targets []watchstate.LeafWatchTarget
+		if (nativeEnd.expiry == nil || nativeEnd.expiry.Sequence > 0) &&
+			duration > 0 && session.Position/duration > userstore.WatchedFraction(thresholds.WatchedPct) {
+			targets, err = h.spannedEpisodeTargets(ctx, file)
+		}
+		if err == nil {
+			// Attempts expire within MaxTokenTTL. Keep the marker that
+			// long from the write, including a finalization near expiry.
+			replayUntil := stoppedAt.Add(playback.MaxTokenTTL)
+			result, err = watchSvc.RecordFinalPlaybackStop(ctx, session.UserID, session.ProfileID, targetID, duration, session.Position, stoppedAt, replayUntil, nativeEnd.expiry, hints, thresholds, historyID, targets)
+		}
 	} else {
 		result, err = watchSvc.RecordPlaybackStopWithHistoryID(ctx, session.UserID, session.ProfileID, targetID, duration, session.Position, stoppedAt, hints, thresholds, historyID)
 	}
@@ -2302,8 +2346,10 @@ func (h *PlaybackHandler) buildAdminHistoryEntry(
 	if file != nil {
 		duration := float64(file.Duration)
 		durationPtr = &duration
-		if duration > 0 && session.Position/duration > userstore.WatchedFraction(h.playbackThresholds(ctx).WatchedPct) {
-			completed = true
+		if expiry := nativeStopFromContext(ctx).expiry; expiry == nil || expiry.Sequence > 0 {
+			if duration > 0 && session.Position/duration > userstore.WatchedFraction(h.playbackThresholds(ctx).WatchedPct) {
+				completed = true
+			}
 		}
 	}
 
@@ -2725,7 +2771,10 @@ func (h *PlaybackHandler) expireSessionCopy(ctx context.Context, session *playba
 	defer h.forgetProgressSideEffectLock(session.ID)
 	// A row already stopped has its own end; one this copy cannot confirm it
 	// owns through the store is left to that end, never recorded again here.
-	if !claim.owned || (stopped && !claim.leased()) {
+	// A failed stop may have committed, so native expiry is left to the
+	// stop's recovery. A failed read stopped nothing and records the expiry
+	// from this copy. A Jellyfin copy has no native attempt to recover.
+	if !claim.owned || (stopped && !claim.leased()) || (claim.uncertain && !session.IsJellyfinCompat) {
 		slog.InfoContext(ctx, "dropped stale local playback session copy", "session", session.ID, "playback_session_id", session.ID)
 		h.closeTranscodeForSession(session)
 		return
@@ -2736,8 +2785,13 @@ func (h *PlaybackHandler) expireSessionCopy(ctx context.Context, session *playba
 		return
 	}
 	claim.applyAccepted(session)
+	if claim.leased() {
+		ctx = withNativeStop(ctx, session.ID, claim.receipt)
+	}
 	result, _ := h.finalizeSessionStopWithResult(ctx, session, false, "", PlaybackEndExpired)
-	claim.finish(ctx, session.ID, result.HistoryID)
+	if result.WatchStateErr == nil {
+		claim.finish(ctx, session.ID, result.HistoryID)
+	}
 }
 
 // historyEndReader reads the end reason the admin log recorded for a session.
@@ -3135,7 +3189,7 @@ func (h *PlaybackHandler) HandleUpdateProgress(w http.ResponseWriter, r *http.Re
 
 	// Persist progress to UserStore (best-effort).
 	if sess, getErr := h.sessionMgr.GetSession(sessionID); getErr == nil {
-		h.persistProgress(r.Context(), sess, playback.ProgressSampleV3{Position: req.Position, IsPaused: req.IsPaused})
+		h.persistProgress(r.Context(), sess, playback.ProgressSampleV3{Position: req.Position, IsPaused: req.IsPaused}, time.Now().UTC())
 		// The first progress report after attach is the probe-before-attach
 		// hook: evidence may have landed while no session was registered, so
 		// the attach-side check replayed nothing yet. Replays are idempotent
