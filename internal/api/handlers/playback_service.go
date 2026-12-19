@@ -957,7 +957,11 @@ func (h *PlaybackHandler) finishStop(ctx context.Context, record *playback.Attem
 		// the row-synthesized writers so the final sample is still recorded and
 		// the shared rows are cleaned up.
 	}
+	if accepted == nil {
+		position = playback.PositionUnknown
+	}
 	synthesized := h.attemptSessionV2(ctx, record, position, paused)
+	h.fillDetachedSession(ctx, synthesized, record.CreatedAt)
 	if reason == PlaybackEndAborted || reason == PlaybackEndReplaced {
 		h.recordAdminStopHistory(ctx, synthesized, reason)
 		if err := h.notifyStoppedSession(ctx, synthesized, watchstate.PlaybackStopResult{HistoryID: priorHistoryID}, reason); err != nil {

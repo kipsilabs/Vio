@@ -14,7 +14,7 @@ import (
 func RunExpiryOrder(t *testing.T, store userstore.UserStore) {
 	t.Helper()
 	ctx := t.Context()
-	if err := store.CreateProfile(ctx, userstore.Profile{ID: "p1", Name: "Viewer"}); err != nil {
+	if err := store.CreateProfile(ctx, userstore.Profile{ID: "p1", Name: unmarkViewer}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()

@@ -1422,3 +1422,23 @@ func checkUnmatchedTrailer(t *testing.T) {
 	h.expectMatched(t, movie, batman)
 	h.expectSingleTrailer(t, owner.contentID)
 }
+
+func TestFirstScanAttachesTrailerAfterMovieMatchDB(t *testing.T) {
+	h := newMovieIngestHarness(t, false, &stubTMDB{movies: []catalogMovie{batman}})
+	folder := h.movieLibrary(t, t.TempDir())
+	dir := filepath.Join(folder.Paths[0], taggedName(batman))
+	movie := writeMovieFile(t, dir, taggedName(batman)+".mkv")
+	writeMovieFile(t, filepath.Join(dir, "Trailers"), "First Look.mkv")
+	extras := catalog.NewExtraRepository(h.pool)
+	for _, step := range []string{"first scan", "rescan"} {
+		h.ingest(t, folder)
+		item := h.expectMatched(t, movie, batman)
+		got, err := extras.ListWithFilesByParentID(t.Context(), item.contentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Kind != models.ExtraKindTrailer {
+			t.Fatalf("%s: got %+v, want one trailer", step, got)
+		}
+	}
+}
