@@ -2,10 +2,13 @@ import { ChevronRight } from "lucide-react";
 
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { useT } from "@/i18n";
+import type { SeriesNavigationState } from "../itemDetailLayout";
 
 interface BreadcrumbSegment {
   label: string;
   href?: string;
+  /** State the next page reads to bridge between selections of one series. */
+  state?: SeriesNavigationState;
 }
 
 interface DetailBreadcrumbProps {
@@ -29,6 +32,7 @@ export default function DetailBreadcrumb({ segments }: DetailBreadcrumbProps) {
                 // read as going up rather than as another descent.
                 <ViewTransitionLink
                   to={segment.href}
+                  state={segment.state}
                   up
                   dir="auto"
                   className="bidi-text text-muted-foreground hover:text-foreground text-[0.8125rem] transition-colors"

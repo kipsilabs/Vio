@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -14,6 +15,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 import { useLocation, useNavigate } from "react-router";
 import {
   type LucideIcon,
@@ -462,9 +464,16 @@ export default function ActionBar({
   const location = useLocation();
   const playbackController = useWatchPlaybackController();
   const [playChoiceOpen, setPlayChoiceOpen] = useState(false);
-  const [overflowOpen, setOverflowOpen] = useState(false);
+  const suspended = useContext(DialogPortalsSuspended);
+  const [overflowRequested, setOverflowOpen] = useState(false);
   // The admin and curation actions open in a second menu beside this one.
-  const [manageOpen, setManageOpen] = useState(false);
+  const [manageRequested, setManageOpen] = useState(false);
+  if (suspended && (overflowRequested || manageRequested)) {
+    setOverflowOpen(false);
+    setManageOpen(false);
+  }
+  const overflowOpen = !suspended && overflowRequested;
+  const manageOpen = overflowOpen && manageRequested;
   const [managePosition, setManagePosition] = useState<{ left: number; top: number } | null>(null);
   const manageMenuId = useId();
   const manageTriggerRef = useRef<HTMLButtonElement>(null);
