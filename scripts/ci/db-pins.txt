@@ -383,3 +383,4 @@
 # Series root queue scoped sync: root discovery bounds file_path on the folder path
 # index under a generic plan instead of reading every file in the folder.
 ./internal/metadata TestSeriesRootSyncInScopeUsesPathRangeUnderGenericPlanDB
+./internal/historyimport TestMatchAllEpisodeReadBudget
