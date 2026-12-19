@@ -226,3 +226,23 @@ describe("section visibility", () => {
     expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
   });
 });
+
+describe("public addresses", () => {
+  it("names a public IP once when the NAT mapping row lists it with several ports", () => {
+    show({
+      features: [
+        {
+          feature: "nat_mapping",
+          kind: "network",
+          state: "degraded",
+          reason: "mapping_varies",
+          detail: "203.0.113.7:8094,203.0.113.7:12526,[2001:db8::1]:8094",
+        },
+      ],
+    });
+
+    expect(
+      screen.getByText("Observed public address: 203.0.113.7, 2001:db8::1"),
+    ).toBeInTheDocument();
+  });
+});
