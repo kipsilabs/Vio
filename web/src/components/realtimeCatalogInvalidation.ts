@@ -8,6 +8,7 @@ import {
   libraryKeys,
   requestKeys,
   profileKeys,
+  recKeys,
   sectionKeys,
 } from "@/hooks/queries/keys";
 import { invalidateMediaSurfaceQueries } from "@/hooks/queries/mediaSurfaceRefresh";
@@ -64,6 +65,10 @@ export function invalidateAccessDependentState(
   queryClient: QueryClient,
   options: Pick<CatalogInvalidationOptions, "allowDashboardRefetch">,
 ) {
+  // A prefetched picker can still be off screen when access changes.
+  void queryClient.resetQueries({ queryKey: recKeys.tasteSeedItems() });
+  // Lists showing titles the viewer may no longer see refresh now, without
+  // waiting for a page still on its first read.
   invalidateCatalogState(queryClient, {
     allowDashboardRefetch: options.allowDashboardRefetch,
     includeLibraryLists: true,

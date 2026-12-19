@@ -301,12 +301,72 @@ checks access, match and poster availability again and loads the current
 profile's favorites and signed artwork URLs.
 
 The opening grid aims for at most three anime titles across all 30 slots.
-The server recognizes the Anime genre in any position or Animation with
-Japanese as the original language, and cards include the original language
-so the browser can make the same distinction.
+The server and web picker recognize the Anime genre in any position or
+Animation with Japanese as the original language. Cards include the
+original language so the browser can make the same distinction.
 
-The web picker's own ranking, rounds and save recovery are not part of this
-tree yet; see the adoption ledger.
+On scroll the web picker chooses 30 cards from up to 60 eligible unseen
+titles. It sums the cosine similarity of each candidate's genres to the
+current picks, giving each title equal weight regardless of its tag count.
+Decade and media type break ties. One pick gives matches a third of the
+slots, two give them half, and three or more give them two thirds. Other
+slots follow server order, favoring a different primary genre after two
+similar cards in a row.
+
+Until a selected favorite or pick indicates an interest in anime, anime
+appears through discovery only. The browser aims for up to three per
+batch or one per optional round. It sets excess titles aside before
+ranking and can read one extra page on scroll to find alternatives.
+The limits relax when the library runs short. All unused titles remain
+available for later batches, and displayed cards stay in place.
+
+After three selections viewers can finish or try up to three optional
+rounds of 12 titles each. A smaller catalog can finish earlier. Each
+round features up to three genres from the current picks, giving priority
+to interests that have yet to lead a round. Each group of three cards
+aims to include a featured genre, a strong match across the picks and
+a discovery from another genre. The genre labels only name interests
+represented in the round. Cards stay in place as the viewer picks.
+On the final step Done replaces Next. Done saves explicit changes to
+favorites. Passing over a title has no effect on the profile.
+
+Cards and draft picks belong to the same profile and session. Switching
+profiles discards the draft even if the new profile has cached cards.
+The web app prefetches only while connected to the events stream.
+It discards offscreen picker pages on disconnect and reconnect because
+it may have missed a change to the viewer's library access.
+
+Done sends additions in batches of up to 200, followed by individual
+removals. The picker keeps the viewer's edits by ID so a change in the
+ranked pages cannot drop a pending addition or removal. If a response
+goes missing or the server reports fewer additions than requested, the
+picker stops before the next write. An existing favorite and a failed
+insert both contribute zero to the count.
+
+Refresh checks those IDs against the active profile's favorites. For a
+large batch it first checks the newest favorites, then looks up each
+remaining ID through the membership endpoint, up to four at once.
+Saved picks still count toward the minimum if a new lineup moves them out
+of view. Done retries only outstanding changes.
+
+If membership reads fail, the viewer can repeat just the interrupted
+batch with Add to Favorites or a single removal with Remove from Favorites.
+The server checks access to all additions again. A short count still
+leaves that batch unconfirmed. The profile can remove its own favorite
+even if the title has left the visible library.
+
+When a membership read returns 404, the picker keeps the answers for
+other titles. Skip sets aside only the additions it could not check.
+If both the read and the direct retry fail, the viewer can skip the
+unconfirmed batch. Skipping leaves the server's favorites alone.
+
+A membership read cannot identify the device that made a change or prove
+an earlier request has finished. If a response was lost, the picker locks
+the affected choices while this profile has the picker open. A change
+to library access clears the cards and draft, but the locks and a count
+of confirmed, uncertain and skipped changes survive. A completed batch
+with a short count allows further edits after a successful membership
+check. Other sessions can still change favorites independently.
 
 Discover and its section pages serve two default rows live: Highly Rated in
 Your Library (a catalog rating of at least 7.0, movies and series
