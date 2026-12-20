@@ -6,6 +6,7 @@ import { captureProfileRequestContext } from "@/api/client";
 import type { BrowseItem } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
 import ItemGrid from "@/components/ItemGrid";
+import { CatalogPageNotice } from "@/components/RefreshFailedNotice";
 import { cn } from "@/lib/utils";
 import { formatLocale } from "@/lib/appLocale";
 import PageUnavailable from "@/components/PageUnavailable";
@@ -186,6 +187,9 @@ function CatalogResults({
     visibleRange,
     includeTotal: showExactResultCount,
   });
+  // The grid reserves space for more pages when the total is unknown, and
+  // paused reads do not claim an exact count.
+  const showResultCount = showExactResultCount && !catalogQuery.isPaused;
   // The server resolves a collection or personal list's effective order when
   // the URL carries no sort.
   // Reflect that back into the filter bar so the menu shows what is actually
@@ -366,7 +370,7 @@ function CatalogResults({
             {subtitle ? <p className="page-subtitle text-sm sm:text-base">{subtitle}</p> : null}
           </div>
           {/* The rule sets the count apart, so the column goes when the count does. */}
-          {showExactResultCount ? (
+          {showResultCount ? (
             <div className="flex flex-col items-start gap-3 sm:items-end">
               <div className="items-baseline gap-3 sm:flex">
                 <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
@@ -421,7 +425,7 @@ function CatalogResults({
             state={sortedState}
             // A collection's hero has no count of its own; the filter bar shows it.
             resultCountLabel={
-              isCollectionSource && showExactResultCount
+              isCollectionSource && showResultCount
                 ? t("web.catalog.page.titleCount", {
                     count: totalItems,
                     shown: totalItems.toLocaleString(formatLocale()),
@@ -518,7 +522,7 @@ function CatalogResults({
             </section>
           )}
 
-          {catalogQuery.isError ? (
+          {catalogQuery.isError || catalogQuery.isPaused ? (
             <div
               className="search-paint-surface flex flex-col items-center justify-center gap-3 rounded-2xl border px-4 py-16 text-center"
               role="alert"
@@ -533,20 +537,25 @@ function CatalogResults({
               </Button>
             </div>
           ) : (
-            <ItemGrid
-              totalItems={catalogQuery.data?.totalItems ?? 0}
-              knownItems={catalogQuery.data?.knownItems}
-              stale={catalogQuery.isPlaceholderData}
-              pages={catalogQuery.data?.pages ?? new Map()}
-              pageSize={limit}
-              loading={catalogQuery.isLoading}
-              onVisibleRangeChange={handleVisibleRangeChange}
-              narrowPosterActions={state.source === "favorites" || state.source === "watchlist"}
-              selectionMode={isHistorySource && selectionMode}
-              selectedIds={selectedIds}
-              onToggleSelect={toggleHistorySelection}
-              posterAspect={mediaScope === "audiobook" ? "square" : "portrait"}
-            />
+            <>
+              {catalogQuery.isPagePaused ? (
+                <CatalogPageNotice onRetry={() => void catalogQuery.refetch()} />
+              ) : null}
+              <ItemGrid
+                totalItems={catalogQuery.data?.totalItems ?? 0}
+                knownItems={catalogQuery.data?.knownItems}
+                stale={catalogQuery.isPlaceholderData}
+                pages={catalogQuery.data?.pages ?? new Map()}
+                pageSize={limit}
+                loading={catalogQuery.isLoading}
+                onVisibleRangeChange={handleVisibleRangeChange}
+                narrowPosterActions={state.source === "favorites" || state.source === "watchlist"}
+                selectionMode={isHistorySource && selectionMode}
+                selectedIds={selectedIds}
+                onToggleSelect={toggleHistorySelection}
+                posterAspect={mediaScope === "audiobook" ? "square" : "portrait"}
+              />
+            </>
           )}
         </WatchlistTabPanel>
       )}
