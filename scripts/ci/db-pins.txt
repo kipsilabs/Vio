@@ -133,7 +133,11 @@
 ./internal/catalog TestPlayableTargetResolverProfileStateAvailabilityAndAccess
 ./internal/catalog TestPlayableTargetResolverResumesDeepInsideLongSeries
 ./internal/catalog TestPlayableTargetResolverStaleCompletedProgressPlan
-./internal/catalog TestCatalogOverlaySummariesPreserveLegacyWinners
+./internal/catalog TestCatalogOverlaySummariesBreakTiesLikeSections
+# Card badges use a Limit over the rank index for each card.
+./internal/catalog TestOverlaySummariesReadWinnersFromRankIndexDB
+# Card badges look up a long card list in bounded statements, each card once.
+./internal/catalog TestOverlaySummariesQueryBoundedBatchesDB
 ./internal/catalog TestPlayableTargetsPostgresMatchesGeneral
 
 # Season badges: the parked-row check on episodes a multi-episode file spans
