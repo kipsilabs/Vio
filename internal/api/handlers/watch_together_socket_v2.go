@@ -149,7 +149,7 @@ func (h *WatchTogetherSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+				checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 				_, _, err := h.Validate(checkCtx, credential.Session)
 				if err == nil {
 					_, err = h.Room.Service.GetRoom(checkCtx, roomID)

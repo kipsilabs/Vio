@@ -392,7 +392,7 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			case <-readCtx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, stop := context.WithTimeout(readCtx, 2*time.Second)
+				checkCtx, stop := context.WithTimeout(socketCheckContext(readCtx), 2*time.Second)
 				_, _, err := h.Validate(checkCtx, ticket.Identity)
 				if err == nil {
 					_, err = h.admit(checkCtx, ticket.Identity, sessionID, expected.InstallationID, &expected)
