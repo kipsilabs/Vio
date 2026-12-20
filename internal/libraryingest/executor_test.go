@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -172,6 +173,8 @@ func (s *settleStubScanner) FinalizeVariantsByPathPrefix(context.Context, *model
 type retryRecordingMatcher struct {
 	processAllCalls atomic.Int64
 	retryCalls      atomic.Int64
+	// retriedScopes is written by the ingest's own goroutine only.
+	retriedScopes []string
 }
 
 func (m *retryRecordingMatcher) ProcessBatchByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
@@ -183,8 +186,9 @@ func (m *retryRecordingMatcher) ProcessAllByFolderAndPathPrefix(context.Context,
 	return 0, nil
 }
 
-func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context.Context, int, string) (int, int, error) {
+func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(_ context.Context, _ int, scopePath string) (int, int, error) {
 	m.retryCalls.Add(1)
+	m.retriedScopes = append(m.retriedScopes, scopePath)
 	return 0, 0, nil
 }
 
@@ -458,6 +462,29 @@ func TestIngestFolderFlushesTVQuietWindowInsteadOfWaiting(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("ingest took %v; the 11s settle wait should not run when flush is available", elapsed)
+	}
+}
+
+// The steps after a library scan read files under each scope with no timeout,
+// so a root the scan found unreachable must not reach them: on a hung mount
+// the ingest would never finish.
+func TestLibraryIngestSkipsUnreachableRootsAfterScan(t *testing.T) {
+	matcher := &retryRecordingMatcher{}
+	checker := &sidecarRecordingChecker{}
+	exec := &Executor{
+		scanner:       &settleStubScanner{result: &scanner.ScanResult{UnreachableRoots: []string{"/offline"}}},
+		matcher:       matcher,
+		localSidecars: checker,
+		now:           time.Now,
+	}
+	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/online", "/offline/", "/offline/nested", "/offline2"}}
+
+	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	want := []string{"/online", "/offline2"}
+	if !slices.Equal(matcher.retriedScopes, want) || !slices.Equal(checker.scopes, want) {
+		t.Fatalf("retried %v, checked sidecars in %v, want only %v", matcher.retriedScopes, checker.scopes, want)
 	}
 }
 
