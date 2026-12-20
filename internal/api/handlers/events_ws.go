@@ -274,7 +274,7 @@ func (h *EventsHandler) closeOnSessionChange(ctx context.Context, cancel context
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 			changed := h.sessionChanged(checkCtx, claims, stillActingAdmin)
 			stop()
 			if changed {
