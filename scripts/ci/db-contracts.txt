@@ -1821,6 +1821,8 @@
 ./internal/auth TestProviderRecheckGroupAccessReleasesInactiveProviderDB
 ./internal/auth TestProviderRecheckGroupAccessSweepAndReleaseDB
 
+# One series failing during artwork resolution leaves other episode details intact.
+./internal/jellycompat TestCompatEpisodeDetailPanicIsolationDB
 
 # A title held by several libraries picks each artwork slot from what every
 # library offers: the same winner in either write order, an unknown or
