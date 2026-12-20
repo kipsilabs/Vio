@@ -913,7 +913,7 @@ func webReleasePaths(root, version string) (destination, previous string, err er
 }
 
 func ensureCanReplaceWebRelease(path string) error {
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) //nolint:gosec // G703: path is a managed release directory under the normalized install root
 	if os.IsNotExist(err) {
 		return nil
 	}
