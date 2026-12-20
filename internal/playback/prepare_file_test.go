@@ -129,7 +129,7 @@ func TestResolveRemuxTarget(t *testing.T) {
 func TestPrepareFileResolvesOneDeviceAndReleasesAfterExit(t *testing.T) {
 	resetDeviceLoad(t)
 	devA, devB := "/dev/dri/renderD888", "/dev/dri/renderD889"
-	fakeDeviceStat(t, devA, devB)
+	fakeOpenableDevices(t, devA, devB)
 
 	// Fake ffmpeg: record argv, create the output (last arg) so finalize works.
 	dir := t.TempDir()
