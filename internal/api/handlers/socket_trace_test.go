@@ -6,9 +6,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Silo-Server/silo-server/internal/auth"
 	evt "github.com/Silo-Server/silo-server/internal/events"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // A socket's repeated authority checks leave the upgrade request's trace while
