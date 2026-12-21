@@ -172,6 +172,20 @@ func probeFileStreamsOnly(ctx context.Context, ffprobePath string, filePath stri
 	return probeMediaFile(ctx, ffprobePath, filePath, defaultProbeLimits, false, false)
 }
 
+// markedProbeLimits are limits for a probe of a file already marked damaged:
+// a read of its end that settles nothing fails the probe, so the probe cannot
+// clear the mark of a file cut short without checking it.
+func markedProbeLimits(limits probeLimits) probeLimits {
+	limits.unsettledTailFails = true
+	return limits
+}
+
+// probeMarkedFileStreamsOnly is probeFileStreamsOnly for a file already
+// marked damaged (markedProbeLimits).
+func probeMarkedFileStreamsOnly(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
+	return probeMediaFile(ctx, ffprobePath, filePath, markedProbeLimits(defaultProbeLimits), false, false)
+}
+
 func probeFileWithin(ctx context.Context, ffprobePath string, filePath string, limits probeLimits) (*ProbeData, error) {
 	return probeMediaFile(ctx, ffprobePath, filePath, limits, true, false)
 }
@@ -247,8 +261,6 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 }
 
 func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limits probeLimits, hint preverifiedTail) (*ffprobeOutput, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
-	defer cancel()
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
 	args := []string{
@@ -273,7 +285,7 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	if hint.seek > 0 {
 		// A failed interval or an older FFprobe cannot reject the file.
 		// Retry the original metadata command unless storage failed.
-		combined, stderr, err := probeTail(probeCtx, ffprobePath, filePath, hint.seek, limits, metadata)
+		combined, stderr, err := probeTail(ctx, ffprobePath, filePath, tailInterval{hint.seek, hint.seek + 1}, limits, metadata)
 		if err != nil && !errors.Is(err, errTailUnsettled) {
 			return nil, err
 		}
@@ -281,13 +293,17 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 			combined.Frames = nil
 		}
 		if err == nil && stderr == "" && combined.Format.FormatName == hint.format &&
-			len(combined.Streams) > 0 && combined.Format.ProbeScore > probeScoreRetry && hint.sameFile(probeCtx, filePath) {
+			len(combined.Streams) > 0 && combined.Format.ProbeScore > probeScoreRetry && hint.sameFile(ctx, filePath) {
 			return &combined, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// A stalled combined read must leave the plain metadata command
+	// its own budget. Both still respect the caller's deadline.
+	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
+	defer cancel()
 	output, err := runFFprobeBounded(probeCtx, ctx, ffprobePath, filePath, args, limits)
 	if err != nil {
 		return nil, err
@@ -464,16 +480,21 @@ func IsProbeRejection(ctx context.Context, filePath string, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
+	var accessErr error
 	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
+	switch {
+	case errors.Is(err, errTruncatedMedia):
+		// checkMediaReachesEnd already ruled out a read error ffprobe reported.
+	case !errors.As(err, &exitErr):
 		return false
+	default:
+		// ffprobe refuses input with exit status 1; 126 and 127 come from the
+		// shell or the dynamic loader when ffprobe itself cannot start.
+		if code := exitErr.ExitCode(); code <= 0 || code == 126 || code == 127 {
+			return false
+		}
+		accessErr = probeStderrAccessFailure(exitErr.Stderr)
 	}
-	// ffprobe refuses input with exit status 1; 126 and 127 come from the
-	// shell or the dynamic loader when ffprobe itself cannot start.
-	if code := exitErr.ExitCode(); code <= 0 || code == 126 || code == 127 {
-		return false
-	}
-	accessErr := probeStderrAccessFailure(exitErr.Stderr)
 	if accessErr == nil {
 		accessErr = boundedProbeInputReadable(ctx, filePath)
 	}
