@@ -179,6 +179,11 @@ func (h *SubtitleAIHandler) quotaExempt(r *http.Request) bool {
 func quotaExceededMessage(err error) string {
 	var qe *ai.QuotaExceededError
 	if errors.As(err, &qe) {
+		if qe.Kind == ai.JobKindTranslate {
+			return fmt.Sprintf(
+				"You've reached your translation limit (%d per %s). Try again later.",
+				qe.Limit, qe.Period)
+		}
 		return fmt.Sprintf(
 			"You've reached your transcription limit (%d per %s). Try again later or ask an admin to raise it.",
 			qe.Limit, qe.Period)
