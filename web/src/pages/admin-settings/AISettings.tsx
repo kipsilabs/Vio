@@ -671,7 +671,34 @@ export default function AISettings() {
     authenticatedAccount?.client_id ?? "",
     authMode === "chatgpt" && !!authenticatedAccount,
   );
-  if (form.isLoading || providerList.isLoading) {
+  // Without loaded settings every field would show an empty or built-in
+  // value, so show the error instead of a form. A failed re-read after a
+  // successful load keeps the form and its drafts. The provider list counts
+  // too: without it every saved provider would read as removed and every
+  // feature as needing a model.
+  const settingsFailed = form.loadError && !form.loaded;
+  const providersFailed = providerList.isError && !providerList.data;
+  if (settingsFailed || providersFailed) {
+    return (
+      <div className="space-y-4">
+        <SettingsPageHeader title={t("web.admin.settings.ai.page.title")} />
+        <p role="alert">{t("web.common.ui.loadError.generic")}</p>
+        <Button
+          variant="outline"
+          onClick={() => {
+            if (settingsFailed) void form.retryLoad();
+            if (providersFailed) void providerList.refetch();
+          }}
+        >
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+
+  // isPending also holds the skeleton while a query has not started (no
+  // profile yet) or is paused offline, when isLoading is false.
+  if (form.isPending || providerList.isPending) {
     return (
       <div
         className="max-w-5xl space-y-6"
