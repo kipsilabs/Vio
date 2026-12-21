@@ -21,7 +21,7 @@ import PageBack from "@/components/PageBack";
 import RecommendationGrid from "@/components/RecommendationGrid";
 import DetailHero from "./DetailHero";
 import DetailLayout, { DetailSection } from "./DetailLayout";
-import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
+import { useSeriesDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import SeasonCarousel from "./SeasonCarousel";
 import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
@@ -93,7 +93,12 @@ export default function SeriesContent({
   const [requestSeasonsOpen, setRequestSeasonsOpen] = useState(false);
   const tmdbID = Number(item.tmdb_id) || 0;
   const canRequestSeasons = useMissingSeasonsRequestable(Boolean(currentProfile?.id) && tmdbID > 0);
-  const { data: seasonsData, isLoading: seasonsLoading } = useSeasons(item.content_id, libraryId);
+  const {
+    data: seasonsData,
+    isLoading: seasonsLoading,
+    isPending: seasonsPending,
+    isFetching: seasonsFetching,
+  } = useSeasons(item.content_id, libraryId);
   const { data: similarData, isLoading: similarLoading } = useSimilarItems(item.content_id);
   const seasons = useMemo(() => seasonsData?.seasons ?? [], [seasonsData?.seasons]);
   const crewGroups = useMemo(() => buildCrewGroups(item.crew ?? [], "Creator"), [item.crew]);
@@ -142,29 +147,12 @@ export default function SeriesContent({
       }
     : undefined;
 
-  // The party's default episode is the one the play button starts. The server
-  // resolves each season's target with the same rule as the series target, so
-  // the season holding it is the one whose own target matches. Its episode
-  // list (shared with the grid on single-season shows) names the episode.
-  const nextUpSeason = item.play_content_id
-    ? seasons.find((season) => season.play_content_id === item.play_content_id)
-    : undefined;
-  const nextUpEpisode = useItemEpisodes(nextUpSeason?.content_id, libraryId).data?.episodes.find(
-    (episode) => episode.content_id === item.play_content_id,
-  );
-  const watchTogether = useDetailWatchTogether({
+  const watchTogether = useSeriesDetailWatchTogether({
     item,
-    target: nextUpEpisode
-      ? {
-          content_id: nextUpEpisode.content_id,
-          title: nextUpEpisode.title,
-          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
-          poster_url: item.poster_url,
-          poster_thumbhash: item.poster_thumbhash,
-        }
-      : null,
-    seriesId: item.content_id,
-    initialSeasonNumber: nextUpSeason?.season_number,
+    libraryId,
+    seasons,
+    seasonsPending,
+    seasonsFetching,
   });
 
   return (
