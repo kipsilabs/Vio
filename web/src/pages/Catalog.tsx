@@ -181,14 +181,15 @@ function CatalogResults({
     [searchParams, setSearchParams],
   );
 
-  const showExactResultCount = state.source !== "section" && !showingWatchlistTitles;
+  const requestTotal = state.source !== "section" && !showingWatchlistTitles;
   const catalogQuery = useCatalogWindow(state, {
     limit,
     visibleRange,
-    includeTotal: showExactResultCount,
+    includeTotal: requestTotal,
   });
   // The grid reserves space for more pages when the total is unknown, and
   // paused reads do not claim an exact count.
+  const showExactResultCount = requestTotal && catalogQuery.data?.totalExact !== false;
   const showResultCount = showExactResultCount && !catalogQuery.isPaused;
   // The server resolves a collection or personal list's effective order when
   // the URL carries no sort.
