@@ -271,3 +271,28 @@ describe("HeroBanner hover and focus hold", () => {
     expect(announced()).toBe("Slide 1");
   });
 });
+
+describe("HeroBanner episode heading", () => {
+  it("shows the series name above the episode title", () => {
+    const episode = {
+      ...slide(1),
+      content_id: "episode:slide-1",
+      type: "episode",
+      title: "Episode 1",
+      series_title: "Northbound",
+    } as SectionItem;
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <HeroBanner items={[episode]} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Northbound" })).toBeVisible();
+    expect(screen.getByText("Episode 1")).toBeVisible();
+    expect(announced()).toContain("Northbound");
+    expect(announced()).toContain("Episode 1");
+  });
+});
