@@ -71,7 +71,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { FileVersion, PlaybackVariant, WatchDetail } from "@/api/types";
+import { buildPlaybackHistoryHref } from "@/lib/mediaNavigation";
+import type { FileVersion, ItemDetail, PlaybackVariant, WatchDetail } from "@/api/types";
 import type { RedetectMarkersKind, RefreshItemMetadataMode } from "@/hooks/queries/items";
 import type {
   PlayerSubtitleTrackSignature,
@@ -340,6 +341,8 @@ export interface ActionBarProps {
   onMatchItem?: () => void;
   onSplitItem?: () => void;
   onShowMediaInfo?: () => void;
+  /** Library item type for playback history links. */
+  historyType?: ItemDetail["type"];
   isAdmin?: boolean;
   canCurateMetadata?: boolean;
   /** Enables the "Edit Markers" action (playable items only: movies/episodes). */
@@ -393,6 +396,7 @@ export interface ActionBarProps {
 export default function ActionBar({
   compactMobile = false,
   contentId,
+  historyType,
   canAddToCollection = true,
   itemTitle,
   watchTogether,
@@ -1218,7 +1222,7 @@ export default function ActionBar({
         <DetailOverflowMenuItem
           key="play-history"
           closeMenu={closeOverflowMenu}
-          onAction={() => navigate(`/admin/history?media_item_id=${encodeURIComponent(contentId)}`)}
+          onAction={() => navigate(buildPlaybackHistoryHref({ contentId, type: historyType }))}
         >
           <MediaActionIcon action="viewPlayHistory" />
           View Play History
