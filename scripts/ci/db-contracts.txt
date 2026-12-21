@@ -1871,3 +1871,4 @@
 ./internal/metadata TestLocalArtworkReplayAfterDrainDB
 ./internal/metadata TestExplicitRereadStartsFreshCopyDB
 ./internal/worker TestHeartbeatWritesBuildRevisionDB
+./internal/catalog TestCatalogStreamsWatchedEpisodesByDateViewedDB
