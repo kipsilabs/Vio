@@ -277,7 +277,7 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 		if err != nil {
 			return QueryCursorPage{}, err
 		}
-		if err := tx.QueryRow(ctx, countSQL, countArgs...).Scan(&result.Total); err != nil {
+		if err := e.queryRow(ctx, tx, countSQL, countArgs).Scan(&result.Total); err != nil {
 			return QueryCursorPage{}, fmt.Errorf("counting cursor page: %w", err)
 		}
 		result.TotalExact = true
@@ -310,7 +310,7 @@ func (e *QueryExecutor) queryCursorPageRows(ctx context.Context, q rowQuerier, p
 		}
 		return items, wrapped.keys, nil
 	}
-	rows, err := q.Query(ctx, sql, args...) //nolint:rowserrcheck // scanItemsWithMangaCounts checks Err through the cursorRows wrapper
+	rows, err := e.query(ctx, q, sql, args) //nolint:rowserrcheck // scanItemsWithMangaCounts checks Err through the cursorRows wrapper
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying cursor page: %w", err)
 	}
@@ -466,7 +466,8 @@ func (e *QueryExecutor) scanTuple(ctx context.Context, plan previewPagePlan, tai
 		dest[i] = &key.Keys[i].Value
 	}
 	sql := fmt.Sprintf("%sSELECT %s %s %s", plan.withClause(), strings.Join(columns, ", "), plan.fromClausePaged, tail)
-	if err := e.Pool.QueryRow(ctx, sql, args...).Scan(dest...); err != nil {
+	if err := e.queryRow(ctx, e.Pool, sql, args).Scan(dest...); err != nil {
+
 		return nil, err
 	}
 	return key, nil
