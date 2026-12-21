@@ -238,7 +238,7 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 	// canceled independent tail must still leave ordinary metadata usable.
 	indexedMP4 := preverified.info != nil && preverified.format == mediaprobe.MP4Format && preverified.seek == 0
 	if indexedMP4 && raw.Format.FormatName == mediaprobe.MP4Format && (preverified.whole || limits.unsettledTailFails) {
-		if err := recoverDelayedMP4Video(ctx, ffprobePath, filePath, raw, preverified); err != nil {
+		if err := recoverDelayedMP4Video(ctx, ffprobePath, filePath, raw, preverified, frameSideDataProbeTimeout); err != nil {
 			return nil, err
 		}
 	}
@@ -289,8 +289,12 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 		ffprobeShowFormatFlag,
 		ffprobeShowStreamsFlag,
 		ffprobeShowChaptersFlag,
-		probeSizeFlag, probeSizeLimit,
-		probeAnalyzeDurationFlag, probeAnalyzeDuration,
+	}
+	// Virtual and relayed sources need a deeper analysis window; local files
+	// keep FFprobe's defaults so a delayed track's missing facts are recovered
+	// from the track itself.
+	if !isLocalMatroskaTrackPath(filePath) || fspath.IsRelayed(filePath) {
+		args = append(args, probeSizeFlag, probeSizeLimit, probeAnalyzeDurationFlag, probeAnalyzeDuration)
 	}
 	args = append(args, limits.inputOptions...)
 	if !fspath.IsRelayed(filePath) {
@@ -986,6 +990,9 @@ const (
 	// container rounds to its last block, which can differ by a few seconds.
 	trackSpanToleranceSeconds  = 5
 	trackSpanRelativeTolerance = 0.01
+	// trackSpanShortfallSeconds is how far video and audio may fall short of
+	// the container before their span replaces it.
+	trackSpanShortfallSeconds = 1
 )
 
 // formatBitrateKbps is the container's overall bitrate without attachments.
