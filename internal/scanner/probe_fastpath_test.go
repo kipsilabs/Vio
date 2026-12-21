@@ -145,15 +145,20 @@ func TestFFprobeVersionWithoutPatchNumber(t *testing.T) {
 	}
 }
 
-func TestLargeMatroskaKeepsOpeningMetadataAndChecksTail(t *testing.T) {
-	ffmpeg, ffprobe := containerProbeTools(t)
+func probeCapability(t *testing.T, ffprobe, field string) bool {
+	t.Helper()
 	capability, err := exec.CommandContext(t.Context(), ffprobe, "-v", "error",
-		"-show_entries", "program_version=silo_metadata_first", "-of", "default=nw=1:nk=1").Output()
+		"-show_entries", "program_version="+field, "-of", "default=nw=1:nk=1").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return strings.TrimSpace(string(capability)) == "1"
+}
+
+func TestLargeMatroskaKeepsOpeningMetadataAndChecksTail(t *testing.T) {
+	ffmpeg, ffprobe := containerProbeTools(t)
 	want := 2
-	if strings.TrimSpace(string(capability)) == "1" {
+	if probeCapability(t, ffprobe, "silo_metadata_first") {
 		want = 1
 	}
 	path := filepath.Join(t.TempDir(), "large.mkv")
@@ -242,18 +247,56 @@ func TestProbeContainerPQKeepsFrameProbe(t *testing.T) {
 	requireProbeEncoder(t, ffmpeg, "libx265")
 	path := filepath.Join(t.TempDir(), "pq.mp4")
 	encodeProbeFixture(t, ffmpeg, path, "libx265", "aac", []string{
-		"-x265-params", "pools=1:bframes=0:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", "-pix_fmt", "yuv420p10le",
+		"-t", "8", "-x265-params", "pools=1:bframes=0:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", "-pix_fmt", "yuv420p10le",
 		"-color_trc", "smpte2084", "-color_primaries", "bt2020", "-colorspace", "bt2020nc",
 	})
 	if streamOnly := tryContainerProbe(t.Context(), ffprobe, path, false); streamOnly == nil ||
 		!streamOnly.VideoTracks[0].HDR10PlusUnchecked {
 		t.Fatal("fixture must have PQ stream metadata and require a frame probe")
 	}
-	if got := tryContainerProbe(t.Context(), ffprobe, path, true); got != nil {
+	got := assertContainerProbeParity(t, ffprobe, path, false)
+	if got.VideoTracks[0].HDR10PlusUnchecked {
 		t.Fatal("PQ scan skipped FFprobe's first-frame check")
 	}
-	assertContainerProbeParity(t, ffprobe, path, false)
-	assertProbeProcesses(t, ffprobe, path, 2) // Stream probe and frame probe.
+	assertProbeProcesses(t, ffprobe, path, 1) // Only the first frame needs FFprobe.
+
+	t.Run("Matroska with a large indexed tail", func(t *testing.T) {
+		mkv := filepath.Join(t.TempDir(), "large.mkv")
+		runProbeFixtureFFmpeg(t, ffmpeg, "-i", path, "-c:v", "copy", "-c:a", "pcm_s32le", "-ar", "192000", "-ac", "2", mkv)
+		assertContainerTail(t, mkv, false)
+		got := assertContainerProbeParity(t, ffprobe, mkv, false)
+		if got.VideoTracks[0].FrameColorRange != "tv" || got.VideoTracks[0].HDR10PlusUnchecked {
+			t.Fatalf("missing first frame facts: %+v", got.VideoTracks[0])
+		}
+		if probeCapability(t, ffprobe, "silo_pq_frame") {
+			assertProbeProcesses(t, ffprobe, mkv, 1)
+		}
+	})
+
+	// Code point 22 has two names. The native path must return FFprobe's
+	// spelling so a scan does not change the stream signature.
+	ebu := filepath.Join(t.TempDir(), "ebu.mp4")
+	runProbeFixtureFFmpeg(t, ffmpeg, "-i", path, "-c", "copy", "-bsf:v", "hevc_metadata=colour_primaries=22", //nolint:misspell // FFmpeg spells this bitstream filter option with a u.
+		"-color_primaries", "22", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", ebu)
+	assertContainerProbeParity(t, ffprobe, ebu, false)
+}
+
+func TestProbeContainerPQOnlyInMP4Tags(t *testing.T) {
+	ffmpeg, ffprobe := containerProbeTools(t)
+	requireProbeEncoder(t, ffmpeg, "libx265")
+	dir := t.TempDir()
+	source, tagged := filepath.Join(dir, "source.mp4"), filepath.Join(dir, "tagged.mp4")
+	runProbeFixtureFFmpeg(t, ffmpeg, "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+		"-t", "2", "-c:v", "libx265", "-preset", "ultrafast", "-g", "24", "-pix_fmt", "yuv420p10le",
+		"-x265-params", "pools=1:frame-threads=1:bframes=0:log-level=error", source)
+	runProbeFixtureFFmpeg(t, ffmpeg, "-i", source, "-c", "copy", "-color_trc", "smpte2084",
+		"-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_range", "tv", "-movflags", "+write_colr", tagged)
+	// FFprobe 6.1 and 8.1 disagree about whether this file is HDR.
+	// Keep the configured FFprobe authoritative when only colr says PQ.
+	assertContainerProbeParity(t, ffprobe, tagged, false)
+	if got := tryContainerProbe(t.Context(), ffprobe, tagged, true); got != nil {
+		t.Fatal("used MP4 color tags without a matching HEVC transfer")
+	}
 }
 
 func TestProbeContainerKeepsWrapper(t *testing.T) {
