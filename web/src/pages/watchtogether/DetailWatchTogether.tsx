@@ -69,9 +69,7 @@ export function useSeriesDetailWatchTogether({
   // The list names the episode, or the multi-episode row that plays it when
   // the list folds it into one.
   const nextUpEpisode = episodes.data?.episodes.find(
-    (episode) =>
-      episode.content_id === item.play_content_id ||
-      episode.spanned_episodes?.some((part) => part.content_id === item.play_content_id),
+    (episode) => episode.content_id === item.play_content_id,
   );
   // Hold Create while a read that could still supply the target is
   // outstanding: the first season or episode read, or a refresh after the play
