@@ -18,6 +18,7 @@ vi.mock("@/playback/watchPlaybackContext", async (original) => ({
 }));
 vi.mock("@/pages/watchtogether/DetailWatchTogether", () => ({
   useDetailWatchTogether: () => ({}),
+  useSeriesDetailWatchTogether: () => ({}),
 }));
 
 afterEach(() => {
