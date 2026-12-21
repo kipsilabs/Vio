@@ -16,6 +16,10 @@ const (
 	canonicalChineseTraditional = "zh-Hant"
 )
 
+// languageMultiple is the ISO 639-2 code for multiple languages, rejected as
+// a translation target and normalized away by language detection.
+const languageMultiple = languageMultiple
+
 // CanonicalTag validates a BCP 47 tag, canonicalizing ISO aliases and casing.
 // Explicit scripts, regions, variants and extensions are preserved. It accepts
 // underscores but no display names. Empty and malformed values return "".
@@ -119,7 +123,7 @@ func RegisteredTag(value string) string {
 // variants, and unregistered subtags for settings and media metadata), it
 // accepts only registered, non-private-use language[-script][-region] tags
 // (countries and UN M.49 numeric regions such as 001 and 419) and rejects
-// undetermined or non-linguistic codes ("und", "mul", "zxx", "mis"). Invalid
+// undetermined or non-linguistic codes ("und", languageMultiple, "zxx", "mis"). Invalid
 // values return "". Every tag it accepts canonicalizes exactly as CanonicalTag
 // does, because settings store languages through CanonicalTag and metadata
 // localization reads look rows up by that key; a different form here would
@@ -176,7 +180,7 @@ func isTranslatableBase(base language.Base) bool {
 		return false
 	}
 	switch base.String() {
-	case "mul", "zxx", "mis":
+	case languageMultiple, "zxx", "mis":
 		return false
 	}
 	return true
@@ -455,7 +459,7 @@ var languageNames = map[string]string{
 // Canonical returns the ISO 639-1 lowercase 2-letter form of value, or the
 // 3-letter form for languages without a 2-letter equivalent (e.g. "fil").
 // Unparseable inputs are returned trimmed and lowercased verbatim so we
-// never silently drop data. "und" (undetermined) and "mul" (multiple) are
+// never silently drop data. "und" (undetermined) and languageMultiple (multiple) are
 // returned verbatim instead of being fed to the x/text parser, which would
 // otherwise map "und" to English.
 func Canonical(value string) string {
@@ -466,8 +470,8 @@ func Canonical(value string) string {
 	switch trimmed {
 	case "und", "undetermined":
 		return "und"
-	case "mul", "multiple":
-		return "mul"
+	case languageMultiple, "multiple":
+		return languageMultiple
 	}
 	tag, err := language.Parse(trimmed)
 	if err != nil {
@@ -552,7 +556,7 @@ func ParseLanguages(title string) []string {
 		case len(token) == 2 && token == strings.ToUpper(token):
 			code = Canonical(lower)
 		}
-		if code == "" || code == "und" || code == "mul" {
+		if code == "" || code == "und" || code == languageMultiple {
 			continue
 		}
 		if _, dup := seen[code]; dup {
@@ -568,10 +572,10 @@ func ParseLanguages(title string) []string {
 }
 
 // threeLetterLanguageCode canonicalizes a 3-letter ISO 639 token when it
-// parses as a real language. "und"/"mul" and unparseable tokens yield "" so
+// parses as a real language. "und"/languageMultiple and unparseable tokens yield "" so
 // they never enter a languages list.
 func threeLetterLanguageCode(code string) string {
-	if code == "und" || code == "mul" {
+	if code == "und" || code == languageMultiple {
 		return ""
 	}
 	tag, err := language.Parse(code)
