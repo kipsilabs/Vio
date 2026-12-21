@@ -8,6 +8,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/downloads"
+	"github.com/Silo-Server/silo-server/internal/httpetag"
 )
 
 type DownloadSubscriptionMutationService interface {
@@ -124,7 +125,7 @@ func (reg *Registry) updateDownloadSubscription(ctx context.Context, in *Downloa
 }
 func subscriptionGuard(match, none string) func(*downloads.Subscription) error {
 	return func(row *downloads.Subscription) error {
-		tag, _ := ParseEntityTag(downloadSubscriptionOf(row).ETag)
+		tag, _ := httpetag.Parse(downloadSubscriptionOf(row).ETag)
 		if p := EvaluateGuardedPreconditions(match, none, tag); p != nil {
 			return p
 		}
