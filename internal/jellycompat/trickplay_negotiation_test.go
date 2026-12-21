@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/trickplay"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/Silo-Server/silo-server/internal/trickplay"
 )
 
 func negotiatedTrickplayRouter(handler *PlaybackHandler) http.Handler {
