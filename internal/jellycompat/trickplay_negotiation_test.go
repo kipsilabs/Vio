@@ -3,12 +3,13 @@ package jellycompat
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/trickplay"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -27,8 +28,8 @@ func negotiatedTrickplayRouter(handler *PlaybackHandler) http.Handler {
 
 type versionedTrickplaySheets struct{}
 
-func (versionedTrickplaySheets) OpenSheet(_ context.Context, fileID, _, index int) (io.ReadCloser, string, bool, error) {
-	return io.NopCloser(strings.NewReader(fmt.Sprint(fileID))), fmt.Sprintf(`"%d-%d"`, fileID, index), true, nil
+func (versionedTrickplaySheets) OpenSheet(_ context.Context, fileID, _, index int, opts trickplay.SheetOpenOptions) (trickplay.OpenedSheet, bool, error) {
+	return openedFakeSheet(strconv.Itoa(fileID), fmt.Sprintf(`"%d-%d"`, fileID, index), opts), true, nil
 }
 
 func TestTrickplaySheetRevalidatesAfterVersionSwitch(t *testing.T) {
