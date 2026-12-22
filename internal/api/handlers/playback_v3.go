@@ -3569,10 +3569,7 @@ func (h *PlaybackHandler) waitVirtualStartPendingImport(
 			deadline = maxDeadline
 		}
 	}
-	for {
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
-			break
-		}
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		wait := min(virtualPendingLoopPause, time.Until(deadline))
 		if wait <= 0 || !sleepWithContext(ctx, wait) {
 			break
