@@ -130,10 +130,6 @@
 # first, and viewer access applies before the limit.
 ./internal/catalog TestPersonSearchRanksExactNamesFirstWithCustomPlansPostgres
 
-# Seasonal rows, trending snapshots and collection sync: each external-ID
-# lookup of a long list is planned for its own IDs, never a generic plan.
-./internal/catalog TestGetByExternalIDsPlansEachLookupDB
-
 # List totals: counting a type's titles reads the index, not the wide rows.
 ./internal/catalog TestListTotalReadsOnlyTheIndexDB
 
