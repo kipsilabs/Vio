@@ -47,7 +47,6 @@ import Home from "@/pages/Home";
 import { useRequestFeatureStatus } from "@/hooks/queries/useRequests";
 import { useProfileRequestsAllowed } from "@/hooks/useCanRequest";
 import { OnboardingGate } from "@/components/onboarding/OnboardingGate";
-import TasteSeedGate from "@/components/TasteSeedGate";
 import {
   WatchPlaybackBar,
   WatchPlaybackHost,
@@ -696,9 +695,7 @@ function AppRoutes() {
                             path="/"
                             element={
                               <OnboardingGate>
-                                <TasteSeedGate>
-                                  <Home />
-                                </TasteSeedGate>
+                                <Home />
                               </OnboardingGate>
                             }
                           />

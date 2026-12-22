@@ -103,7 +103,7 @@ func TestOnboardingSQLiteAndTransport(t *testing.T) {
 	store := userdb.NewSQLiteUserStore(db.DB)
 	testOnboardingStore(t, store)
 	deps := pilotDeps(nil, nil)
-	deps.Onboarding = handlers.NewOnboardingHandler(notifications.WrapUserStoreProvider(collectionGuardHTTPProvider{stores: map[int]userstore.UserStore{1: store}}, &notifications.System{}), onboarding.Gates{})
+	deps.Onboarding = handlers.NewOnboardingHandler(notifications.WrapUserStoreProvider(collectionGuardHTTPProvider{stores: map[int]userstore.UserStore{1: store}}, &notifications.System{}), onboarding.Gates{}, nil)
 	h := newTestHandler(t, deps)
 	read := do(t, h, "GET", Prefix+"/onboarding/state", "", profileOwner())
 	if read.Code != 200 {

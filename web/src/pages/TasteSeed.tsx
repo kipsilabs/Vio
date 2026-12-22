@@ -20,11 +20,7 @@ import RefreshFailedNotice from "@/components/RefreshFailedNotice";
 import { numberText, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import {
-  captureProfileRequestContext,
-  isCapturedProfileAuthorityActive,
-  type ProfileRequestContextSnapshot,
-} from "@/api/client";
+import { captureProfileRequestContext, type ProfileRequestContextSnapshot } from "@/api/client";
 import type { SectionItem } from "@/api/types";
 import { readableErrorText } from "@/api/v2/request";
 import {
@@ -36,7 +32,6 @@ import {
 } from "@/hooks/queries/tasteSeed";
 import SaveProgress, { SaveSummary } from "./TasteSeedSaveProgress";
 import { reconcilePicks, type PickEdit } from "./tasteSeedDraft";
-import { setTasteSeedDismissed } from "@/lib/tasteSeed";
 import {
   MAX_ROUNDS,
   ROUND_SIZE,
@@ -303,11 +298,8 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
 
   // The tour saves completion for this profile before opening the picker.
   const handleSkip = useCallback(() => {
-    if (profile) {
-      setTasteSeedDismissed(profile.profileId);
-    }
     navigate(exitPath, { replace: true });
-  }, [profile, exitPath, navigate]);
+  }, [exitPath, navigate]);
 
   const handleSubmit = useCallback(async () => {
     if (selected.size < MIN_PICKS) {
@@ -324,11 +316,6 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
     }
 
     if (add.length === 0 && remove.length === 0) {
-      // Nothing changed, but still record the dismissed flag so future
-      // logins skip the redirect.
-      if (profile) {
-        setTasteSeedDismissed(profile.profileId);
-      }
       navigate(donePath, { replace: true });
       return;
     }
@@ -336,8 +323,6 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
     try {
       setDraftCleared(false);
       const result = await submit.mutateAsync({ add, remove });
-      if (!profile || !isCapturedProfileAuthorityActive(profile)) return;
-      setTasteSeedDismissed(profile.profileId);
       if (result.added > 0 || result.removed === 0) {
         toast.success(t("web.home.tasteSeed.added", { count: result.added }));
       }
@@ -355,7 +340,7 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
         toast.error(readableErrorText(err, t("web.home.tasteSeed.saveFailed")));
       }
     }
-  }, [selected, browsed, userToggles, submit, navigate, donePath, profile, t, lockChoices]);
+  }, [selected, browsed, userToggles, submit, navigate, donePath, t, lockChoices]);
 
   const status = !selected.size
     ? t("web.home.tasteSeed.prompt", { count: MIN_PICKS })
