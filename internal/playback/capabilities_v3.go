@@ -235,16 +235,15 @@ func decoderEnvelopeFitsV3(source SourceDescriptorV3, capability VideoDecodeCapa
 // otherwise the entry's rate is absolute. hevcLevelFromStream lets an HEVC
 // level tag exceed the entry's levels as hevcLevelFitsDecoderV3 describes.
 func videoDecodeTakesSourceV3(capability VideoDecodeCapabilityV3, source SourceDescriptorV3, skipProfileLevel, rateAtMaxSize, hevcLevelFromStream bool) bool {
-	if !skipProfileLevel {
-		if len(capability.Profiles) > 0 && !videoProfileSupportedV3(source.VideoCodec, source.VideoProfile, capability.Profiles) {
+	if !skipProfileLevel && len(capability.Profiles) > 0 &&
+		!videoProfileSupportedV3(source.VideoCodec, source.VideoProfile, capability.Profiles) {
+		return false
+	}
+	if !skipProfileLevel && len(capability.Levels) > 0 {
+		levelFits := (source.VideoLevel > 0 && containsAtLeastV3(capability.Levels, source.VideoLevel)) ||
+			(hevcLevelFromStream && hevcLevelFitsDecoderV3(source, slices.Max(capability.Levels)))
+		if !levelFits {
 			return false
-		}
-		if len(capability.Levels) > 0 {
-			levelFits := (source.VideoLevel > 0 && containsAtLeastV3(capability.Levels, source.VideoLevel)) ||
-				(hevcLevelFromStream && hevcLevelFitsDecoderV3(source, slices.Max(capability.Levels)))
-			if !levelFits {
-				return false
-			}
 		}
 	}
 	if len(capability.BitDepths) > 0 && !containsIntV3(capability.BitDepths, source.BitDepth) {
