@@ -566,6 +566,11 @@
 ./internal/metadata TestEnqueueRequeuesSucceededJobOnlyWhenAskedDB
 ./internal/metadata TestReplacedLocalSidecarRequeuesSucceededJobDB
 
+# Undoing an admin's artwork pick copies the provider image again, and a cache
+# job whose slot shows another image by then is not recorded as done.
+./internal/metadata TestUndoneArtworkPickCopiesTheProviderImageAgainDB
+./internal/metadata TestSupersededArtworkJobIsNotRecordedAsDoneDB
+
 # Local sidecar change detection lists scanned items and stores fingerprints.
 ./internal/metadata TestLocalSidecarRepositoryDB
 

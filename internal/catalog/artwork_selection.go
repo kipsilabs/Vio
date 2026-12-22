@@ -21,6 +21,7 @@ const (
 	defaultArtworkGCGracePeriod = artworkkey.ReplacedRetention
 	artworkTargetSeason         = "season"
 	artworkTargetEpisode        = "episode"
+	artworkCacheTargetItem      = "item"
 	artworkImagePoster          = "poster"
 	artworkImageBackdrop        = "backdrop"
 	artworkImageLogo            = "logo"
@@ -218,6 +219,9 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	if tag.RowsAffected() == 0 {
 		return ErrItemNotFound
 	}
+	if err := dropReplacedArtworkCacheJob(ctx, tx, artworkCacheTarget(selection.TargetType), selection); err != nil {
+		return err
+	}
 	// The selected revision is referenced by construction once this transaction
 	// commits, so park it dormant immediately: no first-pass verification cycle
 	// is needed, and database triggers re-arm it if a later writer displaces it.
@@ -229,6 +233,37 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 		if err := queueArtworkRevisionGC(ctx, tx, previousPath, selection.ImageType, time.Now().Add(defaultArtworkGCGracePeriod)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// artworkCacheTarget names the image cache job target_type for a selection target.
+func artworkCacheTarget(targetType string) string {
+	switch targetType {
+	case artworkTargetSeason:
+		return artworkTargetSeason
+	case artworkTargetEpisode:
+		return artworkTargetEpisode
+	default:
+		return artworkCacheTargetItem
+	}
+}
+
+// dropReplacedArtworkCacheJob deletes the slot's image cache job when it is for
+// a source other than the one just published. The queue keeps one job per slot,
+// and one that succeeded tells a later enqueue of the same source that the slot
+// already shows that source's copy. The publication made that untrue: once an
+// admin undoes the pick, the refresh offers the earlier source again, and the
+// finished job would keep the picked image on screen. Deleting a running job
+// also keeps its worker, which finishes only a job it still holds, from
+// recording that success after this transaction.
+func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, cacheTarget string, selection ArtworkSelection) error {
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM metadata_image_cache_jobs
+		WHERE target_type = $1 AND target_content_id = $2 AND image_type = $3 AND target_language = ''
+		  AND source_path <> $4`,
+		cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
+		return fmt.Errorf("catalog: drop replaced artwork cache job: %w", err)
 	}
 	return nil
 }
