@@ -209,9 +209,11 @@ var _ userstore.ItemViewerStateQueuer = (*interestTrackingStore)(nil)
 var _ userstore.VisibleHistoryAdder = (*interestTrackingStore)(nil)
 var _ userstore.HistoryVisibilityStore = (*interestTrackingStore)(nil)
 var _ userstore.NextUpStateStore = (*interestTrackingStore)(nil)
+var _ userstore.ImportedWatchChecker = (*interestTrackingStore)(nil)
 var _ userstore.WatchedBatchWriter = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.VisibleHistoryAdder = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.HistoryVisibilityStore = (*interestTrackingStoreWithDevices)(nil)
+var _ userstore.ImportedWatchChecker = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.ItemUserFlagStore = (*interestTrackingStore)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithRollup)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithDevicesAndRollup)(nil)
@@ -657,6 +659,12 @@ func (s *interestTrackingStore) ListNextUpStateForItems(ctx context.Context, pro
 		return nil, errors.New("wrapped user store does not implement userstore.NextUpStateStore")
 	}
 	return state.ListNextUpStateForItems(ctx, profileID, mediaItemIDs)
+}
+
+// CheckImportedWatches forwards the batched import comparison; without it an
+// import writes every watch again.
+func (s *interestTrackingStore) CheckImportedWatches(ctx context.Context, profileID string, watches []userstore.ImportedWatch) ([]userstore.ImportedWatchState, error) {
+	return userstore.CheckImportedWatches(ctx, s.UserStore, profileID, watches)
 }
 
 // ItemUserFlags forwards the one-statement list and played read, reporting
