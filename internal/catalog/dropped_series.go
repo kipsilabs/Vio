@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -188,10 +189,57 @@ func (r *DroppedSeriesRepo) ActiveSeriesIDs(ctx context.Context, userID int, pro
 	return activeDroppedSeriesIDs(ctx, r.pool, userID, profileID)
 }
 
+// droppedSeriesMemoKey keys the context value WithDroppedSeriesMemo installs.
+type droppedSeriesMemoKey struct{}
+
+// droppedSeriesMemo holds the active drops read under one context, by
+// account and profile.
+type droppedSeriesMemo struct {
+	mu  sync.Mutex
+	ids map[droppedSeriesMemoProfile][]string
+}
+
+type droppedSeriesMemoProfile struct {
+	userID    int
+	profileID string
+}
+
+// WithDroppedSeriesMemo returns ctx carrying a memo for a profile's active
+// drops: under it, Continue Watching and Next Up read them once however many
+// rows or pages of one request ask. A ctx that already carries a memo is
+// returned as it is. The memo lives only as long as the request, so a drop
+// made meanwhile shows from the next request on, on any server. A list read
+// through the memo is shared and must not be modified.
+func WithDroppedSeriesMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(droppedSeriesMemoKey{}).(*droppedSeriesMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, droppedSeriesMemoKey{}, &droppedSeriesMemo{ids: map[droppedSeriesMemoProfile][]string{}})
+}
+
 func activeDroppedSeriesIDs(ctx context.Context, pool *pgxpool.Pool, userID int, profileID string) ([]string, error) {
 	if pool == nil || userID <= 0 || profileID == "" {
 		return nil, nil
 	}
+	memo, _ := ctx.Value(droppedSeriesMemoKey{}).(*droppedSeriesMemo)
+	if memo == nil {
+		return readActiveDroppedSeriesIDs(ctx, pool, userID, profileID)
+	}
+	key := droppedSeriesMemoProfile{userID, profileID}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if ids, ok := memo.ids[key]; ok {
+		return ids, nil
+	}
+	ids, err := readActiveDroppedSeriesIDs(ctx, pool, userID, profileID)
+	if err != nil {
+		return nil, err
+	}
+	memo.ids[key] = ids
+	return ids, nil
+}
+
+func readActiveDroppedSeriesIDs(ctx context.Context, pool *pgxpool.Pool, userID int, profileID string) ([]string, error) {
 	rows, err := pool.Query(ctx,
 		`SELECT series_id FROM (`+droppedSeriesStateQuery("")+`) s WHERE s.active`,
 		userID, profileID,

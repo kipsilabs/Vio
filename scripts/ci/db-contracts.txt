@@ -1937,3 +1937,15 @@
 
 # Replacing the activity log indexes keeps every lookup they served indexed.
 ./internal/activitylog TestReplaceIndexesKeepsLookupsIndexedDB
+
+# Because You Watched reads recent completions past long runs.
+./internal/recommendations TestRecentCompletedItemIDsReadPastLongRunsPostgres
+
+# Provider watches Silo already holds are skipped, and corrected watches replace kept ones.
+./internal/watchsync TestSavePendingWatchesReplacesACorrectedWatchDB
+
+# HDR10+ backfill settles files beside a hung share.
+./internal/scanner TestHDR10PlusBackfillSettlesFilesBesideAHungShareDB
+
+# The image ladder backfill confirmation sees concurrent publications and gone sources.
+./internal/metadata TestLadderBackfillConfirmationDB
