@@ -45,7 +45,6 @@ import { lastBufferingMode, rememberBufferingMode } from "@/player/buffering-mod
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { AudioTrackMenu } from "@/player/components/AudioTrackMenu";
-import { WatchIssueReport } from "./WatchIssueReport";
 
 import type { BufferingMode } from "@/player/buffering-quality";
 import type {
@@ -808,7 +807,7 @@ function WatchPlaybackHostContent() {
   // Leaving the player marks these surfaces stale at once (below), but the
   // stop is still in flight then. Read them again once it lands.
   const handleSessionStopped = useCallback(
-    () => void refreshPlaybackSurfaceQueries(queryClient),
+    () => void invalidatePlaybackSurfaceQueries(queryClient),
     [queryClient],
   );
 
