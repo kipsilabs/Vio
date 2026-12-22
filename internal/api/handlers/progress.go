@@ -516,7 +516,14 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 			}
 			pos, completed, skip := userstore.ResolveProgressState(item.Position, item.Duration, thresholds)
 			if !skip {
-				_, updateErr = store.SetProgressIfNewer(ctx, profileID, canonicalID, pos, item.Duration, completed, eventAt)
+				var applied bool
+				applied, updateErr = store.SetProgressIfNewer(ctx, profileID, canonicalID, pos, item.Duration, completed, eventAt)
+				if updateErr == nil && !applied && completed {
+					// Another device has newer progress. Its position stays,
+					// but finishing the item still counts: the client drops the
+					// event on success, and nothing else records it.
+					_, updateErr = store.LatchCompletion(ctx, profileID, canonicalID, eventAt)
+				}
 			}
 		case item.ForceOverwrite:
 			updateErr = store.SetProgress(ctx, profileID, canonicalID, item.Position, item.Duration, thresholds)

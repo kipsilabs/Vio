@@ -94,6 +94,10 @@ func (rollupStateStore) SeriesLatestViewedAt(context.Context, string, []string) 
 	return map[string]string{}, nil
 }
 
+func (rollupStateStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
+	return map[string]int{}, nil
+}
+
 // TestResolveItemUserStatesDerivesPlayedFromEpisodeCounts: with a rollup, a
 // series or season is played when it has available episodes and every one of
 // them is watched, and an unfinished parent carries its counts.

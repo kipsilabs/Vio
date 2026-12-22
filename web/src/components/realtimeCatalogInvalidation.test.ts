@@ -79,8 +79,9 @@ describe("createCatalogInvalidationScheduler", () => {
 
     await vi.advanceTimersByTimeAsync(1);
 
-    // Exactly one more sweep for all 50 events, not 50 sweeps.
-    expect(invalidateQueries.mock.calls.length).toBe(afterLeadingEdge * 2);
+    // Exactly one more sweep for all 50 events, not 50 sweeps. It leaves the
+    // admin stats to their spaced refresh, so it makes one call fewer.
+    expect(invalidateQueries.mock.calls.length).toBe(afterLeadingEdge * 2 - 1);
   });
 
   it("widens to an unscoped sweep when a window spans several libraries", async () => {

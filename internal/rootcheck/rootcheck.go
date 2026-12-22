@@ -126,10 +126,12 @@ func (c *probeCoordinator) probe(
 		c.inFlight[path] = call
 		go func() {
 			call.result = probe(path)
-			close(call.done)
+			// Forget the call before anyone sees it finish, so a caller that
+			// probes again starts a new one.
 			c.mu.Lock()
 			delete(c.inFlight, path)
 			c.mu.Unlock()
+			close(call.done)
 		}()
 	}
 	c.mu.Unlock()
@@ -140,6 +142,12 @@ func (c *probeCoordinator) probe(
 // ProbeManyWithTimeout probes paths concurrently while preserving input order.
 func ProbeManyWithTimeout(ctx context.Context, paths []string, timeout time.Duration) []Result {
 	return probeMany(ctx, paths, timeout, DefaultProbeConcurrency, ProbeWithTimeout)
+}
+
+// ProbeRoots probes library roots concurrently while preserving input order,
+// using the default probe timeout.
+func ProbeRoots(ctx context.Context, paths []string) []Result {
+	return ProbeManyWithTimeout(ctx, paths, DefaultProbeTimeout)
 }
 
 func probeMany(

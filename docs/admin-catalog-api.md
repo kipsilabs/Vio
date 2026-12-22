@@ -493,7 +493,9 @@ dates. `null` on any other field preserves its value. Explicit empty strings,
 zeroes, and empty arrays remain edits. An air timezone must be empty or a valid
 IANA timezone. A date must be a `YYYY-MM-DD` calendar date; any other string,
 an empty one included, is `422 validation_failed` at that member and nothing is
-written. `imdb_id`, `tmdb_id` and `tvdb_id` are stored trimmed, an IMDb ID in
+written. `countries` is stored as a refresh stores it: two-letter ISO 3166-1
+codes without repeats, and a value that isn't a country code in uppercase.
+`imdb_id`, `tmdb_id` and `tvdb_id` are stored trimmed, an IMDb ID in
 lowercase, and a TMDB ID without the slug of a TMDB URL (`550-fight-club` saves as
 `550`). An empty string clears the ID. Any other value that isn't an IMDb title ID
 (`tt` and 7 to 10 digits) or a positive TMDB or TVDB number is
