@@ -485,6 +485,7 @@ type MetadataService struct {
 	observedLocationRepo    metadataObservedLocationRepo
 	localSidecars           localSidecarStore
 	dbPool                  *pgxpool.Pool
+	orderWriteSlots         chan struct{} // see lockEpisodeOrderWrites; nil without a bound
 	recsStaler              RecommendationStaler
 
 	dedupLocks      keyedDedupLocks
@@ -578,9 +579,13 @@ func NewMetadataService(
 	var enrichmentState enrichmentStateStore
 	var ratingSourceRepo metadataRatingSourceRepo
 	var dbPool *pgxpool.Pool
+	var orderWriteSlots chan struct{}
 	if folderRepo != nil {
 		pool := folderRepo.Pool()
 		dbPool = pool
+		if pool != nil {
+			orderWriteSlots = make(chan struct{}, localSidecarLockSlots(pool))
+		}
 		videoRepo = catalog.NewVideoRepository(pool)
 		enrichmentState = newEnrichmentStateRepository(pool)
 		ratingSourceRepo = catalog.NewRatingSourceRepository(pool)
@@ -624,6 +629,7 @@ func NewMetadataService(
 		observedLocationRepo:    observedLocationRepo,
 		enrichmentState:         enrichmentState,
 		dbPool:                  dbPool,
+		orderWriteSlots:         orderWriteSlots,
 		chainCache:              make(map[string]chainCacheEntry),
 		chainCacheTTL:           60 * time.Second,
 	}

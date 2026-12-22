@@ -135,6 +135,7 @@ func TestHasMaskedMetadataCuration(t *testing.T) {
 		{name: "group allows", user: curator, groups: accountPolicyTestGroups{policy: &open}, want: true},
 		{name: "group masks", user: curator, groups: accountPolicyTestGroups{policy: &masking}},
 		{name: "lookup fails", user: curator, groups: accountPolicyTestGroups{err: errors.New("db down")}},
+		{name: "disabled", user: &models.User{ID: 5, Role: models.RoleUser, Permissions: []string{"metadata_curation"}}, groups: accountPolicyTestGroups{policy: &open}},
 		{name: "not assigned", user: &models.User{ID: 3, Role: models.RoleUser, Enabled: true}, groups: accountPolicyTestGroups{policy: &open}},
 		{name: "nil user"},
 	}
@@ -143,6 +144,7 @@ func TestHasMaskedMetadataCuration(t *testing.T) {
 			if got := hasMaskedMetadataCuration(context.Background(), tt.user, tt.groups); got != tt.want {
 				t.Fatalf("hasMaskedMetadataCuration = %t, want %t", got, tt.want)
 			}
+
 		})
 	}
 }
