@@ -39,7 +39,9 @@ describe("MarkerEditor", () => {
     v2Recorder.answer("PUT /api/v2/markers/files/{file_id}", fileMarkers(fileId, 5));
     v2Recorder.answer("GET /api/v2/admin/markers/items/{id}/history", { history: [] });
     render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
         <MarkerEditor itemId="movie" open onOpenChange={() => {}} />
       </QueryClientProvider>,
     );
