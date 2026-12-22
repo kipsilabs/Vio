@@ -1,14 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import type { SetMarkersRequest } from "@/api/types";
+import type { FileMarkersResponse, SetMarkersRequest } from "@/api/types";
 import {
   getFileMarkerHistory,
   getFileMarkers,
   getItemMarkers,
   getItemMarkerHistory,
   setFileMarkers,
-  setItemMarkers,
 } from "@/api/v2/markers";
 import { adminKeys, itemKeys } from "@/hooks/queries/keys";
 
@@ -19,32 +18,6 @@ export function useItemMarkers(itemId: string | undefined, options?: { enabled?:
     queryFn: ({ signal }) => getItemMarkers(itemId ?? "", signal),
     enabled: Boolean(itemId) && (options?.enabled ?? true),
     staleTime: 30_000,
-  });
-}
-
-/** Sets/clears manual markers on a catalog item's primary file. */
-export function useSetItemMarkers(itemId: string | undefined) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: SetMarkersRequest) => setItemMarkers(itemId ?? "", body),
-    onSuccess: (data) => {
-      toast.success(t("web.common.toast.markers.saved"));
-      if (itemId) {
-        queryClient.setQueryData(itemKeys.markers(itemId), data);
-        // Detail/watch responses embed markers, so refresh them too. Invalidate
-        // by the item-scoped prefix (without the trailing libraryId/fileId
-        // discriminators) so every cached variant for this item is refreshed.
-        void queryClient.invalidateQueries({ queryKey: ["items", "detail", itemId] });
-        void queryClient.invalidateQueries({ queryKey: ["items", "watchDetail", itemId] });
-        void queryClient.invalidateQueries({ queryKey: adminKeys.markerItemHistory(itemId) });
-        void queryClient.invalidateQueries({ queryKey: adminKeys.markerHistoryRoot() });
-      }
-    },
-    onError: (error: unknown) => {
-      toast.error(
-        error instanceof Error ? error.message : t("web.common.toast.markers.saveFailed"),
-      );
-    },
   });
 }
 
@@ -68,27 +41,33 @@ export function useFileMarkers(
   fileId: number | undefined,
   options?: { enabled?: boolean },
 ) {
+  const id = String(fileId ?? 0);
   return useQuery({
-    queryKey: itemKeys.fileMarkers(itemId ?? "", fileId ?? 0),
-    queryFn: ({ signal }) => getFileMarkers(fileId ?? 0, signal),
+    queryKey: itemKeys.fileMarkers(itemId ?? "", id),
+    queryFn: ({ signal }) => getFileMarkers(id, signal),
     enabled: Boolean(itemId) && fileId != null && (options?.enabled ?? true),
     staleTime: 30_000,
   });
 }
 
 /** Sets/clears manual markers on the displayed file, not the item's default. */
-export function useSetFileMarkers(itemId: string | undefined, fileId: number | undefined) {
+export function useSetFileMarkers(itemId: string | undefined) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: SetMarkersRequest) => setFileMarkers(fileId ?? 0, body),
+    mutationFn: ({ fileId, body }: { fileId: string; body: SetMarkersRequest }) =>
+      setFileMarkers(fileId, body),
     onSuccess: (data) => {
       toast.success(t("web.common.toast.markers.saved"));
-      if (itemId && fileId != null) {
-        queryClient.setQueryData(itemKeys.fileMarkers(itemId, fileId), data);
-        void queryClient.invalidateQueries({ queryKey: ["items", "detail", itemId] });
-        void queryClient.invalidateQueries({ queryKey: ["items", "watchDetail", itemId] });
-        void queryClient.invalidateQueries({ queryKey: adminKeys.markerItemHistory(itemId) });
-        void queryClient.invalidateQueries({ queryKey: adminKeys.markerHistoryRoot() });
+      if (itemId) {
+        queryClient.setQueryData(itemKeys.fileMarkers(itemId, data.file_id), data);
+        // A reopened form takes its initial values from the cache before the
+        // refetch can tell us whether the primary file changed.
+        const itemKey = itemKeys.markers(itemId);
+        queryClient.setQueryData<FileMarkersResponse>(itemKey, (current) =>
+          current?.file_id === data.file_id ? data : undefined,
+        );
+        void queryClient.invalidateQueries({ queryKey: itemKey, exact: true });
+        invalidateItemMarkerViews(queryClient, itemId);
       }
     },
     onError: (error: unknown) => {
@@ -112,4 +91,17 @@ export function useFileMarkerHistory(
     enabled: Boolean(itemId) && fileId != null && (options?.enabled ?? true),
     staleTime: 30_000,
   });
+}
+
+/**
+ * Detail/watch responses embed markers, so refresh them too. Invalidate by the
+ * item-scoped prefix (without the trailing libraryId/fileId discriminators) so
+ * every cached variant for this item is refreshed. The marker history root
+ * covers the item and file histories.
+ */
+function invalidateItemMarkerViews(queryClient: QueryClient, itemId: string) {
+  void queryClient.invalidateQueries({ queryKey: ["items", "detail", itemId] });
+  void queryClient.invalidateQueries({ queryKey: ["items", "watchDetail", itemId] });
+  void queryClient.invalidateQueries({ queryKey: adminKeys.markerItemHistory(itemId) });
+  void queryClient.invalidateQueries({ queryKey: adminKeys.markerHistoryRoot() });
 }

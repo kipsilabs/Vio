@@ -25,7 +25,6 @@ import {
   useItemMarkerHistory,
   useItemMarkers,
   useSetFileMarkers,
-  useSetItemMarkers,
 } from "@/hooks/queries/markers";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { formatTime, preferredDateLocale } from "@/lib/datetime";
@@ -70,6 +69,8 @@ export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEdito
     limit: 25,
   });
   const history = fileId != null ? fileHistory : itemHistory;
+  const setFileMarkers = useSetFileMarkers(itemId);
+  const saving = setFileMarkers.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -92,9 +93,11 @@ export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEdito
           // a state-syncing effect.
           <MarkerEditorForm
             key={data.file_id}
-            itemId={itemId}
-            fileId={fileId}
             data={data}
+            save={(body, onSaved) =>
+              setFileMarkers.mutate({ fileId: data.file_id, body }, { onSuccess: onSaved })
+            }
+            saving={saving}
             history={isAdmin ? (history.data ?? []) : []}
             historyLoading={isAdmin && history.isLoading}
             showHistory={isAdmin}
@@ -107,26 +110,23 @@ export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEdito
 }
 
 function MarkerEditorForm({
-  itemId,
-  fileId,
   data,
+  save,
+  saving,
   history,
   historyLoading,
   showHistory,
   onClose,
 }: {
-  itemId: string;
-  fileId?: number;
   data: FileMarkersResponse;
+  save: (body: SetMarkersRequest, onSaved: () => void) => void;
+  saving: boolean;
   history: MarkerEditAuditEntry[];
   historyLoading: boolean;
   showHistory: boolean;
   onClose: () => void;
 }) {
   const t = useT();
-  const setItemMarkers = useSetItemMarkers(itemId);
-  const setFileMarkers = useSetFileMarkers(itemId, fileId);
-  const setMarkers = fileId != null ? setFileMarkers : setItemMarkers;
   const [fields, setFields] = useState<FieldState>(() => fieldsFromResponse(data));
   const [error, setError] = useState<string | null>(null);
 
@@ -175,7 +175,7 @@ function MarkerEditorForm({
       onClose();
       return;
     }
-    setMarkers.mutate(body, { onSuccess: () => onClose() });
+    save(body, () => onClose());
   };
 
   return (
@@ -220,8 +220,8 @@ function MarkerEditorForm({
         <Button variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button onClick={handleSave} disabled={setMarkers.isPending}>
-          {setMarkers.isPending && <Loader2 className="size-4 animate-spin" />}
+        <Button onClick={handleSave} disabled={saving}>
+          {saving && <Loader2 className="size-4 animate-spin" />}
           {t("web.markers.save")}
         </Button>
       </DialogFooter>
