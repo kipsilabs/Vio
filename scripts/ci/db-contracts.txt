@@ -1926,3 +1926,6 @@
 ./internal/metadata TestExplicitRereadStartsFreshCopyDB
 ./internal/worker TestHeartbeatWritesBuildRevisionDB
 ./internal/catalog TestCatalogStreamsWatchedEpisodesByDateViewedDB
+
+# Replacing the activity log indexes keeps every lookup they served indexed.
+./internal/activitylog TestReplaceIndexesKeepsLookupsIndexedDB
