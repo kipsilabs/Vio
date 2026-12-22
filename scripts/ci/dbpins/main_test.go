@@ -39,7 +39,7 @@ func TestParseList(t *testing.T) {
 func TestGoTestArgsAnchorsEveryName(t *testing.T) {
 	pins := []pin{{"./internal/b", "TestOne"}, {"./internal/a", "TestOne"}, {"./internal/a", "TestTwo"}}
 	got := goTestArgs(pins, false)
-	want := []string{"test", "-count=1", "-json", "-run", "^(TestOne|TestTwo)$", "./internal/a", "./internal/b"}
+	want := []string{"test", "-timeout", "20m", "-count=1", "-json", "-run", "^(TestOne|TestTwo)$", "./internal/a", "./internal/b"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
 	}

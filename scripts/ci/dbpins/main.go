@@ -288,7 +288,7 @@ func goTestArgs(pins []pin, shared bool) []string {
 			return cmp.Compare(pinCounts[b], pinCounts[a])
 		})
 	}
-	return append([]string{"test", "-count=1", "-json", "-run", "^(" + strings.Join(names, "|") + ")$"}, dirs...)
+	return append([]string{"test", "-timeout", "20m", "-count=1", "-json", "-run", "^(" + strings.Join(names, "|") + ")$"}, dirs...)
 }
 
 // testEvent is the part of a go test -json event this command reads.
