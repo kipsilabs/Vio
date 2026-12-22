@@ -21,12 +21,6 @@ const (
 	fieldImagesLocked        = 10
 	fieldAirScheduleLocked   = 11
 	fieldReleaseDatesLocked  = 13
-	// One lock per artwork slot, on the row that shows it. FieldImages still
-	// locks every slot of an item, and of its seasons and episodes.
-	fieldPosterLocked   = 14
-	fieldBackdropLocked = 15
-	fieldLogoLocked     = 16
-	fieldStillLocked    = 17
 )
 
 // Machine-translated field names, as MachineTranslatedFields reports them.

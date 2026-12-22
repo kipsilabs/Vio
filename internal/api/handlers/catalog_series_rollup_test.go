@@ -36,6 +36,10 @@ func (s rollupOnlyStore) SeriesSeasonWatchCounts(context.Context, string, string
 	return s.seasonNumbers, nil
 }
 
+func (rollupOnlyStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
+	return map[string]int{}, nil
+}
+
 // TestSeriesUserDataUsesEpisodeRollup pins series and season user_data to the
 // store's SQL rollup when it has one: no episode listing, no per-episode
 // progress reads. TestSeriesUserDataRollupParity proves the values match.
