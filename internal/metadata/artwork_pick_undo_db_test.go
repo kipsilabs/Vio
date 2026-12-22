@@ -65,7 +65,7 @@ func TestUndoneArtworkPickCopiesTheProviderImageAgainDB(t *testing.T) {
 			continue
 		}
 		if err := details.PublishArtworkSelection(ctx, catalog.ArtworkSelection{
-			TargetType: slot.target, TargetContentID: slot.targetID, ImageType: slot.image,
+			TargetType: slot.target, TargetContentID: slot.targetID, ParentContentID: seriesID, ImageType: slot.image,
 			StoredPath: "local/series/" + seriesID + "/" + slot.name + "/original.picked.webp",
 			SourcePath: "upload://" + slot.name,
 		}); err != nil {
