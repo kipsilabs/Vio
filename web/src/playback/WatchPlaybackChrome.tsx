@@ -19,13 +19,7 @@ import { Pause, PictureInPicture2, Play, SkipBack, SkipForward, Tv, X } from "lu
 import { useLocation } from "react-router";
 import type { WatchDetail } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
-import {
-  getAccessToken,
-  getAuthContextVersion,
-  getOrCreateDeviceId,
-  getProfileToken,
-  refreshAuthentication,
-} from "@/api/client";
+
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -51,7 +45,7 @@ import { lastBufferingMode, rememberBufferingMode } from "@/player/buffering-mod
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { AudioTrackMenu } from "@/player/components/AudioTrackMenu";
-import { PlayerConfigProvider, type PlayerConfig } from "@/player/context/PlayerConfigContext";
+
 import type { BufferingMode } from "@/player/buffering-quality";
 import type {
   EpisodeRef,
@@ -62,7 +56,7 @@ import type {
 } from "@/player/types";
 import { useSeriesEpisodes } from "@/player/hooks/useSeriesEpisodes";
 import { formatTime } from "@/player/utils/formatTime";
-import { storage } from "@/utils/storage";
+import { PlaybackConfigProvider } from "./PlaybackConfigProvider";
 import { PlaybackFullscreenRoot } from "./PlaybackFullscreenRoot";
 import { WatchPlaybackControllerContext } from "./watchPlaybackContext";
 import type { WatchPlaybackControllerValue } from "./watchPlaybackContext";
@@ -369,7 +363,8 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
 
   // Playback belongs to the profile that started it. When the household
   // switches profiles the player must not keep serving the old profile's
-  // media, nor report its progress under the new one: tear it down.
+  // media: tear it down. PlaybackConfigProvider keeps the teardown's last
+  // report and stop on the old profile.
   useEffect(() => {
     if (!state.request) {
       playbackProfileRef.current = null;
@@ -809,17 +804,11 @@ function WatchPlaybackHostContent() {
   const versionLiveness = useVersionLiveness(activeItem?.versions ?? [], !!activeItem);
   const stampedVersions = useStampedVersions(activeItem?.versions, versionLiveness);
 
-  const playerConfig = useMemo<PlayerConfig>(
-    () => ({
-      apiBaseUrl: "/api/v2",
-      getAccessToken: () => getAccessToken(),
-      getProfileId: () => storage.get(storage.KEYS.PROFILE_ID),
-      getProfileToken: () => getProfileToken(),
-      getDeviceId: () => getOrCreateDeviceId(),
-      refreshToken: refreshAuthentication,
-      getAuthContext: getAuthContextVersion,
-    }),
-    [],
+  // Leaving the player marks these surfaces stale at once (below), but the
+  // stop is still in flight then. Read them again once it lands.
+  const handleSessionStopped = useCallback(
+    () => void invalidatePlaybackSurfaceQueries(queryClient),
+    [queryClient],
   );
 
   useEffect(() => {
@@ -1514,7 +1503,7 @@ function WatchPlaybackHostContent() {
     state.mode === "foreground" ? "foreground" : isPostRoll ? "postroll" : "detached";
 
   return (
-    <PlayerConfigProvider config={playerConfig}>
+    <PlaybackConfigProvider onSessionStopped={handleSessionStopped}>
       {(isForeground || isPostRoll) && <WatchPlaybackTitle title={activeItem.title} />}
       <Suspense fallback={isForeground || isPostRoll ? <PlaybackPreparingScreen /> : null}>
         <WatchPage
@@ -1575,7 +1564,7 @@ function WatchPlaybackHostContent() {
           </Suspense>
         </LocalErrorBoundary>
       )}
-    </PlayerConfigProvider>
+    </PlaybackConfigProvider>
   );
 }
 
