@@ -948,16 +948,28 @@ func (s *Service) ResolveDetailed(
 	// The explicit pin is tried first even when rank or a custom-format reject
 	// would place it last: a pin overrides rank and reject.
 	pinTried := false
+	pinnedPending := false
 	if effectiveResultID != "" && !pinBlocked {
 		for _, c := range ordered {
-			if id := stream.CandidateVariantID(c); id == effectiveResultID {
+			id := stream.CandidateVariantID(c)
+			if id == effectiveResultID {
 				pinTried = true
+				if c.SourcePending {
+					pinnedPending = true
+				}
 			}
 			if resolved, ok := tryCandidate(c, true); ok {
 				resolved.IdentityRematched = identityRematched
 				return resolved, nil
 			}
 		}
+	}
+	if pinnedPending {
+		// The requested/selected release is in AltMount's queue. Waiting for
+		// it to finish is the answer; substituting a sibling or treating the
+		// pending release as dead walks away from the import the viewer's play
+		// just started.
+		return ResolvedVirtualStream{}, ErrProviderPending
 	}
 	// Ranked alternatives. A session preferredCandidateID is already promoted
 	// to the front by orderCandidates; a dead pin, or a blocked pin whose

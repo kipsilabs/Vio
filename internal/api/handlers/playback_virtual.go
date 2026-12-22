@@ -2880,6 +2880,53 @@ func (h *PlaybackHandler) refreshVirtualNativeStatusForGate(ctx context.Context)
 	return err == nil
 }
 
+// refreshVirtualNativeStatusNow forces one native-only AltMount queue/health
+// refresh, bypassing the gate TTL. The start path calls it when a probe times
+// out so a release AltMount has just started importing is recognized as
+// pending instead of being walked away from.
+func (h *PlaybackHandler) refreshVirtualNativeStatusNow(ctx context.Context) bool {
+	if h == nil || h.VirtualNativeStatusRefresh == nil {
+		return false
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, virtualNativeStatusRefreshBudget)
+	defer cancel()
+	err := h.VirtualNativeStatusRefresh(refreshCtx)
+	h.virtualNativeRefreshMu.Lock()
+	h.virtualNativeRefreshAt = time.Now()
+	h.virtualNativeRefreshFresh = err == nil
+	h.virtualNativeRefreshMu.Unlock()
+	if err != nil {
+		slog.WarnContext(ctx, "virtual provider native status refresh failed",
+			"component", "api", "error", logredact.SanitizeURLError(err))
+	}
+	return err == nil
+}
+
+// virtualStartImportPending reports whether the candidate's release is in
+// AltMount's queue (pending/processing) after a probe could not read its
+// bytes. AltMount completes a good queue item in a few seconds; the start path
+// holds for that import instead of treating the probe timeout as a dead
+// release and rotating away.
+func (h *PlaybackHandler) virtualStartImportPending(ctx context.Context, file *models.MediaFile, cand VirtualPlaybackStream) bool {
+	if h == nil || h.VirtualReleaseDownloading == nil {
+		return false
+	}
+	h.refreshVirtualNativeStatusNow(ctx)
+	names := []string{strings.TrimSpace(cand.ProviderReleaseName)}
+	if file != nil {
+		names = append(names, strings.TrimSpace(file.ProviderReleaseName))
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if downloading, known := h.VirtualReleaseDownloading(name); known && downloading {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *models.MediaFile, profileID string, deferProbe bool, excludedCandidateIDs []string, preferredCandidateID string, qualityPreference string, bandwidthCapKbps int, forceRelist bool, opts ...virtualResolveOptionsV3) (resolvedVirtualPlaybackSource, error) {
 	options := virtualResolveOptionsV3{}
 	if len(opts) > 0 {
@@ -2981,12 +3028,17 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// current verdict on this attempt; a healthy release keeps its durable
 	// resume, so the refresh only costs the staleness check.
 	h.refreshStaleVirtualProvider(coldCtx)
+	// The provider listing classifies candidates against the native queue and
+	// health verdicts. Refresh them on the start path (throttled) so a release
+	// AltMount is importing or has just completed is seen by classification
+	// instead of an answer up to one refresh interval old.
+	_ = h.refreshVirtualNativeStatusForGate(coldCtx)
 	userID := apimw.GetUserID(r.Context())
 	parsed, _ := url.Parse(file.FilePath)
 	candidates := []VirtualPlaybackStream{{
 		URI: file.FilePath, OwnerInstallationID: file.VirtualOwnerInstallationID,
 		Resolution: file.Resolution, CodecVideo: file.CodecVideo, CodecAudio: file.CodecAudio,
-		HDR: mediaFileHDRString(file),
+		HDR: mediaFileHDRString(file), ProviderReleaseName: file.ProviderReleaseName,
 	}}
 	noResult := parsed != nil && strings.TrimSpace(parsed.Query().Get("result")) == ""
 	// persistedResultURI is true when the catalog row already points at an
@@ -4262,6 +4314,11 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		trace.probe += time.Since(probeStart)
 		probeCancel()
 		if probeErr != nil || probed == nil {
+			if !errors.Is(probeErr, scanner.ErrVirtualProbePartial) && h.virtualStartImportPending(attemptCtx, file, cand) {
+				slog.InfoContext(r.Context(), "virtual release is still importing in AltMount; holding the start",
+					"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "error", probeErr)
+				return nil, virtuallibrary.ErrProviderPending
+			}
 			if errors.Is(probeErr, scanner.ErrVirtualProbePartial) {
 				// The enumeration is incomplete, not the candidate invalid: the
 				// candidate keeps its pin and the failure damper is not consumed,
@@ -4379,6 +4436,11 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 				return resolvedVirtualPlaybackSource{}, errors.New("virtual playback fast path returned no source")
 			}
 			return *result, nil
+		}
+		if err != nil && errors.Is(err, virtuallibrary.ErrProviderPending) {
+			// AltMount is actively importing this release. Never rotate away
+			// from a pending pin; the caller holds for the import and retries.
+			return resolvedVirtualPlaybackSource{}, err
 		}
 		if err != nil || result.Provenance == ProbeProvenanceFailed {
 			if err != nil && errors.Is(err, errVirtualCandidateVerdictUnknown) {

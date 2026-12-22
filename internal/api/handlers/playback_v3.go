@@ -47,6 +47,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver"
 )
 
@@ -2770,6 +2771,13 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 			resolved = retained
 		} else {
 			resolved, resolveErr = h.resolveVirtualStartWithVersionFallback(walkSourceReq, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps))
+			if resolveErr != nil && errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+				slog.InfoContext(r.Context(), "virtual start holding for AltMount import",
+					"component", "api", "file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath)
+				resolved, resolveErr = h.waitVirtualStartPendingImport(
+					startPhaseCtx, r, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps),
+				)
+			}
 		}
 		if resolveErr == nil {
 			// The plan must name an effective row from the same version list
@@ -3534,6 +3542,53 @@ func runVirtualVersionFallbackCandidatesV3(
 		<-drained
 		return preferWinner()
 	}
+}
+
+// virtualStartPendingRetryReserve leaves room in the start phase for the
+// retry resolve and transport readiness after a pending-import hold.
+const virtualStartPendingRetryReserve = 5 * time.Second
+
+// waitVirtualStartPendingImport holds a fresh start whose selected release is
+// already importing in AltMount. It refreshes the native queue/health snapshot
+// and retries the resolve on the start-path cadence until the release leaves
+// the pending state (completed or failed) or the bounded hold lapses. AltMount
+// completes a good NZB in a few seconds, so walking away on the first probe
+// timeout turns one play into a version walk and a fresh enqueue each time.
+func (h *PlaybackHandler) waitVirtualStartPendingImport(
+	ctx context.Context,
+	r *http.Request,
+	file *models.MediaFile,
+	profileID string,
+	req playback.StartRequestV3,
+	allowFailedCandidate bool,
+	bandwidthCapKbps int,
+) (resolvedVirtualPlaybackSource, error) {
+	deadline := time.Now().Add(virtualPendingHoldCap)
+	if ctxDeadline, ok := ctx.Deadline(); ok {
+		if maxDeadline := ctxDeadline.Add(-virtualStartPendingRetryReserve); maxDeadline.Before(deadline) {
+			deadline = maxDeadline
+		}
+	}
+	for {
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			break
+		}
+		wait := min(virtualPendingLoopPause, time.Until(deadline))
+		if wait <= 0 || !sleepWithContext(ctx, wait) {
+			break
+		}
+		_ = h.refreshVirtualNativeStatusNow(ctx)
+		reqCtx := withVirtualSessionBindingV3(ctx, false)
+		resolved, resolveErr := h.resolveVirtualStartWithVersionFallback(
+			r.WithContext(reqCtx), file, profileID, req, allowFailedCandidate, bandwidthCapKbps,
+		)
+		if !errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+			return resolved, resolveErr
+		}
+	}
+	slog.InfoContext(ctx, "virtual release did not finish importing inside the start hold",
+		"component", "api", "file_id", file.ID, "candidate_uri", file.FilePath)
+	return resolvedVirtualPlaybackSource{}, virtuallibrary.ErrProviderPending
 }
 
 // resolveVirtualStartWithVersionFallback resolves the virtual source for a
