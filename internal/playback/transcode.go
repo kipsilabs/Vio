@@ -361,6 +361,12 @@ type TranscodeSession struct {
 	done                 chan struct{} // closed when the monitor goroutine finishes
 	stdinPipe            io.WriteCloser
 	lastRequestedSegment int
+	// unplacedSegment is a copied segment requested before FFmpeg's playlist
+	// could place it, and unplacedSegmentAt when. The throttler reads both, and
+	// segmentWaiters, for a copy (awaitedCopySegment). Guarded by mu.
+	unplacedSegment      int
+	unplacedSegmentAt    time.Time
+	segmentWaiters       map[int]int
 	lastCompletedSegment int
 	// segmentRecoverySeq numbers segment-recovery requests in arrival order, so
 	// a wait that ends after a newer request can still be recognized as older.
@@ -621,6 +627,10 @@ type SegmentProgress struct {
 	// a generation that is writing audio-only segments has a growing
 	// ProducedCount with VideoFrames still zero. Copy/remux plans report zero.
 	VideoFrames int64
+	// copySegments is FFmpeg's playlist for a copy without a keyframe plan,
+	// the one ProducedHead was read from: a copied segment lasts as long as
+	// the source's keyframes make it. It is shared, so callers only read it.
+	copySegments []manifestSegmentEntry
 }
 
 // SegmentRecoveryDecision tells the segment handler whether to briefly wait
@@ -4552,6 +4562,9 @@ func (s *TranscodeSession) SegmentProgress(time.Time) SegmentProgress {
 				parseOK = true
 				progress.HasManifest = true
 				progress.ManifestModTime = manifestInfo.ModTime()
+				if strings.EqualFold(opts.TargetCodecVideo, "copy") {
+					progress.copySegments = timeline.entries
+				}
 			}
 		}
 	}
@@ -5071,6 +5084,11 @@ func (l *SegmentLease) Close() error {
 // a segment.
 func (s *TranscodeSession) OpenSegment(name string) (*SegmentLease, error) {
 	lease, dv81, sessionID, err := s.openSegment(name)
+	if errors.Is(err, ErrSegmentNotFound) && s.IsCopyVideo() {
+		if segNum, parseErr := ParseSegmentNumber(name); parseErr == nil {
+			s.noteUnplacedSegment(segNum)
+		}
+	}
 	if err != nil || !dv81 {
 		return lease, err
 	}
@@ -5916,6 +5934,7 @@ func (s *TranscodeSession) restart(
 	preStartRangePrunable := opts.SegmentRetentionSeconds > 0 && s.lastPruneFloor < startSegment
 	s.lastRequestedSegment = startSegment
 	s.lastCompletedSegment = startSegment - 1
+	s.unplacedSegmentAt = time.Time{}
 	if preStartRangePrunable {
 		// Every restart preserves files below startSegment. Keep an older prune
 		// cursor reachable until replacement downloads age out that range, even
@@ -6303,6 +6322,10 @@ func (s *TranscodeSession) waitForOpenSegment(name string, timeout, stall time.D
 }
 
 func (s *TranscodeSession) waitForOpenSegmentContext(ctx context.Context, name string, timeout, stall time.Duration, expectedGeneration string, recoverySeq uint64) (*SegmentLease, error) {
+	if segNum, parseErr := ParseSegmentNumber(name); parseErr == nil && s.IsCopyVideo() {
+		stopAwaiting := s.awaitSegment(segNum)
+		defer stopAwaiting()
+	}
 	deadline := time.After(timeout)
 	numbered := false
 	if stall > 0 {
