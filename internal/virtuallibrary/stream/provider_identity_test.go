@@ -83,6 +83,34 @@ func TestCandidateDeclaredSizePrefersParsedSize(t *testing.T) {
 	}
 }
 
+// TestCandidateVariantIDIgnoresAltMountCachedBadge pins the fix for a release
+// whose AltMount stream name gains the "⚡ Cached" prefix when its queue item
+// completes. The pre-cache and cached listings must hash to one ?result= id so
+// persisted virtual rows keep resolving to their own release instead of being
+// orphaned and substituted.
+func TestCandidateVariantIDIgnoresAltMountCachedBadge(t *testing.T) {
+	uncached := StreamCandidate{
+		Name:  "AltMount FHD - Veer-Zaara (2004) [1080p]",
+		Title: "Veer-Zaara.2004.1080p.AMZN.WEB-DL.DDP5.1.H.264-NINJACENTRAL | 💾 16.77 GB 🌐 NinjaCentral",
+		URL:   "http://192.168.1.116:8085/stremio/key/play?release=r2-f85cc",
+	}
+	uncached.BehaviorHints.Filename = "Veer-Zaara.2004.1080p.AMZN.WEB-DL.DDP5.1.H.264-NINJACENTRAL"
+	ParseStreamDetails(&uncached)
+	cached := uncached
+	cached.Name = "⚡ Cached · " + uncached.Name
+	if got, want := CandidateVariantID(cached), CandidateVariantID(uncached); got != want {
+		t.Fatalf("cached variant id = %q, want the uncached id %q", got, want)
+	}
+	// Different releases, or a different leading locale badge, must still not
+	// collapse into one identity.
+	other := uncached
+	other.URL = "http://192.168.1.116:8085/stremio/key/play?release=r2-other"
+	other.BehaviorHints.Filename = "Another.Release.1080p-GRP"
+	if CandidateVariantID(other) == CandidateVariantID(uncached) {
+		t.Fatal("distinct releases share a variant id")
+	}
+}
+
 // TestCandidateVariantIDIncludesInfoHash proves the ?result= identity is not
 // stable across two different releases distinguished only by infoHash.
 func TestCandidateVariantIDIncludesInfoHash(t *testing.T) {

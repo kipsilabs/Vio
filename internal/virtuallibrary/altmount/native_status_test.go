@@ -194,3 +194,58 @@ func TestReleaseStreamURLLocatesCompletedQueueFileInReleaseDirectory(t *testing.
 		t.Fatalf("recorded directory = %q, want %q", got, vfsDir)
 	}
 }
+
+func TestNativeStatusCompletedQueueStaysStreamableWhileHealthPending(t *testing.T) {
+	queue := `{"data":[{"status":"completed","nzb_display_name":"Fresh.Movie.2024.1080p.WEB-DL.x264-GRP.nzb"}]}`
+	health := `{"data":[{"status":"pending","file_path":"complete/Movies/Fresh.Movie.2024.1080p.WEB-DL.x264-GRP-0011223344556677/Fresh.Movie.2024.1080p.WEB-DL.x264-GRP.mkv"}]}`
+	srv := nativeStatusTestServer(t, queue, health)
+	defer srv.Close()
+	n := &nativeStatusClient{client: srv.Client()}
+	if err := n.refresh(context.Background(), srv.URL, ""); err != nil {
+		t.Fatalf("native refresh: %v", err)
+	}
+	if got, known := n.verdict("Fresh.Movie.2024.1080p.WEB-DL.x264-GRP"); !known || got != NativeStreamable {
+		t.Fatalf("completed queue + pending health = %q known=%t, want Streamable", got, known)
+	}
+
+	corruptQueue := `{"data":[{"status":"completed","nzb_display_name":"Corrupt.Movie.2024.1080p.WEB-DL.x264-GRP.nzb"}]}`
+	srv2 := nativeStatusTestServer(t, corruptQueue, nativeHealthFixture)
+	defer srv2.Close()
+	n2 := &nativeStatusClient{client: srv2.Client()}
+	if err := n2.refresh(context.Background(), srv2.URL, ""); err != nil {
+		t.Fatalf("native refresh: %v", err)
+	}
+	if got, known := n2.verdict("Corrupt.Movie.2024.1080p.WEB-DL.x264-GRP"); !known || got != NativeUnstreamable {
+		t.Fatalf("completed queue + corrupted health = %q known=%t, want Unstreamable", got, known)
+	}
+}
+
+func TestClassifyCandidatesConfirmsCompletedNativeQueueWithoutHistory(t *testing.T) {
+	srv := nativeStatusTestServer(t,
+		`{"data":[{"status":"completed","nzb_display_name":"Fresh.Movie.2024.1080p.WEB-DL.x264-GRP.nzb"}]}`,
+		`{"data":[{"status":"pending","file_path":"complete/Movies/Fresh.Movie.2024.1080p.WEB-DL.x264-GRP-0011223344556677/Fresh.Movie.2024.1080p.WEB-DL.x264-GRP.mkv"}]}`)
+	defer srv.Close()
+	c := &altmountStateClient{client: srv.Client(), native: &nativeStatusClient{client: srv.Client()}, url: srv.URL}
+	c.refreshNative(context.Background())
+	candidates := []stream.StreamCandidate{{Name: "Fresh.Movie.2024.1080p.WEB-DL.x264-GRP", FileSize: 1000}}
+	c.ClassifyCandidates(candidates)
+	if !candidates[0].SourceConfirmed || candidates[0].SourcePending || candidates[0].SourceFailed {
+		t.Fatalf("completed queue candidate = confirmed:%t pending:%t failed:%t, want confirmed only",
+			candidates[0].SourceConfirmed, candidates[0].SourcePending, candidates[0].SourceFailed)
+	}
+}
+
+func TestAltmountSlotKeysMatchPlainReleaseNameAcrossStorageHash(t *testing.T) {
+	const plain = "Veer.Zaara.2004.720p.Hindi.BluRay.5.1.ESub.x264-HDHub4u.Tv"
+	keys := altmountSlotKeys("/complete/Movies/"+plain+"-bac120ea57088a28", plain+".nzb")
+	found := false
+	for _, key := range keys {
+		if key == ReleaseKey(plain) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("slot keys %v do not contain plain release key %q", keys, ReleaseKey(plain))
+	}
+}

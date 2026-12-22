@@ -23,7 +23,7 @@ import (
 
 const (
 	defaultAltmountCheckMinutes = 15
-	minAltmountCheckMinutes     = 5
+	minAltmountCheckMinutes     = 1
 	maxAltmountCheckMinutes     = 10080
 	maxAltmountBodyBytes        = 32 << 20
 	maxAltmountStateBytes       = 16 << 20
@@ -1109,20 +1109,10 @@ func altmountReleaseIdentity(values ...string) string {
 // relative path, so mirroring all of them avoids missing a match when the
 // display name differs from the stored filename.
 func altmountSlotKeys(values ...string) []string {
-	seen := make(map[string]struct{}, len(values))
-	keys := make([]string, 0, len(values))
-	for _, value := range values {
-		key := releaseNameKey(value)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		keys = append(keys, key)
-	}
-	return keys
+	// Include the release-name key without AltMount's trailing storage hash
+	// suffix so history/failed/completed records match the provider's plain
+	// release names (the same normalization native queue/health keys use).
+	return nativeReleaseKeys(values...)
 }
 
 // mergeAltmountSnapshots resolves per-key state by newest report, so a release
@@ -1349,6 +1339,17 @@ func (c *altmountStateClient) ClassifyCandidates(candidates []stream.StreamCandi
 			switch nativeState {
 			case NativeUnstreamable:
 				candidates[i].SourceFailed = true
+				continue
+			case NativeStreamable:
+				// A completed AltMount queue item (or a healthy file) is
+				// streamable now, even while its background health check is
+				// still pending/checking. Adopt the history identity/size when
+				// present so the row stays re-matchable across re-lists.
+				if record, ok := completed[key]; ok && releaseSizesMatch(record.Size, candidates[i].FileSize) {
+					adoptAltmountIdentity(&candidates[i], record)
+					confirmedKeys = append(confirmedKeys, key)
+				}
+				candidates[i].SourceConfirmed = true
 				continue
 			case NativeNotReady:
 				candidates[i].SourcePending = true
