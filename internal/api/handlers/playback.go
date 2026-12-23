@@ -679,7 +679,14 @@ type PlaybackHandler struct {
 	VirtualPlaybackSourceProberWithHeaders VirtualPlaybackSourceProberWithHeaders
 	VirtualProbeCacheLookup                VirtualProbeCacheLookup
 	BestResultCache                        *VirtualBestResultCache
-	VirtualFileSaver                       VirtualFileSaver
+	// VirtualFileLookupByID reloads a media row by id so a stale evidence write
+	// can be rebased onto the current listing revision instead of dropped.
+	VirtualFileLookupByID func(ctx context.Context, fileID int) (*models.MediaFile, error)
+	// VirtualReleaseEvidenceLookup/Record persist and reuse probed variant
+	// inventory by canonical release + variant across row churn and restarts.
+	VirtualReleaseEvidenceLookup func(providerKey string, size int64, variant string) []byte
+	VirtualReleaseEvidenceRecord func(ctx context.Context, releaseName string, size int64, variant string, payload []byte)
+	VirtualFileSaver             VirtualFileSaver
 	// VirtualFileMetadataSaver, when wired, is preferred over VirtualFileSaver
 	// by paths that must distinguish metadata persistence from identity
 	// adoption (stale fallback, evidence workers). Nil keeps legacy behavior.

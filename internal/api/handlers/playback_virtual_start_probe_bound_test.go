@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -524,5 +525,63 @@ func TestCompletedReleaseProbeSkipRequiresPlannerEvidence(t *testing.T) {
 	probedDV.VideoTracks = []models.VideoTrack{{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, FrameRate: "23.976", VideoRangeType: "DOVI", DVProfile: 8, DVConfigPresent: true, DVBLCompatIDPresent: true, DVBLPresent: true, DVRPUPresent: true, DVBLCompatID: 1}}
 	if !completedReleaseProbeSkipSafe(&probedDV) {
 		t.Fatal("probed DV row with profile and provenance must skip the probe")
+	}
+}
+
+func TestStartProbeBudgetAllowsOneMutatingProbe(t *testing.T) {
+	ctx := withVirtualPlayProbeBudget(context.Background())
+	h := &PlaybackHandler{}
+	if !h.virtualCandidateProbeAffordable(ctx, "virtual://movie/tt?result=selected", 1, true) {
+		t.Fatal("selected release must spend the one-probe budget")
+	}
+	if h.virtualCandidateProbeAffordable(ctx, "virtual://movie/tt?result=selected", 1, true) {
+		t.Fatal("a second probe in the same Play must be refused")
+	}
+	if h.virtualCandidateProbeAffordable(ctx, "virtual://movie/tt?result=sibling", 1, false) {
+		t.Fatal("substitute probe must be refused after the one-probe budget is spent")
+	}
+	if h.virtualSubstituteVerificationRequired(ctx, "virtual://movie/tt?result=sibling", 1) {
+		t.Fatal("substitutes inside a start must stay metadata-only")
+	}
+}
+
+func TestApplyVirtualReleaseEvidencePreservesAudioAndSubtitleTracks(t *testing.T) {
+	row := &models.MediaFile{
+		ID: 7, FilePath: "virtual://movie/tt?result=rotated",
+		ProviderReleaseName: "Movie.2024.1080p.WEB-DL", ProviderReleaseSize: 8_000_000_000,
+	}
+	cand := VirtualPlaybackStream{
+		URI: "virtual://movie/tt?result=rotated", ProviderReleaseName: "Movie.2024.1080p.WEB-DL",
+		FileSize: 8_000_000_000, Resolution: "1080p", CodecVideo: "h264",
+	}
+	payload, err := json.Marshal(virtualVariantEvidence{
+		VideoTracks:    []models.VideoTrack{{Codec: "h264", Width: 1920, Height: 1080, BitDepth: 8, FrameRate: "23.976", Bitrate: 8000, VideoRangeType: "SDR"}},
+		AudioTracks:    []models.AudioTrack{{Index: 1, Codec: "eac3", Channels: 6, Language: "eng"}},
+		SubtitleTracks: []models.SubtitleTrack{{Index: 2, Codec: "subrip", Language: "eng"}},
+		Resolution:     "1080p", CodecVideo: "h264", CodecAudio: "eac3", Container: "mkv",
+		Bitrate: 8000, Duration: 6000, ProbedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotVariant string
+	h := &PlaybackHandler{VirtualReleaseEvidenceLookup: func(_ string, _ int64, variant string) []byte {
+		gotVariant = variant
+		return payload
+	}}
+	if !h.applyVirtualReleaseEvidence(context.Background(), row, cand) {
+		t.Fatal("persisted variant evidence was not applied")
+	}
+	if gotVariant != "rotated" {
+		t.Fatalf("lookup variant = %q, want rotated", gotVariant)
+	}
+	if len(row.AudioTracks) != 1 || row.AudioTracks[0].Codec != "eac3" || row.AudioTracks[0].Channels != 6 {
+		t.Fatalf("audio tracks lost: %+v", row.AudioTracks)
+	}
+	if len(row.SubtitleTracks) != 1 || row.SubtitleTracks[0].Codec != "subrip" || row.SubtitleTracks[0].Language != "eng" {
+		t.Fatalf("subtitle tracks lost: %+v", row.SubtitleTracks)
+	}
+	if len(row.VideoTracks) != 1 || row.ProbeUpdatedAt == nil {
+		t.Fatalf("video evidence not applied: tracks=%d probed=%v", len(row.VideoTracks), row.ProbeUpdatedAt)
 	}
 }

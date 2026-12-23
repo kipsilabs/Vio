@@ -448,6 +448,28 @@ func (s *Service) ReleaseStateCompleted(releaseName string, size int64) bool {
 	return s.releaseStates.Completed(releaseName, size)
 }
 
+// RecordReleaseEvidence persists one variant's probed inventory by canonical
+// release identity + variant so completed releases keep their probed tracks
+// across provider result-id rotation and row replacement.
+func (s *Service) RecordReleaseEvidence(ctx context.Context, releaseName string, size int64, variant string, payload []byte) {
+	if s == nil || s.releaseStates == nil || strings.TrimSpace(releaseName) == "" || len(payload) == 0 {
+		return
+	}
+	s.releaseStates.RecordEvidence(ctx, releaseName, size, variant, payload)
+}
+
+// LookupReleaseEvidence returns persisted variant evidence for a release.
+func (s *Service) LookupReleaseEvidence(providerKey string, size int64, variant string) []byte {
+	if s == nil || s.releaseStates == nil {
+		return nil
+	}
+	payload, ok := s.releaseStates.LookupEvidence(providerKey, size, variant)
+	if !ok {
+		return nil
+	}
+	return payload
+}
+
 // ReleaseCached reports whether a pinned release is streamable, consulting
 // Vio's provider-agnostic completed registry first and then a configured
 // provider completion signal (the AltMount snapshot adapter). known is false

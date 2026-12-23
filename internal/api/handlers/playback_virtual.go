@@ -3949,6 +3949,10 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// dead substitute committed on that claim held the transport until its
 		// startup budget elapsed before rotating. A release the provider already
 		// reports completed is already local, so the declaration is enough.
+		// Reuse probed inventory persisted by canonical release + variant across
+		// row replacement, result-id rotation, and restart before deciding to
+		// probe again. This preserves verified audio/subtitle tracks.
+		h.applyVirtualReleaseEvidence(attemptCtx, &transient, cand)
 		probeAllowed := h.virtualCandidateProbeAffordable(attemptCtx, cand.URI, oid, i == 0 && !options.startPathProbe)
 		substituteNeedsVerification := false
 		if !probeAllowed && (options.startPathProbe || !sameVirtualReleaseIdentity(file.FilePath, cand.URI)) &&
@@ -4666,7 +4670,13 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 						"probed_bytes", result.File.ProbedFormatSize, "declared_bytes", result.File.FileSize,
 						"reason", "unverified_foreign_plan")
 					h.unpinVirtualSticky(stickyKey, candidate.URI)
-					h.invalidateVirtualProbeInventory(r.Context(), file)
+					// Only a positively proven foreign file (duration or track-layout
+					// contradiction) may erase existing probe evidence. A size gap that
+					// is merely unverified is not proof the old inventory is wrong, and
+					// dropping it here forced repeated re-list/re-probe cycles.
+					if evidenceVerdict == scanner.VirtualServedEvidenceMismatch {
+						h.invalidateVirtualProbeInventory(r.Context(), file)
+					}
 					// Record the served-vs-declared byte verdict on the row the
 					// viewer picked. The versions check reads this marker, so
 					// the version list can say "source mismatch" instead of a
@@ -6792,10 +6802,10 @@ func (h *PlaybackHandler) virtualProbeEvidenceArgs(ctx context.Context, catalogF
 			"component", "api", "file_id", catalogFile.ID, "candidate_uri", resolvedPath,
 			"row_path", catalogFile.FilePath, "reason", "unverified_foreign_evidence")
 		h.publishRefusedProbeInventory(ctx, catalogFile.ID, resolvedPath, probed)
-		// An earlier build could have written these foreign bytes' inventory
-		// onto this row. Drop that evidence so the next start re-probes instead
-		// of presenting the other release's tracks as this one's.
-		h.invalidateVirtualProbeInventory(ctx, catalogFile)
+		// Do not erase the row's existing evidence here: an unverified size gap is
+		// not proof that the previously measured inventory is foreign. Positive
+		// contradictions invalidate at their callers; unverified bytes stay out
+		// of the catalog without destroying good prior evidence.
 		return models.VirtualFilePersistArgs{}, 0, false
 	}
 	if siblingOwner != nil {
@@ -8172,6 +8182,46 @@ func virtualRotationWouldDropTracks(selected, target, probed *models.MediaFile) 
 // more, but a dead release cannot hold the start indefinitely.
 const virtualCompletedReleaseRetryBudget = 20 * time.Second
 
+// virtualPlayProbeBudget enforces one mutating provider play call per start
+// request. Opening an AltMount Stremio link queues the release; a fresh Play
+// that probes the selected release and then walks substitutes must not queue
+// several versions of the same title. Only the selected release may spend the
+// single probe; fallback and sibling candidates stay metadata-only.
+type virtualPlayProbeBudget struct {
+	used atomic.Bool
+}
+
+type virtualPlayProbeBudgetKey struct{}
+
+func withVirtualPlayProbeBudget(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, virtualPlayProbeBudgetKey{}, &virtualPlayProbeBudget{})
+}
+
+func virtualPlayProbeBudgetUsed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	budget, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget)
+	return ok && budget.used.Load()
+}
+
+func claimVirtualPlayProbeBudget(ctx context.Context) bool {
+	if ctx == nil {
+		return true
+	}
+	budget, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget)
+	if !ok {
+		return true
+	}
+	return budget.used.CompareAndSwap(false, true)
+}
+
 // virtualCandidateProbeAffordable reports whether a start may spend a provider
 // probe on this candidate. The selected candidate always may: it is the release
 // the viewer asked to play, and a genuinely unplayable pick must be detected so
@@ -8186,7 +8236,14 @@ const virtualCompletedReleaseRetryBudget = 20 * time.Second
 // unchanged.
 func (h *PlaybackHandler) virtualCandidateProbeAffordable(ctx context.Context, virtualURI string, ownerInstallationID int, selected bool) bool {
 	if selected {
-		return true
+		// A start request carries a one-probe budget. The first selected
+		// candidate spends it; subsequent walks cannot reach the provider's
+		// mutating play endpoint. Callers without a budget (background chains,
+		// direct resolve) keep the historical behavior.
+		return claimVirtualPlayProbeBudget(ctx)
+	}
+	if virtualPlayProbeBudgetUsed(ctx) {
+		return false
 	}
 	if h == nil || h.VirtualReleaseCacheStatus == nil {
 		return true
@@ -8231,6 +8288,14 @@ func (h *PlaybackHandler) virtualReleaseCompleted(ctx context.Context, virtualUR
 // This is consulted only where a substitute is about to be committed, never for
 // sibling planning, so a canonical start still pays one probe.
 func (h *PlaybackHandler) virtualSubstituteVerificationRequired(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	// Inside a start request's one-probe budget only the selected release may
+	// be probed. A substitute must never open the provider's mutating play
+	// endpoint and queue another release; it is planned from listed metadata.
+	if ctx != nil {
+		if _, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget); ok {
+			return false
+		}
+	}
 	if h == nil || h.VirtualReleaseCacheStatus == nil {
 		return true
 	}
@@ -8608,7 +8673,6 @@ func (h *PlaybackHandler) fallbackResolveStaleVirtualSource(
 						"component", "api", "file_id", file.ID, "substitute_file_id", ownerRow.ID,
 						"candidate", stream.URI, "resolved", resolved.URI,
 						"reason", "unverified_foreign_owner")
-					h.invalidateVirtualProbeInventory(ctx, file)
 					continue
 				}
 				// A substitute whose path is already owned by another row of

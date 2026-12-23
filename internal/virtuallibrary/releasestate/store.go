@@ -73,6 +73,12 @@ type Store struct {
 	logger    *slog.Logger
 	records   map[string]map[int64]*Record
 	aliases   map[string]aliasTarget
+	evidence  map[string]evidenceRecord
+}
+
+type evidenceRecord struct {
+	Payload   []byte
+	UpdatedAt time.Time
 }
 
 // New builds a store. The pool may be nil.
@@ -81,10 +87,11 @@ func New(pool *pgxpool.Pool, logger *slog.Logger) *Store {
 		logger = slog.Default()
 	}
 	return &Store{
-		pool:    pool,
-		logger:  logger,
-		records: make(map[string]map[int64]*Record),
-		aliases: make(map[string]aliasTarget),
+		pool:     pool,
+		logger:   logger,
+		records:  make(map[string]map[int64]*Record),
+		aliases:  make(map[string]aliasTarget),
+		evidence: make(map[string]evidenceRecord),
 	}
 }
 
@@ -434,6 +441,37 @@ func (s *Store) Load(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	evidenceRows, err := s.pool.Query(ctx, `
+		SELECT canonical_name, size_bucket, variant, payload
+		FROM virtual_release_evidence`)
+	if err != nil {
+		return err
+	}
+	defer evidenceRows.Close()
+	type loadedEvidence struct {
+		key     string
+		payload []byte
+	}
+	var loaded []loadedEvidence
+	for evidenceRows.Next() {
+		var name, variant string
+		var bucket int64
+		var payload []byte
+		if err := evidenceRows.Scan(&name, &bucket, &variant, &payload); err != nil {
+			return err
+		}
+		loaded = append(loaded, loadedEvidence{key: evidenceMapKey(name, bucket, variant), payload: payload})
+	}
+	if err := evidenceRows.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for _, item := range loaded {
+		if _, exists := s.evidence[item.key]; !exists {
+			s.evidence[item.key] = evidenceRecord{Payload: item.payload, UpdatedAt: time.Now()}
+		}
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -534,6 +572,98 @@ func (s *Store) Lookup(providerKey string, size int64) (state string, known bool
 		return StateUnknown, false
 	}
 	return bestState, true
+}
+
+func evidenceMapKey(name string, bucket int64, variant string) string {
+	return name + "\x00" + strconv.FormatInt(bucket, 10) + "\x00" + variant
+}
+
+// RecordEvidence persists one variant's probed inventory under its canonical
+// release identity + variant. Evidence is immutable inventory for that variant;
+// the latest writer wins and completed/release state remains separate.
+func (s *Store) RecordEvidence(ctx context.Context, providerKey string, size int64, variant string, payload []byte) {
+	if s == nil || len(payload) == 0 {
+		return
+	}
+	name := releaseidentity.CanonicalName(providerKey)
+	if name == "" {
+		return
+	}
+	variant = strings.TrimSpace(variant)
+	if variant == "" {
+		variant = "default"
+	}
+	bucket := releaseidentity.SizeBucket(size)
+	record := evidenceRecord{Payload: append([]byte(nil), payload...), UpdatedAt: time.Now()}
+	s.mu.Lock()
+	if s.evidence == nil {
+		s.evidence = make(map[string]evidenceRecord)
+	}
+	s.evidence[evidenceMapKey(name, bucket, variant)] = record
+	s.mu.Unlock()
+	if s.pool == nil {
+		return
+	}
+	persistCtx := ctx
+	if persistCtx == nil {
+		persistCtx = context.Background()
+	}
+	go s.persistEvidence(persistCtx, name, bucket, variant, record)
+}
+
+func (s *Store) persistEvidence(ctx context.Context, name string, bucket int64, variant string, record evidenceRecord) {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO virtual_release_evidence (
+			canonical_name, size_bucket, variant, identity_version, payload, updated_at
+		) VALUES ($1,$2,$3,$4,$5,NOW())
+		ON CONFLICT (canonical_name, size_bucket, variant) DO UPDATE SET
+			identity_version = EXCLUDED.identity_version,
+			payload = EXCLUDED.payload,
+			updated_at = NOW()
+	`, name, bucket, variant, releaseidentity.IdentityVersion, record.Payload); err != nil {
+		s.logger.WarnContext(ctx, "persist virtual release evidence failed", "component", "virtuallibrary", "error", err)
+	}
+}
+
+// LookupEvidence returns the persisted probed inventory for a canonical release
+// variant. Variant falls back to the canonical release key when the caller has
+// no concrete pin; size buckets agree under the one canonical size comparison.
+func (s *Store) LookupEvidence(providerKey string, size int64, variant string) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
+	name := releaseidentity.CanonicalName(providerKey)
+	if name == "" {
+		return nil, false
+	}
+	variant = strings.TrimSpace(variant)
+	if variant == "" {
+		variant = "default"
+	}
+	bucket := releaseidentity.SizeBucket(size)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if rec, ok := s.evidence[evidenceMapKey(name, bucket, variant)]; ok {
+		return append([]byte(nil), rec.Payload...), true
+	}
+	for key, rec := range s.evidence {
+		parts := strings.SplitN(key, "\x00", 3)
+		if len(parts) != 3 || parts[0] != name || parts[2] != variant {
+			continue
+		}
+		otherBucket, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		if bucket == 0 || otherBucket == 0 || releaseidentity.SizesAgree(otherBucket, bucket) {
+			return append([]byte(nil), rec.Payload...), true
+		}
+	}
+	return nil, false
 }
 
 // Completed reports whether the release is known streamable.

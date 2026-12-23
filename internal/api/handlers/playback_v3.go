@@ -2300,6 +2300,7 @@ func (h *PlaybackHandler) HandlePlaybackCapabilityV3(w http.ResponseWriter, r *h
 
 // handleStartPlaybackV3 validates, plans, and starts a protocol-v3 request.
 func (h *PlaybackHandler) handleStartPlaybackV3(w http.ResponseWriter, r *http.Request, body []byte) {
+	r = r.WithContext(withVirtualPlayProbeBudget(r.Context()))
 	response, err := h.startPlaybackApplicationV3(r, body)
 	if err != nil {
 		writePlaybackOperationError(w, err)

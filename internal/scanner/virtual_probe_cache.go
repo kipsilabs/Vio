@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -46,8 +45,9 @@ func VirtualServedSizeMismatch(declaredBytes, servedBytes int64) bool {
 	if declaredBytes <= 0 || servedBytes <= 0 {
 		return false
 	}
-	diff := math.Abs(float64(servedBytes) - float64(declaredBytes))
-	return diff > float64(declaredBytes)*VirtualServedSizeTolerance
+	// Use the one canonical size comparison (canonical bucket or tolerated
+	// provider drift) so the probe gate, dedup, and release identity agree.
+	return !releaseidentity.SizesAgree(declaredBytes, servedBytes)
 }
 
 // VirtualProbeTimeout bounds one playback-time probe. The cache runs the real

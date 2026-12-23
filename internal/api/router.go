@@ -2065,6 +2065,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// count.
 			adoptionRefusalStore := scanner.NewFileRepository(deps.DB)
 			playbackHandler.VirtualAdoptionRefusalStore = adoptionRefusalStore
+			playbackHandler.VirtualFileLookupByID = func(ctx context.Context, fileID int) (*models.MediaFile, error) {
+				if deps.FileRepo == nil {
+					return nil, nil
+				}
+				return deps.FileRepo.GetByID(ctx, fileID)
+			}
 			playbackHandler.VirtualFileSaver = func(ctx context.Context, args models.VirtualFilePersistArgs) (int64, error) {
 				if deps.DB == nil {
 					return 0, nil
@@ -2247,6 +2253,8 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// pinned release sticky on the start path: a transient resolve
 			// failure retries that release before the cross-release walk.
 			playbackHandler.VirtualReleaseCacheStatus = sh.VirtualReleaseCacheStatus
+			playbackHandler.VirtualReleaseEvidenceLookup = svc.LookupReleaseEvidence
+			playbackHandler.VirtualReleaseEvidenceRecord = svc.RecordReleaseEvidence
 			// Install the completion observer last so the waiter registry is
 			// already wired when the first confirmation can arrive. Record the
 			// completion in Vio's provider-agnostic registry before handing off.

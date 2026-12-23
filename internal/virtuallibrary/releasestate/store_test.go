@@ -100,3 +100,15 @@ func TestProviderKeysActAsFirstClassAliases(t *testing.T) {
 		t.Fatal("second provider alias did not resolve to completed release")
 	}
 }
+
+func TestEvidenceKeyedByCanonicalReleaseAndVariant(t *testing.T) {
+	store := New(nil, nil)
+	ctx := context.Background()
+	store.RecordEvidence(ctx, "Movie.2024.1080p.WEB-DL.H.264-GRP", 8_000_000_000, "variant-a", []byte(`{"audio":"eac3"}`))
+	if payload, ok := store.LookupEvidence("movie 2024 1080p web dl x264 grp", 8_100_000_000, "variant-a"); !ok || string(payload) != `{"audio":"eac3"}` {
+		t.Fatalf("canonical release/variant evidence lookup failed: ok=%v payload=%q", ok, payload)
+	}
+	if _, ok := store.LookupEvidence("Movie.2024.1080p.WEB-DL.H.264-GRP", 8_000_000_000, "variant-b"); ok {
+		t.Fatal("evidence leaked across variants")
+	}
+}
