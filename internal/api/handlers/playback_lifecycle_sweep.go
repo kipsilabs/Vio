@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
@@ -54,27 +56,61 @@ type lifecycleCandidate struct {
 }
 
 // StartLifecycleSweep runs the sweep on every API server until ctx ends.
-func (h *PlaybackHandler) StartLifecycleSweep(ctx context.Context, pool *pgxpool.Pool) {
+// Without a live session it runs only to drop old tombstones.
+func (h *PlaybackHandler) StartLifecycleSweep(ctx context.Context, pool *pgxpool.Pool, queues *workpoll.Poller) {
 	if h == nil || pool == nil || ctx == nil {
 		return
 	}
+	live := queues.Watch(workpoll.Queue{
+		Name:    "live_playback_sessions",
+		HasWork: `EXISTS (SELECT 1 FROM playback_session_lifecycle WHERE state <> 'stopped')`,
+		Every:   lifecycleSweepInterval,
+	})
 	go func() {
 		// Servers start together after a deploy; spread their sweeps.
 		jitter := time.Duration(time.Now().UnixNano() % int64(lifecycleSweepInterval))
 		timer := time.NewTimer(lifecycleSweepInterval + jitter)
 		defer timer.Stop()
+		var unasked time.Time // when to sweep without a reason
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-live.C:
 			case <-timer.C:
+				// Another server may end a session this one still holds, and
+				// then no live row is left to signal it.
+				if time.Now().Before(unasked) && len(h.heldNativeSessionIDs()) == 0 {
+					timer.Reset(lifecycleSweepInterval)
+					continue
+				}
 			}
 			sweepCtx, cancel := context.WithTimeout(ctx, lifecycleSweepInterval)
 			h.sweepLifecycle(sweepCtx, pool, time.Now())
 			cancel()
+			unasked = time.Now().Add(live.Interval)
 			timer.Reset(lifecycleSweepInterval)
 		}
 	}()
+}
+
+// heldNativeSessionIDs is the ids of this server's live copies that can
+// have an attempt row.
+func (h *PlaybackHandler) heldNativeSessionIDs() []string {
+	lister, ok := h.sessionMgr.(interface{ AllSessions() []*playback.Session })
+	if !ok {
+		return nil
+	}
+	var ids []string
+	for _, s := range lister.AllSessions() {
+		if s == nil || s.IsJellyfinCompat {
+			continue
+		}
+		if _, err := uuid.Parse(s.ID); err == nil {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
 }
 
 func (h *PlaybackHandler) sweepLifecycle(ctx context.Context, pool *pgxpool.Pool, now time.Time) {

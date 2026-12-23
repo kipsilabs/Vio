@@ -42,6 +42,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalogseed"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -203,6 +204,9 @@ type ArtworkDelivery struct {
 }
 
 type Dependencies struct {
+	// WorkQueues tells this process's background workers when their durable
+	// queues hold work; nil leaves each to poll its own.
+	WorkQueues        *workpoll.Poller
 	DirectConnections apiv2.DirectConnectionsService
 	Config            *config.Config
 	// SubtitlePlaySync receives subtitles a player is served, so one never
@@ -2615,6 +2619,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			if err := watchTogetherService.SetClusterEventBus(deps.EventBus); err != nil {
 				slog.Warn("watch together cluster synchronization unavailable", "error", err)
 			}
+			watchTogetherService.StartHostExpirySweep(deps.WorkQueues)
 			watchTogetherHandler = handlers.NewWatchTogetherHandler(
 				watchTogetherService,
 				viewerResolver,
@@ -3022,7 +3027,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if playbackHandler != nil {
 			aiService.SetInputResolver(virtualSyncInputResolver(playbackHandler))
 		}
-		aiService.Recover()
+		aiService.Recover(deps.WorkQueues)
 		if deps.OnConfigChange != nil {
 			deps.OnConfigChange(func(_, updated *config.Config) {
 				newCfg := effectiveSubtitleAIConfig(updated)
@@ -3072,7 +3077,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			aiSem,
 			slog.Default(),
 		)
-		mtService.Recover()
+		mtService.Recover(deps.WorkQueues)
 		if deps.OnConfigChange != nil {
 			deps.OnConfigChange(func(_, updated *config.Config) {
 				mtService.UpdateConfig(mtConfig(updated))
@@ -3516,7 +3521,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.RecWorker != nil {
 			historyImportSvc.SetSignalsChangedNotifier(deps.RecWorker)
 		}
-		historyImportSvc.StartBackgroundWork()
+		historyImportSvc.StartBackgroundWork(deps.WorkQueues)
 		historyImportHandler = handlers.NewHistoryImportHandler(historyImportSvc)
 		if deps.UserStoreProvider != nil {
 			webhookSyncSvc := webhooksync.NewService(webhooksync.NewRepository(deps.DB, deps.SecretCipher), historyRepo, deps.UserStoreProvider)
@@ -3844,7 +3849,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		bootstrap := progresssync.NewService(deps.DB, deps.UserStoreProvider, settingsRepo, snapshotResolver)
 		v2deps.ProgressBootstrap = bootstrap
 		if deps.AppContext != nil {
-			go bootstrap.RunCleanup(deps.AppContext, func(error) { slog.Warn("progress bootstrap cleanup unavailable", "component", "progresssync") })
+			go bootstrap.RunCleanup(deps.AppContext, deps.WorkQueues, func(error) { slog.Warn("progress bootstrap cleanup unavailable", "component", "progresssync") })
 		}
 	}
 
@@ -4452,11 +4457,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 	r.Handle("/api/v1/invitations/{token}/*", v1Tombstone)
 
 	if nodeHandler != nil {
-		nodeHandler.StartConfigurationReconciliation(deps.AppContext)
+		nodeHandler.StartConfigurationReconciliation(deps.AppContext, deps.WorkQueues)
 	}
 	// The sweep ends sessions through the handler's fields, so it starts
 	// once every route above has finished wiring them.
-	playbackHandler.StartLifecycleSweep(deps.AppContext, deps.DB)
+	playbackHandler.StartLifecycleSweep(deps.AppContext, deps.DB, deps.WorkQueues)
 	return r
 }
 
