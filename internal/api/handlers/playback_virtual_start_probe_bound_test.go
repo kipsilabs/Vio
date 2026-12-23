@@ -502,3 +502,27 @@ func TestVersionCheckSingleFileStillResolvesItsRow(t *testing.T) {
 		t.Fatalf("single-file verdict = %+v, want available", results)
 	}
 }
+
+func TestCompletedReleaseProbeSkipRequiresPlannerEvidence(t *testing.T) {
+	unprobed := &models.MediaFile{ID: 1, FilePath: "virtual://movie/tt-dv?result=new", Container: "virtual"}
+	if completedReleaseProbeSkipSafe(unprobed) {
+		t.Fatal("unprobed completed variant must not skip the evidence probe")
+	}
+	pendingDV := &models.MediaFile{
+		ID: 2, FilePath: "virtual://movie/tt-dv?result=dv", Container: "virtual",
+		Resolution: "2160p", CodecVideo: "hevc", CodecAudio: "eac3",
+		HDR: true, Bitrate: 12000, Duration: 6000,
+		VideoTracks: []models.VideoTrack{{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, FrameRate: "23.976", VideoRangeType: "DOVI"}},
+		AudioTracks: []models.AudioTrack{{Codec: "eac3", Channels: 6}},
+	}
+	if completedReleaseProbeSkipSafe(pendingDV) {
+		t.Fatal("unprobed DV row without profile/provenance must still probe")
+	}
+	probedDV := *pendingDV
+	probedDV.Container = "mkv"
+	probedDV.ProbeUpdatedAt = timePtr(time.Now())
+	probedDV.VideoTracks = []models.VideoTrack{{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, FrameRate: "23.976", VideoRangeType: "DOVI", DVProfile: 8, DVConfigPresent: true, DVBLCompatIDPresent: true, DVBLPresent: true, DVRPUPresent: true, DVBLCompatID: 1}}
+	if !completedReleaseProbeSkipSafe(&probedDV) {
+		t.Fatal("probed DV row with profile and provenance must skip the probe")
+	}
+}

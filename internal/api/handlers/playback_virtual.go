@@ -3960,7 +3960,11 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// Completed/streamable releases are terminal. Do not re-probe, re-hash,
 		// or re-resolve their identity just because the catalog row or provider
 		// listing changed; plan from the completed release's declared/owned data.
-		if probeAllowed && !forceRelist && h.virtualReleaseCompleted(attemptCtx, cand.URI, oid) {
+		// A freshly discovered variant that still lacks complete planner-grade
+		// evidence (for example DV profile/provenance) needs one cached-stream
+		// probe to obtain its inventory; once stamped, later plays skip it.
+		if probeAllowed && !forceRelist && h.virtualReleaseCompleted(attemptCtx, cand.URI, oid) &&
+			completedReleaseProbeSkipSafe(&transient) {
 			slog.DebugContext(attemptCtx, "completed virtual release short-circuit: skipping probe",
 				"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "owner_id", oid)
 			probeAllowed = false
@@ -10578,4 +10582,18 @@ func sameRowDifferentCandidate(bound, offered string) bool {
 		return false
 	}
 	return !sameVirtualCandidate(bound, offered)
+}
+
+// completedReleaseProbeSkipSafe reports whether a completed release's row
+// already carries the probed inventory the planner needs, including DV base-layer
+// provenance. An unprobed or partially probed variant gets one cached-stream
+// probe on play; then this returns true and all later starts skip the probe.
+func completedReleaseProbeSkipSafe(row *models.MediaFile) bool {
+	if row == nil || !virtualRowCarriesProbeInventory(row) {
+		return false
+	}
+	if row.IsAudioOnly() {
+		return completeVirtualAudioEvidenceV3(row)
+	}
+	return virtualMergedSupportsValidatedRoute(row)
 }
