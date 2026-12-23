@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -679,11 +678,11 @@ func (h *PluginHandler) installUploadedPlugin(ctx context.Context, file *os.File
 		})
 	}
 
-	uploadData, err := io.ReadAll(io.NewSectionReader(file, 0, math.MaxInt64))
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("read uploaded plugin binary: %w", err)
 	}
-	return h.service.InstallBinaryUpload(ctx, uploadData)
+	return h.service.InstallBinaryUpload(ctx, io.NewSectionReader(file, 0, info.Size()))
 }
 
 // syncMetadataProviders appends any metadata_provider.v1 capabilities from the

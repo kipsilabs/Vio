@@ -3152,6 +3152,11 @@ func (h *ItemsHandler) canViewFilePaths(ctx context.Context) bool {
 	if h == nil || h.UserRepo == nil {
 		return false
 	}
+	// The viewer gate read the same account and group for this request.
+	if account, ok := access.GetResolvedAccount(ctx, claims.UserID); ok {
+		return account.Enabled && slices.Contains(account.Permissions, string(auth.PermissionMetadataCuration)) &&
+			slices.Contains(auth.PolicyPermissions(account.Policy), string(auth.PermissionMetadataCuration))
+	}
 	user, err := h.UserRepo.GetByID(ctx, claims.UserID)
 	if err != nil {
 		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "checking file path visibility permissions", "component", "api", "user_id", claims.UserID, "error", err)
