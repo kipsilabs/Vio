@@ -3027,12 +3027,18 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// stale provider state once under the cold budget so the gate sees the
 	// current verdict on this attempt; a healthy release keeps its durable
 	// resume, so the refresh only costs the staleness check.
-	h.refreshStaleVirtualProvider(coldCtx)
-	// The provider listing classifies candidates against the native queue and
-	// health verdicts. Refresh them on the start path (throttled) so a release
-	// AltMount is importing or has just completed is seen by classification
-	// instead of an answer up to one refresh interval old.
-	_ = h.refreshVirtualNativeStatusForGate(coldCtx)
+	// A release Vio already proved completed/streamable needs no provider
+	// verdict refresh: skipping it keeps a completed release independent of a
+	// transient provider outage and avoids re-listing/re-probing any manifest.
+	completedRelease := h.virtualReleaseCompleted(coldCtx, file.FilePath, file.VirtualOwnerInstallationID)
+	if !completedRelease {
+		h.refreshStaleVirtualProvider(coldCtx)
+		// The provider listing classifies candidates against the native queue
+		// and health verdicts. Refresh them on the start path (throttled) so a
+		// release AltMount is importing or has just completed is seen by
+		// classification instead of an answer up to one refresh interval old.
+		_ = h.refreshVirtualNativeStatusForGate(coldCtx)
+	}
 	userID := apimw.GetUserID(r.Context())
 	parsed, _ := url.Parse(file.FilePath)
 	candidates := []VirtualPlaybackStream{{
@@ -3068,7 +3074,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// a bounded native refresh here when this row names a provider release, so
 	// the gate cannot serve a stored URL from a verdict map that is empty or old
 	// while the shared stale-gated refresh stays inside its interval.
-	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" && !completedRelease {
 		// A row naming a provider release must not be served while that
 		// release's verdict is unknowable: at process startup the provider
 		// client can still be unconfigured, and an empty native map would
