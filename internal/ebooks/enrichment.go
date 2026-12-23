@@ -418,11 +418,12 @@ func (e *Enricher) runQueueBatch(
 					recordTransitionError(item.ContentID, transitionErr)
 					continue
 				}
-				if outcome == EnrichmentOutcomeSuccess {
+				switch outcome {
+				case EnrichmentOutcomeSuccess:
 					atomic.AddInt64(&enriched, 1)
-				} else if outcome == EnrichmentOutcomeNoMatch {
+				case EnrichmentOutcomeNoMatch:
 					atomic.AddInt64(&noMatch, 1)
-				} else {
+				default:
 					atomic.AddInt64(&deferred, 1)
 				}
 			}
@@ -697,7 +698,7 @@ func (e *Enricher) enrichWithProvidersOutcome(
 
 	if !accumulator.HasMetadata && accumulator.PosterPath == "" && accumulator.Overview == "" {
 		if err := ctx.Err(); err != nil {
-			// A cancelled sweep says nothing about the item or the providers.
+			// A canceled sweep says nothing about the item or the providers.
 			return "", err
 		}
 		if len(providerErrs) > 0 {

@@ -43,6 +43,7 @@ type audiobookCoverCacher interface {
 
 const (
 	audiobookMetadataImageProviderID = "audiobook-metadata"
+	audiobookContentType             = "audiobooks"
 
 	// defaultEnrichBatchSize is the maximum number of audiobook items claimed
 	// per batch. A sweep runs batches back to back while books are due (see
@@ -84,9 +85,9 @@ func audiobookEnrichWorkers(batchSize int) int {
 // audiobookKind has no ContentType: audiobooks look providers up with their own
 // matcher, which relies on the ASINs bookenrich leaves out.
 var audiobookKind = bookenrich.Kind{
-	Component:          "audiobooks",
+	Component:          audiobookContentType,
 	ArtworkProviderID:  audiobookMetadataImageProviderID,
-	ArtworkContentType: "audiobooks",
+	ArtworkContentType: audiobookContentType,
 }
 
 // enrichmentItemRow is a minimal projection of media_items joined to
@@ -677,7 +678,7 @@ func (e *Enricher) cacheRemotePoster(ctx context.Context, contentID string, resu
 	cached, err := imageCacher.CacheImage(ctx, metadata.CacheImageRequest{
 		SourceURL:   result.PosterPath,
 		ProviderID:  audiobookMetadataImageProviderID,
-		ContentType: "audiobooks",
+		ContentType: audiobookContentType,
 		ContentID:   contentID,
 		ImageType:   metadata.ImagePoster,
 	})

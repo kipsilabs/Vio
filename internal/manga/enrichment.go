@@ -219,7 +219,7 @@ func (e *Enricher) runBatch(
 						"title", item.Title,
 						"error", err,
 					)
-					// A cancelled sweep says nothing about the item itself,
+					// A canceled sweep says nothing about the item itself,
 					// so it does not count against the failure cap.
 					if recordFailure != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 						recordFailure(ctx, item, err)
@@ -397,7 +397,7 @@ func (e *Enricher) enrichWithProviders(ctx context.Context, item enrichmentItemR
 
 	if !accumulator.HasMetadata && accumulator.PosterPath == "" && accumulator.Overview == "" {
 		if err := ctx.Err(); err != nil {
-			// A cancelled sweep says nothing about the item or the providers.
+			// A canceled sweep says nothing about the item or the providers.
 			return err
 		}
 		if len(providerErrs) > 0 {
@@ -659,7 +659,7 @@ func mangaMetadataUpdate(result *metadata.MetadataResult) *catalog.MetadataUpdat
 
 // normalizeMangaStatus maps the varied publication-status strings returned by
 // manga metadata providers (AniList: RELEASING/FINISHED/NOT_YET_RELEASED/
-// CANCELLED/HIATUS, MangaDex: ongoing/completed/hiatus/cancelled, and the SDK's
+// CANCELED/HIATUS, MangaDex: ongoing/completed/hiatus/canceled, and the SDK's
 // Continuing/Ended) onto the stable label set the clients render, so the shared
 // show_status field carries one consistent manga value-domain instead of raw
 // provider casing. Unknown values pass through trimmed so nothing is lost.
