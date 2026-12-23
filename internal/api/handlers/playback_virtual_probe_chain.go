@@ -857,6 +857,11 @@ func (h *PlaybackHandler) runFileProbeChain(ctx context.Context, contentID strin
 			virtualProbeChainReasonAlreadyProbed, "", virtualEvidenceLogKeyFileID, row.ID)
 		return "", false
 	}
+	if h.virtualReleaseCompleted(ctx, row.FilePath, row.VirtualOwnerInstallationID) {
+		logVirtualProbeChainSkip(ctx, slog.LevelDebug, trigger, contentID,
+			"provider_completed", "", virtualEvidenceLogKeyFileID, row.ID)
+		return "", false
+	}
 	if row.ProbeUpdatedAt != nil {
 		// Re-probe, but say why: this row is the repair path for an earlier
 		// evidence write that landed no inventory.

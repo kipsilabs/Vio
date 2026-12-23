@@ -3951,6 +3951,15 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			substituteNeedsVerification = true
 			probeAllowed = true
 		}
+		// Completed/streamable releases are terminal. Do not re-probe, re-hash,
+		// or re-resolve their identity just because the catalog row or provider
+		// listing changed; plan from the completed release's declared/owned data.
+		if probeAllowed && !forceRelist && h.virtualReleaseCompleted(attemptCtx, cand.URI, oid) {
+			slog.DebugContext(attemptCtx, "completed virtual release short-circuit: skipping probe",
+				"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "owner_id", oid)
+			probeAllowed = false
+			substituteNeedsVerification = false
+		}
 		hasCompleteVideoEvidence := completeVirtualVideoEvidenceV3(&transient)
 		hasCompleteAudioEvidence := completeVirtualAudioEvidenceV3(&transient)
 		hasCompleteContainerEvidence := completeVirtualContainerEvidenceV3(&transient)
@@ -8190,6 +8199,18 @@ func (h *PlaybackHandler) virtualReleaseSignalKnown(ctx context.Context, virtual
 	return known
 }
 
+// virtualReleaseCompleted reports whether the wired provider completion signal
+// says this release is already held/streamable. Such a release is terminal:
+// callers short-circuit re-probing and provider-side recalculation instead of
+// measuring or queueing it again.
+func (h *PlaybackHandler) virtualReleaseCompleted(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	cached, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known && cached
+}
+
 // virtualSubstituteVerificationRequired reports whether a candidate that would
 // replace the requested release still needs a probe before a start can commit to
 // it. A release the provider reports as completed is already held locally, so the
@@ -8871,6 +8892,12 @@ func (h *PlaybackHandler) resolveVirtualCandidateSource(
 		return &resolved, nil
 	}
 	selected := sameVirtualReleaseIdentity(file.FilePath, candidate.URI)
+	if h.virtualReleaseCompleted(ctx, candidate.URI, ownerID) {
+		// The provider already holds this release; do not re-probe completed
+		// bytes while walking fallbacks.
+		mergeVirtualCandidateTracks(resolved.File, candidate)
+		return &resolved, nil
+	}
 	if !h.virtualCandidateProbeAffordable(ctx, candidate.URI, ownerID, selected) {
 		// A completion signal is wired and this candidate is not the selected
 		// release. Do not open the provider's mutating play URL for a

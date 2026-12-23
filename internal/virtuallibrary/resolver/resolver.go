@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +29,7 @@ import (
 	"unicode"
 
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/releaseidentity"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 )
 
@@ -676,10 +676,11 @@ func candidateDedupKey(candidate StreamCandidate) string {
 	if releaseKey == "" {
 		return ""
 	}
-	// True duplicates report identical byte sizes; distinct releases differ.
-	// Unknown sizes collapse only with other unknown sizes of the same name.
+	// The name tier uses the same canonical size bucket the persisted rematch
+	// uses, so dedup and re-identification cannot disagree about a release
+	// whose rounded provider size drifted slightly between listings.
 	sizeKey := "0"
-	if size := stream.CandidateDeclaredSize(candidate); size > 0 {
+	if size := releaseidentity.SizeBucket(stream.CandidateDeclaredSize(candidate)); size > 0 {
 		sizeKey = strconv.FormatInt(size, 10)
 	}
 	return releaseKey + "\x00" + sizeKey
@@ -752,7 +753,7 @@ func NewPersistedIdentityTiers(videoHash, guid, releaseName string, releaseSize 
 	return PersistedIdentityTiers{
 		VideoHash:   strings.ToLower(strings.TrimSpace(videoHash)),
 		GUID:        strings.TrimSpace(guid),
-		ReleaseName: strings.TrimSpace(releaseName),
+		ReleaseName: releaseidentity.CanonicalName(releaseName),
 		ReleaseSize: releaseSize,
 	}
 }
@@ -795,7 +796,8 @@ func (p PersistedIdentityTiers) SharedTier(other PersistedIdentityTiers) (string
 	if p.GUID != "" {
 		return "", false
 	}
-	if p.ReleaseName != "" && other.ReleaseName != "" && p.ReleaseName == other.ReleaseName {
+	if p.ReleaseName != "" && other.ReleaseName != "" &&
+		releaseidentity.CanonicalName(p.ReleaseName) == releaseidentity.CanonicalName(other.ReleaseName) {
 		if releaseSizesAgree(p.ReleaseSize, other.ReleaseSize) {
 			return "release_name", true
 		}
@@ -810,21 +812,7 @@ func (p PersistedIdentityTiers) SharedTier(other PersistedIdentityTiers) (string
 // size on either side is neutral: the names already agree, and refusing the
 // match would turn a renumbered release into a dead pin.
 func releaseSizesAgree(a, b int64) bool {
-	if a <= 0 || b <= 0 {
-		return true
-	}
-	if a == b {
-		return true
-	}
-	diff := a - b
-	if diff < 0 {
-		diff = -diff
-	}
-	largest := a
-	if b > largest {
-		largest = b
-	}
-	return float64(diff)/float64(largest) <= persistedNameSizeDrift
+	return releaseidentity.SizesAgree(a, b)
 }
 
 // PersistedIdentitiesMatch reports whether two persisted candidate identities
@@ -863,17 +851,13 @@ func PersistedIdentitiesMatch(a, b PersistedIdentityTiers) (string, bool) {
 	if a.GUID != "" && b.GUID != "" {
 		return "guid", true
 	}
-	if a.ReleaseName != "" && b.ReleaseName != "" && a.ReleaseName == b.ReleaseName &&
+	if a.ReleaseName != "" && b.ReleaseName != "" &&
+		releaseidentity.CanonicalName(a.ReleaseName) == releaseidentity.CanonicalName(b.ReleaseName) &&
 		releaseSizesAgree(a.ReleaseSize, b.ReleaseSize) {
 		return "release_name", true
 	}
 	return "", false
 }
-
-// persistedNameSizeDrift is the tolerated relative size difference on the name
-// tier, matching the ≤10% width the provider classifiers already use so a
-// rounded display size does not miss a renumbered release.
-const persistedNameSizeDrift = 0.10
 
 // PersistedIdentityMatch reports why a persisted identity did or did not match a
 // candidate, so a refusal can log identity presence instead of a bare miss.
@@ -932,13 +916,13 @@ func PersistedDedupKey(videoHash, guid, releaseName string, releaseSize int64) s
 	if g := strings.TrimSpace(guid); g != "" {
 		return "guid:" + g
 	}
-	releaseKey := strings.TrimSpace(releaseName)
+	releaseKey := releaseidentity.CanonicalName(releaseName)
 	if releaseKey == "" {
 		return ""
 	}
 	sizeKey := "0"
-	if releaseSize > 0 {
-		sizeKey = strconv.FormatInt(releaseSize, 10)
+	if size := releaseidentity.SizeBucket(releaseSize); size > 0 {
+		sizeKey = strconv.FormatInt(size, 10)
 	}
 	return releaseKey + "\x00" + sizeKey
 }
@@ -2309,28 +2293,10 @@ func (r *Resolver) normalizeSeriesProviderID(ctx context.Context, mediaID, baseU
 	return imdbID + ":" + strings.Join(parts[2:], ":"), nil
 }
 
-// prowlarrCleanPattern reduces a release name to a comparable identity:
-// lowercase, extension stripped, all non-alphanumerics removed. Two postings
-// of the same scene release normalize to the same key even when one uses dots
-// and the other spaces.
-var prowlarrCleanPattern = regexp.MustCompile(`[^a-z0-9]+`)
-
-// releaseNameKey reduces a release or provider filename to a comparable
-// identity: lowercase, extension stripped, all non-alphanumerics removed. Two
-// postings of the same scene release normalize to the same key even when one
-// uses dots and the other spaces.
+// releaseNameKey delegates to the one canonical release-name normalizer so
+// resolver, AltMount, Prowlarr, and persistence cannot drift.
 func releaseNameKey(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return ""
-	}
-	if idx := strings.IndexAny(value, "?#"); idx != -1 {
-		value = value[:idx]
-	}
-	for _, ext := range []string{".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm"} {
-		value = strings.TrimSuffix(value, ext)
-	}
-	return prowlarrCleanPattern.ReplaceAllString(value, "")
+	return releaseidentity.CanonicalName(value)
 }
 
 // firstReleaseLine returns the first line of a provider display field.

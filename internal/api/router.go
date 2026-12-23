@@ -1977,6 +1977,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// (failed_at). The same delivered-grace rule as
 			// scanner.MarkVirtualCandidateFailed applies.
 			if streamHandler != nil {
+				if deps.VirtualLibraryService != nil {
+					streamHandler.VirtualReleaseCompletedRecorder = deps.VirtualLibraryService.RecordReleaseCompleted
+				}
 				streamHandler.VirtualCandidateFailMarker = scanner.NewFileRepository(deps.DB).MarkVirtualCandidateFailed
 				// The recovered marker clears a known-bad stamp after the candidate
 				// actually delivered media bytes. Fenced on the delivered candidate
@@ -2136,7 +2139,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 						return probeFile, relayErr
 					}
 					defer release()
-					return scanner.ProbeVirtualSource(
+					probed, probeErr := scanner.ProbeVirtualSource(
 						probeCtx,
 						ffprobePath,
 						deps.Config.Playback.FFmpegPath,
@@ -2146,6 +2149,14 @@ func newChiRouter(deps Dependencies) chi.Router {
 							return playback.DVRPUStrippable(dvCtx, deps.Config.Playback.FFmpegPath, input)
 						},
 					)
+					// A successful ffprobe through any Stremio manifest proves
+					// the release is streamable. Record it indefinitely so Vio
+					// never re-probes, re-hashes, or re-queues it later.
+					if probeErr == nil && probed != nil && deps.VirtualLibraryService != nil && probeFile != nil &&
+						strings.TrimSpace(probeFile.ProviderReleaseName) != "" {
+						deps.VirtualLibraryService.RecordReleaseCompleted(probeCtx, probeFile.ProviderReleaseName, probeFile.ProviderReleaseSize, "probe")
+					}
+					return probed, probeErr
 				})
 			}
 			playbackHandler.VirtualPlaybackSourceProberWithHeaders = virtualSourceProberWithHeaders
@@ -2176,14 +2187,14 @@ func newChiRouter(deps Dependencies) chi.Router {
 				sh.DownloadProgress = deps.PlaybackRealtimeHub
 			}
 			sh.VirtualReleaseCacheStatus = func(ctx context.Context, virtualURI string, ownerInstallationID int) (bool, bool) {
-				if deps.FileRepo == nil || svc.Monitor == nil {
+				if deps.FileRepo == nil {
 					return false, false
 				}
 				file, err := deps.FileRepo.GetByPath(ctx, virtualURI)
 				if err != nil || file == nil || strings.TrimSpace(file.ProviderReleaseName) == "" {
 					return false, false
 				}
-				return svc.Monitor.ReleaseCached(file.ProviderReleaseName)
+				return svc.ReleaseCached(file.ProviderReleaseName, file.ProviderReleaseSize)
 			}
 			sh.VirtualReleaseCacheFiller = handlers.VirtualReleaseCacheFillFunc(func(ctx context.Context, virtualURI string, ownerInstallationID int, report func(playback.DownloadProgressPayload)) error {
 				if deps.FileRepo == nil || svc.Monitor == nil {
@@ -2205,7 +2216,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 				}
 				// The provider only fills a release it does not already hold;
 				// an unconfigured AltMount (known=false) has nothing to fill.
-				if cached, known := svc.Monitor.ReleaseCached(releaseName); !known || cached {
+				// Vio's provider-agnostic registry answers completed for any
+				// manifest first, so a completed release is never re-queued.
+				if svc.ReleaseStateCompleted(releaseName, file.ProviderReleaseSize) {
+					return nil
+				}
+				if cached, known := svc.ReleaseCached(releaseName, file.ProviderReleaseSize); !known || cached {
 					return nil
 				}
 				// Serving the addon URL is the fill: force a fresh provider
@@ -2232,8 +2248,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// failure retries that release before the cross-release walk.
 			playbackHandler.VirtualReleaseCacheStatus = sh.VirtualReleaseCacheStatus
 			// Install the completion observer last so the waiter registry is
-			// already wired when the first confirmation can arrive.
-			svc.Monitor.SetReleaseConfirmedObserver(sh.HandleVirtualReleaseConfirmed)
+			// already wired when the first confirmation can arrive. Record the
+			// completion in Vio's provider-agnostic registry before handing off.
+			svc.Monitor.SetReleaseConfirmedObserver(func(releaseKey string) {
+				svc.RecordReleaseCompleted(context.Background(), releaseKey, 0, "altmount")
+				sh.HandleVirtualReleaseConfirmed(releaseKey)
+			})
 		}
 		playbackHandler.StreamTelemetry = deps.StreamTelemetry
 		playbackHandler.ItemAccess = itemRepo
@@ -2654,6 +2674,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		// persisted version list, so the check publishes the same
 		// versions_updated catalog event as the Refresh List executor.
 		catalogResourceHandler.Events = deps.RealtimeHub
+		if deps.VirtualLibraryService != nil {
+			catalogResourceHandler.VirtualReleaseCompleted = deps.VirtualLibraryService.ReleaseStateCompleted
+		}
 		if playbackHandler != nil {
 			// The liveness check adopts a same-release rematch through the same
 			// saver the playback path uses, so a renumbered provider result id

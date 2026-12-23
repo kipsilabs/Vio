@@ -208,6 +208,10 @@ type StreamHandler struct {
 	// rotated in place to a sibling is never stamped by a late failure of the
 	// candidate the session actually served.
 	VirtualCandidateFailMarker func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
+	// VirtualReleaseCompletedRecorder records a delivered release as
+	// completed/streamable in Vio's provider-agnostic release registry. It is
+	// invoked after media bytes are delivered, for any Stremio manifest.
+	VirtualReleaseCompletedRecorder func(ctx context.Context, releaseName string, size int64, source string)
 	// VirtualCandidateRecoveredMarker clears a known-bad stamp after the
 	// candidate actually delivered media bytes to a client — the only evidence
 	// that forgives a transport failure. The callback is fenced on the
@@ -3831,6 +3835,9 @@ func (h *StreamHandler) markVirtualCandidateFailed(ctx context.Context, file *mo
 func (h *StreamHandler) clearVirtualCandidateRecovered(ctx context.Context, file *models.MediaFile, deliveredFilePath string, observedFailedAt *time.Time) {
 	if h == nil || file == nil || strings.TrimSpace(deliveredFilePath) == "" {
 		return
+	}
+	if h.VirtualReleaseCompletedRecorder != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+		h.VirtualReleaseCompletedRecorder(ctx, file.ProviderReleaseName, file.ProviderReleaseSize, "playback")
 	}
 	if h.VirtualCandidateRecoveredMarker == nil {
 		return

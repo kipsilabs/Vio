@@ -706,67 +706,13 @@ func (s *Service) ResolveDetailed(
 	identityRematched := false
 	var rematchReport resolver.PersistedIdentityMatch
 	if effectiveResultID != "" {
-		if identity, ok := persistedCandidateIdentityFromContext(ctx); ok {
-			requestedPresent := candidateIDPresent(candidates, effectiveResultID)
-			requestedIdentityMatches := false
-			if requestedPresent {
-				for _, c := range candidates {
-					if stream.CandidateVariantID(c) != effectiveResultID {
-						continue
-					}
-					_, requestedIdentityMatches = resolver.CandidateMatchesPersistedIdentity(
-						c, identity.VideoHash, identity.GUID, identity.ReleaseName, identity.ReleaseSize,
-					)
-					break
-				}
-			}
-			if !requestedPresent || !requestedIdentityMatches {
-				_, requestedExcludedEarly := excluded[requestedResultID]
-				_, keeperExcludedEarly := excluded[effectiveResultID]
-				if !requestedExcludedEarly && !keeperExcludedEarly {
-					matched, found, report := resolver.MatchCandidateByPersistedIdentityReport(
-						candidates, identity.VideoHash, identity.GUID, identity.ReleaseName, identity.ReleaseSize,
-					)
-					rematchReport = report
-					if found {
-						if matchedID := stream.CandidateVariantID(matched); matchedID != "" && matchedID != effectiveResultID {
-							effectiveResultID = matchedID
-							if pinnedRelease {
-								// The matched candidate is the same release as the
-								// session's binding, now listed under a new id. Keep
-								// the preferred id in step with it and re-mark the
-								// session release resolvable: otherwise the
-								// dead-session guard below sees only the old id and
-								// rejects a valid rematch. Substitution stays
-								// disabled — this binds to the session's own
-								// release, not to a sibling.
-								effectivePreferredID = matchedID
-								sessionReleaseResolvable = true
-								sessionCandidatePresent = true
-							}
-							identityRematched = true
-						}
-					} else if requestedPresent && !requestedIdentityMatches {
-						// The result id still exists but now names a different
-						// release, and no listed candidate carries the row's
-						// identity. Never serve the foreign release under the
-						// row's name: a pinned selection refuses below, an auto
-						// selection clears the stale pin and may rank another
-						// live candidate.
-						if pinnedRelease && !allowSubstitution {
-							if persistedCandidateTrustFromContext(ctx) {
-								return ResolvedVirtualStream{}, fmt.Errorf("trusted persisted virtual candidate %q now names a different release and rotation was not requested: %w", effectiveResultID, ErrPersistedCandidateTrusted)
-							}
-							return ResolvedVirtualStream{}, fmt.Errorf("session-bound virtual candidate %q now names a different release and candidate rotation was not requested: %w", effectiveResultID, ErrSessionBoundCandidateAbsent)
-						}
-						effectiveResultID = ""
-						if pinnedRelease {
-							sessionReleaseResolvable = false
-							sessionCandidatePresent = false
-						}
-					}
-				}
-			}
+		effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent,
+			identityRematched, rematchReport, err = s.rematchPersistedCandidate(
+			ctx, candidates, excluded, requestedResultID, effectiveResultID, effectivePreferredID,
+			pinnedRelease, allowSubstitution, sessionReleaseResolvable, sessionCandidatePresent,
+		)
+		if err != nil {
+			return ResolvedVirtualStream{}, err
 		}
 	}
 
@@ -1154,4 +1100,87 @@ func orderCandidates(candidates []stream.StreamCandidate, preferredID string) []
 		}
 	}
 	return out
+}
+
+// rematchPersistedCandidate re-identifies a pinned result id against a fresh
+// listing when the provider renumbered ids or reused a stale id for a different
+// release. It returns the effective ids and session binding flags, whether a
+// same-release rematch happened, and the identity report for logging. An error
+// is returned only when a pinned selection would otherwise swap to a foreign
+// release without rotation being requested.
+func (s *Service) rematchPersistedCandidate(
+	ctx context.Context,
+	candidates []stream.StreamCandidate,
+	excluded map[string]struct{},
+	requestedResultID, effectiveResultID, effectivePreferredID string,
+	pinnedRelease, allowSubstitution, sessionReleaseResolvable, sessionCandidatePresent bool,
+) (string, string, bool, bool, bool, resolver.PersistedIdentityMatch, error) {
+	var rematchReport resolver.PersistedIdentityMatch
+	identityRematched := false
+	identity, ok := persistedCandidateIdentityFromContext(ctx)
+	if !ok {
+		return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
+	}
+	requestedPresent := candidateIDPresent(candidates, effectiveResultID)
+	requestedIdentityMatches := false
+	if requestedPresent {
+		for _, c := range candidates {
+			if stream.CandidateVariantID(c) != effectiveResultID {
+				continue
+			}
+			_, requestedIdentityMatches = resolver.CandidateMatchesPersistedIdentity(
+				c, identity.VideoHash, identity.GUID, identity.ReleaseName, identity.ReleaseSize,
+			)
+			break
+		}
+	}
+	if requestedPresent && requestedIdentityMatches {
+		return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
+	}
+	_, requestedExcludedEarly := excluded[requestedResultID]
+	_, keeperExcludedEarly := excluded[effectiveResultID]
+	if requestedExcludedEarly || keeperExcludedEarly {
+		return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
+	}
+	matched, found, report := resolver.MatchCandidateByPersistedIdentityReport(
+		candidates, identity.VideoHash, identity.GUID, identity.ReleaseName, identity.ReleaseSize,
+	)
+	rematchReport = report
+	if found {
+		if matchedID := stream.CandidateVariantID(matched); matchedID != "" && matchedID != effectiveResultID {
+			effectiveResultID = matchedID
+			if pinnedRelease {
+				// The matched candidate is the same release as the session's
+				// binding, now listed under a new id. Keep the preferred id in
+				// step with it and re-mark the session release resolvable:
+				// otherwise the dead-session guard below sees only the old id
+				// and rejects a valid rematch. Substitution stays disabled —
+				// this binds to the session's own release, not to a sibling.
+				effectivePreferredID = matchedID
+				sessionReleaseResolvable = true
+				sessionCandidatePresent = true
+			}
+			identityRematched = true
+		}
+		return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
+	}
+	if !requestedPresent || requestedIdentityMatches {
+		return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
+	}
+	// The result id still exists but now names a different release, and no
+	// listed candidate carries the row's identity. Never serve the foreign
+	// release under the row's name: a pinned selection refuses below, an auto
+	// selection clears the stale pin and may rank another live candidate.
+	if pinnedRelease && !allowSubstitution {
+		if persistedCandidateTrustFromContext(ctx) {
+			return "", "", false, false, false, rematchReport, fmt.Errorf("trusted persisted virtual candidate %q now names a different release and rotation was not requested: %w", effectiveResultID, ErrPersistedCandidateTrusted)
+		}
+		return "", "", false, false, false, rematchReport, fmt.Errorf("session-bound virtual candidate %q now names a different release and candidate rotation was not requested: %w", effectiveResultID, ErrSessionBoundCandidateAbsent)
+	}
+	effectiveResultID = ""
+	if pinnedRelease {
+		sessionReleaseResolvable = false
+		sessionCandidatePresent = false
+	}
+	return effectiveResultID, effectivePreferredID, sessionReleaseResolvable, sessionCandidatePresent, identityRematched, rematchReport, nil
 }
