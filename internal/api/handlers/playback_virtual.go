@@ -3675,12 +3675,17 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			// the trusted flag so a delisted same-identity candidate is not
 			// reported absent (which would let a pinned caller rotate to a
 			// sibling under the viewer's selection). Only the row's own
-			// release is annotated, and only for a pinned resolve (a session
-			// binding or an explicit pick): an auto selection must not inherit
-			// a trust that would suppress its fallback.
+			// release is annotated. An auto selection gets the identity (so a
+			// result id that now names a different release is re-matched to the
+			// row's own release) but not the trust flag: it must keep its
+			// ordinary fallback when the release truly is gone.
 			candidateCtx := attemptCtx
-			if sameVirtualReleaseIdentity(file.FilePath, cand.URI) && (options.sessionBound || explicitSelection) {
-				candidateCtx = virtualResolveContextWithPersistedTrust(attemptCtx, file, time.Now(), h.virtualCandidateTrustWindow(), h.storedVirtualURLAllowInsecure(file, oid))
+			if sameVirtualReleaseIdentity(file.FilePath, cand.URI) {
+				if options.sessionBound || explicitSelection {
+					candidateCtx = virtualResolveContextWithPersistedTrust(attemptCtx, file, time.Now(), h.virtualCandidateTrustWindow(), h.storedVirtualURLAllowInsecure(file, oid))
+				} else {
+					candidateCtx = virtualResolveContextWithPersistedIdentity(attemptCtx, file)
+				}
 			}
 			res, err := h.VirtualMediaDetailedResolver.ResolveVirtualMediaDetailed(
 				candidateCtx, cand.URI, oid, userID, profileID, candidateProviderRelist, excludedCandidateIDs, preferredCandidateID,
@@ -3941,6 +3946,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		probeAllowed := h.virtualCandidateProbeAffordable(attemptCtx, cand.URI, oid, i == 0 && !options.startPathProbe)
 		substituteNeedsVerification := false
 		if !probeAllowed && (options.startPathProbe || !sameVirtualReleaseIdentity(file.FilePath, cand.URI)) &&
+			!h.virtualReleaseSignalKnown(attemptCtx, cand.URI, oid) &&
 			h.virtualSubstituteVerificationRequired(attemptCtx, cand.URI, oid) {
 			substituteNeedsVerification = true
 			probeAllowed = true
@@ -8170,6 +8176,20 @@ func (h *PlaybackHandler) virtualCandidateProbeAffordable(ctx context.Context, v
 	return !known
 }
 
+// virtualReleaseSignalKnown reports whether the provider's completion signal
+// is wired and knows this candidate's release state. When true, speculative
+// start-path siblings must not be probed through the provider's play endpoint:
+// opening an AltMount Stremio link queues the NZB, so one probe per alternate
+// turned a plain Play into a burst of imports. The selected release is still
+// probed; siblings are planned from the listing until one is committed.
+func (h *PlaybackHandler) virtualReleaseSignalKnown(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	_, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known
+}
+
 // virtualSubstituteVerificationRequired reports whether a candidate that would
 // replace the requested release still needs a probe before a start can commit to
 // it. A release the provider reports as completed is already held locally, so the
@@ -8851,12 +8871,13 @@ func (h *PlaybackHandler) resolveVirtualCandidateSource(
 		return &resolved, nil
 	}
 	selected := sameVirtualReleaseIdentity(file.FilePath, candidate.URI)
-	if !h.virtualCandidateProbeAffordable(ctx, candidate.URI, ownerID, selected) &&
-		!h.virtualSubstituteVerificationRequired(ctx, candidate.URI, ownerID) {
-		// The substitute is not the selected release and the provider reports
-		// it already completed: its bytes are local, so plan it from the
-		// listing. Any other substitute falls through to the probe below; a
-		// dead release must not be committed on a declaration alone.
+	if !h.virtualCandidateProbeAffordable(ctx, candidate.URI, ownerID, selected) {
+		// A completion signal is wired and this candidate is not the selected
+		// release. Do not open the provider's mutating play URL for a
+		// speculative sibling: serving that URL is what mints an NZB queue item
+		// on AltMount, and one start walking siblings queued a release per hop.
+		// The listing's declared metadata is enough to plan it; the post-commit
+		// probe collects the inventory for the candidate actually chosen.
 		mergeVirtualCandidateTracks(resolved.File, candidate)
 		return &resolved, nil
 	}

@@ -957,6 +957,25 @@ func MatchCandidateByPersistedIdentity(candidates []StreamCandidate, videoHash, 
 	return matched, ok
 }
 
+// CandidateMatchesPersistedIdentity reports whether one listed candidate shares
+// a durable identity tier with the persisted row. It is the per-candidate form
+// of MatchCandidateByPersistedIdentity, used to verify that a result id still
+// names the row's release: providers renumber per-listing result ids, so a
+// surviving id can now point at a different release.
+func CandidateMatchesPersistedIdentity(candidate StreamCandidate, videoHash, guid, releaseName string, releaseSize int64) (string, bool) {
+	identity := NewPersistedIdentityTiers(videoHash, guid, releaseName, releaseSize)
+	if len(identity.emptyTiers()) == 3 {
+		return "", false
+	}
+	candidateTiers := NewPersistedIdentityTiers(
+		stream.CandidateVideoHash(candidate),
+		candidate.SourceGUID,
+		candidateDedupName(candidate),
+		stream.CandidateDeclaredSize(candidate),
+	)
+	return identity.SharedTier(candidateTiers)
+}
+
 // MatchCandidateByPersistedIdentityReport is MatchCandidateByPersistedIdentity
 // plus the report that distinguishes "the row carries no identity" from "the
 // row's identity disagreed with every listed candidate". Callers that log a

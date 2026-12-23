@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,6 +83,60 @@ func TestVirtualSubstituteProbePolicy(t *testing.T) {
 	}
 	if !h.virtualSubstituteVerificationRequired(ctx, unknown, 5) {
 		t.Fatal("an unknown release state must fail closed and require verification")
+	}
+}
+
+// A start-path walk with the provider's completion signal wired must not open
+// the provider's play endpoint for an alternate. Opening an AltMount Stremio
+// link queues an NZB, so probing each alternate turned one plain Play into a
+// stream of completed imports. The walk plans that alternate from the
+// listing's declared metadata; only the committed candidate opens the URL.
+func TestVirtualAlternateWalkSkipsMutatingProbeWithCompletionSignal(t *testing.T) {
+	uri := "virtual://movie/tt-walk-no-mutating-probe?result=cand-1"
+	key := virtualProbeFailureKey(uri, 5)
+	virtualProbeFailures.clear(key)
+	t.Cleanup(func() { virtualProbeFailures.clear(key) })
+
+	stored := &models.MediaFile{
+		ID: 434, ContentID: "movie-walk-no-mutating-probe", FilePath: uri,
+		Container: "virtual", VirtualOwnerInstallationID: 5,
+	}
+	lister := VirtualPlaybackStreamListerFunc(func(context.Context, string, int, string, int) ([]VirtualPlaybackStream, error) {
+		return []VirtualPlaybackStream{{
+			ID: "cand-1", URI: uri, OwnerInstallationID: 5,
+			Resolution: "1080p", CodecVideo: "h264", CodecAudio: "aac", Container: "mkv",
+		}}, nil
+	})
+	var probes atomic.Int32
+	h := virtualProbeGateCandidateHandler(stored, lister,
+		func(_ context.Context, _ string, f *models.MediaFile) (*models.MediaFile, error) {
+			probes.Add(1)
+			return f, nil
+		},
+		func(context.Context, models.VirtualFilePersistArgs) (int64, error) { return 1, nil })
+	h.VirtualReleaseCacheStatus = func(context.Context, string, int) (bool, bool) { return false, true }
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/start", nil)
+	ctx, cancel := context.WithTimeout(req.Context(), virtualStartVersionFallbackCandidateBudget)
+	defer cancel()
+	req = req.WithContext(ctx)
+	resolved, err := h.resolveVirtualPlaybackSource(req, stored, "profile-1", true, nil, "", "", 0, false,
+		virtualResolveOptionsV3{
+			startPathProbe:      true,
+			bypassProviderFloor: true,
+			listingBudget:       virtualStartVersionFallbackListingBudget,
+		})
+	if err != nil {
+		t.Fatalf("alternate resolve: %v", err)
+	}
+	if got := probes.Load(); got != 0 {
+		t.Fatalf("provider play probes = %d, want 0 for a speculative alternate with a completion signal", got)
+	}
+	if resolved.ProbeSucceeded {
+		t.Fatalf("resolved.ProbeSucceeded = true, want declared metadata with no probe")
+	}
+	if resolved.Provenance != ProbeProvenanceDeclared {
+		t.Fatalf("provenance = %q, want %q", resolved.Provenance, ProbeProvenanceDeclared)
 	}
 }
 
