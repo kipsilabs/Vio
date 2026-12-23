@@ -2554,11 +2554,9 @@ func main() {
 				audiobookEnricher.SetFFmpegPath(scanner.FFmpegPathFromFFprobe(scanner.FFprobePathFromFFmpeg(cfg.Playback.FFmpegPath)))
 			}
 			if ebookEnricher != nil {
-				ebookEnricher.SetImageCacher(imageCacher)
 				ebookEnricher.SetImageCacheJobEnqueuer(imageCacheJobs)
 			}
 			if mangaEnricher != nil {
-				mangaEnricher.SetImageCacher(imageCacher)
 				mangaEnricher.SetImageCacheJobEnqueuer(imageCacheJobs)
 			}
 		}
