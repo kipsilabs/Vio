@@ -15,10 +15,17 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/procgroup"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 const directorySyncUnsupportedGOOS = "windows"
+
+// prepareFileNice is the nice value of a download's FFmpeg. Its encoder uses
+// every core, and at normal priority it more than doubled how long a live
+// software transcode took to start. Library analysis runs at 19, so a download
+// somebody asked for still goes ahead of that.
+const prepareFileNice = 10
 
 // PrepareTarget describes the concrete encode target for a prepared download
 // artifact (remux or transcode-to-file).
@@ -419,7 +426,13 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 		cmd.WaitDelay = 3 * time.Second
 
 		logs.event("ffmpeg process starting", "")
-		err := cmd.Run()
+		err := cmd.Start()
+		if err == nil {
+			if niceErr := procgroup.Renice(cmd, prepareFileNice); niceErr != nil {
+				slog.DebugContext(ctx, "prepared encode keeps normal priority", "component", "playback", "error", niceErr)
+			}
+			err = cmd.Wait()
+		}
 		logs.flush()
 		if err != nil {
 			_ = os.Remove(partPath)

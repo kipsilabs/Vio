@@ -1386,7 +1386,10 @@ func TestTranscodeThrottlerUsesProducedHeadForGap(t *testing.T) {
 		t.Fatalf("writes = %q, want p", writer.writes)
 	}
 
-	writeManifestRange(t, tempDir, 225, 254, ".ts")
+	// A held FFmpeg waits until the lead falls a tenth below the threshold:
+	// 251 is 26 segments ahead (52s), just under 54s for a 60s limit.
+	writeSegmentFile(t, tempDir, segmentFilename(251, session.opts), []byte("x"), now)
+	writeManifestRange(t, tempDir, 225, 251, ".ts")
 	throttler.CheckOnce()
 	if throttler.paused {
 		t.Fatal("expected throttler to resume")
