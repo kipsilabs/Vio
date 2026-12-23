@@ -441,6 +441,10 @@ func (s *Store) Load(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	return s.loadStoredEvidence(ctx)
+}
+
+func (s *Store) loadStoredEvidence(ctx context.Context) error {
 	evidenceRows, err := s.pool.Query(ctx, `
 		SELECT canonical_name, size_bucket, variant, payload
 		FROM virtual_release_evidence`)
