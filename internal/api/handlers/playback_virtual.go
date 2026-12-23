@@ -3407,6 +3407,9 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	if (forceRelist && !options.sessionBound) || options.rotateCandidates || bypassProviderFloor {
 		attemptCtx = virtuallibrary.WithProviderOutageRelist(attemptCtx)
 	}
+	if rotateCandidates {
+		attemptCtx = withFreshVirtualPlayProbeBudget(attemptCtx)
+	}
 	attemptCtx = withVirtualCandidateRotationV3(attemptCtx, rotateCandidates)
 	attemptCtx = withVirtualSessionBindingV3(attemptCtx, options.sessionBound)
 	// An auto-picked quality profile that matches no candidate degrades to the
@@ -4670,13 +4673,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 						"probed_bytes", result.File.ProbedFormatSize, "declared_bytes", result.File.FileSize,
 						"reason", "unverified_foreign_plan")
 					h.unpinVirtualSticky(stickyKey, candidate.URI)
-					// Only a positively proven foreign file (duration or track-layout
-					// contradiction) may erase existing probe evidence. A size gap that
-					// is merely unverified is not proof the old inventory is wrong, and
-					// dropping it here forced repeated re-list/re-probe cycles.
-					if evidenceVerdict == scanner.VirtualServedEvidenceMismatch {
-						h.invalidateVirtualProbeInventory(r.Context(), file)
-					}
+					h.invalidateVirtualProbeInventory(r.Context(), file)
 					// Record the served-vs-declared byte verdict on the row the
 					// viewer picked. The versions check reads this marker, so
 					// the version list can say "source mismatch" instead of a
@@ -6802,10 +6799,10 @@ func (h *PlaybackHandler) virtualProbeEvidenceArgs(ctx context.Context, catalogF
 			"component", "api", "file_id", catalogFile.ID, "candidate_uri", resolvedPath,
 			"row_path", catalogFile.FilePath, "reason", "unverified_foreign_evidence")
 		h.publishRefusedProbeInventory(ctx, catalogFile.ID, resolvedPath, probed)
-		// Do not erase the row's existing evidence here: an unverified size gap is
-		// not proof that the previously measured inventory is foreign. Positive
-		// contradictions invalidate at their callers; unverified bytes stay out
-		// of the catalog without destroying good prior evidence.
+		// An earlier build could have written these foreign bytes' inventory
+		// onto this row. Drop that evidence so the next start re-probes instead
+		// of presenting the other release's tracks as this one's.
+		h.invalidateVirtualProbeInventory(ctx, catalogFile)
 		return models.VirtualFilePersistArgs{}, 0, false
 	}
 	if siblingOwner != nil {
@@ -8203,6 +8200,18 @@ func withVirtualPlayProbeBudget(ctx context.Context) context.Context {
 	return context.WithValue(ctx, virtualPlayProbeBudgetKey{}, &virtualPlayProbeBudget{})
 }
 
+// withFreshVirtualPlayProbeBudget grants a new one-probe budget for a deliberate
+// rotation after the selected source was rejected (decode/transport failure).
+// Ordinary fallback walks keep the original request budget, so one Play cannot
+// probe or queue a burst of speculative releases; an explicit rotation must be
+// allowed to validate its replacement before commit.
+func withFreshVirtualPlayProbeBudget(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, virtualPlayProbeBudgetKey{}, &virtualPlayProbeBudget{})
+}
+
 func virtualPlayProbeBudgetUsed(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -8673,6 +8682,7 @@ func (h *PlaybackHandler) fallbackResolveStaleVirtualSource(
 						"component", "api", "file_id", file.ID, "substitute_file_id", ownerRow.ID,
 						"candidate", stream.URI, "resolved", resolved.URI,
 						"reason", "unverified_foreign_owner")
+					h.invalidateVirtualProbeInventory(ctx, file)
 					continue
 				}
 				// A substitute whose path is already owned by another row of
