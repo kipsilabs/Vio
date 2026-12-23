@@ -1596,3 +1596,35 @@ func TestPrepareSubtitleFilterInputLinksDecodedNonUTF8Path(t *testing.T) {
 		t.Fatalf("subtitle filter alias target = %q, want %q", target, rawInput)
 	}
 }
+
+// overlay_cuda draws on its main input in place, so a fitted PGS graph must
+// convert the split main picture to yuv420p before the overlay. Otherwise
+// FFmpeg copies the still-shared frame and can emit the padded GPU surface
+// height (1088 rows for 1080), squeezing the picture with a green strip.
+func TestCUDABitmapSubtitleGraphDrawsOnOwnPicture(t *testing.T) {
+	opts := TranscodeOpts{
+		SubtitleBurnIn: true, SubtitleTrackIndex: 0, SubtitleCodec: "hdmv_pgs_subtitle",
+		TargetCodecVideo: "h264", TargetResolution: "1080p",
+		SourceVideoCodec: "hevc", SourceVideoProfile: "Main 10", SourceVideoBitDepth: 10,
+		ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+		ToneMapFilter:     tonemap.HardwareFilterCUDA,
+		bitmapFitResolved: true, bitmapFit: true,
+	}
+	graph := cudaToneMappedBitmapSubtitleGraph(opts, "[0:s:0]")
+	for _, want := range []string{
+		"scale_cuda=w=-2:h=1080:format=nv12,split=3[bsmain][bsref1][bsref2];",
+		"[bsmain]scale_cuda=format=yuv420p:passthrough=0[bsdraw];[bsdraw][sub]overlay_cuda=eof_action=pass,scale_cuda=format=nv12," + tonemap.HDRMetadataRemovalFilter() + "[vout]",
+	} {
+		if !strings.Contains(graph, want) {
+			t.Fatalf("CUDA tone-map bitmap graph missing %q:\n%s", want, graph)
+		}
+	}
+	if strings.Contains(graph, "[bsmain][sub]overlay_cuda") {
+		t.Fatalf("overlay_cuda draws on the shared split picture:\n%s", graph)
+	}
+
+	vaapi := gpuBitmapSubtitleGraph("scale_vaapi=w=-2:h=1080", "[0:s:0]", vaapiBitmapSubtitleUploadFilter, overlayVAAPIFilter, vaapiNV12Filter, true)
+	if strings.Contains(vaapi, "bsdraw") {
+		t.Fatalf("VAAPI overlay must keep drawing on bsmain directly:\n%s", vaapi)
+	}
+}
