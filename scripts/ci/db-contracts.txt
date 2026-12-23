@@ -1727,6 +1727,9 @@
 # signable at its new URL, a disabled one keeps its key), a proxy's through
 # node_pool_changed, and another API server's through its reconciliation.
 
+# Conditions the shared work queue poller asks for every worker.
+./cmd/silo TestWorkQueueConditionsRunDB
+
 # Transcode node control plane: the core authenticates node calls against the
 # real credential registry (a disabled node keeps its access; a proxy row, a
 # keyless or deleted node is refused), and stores a node's shipped log entries

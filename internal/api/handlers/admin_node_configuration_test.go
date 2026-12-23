@@ -59,7 +59,7 @@ func TestNodeConfigurationReconciliation(t *testing.T) {
 	node := &nodepool.Node{ID: 1, AdminRevision: 1, Type: nodepool.NodeTypeProxy, URL: "http://node.invalid/", Enabled: true}
 	pool.SetNodes([]*nodepool.Node{{ID: 9, URL: "http://stale.invalid", Enabled: true}})
 	s.snapshots <- configurationSnapshot{err: errors.New("synthetic read failure")}
-	h.StartConfigurationReconciliation(ctx)
+	h.StartConfigurationReconciliation(ctx, nil)
 	select {
 	case <-s.reads:
 	case <-time.After(time.Second):

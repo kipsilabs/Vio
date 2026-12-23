@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
 	"github.com/Silo-Server/silo-server/internal/workmetrics"
 
@@ -20,6 +21,7 @@ import (
 
 const (
 	fanoutPollInterval = 15 * time.Second
+	fanoutMaxIdlePoll  = time.Minute
 	fanoutClaimLimit   = 100
 	// fanoutSettleDelay is how old a release event must be before fanout
 	// claims it. The Next Up rule reads which episodes the catalog lists
@@ -131,23 +133,37 @@ func (w *FanoutWorker) Nudge() {
 	}
 }
 
-// Run processes release events until ctx is canceled.
-func (w *FanoutWorker) Run(ctx context.Context) {
-	ticker := time.NewTicker(fanoutPollInterval)
-	defer ticker.Stop()
+// Run processes release events until ctx is canceled. Local events wake it
+// promptly via Nudge and other servers' within fanoutMaxIdlePoll; its own poll
+// backs off while the queue is empty.
+func (w *FanoutWorker) Run(ctx context.Context, queues *workpoll.Poller) {
+	unprocessed := queues.Watch(workpoll.Queue{
+		Name:    "release_events",
+		HasWork: `EXISTS (SELECT 1 FROM release_events WHERE processed_at IS NULL)`,
+		Every:   fanoutMaxIdlePoll,
+	})
+	interval := fanoutPollInterval
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
+		wasNudge := false
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		case <-unprocessed.C:
+			timer.Stop()
 		case <-w.nudge:
+			timer.Stop()
 			// Wait out the settle delay so the nudging events are claimable.
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(w.settle + time.Second):
 			}
+			wasNudge = true
 		}
+		hadWork := false
 		for {
 			processed, err := w.processBatch(ctx)
 			if err != nil {
@@ -159,7 +175,14 @@ func (w *FanoutWorker) Run(ctx context.Context) {
 			if processed == 0 {
 				break
 			}
+			hadWork = true
 		}
+		if hadWork || wasNudge {
+			interval = fanoutPollInterval
+		} else {
+			interval = min(interval*2, unprocessed.Interval)
+		}
+		timer.Reset(interval)
 	}
 }
 

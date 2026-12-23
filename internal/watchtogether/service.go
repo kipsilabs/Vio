@@ -454,7 +454,6 @@ func NewService(
 	go s.runJanitor()
 	if _, shared := repo.(*Repository); shared {
 		go s.runReconciler()
-		go s.runHostExpirySweeper()
 	}
 	return s
 }

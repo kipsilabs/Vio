@@ -236,7 +236,7 @@ func TestVirtualCandidatesRefreshEndToEndCarriesTracksIndexerReleasesAndEvent(t 
 	// --- Run the real production runner path ---
 	runner := adminjob.NewRunner(jobs, nil, nil, nil, nil, nil, nil, nil, nil)
 	runner.SetVirtualRefreshExecutor(executor)
-	runner.Start()
+	runner.Start(nil)
 	t.Cleanup(runner.Stop)
 
 	// Wait until the job is actually running (the provider re-list is in
