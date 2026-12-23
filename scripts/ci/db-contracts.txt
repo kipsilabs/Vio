@@ -765,6 +765,9 @@
 ./internal/requests TestDeleteUnwantedTargetsDatabase
 ./internal/requests TestListDownloadingRequestsOrderDatabase
 ./internal/downloads TestConcurrentArtifactCreatesCannotBypassQuotaDB
+./internal/downloads TestDownloadStartsFinishOnASmallPoolDB
+./internal/downloads TestPreparedMonitorSyncFinishesOnAOneConnectionPoolDB
+./internal/downloads TestQuotaLockHoldersAndWaitersLeaveThePoolFreeDB
 ./internal/downloads TestParkedDownloadIsNotServedOrPreparedFromItsOldFileDB
 ./internal/downloads TestRegistrationRefusesAFileOfAnotherTitleDB
 ./internal/downloads TestDownloadClientAddressesDB
