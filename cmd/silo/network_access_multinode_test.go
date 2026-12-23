@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -181,7 +182,8 @@ func TestNetworkAccessProxyReportsOriginTheAPIStores(t *testing.T) {
 		_ = apiHost.Shutdown(stop)
 	})
 
-	result, err := apiService.InstallBinaryUpload(ctx, buildResidentFixtureBinary(t))
+	fixtureBinary := buildResidentFixtureBinary(t)
+	result, err := apiService.InstallBinaryUpload(ctx, io.NewSectionReader(bytes.NewReader(fixtureBinary), 0, int64(len(fixtureBinary))))
 	if err != nil {
 		t.Fatalf("install fixture: %v", err)
 	}
