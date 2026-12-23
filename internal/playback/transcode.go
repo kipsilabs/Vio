@@ -310,6 +310,7 @@ func VideoSampleEntryForDVCopy(dvProfile int) string {
 const (
 	transcodeCodecH264       = "h264"
 	transcodeCodecHEVC       = "hevc"
+	transcodeCodecH265       = "h265"
 	transcodeCodecAV1        = "av1"
 	transcodeCodecVP9        = "vp9"
 	HWAccelNone              = "none"
@@ -1471,7 +1472,7 @@ func buildFFmpegArgs(opts TranscodeOpts) []string {
 	if isVideoCopy {
 		args = append(args, "-c:v", "copy")
 		videoBitstreamFilter := ""
-		if strings.EqualFold(opts.SourceVideoCodec, transcodeCodecHEVC) || strings.EqualFold(opts.SourceVideoCodec, "h265") {
+		if strings.EqualFold(opts.SourceVideoCodec, transcodeCodecHEVC) || strings.EqualFold(opts.SourceVideoCodec, transcodeCodecH265) {
 			videoBitstreamFilter = "hevc_mp4toannexb"
 		}
 		if opts.VideoBitstreamFilter == DV7ToHDR10BitstreamFilter {
@@ -1920,7 +1921,7 @@ func oneThreadHEVCDecode(opts TranscodeOpts) bool {
 
 func isHEVCSourceCodec(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case transcodeCodecHEVC, "h265", "hvc1", "hev1":
+	case transcodeCodecHEVC, transcodeCodecH265, "hvc1", "hev1":
 		return true
 	default:
 		return false
@@ -7597,7 +7598,7 @@ func decodeErrorLine(line string) bool {
 // videoIdentityTokensV3 are the codec and bitstream identifiers FFmpeg prints
 // when a line names a video stream without the media-type stream-class prefix.
 var videoIdentityTokensV3 = []string{
-	transcodeCodecH264, "avc1", transcodeCodecHEVC, "h265", "hev1", "hvc1", "dvh1",
+	transcodeCodecH264, "avc1", transcodeCodecHEVC, transcodeCodecH265, "hev1", "hvc1", "dvh1",
 	transcodeCodecAV1, transcodeCodecVP9, "vp8", "mpeg2video", "mpeg4", "mpegvideo",
 	"vc1", "prores", "dnxhd", "theora", "h263", "wmv3",
 	"nal unit", "bitstream", "slice_header",
