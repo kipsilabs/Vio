@@ -1628,3 +1628,34 @@ func TestCUDABitmapSubtitleGraphDrawsOnOwnPicture(t *testing.T) {
 		t.Fatalf("VAAPI overlay must keep drawing on bsmain directly:\n%s", vaapi)
 	}
 }
+
+// QSV decodes HEVC through VAAPI on this fork; one host decode thread avoids
+// holding an extra 4K surface per core. H.264 and interlaced/tone-mapped
+// sources keep the existing decode threading.
+func TestQSVHEVCDecodeUsesOneThread(t *testing.T) {
+	base := TranscodeOpts{
+		InputPath: "/media/movie.mkv", OutputDir: "/tmp/out", SessionID: "session-qsv-hevc-threads",
+		SourceVideoCodec: "hevc", SourceVideoBitDepth: 10, SourceVideoProgressive: true,
+		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
+		HWAccel: "qsv", TargetResolution: "1080p",
+	}
+	joined := func(opts TranscodeOpts) string { return strings.Join(buildFFmpegArgs(opts), " ") }
+	if got := joined(base); !strings.Contains(got, "-hwaccel vaapi -hwaccel_output_format vaapi -threads:v:0 1 -noautorotate") {
+		t.Fatalf("QSV HEVC args missing one-thread VAAPI decode: %s", got)
+	}
+	avc := base
+	avc.SourceVideoCodec = "h264"
+	if got := joined(avc); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("QSV H.264 args pinned decode threads: %s", got)
+	}
+	interlaced := base
+	interlaced.SourceVideoProgressive = false
+	if got := joined(interlaced); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("interlaced QSV HEVC args pinned decode threads: %s", got)
+	}
+	burnIn := base
+	burnIn.SubtitleBurnIn, burnIn.SubtitleTrackIndex, burnIn.SubtitleCodec = true, 0, "hdmv_pgs_subtitle"
+	if got := joined(burnIn); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("QSV HEVC burn-in args pinned decode threads: %s", got)
+	}
+}

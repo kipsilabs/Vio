@@ -1846,6 +1846,9 @@ func appendHWAccelArgs(args []string, opts TranscodeOpts) []string {
 		args = append(args, "-filter_hw_device", "va")
 		if !opts.SoftwareVideoDecode {
 			args = append(args, "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi")
+			if oneThreadHEVCDecode(opts) {
+				args = append(args, "-threads:v:0", "1")
+			}
 		}
 		args = append(args, "-noautorotate")
 	case "vaapi":
@@ -1903,6 +1906,25 @@ func appendHWAccelArgs(args []string, opts TranscodeOpts) []string {
 		}
 	}
 	return args
+}
+
+// oneThreadHEVCDecode reports whether a plain HEVC transcode on QSV should
+// decode with one host thread. The GPU does the decoding, so more threads only
+// hold more surfaces: on a UHD 770 and an Arc A310, a 4K stream used about
+// twice the GPU memory and started no sooner.
+func oneThreadHEVCDecode(opts TranscodeOpts) bool {
+	return opts.ToneMapMode == "" && opts.SourceVideoProgressive &&
+		(!opts.SubtitleBurnIn || opts.SubtitleTrackIndex < 0) &&
+		isHEVCSourceCodec(opts.SourceVideoCodec)
+}
+
+func isHEVCSourceCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case transcodeCodecHEVC, "h265", "hvc1", "hev1":
+		return true
+	default:
+		return false
+	}
 }
 
 // videoPreset returns an encoder-compatible preset. CPU encoders use a faster
