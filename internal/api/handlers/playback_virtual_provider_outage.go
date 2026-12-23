@@ -400,6 +400,8 @@ func virtualStartUnresolvedTerminalV3(resolveErr error) playback.DecisionRespons
 		// that version: a fresh start can resolve it again, and the viewer is
 		// never told a different file's fate.
 		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The selected version could not be prepared from its own release. Try again, or choose another version.", true)
+	case errors.Is(resolveErr, virtuallibrary.ErrProviderPending):
+		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The release is still being fetched by the provider.", true)
 	case errors.Is(resolveErr, resolver.ErrProviderUnavailable), errors.Is(resolveErr, context.DeadlineExceeded):
 		// A listing that never answered — the provider request failed/5xx, the
 		// client's wait expired, or the listing stage ran out of budget — is

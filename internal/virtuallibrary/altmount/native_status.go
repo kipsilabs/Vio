@@ -286,13 +286,18 @@ func mergeNativeState(verdicts map[string]NativeReleaseState, key string, state 
 	}
 }
 
+// nativeStateRank gives the authoritative verdicts their precedence: an
+// unstreamable health/queue status always wins, while a completed queue item
+// proves the release is fully imported and is not downgraded by a health check
+// that is merely still running (pending/checking). A pending/processing queue
+// item without a completed status stays not_ready.
 func nativeStateRank(state NativeReleaseState) int {
 	switch state {
 	case NativeUnstreamable:
 		return 3
-	case NativeNotReady:
-		return 2
 	case NativeStreamable:
+		return 2
+	case NativeNotReady:
 		return 1
 	default:
 		return 0
