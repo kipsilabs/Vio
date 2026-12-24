@@ -327,6 +327,13 @@ func (s audioMatchScore) better(other audioMatchScore) bool {
 	return false
 }
 
+// IsMainAudioTrack excludes commentary and audio description from automatic
+// substitutions when the file also offers the main mix.
+func IsMainAudioTrack(track models.AudioTrack) bool {
+	title := strings.ToLower(track.Title + " " + track.EmbeddedTitle)
+	return !IsCommentaryTrack(track) && !strings.Contains(title, "descripti")
+}
+
 // IsCommentaryTrack reports whether the track's title names a commentary track.
 func IsCommentaryTrack(track models.AudioTrack) bool {
 	return strings.Contains(strings.ToLower(track.Title+" "+track.EmbeddedTitle), "comment")

@@ -77,13 +77,13 @@ func TestMergeMarksMovedProfilesStalePostgres(t *testing.T) {
 
 	s := &MetadataService{dbPool: pool}
 	s.SetRecommendationStaler(recs)
-	if err := s.rebindItemToExistingItem(ctx, prefix+"empty-source", prefix+"empty-target", true); err != nil {
+	if err := s.rebindItemToExistingItem(ctx, prefix+"empty-source", prefix+"empty-target"); err != nil {
 		t.Fatal(err)
 	}
 	if got := stale(); len(got) != 0 {
 		t.Fatalf("stale after a merge that moved no user state = %v, want none", got)
 	}
-	if err := s.rebindItemToExistingItem(ctx, prefix+"admin-source", prefix+"admin-target", true); err != nil {
+	if err := s.rebindItemToExistingItem(ctx, prefix+"admin-source", prefix+"admin-target"); err != nil {
 		t.Fatal(err)
 	}
 	if got := stale(); len(got) != 1 || !got["admin-merge"] {

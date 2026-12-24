@@ -556,7 +556,7 @@ func configureOperationalLogging(
 	if err := opsPM.EnsureFuturePartitions(ctx); err != nil {
 		// Non-fatal: a partition hiccup must not crash-loop the server (see the
 		// operational_logs partition incident). Writes fall back to the default
-		// partition and the periodic cleanup retries EnsureFuturePartitions.
+		// partition and KeepAhead retries.
 		slog.WarnContext(ctx, "ensure operational log partitions; continuing in degraded mode", "component", "app", "error", err)
 	}
 
@@ -997,19 +997,11 @@ func main() {
 	// server's, back up the database when migrations are pending, then
 	// migrate (database.MigrateAtStartup, docs/architecture/backups.md).
 	migrationWait := database.MigrationWait()
-	// That backup takes one setting from the environment, SILO_BACKUP_ENABLED,
-	// on every server that migrates (an API server has already refused an
-	// invalid value), so a migration job's other variables can't stop it or
-	// drop that one.
-	backupEnv, backupEnvErr := config.ReadEnvSettings(func(name string) string {
-		if name == config.BackupEnabledEnvVar {
-			return os.Getenv(name)
-		}
-		return ""
-	}, nil)
-	if backupEnvErr != nil {
-		slog.Warn("the backup before migrations uses the stored backup.enabled", "error", backupEnvErr)
-	}
+	// That backup takes two settings from the environment, SILO_BACKUP_ENABLED
+	// and SILO_BACKUP_BEFORE_UPGRADE, on every server that migrates (an API
+	// server has already refused an invalid value), so a migration job's
+	// other variables can't stop it or drop those.
+	backupEnv := readBeforeMigrateEnv(os.Getenv)
 	startupMigrations := database.StartupOptions{
 		Wait:          migrationWait,
 		BeforeMigrate: beforeMigrateBackup(bc, pool, dataCipher, migrationWait, backupEnv),
@@ -3401,15 +3393,20 @@ func main() {
 	activityPM := partman.NewManager(pool, "activity_log", partman.Weekly, 2)
 	if err := activityPM.EnsureFuturePartitions(appCtx); err != nil {
 		// Non-fatal: see the operational_logs partition incident. Writes fall
-		// back to the default partition and periodic cleanup retries.
+		// back to the default partition and KeepAhead retries.
 		slog.Warn("ensure activity log partitions; continuing in degraded mode", "error", err)
 	}
 	policyPM := partman.NewManager(pool, "policy_decisions", partman.Daily, 3)
 	if err := policyPM.EnsureFuturePartitions(appCtx); err != nil {
 		// Non-fatal: decision logs fall back to the default partition and
-		// periodic cleanup retries partition creation.
+		// KeepAhead retries partition creation.
 		slog.Warn("ensure policy decision log partitions; continuing in degraded mode", "error", err)
 	}
+	// The cleanup tasks create these partitions too, but an administrator can
+	// change or remove their schedules.
+	go opsPM.KeepAhead(appCtx, time.Hour)
+	go activityPM.KeepAhead(appCtx, time.Hour)
+	go policyPM.KeepAhead(appCtx, time.Hour)
 	activityWriter, stopActivityLog := configureActivityLogging(pool, logStreamHub)
 	defer stopActivityLog()
 	deps.ActivityLogWriter = activityWriter

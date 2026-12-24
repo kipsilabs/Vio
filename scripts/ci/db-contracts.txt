@@ -1974,3 +1974,8 @@
 ./internal/downloads TestHasQueuedWorkDB
 ./internal/metadata TestImageCacheHasDrainWorkDB
 ./internal/scanner TestHasUnmatchedMixedDB
+./internal/metadata TestSeriesQueueGroupOverrideKeepsTheMatchedShowPostgres
+./internal/catalog TestSemanticCoverageKeepsTitlesWithoutEmbeddingDB
+./internal/catalog TestListedCollectionDeletedBeforeCountStaysHiddenDB
+./internal/sections TestReturningShowsGoesBySeasonArrivalPostgres
+./internal/catalog TestPersonEnrichmentSkipsHeldProviderIDsPostgres

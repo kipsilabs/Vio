@@ -116,12 +116,12 @@ func TestIdentifyMoveMarksTheMovedItemPostgres(t *testing.T) {
 
 	t.Run("merge", func(t *testing.T) {
 		checkIdentifyMoveMarks(t, pool, true, func(from, to, _ string, markIdentity bool) error {
-			return svc.rebindItemOnto(ctx, from, to, true, markIdentity)
+			return svc.rebindItemOnto(ctx, from, to, markIdentity)
 		})
 	})
 	t.Run("rebind by provider IDs", func(t *testing.T) {
 		checkIdentifyMoveMarks(t, pool, true, func(from, to, tmdbID string, markIdentity bool) error {
-			got, err := svc.rebindItemByProviderIDsLocked(ctx, from, map[string]string{"tmdb": tmdbID}, "movie", true, markIdentity)
+			got, err := svc.rebindItemByProviderIDsLocked(ctx, from, map[string]string{"tmdb": tmdbID}, "movie", markIdentity)
 			if err == nil && got != to {
 				return fmt.Errorf("rebound to %q, want %q", got, to)
 			}
