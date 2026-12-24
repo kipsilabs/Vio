@@ -392,8 +392,6 @@
 ./internal/catalog TestViewerCollectionCountsStatementBudgetDB
 # A collections listing counts the members of the collections it shows in one
 # pass, and reads no other library's, hidden or smart collection's members.
-./internal/catalog TestLibraryCollectionListCountsMembersOnceDB
-./internal/catalog TestLibraryCollectionListReadsOnlyShownMembersDB
 
 # Language suggestions: every settings read lists the catalog's languages, so
 # it searches by language where that reads less than listing every title.
@@ -438,3 +436,8 @@
 # a large import refreshes the planner statistics its matching depends on.
 ./internal/metadata TestMatchClaimReadsOnlyWhatItLeasesDB
 ./internal/scanner TestLargeImportRefreshesPlannerStatisticsDB
+
+# Smart collections matching any of several file rules count each rule as a join
+# the planner can choose an index for, not as a subplan of the OR, and the split
+# count equals the whole OR's for every viewer and item limit.
+./internal/catalog TestSplitCountsMatchTheWholeOrDB

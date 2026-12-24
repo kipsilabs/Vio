@@ -282,13 +282,13 @@ describe("the page left behind when someone else takes over", () => {
     }
   });
 
-  it("keeps this tab's profile when another tab switches the browser to another profile", async () => {
-    // Another tab switched the browser to Ben; this tab reloads on its own choice.
+  it("opens Home when a reload finds another profile chosen meanwhile", async () => {
+    // Another tab switched the browser to Ben.
     const ben = ACCOUNTS.laura.profiles[1]!;
-    localStorage.setItem(storage.KEYS.PROFILE_ID, ben.id);
-    localStorage.setItem(storage.KEYS.CURRENT_PROFILE, JSON.stringify(ben));
+    storage.set(storage.KEYS.PROFILE_ID, ben.id);
+    storage.set(storage.KEYS.CURRENT_PROFILE, JSON.stringify(ben));
     await load();
-    expect(page()).toBe(`Search for Ana: ${SEARCH}`);
+    expect(page()).toBe("Home for Ben: /");
   });
 
   it("opens Home for someone else when the session had ended before a reload", async () => {

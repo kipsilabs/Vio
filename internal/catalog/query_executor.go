@@ -164,6 +164,9 @@ func (e *QueryExecutor) buildCountQuery(def QueryDefinition, access AccessFilter
 	if def.Limit != nil && !e.GroupByWork {
 		plan.maxResults = *def.Limit
 	}
+	if plan.countAlternatives, err = e.countAlternativePlans(def, access); err != nil {
+		return "", nil, err
+	}
 	countSQL, countArgs := plan.countSQL()
 	return countSQL, countArgs, nil
 }
@@ -208,6 +211,11 @@ func (e *QueryExecutor) PreviewPage(
 	build, err := e.buildPreviewPagePlan(def, access, limit, offset)
 	if err != nil {
 		return nil, 0, false, err
+	}
+	if includeTotal {
+		if build.countAlternatives, err = e.countAlternativePlans(def, access); err != nil {
+			return nil, 0, false, err
+		}
 	}
 
 	return e.executePreviewPagePlan(ctx, build, includeTotal)
@@ -296,6 +304,9 @@ type previewPagePlan struct {
 	// titleKey is the scope's title sort key, which title order sorts by and
 	// the letter index files items under. It binds no arguments.
 	titleKey string
+	// countAlternatives, when set, are plans that match between them what this
+	// plan matches; countSQL counts their union (see countAlternatives).
+	countAlternatives []previewPagePlan
 }
 
 // countSQL renders a count-only query that returns the total number of rows
@@ -308,6 +319,9 @@ type previewPagePlan struct {
 // Bind cteArgs + args only. Sort-only joins and their args are intentionally
 // excluded because ordering does not affect the filtered row count.
 func (p previewPagePlan) countSQL() (string, []any) {
+	if len(p.countAlternatives) > 0 {
+		return p.alternativesCountSQL()
+	}
 	args := append([]any{}, p.cteArgs...)
 	args = append(args, p.args...)
 	withClause := ""

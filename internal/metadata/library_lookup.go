@@ -92,7 +92,8 @@ func (s *MetadataService) FetchLibraryMetadata(
 		return nil, err
 	}
 	language := s.resolveFolderLanguage(ctx, folderID)
-	providerIDs, err := s.resolveSeriesRefreshProviderIDs(ctx, item, folderID, language, true, false)
+	localCtx := s.localProviderContextForContent(ctx, item.ContentID, folderID)
+	providerIDs, err := s.resolveSeriesRefreshProviderIDs(ctx, item, folderID, language, localCtx, true, false)
 	if err != nil {
 		return nil, err
 	}

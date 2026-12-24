@@ -1616,13 +1616,21 @@ func (r *ItemRepository) UpsertTx(ctx context.Context, tx pgx.Tx, item *models.M
 	return r.upsert(ctx, tx, item)
 }
 
+// UpsertPreservingArtworkTx is UpsertTx for a write that chose no artwork: an
+// existing row keeps every artwork column it holds by then, so artwork another
+// writer stored since this one read the item survives.
+func (r *ItemRepository) UpsertPreservingArtworkTx(ctx context.Context, tx pgx.Tx, item *models.MediaItem) error {
+	_, err := r.writeItem(ctx, tx, item, true, true)
+	return err
+}
+
 // InsertIfAbsent inserts a new media item and leaves an existing row with the
 // same content_id untouched. It reports whether this call inserted the row, so
 // concurrent creators of a deterministic content_id can tell the winner apart
 // without overwriting metadata another writer already stored.
 func (r *ItemRepository) InsertIfAbsent(ctx context.Context, item *models.MediaItem) (bool, error) {
 	if r.searchIndexEvents.disabledByActiveProvider() {
-		return r.writeItem(ctx, r.pool, item, false)
+		return r.writeItem(ctx, r.pool, item, false, false)
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1630,7 +1638,7 @@ func (r *ItemRepository) InsertIfAbsent(ctx context.Context, item *models.MediaI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	inserted, err := r.writeItem(ctx, tx, item, false)
+	inserted, err := r.writeItem(ctx, tx, item, false, false)
 	if err != nil {
 		return false, err
 	}
@@ -1698,7 +1706,7 @@ type itemStatusQuerier interface {
 }
 
 func (r *ItemRepository) upsert(ctx context.Context, execer itemExecer, item *models.MediaItem) error {
-	_, err := r.writeItem(ctx, execer, item, true)
+	_, err := r.writeItem(ctx, execer, item, true, false)
 	return err
 }
 
@@ -1723,10 +1731,11 @@ var itemArtworkAssignments = func() string {
 }()
 
 // writeItem inserts item and, when update is set, overwrites every mutable
-// field an existing row doesn't lock. It reports whether a row was written. An update
-// that leaves the item matched also clears match_ignored_at, since an
-// admin's ignore only means something while the item is unmatched.
-func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update bool) (bool, error) {
+// field an existing row doesn't lock, except its artwork when preserveArtwork
+// is set. It reports whether a row was written. An update that leaves the item
+// matched also clears match_ignored_at, since an admin's ignore only means
+// something while the item is unmatched.
+func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update, preserveArtwork bool) (bool, error) { //nolint:funlen // writes the full catalog item row and artwork/lock guards in one statement
 	if item.ContentID == "" {
 		return false, fmt.Errorf("refusing to write media item with empty content_id")
 	}
@@ -1771,6 +1780,10 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 	conflict := `
 		ON CONFLICT (content_id) DO NOTHING`
 	if update {
+		artwork := itemArtworkAssignments + ","
+		if preserveArtwork {
+			artwork = ""
+		}
 		conflict = `
 		ON CONFLICT (content_id) DO UPDATE SET
 			type = EXCLUDED.type,
@@ -1778,7 +1791,7 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 			imdb_id = EXCLUDED.imdb_id,
 			tmdb_id = EXCLUDED.tmdb_id,
 			tvdb_id = EXCLUDED.tvdb_id,
-			` + itemArtworkAssignments + `,
+			` + artwork + `
 			metadata_s3_path = EXCLUDED.metadata_s3_path,
 			metadata_etag = EXCLUDED.metadata_etag,
 			season_count = EXCLUDED.season_count,

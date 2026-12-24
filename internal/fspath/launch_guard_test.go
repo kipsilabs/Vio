@@ -31,6 +31,7 @@ var launchesOutsideFspath = map[string]string{
 	"internal/nodeinstall/launchd_darwin.go:launchctl":                                       "launchctl on the user's own LaunchAgent",
 	"internal/nodeinstall/ffmpeg_darwin.go:checkSiloFFmpeg":                                  "ffmpeg -filters on the Silo FFmpeg just unpacked, to test it runs",
 	"internal/nodemetrics/nvidia.go:<package scope>":                                         "nvidia-smi",
+	"internal/nodemetrics/nvidia_loop.go:runNVIDIALoop":                                      "nvidia-smi, kept running on WSL",
 	"internal/playback/transcode.go:supportsScaleReference":                                  "FFmpeg scale filter probe on a lavfi test source",
 	"internal/playback/gpudetect.go:runFFmpegProbe":                                          "FFmpeg on lavfi test sources",
 	"internal/playback/gpudetect.go:runNVIDIASMIQuery":                                       "nvidia-smi",

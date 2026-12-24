@@ -4,15 +4,8 @@ import type { components } from "./v2/schema";
 import { storage } from "../utils/storage";
 import { randomUUID } from "../lib/uuid";
 import { appLanguage } from "../lib/appLocale";
-import {
-  isProviderOutage,
-  isSessionRejection,
-  isTransientRefreshFailure,
-  unauthorizedProblemId,
-} from "./refreshFailure";
-import { detectDeviceName, detectDevicePlatform } from "./deviceIdentity";
+import { problemId } from "./v2/problemId";
 import { API_READ_TIMEOUT_MS, startRequestDeadline } from "./requestDeadline";
-import { areDifferentAccounts, isSameLoginSession } from "./sessionToken";
 
 type ProfileUnverifiedListener = () => void;
 let profileUnverifiedListener: ProfileUnverifiedListener | null = null;
@@ -33,19 +26,6 @@ export function onSessionRejected(listener: SessionRejectedListener | null) {
   sessionRejectedListener = listener;
 }
 
-type SessionReplacedListener = () => void;
-let sessionReplacedListener: SessionReplacedListener | null = null;
-
-/**
- * Registers the handler for a signed-in session that another tab signed out
- * of or replaced, found when this tab refreshes its token. The stored refresh
- * token (or its absence) is that tab's by then, so the handler follows it and
- * must neither clear nor overwrite it.
- */
-export function onSessionReplaced(listener: SessionReplacedListener | null) {
-  sessionReplacedListener = listener;
-}
-
 type RoleChangedListener = () => void;
 let roleChangedListener: RoleChangedListener | null = null;
 
@@ -59,8 +39,45 @@ export function onRoleChanged(listener: RoleChangedListener | null) {
   roleChangedListener = listener;
 }
 
+/** The problem id of a 401 Problem Details response, or null. */
+async function unauthorizedProblemId(res: Response): Promise<string | null> {
+  if (res.status !== 401) return null;
+  try {
+    const body = (await res.clone().json()) as { type?: unknown };
+    return typeof body.type === "string" ? problemId({ type: body.type }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a refused refresh means the server will never accept this session
+ * again: 401 `session_expired`, sent for a session that was revoked or expired
+ * or whose account was disabled or deleted. The server also answers its own
+ * failures (a database error, say) with 401 `invalid_token`, so no other
+ * refusal ends a session that is in use. A request refused with
+ * `token_refresh_required` is refreshed and retried like any other 401; only
+ * the refresh's own answer can end the session.
+ */
+async function isSessionRejection(res: Response): Promise<boolean> {
+  return (await unauthorizedProblemId(res)) === "session_expired";
+}
+
 /** The refresh whose role change was already reported, so concurrent requests report it once. */
 let reportedRoleChangeRefresh: Promise<boolean> | null = null;
+
+/** Whether a failed refresh is the server's 503 `provider_unavailable`. */
+async function isProviderOutage(res: Response): Promise<boolean> {
+  if (res.status !== 503) return false;
+  try {
+    const body = (await res.clone().json()) as { type?: unknown };
+    return (
+      typeof body.type === "string" && problemId({ type: body.type }) === "provider_unavailable"
+    );
+  } catch {
+    return false;
+  }
+}
 
 let accessToken: string | null = null;
 let authContextVersion = 0;
@@ -68,8 +85,7 @@ let authContextVersion = 0;
  * How one refresh exchange ended. `rejected`: the server refused it.
  * `unavailable`: no verdict on the session arrived (no network, the
  * deadline, a 5xx, 408 or 429). `superseded`: the account or server changed
- * while it ran, or another tab replaced the stored session, so no answer was
- * applied.
+ * while it ran, so its answer was discarded.
  */
 type RefreshOutcome = "refreshed" | "rejected" | "unavailable" | "superseded";
 
@@ -296,6 +312,37 @@ export function getOrCreateDeviceId(): string {
   return nextId;
 }
 
+function detectDevicePlatform(): string {
+  if (typeof navigator === "undefined") {
+    return "Web";
+  }
+
+  const userAgent = navigator.userAgent.toLowerCase();
+  if (/iphone|ipad|ipod/.test(userAgent)) return "iOS Web";
+  if (/android/.test(userAgent)) return "Android Web";
+  if (/mac os x|macintosh/.test(userAgent)) return "macOS Web";
+  if (/windows/.test(userAgent)) return "Windows Web";
+  if (/linux/.test(userAgent)) return "Linux Web";
+  return "Web";
+}
+
+function detectDeviceName(): string {
+  if (typeof navigator === "undefined") {
+    return "Web Browser";
+  }
+
+  const platform = detectDevicePlatform().replace(/\s+Web$/, "");
+  let browser = "Browser";
+  const userAgent = navigator.userAgent;
+
+  if (/Edg\//.test(userAgent)) browser = "Edge";
+  else if (/Chrome\//.test(userAgent) && !/Edg\//.test(userAgent)) browser = "Chrome";
+  else if (/Firefox\//.test(userAgent)) browser = "Firefox";
+  else if (/Safari\//.test(userAgent) && !/Chrome\//.test(userAgent)) browser = "Safari";
+
+  return `${browser} on ${platform}`;
+}
+
 export function getDeviceHeaders(): Record<string, string> {
   const deviceId = getOrCreateDeviceId();
   return {
@@ -326,19 +373,11 @@ function sharedRefresh(): { outcome: Promise<RefreshOutcome>; promise: Promise<b
   ) {
     return pendingRefresh;
   }
-  // The attempt can find the session replaced before it sends anything, which
-  // moves this tab to a new context. Only requests of the old one join it.
-  const startingAuthContextVersion = authContextVersion;
   const outcome = attemptRefresh().finally(() => {
     if (pendingRefresh?.outcome === outcome) pendingRefresh = null;
   });
   const promise = outcome.then((result) => result === "refreshed");
-  pendingRefresh = {
-    authContextVersion: startingAuthContextVersion,
-    serverOrigin,
-    outcome,
-    promise,
-  };
+  pendingRefresh = { authContextVersion, serverOrigin, outcome, promise };
   return pendingRefresh;
 }
 
@@ -383,6 +422,16 @@ export function getAuthContextVersion(): number {
   return authContextVersion;
 }
 
+/**
+ * A refresh the server did not refuse: a 5xx (a fail_closed provider outage
+ * answers 503 provider_unavailable and says the session stays valid), a
+ * timeout, a rate limit or no network. The stored session may still work
+ * once it passes, so these must not discard it.
+ */
+function isTransientRefreshFailure(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429;
+}
+
 let lastRefreshTransient = false;
 let lastRefreshProviderOutage = false;
 
@@ -407,19 +456,7 @@ export function lastRefreshFailureWasProviderOutage(): boolean {
 
 async function attemptRefresh(): Promise<RefreshOutcome> {
   const rt = getRefreshToken();
-  if (!rt) {
-    if (accessToken === null) return "rejected";
-    // Another tab removed the stored session, and this one's token is refused.
-    sessionReplacedListener?.();
-    return "superseded";
-  }
-  // The refresh token is shared across tabs. One that another tab stored for
-  // another account must not give this tab, which still shows the old
-  // account, the new one's authority.
-  if (accessToken !== null && areDifferentAccounts(accessToken, rt)) {
-    sessionReplacedListener?.();
-    return "superseded";
-  }
+  if (!rt) return "rejected";
 
   // A refresh response belongs only to the account/server that started it.
   // Discarding it after a context switch prevents a delayed old-account
@@ -460,31 +497,13 @@ async function attemptRefresh(): Promise<RefreshOutcome> {
     const noVerdict = transient || deadline.expired;
     lastRefreshTransient = !data && noVerdict;
     lastRefreshProviderOutage = !data && providerOutage;
-    // Another tab can change the stored token during the exchange. Tabs on
-    // the same session rotate it independently, and each rotation stays good.
-    // Anything else is a sign-out or a new sign-in, which this answer must
-    // not undo.
-    const storedToken = getRefreshToken();
-    const rotatedByAnotherTab =
-      storedToken !== null && storedToken !== rt && isSameLoginSession(storedToken, rt);
-    if (storedToken !== rt && !rotatedByAnotherTab && !noVerdict) {
-      if (hadAccessToken) {
-        sessionReplacedListener?.();
-        return "superseded";
-      }
-      // The boot restore shows no account yet, so it restores the session
-      // that is stored now, if any.
-      return storedToken === null ? "rejected" : attemptRefresh();
-    }
     if (!data) {
-      // This tab's token can expire during the exchange while the rotation is good.
-      if (!hadAccessToken && rotatedByAnotherTab && !noVerdict && !sessionRejected) {
-        return attemptRefresh();
-      }
       // Only a mid-session refusal ends the session here. The boot restore
       // (no access token yet) clears its own tokens, and a server error or
-      // outage may pass, so neither signs the user out.
-      if (hadAccessToken && sessionRejected && storedToken === rt) {
+      // outage may pass, so neither signs the user out. The refresh token is
+      // shared across tabs: when another tab has already stored a new one,
+      // this refusal is about a session that tab replaced.
+      if (hadAccessToken && sessionRejected && getRefreshToken() === rt) {
         sessionRejectedListener?.();
       }
       return noVerdict ? "unavailable" : "rejected";
@@ -496,7 +515,7 @@ async function attemptRefresh(): Promise<RefreshOutcome> {
     } else {
       refreshCurrentAccessToken(data.access_token);
     }
-    if (!rotatedByAnotherTab) setRefreshToken(data.refresh_token);
+    setRefreshToken(data.refresh_token);
     return "refreshed";
   } catch {
     // No answer at all (the network, a body that did not parse): the
@@ -626,7 +645,6 @@ export async function fetchWithSession(
   if (sessionRestore && !accessToken && !explicitAuthorization && !snapshot) {
     await untilAborted(sessionRestore, options.signal);
   }
-  const sentAuthContextVersion = accessToken === null ? null : authContextVersion;
   const headers = buildApiHeaders(options);
   const requestProfileId = headers["X-Profile-Id"] ?? null;
   const requestProfileToken = headers["X-Profile-Token"] ?? null;
@@ -641,14 +659,10 @@ export async function fetchWithSession(
   // but a captured profile request is a stronger contract: it may rotate the
   // token only while its account/server generation remains current, then retry
   // with the new access token and the exact captured profile/PIN headers.
-  // A request sent for an account this tab has since left keeps its 401:
-  // retrying would replay it as the account that replaced it.
   if (
     res.status === 401 &&
     retryAuthentication &&
-    (sentAuthContextVersion === null
-      ? getRefreshToken()
-      : sentAuthContextVersion === authContextVersion) &&
+    getRefreshToken() &&
     (snapshot !== undefined || !explicitAuthorization)
   ) {
     if (snapshot && !isProfileRequestContextCurrent(snapshot)) {
@@ -664,10 +678,7 @@ export async function fetchWithSession(
       Promise.all([unauthorizedProblemId(res), outcome]),
       options.signal,
     );
-    // Checked again: a sign-in during the wait replaced this request's account.
-    const refreshed =
-      refreshOutcome === "refreshed" &&
-      (sentAuthContextVersion === null || sentAuthContextVersion === authContextVersion);
+    const refreshed = refreshOutcome === "refreshed";
     const roleChanged = problem === "token_refresh_required";
     if (snapshot && !isProfileRequestContextCurrent(snapshot)) {
       throw new StaleApiRequestContextError();

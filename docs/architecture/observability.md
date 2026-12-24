@@ -252,8 +252,16 @@ layer that owns each sink, which is the intended cloud-native split:
   retention and is the recommended place to keep searchable history. Enable it (see above)
   and set retention on the backend.
 
-- **opslog (Postgres)** self-prunes: daily partitions with per-component retention and
-  size caps (`internal/opslog/cleanup.go`). No operator action needed.
+- **opslog (Postgres)** self-prunes: daily partitions with per-component retention and size
+  caps (`internal/opslog/cleanup.go`), with no operator action needed. When the whole log is
+  over its row or size cap, cleanup deletes three groups in order, oldest first in each:
+  `apiv2` info lines (failed requests included), other non-`auth` debug and info lines (`api`
+  and `jellycompat` request lines included), and warnings, errors, and `component=auth` lines.
+  A server whose other lines fill a cap keeps `apiv2` info lines only until the next pass. A
+  component and level cap deletes the oldest lines in it, and size caps add up every line in
+  scope. One server cleans at a time: a server that cannot take the lock deletes nothing and
+  tries again next pass, logging a warning if the lock attempt fails. Passes can still overlap
+  while servers on an earlier version run or if the lock's session ends.
 
 An in-process rotating file sink (e.g. lumberjack) was deliberately **not** added — it
 would re-introduce a custom sink the OTLP + runtime split already covers.
@@ -360,6 +368,16 @@ state. `silo_subprocess_cpu_seconds_total` reports user and system CPU at
 completion, `silo_subprocess_exits_total` counts bounded workload and outcome
 categories, and `silo_subprocess_peak_rss_bytes` is a distribution of per-child
 maximum RSS, normalized to bytes and omitted on unsupported platforms.
+On Linux, Go's `os/exec` shares Silo's address space until `execve`, so the
+kernel carries Silo's own peak into the child's `ru_maxrss`. When the child
+exits, Silo compares `ru_maxrss` with its own peak and records RSS only if the
+child's value is higher; CPU time and exit counts are still recorded. The
+kernel's counts are approximate, so Silo's peak is the higher of `VmHWM` and
+`getrusage`. Because Silo's peak never falls before restart, children at or
+below it have no RSS sample (leaving quantiles empty or describing only runs
+larger than Silo), and a genuine reading is also dropped if Silo's peak passes
+the child's while it runs. A recorded value can also be the peak of a process
+the child itself started.
 Instrumented owners are playback transcodes and restarts, progressive remux,
 scanner probes, plugin shutdown and failed startup, and media analysis,
 chapter thumbnail, and trickplay runs through `internal/mediasample`
@@ -398,10 +416,14 @@ application listener; the API process serves it only on `SILO_METRICS_LISTEN`.
   FFmpeg processes. NVIDIA exposes no fdinfo, so `nvidia-smi` supplies
   whole-GPU utilization, encoder and decoder utilization, and VRAM, including
   other tenants; a missing or repeatedly failing binary reports
-  `source: unavailable`. Whole-GPU Intel sampling would need `intel_gpu_top`
-  with `CAP_PERFMON` and a permissive `kernel.perf_event_paranoid`, which a
-  default container should not get, so Intel `total_busy_pct` is absent rather
-  than zero. Every device reports its `source`.
+  `source: unavailable`. Each sample runs `nvidia-smi` once, except on WSL2
+  (`/dev/dxg`), where one process stays running because the kernel logs an error
+  on every start. There, each GPU's latest reading can be up to two intervals
+  old (under 10 seconds at the five-second pace); readings from GPUs silent that
+  long are omitted. Whole-GPU Intel sampling would need `intel_gpu_top` with
+  `CAP_PERFMON` and a permissive `kernel.perf_event_paranoid`, which a default
+  container should not get, so Intel `total_busy_pct` is absent rather than
+  zero. Every device reports its `source`.
 - **Container scope.** `/proc/stat` and `/proc/meminfo` describe the host, so
   the sampler corrects both against the process's cgroup. Memory is the cgroup
   limit and working set without page cache, the OOM basis. CPU is the cgroup's
