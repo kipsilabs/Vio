@@ -4414,6 +4414,47 @@ export function usePlaybackSession(
   );
 
   /**
+   * Builds a plan-compatible audio inventory from probed rows that already
+   * carry server identities. A verified inventory push is authoritative for
+   * the effective row the plan describes; folding it into `plan.audio_tracks`
+   * keeps later picks matching the probed descriptors instead of comparing
+   * them against the start plan's synthesized placeholder. Raw catalog rows
+   * publish no ids or ordinals, so they map onto a synthesized single-track
+   * placeholder using the effective row id, and otherwise keep the plan's
+   * existing identities.
+   */
+  const audioInventoryForPlan = useCallback(
+    (
+      plan: PlanV3 | null,
+      fileId: number | null | undefined,
+      virtualUri: string | null | undefined,
+      tracks: readonly PlayerAudioTrack[],
+    ): PlanV3["audio_tracks"] | null => {
+      if (!plan || fileId == null || plan.effective_media_file_id !== fileId) return null;
+      const planUri = plan.effective_virtual_uri ?? null;
+      const nextUri = virtualUri ?? planUri;
+      if (planUri !== nextUri) return null;
+      const incomingHasIds = tracks.every((track) => (track.track_id ?? "").trim() !== "");
+      const planAudio = plan.audio_tracks ?? [];
+      const planIsSynthesizedPlaceholder =
+        planAudio.length === 1 &&
+        planAudio[0]?.index === -1 &&
+        (planAudio[0]?.language ?? "").trim() === "" &&
+        (planAudio[0]?.title ?? "").trim() === "" &&
+        (planAudio[0]?.embedded_title ?? "").trim() === "" &&
+        (planAudio[0]?.languages?.length ?? 0) === 0;
+      if (!incomingHasIds && !planIsSynthesizedPlaceholder) return null;
+      return tracks.map((track, index) => ({
+        ...track,
+        default: Boolean(track.default),
+        track_id: (track.track_id ?? "").trim() || `file:${fileId}:audio:${index}`,
+        selection_index: (track as { selection_index?: number }).selection_index ?? index,
+      }));
+    },
+    [],
+  );
+
+  /**
    * Fills in a richer probed audio inventory discovered after the plan landed.
    *
    * A catalog list is probe evidence, so it replaces a declared (provisional)
@@ -4426,9 +4467,7 @@ export function usePlaybackSession(
    * while the plan names the collapsed row) the inventory belongs to a different
    * target, so it replaces the menu even when it is not larger, and the live
    * identity is re-keyed to that file and resolved virtual URI so the version
-   * menu follows the same source the inventory does. The plan object and its
-   * revisions are untouched, so menus re-render while the transport keeps
-   * playing.
+   * menu follows the same source the inventory does.
    */
   const applyAudioInventory = useCallback(
     (tracks: PlayerAudioTrack[], fileId?: number | null, effectiveVirtualUri?: string | null) => {
@@ -4464,15 +4503,26 @@ export function usePlaybackSession(
         const planSelection = plan?.selected_tracks.audio ?? null;
         const planTracks = plan?.audio_tracks ?? [];
         if (identityChanged) {
+          const updatedAudioTracks = audioInventoryForPlan(plan, nextFileId, nextUri, tracks);
+          const nextPlan =
+            plan && updatedAudioTracks !== null
+              ? { ...plan, audio_tracks: updatedAudioTracks }
+              : plan;
+          if (nextPlan && nextPlan !== plan) planRef.current = nextPlan;
           return {
             ...current,
+            ...(nextPlan && nextPlan !== plan ? { plan: nextPlan } : {}),
             mediaFileId: nextFileId,
             effectiveVirtualUri: nextUri,
             planAudioTracks: tracks.map((track) => ({ ...track })),
             // The applied rows are the menu (and the audio menu's marker), not
             // the plan's ordinals. Map the committed selection onto them by
             // identity so a re-ordered probe list cannot light another language.
-            audioTrackIndex: resolveAppliedAudioIndex(planTracks, tracks, planSelection),
+            audioTrackIndex: resolveAppliedAudioIndex(
+              nextPlan?.audio_tracks ?? planTracks,
+              tracks,
+              planSelection,
+            ),
             // An empty list on a moved identity carries no probe evidence, so
             // the menu stays marked rather than claiming a verified empty
             // inventory.
@@ -4495,10 +4545,21 @@ export function usePlaybackSession(
         if (!current.audioInventoryProvisional && tracks.length <= current.planAudioTracks.length) {
           return current;
         }
+        const updatedAudioTracks = audioInventoryForPlan(plan, nextFileId, nextUri, tracks);
+        const nextPlan =
+          plan && updatedAudioTracks !== null
+            ? { ...plan, audio_tracks: updatedAudioTracks }
+            : plan;
+        if (nextPlan && nextPlan !== plan) planRef.current = nextPlan;
         return {
           ...current,
+          ...(nextPlan && nextPlan !== plan ? { plan: nextPlan } : {}),
           planAudioTracks: tracks.map((track) => ({ ...track })),
-          audioTrackIndex: resolveAppliedAudioIndex(planTracks, tracks, planSelection),
+          audioTrackIndex: resolveAppliedAudioIndex(
+            nextPlan?.audio_tracks ?? planTracks,
+            tracks,
+            planSelection,
+          ),
           // Catalog tracks are probe-persisted, so a non-empty fold is the
           // probed evidence the provisional marker was waiting for. It only
           // ends a discovery-failure marker for the audio side: subtitles have
@@ -4512,7 +4573,7 @@ export function usePlaybackSession(
         };
       });
     },
-    [recordPollApplied, transitionSourceIdentity],
+    [audioInventoryForPlan, recordPollApplied, transitionSourceIdentity],
   );
 
   // The source identity (file + URI) last folded with a verified inventory.
@@ -4577,9 +4638,18 @@ export function usePlaybackSession(
         const replaceInventory =
           identityChanged || richer || (verified && current.audioInventoryProvisional);
         if (!identityChanged && !replaceInventory) return current;
-        const plan = planRef.current;
+        const plan = current.plan ?? planRef.current;
+        const updatedAudioTracks = replaceInventory
+          ? audioInventoryForPlan(plan, nextFileId, nextUri, audioTracks)
+          : null;
+        const nextPlan =
+          plan && updatedAudioTracks !== null
+            ? { ...plan, audio_tracks: updatedAudioTracks }
+            : plan;
+        if (nextPlan && nextPlan !== plan) planRef.current = nextPlan;
         return {
           ...current,
+          ...(nextPlan && nextPlan !== plan ? { plan: nextPlan } : {}),
           mediaFileId: nextFileId,
           effectiveVirtualUri: nextUri,
           // A moved effective source replaces the menu wholesale, including
@@ -4590,7 +4660,7 @@ export function usePlaybackSession(
             : current.planAudioTracks,
           audioTrackIndex: replaceInventory
             ? resolveAppliedAudioIndex(
-                plan?.audio_tracks ?? [],
+                nextPlan?.audio_tracks ?? plan?.audio_tracks ?? [],
                 audioTracks,
                 plan?.selected_tracks.audio ?? null,
               )
@@ -4599,7 +4669,7 @@ export function usePlaybackSession(
         };
       });
     },
-    [transitionSourceIdentity],
+    [audioInventoryForPlan, transitionSourceIdentity],
   );
 
   /**
@@ -4787,9 +4857,28 @@ export function usePlaybackSession(
             ? current
             : { ...current, subtitleInventoryProvisional: provisional };
         }
+        // Preserve a concurrent audio inventory fold from the same push: the
+        // plan object carries both track inventories, and merging against the
+        // queued state keeps the earlier audio update instead of overwriting it
+        // with the snapshot read before React ran the updater.
+        const basePlan = current.plan ?? nextPlan;
+        const mergedPlan: PlanV3 = {
+          ...basePlan,
+          effective_media_file_id: effectiveFileId,
+          effective_virtual_uri: effectiveVirtualUri,
+          ...(terminalInventory
+            ? {
+                tracks_pending: false,
+                inventory_status: inventoryStatus,
+                inventory_provenance: inventoryStatus,
+              }
+            : {}),
+          subtitle: { ...basePlan.subtitle, inventory },
+        };
+        planRef.current = mergedPlan;
         return {
           ...current,
-          plan: nextPlan,
+          plan: mergedPlan,
           subtitleUrls: mapSubtitleInventory(inventory, effectiveFileId, config),
           subtitleInventoryProvisional: provisional,
         };

@@ -8019,6 +8019,191 @@ describe("usePlaybackSession plan audio inventory", () => {
     unmount();
   });
 
+  it("updates the plan audio inventory when a verified probe replaces synthesized descriptors", async () => {
+    const synthesizedTrack = {
+      codec: "aac",
+      index: -1,
+      channels: 6,
+      default: true,
+      track_id: "file:7:audio:0",
+      selection_index: 0,
+    };
+    const probedTracks = [
+      {
+        codec: "eac3",
+        title: "ATSC A/52B (AC-3, E-AC-3)",
+        language: "en",
+        channels: 6,
+        default: true,
+        track_id: "file:7:audio:0",
+        selection_index: 0,
+      },
+      {
+        codec: "eac3",
+        title: "Stereo",
+        language: "es",
+        channels: 2,
+        default: false,
+        track_id: "file:7:audio:1",
+        selection_index: 1,
+      },
+    ];
+    const initialPlan = fixturePlanV3({
+      inventory_status: "declared",
+      inventory_provenance: "pending",
+      tracks_pending: true,
+      audio_tracks: [synthesizedTrack],
+      selected_tracks: { audio: { id: "file:7:audio:0", index: 0 } },
+    });
+    const probedPlan = fixturePlanV3({
+      plan_id: "plan:audio-probed00001",
+      plan_attempt_key: "v3:audio-probed00001",
+      inventory_status: "verified",
+      inventory_provenance: "verified",
+      audio_tracks: probedTracks,
+      selected_tracks: { audio: { id: "file:7:audio:1", index: 1 } },
+    });
+    const replanBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/playback/start")) {
+        return jsonResponse(
+          {
+            protocol_version: 3,
+            server_features: ["playback_plan_v3", "deferred_track_inventory_v1"],
+            outcome: "playable",
+            session_id: "session-1",
+            playback_plan: initialPlan,
+          },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/playback/session-1/replan")) {
+        replanBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse({
+          protocol_version: 3,
+          server_features: ["playback_plan_v3"],
+          outcome: "playable",
+          session_id: "session-1",
+          playback_plan: probedPlan,
+        });
+      }
+      if (url.endsWith("/playback/route-events")) return new Response(null, { status: 202 });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result, unmount } = renderHook(
+      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.plan?.session_id).toBe("session-1"));
+
+    act(() =>
+      result.current.applyInventoryUpdate({
+        session_id: "session-1",
+        inventory_status: "verified",
+        inventory_revision: "inv:audio-probed",
+        effective_media_file_id: 7,
+        audio_tracks: probedTracks,
+        subtitle_inventory: [],
+      }),
+    );
+
+    expect(result.current.plan?.audio_tracks).toEqual(probedTracks);
+    expect(result.current.audioTrackIndex).toBe(0);
+
+    // Clicking the already-playing probed track is a no-op, not a plan miss.
+    act(() => result.current.switchAudioTrack(0, 45));
+    expect(replanBodies).toHaveLength(0);
+    expect(result.current.trackSelectionNotice).toBeNull();
+
+    // A different probed track sends its stable identity, not a bare ordinal.
+    act(() => result.current.switchAudioTrack(1, 46));
+    await waitFor(() => expect(replanBodies).toHaveLength(1));
+    expect(replanBodies[0]).toMatchObject({
+      operation: "track_change",
+      selected_tracks: { audio: { id: "file:7:audio:1", index: 1 } },
+    });
+    expect(result.current.trackSelectionNotice).toBeNull();
+
+    unmount();
+  });
+
+  it("adopts raw probed catalog audio tracks onto a synthesized start placeholder", async () => {
+    const initialPlan = fixturePlanV3({
+      inventory_status: "declared",
+      inventory_provenance: "pending",
+      tracks_pending: true,
+      audio_tracks: [
+        {
+          codec: "aac",
+          index: -1,
+          channels: 6,
+          default: true,
+          track_id: "file:7:audio:0",
+          selection_index: 0,
+        },
+      ],
+      selected_tracks: { audio: { id: "file:7:audio:0", index: 0 } },
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/playback/start")) {
+        return jsonResponse(
+          {
+            protocol_version: 3,
+            server_features: ["playback_plan_v3"],
+            outcome: "playable",
+            session_id: "session-1",
+            playback_plan: initialPlan,
+          },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/playback/route-events")) return new Response(null, { status: 202 });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result, unmount } = renderHook(
+      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.plan?.session_id).toBe("session-1"));
+
+    act(() =>
+      result.current.applyAudioInventory(
+        [
+          {
+            codec: "eac3",
+            title: "ATSC A/52B (AC-3, E-AC-3)",
+            language: "en",
+            channels: 6,
+            bitrate: 448,
+            sample_rate: 48000,
+            default: true,
+          },
+        ],
+        7,
+      ),
+    );
+
+    expect(result.current.plan?.audio_tracks?.[0]).toMatchObject({
+      codec: "eac3",
+      language: "en",
+      track_id: "file:7:audio:0",
+      selection_index: 0,
+    });
+    // The single probed row is the same committed track; clicking it is a no-op.
+    act(() => result.current.switchAudioTrack(0, 45));
+    expect(result.current.trackSelectionNotice).toBeNull();
+
+    unmount();
+  });
+
   it("exposes a declared inventory as provisional on both menus", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
