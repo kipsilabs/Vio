@@ -3622,13 +3622,8 @@ func (h *PlaybackHandler) waitVirtualStartPendingImport(
 			// Only the release we queued leaving its pending slot warrants the
 			// one final resolve. While the provider snapshot does not name it yet
 			// keep polling instead of re-opening the play URL speculatively.
-			if !sawPending {
-				if !known {
-					continue
-				}
-				if !h.virtualPendingReleaseSettled(ctx, file, names) {
-					continue
-				}
+			if !h.virtualPendingReadyToResolve(ctx, file, names, sawPending, known) {
+				continue
 			}
 			reqCtx := withVirtualSessionBindingV3(ctx, false)
 			return h.resolveVirtualStartWithVersionFallback(
@@ -3699,6 +3694,16 @@ func (h *PlaybackHandler) virtualPendingReleaseFailed(names []string) (bool, str
 		}
 	}
 	return false, ""
+}
+
+func (h *PlaybackHandler) virtualPendingReadyToResolve(ctx context.Context, file *models.MediaFile, names []string, sawPending, known bool) bool {
+	if sawPending {
+		return true
+	}
+	if !known {
+		return false
+	}
+	return h.virtualPendingReleaseSettled(ctx, file, names)
 }
 
 func (h *PlaybackHandler) virtualPendingReleaseSettled(ctx context.Context, file *models.MediaFile, names []string) bool {
