@@ -345,6 +345,21 @@ function normalizedLabel(track: SubtitleInventoryTrackInput, ordinal: number): s
  * whose rules the previous client reconstructions each approximated with a
  * position-in-array index.
  */
+export function resolveVersionSubtitleTracks<
+  T extends { subtitle_tracks?: SubtitleInventoryTrackInput[] },
+>(
+  activeVersion: T | undefined,
+  effectiveVirtualUri: string | null | undefined,
+  fallbackSubtitles: PlayerSubtitleInfo[],
+): PlayerSubtitleInfo[] {
+  if (activeVersion?.subtitle_tracks !== undefined) {
+    if (activeVersion.subtitle_tracks.length === 0) return [];
+    return buildPublishedSubtitleTracks(activeVersion.subtitle_tracks);
+  }
+  if (effectiveVirtualUri) return [];
+  return fallbackSubtitles;
+}
+
 export function buildPublishedSubtitleTracks(
   tracks: SubtitleInventoryTrackInput[] | undefined,
   downloaded: DownloadedSubtitleInput[] = [],

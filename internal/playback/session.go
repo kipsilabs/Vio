@@ -2522,6 +2522,17 @@ func (s *Session) virtualProbePendingIsLiveLocked() bool {
 		armed.EffectiveMediaFileID == s.MediaFileID
 }
 
+// VirtualProbeInventoryPending reports whether the session's deferred
+// full-track enumeration is still pending on the session's current candidate
+// binding. The caller reads a session copy from GetSession; all fields the
+// check needs are carried in that copy.
+func (s *Session) VirtualProbeInventoryPending() bool {
+	if s == nil {
+		return false
+	}
+	return s.virtualProbePendingIsLiveLocked()
+}
+
 // VirtualSourceBinding captures the session's candidate-binding identity and generation
 // atomically under the session manager lock.
 func (m *SessionManager) VirtualSourceBinding(sessionID string) (VirtualSourceBindingSnapshot, error) {

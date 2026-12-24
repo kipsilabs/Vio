@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1251,4 +1252,54 @@ func (h *PlaybackHandler) rekeyReplanTrackIdentitiesWithRotationV3(ctx context.C
 		}
 	}
 	return audioUnavailable, subtitleUnavailable, nil
+}
+
+// repairVirtualReplanSubtitleFileV3 restores a virtual effective row's
+// subtitle layout from the predecessor plan's captured inventory when the
+// freshly reloaded catalog row is missing it. A sibling-owner rotation builds
+// the plan from the probed bytes (with their enumerated tracks), then writes
+// that evidence back asynchronously; a subtitle pick that arrives before the
+// write commits loads a row whose subtitle arrays are still empty, so the
+// policy answers selection_unavailable even though the menu offered a track
+// from the plan's own published inventory. The plan inventory is the authority
+// for the selection the client made against that menu; repair only when the
+// selected ordinal is out of range on the live row but present in the plan
+// inventory, so an unrelated in-place re-probe is never masked.
+func repairVirtualReplanSubtitleFileV3(effectiveFile, planInventorySource *models.MediaFile, start playback.StartRequestV3) *models.MediaFile {
+	if effectiveFile == nil || planInventorySource == nil || !isVirtualPlaybackFile(effectiveFile) {
+		return effectiveFile
+	}
+	if effectiveFile.ID <= 0 || effectiveFile.ID != planInventorySource.ID {
+		return effectiveFile
+	}
+	ordinal := -1
+	if start.SubtitleTrackIndex != nil {
+		ordinal = *start.SubtitleTrackIndex
+	} else if start.SubtitleTrackID != "" {
+		fileID, kind, parsed, ok := playback.ParseTrackIDV3(start.SubtitleTrackID)
+		if ok && kind == subtitleTrackKindV3 && (fileID == 0 || fileID == effectiveFile.ID) {
+			ordinal = parsed
+		}
+	}
+	if ordinal < 0 {
+		return effectiveFile
+	}
+	if ordinal < len(playback.BuildSubtitleInventoryV3(effectiveFile, nil)) {
+		return effectiveFile
+	}
+	if ordinal >= len(playback.BuildSubtitleInventoryV3(planInventorySource, nil)) {
+		return effectiveFile
+	}
+	if len(planInventorySource.SubtitleTracks) == 0 && len(planInventorySource.ExternalSubtitles) == 0 {
+		return effectiveFile
+	}
+	repaired := *effectiveFile
+	repaired.ExternalSubtitles = slices.Clone(planInventorySource.ExternalSubtitles)
+	repaired.SubtitleTracks = slices.Clone(planInventorySource.SubtitleTracks)
+	slog.InfoContext(context.Background(), "virtual replan repaired subtitle inventory from the predecessor plan",
+		"component", "playback", "file_id", effectiveFile.ID,
+		"selected_subtitle_index", ordinal,
+		"live_subtitle_tracks", len(playback.BuildSubtitleInventoryV3(effectiveFile, nil)),
+		"repaired_subtitle_tracks", len(playback.BuildSubtitleInventoryV3(&repaired, nil)))
+	return &repaired
 }
