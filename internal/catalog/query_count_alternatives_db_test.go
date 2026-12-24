@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 // A count splits an OR of file rules into alternatives. It must equal the
 // count of the whole OR for every viewer and item limit, and every file rule
 // must reach PostgreSQL as a join it can plan, not as a subplan of the OR.
-func TestSplitCountsMatchTheWholeOrDB(t *testing.T) {
+func TestSplitCountsMatchTheWholeOrDB(t *testing.T) { //nolint:funlen // one DB fixture covers split-count equivalence across viewers and limits
 	pool := newBatchEquivTestPool(t)
 	ctx := t.Context()
 	prefix := fmt.Sprintf("split-count-%d", time.Now().UnixNano())
@@ -227,7 +228,7 @@ func TestSplitCountFitsTheParameterLimit(t *testing.T) {
 func TestCollectionCountBatchesFitTheParameterLimit(t *testing.T) {
 	var queries []collectionCountStatement
 	for i, args := range []int{1, 40000, 40000, 1, 1, 65534, 1, 1, 1, 1, 1, 1} {
-		queries = append(queries, collectionCountStatement{id: fmt.Sprint(i), args: make([]any, args)})
+		queries = append(queries, collectionCountStatement{id: strconv.Itoa(i), args: make([]any, args)})
 	}
 	var ids []string
 	for _, batch := range collectionCountBatches(queries) {

@@ -601,7 +601,7 @@ func (r *LibraryCollectionRepository) ListByLibrary(ctx context.Context, library
 // who may open none of them a collection it hides.
 func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *int, opts ListLibraryCollectionsOptions) ([]*models.LibraryCollection, error) {
 	var (
-		conditions = []string{"1 = 1"}
+		conditions = []string{libraryCollectionAllCondition}
 		args       []any
 		scopeJoin  = libraryCollectionScopeFallbackJoin
 	)
@@ -641,6 +641,8 @@ func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *in
 
 // listedMemberCountsSQL counts, for each collection in $1, the members that
 // are still in a library. A collection without any has no row.
+const libraryCollectionAllCondition = "1 = 1"
+
 const listedMemberCountsSQL = `
 	SELECT lci.collection_id, COUNT(*)
 	FROM library_collection_items lci

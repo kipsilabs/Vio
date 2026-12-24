@@ -10,6 +10,16 @@ import (
 // ruleQueryArgs looks for it to select per-run planning.
 const countAlternativesAlias = "count_alternatives"
 
+const (
+	countFieldHDR              = "hdr"
+	countFieldDolbyVision      = "dolby_vision"
+	countFieldAudioLanguage    = "audio_language"
+	countFieldSubtitleLanguage = "subtitle_language"
+	countOpIsNot               = "is_not"
+	countMatchAny              = "any"
+	countMatchAll              = "all"
+)
+
 // A split repeats the definition's other rules and libraries for each
 // alternative, so a definition too large to repeat keeps its OR whole. The
 // limits bound planning time and stay far below maxStatementArgs.
@@ -22,7 +32,7 @@ const (
 // over media_files.
 func (r QueryRule) readsMediaFiles() bool {
 	switch r.Field {
-	case "resolution", "hdr", "bitrate", "dolby_vision", "audio_language", "subtitle_language":
+	case querySortResolution, countFieldHDR, querySortBitrate, countFieldDolbyVision, countFieldAudioLanguage, countFieldSubtitleLanguage:
 		return true
 	default:
 		return false
@@ -33,12 +43,12 @@ func (r QueryRule) readsMediaFiles() bool {
 // that decide the rule.
 func (r QueryRule) hasMediaFileIndex() bool {
 	switch r.Field {
-	case "audio_language":
+	case countFieldAudioLanguage:
 		return true
-	case "subtitle_language":
+	case countFieldSubtitleLanguage:
 		language, ok := r.Value.(string)
 		return ok && len(strings.ToLower(language)) <= maxIndexedLanguageBytes
-	case "dolby_vision":
+	case countFieldDolbyVision:
 		return r.Value == true
 	default:
 		return false
@@ -60,7 +70,7 @@ func (g QueryGroup) startsFromIndex() bool {
 		case !rule.readsMediaFiles():
 		case !rule.hasMediaFileIndex():
 			allIndexed = false
-		case rule.Op != "is_not":
+		case rule.Op != countOpIsNot:
 			return true
 		}
 	}
@@ -70,12 +80,12 @@ func (g QueryGroup) startsFromIndex() bool {
 // alternatives lists groups that match, between them, what g matches: one per
 // rule of a match-any group, or g itself.
 func (g QueryGroup) alternatives() []QueryGroup {
-	if g.Match != "any" || len(g.Rules) < 2 {
+	if g.Match != countMatchAny || len(g.Rules) < 2 {
 		return []QueryGroup{g}
 	}
 	groups := make([]QueryGroup, len(g.Rules))
 	for i, rule := range g.Rules {
-		groups[i] = QueryGroup{Match: "all", Rules: []QueryRule{rule}}
+		groups[i] = QueryGroup{Match: countMatchAll, Rules: []QueryRule{rule}}
 	}
 	return groups
 }
@@ -102,7 +112,7 @@ func countAlternatives(def QueryDefinition, scope string) []QueryDefinition {
 	// A group without rules filters nothing (QueryBuilder.Build).
 	groups := slices.DeleteFunc(slices.Clone(def.Groups), func(group QueryGroup) bool { return len(group.Rules) == 0 })
 
-	matchAny := def.Match == "any"
+	matchAny := def.Match == countMatchAny
 	var alternatives, rest []QueryGroup
 	if matchAny {
 		for _, group := range groups {
@@ -110,7 +120,7 @@ func countAlternatives(def QueryDefinition, scope string) []QueryDefinition {
 		}
 	} else {
 		split := slices.IndexFunc(groups, func(group QueryGroup) bool {
-			return group.Match == "any" && len(group.Rules) > 1 && group.readsMediaFiles()
+			return group.Match == countMatchAny && len(group.Rules) > 1 && group.readsMediaFiles()
 		})
 		if split < 0 {
 			return nil
@@ -144,18 +154,18 @@ func countAlternatives(def QueryDefinition, scope string) []QueryDefinition {
 	switch {
 	case len(others) == 0:
 	case matchAny:
-		defs = append(defs, definition("any", others...))
+		defs = append(defs, definition(countMatchAny, others...))
 	default:
 		// The split group's alternatives are single rules, so the others stay
 		// one group beside the rest.
-		either := QueryGroup{Match: "any"}
+		either := QueryGroup{Match: countMatchAny}
 		for _, alternative := range others {
 			either.Rules = append(either.Rules, alternative.Rules...)
 		}
-		defs = append(defs, definition("all", either))
+		defs = append(defs, definition(countMatchAll, either))
 	}
 	for _, alternative := range files {
-		defs = append(defs, definition("all", alternative))
+		defs = append(defs, definition(countMatchAll, alternative))
 	}
 	return defs
 }

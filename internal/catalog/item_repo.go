@@ -1735,7 +1735,7 @@ var itemArtworkAssignments = func() string {
 // is set. It reports whether a row was written. An update that leaves the item
 // matched also clears match_ignored_at, since an admin's ignore only means
 // something while the item is unmatched.
-func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update, preserveArtwork bool) (bool, error) {
+func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update, preserveArtwork bool) (bool, error) { //nolint:funlen // writes the full catalog item row and artwork/lock guards in one statement
 	if item.ContentID == "" {
 		return false, fmt.Errorf("refusing to write media item with empty content_id")
 	}
