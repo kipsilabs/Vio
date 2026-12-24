@@ -2,6 +2,7 @@ package keyframes
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -629,5 +630,78 @@ func TestReadMatroskaPreservesHeaderReadErrors(t *testing.T) {
 				t.Errorf("%s, read %d bytes: err = %v, want storage error", name, count, err)
 			}
 		}
+	}
+}
+
+// A file with a long run of tiny top-level elements is refused instead of
+// walked to the end: real muxers put the index elements in the first handful
+// of elements ahead of the first cluster.
+func TestReadMatroskaBoundsTopLevelWalk(t *testing.T) {
+	void := el(0xEC)
+	body := bytes.Repeat(void, maxTopLevelVisited+5)
+	file := slices.Concat(ebmlHeader, el(idSegment, body))
+	if _, err := ReadMatroska(bytes.NewReader(file), int64(len(file))); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("long element walk = %v, want ErrNoIndex", err)
+	}
+}
+
+// A file whose header carries more seek heads than any real muxer writes is
+// refused rather than followed.
+func TestReadMatroskaBoundsSeekHeads(t *testing.T) {
+	var heads [][]byte
+	for i := 0; i <= maxSeekHeads; i++ {
+		heads = append(heads, el(idSeekHead))
+	}
+	file := slices.Concat(ebmlHeader, el(idSegment, bytes.Join(heads, nil)))
+	if _, err := ReadMatroska(bytes.NewReader(file), int64(len(file))); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("too many seek heads = %v, want ErrNoIndex", err)
+	}
+}
+
+// An oversized Info element is refused by the per-element bound, not read.
+func TestReadMatroskaBoundsInfoSize(t *testing.T) {
+	info := el(idInfo, make([]byte, maxInfoSize+1))
+	file := slices.Concat(ebmlHeader, el(idSegment, info))
+	if _, err := ReadMatroska(bytes.NewReader(file), int64(len(file))); err == nil {
+		t.Fatal("oversized Info element was read, want an error")
+	}
+}
+
+// A canceled read stops at the next attempt instead of finishing the walk.
+func TestReadMatroskaContextCancellation(t *testing.T) {
+	file := slices.Concat(ebmlHeader, el(idSegment, el(idInfo), el(idTracks), el(idCues)))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ReadMatroskaContext(ctx, bytes.NewReader(file), int64(len(file))); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read = %v, want context.Canceled", err)
+	}
+}
+
+// A BlockGroup padded with many empty elements is bounded: a real group
+// carries a handful, and a crafted one must not walk every byte of its size.
+func TestReadBlockGroupBoundsChildren(t *testing.T) {
+	groupOf := func(voids int) ([]byte, int64, int64) {
+		var ts [2]byte
+		parts := [][]byte{el(idBlock, []byte{0x80 | byte(videoTrack)}, ts[:], []byte{0}, bytes.Repeat([]byte{0xBB}, 16))}
+		for range voids {
+			parts = append(parts, el(matroska.IDVoid))
+		}
+		group := el(idBlockGroup, parts...)
+		_, size, headerLen, err := matroska.ReadElementHeader(bytes.NewReader(group), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return group, size, headerLen
+	}
+	// A group within the bound still reads.
+	group, size, headerLen := groupOf(maxBlockGroupChildren - 2)
+	track, _, key, _, err := readBlockGroup(bytes.NewReader(group), headerLen, size)
+	if err != nil || track != videoTrack || !key {
+		t.Fatalf("group within the bound: %d, %v, %v", track, key, err)
+	}
+	// A group past the bound fails instead of walking every element.
+	group, size, headerLen = groupOf(maxBlockGroupChildren + 1)
+	if _, _, _, _, err := readBlockGroup(bytes.NewReader(group), headerLen, size); err == nil {
+		t.Fatal("a block group past the child bound must fail")
 	}
 }

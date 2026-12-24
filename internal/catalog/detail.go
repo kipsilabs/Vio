@@ -156,11 +156,21 @@ type ImageResolver interface {
 }
 
 // ResolvedImageURL carries a resolved URL with optional validity metadata.
-// A nil ExpiresAt means the URL has no known expiry and must not be stored in
-// presign/plugin resolver caches that assume bounded validity.
+// A nil ExpiresAt states no expiry: the URL is treated as stable (PluginImageResolver
+// reuses it for a few minutes). Sources with short-lived URLs must report ExpiresAt.
 type ResolvedImageURL struct {
 	URL       string
 	ExpiresAt *time.Time
+	// Key is the artwork-store key the URL reads. It is empty for provider
+	// HTTP URLs, plugin URLs and app-relative assets.
+	Key string
+	// Exact reports that Key is the rung the request mapped to. It is false
+	// after a fallback to another published rung, and for a URL that is not an
+	// artwork-store object.
+	Exact bool
+	// LinkExpiresAt is when the issued link stops working, as the issuer gave
+	// it, whatever bound ExpiresAt carries. The zero time means unknown.
+	LinkExpiresAt time.Time
 }
 
 type expiringImageResolver interface {
@@ -916,6 +926,19 @@ type WatchDetail struct {
 	PosterThumbhash   string `json:"-"`
 	BackdropURL       string `json:"-"`
 	BackdropThumbhash string `json:"-"`
+	// files are the rows Versions was built from.
+	files []*models.MediaFile
+}
+
+// File returns the media file behind one of the detail's versions as the
+// detail read it, or nil when it read none with that ID.
+func (d *WatchDetail) File(id int) *models.MediaFile {
+	for _, file := range d.files {
+		if file != nil && file.ID == id {
+			return file
+		}
+	}
+	return nil
 }
 
 func (d ItemDetail) MarshalJSON() ([]byte, error) {
@@ -1517,6 +1540,7 @@ func (s *DetailService) PendingTranslationLanguageChecked(ctx context.Context, i
 // The batch detail path reuses it after a single bulk localization lookup so it
 // yields an identical result to the per-item method.
 func pendingTranslationLanguageWith(item *models.MediaItem, language string, loc *models.MediaItemLocalization) string {
+	language = lang.TranslationTag(language)
 	if item == nil || strings.TrimSpace(item.Overview) == "" || language == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, language) {
 		return ""
 	}
@@ -1648,7 +1672,10 @@ func (s *DetailService) pendingPresentationLanguage(ctx context.Context, filter 
 	if errors.Is(err, ErrItemNotFound) {
 		return "", nil
 	}
-	return language, err
+	if err != nil {
+		return "", err
+	}
+	return lang.TranslationTag(language), nil
 }
 
 // validatePresentationItemAccess checks that the presentation library holds
@@ -1995,10 +2022,12 @@ func (s *DetailService) LocalizeEpisodeModels(ctx context.Context, episodes []*m
 			localized[i] = applyEpisodeLocalization(ep, loc)
 		}
 		if strings.TrimSpace(ep.Overview) != "" && (loc == nil || loc.Overview == "") {
-			if localized[i] == ep {
-				localized[i] = cloneEpisode(ep)
+			if pending := lang.TranslationTag(target); pending != "" {
+				if localized[i] == ep {
+					localized[i] = cloneEpisode(ep)
+				}
+				localized[i].PendingTranslationLanguage = pending
 			}
-			localized[i].PendingTranslationLanguage = target
 		}
 	}
 	return localized, nil
@@ -2161,7 +2190,7 @@ func (s *DetailService) resolveDetailTarget(ctx context.Context, contentID strin
 	item, err := s.itemRepo.GetByID(ctx, contentID)
 	switch {
 	case err == nil:
-		if err := s.itemRepo.EnsureAccessible(ctx, contentID, filter); err != nil {
+		if err := s.itemRepo.EnsureLoadedAccessible(ctx, contentID, filter); err != nil {
 			return nil, err
 		}
 		if err := s.validatePresentationItemAccess(ctx, filter, contentID); err != nil {
@@ -4052,7 +4081,7 @@ func (s *DetailService) GetWatchDetail(ctx context.Context, contentID string, fi
 	item, err := s.itemRepo.GetByID(ctx, contentID)
 	switch {
 	case err == nil:
-		if err := s.itemRepo.EnsureAccessible(ctx, contentID, filter); err != nil {
+		if err := s.itemRepo.EnsureLoadedAccessible(ctx, contentID, filter); err != nil {
 			return nil, err
 		}
 		if err := s.validatePresentationItemAccess(ctx, filter, contentID); err != nil {
@@ -4282,6 +4311,7 @@ func (s *DetailService) newWatchDetail(
 		Credits:          credits,
 		Recap:            recap,
 		Preview:          preview,
+		files:            files,
 	}
 	s.attachVirtualRanking(ctx, contentID, detail, files)
 	return detail

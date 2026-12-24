@@ -247,6 +247,7 @@ function TextModelTile({
   serviceTiers,
   serviceTierDirty,
   chatGPTSupported,
+  showChatGPTRow,
   chatModel,
   ready,
   canTest,
@@ -277,6 +278,7 @@ function TextModelTile({
   serviceTiers: string[];
   serviceTierDirty: boolean;
   chatGPTSupported: boolean;
+  showChatGPTRow: boolean;
   chatModel: string;
   ready: boolean;
   canTest: boolean;
@@ -347,7 +349,7 @@ function TextModelTile({
         }
         options={[
           { value: NO_PROVIDER, label: t("web.admin.settings.ai.provider.none") },
-          ...(chatGPTSupported || chatGPT
+          ...(showChatGPTRow
             ? [
                 {
                   value: CHATGPT_PROVIDER,
@@ -651,11 +653,52 @@ export default function AISettings() {
       !account.needs_login &&
       (account.connected || account.usage_limited === true),
   );
+  // Like the stored providers, the plan is listed only once it is set up: it
+  // serves text, or an account still holds its sign-in. Otherwise it is
+  // offered under Add provider. Signing out keeps the account in the status
+  // list as needing login, so needs_login accounts don't count.
+  const signedInAccounts = (connection.data?.accounts ?? []).filter(
+    (account) => !account.needs_login,
+  );
+  const listedAccount =
+    authMode === "chatgpt"
+      ? authenticatedAccount
+      : (signedInAccounts.find(
+          (account) => account.client_id === connection.data?.active_client_id,
+        ) ?? signedInAccounts[0]);
+  const showChatGPTRow = authMode === "chatgpt" || (chatGPTSupported && !!listedAccount);
   const chatGPTModels = useChatGPTModels(
     authenticatedAccount?.client_id ?? "",
     authMode === "chatgpt" && !!authenticatedAccount,
   );
-  if (form.isLoading || providerList.isLoading) {
+  // Without loaded settings every field would show an empty or built-in
+  // value, so show the error instead of a form. A failed re-read after a
+  // successful load keeps the form and its drafts. The provider list counts
+  // too: without it every saved provider would read as removed and every
+  // feature as needing a model.
+  const settingsFailed = form.loadError && !form.loaded;
+  const providersFailed = providerList.isError && !providerList.data;
+  if (settingsFailed || providersFailed) {
+    return (
+      <div className="space-y-4">
+        <SettingsPageHeader title={t("web.admin.settings.ai.page.title")} />
+        <p role="alert">{t("web.common.ui.loadError.generic")}</p>
+        <Button
+          variant="outline"
+          onClick={() => {
+            if (settingsFailed) void form.retryLoad();
+            if (providersFailed) void providerList.refetch();
+          }}
+        >
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+
+  // isPending also holds the skeleton while a query has not started (no
+  // profile yet) or is paused offline, when isLoading is false.
+  if (form.isPending || providerList.isPending) {
     return (
       <div
         className="max-w-5xl space-y-6"
@@ -904,6 +947,7 @@ export default function AISettings() {
               serviceTiers={capabilities.data?.openai_service_tiers ?? []}
               serviceTierDirty={form.isDirty("ai.service_tier")}
               chatGPTSupported={chatGPTSupported}
+              showChatGPTRow={showChatGPTRow}
               chatModel={chatModel}
               ready={textReady}
               canTest={textCanTest}

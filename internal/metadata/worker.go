@@ -75,6 +75,7 @@ type MovieFileClaimer interface {
 	Claim(ctx context.Context, limit int) ([]models.MovieMatchJob, error)
 	ClaimByFolderAndPathPrefix(ctx context.Context, folderID int, pathPrefix string, limit int, attemptBefore time.Time) ([]models.MovieMatchJob, error)
 	Delete(ctx context.Context, mediaFileID int, leaseToken string) error
+	Discard(ctx context.Context, mediaFileID int, leaseToken string) error
 	UpdateError(ctx context.Context, mediaFileID int, leaseToken, errText string) error
 	UpdateFailure(ctx context.Context, mediaFileID int, leaseToken string, failure MatchFailure) error
 	ReleaseLease(ctx context.Context, leaseToken string) (int, error)
@@ -177,6 +178,35 @@ func (w *MatchWorker) processUnmatched(ctx context.Context) {
 
 	slog.InfoContext(ctx, "metadata: processing unmatched files", "component", "metadata", "count", len(files))
 	w.processFiles(ctx, files)
+}
+
+// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
+type tvQuietWindowFlusher interface {
+	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
+}
+
+// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
+// pathPrefix due now rather than after the queue's quiet window. A finished
+// library or subtree scan calls it, since the files that window waits for have
+// all been seen. An empty pathPrefix covers the whole folder. A root already
+// attempted, leased, or backed off keeps its schedule.
+func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
+	if w == nil || !w.enableTVSeriesRootQueue {
+		return nil
+	}
+	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
+	if !ok {
+		return nil
+	}
+	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
+	if err != nil {
+		return err
+	}
+	if flushed > 0 {
+		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
+			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
+	}
+	return nil
 }
 
 func (w *MatchWorker) processBackgroundSeriesQueue(ctx context.Context) {
@@ -481,6 +511,43 @@ func compactUniquePaths(paths []string) []string {
 // ProcessFile applies the normal unmatched-file pipeline to a single file.
 func (w *MatchWorker) ProcessFile(ctx context.Context, file *models.MediaFile) {
 	w.processFile(ctx, file)
+}
+
+// dueWorkChecker is a queue or file claimer that can say, without claiming,
+// whether its next claim could return anything.
+type dueWorkChecker interface {
+	HasDue(ctx context.Context) (bool, error)
+}
+
+var (
+	_ dueWorkChecker = (*MovieMatchQueueRepository)(nil)
+	_ dueWorkChecker = (*SeriesRootMatchQueueRepository)(nil)
+)
+
+type mixedFileChecker interface {
+	HasUnmatchedMixed(ctx context.Context) (bool, error)
+}
+
+// HasWork reports whether ProcessBatch could claim anything. A claimer that
+// cannot say counts as having work.
+func (w *MatchWorker) HasWork(ctx context.Context) (bool, error) {
+	if !w.enableTVSeriesRootQueue || w.seriesClaimer == nil || w.movieClaimer == nil {
+		return true, nil
+	}
+	for _, claimer := range []any{w.seriesClaimer, w.movieClaimer} {
+		checker, ok := claimer.(dueWorkChecker)
+		if !ok {
+			return true, nil
+		}
+		if due, err := checker.HasDue(ctx); due || err != nil {
+			return due, err
+		}
+	}
+	files, ok := w.fileLister.(mixedFileChecker)
+	if !ok {
+		return true, nil
+	}
+	return files.HasUnmatchedMixed(ctx)
 }
 
 // ProcessBatch fetches and processes one batch of unmatched files. Returns the
@@ -814,6 +881,10 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 		return false
 	}
 
+	if job.ExtrasOnly {
+		// The previous worker may have committed the match before publishing it.
+		return w.finishQueuedMovie(ctx, job, file.ContentID)
+	}
 	skeleton, reusedLinkedItem, err := w.queuedMovieSkeleton(ctx, file, job.RerunRequested, folder.paths...)
 	if err != nil {
 		queueErr := truncateSeriesQueueError(err.Error())
@@ -835,9 +906,9 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 		// Deliberately skipped during skeleton creation (e.g. a misplaced TV
 		// episode inside a movie library): no item is created on purpose.
 		// Dequeue immediately; the recorded skipped root keeps the file out of
-		// future enqueues (see movieQueueFileEligibleCond), so this drains rows
+		// future enqueues (see movieQueueFileBaseEligibleCond), so this drains rows
 		// claimed before the skipped root was recorded.
-		if err := w.movieClaimer.Delete(ctx, file.ID, job.LeaseToken); err != nil {
+		if err := w.movieClaimer.Discard(ctx, file.ID, job.LeaseToken); err != nil {
 			slog.WarnContext(ctx, "metadata: failed to delete skipped movie queue row", "component", "metadata",
 				"file_id", file.ID,
 				"path", file.FilePath,
@@ -869,10 +940,18 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 		return true
 	}
 
+	var changedID string
 	if skeleton.IsNew || reusedLinkedItem {
 		req := w.buildProcessRequestForGroup(ctx, file, skeleton, nil, folder.paths...)
+		req.movieFileID = file.ID
 		result, processErr := w.service.Process(ctx, req)
+		if errors.Is(processErr, errMovieConverted) {
+			// The conversion already retired this claim. The former owner
+			// may still have other versions, so leave its status alone.
+			return true
+		}
 		if processErr != nil {
+			w.logStatusUpdateFailure(ctx, skeleton.ContentID, "unmatched", "content_id", skeleton.ContentID, "file_id", file.ID, "path", file.FilePath)
 			queueErr := truncateSeriesQueueError(processErr.Error())
 			if updateErr := w.movieClaimer.UpdateError(ctx, file.ID, job.LeaseToken, queueErr); updateErr != nil {
 				slog.WarnContext(ctx, "metadata: failed to update movie queue error", "component", "metadata",
@@ -886,9 +965,9 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 				"path", file.FilePath,
 				"error", processErr,
 			)
-			w.logStatusUpdateFailure(ctx, skeleton.ContentID, "unmatched", "content_id", skeleton.ContentID, "file_id", file.ID, "path", file.FilePath)
 			return false
 		} else if result != nil && !result.Updated && !result.Pinned {
+			w.logStatusUpdateFailure(ctx, skeleton.ContentID, "unmatched", "content_id", skeleton.ContentID, "file_id", file.ID, "path", file.FilePath)
 			if updateErr := w.updateMovieFailure(ctx, file.ID, job.LeaseToken, result.Decision); updateErr != nil {
 				slog.WarnContext(ctx, "metadata: failed to update movie queue error", "component", "metadata",
 					"file_id", file.ID,
@@ -896,15 +975,19 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 					"error", updateErr,
 				)
 			}
-			w.logStatusUpdateFailure(ctx, skeleton.ContentID, "unmatched", "content_id", skeleton.ContentID, "file_id", file.ID, "path", file.FilePath)
 			return false
 		} else if result == nil || !result.Pinned {
 			// A pinned result is an item an admin left unmatched: nothing
 			// matched or changed, and the job is complete.
-			w.publishCatalogItemChanged(ctx, file.MediaFolderID, resultContentID(result, skeleton.ContentID), "metadata_updated")
+			changedID = resultContentID(result, skeleton.ContentID)
 		}
 	}
+	return w.finishQueuedMovie(ctx, job, changedID)
+}
 
+func (w *MatchWorker) finishQueuedMovie(ctx context.Context, job models.MovieMatchJob, changedID string) bool {
+	file := job.File
+	w.publishCatalogItemChanged(ctx, file.MediaFolderID, changedID, "metadata_updated")
 	if err := w.movieClaimer.Delete(ctx, file.ID, job.LeaseToken); err != nil {
 		slog.WarnContext(ctx, "metadata: failed to delete movie queue row", "component", "metadata",
 			"file_id", file.ID,

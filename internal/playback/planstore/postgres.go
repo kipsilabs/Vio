@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -76,6 +77,13 @@ func (s *Postgres) SaveAttempt(ctx context.Context, record playback.AttemptRecor
 	if err != nil {
 		return err
 	}
+	attribution := record.StartAttribution()
+	var attributionJSON []byte
+	if attribution != nil {
+		// An attribution value is plain strings and numbers, so Marshal cannot
+		// fail on it.
+		attributionJSON, _ = json.Marshal(attribution)
+	}
 	requestJSON, err := json.Marshal(record.NormalizedRequest)
 	if err != nil {
 		return err
@@ -120,14 +128,14 @@ func (s *Postgres) SaveAttempt(ctx context.Context, record playback.AttemptRecor
 			requested_media_file_id, effective_media_file_id,
 			current_plan_id, current_replan_request_id, current_plan, frozen_recipe,
 			normalized_request, start_response, request_digest, expires_at, server_bitrate_cap_kbps,
-			desired_tracks, login_session_id
-		) VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			desired_tracks, login_session_id, plan_attribution
+		) VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		ON CONFLICT DO NOTHING`,
 		record.PlaybackAttemptID, record.SessionID, record.UserID, record.ProfileID,
 		record.RequestedMediaFileID, record.EffectiveMediaFileID,
 		record.CurrentPlanID, record.CurrentReplanRequestID, planJSON, recipeJSON,
 		requestJSON, responseJSON, record.RequestDigest, record.ExpiresAt, record.ServerBitrateCapKbps,
-		desiredJSON, record.LoginSessionID)
+		desiredJSON, record.LoginSessionID, attributionJSON)
 	if err != nil {
 		return err
 	}
@@ -184,7 +192,7 @@ func (s *Postgres) getAttemptIdentity(ctx context.Context, predicate string, val
 
 func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) (*playback.AttemptRecordV3, error) {
 	var record playback.AttemptRecordV3
-	var planJSON, recipeJSON, requestJSON, responseJSON, sampleJSON, recoveryJSON, selectionJSON, ledgerJSON, desiredJSON []byte
+	var planJSON, recipeJSON, requestJSON, responseJSON, sampleJSON, recoveryJSON, selectionJSON, ledgerJSON, desiredJSON, attributionJSON []byte
 	err := s.db.QueryRow(ctx, `
 		SELECT playback_attempt_id, COALESCE(session_id::text, ''), user_id, profile_id,
 		       requested_media_file_id, effective_media_file_id,
@@ -192,7 +200,7 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		       normalized_request, start_response, request_digest, expires_at, server_bitrate_cap_kbps,
 		       last_sequence, last_sample, stopped_at, COALESCE(stop_receipt->>'stop_id', ''), updated_at,
 		       recovery_state, recovery_revision, audio_selection, audio_reconcile_ledger,
-		       desired_tracks, login_session_id, created_at
+		       desired_tracks, login_session_id, created_at, plan_attribution
 		FROM playback_v3_attempts
 		WHERE `+predicate+` AND expires_at > NOW()`, value).Scan(
 		&record.PlaybackAttemptID, &record.SessionID, &record.UserID, &record.ProfileID,
@@ -201,7 +209,7 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		&requestJSON, &responseJSON, &record.RequestDigest, &record.ExpiresAt, &record.ServerBitrateCapKbps,
 		&record.LastSequence, &sampleJSON, &record.StoppedAt, &record.StopID, &record.LastSampleAt,
 		&recoveryJSON, &record.RecoveryRevision, &selectionJSON, &ledgerJSON,
-		&desiredJSON, &record.LoginSessionID, &record.CreatedAt,
+		&desiredJSON, &record.LoginSessionID, &record.CreatedAt, &attributionJSON,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, playback.ErrSessionNotFound
@@ -229,6 +237,16 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 	}
 	if err := json.Unmarshal(responseJSON, &record.StartResponse); err != nil {
 		return nil, err
+	}
+	if len(attributionJSON) > 0 {
+		// Attribution is advisory: a value written by an older or newer build
+		// must never make the attempt unreadable. An undecodable value reads as
+		// untrusted, which callers already handle.
+		value := &playback.PlanAttributionV3{}
+		if err := json.Unmarshal(attributionJSON, value); err != nil {
+			value = nil
+		}
+		record.PlanAttribution = value
 	}
 	if len(recoveryJSON) > 0 {
 		if err := json.Unmarshal(recoveryJSON, &record.RecoveryState); err != nil {
@@ -675,11 +693,6 @@ func (s *Postgres) RecordRouteEvent(ctx context.Context, record playback.RouteEv
 	return inserted, nil
 }
 
-// Progress and stop sequencing. Both are single-statement compare-and-sets on
-// the attempt row, so they need neither the advisory session lock nor a
-// transaction: concurrent samples for one attempt serialize on the row lock
-// and the losers re-read the committed state to classify themselves.
-
 func decodeProgressSample(data []byte) (*playback.ProgressSampleV3, error) {
 	if len(data) == 0 {
 		return nil, nil
@@ -699,22 +712,36 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 	// The sample and the session's announced pause state commit together:
 	// the attempt's row lock, held to the commit, orders concurrent samples,
 	// and the lifecycle statement reads after it, so the announced state is
-	// always the latest accepted sample's.
+	// always the latest accepted sample's. The stored sample carries its
+	// accept time (accepted_at), which a replan's updated_at does not move;
+	// a stop receipt copies it as accepted_sample_at.
+	// A sample that applies locks the row first
+	// and is stamped by a later statement: an UPDATE computes its SET values
+	// before it waits on a FOR UPDATE holder (the previous sample's progress
+	// writer), and the stamp must follow that writer's commit. A sample that
+	// does not apply matches no row, so it takes no lock.
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return playback.ProgressReceiptV3{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	result, err := tx.Exec(ctx, `
-		UPDATE playback_v3_attempts
-		SET last_sequence = $2, last_sample = $3, updated_at = NOW()
-		WHERE session_id = $1::uuid AND expires_at > NOW() AND stopped_at IS NULL AND last_sequence < $2`,
-		sessionID, sample.Sequence, sampleJSON)
+		SELECT 1 FROM playback_v3_attempts
+		WHERE session_id = $1::uuid AND expires_at > NOW() AND stopped_at IS NULL
+		      AND last_sequence < $2
+		FOR NO KEY UPDATE`, sessionID, sample.Sequence)
 	if err != nil {
 		return playback.ProgressReceiptV3{}, err
 	}
 	if result.RowsAffected() == 1 {
 		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample}
+		if err := tx.QueryRow(ctx, `
+			UPDATE playback_v3_attempts
+			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp()), updated_at = NOW()
+			WHERE session_id = $1::uuid
+			RETURNING (last_sample->>'accepted_at')::timestamptz`, sessionID, sample.Sequence, sampleJSON).Scan(&receipt.AcceptedAt); err != nil {
+			return playback.ProgressReceiptV3{}, err
+		}
 		change := playback.LifecycleChangeV3{Paused: sample.IsPaused}
 		state := "playing"
 		if sample.IsPaused {
@@ -742,9 +769,10 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 	var lastSequence int64
 	var lastJSON []byte
 	var stoppedAt *time.Time
+	var acceptedAt pgtype.Timestamptz
 	err = s.db.QueryRow(ctx, `
-		SELECT last_sequence, last_sample, stopped_at FROM playback_v3_attempts
-		WHERE session_id = $1::uuid AND expires_at > NOW()`, sessionID).Scan(&lastSequence, &lastJSON, &stoppedAt)
+		SELECT last_sequence, last_sample, stopped_at, (last_sample->>'accepted_at')::timestamptz FROM playback_v3_attempts
+		WHERE session_id = $1::uuid AND expires_at > NOW()`, sessionID).Scan(&lastSequence, &lastJSON, &stoppedAt, &acceptedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return playback.ProgressReceiptV3{}, playback.ErrSessionNotFound
 	}
@@ -758,7 +786,7 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 	if err != nil {
 		return playback.ProgressReceiptV3{}, err
 	}
-	return playback.ResolveUnappliedProgressV3(lastSequence, last, sample)
+	return playback.ResolveUnappliedProgressV3(lastSequence, last, sample, acceptedAt.Time)
 }
 
 func (s *Postgres) StopAttempt(ctx context.Context, sessionID, stopID string, final *playback.ProgressSampleV3) (playback.StopReceiptV3, bool, error) {
@@ -783,10 +811,11 @@ func (s *Postgres) StopAttempt(ctx context.Context, sessionID, stopID string, fi
 		SET stopped_at = NOW(),
 		    stop_id = $2::uuid,
 		    last_sequence = CASE WHEN $3::bigint > last_sequence THEN $3::bigint ELSE last_sequence END,
-		    last_sample = CASE WHEN $3::bigint > last_sequence THEN $4::jsonb ELSE last_sample END,
+		    last_sample = CASE WHEN $3::bigint > last_sequence THEN $4::jsonb || jsonb_build_object('accepted_at', clock_timestamp()) ELSE last_sample END,
 		    stop_receipt = jsonb_strip_nulls(jsonb_build_object(
 		        'stop_id', $2::uuid::text,
-		        'accepted', CASE WHEN $3::bigint > last_sequence THEN $4::jsonb ELSE last_sample END)),
+		        'accepted', CASE WHEN $3::bigint > last_sequence THEN $4::jsonb ELSE last_sample END,
+		        'accepted_sample_at', CASE WHEN $3::bigint > last_sequence THEN to_jsonb(clock_timestamp()) ELSE last_sample->'accepted_at' END)),
 		    updated_at = NOW()
 		WHERE session_id = $1::uuid AND expires_at > NOW() AND stopped_at IS NULL
 		RETURNING stop_receipt`, sessionID, stopID, finalSequence, finalJSON).Scan(&receiptJSON)
@@ -827,7 +856,7 @@ func (s *Postgres) ExpireIdleAttempt(ctx context.Context, sessionID, stopID stri
 		UPDATE playback_v3_attempts
 		SET stopped_at = NOW(),
 		    stop_id = $2::uuid,
-		    stop_receipt = jsonb_strip_nulls(jsonb_build_object('stop_id', $2::uuid::text, 'accepted', last_sample)),
+		    stop_receipt = jsonb_strip_nulls(jsonb_build_object('stop_id', $2::uuid::text, 'accepted', last_sample, 'accepted_sample_at', last_sample->'accepted_at')),
 		    updated_at = NOW()
 		WHERE session_id = $1::uuid AND expires_at > NOW() AND stopped_at IS NULL AND updated_at < $3`,
 		sessionID, stopID, idleBefore)

@@ -22,6 +22,7 @@ Telemetry turns on when **either** `SILO_OTEL_ENABLED` is truthy **or**
 | `OTEL_SERVICE_VERSION` | `service.version` resource attribute. | unset |
 | `OTEL_TRACES_SAMPLER` | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or `parentbased_traceidratio`. Unsupported values (e.g. `jaeger_remote`) fall back to the default. | `parentbased_traceidratio` |
 | `OTEL_TRACES_SAMPLER_ARG` | Trace-id ratio for the ratio-based samplers (0–1; clamps >1 to 1). | `0.01` |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none`. `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` and `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` override it per signal. When neither the signal's variable nor this one is set, Silo passes gzip to that exporter itself (`otlpDefaultGzip`), where the OpenTelemetry SDK alone would send uncompressed. | `gzip` |
 
 The node identity is attached as the `service.instance.id` resource attribute, so
 multiple Silo nodes sharing one `service.name` stay distinguishable in the backend.
@@ -290,6 +291,12 @@ present; responses carry `Cache-Control: no-store`. Loopback binding trusts ever
 process in the network namespace; it does not isolate tenants sharing a host or
 pod.
 
+Heap profile sampling runs only while the listener is on. Go keeps a record of
+every distinct sampled stack for the life of the process, so a process that
+serves no profiles samples nothing. `GODEBUG=memprofilerate=N` changes the rate,
+one sample per `N` bytes allocated. Go reads it at startup, so set it in the
+process environment, not in `.env`.
+
 Captures are bounded per process:
 
 | Profile | Bound |
@@ -363,7 +370,11 @@ claiming coverage. No second waiter or reaper is installed.
 
 `internal/nodemetrics` samples CPU, memory, disk, network and GPU in every
 serving process every five seconds and keeps only the current sample; trends and
-alerts belong to Prometheus. The sample feeds the admin Nodes page, each node's
+alerts belong to Prometheus. After five minutes without a reader, the API
+process samples once a minute. The next read or scrape waits for a new sample,
+whose rates cover half a second, and concurrent readers share it. After two
+seconds they get the old sample with the time it was taken. Proxy and transcode
+nodes keep the five-second pace. The sample feeds the admin Nodes page, each node's
 `/api/v1/health` and `/status`, `GET /api/v2/admin/system/resources`, and
 `streamapp_node_*` gauges. Proxy and transcode nodes serve `/metrics` on their
 application listener; the API process serves it only on `SILO_METRICS_LISTEN`.
@@ -522,9 +533,11 @@ server span named `jellycompat <METHOD> <route>` with `http.request.method`,
 started during the request are its children instead of separate root traces.
 The span carries no path, query, header value or body. A `/socket` span stays
 open for the life of the connection, as the native v2 socket spans do. It holds
-the session check made before the upgrade; the checks the socket repeats while
-connected each start their own trace, so a socket left open all day does not
-grow one trace without bound.
+the session check made before the upgrade. The checks the socket repeats while
+connected run outside that trace: each of their dependency spans starts a trace
+of its own, sampled on its own, so a socket left open all day does not grow one
+trace without bound. The native v2 sockets (events, playback control, admin
+logs and Watch Together) re-check their authority the same way.
 
 ## Trace trust, privacy and cost
 
@@ -541,6 +554,16 @@ S3 operations, notification sends and configured pool roles. They exclude SQL, b
 keys, object names, URLs, request bodies and arbitrary error messages. Workload
 spans use fixed categories. Asynchronous attempts link an initiating trace when
 available and start their own trace; durable job identity is not a metric label.
+One attempt's trace records at most 1,000 dependency spans. Later calls still
+count in the dependency metrics but add no span. The trace context they pass to a
+worker node is marked unsampled, so a node with a parent-based sampler (the
+default) adds none either; `always_on` and `traceidratio` ignore that flag, so
+under those a node keeps adding its own spans. The work span's
+`silo.work.unrecorded_dependency_spans` attribute gives how many calls were left
+out by the time the attempt finished.
+Without that cap, a job that queries once per profile, series or file grows one
+trace past a tracing backend's per-trace limit, and the backend drops the rest of
+the trace, including the work span, which ends last.
 Persisted queues do not currently retain initiating trace context across restarts.
 
 API metric client labels are `web`, `apple`, `android`, `other`, or `none`.
@@ -645,9 +668,13 @@ route event (feature `playback_plan_summary_v1`), which the web, Apple and Andro
 send. Each newly inserted summary with a known buffering mode and action counts
 `silo_playback_buffering_actions_total{mode,action}`, and when it also reports valid played and
 stall times it observes `silo_playback_stall_ratio{client,delivery}` (see
-[buffering quality](playback-protocol-v3.md#buffering-quality-native-v2)). Neither native app
-consumes administrator resource DTOs, so the additive resource response needs no native model
-migration.
+[buffering quality](playback-protocol-v3.md#buffering-quality-native-v2)).
+`silo_playback_first_frame_seconds`, `silo_playback_stall_ratio`,
+`silo_playback_buffering_actions_total` and `silo_playback_routing_decisions_total` export every
+label set they can produce at 0 when an API process starts (proxy and transcode nodes never
+observe them and do not export them), so once Prometheus has scraped the zero, `rate()` and
+`increase()` count the first observation after a restart. Neither native app consumes
+administrator resource DTOs, so the additive resource response needs no native model migration.
 
 The API v2 program must coordinate capability-gated first-frame
 reporting with both native apps, including v2 route-event migration and retry/

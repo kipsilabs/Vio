@@ -656,6 +656,7 @@ func registerCatalogItems(reg *Registry) {
 	registerCatalogSearchCapabilities(reg)
 	registerCatalogLetters(reg)
 	registerCatalogBoxSets(reg)
+	registerCatalogItemCollections(reg)
 	registerThemeSongs(reg)
 	cursors := NewCursors(reg.deps.CursorSecret)
 	// Browsing, audiobook groups and the query form answer 501
@@ -1532,7 +1533,7 @@ func fileVersionOf(v catalogpkg.FileVersion) FileVersion {
 		MultiEpisodeStart: v.MultiEpisodeStart, MultiEpisodeEnd: v.MultiEpisodeEnd, EffectiveAudioTrackIndex: v.EffectiveAudioTrackIndex,
 		EffectiveAudioLanguage: v.EffectiveAudioLanguage, Failed: v.Failed, Available: v.Available,
 		SourceMismatch: versionSourceMismatchOf(v.SourceMismatch), ProbedAt: probeInstantPtr(v.ProbedAt),
-		VideoTracks: v.VideoTracks, AudioTracks: v.AudioTracks, SubtitleTracks: v.SubtitleTracks,
+		VideoTracks: videoTracksOf(v.VideoTracks), AudioTracks: v.AudioTracks, SubtitleTracks: v.SubtitleTracks,
 		Chapters: v.Chapters, Intro: v.Intro, Credits: v.Credits, Recap: v.Recap, Preview: v.Preview,
 	}
 }
@@ -1554,6 +1555,16 @@ func probeInstantPtr(t *time.Time) *Instant {
 		return nil
 	}
 	return instantPtr(t)
+}
+
+// videoTracksOf leaves out the stored picture buffer, which only the playback
+// planner reads. The input is a shared catalog value, so it copies.
+func videoTracksOf(tracks []models.VideoTrack) []models.VideoTrack {
+	out := slices.Clone(tracks)
+	for i := range out {
+		out[i].MaxDecPicBuffering = nil
+	}
+	return out
 }
 
 func fileVersionsOf(vs []catalogpkg.FileVersion) []FileVersion {

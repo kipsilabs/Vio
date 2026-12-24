@@ -1,6 +1,7 @@
 import { useMediaSkipHandlers } from "../hooks/useMediaSkipHandlers";
 import {
   MEDIA_ENDED_EVENT,
+  START_SETTLED_PAUSED_EVENT,
   bufferedAheadMs,
   useAutoQualityDownshift,
 } from "../hooks/useAutoQualityDownshift";
@@ -969,7 +970,10 @@ export function VideoPlayer({
   const autoEnterPictureInPictureAttemptedRef = useRef(false);
   const autoSkippedRecapKeyRef = useRef<string | null>(null);
   const lastInputWasKeyboardRef = useRef(false);
-  const endedFiredRef = useRef(false);
+  // A seek from the end holds the original finish until the stream changes.
+  // Only that seek can restore the finish if the server refuses it.
+  const endStateRef = useRef<"playing" | "ended" | { revision: number }>("playing");
+  const [refusedEndSeek, setRefusedEndSeek] = useState<{ revision: number } | null>(null);
   const [hasEnded, setHasEnded] = useState(false);
   const onEndedRef = useRef(onEnded);
   const currentTimeRef = useRef(0);
@@ -2140,28 +2144,34 @@ export function VideoPlayer({
     setDuration(mediaDuration);
   }, []);
 
-  const rememberPendingSeek = useCallback((seconds: number) => {
+  const rememberPendingSeek = useCallback((seconds: number | null) => {
     pendingSeekTimeRef.current = seconds;
-    pendingSeekContextRef.current = {
-      sessionId: sessionIdRef.current,
-      revision: planRevisionRef.current,
-    };
+    if (seconds === null) {
+      roomIssuedSeekRef.current = null;
+      pendingSeekContextRef.current = null;
+    } else {
+      pendingSeekContextRef.current = {
+        sessionId: sessionIdRef.current,
+        revision: planRevisionRef.current,
+      };
+    }
     setPendingSeekTime(seconds);
   }, []);
 
   // A refused reanchor never reaches its target. Resume relative skips from
   // the surviving stream unless a newer seek has already replaced the target.
-  const releasePendingSeek = useCallback((seconds: number) => {
-    if (pendingSeekTimeRef.current !== seconds) return;
-    // Only a caller that knows this release is a *refused* seek restores the
-    // captured origin (see reanchorAt). Every other release follows the media.
-    seekOriginTimeRef.current = null;
-    pendingSeekTimeRef.current = null;
-    pendingSeekContextRef.current = null;
-    setPendingSeekTime(null);
-    const video = videoRef.current;
-    if (video) setCurrentTime(toMediaTime(video.currentTime, timelineOffsetRef.current));
-  }, []);
+  const releasePendingSeek = useCallback(
+    (seconds: number) => {
+      if (pendingSeekTimeRef.current !== seconds) return;
+      // Only a caller that knows this release is a *refused* seek restores the
+      // captured origin (see reanchorAt). Every other release follows the media.
+      seekOriginTimeRef.current = null;
+      rememberPendingSeek(null);
+      const video = videoRef.current;
+      if (video) setCurrentTime(toMediaTime(video.currentTime, timelineOffsetRef.current));
+    },
+    [rememberPendingSeek],
+  );
 
   // A refused reanchor never reaches its target. Put the controls back on the
   // position the media was at when the seek started, then clear the pending
@@ -2244,6 +2254,14 @@ export function VideoPlayer({
     if (!roomNudgeActiveRef.current) video.playbackRate = baseRate;
   }, [baseRate]);
 
+  // Playback restarted or came back into the file: the finish is no longer
+  // current, even while the element is still paused at its last frame.
+  const resumeAfterEnd = useCallback(() => {
+    if (endStateRef.current === "playing") return;
+    endStateRef.current = "playing";
+    setHasEnded(false);
+  }, []);
+
   // Asks the server for a stream anchored at `seconds`. The replan decides
   // whether that took: a refused or failed replan leaves playback where it
   // was. With no handler it returns false.
@@ -2256,26 +2274,34 @@ export function VideoPlayer({
       seekOriginTimeRef.current = video
         ? toMediaTime(video.currentTime, timelineOffsetRef.current)
         : seconds;
+      // Seeking back into the file while ended leaves the finish held until
+      // the replacement stream commits. Only a refused seek restores it.
+      const seekFromEnd =
+        endStateRef.current !== "playing" && seconds < durationRef.current
+          ? { revision: planRevisionRef.current }
+          : null;
+      if (seekFromEnd) {
+        endStateRef.current = seekFromEnd;
+        setHasEnded(false);
+      }
       rememberPendingSeek(seconds);
       setCurrentTime(seconds);
+      const finish = (ok: boolean) => {
+        if (!ok) {
+          releaseRefusedSeek(seconds);
+          if (seekFromEnd && endStateRef.current === seekFromEnd) setRefusedEndSeek(seekFromEnd);
+        }
+        return ok;
+      };
       // Carry the viewer's intent through the replacement. The outgoing
       // transport may already be paused by its teardown, and the session must
       // not read that as a pause the viewer asked for.
       const accepted = onReanchorSeek(seconds, viewerPlayIntentRef.current);
-      if (typeof accepted === "boolean") {
-        if (!accepted) releaseRefusedSeek(seconds);
-        return accepted;
-      }
-      return accepted.then(
-        (ok) => {
-          if (!ok) releaseRefusedSeek(seconds);
-          return ok;
-        },
-        (error: unknown) => {
-          releaseRefusedSeek(seconds);
-          throw error;
-        },
-      );
+      if (typeof accepted === "boolean") return finish(accepted);
+      return accepted.then(finish, (error: unknown) => {
+        finish(false);
+        throw error;
+      });
     },
     [onReanchorSeek, releaseRefusedSeek, rememberPendingSeek],
   );
@@ -2304,7 +2330,15 @@ export function VideoPlayer({
         return recoverParkedTransportRef.current(seconds);
       }
 
+      // A seek this stream takes on its own leaves the finish at once. A seek
+      // that needs a replacement stream holds it in reanchorAt instead, until
+      // that stream commits or the server refuses the seek.
+      const takeSeekInPlace = () => {
+        if (seconds < durationRef.current) resumeAfterEnd();
+      };
+
       if (directPlayOriginPendingRef.current) {
+        takeSeekInPlace();
         rememberPendingSeek(seconds);
         setCurrentTime(seconds);
         return true;
@@ -2318,6 +2352,7 @@ export function VideoPlayer({
       // can_seek_anywhere=false. Falling through to the seekable/reanchor
       // checks still rebuilds a genuinely unbuffered far seek.
       if (isTimeBuffered(video, nativeSeconds)) {
+        takeSeekInPlace();
         video.currentTime = nativeSeconds;
         return true;
       }
@@ -2332,6 +2367,7 @@ export function VideoPlayer({
         ? isNativePositionInRanges(video.seekable, nativeSeconds)
         : canSeekAnywhere || isNativePositionInRanges(video.seekable, nativeSeconds);
       if (canNativeSeek) {
+        takeSeekInPlace();
         rememberPendingSeek(seconds);
         // The replan now in flight may already be building the stream this
         // seek will play on, from a position the seek has moved past. Hand the
@@ -2357,6 +2393,7 @@ export function VideoPlayer({
       reanchorAt,
       rememberPendingSeek,
       resetRoomCatchupRate,
+      resumeAfterEnd,
     ],
   );
 
@@ -3104,13 +3141,27 @@ export function VideoPlayer({
   }, [sessionId]);
 
   useEffect(() => {
-    endedFiredRef.current = false;
+    endStateRef.current = "playing";
     setHasEnded(false);
   }, [sessionId]);
 
   useEffect(() => {
     onEndedRef.current = onEnded;
   }, [onEnded]);
+
+  // The seek can resolve before React replaces the transport. Ignore the old
+  // stream's end until its replacement commits, even if a queued quality or
+  // track change took over the seek and declined the separate reanchor.
+  useEffect(() => {
+    const held = endStateRef.current;
+    if (typeof held === "object" && held.revision !== planRevision) resumeAfterEnd();
+    if (!refusedEndSeek || planChangeInFlight) return;
+    setRefusedEndSeek(null);
+    if (endStateRef.current !== refusedEndSeek) return;
+    endStateRef.current = "ended";
+    setHasEnded(true);
+    onEndedRef.current?.();
+  }, [refusedEndSeek, planChangeInFlight, planRevision, resumeAfterEnd]);
 
   const onFirstFrameRef = useRef(onFirstFrame);
   useEffect(() => {
@@ -3688,7 +3739,8 @@ export function VideoPlayer({
 
     // Settles the player into a deliberate paused state: the startup guard is
     // told playback is viable so it does not report a bogus startup timeout,
-    // and the first frame is shown with the controls up.
+    // the first frame is shown with the controls up, and the start's wait
+    // ends uncounted, as a pause ends it.
     const settlePaused = () => {
       playbackStarted = true;
       cleanupStartupListeners();
@@ -3697,6 +3749,7 @@ export function VideoPlayer({
       setAwaitingFirstFrame(false);
       setFramedSessionId(sessionIdRef.current);
       setPlaying(false);
+      video.dispatchEvent(new Event(START_SETTLED_PAUSED_EVENT));
       pausedSourceLoading = true;
       endHoldOnceLoaded();
     };
@@ -4261,6 +4314,35 @@ export function VideoPlayer({
             // new load.
             const failedLoads = new WeakSet<object>();
             hls.on(Hls.Events.ERROR, (_event, data) => {
+              // hls.js already moved the element past the hole. Follow that
+              // landing only when the hole started at our outstanding seek.
+              if (
+                !destroyed &&
+                hlsRef.current === hls &&
+                !data.fatal &&
+                data.details === Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE &&
+                data.bufferInfo
+              ) {
+                // The jump can start just inside a buffered range, where
+                // len is the amount left in that range at the old position.
+                const { end, len, nextStart } = data.bufferInfo;
+                const from = end - len;
+                const pendingSeconds = pendingSeekTimeRef.current;
+                const target =
+                  pendingSeconds !== null && pendingSeconds === roomHeldSeekRef.current
+                    ? null
+                    : pendingSeconds;
+                const offset = timelineOffsetRef.current;
+                if (
+                  target !== null &&
+                  Math.abs(toPlayerTime(target, offset) - from) < 0.001 &&
+                  nextStart !== undefined &&
+                  nextStart > from &&
+                  video.currentTime >= nextStart
+                ) {
+                  rememberPendingSeek(toMediaTime(video.currentTime, offset));
+                }
+              }
               if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && data.stats)
                 failedLoads.add(data.stats);
               // A load error (refused, reset, HTTP failure) is the transport
@@ -5041,6 +5123,12 @@ export function VideoPlayer({
       setAutoplayBlocked(true);
     };
 
+    // Native and HLS end events can describe the same finish. Accept another
+    // one only after playback restarts or the viewer seeks back into the file.
+    const onResume = () => {
+      if (video.ended || video.currentTime >= video.duration) return;
+      resumeAfterEnd();
+    };
     const onPlay = () => {
       // Nothing can play until the reconnect hands over a new transport.
       if (connectionReplacedRef.current || connectionStatusRef.current !== "connected") {
@@ -5048,8 +5136,9 @@ export function VideoPlayer({
         return;
       }
       // Playback started, whether from autoplay or a viewer control: the
-      // intent is to play.
+      // intent is to play, and a replay leaves the finish behind.
       viewerPlayIntentRef.current = true;
+      onResume();
       setPlaying(true);
       deliveredNoFramesRef.current?.setPlaying(true);
       setAutoplayBlocked(false);
@@ -5116,10 +5205,16 @@ export function VideoPlayer({
     // Until an original file's clock origin is known the element has no media;
     // its events are load resets. They must not settle a held seek or move the
     // shown position off where playback is heading.
-    const resolveSeekAt = (actualTime: number) =>
-      directPlayOriginPendingRef.current
-        ? { currentTime: pendingSeekTime ?? subtitleFetchAnchorRef.current, pendingSeekTime }
-        : resolvePendingSeekTime(actualTime, pendingSeekTime);
+    const resolveSeekAt = (actualTime: number) => {
+      // A seeked event can arrive before React renders a gap jump from hls.js.
+      const target = pendingSeekTimeRef.current;
+      if (directPlayOriginPendingRef.current) {
+        return { currentTime: target ?? subtitleFetchAnchorRef.current, pendingSeekTime: target };
+      }
+      const resolved = resolvePendingSeekTime(actualTime, target);
+      if (resolved.pendingSeekTime !== target) rememberPendingSeek(resolved.pendingSeekTime);
+      return resolved;
+    };
     // The media reached the viewer's held room request: the controls follow
     // the media again.
     const releaseHeldSeekAt = (actualTime: number) => {
@@ -5131,9 +5226,6 @@ export function VideoPlayer({
       releaseHeldSeekAt(nextTime);
       const resolved = resolveSeekAt(nextTime);
       setCurrentTime(resolved.currentTime);
-      if (resolved.pendingSeekTime !== pendingSeekTime) {
-        setPendingSeekTime(resolved.pendingSeekTime);
-      }
       if (resolved.pendingSeekTime === null) seekOriginTimeRef.current = null;
       // A correction's reloaded media is playing. How long it took to load
       // becomes the lead for the next reload.
@@ -5159,7 +5251,6 @@ export function VideoPlayer({
       releaseHeldSeekAt(seekedTime);
       const resolved = resolveSeekAt(seekedTime);
       setCurrentTime(resolved.currentTime);
-      setPendingSeekTime(resolved.pendingSeekTime);
       if (resolved.pendingSeekTime === null) seekOriginTimeRef.current = null;
       // Reloading a stream can finish an older native seek. It does not settle
       // the requested seek. Readiness is still evaluated: the sync hook checks
@@ -5280,8 +5371,8 @@ export function VideoPlayer({
     const onVideoEnded = () => {
       // The stream finished, so there is nothing left to reopen.
       transportIdleSinceRef.current = null;
-      if (endedFiredRef.current) return;
-      endedFiredRef.current = true;
+      if (endStateRef.current !== "playing") return;
+      endStateRef.current = "ended";
       setHasEnded(true);
       // Cancel any active credits countdown to prevent it racing with post-roll.
       cancelNextEpisodeAutoPlayRef.current();
@@ -5296,6 +5387,8 @@ export function VideoPlayer({
     video.addEventListener("pause", onPause);
     video.addEventListener("emptied", onEmptied);
     video.addEventListener("timeupdate", onTimeUpdate);
+    // A seek outside the buffer can take longer than a pending settings read.
+    video.addEventListener("seeking", onResume);
     video.addEventListener("seeked", onSeeked);
     video.addEventListener("durationchange", onDurationChange);
     video.addEventListener("progress", onProgress);
@@ -5308,6 +5401,10 @@ export function VideoPlayer({
     video.addEventListener("playing", onPlaying);
     video.addEventListener("error", onError);
     video.addEventListener("ended", onVideoEnded);
+    // hls.js reports an end it stalled into without a native `ended`; with a
+    // lead time or Next Up off there is no early card, so this is the only way
+    // that end reaches the host.
+    video.addEventListener(MEDIA_ENDED_EVENT, onVideoEnded);
     window.addEventListener("offline", onNetworkChange);
     window.addEventListener("online", onNetworkChange);
 
@@ -5318,6 +5415,7 @@ export function VideoPlayer({
       video.removeEventListener("pause", onPause);
       video.removeEventListener("emptied", onEmptied);
       video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("seeking", onResume);
       video.removeEventListener("seeked", onSeeked);
       video.removeEventListener("durationchange", onDurationChange);
       video.removeEventListener("progress", onProgress);
@@ -5330,17 +5428,17 @@ export function VideoPlayer({
       video.removeEventListener("playing", onPlaying);
       video.removeEventListener("error", onError);
       video.removeEventListener("ended", onVideoEnded);
+      video.removeEventListener(MEDIA_ENDED_EVENT, onVideoEnded);
     };
-    // Listener behavior depends on pending seek reconciliation. Watch-together
-    // deps are intentionally narrowed to the primitives the handlers read so
-    // room snapshot churn doesn't re-subscribe every listener.
+    // Keep room snapshot churn from re-subscribing every listener.
   }, [
     applyElementDuration,
     holdRoomSeek,
-    pendingSeekTime,
+    rememberPendingSeek,
     reportConnectionLost,
     reportCurrentPlanFailure,
     resetRoomCatchupRate,
+    resumeAfterEnd,
     roomReadinessPending,
     sessionId,
     setPlayerError,
@@ -7416,8 +7514,10 @@ export function VideoPlayer({
       currentTime,
       duration,
       playing,
+      // An end event may have arrived since the render that queued this effect.
+      ended: endStateRef.current === "ended",
     });
-  }, [currentTime, duration, onPlaybackStateChange, playing]);
+  }, [currentTime, duration, hasEnded, onPlaybackStateChange, playing]);
 
   // A stable signature of the audio inventory the host's transport publishes.
   // The list itself is often a fresh array of equal rows (a default `[]` on a

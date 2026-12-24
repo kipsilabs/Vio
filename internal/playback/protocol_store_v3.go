@@ -68,6 +68,8 @@ const (
 // ProgressReceiptV3 is the durable outcome of one ApplyProgress call.
 type ProgressReceiptV3 struct {
 	Outcome string
+	// AcceptedAt belongs to Accepted, including on a retry or stale request.
+	AcceptedAt time.Time
 	// Accepted is the latest sample the attempt holds after the call: the
 	// caller's sample when applied or replayed, the newer stored sample when
 	// stale, nil when nothing has been applied yet.
@@ -106,6 +108,9 @@ type StopReceiptV3 struct {
 	// effects (see ProgressStoreV3.ClaimStopFinalization). Zero when nobody
 	// holds the claim.
 	FinalizingUntil time.Time `json:"finalizing_until,omitempty"`
+	// AcceptedSampleAt survives finalizer takeover. No timestamp is available
+	// for an attempt without a sample or one written before stamping began.
+	AcceptedSampleAt time.Time `json:"accepted_sample_at,omitzero"`
 }
 
 // ProgressStoreV3 is the durable per-attempt progress and stop sequencing.
@@ -229,6 +234,75 @@ type AudioSelectionV3 struct {
 	SelectedSignature *userstore.AudioTrackSignature `json:"selected_signature,omitempty"`
 }
 
+// Media transports an attempt can serve a plan over: the regular path through
+// the API host, or a direct path to the client.
+const (
+	MediaTransportDirectV3  = "direct"
+	MediaTransportRegularV3 = "regular"
+)
+
+// PlanAttributionEntryV3 is one reported plan served by an attempt: which
+// transport carried it and at which path generation.
+type PlanAttributionEntryV3 struct {
+	PlanID         string `json:"plan_id"`
+	MediaTransport string `json:"media_transport"`
+	PathGeneration uint64 `json:"path_generation"`
+}
+
+// PlanAttributionV3 is the stored value of an attempt's plan_attribution
+// column: every distinct (plan, transport, generation) the attempt served, in
+// commit order. Rev is the current_replan_request_id the value is current
+// through, empty for a start. A writer that predates the column moves
+// current_replan_request_id without moving Rev, which is how a reader finds
+// the value stale.
+type PlanAttributionV3 struct {
+	Rev   string                   `json:"rev"`
+	Plans []PlanAttributionEntryV3 `json:"plans"`
+}
+
+// StartAttribution is the attribution value a start stores: the plan it
+// serves, over the transport the request came by, at its first generation. A
+// terminal start serves no plan and stores nil.
+func (r *AttemptRecordV3) StartAttribution() *PlanAttributionV3 {
+	if r.CurrentPlanID == "" {
+		return nil
+	}
+	transport := r.CurrentPlan.MediaTransport
+	if transport == "" {
+		transport = MediaTransportRegularV3
+	}
+	return StartPlanAttribution(&PlanAttributionEntryV3{
+		PlanID:         r.CurrentPlanID,
+		MediaTransport: transport,
+	})
+}
+
+// StartPlanAttribution is the value a start stores: one entry for a playable
+// plan, and nil (a SQL NULL) for a terminal start, which serves no plan.
+func StartPlanAttribution(entry *PlanAttributionEntryV3) *PlanAttributionV3 {
+	if entry == nil {
+		return nil
+	}
+	return &PlanAttributionV3{Plans: []PlanAttributionEntryV3{*entry}}
+}
+
+// ReportedPlanAttribution reads a stored value for one reported plan: that
+// plan's entries, and whether the value is trusted, meaning it exists and is
+// current through the row's current_replan_request_id. An untrusted value
+// yields no entries.
+func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, planID string) ([]PlanAttributionEntryV3, bool) {
+	if value == nil || value.Rev != currentReplanRequestID {
+		return nil, false
+	}
+	var entries []PlanAttributionEntryV3
+	for _, entry := range value.Plans {
+		if entry.PlanID == planID {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, true
+}
+
 type AttemptRecordV3 struct {
 	PlaybackAttemptID      string
 	SessionID              string
@@ -239,8 +313,11 @@ type AttemptRecordV3 struct {
 	CurrentPlanID          string
 	CurrentReplanRequestID string
 	CurrentPlan            PlanV3
-	FrozenRecipe           ExecutableRecipeV3
-	NormalizedRequest      StartRequestV3
+	// PlanAttribution is the stored attribution value, nil until a writer
+	// records one.
+	PlanAttribution   *PlanAttributionV3
+	FrozenRecipe      ExecutableRecipeV3
+	NormalizedRequest StartRequestV3
 	// ServerBitrateCapKbps is fixed when the attempt starts; replans must not
 	// pick up later administrator edits to the account or access group.
 	ServerBitrateCapKbps int
@@ -297,6 +374,9 @@ type AttemptRecordV3 struct {
 	// A replica reaping a stale local copy compares it with its own activity
 	// clock, since requests can land on other replicas.
 	LastSampleAt time.Time
+	// The memory store tracks sample acceptance separately because a replan
+	// advances LastSampleAt for recovery. Postgres keeps this in last_sample.
+	acceptedSampleAt time.Time
 	// CreatedAt is when the attempt row was saved, which is when its session
 	// started. SaveAttempt ignores it.
 	CreatedAt time.Time
@@ -641,6 +721,8 @@ func (s *MemoryPlanStoreV3) SaveAttempt(_ context.Context, record AttemptRecordV
 	}
 	record.LastSequence, record.LastSample, record.StoppedAt, record.StopID = 0, nil, nil, ""
 	record.CreatedAt = now
+	record.acceptedSampleAt = time.Time{}
+	record.LastSampleAt = now
 	s.attempts[record.PlaybackAttemptID] = record
 	return nil
 }
@@ -777,8 +859,11 @@ func (s *MemoryPlanStoreV3) CompleteReplan(_ context.Context, sessionID, request
 	// drop an exclusion a concurrent verdict appended mid-replan. Postgres
 	// updates only the plan columns; the memory store preserves the fields the
 	// same way.
+	now := time.Now()
 	record.RecoveryState, record.RecoveryRevision = existing.RecoveryState, existing.RecoveryRevision
 	record.LastSequence, record.LastSample, record.StoppedAt, record.StopID = existing.LastSequence, existing.LastSample, existing.StoppedAt, existing.StopID
+	record.LastSampleAt = now
+	record.acceptedSampleAt = existing.acceptedSampleAt
 	s.attempts[attemptID] = record
 	return nil
 }
@@ -951,19 +1036,21 @@ func (s *MemoryPlanStoreV3) ApplyProgress(_ context.Context, sessionID string, s
 	if record.StoppedAt != nil {
 		return ProgressReceiptV3{}, ErrAttemptStoppedV3
 	}
-	if sample.Sequence > record.LastSequence {
-		applied := sample
-		record.LastSequence, record.LastSample = sample.Sequence, &applied
-		record.LastSampleAt = time.Now()
-		s.attempts[attemptID] = *record
-		return ProgressReceiptV3{Outcome: ProgressAppliedV3, Accepted: &sample}, nil
+	if sample.Sequence <= record.LastSequence {
+		return ResolveUnappliedProgressV3(record.LastSequence, record.LastSample, sample, record.acceptedSampleAt)
 	}
-	return ResolveUnappliedProgressV3(record.LastSequence, record.LastSample, sample)
+	now := time.Now()
+	applied := sample
+	record.LastSequence, record.LastSample = sample.Sequence, &applied
+	record.LastSampleAt = now
+	record.acceptedSampleAt = now
+	s.attempts[attemptID] = *record
+	return ProgressReceiptV3{Outcome: ProgressAppliedV3, Accepted: &sample, AcceptedAt: now}, nil
 }
 
 // ResolveUnappliedProgressV3 classifies a sample the compare-and-set rejected
 // against the row's committed state; shared by the memory and Postgres stores.
-func ResolveUnappliedProgressV3(lastSequence int64, last *ProgressSampleV3, sample ProgressSampleV3) (ProgressReceiptV3, error) {
+func ResolveUnappliedProgressV3(lastSequence int64, last *ProgressSampleV3, sample ProgressSampleV3, acceptedAt time.Time) (ProgressReceiptV3, error) {
 	var accepted *ProgressSampleV3
 	if last != nil {
 		copy := *last
@@ -971,11 +1058,11 @@ func ResolveUnappliedProgressV3(lastSequence int64, last *ProgressSampleV3, samp
 	}
 	if sample.Sequence == lastSequence && last != nil {
 		if last.Position == sample.Position && last.IsPaused == sample.IsPaused {
-			return ProgressReceiptV3{Outcome: ProgressReplayedV3, Accepted: accepted}, nil
+			return ProgressReceiptV3{Outcome: ProgressReplayedV3, Accepted: accepted, AcceptedAt: acceptedAt}, nil
 		}
 		return ProgressReceiptV3{}, ErrProgressConflictV3
 	}
-	return ProgressReceiptV3{Outcome: ProgressStaleSampleV3, Accepted: accepted}, nil
+	return ProgressReceiptV3{Outcome: ProgressStaleSampleV3, Accepted: accepted, AcceptedAt: acceptedAt}, nil
 }
 
 func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID string, final *ProgressSampleV3) (StopReceiptV3, bool, error) {
@@ -995,16 +1082,17 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 		}
 		return receipt, false, nil
 	}
+	now := time.Now()
+	receipt := StopReceiptV3{StopID: stopID, AcceptedSampleAt: record.acceptedSampleAt}
 	if final != nil && final.Sequence > record.LastSequence {
 		applied := *final
 		record.LastSequence, record.LastSample = final.Sequence, &applied
+		receipt.AcceptedSampleAt = now
 	}
-	now := time.Now()
 	record.StoppedAt = &now
 	record.StopID = stopID
 	record.LastSampleAt = now
 	s.attempts[attemptID] = *record
-	receipt := StopReceiptV3{StopID: stopID}
 	if record.LastSample != nil {
 		accepted := *record.LastSample
 		receipt.Accepted = &accepted

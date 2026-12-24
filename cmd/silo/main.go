@@ -73,6 +73,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/database"
 	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/database/queryattr"
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
+	"github.com/Silo-Server/silo-server/internal/debugserver"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	"github.com/Silo-Server/silo-server/internal/directconn"
 	"github.com/Silo-Server/silo-server/internal/downloads"
@@ -114,6 +116,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/nodemetrics"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderecipe"
+	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
 	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/opslog"
@@ -123,6 +126,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/pluginhost"
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/policy"
+	"github.com/Silo-Server/silo-server/internal/procmem"
 	"github.com/Silo-Server/silo-server/internal/proxy"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
@@ -160,7 +164,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 	"github.com/Silo-Server/silo-server/internal/worker"
-	"github.com/Silo-Server/silo-server/internal/workmetrics"
 	"github.com/Silo-Server/silo-server/migrations"
 	siloweb "github.com/Silo-Server/silo-server/web"
 )
@@ -216,7 +219,7 @@ func resolveNodeIdentity() string {
 // contract. budget takes the node because the device set is a per-node
 // property: an hw_device override is exactly a node that probes a different
 // matrix from the one the cluster setting describes.
-func nodeCapabilityFetcher(jwtSecret string, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
+func nodeCapabilityFetcher(keys nodeauth.Keyring, jwtSecret string, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
 	client := &http.Client{}
 	return func(ctx context.Context, node *nodepool.Node) ([]byte, string, error) {
 		if node == nil {
@@ -224,7 +227,11 @@ func nodeCapabilityFetcher(jwtSecret string, budget func(*nodepool.Node) time.Du
 		}
 		ctx, cancel := context.WithTimeout(ctx, budget(node))
 		defer cancel()
-		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, nodeauth.TargetProxy, sharedSecretKeyring(jwtSecret))
+		keyring := keys
+		if keyring == nil {
+			keyring = sharedSecretKeyring(jwtSecret)
+		}
+		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, nodeauth.TargetProxy, keyring)
 		if err != nil {
 			return nil, "", err
 		}
@@ -794,6 +801,9 @@ func addRedisBootstrapSettings(redisURL, redisURLVar string, configured map[stri
 
 // main starts the Silo server or a requested maintenance command.
 func main() {
+	// The listener may also be set in .env, which is read later; starting it
+	// turns sampling on then.
+	debugserver.SetMemoryProfiling(os.Getenv(debugserver.ListenEnv) != "")
 	// A node build has no image processing or web app, so it runs no
 	// subcommand but its own; flags still reach the transcode node.
 	if nodebuild.Node && len(os.Args) > 1 && os.Args[1] != "node" && !strings.HasPrefix(os.Args[1], "-") {
@@ -884,12 +894,23 @@ func main() {
 		"definitions", len(contract.Definitions),
 		"etag", contractETag)
 
+	serving := !*migrateOnly && !*migrateStatus && *migrateDownTo < 0
+	startupDone := procmem.BeginStartup()
+
 	// Step 1: Bootstrap from .env
 	bc, err := config.LoadBootstrap(*envFile)
 	if err != nil {
 		log.Fatalf("bootstrap: %v", err)
 	}
-	stopDebugListener, err := startBootstrapDebugListener(!*migrateOnly && !*migrateStatus && *migrateDownTo < 0)
+	// LoadBootstrap reads .env, which can set GOGC and GOMEMLIMIT.
+	procmem.Configure()
+	if serving {
+		go procmem.ReleaseWhenQuiet(ctx)
+	}
+	// Disposable UI environments keep the precomputed catalog and run
+	// maintenance explicitly. Never persist this switch in the database.
+	quietSandbox := os.Getenv("SILO_SANDBOX_QUIET") == "1"
+	stopDebugListener, err := startBootstrapDebugListener(serving)
 	if err != nil {
 		log.Fatalf("local profiling configuration: %v", err)
 	}
@@ -1014,6 +1035,11 @@ func main() {
 			log.Fatalf("failed to run migrations: %v", migErr)
 		}
 		slog.Info("database migrations applied")
+	} else if bc.Mode == "frontend" {
+		// Frontends serve catalog requests but leave migrations to the primary.
+		if err := catalog.CheckRuleFunctions(ctx, pool); err != nil {
+			log.Fatalf("frontend requires the smart collection migrations on the primary: %v", err)
+		}
 	}
 
 	// Step 3: Load settings from DB. settingsRepo is the encrypting decorator so
@@ -1471,15 +1497,20 @@ func main() {
 	// Shared Redis client for components needing raw Redis beyond the event
 	// bus (websocket handshake tickets, session listing). Nil on Redis-less
 	// deployments; consumers fall back to in-process implementations.
-	if err := workmetrics.StartQueueSampler(appCtx, pool); err != nil {
-		slog.Warn("queue metrics registration failed", "error", err)
-	}
+	startQueueMetrics(appCtx, pool)
 	apiRedisClient, apiRedisErr := cache.NewRedisClientForRole(cfg.Redis, "api")
 	if apiRedisErr != nil {
 		slog.Warn("redis client init failed; multi-node websocket tickets disabled", "error", apiRedisErr)
 	} else if apiRedisClient != nil {
 		defer func() { _ = cache.CloseRedisClient(apiRedisClient) }()
 	}
+	autoscanSuppressor, suppressorErr := autoscan.NewRedisSuppressor(cfg.Redis)
+	if suppressorErr != nil {
+		slog.Warn("autoscan: Redis debounce disabled", "error", suppressorErr)
+	} else {
+		defer func() { _ = autoscanSuppressor.Close() }()
+	}
+
 	// Download bandwidth accounting bounds each budget call with a deadline,
 	// which only a deadline-enabled client honors through Sentinel discovery.
 	var downloadBandwidthRedis *redis.Client
@@ -1552,7 +1583,11 @@ func main() {
 	subtitlePlaySync := &subtitles.PlaySyncHook{}
 	// Set when shutdown begins; /api/v1/ready fails from then on.
 	var shuttingDown atomic.Bool
+	// One statement a second tells every worker below whether its durable
+	// queue holds work, in place of a poll by each.
+	workQueues := workpoll.Start(appCtx, pool)
 	deps := api.Dependencies{
+		WorkQueues:                   workQueues,
 		ShuttingDown:                 shuttingDown.Load,
 		AdminDefaults:                adminDefaults,
 		SubtitlePlaySync:             subtitlePlaySync,
@@ -1572,6 +1607,7 @@ func main() {
 		SecretCipher:                 dataCipher,
 		EventBus:                     eventBus,
 		RedisClient:                  apiRedisClient,
+		AutoscanSuppressor:           autoscanSuppressor,
 		PlaybackControlRedisClient:   playbackControlRedisClient,
 		TMDB:                         tmdbClient,
 		DownloadBandwidthRedis:       downloadBandwidthRedis,
@@ -1707,7 +1743,13 @@ func main() {
 	// Every API server drains the catalog item change outbox; a row in the
 	// database spaces the drains out across the cluster.
 	if mode == "integrated" || mode == "api" {
-		go realtimeHub.RunItemChangePublisher(appCtx, catalog.NewItemChangeOutbox(pool))
+		go realtimeHub.RunItemChangePublisher(appCtx, catalog.NewItemChangeOutbox(pool), workQueues)
+		// The download change outbox works the same way. The hub sends each
+		// event to every API server; V2Only keeps it from plugins.
+		go downloads.RunChangePublisher(appCtx, downloads.NewChangeOutbox(pool), workQueues, func(ctx context.Context, change downloads.ChangeEvent) error {
+			return eventsHub.PublishJSON(ctx, evt.ChannelDownloads, downloads.ChangeEventName, change,
+				evt.PublishOptions{AdminOnly: true, V2Only: true, EventID: change.EventID()})
+		})
 	}
 
 	// Initialize node pools for integrated/api modes.
@@ -1731,6 +1773,16 @@ func main() {
 
 		deps.ProxyPool = proxyPool
 		deps.TranscodePool = transcodePool
+		// The credential registry holds every stream node's key, so worker
+		// calls sign with a node's own key where one is issued and fall back
+		// to the shared secret for a node without one.
+		keyRegistry := nodepool.NewKeyRegistry(nodeRepo, dataCipher)
+		if err := keyRegistry.Refresh(appCtx); err != nil {
+			slog.Warn("load stream node keys failed; signing with the shared secret", "error", err)
+		}
+		keyRegistry.Start(appCtx)
+		deps.NodeKeyRegistry = keyRegistry
+		deps.NodeKeys = keyRegistry.SharedFallbackKeyring(func() string { return cfg.Auth.JWTSecret })
 		planner := nodepool.NewPlanner(proxyPool, transcodePool)
 		deps.NodePlanner = planner
 
@@ -1748,7 +1800,7 @@ func main() {
 			}()
 		})
 		capabilityBudget := nodeCapabilityProbeBudget(configWatcher.Config)
-		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(cfg.Auth.JWTSecret, capabilityBudget))
+		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(deps.NodeKeys, cfg.Auth.JWTSecret, capabilityBudget))
 		// The sweep's backstop is derived from the same budget, so it can never
 		// be the deadline that fires first on a node with many devices.
 		healthChecker.SetCapabilityFetchBudget(capabilityBudget)
@@ -1777,6 +1829,7 @@ func main() {
 			MediaRoots:       libraryPathProvider(catalog.NewFolderRepository(pool)),
 			DeviceSessions:   playback.HWDeviceLoadSnapshot,
 			DeviceIdentities: playback.SamplerDeviceIdentities,
+			RestUnread:       true,
 		})
 		resourceSampler.Start(appCtx)
 		deps.ResourceSampler = resourceSampler
@@ -2221,6 +2274,10 @@ func main() {
 			})
 		}
 		go func() {
+			if quietSandbox {
+				pluginAutoUpdater.RunRequired(appCtx)
+				return
+			}
 			if err := pluginAutoUpdater.Run(appCtx); err != nil {
 				slog.Error("plugin auto-update failed", "error", err)
 			}
@@ -2508,11 +2565,9 @@ func main() {
 				audiobookEnricher.SetFFmpegPath(scanner.FFmpegPathFromFFprobe(scanner.FFprobePathFromFFmpeg(cfg.Playback.FFmpegPath)))
 			}
 			if ebookEnricher != nil {
-				ebookEnricher.SetImageCacher(imageCacher)
 				ebookEnricher.SetImageCacheJobEnqueuer(imageCacheJobs)
 			}
 			if mangaEnricher != nil {
-				mangaEnricher.SetImageCacher(imageCacher)
 				mangaEnricher.SetImageCacheJobEnqueuer(imageCacheJobs)
 			}
 		}
@@ -2528,13 +2583,6 @@ func main() {
 		}
 		if seriesQueueRepo != nil {
 			matchWorker.SetSeriesRootClaimer(seriesQueueRepo, cfg.Matcher.TVSeriesRootQueueEnabled())
-			backgroundInit = append(backgroundInit, func(ctx context.Context) {
-				if cleaned, err := seriesQueueRepo.CleanupLegacySeriesGroupQueue(ctx); err != nil {
-					slog.WarnContext(ctx, "failed to clean legacy series group queue rows", "component", "app", "error", err)
-				} else if cleaned > 0 {
-					slog.InfoContext(ctx, "cleaned legacy series group queue rows", "component", "app", "count", cleaned)
-				}
-			})
 		}
 		if deps.FolderRepo != nil {
 			backgroundInit = append(backgroundInit, func(ctx context.Context) {
@@ -2582,6 +2630,7 @@ func main() {
 		deps.StaleIDRepo = staleIDRepo
 		deps.PersonRepo = personRepo
 		personRefreshConfig := worker.DefaultPersonRefreshWorkerConfig()
+		personRefreshConfig.OnDemandOnly = quietSandbox
 		personRefreshConfig.ClaimLease = catalog.PersonRefreshAttemptLease
 		personRefreshQueue := worker.NewPersonRefreshWorker(personRefreshService, personRefreshConfig)
 		personRefreshQueue.SetRatePerMinute(cfg.Metadata.PersonRefreshPerMinute)
@@ -2601,6 +2650,7 @@ func main() {
 		}
 		if movieQueueRepo != nil {
 			deps.Scanner.SetMovieQueueSyncer(movieQueueRepo)
+			movieQueueRepo.SetExtraAttacher(matchWorker.MovieExtraAttacher(deps.Scanner.AttachMovieExtras))
 		}
 		if seriesQueueRepo != nil {
 			deps.Scanner.SetSeriesQueueSyncer(seriesQueueRepo)
@@ -2693,7 +2743,15 @@ func main() {
 				DataDir:     "/var/lib/silo/userdb",
 			}
 			pool := userdb.NewUserDBPool(poolConfig)
-			userStoreProvider = userdb.NewSQLiteProvider(pool)
+			sqlite := userdb.NewSQLiteProvider(pool)
+			if deps.DB != nil {
+				sqlite.WithPlaybackClock(func(ctx context.Context) (time.Time, error) {
+					var now time.Time
+					err := deps.DB.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now)
+					return now, err
+				})
+			}
+			userStoreProvider = sqlite
 			slog.Info("user store initialized", "backend", "sqlite", "max_open", poolConfig.MaxOpen)
 		default: // "postgres"
 			userStoreProvider = pgstore.NewPostgresProvider(deps.DB)
@@ -2789,7 +2847,7 @@ func main() {
 			libraryIngestExecutor.SetAvailabilityDetector(notificationSystem.Detector)
 		}
 		if needsWorkers {
-			notificationSystem.Start(appCtx)
+			notificationSystem.Start(appCtx, workQueues)
 			defer notificationSystem.Wait()
 		}
 	}
@@ -2798,7 +2856,7 @@ func main() {
 	// notifications are enabled) is attached to the ingest executor, so scans
 	// resumed at startup cannot complete before the detector exists.
 	if libraryScanQueue != nil {
-		libraryScanQueue.Start()
+		libraryScanQueue.Start(workQueues)
 		defer libraryScanQueue.Stop()
 	}
 
@@ -3630,6 +3688,8 @@ func main() {
 		triggerRepo := taskrepository.NewPgTriggerRepository(deps.DB)
 		historyRepo := taskrepository.NewPgExecutionRepository(deps.DB)
 		taskMgr := taskmanager.New(triggerRepo, historyRepo, triggers.New, slog.Default())
+		taskMgr.SetQuietMode(quietSandbox)
+		taskMgr.SetFiringClaims(taskrepository.NewPgFiringClaims(deps.DB))
 		if deps.EventsHub != nil {
 			taskMgr.AddObserver(evt.NewTaskObserver(deps.EventsHub))
 		}
@@ -3652,12 +3712,13 @@ func main() {
 			taskMgr.Register(tasks.NewBackfillAttachmentBitrateTask(deps.DB, scanner.NewAttachmentBitrateBackfiller(deps.FileRepo, scanner.FFprobePathFromFFmpeg(cfg.Playback.FFmpegPath))))
 		}
 		taskMgr.Register(tasks.NewRefreshSeriesAirDatesTask(catalog.NewEpisodeRepository(deps.DB)))
-		boxSetSyncer := boxsets.NewSyncer(catalog.NewBoxSetRepository(deps.DB), tmdbClient)
+		boxSetRepo := catalog.NewBoxSetRepository(deps.DB)
+		boxSetSyncer := boxsets.NewSyncer(boxSetRepo, tmdbClient)
 		if metadataService != nil {
 			boxSetSyncer.WithImages(metadataService.AutoImageCacher)
 		}
 		taskMgr.Register(tasks.NewSyncMovieBoxSetsTask(deps.DB, boxSetSyncer))
-		go boxsets.Watch(appCtx, deps.EventsHub, func() {
+		go boxsets.Watch(appCtx, deps.EventsHub, boxSetRepo, func() {
 			if _, err := taskMgr.StartTask(tasks.SyncMovieBoxSetsTaskKey); err != nil {
 				slog.Debug("box set sync not started", "component", "app", "error", err)
 			}
@@ -3980,7 +4041,7 @@ func main() {
 				mediarequests.NewRepository(deps.DB, deps.SecretCipher),
 				deps.FolderRepo,
 				deps.LibraryScanQueue,
-				deps.RedisClient,
+				deps.AutoscanSuppressor,
 			)
 			// The poll task's default interval seeds the schedule from the stored
 			// settings (DefaultPollIntervalSeconds); per-cycle gating still runs
@@ -4068,6 +4129,17 @@ func main() {
 			nil, // user store: not needed here
 		)
 		absAuthSvc.SetSignInAttempts(deps.SignInAttempts)
+		// The self-service password change reads the server's password policy,
+		// so it gets its own service carrying the settings store.
+		absPasswordSvc := auth.NewService(
+			auth.NewLocalProvider(absUserRepo, absSessionRepo),
+			absJWTService,
+			absSessionRepo,
+			absUserRepo,
+			nil,
+			settingsRepo,
+			nil,
+		)
 		// Audiobookshelf compatibility (beta) signs in local accounts only:
 		// its sessions refresh without the provider re-check, so directory
 		// users are not routed to their provider here.
@@ -4085,21 +4157,33 @@ func main() {
 		}
 		absScopeResolver := newViewerResolver(absUserRepo, nil)
 		absHDeps := audiobooks.ABSHandlerDeps{
-			Pool:     deps.DB,
-			Items:    absItemRepo,
-			Files:    deps.FileRepo,
-			Settings: settingsRepo,
+			Pool:            deps.DB,
+			Items:           absItemRepo,
+			Files:           deps.FileRepo,
+			Settings:        settingsRepo,
+			PasswordChanger: audiobooks.NewABSPasswordChanger(absPasswordSvc),
 			Auth: &audiobooks.SiloCredValidator{
 				Auth:        absAuthSvc,
 				Pool:        deps.DB,
 				Stores:      userStoreProvider,
 				PINAttempts: deps.ProfilePINAttempts,
 			},
-			AccessResolver: audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
-			Recs:           recommendations.NewRepo(deps.DB),
-			Detail:         absDetailSvc,
-			SessionMgr:     sessionMgr,
-			SessionSyncer:  deps.SessionSyncer,
+			AccessResolver:      audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
+			Recs:                recommendations.NewRepo(deps.DB),
+			Detail:              absDetailSvc,
+			SessionMgr:          sessionMgr,
+			SessionSyncer:       deps.SessionSyncer,
+			APIKeyValidator:     auth.NewAPIKeyRepository(deps.DB),
+			APIKeyUserLoader:    absUserRepo,
+			UserStores:          userStoreProvider,
+			AdminAPIKeyLister:   auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyCreator:  auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyDeleter:  auth.NewAPIKeyRepository(deps.DB),
+			AdminUserLister:     absUserRepo,
+			AdminAccountCreator: absAccountCreator{handler: handlers.NewAdminHandler(absUserRepo, deps.DB, userStoreProvider)},
+		}
+		if metadataService != nil {
+			absHDeps.MetadataSearcher = audiobooks.NewABSMetadataSearcher(metadataService)
 		}
 		absH := audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.
@@ -4234,6 +4318,10 @@ func main() {
 	// Step 8: Build the handler the primary port serves — the API router and
 	// frontend. Metrics use a separate opt-in listener; see newRootHandler.
 	rootHandler = newRootHandler(router)
+	// This process observes the playback metrics below; export their series at
+	// 0 so the first observation after a start counts in rate() and increase().
+	playback.InitRouteEventMetrics()
+	noderouting.InitDecisionMetrics()
 	stopMetricsListener, err := startMetricsListener(true)
 	if err != nil {
 		log.Fatalf("metrics listener: %v", err)
@@ -4267,7 +4355,7 @@ func main() {
 		sessionCleaner = worker.NewSessionCleaner(deps.DB, cfg.UserDB.StaleGraceSeconds)
 		sessionCleaner.EventBus = deps.EventBus
 		sessionCleaner.EventsHub = deps.EventsHub
-		sessionCleaner.Start()
+		sessionCleaner.Start(workQueues)
 		defer sessionCleaner.Stop()
 
 		var templateBundleApplyExecutor interface {
@@ -4283,6 +4371,7 @@ func main() {
 				nil,
 			)
 			collectionHandler.ArtworkStore = deps.Blobs.Assets
+			collectionHandler.ArtworkReservations = catalog.NewArtworkReservations(deps.DB)
 			collectionHandler.ArtworkResolver = deps.ArtworkResolver
 			collectionHandler.FrontendFS = deps.FrontendFS
 			collectionHandler.SectionRepo = sectionRepo
@@ -4336,7 +4425,7 @@ func main() {
 			}
 			adminJobRunner.SetVirtualIdentityBackfillExecutor(virtualIdentityBackfill)
 		}
-		adminJobRunner.Start()
+		adminJobRunner.Start(workQueues)
 		defer adminJobRunner.Stop()
 
 		// Queue the bulk sweep only when the operator explicitly selected
@@ -4354,7 +4443,9 @@ func main() {
 		}
 
 		// Start recommendation worker if enabled (reuse worker created above).
-		if recWorker != nil {
+		if recWorker != nil && quietSandbox {
+			recWorker.StartProfileMaintenance(appCtx)
+		} else if recWorker != nil {
 			recWorker.Start()
 			defer recWorker.Stop()
 
@@ -4397,6 +4488,7 @@ func main() {
 			NodeID:               deps.NodeID,
 			StreamTelemetry:      streamTelemetryRegistry,
 			NodePlanner:          deps.NodePlanner,
+			NodeKeys:             deps.NodeKeys,
 			EventBus:             eventBus,
 			JWTSecret:            cfg.Auth.JWTSecret,
 			RecWorker:            recWorker,
@@ -4685,7 +4777,7 @@ func main() {
 
 		compat := jellycompat.NewServerWithDependencies(compatDeps)
 		compatServer.Store(compat)
-		compatTerminalRecoveryReady = compat.StartBackgroundTasks(context.Background())
+		compatTerminalRecoveryReady = compat.StartBackgroundTasks(context.Background(), workQueues)
 		compatSrv = compat.HTTPServer()
 		compatSrv.ReadTimeout = 30 * time.Second
 		compatSrv.WriteTimeout = 0
@@ -4743,6 +4835,7 @@ func main() {
 		errCh <- fmt.Errorf("HTTP server listen: %w", apiListenErr)
 	} else {
 		go func() {
+			startupDone()
 			slog.Info("HTTP server listening", "addr", cfg.Server.Listen)
 			if serveErr := srv.Serve(lantls.NewListener(apiListener, lanTLS.Config(), 0)); serveErr != nil && serveErr != http.ErrServerClosed {
 				errCh <- fmt.Errorf("HTTP server error: %w", serveErr)
@@ -5933,3 +6026,52 @@ func (a *audiobooksSettingsAdapter) GetString(ctx context.Context, key string) (
 func directConnectionListener(result tcpcongestion.Result) directconn.Listener {
 	return directconn.Listener{Listener: result.Listener, Requested: result.Requested, Granted: result.Granted, State: result.State, Reason: result.Reason, Errno: result.Errno, SendBuffer: directconn.SendBuffer{Requested: result.SendBuffer.Requested, Granted: result.SendBuffer.Granted, State: result.SendBuffer.State, Reason: result.SendBuffer.Reason, Errno: result.SendBuffer.Errno}}
 }
+
+// absAccountCreator adapts the admin handler for the ABS admin user routes.
+// It keeps the HTTP status of an account refusal, which the ABS adapter maps
+// to its own AdminError without importing the handler package.
+type absAccountCreator struct {
+	handler *handlers.AdminHandler
+}
+
+func (c absAccountCreator) CreateAdminAccount(ctx context.Context, input auth.CreateAccountInput) (int, error) {
+	id, err := c.handler.CreateAdminAccount(ctx, input)
+	if err != nil {
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return 0, absAccountStatusError{status: apiErr.Status, message: apiErr.Message}
+		}
+	}
+	return id, err
+}
+
+func (c absAccountCreator) UpdateAdminAccount(ctx context.Context, id int, revision, groupRevision int64, input models.UpdateUserInput) (int64, error) {
+	next, err := c.handler.UpdateAdminAccount(ctx, id, revision, groupRevision, input)
+	if err != nil {
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return 0, absAccountStatusError{status: apiErr.Status, message: apiErr.Message}
+		}
+	}
+	return next, err
+}
+
+func (c absAccountCreator) DeleteAdminAccount(ctx context.Context, id int, revision, groupRevision int64) error {
+	err := c.handler.DeleteAdminAccount(ctx, id, revision, groupRevision)
+	if err != nil {
+		var apiErr *handlers.APIError
+		if errors.As(err, &apiErr) {
+			return absAccountStatusError{status: apiErr.Status, message: apiErr.Message}
+		}
+	}
+	return err
+}
+
+type absAccountStatusError struct {
+	status  int
+	message string
+}
+
+func (e absAccountStatusError) Error() string { return e.message }
+
+func (e absAccountStatusError) AdminStatus() (int, string) { return e.status, e.message }

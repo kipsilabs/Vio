@@ -24,7 +24,8 @@ func (s *ABSRSSFeedStore) ListUserFeeds(ctx context.Context, userID, profileID s
 		return nil, fmt.Errorf("abs_rss_feed_store: invalid user id %q: %w", userID, err)
 	}
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, user_id, profile_id, library_item_id, slug, minified, created_at, closed_at
+		SELECT id, user_id, profile_id, COALESCE(library_item_id, ''), slug, minified, created_at, closed_at,
+		       entity_type, entity_id, COALESCE(collection_id, ''), COALESCE(collection_user_id, 0), title
 		FROM abs_rss_feeds
 		WHERE user_id = $1
 		  AND COALESCE(profile_id, '00000000-0000-0000-0000-000000000000'::uuid)
@@ -42,12 +43,17 @@ func (s *ABSRSSFeedStore) ListUserFeeds(ctx context.Context, userID, profileID s
 		var f abs.RSSFeed
 		var uidScan int
 		var profileScan *string
-		if err := rows.Scan(&f.ID, &uidScan, &profileScan, &f.LibraryItemID, &f.Slug, &f.Minified, &f.CreatedAt, &f.ClosedAt); err != nil {
+		var collectionUser int
+		if err := rows.Scan(&f.ID, &uidScan, &profileScan, &f.LibraryItemID, &f.Slug, &f.Minified, &f.CreatedAt, &f.ClosedAt,
+			&f.EntityType, &f.EntityID, &f.CollectionID, &collectionUser, &f.Title); err != nil {
 			return nil, fmt.Errorf("abs_rss_feed_store: list scan: %w", err)
 		}
 		f.UserID = strconv.Itoa(uidScan)
 		if profileScan != nil {
 			f.ProfileID = *profileScan
+		}
+		if collectionUser > 0 {
+			f.CollectionUserID = strconv.Itoa(collectionUser)
 		}
 		out = append(out, f)
 	}
@@ -70,9 +76,12 @@ func (s *ABSRSSFeedStore) getFeedRow(ctx context.Context, where string, arg stri
 	var uidScan int
 	var profileScan *string
 	row := s.Pool.QueryRow(ctx, `
-		SELECT id, user_id, profile_id, library_item_id, slug, minified, created_at, closed_at
+		SELECT id, user_id, profile_id, COALESCE(library_item_id, ''), slug, minified, created_at, closed_at,
+		       entity_type, entity_id, COALESCE(collection_id, ''), COALESCE(collection_user_id, 0), title
 		FROM abs_rss_feeds WHERE `+where, arg)
-	if err := row.Scan(&f.ID, &uidScan, &profileScan, &f.LibraryItemID, &f.Slug, &f.Minified, &f.CreatedAt, &f.ClosedAt); err != nil {
+	var collectionUser int
+	if err := row.Scan(&f.ID, &uidScan, &profileScan, &f.LibraryItemID, &f.Slug, &f.Minified, &f.CreatedAt, &f.ClosedAt,
+		&f.EntityType, &f.EntityID, &f.CollectionID, &collectionUser, &f.Title); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return abs.RSSFeed{}, abs.ErrNotFound
 		}
@@ -82,6 +91,9 @@ func (s *ABSRSSFeedStore) getFeedRow(ctx context.Context, where string, arg stri
 	if profileScan != nil {
 		f.ProfileID = *profileScan
 	}
+	if collectionUser > 0 {
+		f.CollectionUserID = strconv.Itoa(collectionUser)
+	}
 	return f, nil
 }
 
@@ -90,10 +102,29 @@ func (s *ABSRSSFeedStore) CreateFeed(ctx context.Context, f abs.RSSFeed) error {
 	if err != nil {
 		return fmt.Errorf("abs_rss_feed_store: invalid user id %q: %w", f.UserID, err)
 	}
+	entityType := f.EntityType
+	if entityType == "" {
+		entityType = abs.FeedEntityLibraryItem
+	}
+	entityID := f.EntityID
+	if entityID == "" {
+		entityID = f.LibraryItemID
+	}
+	var collectionUserID any
+	if f.CollectionUserID != "" {
+		id, err := strconv.Atoi(f.CollectionUserID)
+		if err != nil {
+			return fmt.Errorf("abs_rss_feed_store: invalid collection user id %q: %w", f.CollectionUserID, err)
+		}
+		collectionUserID = id
+	}
 	if _, err := s.Pool.Exec(ctx, `
-		INSERT INTO abs_rss_feeds (id, user_id, profile_id, library_item_id, slug, minified)
-		VALUES ($1, $2, $3::uuid, $4, $5, $6)`,
+		INSERT INTO abs_rss_feeds
+		  (id, user_id, profile_id, library_item_id, slug, minified,
+		   entity_type, entity_id, collection_id, collection_user_id, title)
+		VALUES ($1, $2, $3::uuid, NULLIF($4, ''), $5, $6, $7, $8, NULLIF($9, ''), $10, $11)`,
 		f.ID, uid, profileArg(f.ProfileID), f.LibraryItemID, f.Slug, f.Minified,
+		entityType, entityID, f.CollectionID, collectionUserID, f.Title,
 	); err != nil {
 		return fmt.Errorf("abs_rss_feed_store: create: %w", err)
 	}

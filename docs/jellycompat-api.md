@@ -31,7 +31,12 @@ serves as External. The key matches case-insensitively; any other key returns
 built from configuration alone, so routes that need further dependencies, such
 as `GET /Persons/{name}` and `POST /Library/Media/Updated`, are not in it.
 `internal/jellycompat/router.go`
-owns registration; the native `/api/v2` contract is separate.
+owns registration; the native `/api/v2` contract is separate. Unmatched
+`/api/v2/*` requests arriving on the Jellyfin compatibility listener answer
+`404` with an `application/problem+json` body whose `type` is
+`https://siloserver.org/docs/api/v2/problems/jellyfin_compat_endpoint` so
+first-party Silo apps can direct users to the main Silo server address rather
+than treating the response as a v1-only server.
 
 ## Users and avatars
 
@@ -426,7 +431,7 @@ An episode's `ParentThumbImageTag` still names its series' backdrop; the series'
 | `GET /Videos/{id}/AdditionalParts` | An empty `QueryResult`. Silo lists each file as a version, not as an additional part. |
 | `GET /Movies/Recommendations` | The profile's cached recommendation rows, filtered for the session and kept to movies, in Jellyfin's category shape. Only rows a Jellyfin heading describes truthfully are sent: up to two Because You Watched rows anchored on a movie as `SimilarToRecentlyPlayed` with the watched title as `BaselineItemName`, then taste-cluster rows as `SimilarToLikedItem` with the cluster's genre label (jellyfin-web shows "Because you watched {0}" and "Because you like {0}"). A library `ParentId` (jellyfin-web sends the movie library it shows suggestions for) keeps the titles and watched titles to that library; a library the session cannot browse, or any other parent, gets `[]`. A row whose watched title is a series or one the session cannot see, the main For You row, an unlabeled cluster, Similar Users and the server-wide rows are left out; a profile without such rows gets `[]`. A title appears in the first category that holds it, each category has its own `CategoryId`, and `categoryLimit` (default 5) and `itemLimit` (default 8) apply. |
 | `GET /Items/{id}/Similar`, `/Movies/{id}/Similar`, `/Shows/{id}/Similar` | With recommendations enabled, the item's nearest titles by embedding and co-watch, in that order, keeping those the session may see; otherwise, or when none is left, the top-rated titles of the same type in the item's first genre. An item the session cannot see answers an empty list. |
-| `GET /Persons`, `/Persons/{name}` | People with a credit on a movie, series, or episode visible to the current profile, under the native person-detail rule: an episode credit counts when the profile can see the parent series. `/Persons` accepts Jellyfin 12's `StartIndex`, `NameStartsWith`, `NameLessThan`, and `NameStartsWithOrGreater` (lowercased name comparisons) and a library, movie, series, or episode `ParentId`; a series parent includes its episodes' guest stars, a library parent includes the guest stars of its series, and other parents match nobody. Pages without `SearchTerm` hold up to 100 people; searches stay capped at 20. Person photo tags are signed and appear only in responses that passed this visibility check. `GET /Items/{personId}/Images/Primary` accepts a matching signed `tag` without authentication, as Jellyfin Web sends image requests without credentials; otherwise the session must see a credit for the person. Either check runs before cached artwork is used. |
+| `GET /Persons`, `/Persons/{name}` | People with a credit on a movie, series, or episode visible to the current profile, under the native person-detail rule: an episode credit counts when the profile can see the parent series. `/Persons` accepts Jellyfin 12's `StartIndex`, `NameStartsWith`, `NameLessThan`, and `NameStartsWithOrGreater` (lowercased name comparisons) and a library, movie, series, or episode `ParentId`; a series parent includes its episodes' guest stars, a library parent includes the guest stars of its series, and other parents match nobody. Pages without `SearchTerm` hold up to 100 people; searches stay capped at 20. A `SearchTerm` treats punctuation literally and matches anywhere in the name, except that a one- or two-character term matches only the start of the name or of a word after a space; a Chinese, Japanese, Korean, Thai, Lao, Khmer or Burmese term of that length still matches anywhere, since those names run together without spaces. Search pages walk the matches in person ID order, not alphabetically, and each page is sorted by name. Identical requests return the same page, so paging through an unchanged catalog reaches every match once. A search is never counted, unlike Jellyfin's full count: when the client asks for a total (`EnableTotalRecordCount`, on by default), `TotalRecordCount` is `StartIndex` plus the page length, plus one when more matches follow so clients request the next page. A page that returns people and holds the last match, full or short, gives the exact total; a page past the last result returns no people and `StartIndex` as the total. A search under a movie, series or episode `ParentId` matches anywhere in the name, keeps name order and counts exactly. Person photo tags are signed and appear only in responses that passed this visibility check. `GET /Items/{personId}/Images/Primary` accepts a matching signed `tag` without authentication, as Jellyfin Web sends image requests without credentials; otherwise the session must see a credit for the person. Either check runs before cached artwork is used. |
 
 `/Library/VirtualFolders` reports `LibraryOptions.EnableRealtimeMonitor` from
 Silo's configuration: `true` only while both the server-wide
@@ -573,7 +578,8 @@ id, then by width as a string, with `Interval` in milliseconds; a version
 without previews is absent. `GET /Videos/{itemId}/Trickplay/{width}/{index}.jpg`
 proxies a sheet (Roku does not follow image redirects) with an `ETag` and
 `private, no-cache`, requiring revalidation after a source switch or
-regeneration, and `…/tiles.m3u8` writes Jellyfin's HLS image playlist.
+regeneration; `HEAD` answers with the same headers and no body.
+`…/tiles.m3u8` writes Jellyfin's HLS image playlist.
 Where Jellyfin puts the caller's token on each sheet URL, Silo puts the
 `PlaySessionId` of a live play of the caller that covers that item and
 source: the one the playlist request names, else the most recent. With no
@@ -804,7 +810,10 @@ their own playback grants until they start or expire.
 Subtitle inventory preserves text and bitmap tracks. Selected embedded text or
 bitmap subtitles can burn through the existing local or remote full-encode
 path when that output is supported. Unsupported output combinations are not
-advertised as playable.
+advertised as playable. A selected subtitle that a remux or HLS copy cannot
+carry, such as a bitmap track, rules out those routes, but a source that still
+direct plays keeps any `SupportsDirectStream` it was offered, with its static
+`DirectStreamUrl`, because the original file carries the track.
 
 Playback negotiation reads `DeviceProfile.SubtitleProfiles`. For a text track
 delivered separately from the video, it prefers a matching external format and
@@ -876,6 +885,18 @@ starting another.
 
 
 ## Sessions and socket
+
+`POST /Users/AuthenticateByName` treats `owner#Kids` as a request for the
+`Kids` profile on `owner` when that account exists, even if another account
+has the full username `owner#Kids`.
+
+When a username and email identify the same account without a profile suffix,
+both select the profile named after the account's username. For an account
+without a username, Silo matches the login name instead. It rejects ambiguous
+matches. If none matches, sign-in requires exactly one profile without a PIN.
+An explicit suffix selects the named profile. Only local accounts can use
+`password#PIN` to sign in to a PIN-protected profile.
+Directory sign-in sends the password as typed.
 
 Sign-in refuses an account holding a temporary password with `401` and a message to
 sign in to Silo first: Jellyfin clients cannot run the password change it requires
@@ -1009,8 +1030,12 @@ connection's shared budget, as described in
 - `POST /Users/AuthenticateByName` spends the per-IP and `login` budgets before
   the global budget, like native sign-in (`POST /api/v2/auth/login`). It shares
   the per-IP `login` counter with every native operation that spends that
-  budget. The account name also spends its
-  sign-in attempt budget, shared with native sign-in on every node
+  budget. Once that budget is spent, a device known for the sign-in name
+  at the same address can still sign in. For `alice#Kids`, the server checks
+  whether the device is known for `alice`
+  ([Sign-in rate limits](auth-api.md#sign-in-rate-limits)). The account name
+  also has an attempt budget shared with native sign-in across all nodes.
+  Copies of one password check count once until the repeat limit is reached
   ([Sign-in attempts per name](auth-api.md#sign-in-attempts-per-name)); a
   locked name answers 429 `TooManyRequests` with `Retry-After`. It reads at
   most 64 KiB of the body: when decoding the JSON value needs more, it answers

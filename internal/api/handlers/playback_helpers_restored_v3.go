@@ -778,17 +778,7 @@ func (h *PlaybackHandler) evaluatePreparedReplanCandidateV3( //nolint:funlen // 
 		subtitleRemapSource = candidateFile
 	}
 	if _, err := h.remapSubtitleSelectionV3(r.Context(), subtitleRemapSource, candidateFile, &candidateStart); err != nil {
-		candidateResult = playback.PlannerResultV3{Terminal: &playback.TerminalV3{
-			Reason:    terminalSubtitleUnavailableInVersionV3,
-			Message:   "The selected subtitle track is unavailable in the fallback media version.",
-			Retryable: false,
-		}}
-		return &candidateEvaluationV3{
-			file:       candidateFile,
-			start:      candidateStart,
-			result:     candidateResult,
-			toneMapErr: candidateToneMapErr,
-		}, &candidateV3Error{Stage: candidateStageSubtitleRemap, TerminalReason: terminalSubtitleUnavailableInVersionV3, Message: fmt.Sprintf("candidate %d subtitle remap failed", candidateFile.ID), Err: err}
+		return nil, &candidateV3Error{Stage: candidateStageSubtitleRemap, Message: fmt.Sprintf("candidate %d subtitle remap failed", candidateFile.ID), Err: err}
 	} else {
 		candidateStart.FileID = candidateFile.ID
 		if _, err := candidateStart.NormalizeAndValidate(); err != nil {

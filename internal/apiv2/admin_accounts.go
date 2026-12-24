@@ -70,6 +70,13 @@ type AdminAccountCapabilitiesOutputBody struct {
 	ProfileAvatars       bool `json:"profile_avatars" doc:"Whether listAdminUserProfiles returns each profile's avatar, avatar_url and avatar_source as listProfiles does"`
 	ProfileSections      bool `json:"profile_sections" doc:"Whether listAdminUserProfileSectionOverrides, getAdminUserProfileSectionSettings, replaceAdminUserProfileSectionOverrides and resetAdminUserProfileSectionOverrides can read and change one profile's page layout"`
 	ProfileManagement    bool `json:"profile_management" doc:"Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child"`
+	HomeDismissals       bool `json:"home_dismissals" doc:"Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem can read and change one profile's home dismissals"`
+	TitleAllowances      bool `json:"title_allowances" doc:"Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections"`
+	ProfileAvatarWrites  bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar"`
+	SettingsEffective    bool `json:"settings_effective" doc:"Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy"`
+	SettingsBatch        bool `json:"settings_batch" doc:"Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction"`
+	NavigationShortcuts  bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut"`
+	PluginSettings       bool `json:"plugin_settings" doc:"Whether the admin plugin-settings operations can read and replace an account's plugin values"`
 }
 
 type AdminAccountPolicyInput struct {
@@ -266,6 +273,18 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.ProfileAvatars = reg.deps.AdminAccounts != nil
 		out.Body.ProfileSections = reg.deps.AdminAccounts != nil && reg.deps.AdminProfileSections != nil
 		out.Body.ProfileManagement = reg.deps.AdminAccounts != nil && reg.deps.Profiles != nil
+		_, dismissals := reg.deps.HomeDismissals.(AdminHomeDismissalLister)
+		out.Body.HomeDismissals = out.Body.Available && reg.deps.ViewerAccess != nil && dismissals
+		out.Body.TitleAllowances = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.TitleAllowances != nil
+		avatars, _ := reg.deps.Profiles.(interface{ AvatarUploadEnabled() bool })
+		out.Body.ProfileAvatarWrites = out.Body.Available && avatars != nil && avatars.AvatarUploadEnabled()
+		_, effective := reg.deps.AdminAccountSettings.(adminAccountSettingsEffective)
+		out.Body.SettingsEffective = out.Body.Available && reg.deps.ViewerAccess != nil && effective
+		_, batch := reg.deps.AdminAccountSettings.(adminAccountSettingsBatch)
+		out.Body.SettingsBatch = out.Body.Available && batch
+		out.Body.NavigationShortcuts = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.SettingValues != nil
+		_, plugins := reg.deps.PluginSettings.(adminPluginSettings)
+		out.Body.PluginSettings = out.Body.Available && plugins
 		if resets := reg.deps.PasswordResets; resets != nil {
 			caps := resets.PasswordResetCapabilities(ctx)
 			out.Body.PasswordResetLink, out.Body.PasswordResetEmail = caps.Link, caps.Email
@@ -527,6 +546,14 @@ func registerAdminUserAPIKeys(reg *Registry) {
 		}
 		return &AdminAPIKeyCollectionOutput{Body: Paginated(items, next)}, nil
 	})
+
+	registerAdminHomeDismissals(reg)
+	registerAdminTitleAllowances(reg)
+	registerAdminProfileAvatars(reg)
+	registerAdminAccountSettingsEffective(reg)
+	registerAdminAccountSettingsBatch(reg)
+	registerAdminProfileNavigationShortcut(reg)
+	registerAdminAccountPluginSettings(reg)
 }
 
 func (c AdminAccountCapabilitiesOutputBody) capabilityState() string {

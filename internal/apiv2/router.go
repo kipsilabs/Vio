@@ -520,6 +520,10 @@ type Dependencies struct {
 	// CatalogItems answers item, season, and episode reads
 	// (*handlers.CatalogResourceHandler).
 	CatalogItems CatalogItemService
+	// ItemCollections answers a title page's "Also in" row
+	// (*handlers.ItemCollections). Nil makes listCatalogItemCollections answer
+	// dependency_unavailable.
+	ItemCollections ItemCollectionService
 	// CatalogVersionsCheck answers the batched versions liveness probe
 	// (*handlers.CatalogResourceHandler). A nil seam makes only
 	// checkCatalogVersions answer dependency_unavailable.
@@ -543,6 +547,19 @@ type Dependencies struct {
 	// People answers person search, detail, and refresh
 	// (*handlers.PeopleHandler).
 	People PeopleService
+	// Issues is reported issues (internal/issues).
+	Issues IssueService
+	// IssueTrackers manages issue tracker connections (internal/issues).
+	IssueTrackers IssueTrackerService
+	// AdminEpisodeOrders reads and saves a series' episode order
+	// (metadata.MetadataService).
+	AdminEpisodeOrders AdminEpisodeOrderService
+	// AdminCustomSeasons arranges a series' seasons
+	// (metadata.MetadataService).
+	AdminCustomSeasons AdminCustomSeasonsService
+	// AdminImagePresigner signs stored images for admin reads
+	// (*catalog.DetailService).
+	AdminImagePresigner AdminImagePresigner
 	// LiteraryWorks answers literary works (*handlers.LiteraryWorkHandler).
 	LiteraryWorks LiteraryWorkService
 	// BoxSets answers box set search and detail (*handlers.CatalogHandler).
@@ -628,6 +645,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	r.MethodNotAllowed(reg.methodNotAllowed)
 	if deps.ObserveRoutes != nil {
 		deps.ObserveRoutes(routeSnapshot)
+	}
+	if fromSnapshot {
+		releaseDocs(api.OpenAPI())
 	}
 
 	return r

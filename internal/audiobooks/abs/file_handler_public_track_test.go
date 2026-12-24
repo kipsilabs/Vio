@@ -54,6 +54,22 @@ func (f *fakePlaybackSessionStore) ListClosedSessions(_ context.Context, userID,
 	return nil, 0, nil
 }
 
+func (f *fakePlaybackSessionStore) ListOpenSessions(context.Context, time.Time) ([]AdminOpenSession, error) {
+	return nil, nil
+}
+
+func (f *fakePlaybackSessionStore) ListAllListeningSessions(context.Context, int, int) ([]AdminOpenSession, int, error) {
+	return nil, 0, nil
+}
+
+func (f *fakePlaybackSessionStore) DeletePlaybackSessions(context.Context, []string) ([]ABSPlaybackSession, error) {
+	return nil, nil
+}
+
+func (f *fakePlaybackSessionStore) ListClosedSessionsForItem(context.Context, string, string, string, int, int) ([]ABSPlaybackSession, int, error) {
+	return nil, 0, nil
+}
+
 // UpdateReportedPlay and StartReportedPlay keep one open reported play per
 // client session; a play counts as announced from its second report.
 func (f *fakePlaybackSessionStore) UpdateReportedPlay(_ context.Context, p ReportedPlay) (ReportedPlayState, bool, error) {

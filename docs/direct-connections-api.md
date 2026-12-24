@@ -17,9 +17,9 @@ Jellyfin-compatible surface has no matching operation.
 | `listAdminDirectConnectionPeers` | GET `/api/v2/admin/direct-connections/peers` | acting administrator | `200` peer page |
 | `getAdminDirectConnectionsStatus`, `getAdminDirectConnectionsCapabilities` | GET `/api/v2/admin/direct-connections/status` and `/capabilities` | acting administrator | `200` |
 
-The playback operations `startPlayback`, `replanPlayback`,
-`getPlaybackBandwidthProbe` and `reportPlaybackBandwidthProbe` also carry the
-transport fields in [Media Transport](#media-transport).
+A `playback_plan` reports the path that carries its media as `media_transport`,
+and `getPlaybackBandwidthProbe` takes a `media_path` query parameter; see
+[Media Transport](#media-transport).
 
 ## Capability Document
 
@@ -328,13 +328,40 @@ Error codes under `422`:
 - `body.node_key` with `invalid`: the key is malformed or zero.
 - `body.connection_receipt` with `missing`: an enrolled device sent no receipt.
 - `body.connection_receipt` with `invalid`: the receipt is not the probe host's for this account and device.
-- `query.media_transport` with `invalid`: the value is not `regular` or `direct`.
+- `query.media_path` with `invalid`: the value is not a boolean.
 
 A media request that reaches the direct path while the server cannot tie the
 peer to an enrolled device is answered `421` with a plain-text body, before any
-router sees it. A client reads `421` as "the path is not ready".
+router sees it. A client reads `421` as "the path is not ready". A request from
+an enrolled peer that arrives before the API host has direct evidence of its own
+first waits up to 750 ms for it. When that wait runs out, the same peer's
+requests that still find no direct evidence get `421` at once for 30 seconds,
+unless the peer registers another engine or other endpoints, or the API host
+confirms it.
 
 ## Media Transport
+
+### What this fork implements
+
+The path is decided by the server from the request, not declared by the client.
+A request that arrived over the direct path plays over it; every other request
+plays over the regular path. `playback_plan.media_transport` reports that value,
+and a start records it with the attempt's attribution.
+
+The direct path keeps its own connection readings. A request that arrived over it
+is keyed as `direct`, so a playback sample learned on the regular path cannot cap
+Auto on the direct path. On the direct path a sample alone gives no estimate; it
+can only raise a probe, because the automatic probe measures the regular path
+(`connectionstore.PlanningReading`).
+
+The rest of this section describes the upstream contract for a client-declared
+path, which this fork has not implemented: a `media_transport` field on
+`startPlayback` and `replanPlayback` (the server ignores the field when one is
+sent), a `media_transport` query parameter on the bandwidth probe, and the
+`Silo-Connection-Receipt` class rules. This fork's probe takes `media_path`: a
+boolean that asks for a redirect to a media proxy able to serve the measurement.
+
+### Upstream contract
 
 `media_transport` names the path that carries the media. The values are `regular`
 and `direct`. A missing field means `regular`.
@@ -350,6 +377,26 @@ and `direct`. A missing field means `regular`.
   for it, the device is not enrolled, direct connections are off, the path is not
   live, or a media proxy serves the media. A reused session transport and a seek
   re-anchor keep the session's value.
+- The API host pings each device every 500 ms. For a start or replan that
+  requests `direct`, the host can wait up to 750 ms for its own confirmation.
+  The engine must hold the device as a peer and the live registration must
+  confirm this host engine. A `direct_only` device can also wait if it has
+  registered endpoints and no confirmations yet. Its playback request can
+  arrive before the registration carrying its first direct pong. A confirmation
+  for a different host or an earlier host engine does not qualify.
+  Concurrent requests for the same claim share the first request's deadline.
+  A seek re-anchor never waits.
+- Concurrent replans for one account and device share a preliminary lookup before
+  the confirmation wait. Each caller allows up to 100 ms for the lookup,
+  capped at half its remaining request time. A live retry can take over
+  if the first caller cancels. Waiting for confirmation frees the lookup
+  slot. If the lookup times out or all eight slots are busy reading other
+  devices, the replan skips the wait and uses the path available when it runs.
+- After a timeout the host answers immediately for 30 seconds for the same
+  device engine, registered endpoints and confirmed host endpoint, if any. A change
+  to any of these or a confirmation by the host allows another wait.
+  If enough devices fail to answer pings, one probe round can exceed the
+  wait. The server then chooses the transport using its current evidence.
 - When the plan says `direct`, the client sends the requests it would send to its
   saved base URL, and only those, through the engine to the API host.
 
@@ -464,8 +511,14 @@ follows the wire rule.
    `/api/v2/stream/abc`. Logical URLs stay on the saved base URL.
 5. Direct only: a `direct_only` client accepts a `regular` plan only on a URL its
    active local route covers. Otherwise it stops and tells the user, with a
-   one-tap switch to Automatic. A failure of a `direct_only` client does not
-   lower its learned bandwidth limit.
+   one-tap switch to Automatic. The rule covers the plan's subtitles and fonts as
+   well as its stream: the client fetches a `regular` plan's
+   `subtitle.inventory[].url`, `subtitle.inventory[].font_bundle_url` and
+   `subtitle.artifact.url` over the same local route, and does not move them
+   back to the saved address when the local route goes away. The server makes
+   those URLs relative in every plan, like a `direct_only` device's `stream.url`,
+   so the local route that covers the stream covers them too. A failure of a
+   `direct_only` client does not lower its learned bandwidth limit.
    When a start replay or a replan replay answers the terminal
    `replacement_required`, the client shows no error. After a replan replay it
    stops that session (`stopPlayback`) and starts a new attempt with a fresh ID;
@@ -593,6 +646,17 @@ discovery and port mapping are off and `port_mapping` is `off` with reason
 `admin_off`. Probe errors and timeouts produce `degraded/probe_failed`
 for the affected observations. A probe that sends and gets no STUN reply in either
 family leaves `nat_mapping`, `ipv4`, and `ipv6` at `off/probe_failed`.
+On the replica that runs the engine, once the engine has STUN results and the
+probe's `nat_mapping` row is `on` or `degraded/mapping_varies`, the row describes
+the engine's own UDP port instead of the probe's. It is `degraded/mapping_varies`
+when the engine's STUN servers saw its IPv4 mapping change by destination (the
+engine then registers a `stun_local_port` candidate) or saw more than one public
+endpoint in a family, and `on` otherwise. The engine keeps that candidate for
+about five minutes after it last sees it, so the row can stay degraded that long
+after the mapping stops varying. `detail` lists the engine's STUN endpoints. The
+probe sends from a port of its own, which a router can map differently from the
+engine's port. Without engine results, or when the probe reached no verdict, the
+row keeps the probe's evidence.
 Otherwise the `ipv4` and `ipv6` rows follow the probe's evidence for their family.
 A reply in the family makes the row `on`, with the address. A family the probe did
 not send in, where the host has no address, is `off/not_available`. A family the

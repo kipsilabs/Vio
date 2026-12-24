@@ -26,20 +26,21 @@ func TestRuntimeSchemaRegistryTestRegisterIsolation(t *testing.T) {
 		t.Fatal("probe schema unexpectedly present in shared snapshot")
 	}
 
-	baseReqBefore := slices.Clone(base.schemas["Problem"].Required)
-	baseTitleDescBefore := base.schemas["Problem"].Properties["title"].Description
-	baseCreateProfile := *(base.schemas["AdminInvitationCreateInputBody"].Properties["create_profile"].Default.(*bool))
+	const component = "AdminInvitationCreateInputBody"
+	baseReqBefore := slices.Clone(base.schemas[component].Required)
+	baseDescBefore := base.schemas[component].Properties["create_profile"].Description
+	baseCreateProfile := *(base.schemas[component].Properties["create_profile"].Default.(*bool))
 
 	var probeSchemas huma.Registry
 	_ = NewHandler(Dependencies{
 		testRegister: func(reg *Registry) {
 			// Mutating schemas via SchemaFromRef or Map, deleting entries, or
 			// mutating pointer defaults must never affect sharedRuntimeSchemas.
-			refProblem := reg.api.OpenAPI().Components.Schemas.SchemaFromRef(schemaRefPrefix + "Problem")
-			refProblem.Required = append(refProblem.Required, "ref-mutated")
-			refProblem.Properties["title"].Description = "ref-mutated-description"
+			byRef := reg.api.OpenAPI().Components.Schemas.SchemaFromRef(schemaRefPrefix + component)
+			byRef.Required = append(byRef.Required, "ref-mutated")
+			byRef.Properties["create_profile"].Description = "ref-mutated-description"
 
-			inv := reg.api.OpenAPI().Components.Schemas.Map()["AdminInvitationCreateInputBody"]
+			inv := reg.api.OpenAPI().Components.Schemas.Map()[component]
 			*(inv.Properties["create_profile"].Default.(*bool)) = !baseCreateProfile
 			delete(reg.api.OpenAPI().Components.Schemas.Map(), "Problem")
 			if got := reg.api.OpenAPI().Components.Schemas.SchemaFromRef(schemaRefPrefix + "Problem"); got != nil {
@@ -65,13 +66,13 @@ func TestRuntimeSchemaRegistryTestRegisterIsolation(t *testing.T) {
 	if _, exists := probeSchemas.Map()[probeName]; !exists {
 		t.Fatalf("testRegister probe %q missing from instance schema map", probeName)
 	}
-	if !slices.Equal(base.schemas["Problem"].Required, baseReqBefore) {
-		t.Fatalf("mutation leaked into sharedRuntimeSchemas: got %v, want %v", base.schemas["Problem"].Required, baseReqBefore)
+	if !slices.Equal(base.schemas[component].Required, baseReqBefore) {
+		t.Fatalf("mutation leaked into sharedRuntimeSchemas: got %v, want %v", base.schemas[component].Required, baseReqBefore)
 	}
-	if base.schemas["Problem"].Properties["title"].Description != baseTitleDescBefore {
-		t.Fatalf("nested property mutation leaked into sharedRuntimeSchemas: got %q, want %q", base.schemas["Problem"].Properties["title"].Description, baseTitleDescBefore)
+	if got := base.schemas[component].Properties["create_profile"].Description; got != baseDescBefore {
+		t.Fatalf("nested property mutation leaked into sharedRuntimeSchemas: got %q, want %q", got, baseDescBefore)
 	}
-	if got := *(base.schemas["AdminInvitationCreateInputBody"].Properties["create_profile"].Default.(*bool)); got != baseCreateProfile {
+	if got := *(base.schemas[component].Properties["create_profile"].Default.(*bool)); got != baseCreateProfile {
 		t.Fatalf("pointer default mutation leaked into sharedRuntimeSchemas: got %v, want %v", got, baseCreateProfile)
 	}
 
@@ -176,11 +177,15 @@ func TestRuntimeSchemaRegistryProductionParity(t *testing.T) {
 	}
 
 	uncachedSchemas := uncachedAPI.OpenAPI().Components.Schemas
+	requests := requestSchemas(uncachedAPI.OpenAPI())
 	cachedSchemas := cachedAPI.OpenAPI().Components.Schemas
 	for name, wantSchema := range uncachedSchemas.Map() {
 		gotSchema := cachedSchemas.SchemaFromRef(schemaRefPrefix + name)
 		if gotSchema == nil {
-			t.Fatalf("cached SchemaFromRef missing %s", name)
+			if requests[name] != nil {
+				t.Fatalf("cached SchemaFromRef missing %s", name)
+			}
+			continue // only responses use it
 		}
 		assertJSONEqual(t, "schema "+name, wantSchema, gotSchema)
 	}

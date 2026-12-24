@@ -13,6 +13,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/scanner"
 	"github.com/Silo-Server/silo-server/internal/serversettings"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -52,8 +53,12 @@ type ABSHandlerDeps struct {
 	DemoSettings abs.DemoSettingsReader
 	// Auth signs ABS clients in and rechecks each token's profile. Nil
 	// leaves standalone login unavailable.
-	Auth           *SiloCredValidator
-	AccessResolver abs.AccessResolver
+	Auth *SiloCredValidator
+	// PasswordChanger backs PATCH /me/password. Nil leaves the route 403.
+	PasswordChanger abs.PasswordChanger
+	// MetadataSearcher backs the metadata search routes. Nil finds nothing.
+	MetadataSearcher abs.MetadataSearcher
+	AccessResolver   abs.AccessResolver
 	// Recs is the recommendations repository used to power the
 	// /items/{id}/similar endpoint via embedding nearest-neighbor search.
 	// Optional; when nil, ABSRecommender falls back to the shared-genre
@@ -66,6 +71,19 @@ type ABSHandlerDeps struct {
 	Detail        *catalog.DetailService
 	SessionMgr    *playback.SessionManager
 	SessionSyncer abs.PlaybackSessionSyncer
+	// APIKeyValidator, APIKeyUserLoader and UserStores let an unscoped
+	// account API key sign in to the ABS listener. All three are required;
+	// nil leaves API-key sign-in unavailable.
+	APIKeyValidator  ABSAPIKeyValidator
+	APIKeyUserLoader ABSAPIKeyUserLoader
+	UserStores       userstore.UserStoreProvider
+	// AdminAPIKeyLister and AdminUserLister back the ABS admin API-key
+	// list. Both are required; nil leaves the route unavailable.
+	AdminAPIKeyLister   ABSAdminAPIKeyLister
+	AdminAPIKeyCreator  ABSAdminAPIKeyCreator
+	AdminAPIKeyDeleter  ABSAdminAPIKeyDeleter
+	AdminUserLister     ABSAdminAccountLister
+	AdminAccountCreator ABSAdminAccountCreator
 }
 
 // absSocketTokenValidator refuses a Socket.io connection whose access token
@@ -118,6 +136,11 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 	var bookmarkStore abs.BookmarkStore
 	if deps.Pool != nil {
 		bookmarkStore = &ABSBookmarkStore{Pool: deps.Pool}
+	}
+
+	var shareStore abs.ShareStore
+	if deps.Pool != nil {
+		shareStore = &ABSShareStore{Pool: deps.Pool}
 	}
 
 	var collectionStore abs.CollectionStore
@@ -179,8 +202,39 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		socketServer = abssocket.New(secretFn, absSocketTokenValidator(tokenStore, profileVerifier), nil, nil)
 	}
 
+	var absAPIKeys abs.APIKeyAuthenticator
+	if deps.APIKeyValidator != nil && deps.APIKeyUserLoader != nil && deps.UserStores != nil {
+		absAPIKeys = NewABSAPIKeyAuthenticator(deps.APIKeyValidator, deps.APIKeyUserLoader, deps.UserStores)
+	}
+	var absAdminAccounts abs.AdminAccounts
+	if deps.AdminUserLister != nil {
+		svc := NewABSAdminAccounts(deps.AdminUserLister)
+		if deps.AdminAccountCreator != nil {
+			svc.SetCreator(deps.AdminAccountCreator)
+		}
+		if deps.UserStores != nil {
+			svc.SetUserStores(deps.UserStores)
+		}
+		absAdminAccounts = svc
+	}
+	var absAdminAPIKeys abs.AdminAPIKeys
+	var absAdminAPIKeyManager abs.AdminAPIKeyManager
+	if deps.AdminAPIKeyLister != nil && deps.AdminUserLister != nil {
+		svc := NewABSAdminAPIKeys(deps.AdminAPIKeyLister, deps.AdminAPIKeyCreator, deps.AdminUserLister)
+		if deps.AdminAPIKeyDeleter != nil {
+			svc.SetDeleter(deps.AdminAPIKeyDeleter)
+		}
+		absAdminAPIKeys = svc
+		absAdminAPIKeyManager = svc
+	}
 	h := abs.New(abs.Dependencies{
 		MediaStore:           mediaStore,
+		APIKeys:              absAPIKeys,
+		AdminAPIKeys:         absAdminAPIKeys,
+		AdminAPIKeyManager:   absAdminAPIKeyManager,
+		AdminAccounts:        absAdminAccounts,
+		PasswordChanger:      deps.PasswordChanger,
+		MetadataSearcher:     deps.MetadataSearcher,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,
@@ -192,6 +246,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		ProgressStore:        progressStore,
 		PlaybackSessionStore: playbackSessionStore,
 		BookmarkStore:        bookmarkStore,
+		ShareStore:           shareStore,
 		CollectionStore:      collectionStore,
 		PlaylistStore:        playlistStore,
 		SmartCollectionStore: smartCollectionStore,

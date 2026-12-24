@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/access"
+	"github.com/Silo-Server/silo-server/internal/database"
 	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -837,7 +838,7 @@ func listDistinctArrayColumnWithSource(
 		LIMIT %d
 	`, column, fromClause, whereClause, catalogFacetMaxValues)
 
-	rows, err := pool.Query(ctx, query, args...)
+	rows, err := pool.Query(ctx, query, database.PlanPerRunArgs(pool, args)...)
 	if err != nil {
 		return nil, fmt.Errorf("listing %s: %w", column, err)
 	}
@@ -902,7 +903,7 @@ func listDistinctScalarColumnWithSource(
 		`, column, fromClause, column, column, catalogFacetMaxValues)
 	}
 
-	rows, err := pool.Query(ctx, query, args...)
+	rows, err := pool.Query(ctx, query, database.PlanPerRunArgs(pool, args)...)
 	if err != nil {
 		return nil, fmt.Errorf("listing %s: %w", column, err)
 	}
@@ -954,7 +955,7 @@ func (r *BrowseRepository) ListContentRatings(ctx context.Context, filters Brows
 }
 
 func (r *BrowseRepository) ListOriginalLanguages(ctx context.Context, filters BrowseFilters) ([]string, error) {
-	return r.listDistinctScalarColumn(ctx, "original_language", filters)
+	return listOriginalLanguages(ctx, r.pool, filters)
 }
 
 func (r *BrowseRepository) ListResolutions(ctx context.Context, filters BrowseFilters) ([]string, error) {
@@ -1357,7 +1358,7 @@ func browseFilterPrefix(whereClause string) string {
 }
 
 func queryDistinctStrings(ctx context.Context, pool *pgxpool.Pool, query string, args []any) ([]string, error) {
-	rows, err := pool.Query(ctx, query, args...)
+	rows, err := pool.Query(ctx, query, database.PlanPerRunArgs(pool, args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1890,7 +1891,7 @@ func (r *BrowseRepository) ListYears(ctx context.Context, filters BrowseFilters)
 	} else {
 		where += " AND mi.year > 0"
 	}
-	rows, err := r.pool.Query(ctx, "SELECT DISTINCT mi.year FROM "+from+" "+where+fmt.Sprintf(" ORDER BY mi.year DESC LIMIT %d", catalogFacetMaxValues), args...)
+	rows, err := r.pool.Query(ctx, "SELECT DISTINCT mi.year FROM "+from+" "+where+fmt.Sprintf(" ORDER BY mi.year DESC LIMIT %d", catalogFacetMaxValues), database.PlanPerRunArgs(r.pool, args)...)
 	if err != nil {
 		return nil, err
 	}

@@ -12,10 +12,12 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/ai/jobrunner"
 	"github.com/Silo-Server/silo-server/internal/database/queryattr"
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/mediaartifact"
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
 )
 
@@ -99,19 +101,27 @@ type Update struct {
 // Deps wires a Service.
 type Deps struct {
 	AppContext context.Context
+	WorkQueues *workpoll.Poller
 	Jobs       *Store
 	Subtitles  *subtitles.Manager
 	Rows       subtitleRows
 	// External stores sidecar timing corrections.
-	External   externalRows
-	Files      mediaFiles
-	Artifacts  *mediaartifact.Store
-	Settings   SettingsReader
-	Nodes      NodeSource
+	External  externalRows
+	Files     mediaFiles
+	Artifacts *mediaartifact.Store
+	Settings  SettingsReader
+	Nodes     NodeSource
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared auth secret.
+	NodeKeys   nodeauth.Keyring
 	FFmpegPath func() string
 	Notifier   Notifier
 	// Node names this server in artifact failure records.
 	Node string
+	// ResolveInput turns a virtual media file (whose FilePath is a
+	// virtual:// handle) into an ffmpeg-readable URL and a release function.
+	// nil leaves the file path unchanged.
+	ResolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // Service runs subtitle sync jobs.
@@ -136,6 +146,9 @@ type Service struct {
 	notifier  Notifier
 	node      string
 	now       func() time.Time
+	// resolveInput resolves a virtual media file's input for ffmpeg; nil
+	// means virtual files have no readable input.
+	resolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // NewService builds a Service and starts its stale-job recovery.
@@ -143,14 +156,15 @@ func NewService(d Deps) *Service {
 	s := &Service{
 		jobs: d.Jobs, rows: d.Rows, content: d.Subtitles, external: d.External, readFile: fspath.ReadFile,
 		files: d.Files, artifacts: d.Artifacts,
-		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath),
+		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath, d.NodeKeys),
 		notifier: d.Notifier, node: d.Node, now: time.Now,
+		resolveInput: d.ResolveInput,
 	}
 	if s.node == "" {
 		s.node = "silo"
 	}
 	s.runner = jobrunner.New(d.AppContext, jobrunner.NewSemaphore(concurrentJobs), d.Jobs, "subtitle sync", nil)
-	s.runner.Recover()
+	s.runner.Recover(d.WorkQueues, "subtitle_sync_jobs")
 	return s
 }
 
@@ -820,12 +834,34 @@ func (s *Service) speech(ctx context.Context, file *models.MediaFile, language s
 			}
 		}
 
-		reqs := p.requests(file.FilePath, background)
+		input := file.FilePath
+		virtual := isVirtualMediaFile(file)
+		release := func() {}
+		if virtual {
+			if s.resolveInput == nil {
+				return nil, p, "", errors.New("virtual media input is not configured for subtitle sync")
+			}
+			resolved, rel, resolveErr := s.resolveInput(ctx, file)
+			if resolveErr != nil {
+				return nil, p, "", fmt.Errorf("resolve virtual media input: %w", resolveErr)
+			}
+			input, release = resolved, rel
+		}
+		reqs := p.requests(input, background)
 		var done func(int)
 		if decoded != nil {
 			done = func(n int) { decoded(n, len(reqs)) }
 		}
-		results, executedOn, err := s.sampler.run(ctx, reqs, done)
+		var results []mediasample.Result
+		var executedOn string
+		if virtual {
+			// The resolved input is a loopback relay URL that only this
+			// server can reach, so virtual files always decode locally.
+			results, executedOn, err = s.sampler.runLocalOnly(ctx, reqs, done)
+		} else {
+			results, executedOn, err = s.sampler.run(ctx, reqs, done)
+		}
+		release()
 		if err == nil {
 			windows := make([]mediasample.SpeechLevels, 0, len(results))
 			for _, r := range results {

@@ -17,6 +17,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 )
@@ -787,5 +788,52 @@ func TestConnectionReadingsDB(t *testing.T) {
 	}
 	if got := estimated(nil, ""); got != nil {
 		t.Fatalf("expired readings planned under %d, want no estimate", *got)
+	}
+}
+
+// A request that arrived over the direct path is labeled direct on the plan it
+// produces and keyed as a direct connection; every other request stays on the
+// regular path.
+func TestMediaTransportFollowsTheRequestPath(t *testing.T) {
+	regular := mediaTransportV3(context.Background())
+	if regular != playback.MediaTransportRegularV3 {
+		t.Fatalf("default request transport = %q, want %q", regular, playback.MediaTransportRegularV3)
+	}
+	directCtx := netaccess.WithPath(context.Background(), netaccess.Path{Direct: &netaccess.DirectPath{Class: "direct", PeerKey: "peer-a"}})
+	if got := mediaTransportV3(directCtx); got != playback.MediaTransportDirectV3 {
+		t.Fatalf("direct request transport = %q, want %q", got, playback.MediaTransportDirectV3)
+	}
+	if key, label := connectionstore.Key(directCtx, "secret"); key != "direct" || label != "direct" {
+		t.Fatalf("direct request key = %q/%q, want direct/direct", key, label)
+	}
+}
+
+// The move onto the direct path keeps a plan's recipe once per attempt: a plan
+// that already ran over the direct path, or an attribution that cannot say,
+// excludes it.
+func TestPlanMayHaveRunOnDirectPath(t *testing.T) {
+	entry := func(plan, transport string) playback.PlanAttributionEntryV3 {
+		return playback.PlanAttributionEntryV3{PlanID: plan, MediaTransport: transport, PathGeneration: 1}
+	}
+	current := func(entries ...playback.PlanAttributionEntryV3) *playback.AttemptRecordV3 {
+		return &playback.AttemptRecordV3{CurrentPlanID: "plan-a", CurrentReplanRequestID: "rev-2",
+			PlanAttribution: &playback.PlanAttributionV3{Rev: "rev-2", Plans: entries}}
+	}
+	cases := []struct {
+		name   string
+		record *playback.AttemptRecordV3
+		want   bool
+	}{
+		{name: "no attribution cannot tell", record: &playback.AttemptRecordV3{CurrentPlanID: "plan-a"}, want: true},
+		{name: "stale attribution cannot tell", record: &playback.AttemptRecordV3{CurrentPlanID: "plan-a", CurrentReplanRequestID: "rev-3",
+			PlanAttribution: &playback.PlanAttributionV3{Rev: "rev-2", Plans: []playback.PlanAttributionEntryV3{entry("plan-a", "regular")}}}, want: true},
+		{name: "served over the regular path", record: current(entry("plan-a", "regular")), want: false},
+		{name: "already ran over the direct path", record: current(entry("plan-a", "direct")), want: true},
+		{name: "another plan's entries do not count", record: current(entry("plan-b", "direct")), want: false},
+	}
+	for _, tc := range cases {
+		if got := planMayHaveRunOnDirectPathV3(tc.record); got != tc.want {
+			t.Errorf("%s: planMayHaveRunOnDirectPathV3 = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

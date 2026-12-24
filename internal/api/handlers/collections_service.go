@@ -45,6 +45,14 @@ const (
 // collections grouped by owner. Personal collection groups no longer exist,
 // so Groups is always empty.
 func (h *CollectionHandler) ListPersonalCollections(ctx context.Context, userID int, profileID string) (PersonalCollectionListView, error) {
+	return h.ListPersonalCollectionsWithAccess(ctx, userID, profileID, AccessFilterFromContext(ctx, ""))
+}
+
+// ListPersonalCollectionsWithAccess is ListPersonalCollections for a profile
+// whose access filter the caller resolved (an administrator acting on another
+// account's profile): counts and collages follow access, not the request's
+// viewer.
+func (h *CollectionHandler) ListPersonalCollectionsWithAccess(ctx context.Context, userID int, profileID string, access catalog.AccessFilter) (PersonalCollectionListView, error) {
 	var none PersonalCollectionListView
 	store, err := h.storeProvider.ForUser(ctx, userID)
 	if err != nil {
@@ -55,9 +63,24 @@ func (h *CollectionHandler) ListPersonalCollections(ctx context.Context, userID 
 		return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to list collections")
 	}
 	return PersonalCollectionListView{
-		Collections: h.collectionViews(ctx, store, userID, profileID, collections),
+		Collections: h.collectionViews(ctx, store, userID, profileID, collections, access),
 		Groups:      []CollectionGroupView{},
 	}, nil
+}
+
+// collectionsHoldingItem lists every collection on userID's account that
+// stores contentID, whichever profile made it, for the card builder to keep
+// those the acting profile may see.
+func (h *CollectionHandler) collectionsHoldingItem(ctx context.Context, userID int, contentID string) ([]string, error) {
+	store, err := h.storeProvider.ForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := store.(userstore.CollectionMembershipReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.CollectionsHolding(ctx, contentID)
 }
 
 // PersonalCollectionsHoldingItem returns the ids of profileID's own manual
@@ -181,7 +204,7 @@ func (h *CollectionHandler) CreatePersonalCollection(ctx context.Context, cmd Pe
 		}
 	}
 	h.refreshCollage(ctx, store, cmd.UserID, collection)
-	return h.collectionView(ctx, store, cmd.UserID, cmd.ProfileID, *collection)
+	return h.collectionView(ctx, store, cmd.UserID, cmd.ProfileID, *collection, AccessFilterFromContext(ctx, ""))
 }
 
 // ReorderPersonalCollections replaces the order of the profile's own
@@ -318,13 +341,13 @@ func (h *CollectionHandler) ReorderCollectionGroups(ctx context.Context, userID 
 // once built. A collection whose owner cannot be resolved is left out. On
 // /api/v2 the counts of hand-picked and imported collections may be
 // remembered from an earlier list read (catalog.PersonalCollectionMemberCounts).
-func (h *CollectionHandler) collectionViews(ctx context.Context, store userstore.UserStore, userID int, profileID string, collections []userstore.Collection) []PersonalCollectionView {
-	return h.collectionViewsCounted(ctx, store, userID, profileID, collections, memberCountsForRead(ctx, h.MemberCounts))
+func (h *CollectionHandler) collectionViews(ctx context.Context, store userstore.UserStore, userID int, profileID string, collections []userstore.Collection, viewer catalog.AccessFilter) []PersonalCollectionView {
+	return h.collectionViewsCounted(ctx, store, userID, profileID, collections, memberCountsForRead(ctx, h.MemberCounts), viewer)
 }
 
 // collectionViewsCounted is collectionViews counting members with
 // memberCounts, or afresh when it is nil.
-func (h *CollectionHandler) collectionViewsCounted(ctx context.Context, store userstore.UserStore, userID int, profileID string, collections []userstore.Collection, memberCounts *catalog.PersonalCollectionMemberCounts) []PersonalCollectionView {
+func (h *CollectionHandler) collectionViewsCounted(ctx context.Context, store userstore.UserStore, userID int, profileID string, collections []userstore.Collection, memberCounts *catalog.PersonalCollectionMemberCounts, viewer catalog.AccessFilter) []PersonalCollectionView {
 	var reads ownedCollectionReads
 	if userstore.HasCatalogSQLState(store) {
 		sources := make([]ownedCollectionDefinition, 0, len(collections))
@@ -335,7 +358,7 @@ func (h *CollectionHandler) collectionViewsCounted(ctx context.Context, store us
 				WantsCollage:                 strings.TrimSpace(c.PosterURL) == "",
 			})
 		}
-		reads = ownerScopedCollectionReads(ctx, h.Executor, memberCounts, h.CollectionOwners, collagesForRead(ctx, h.Collages), userID, profileID, sources, AccessFilterFromContext(ctx, ""))
+		reads = ownerScopedCollectionReads(ctx, h.Executor, memberCounts, h.CollectionOwners, collagesForRead(ctx, h.Collages), userID, profileID, sources, viewer)
 	}
 	views := make([]PersonalCollectionView, 0, len(collections))
 	for _, c := range collections {
@@ -378,8 +401,8 @@ func memberCountsForRead(ctx context.Context, memberCounts *catalog.PersonalColl
 // collectionView renders one stored collection as collectionViews does, and
 // fails when its owner's access cannot be resolved. Its item_count is always
 // counted afresh: a collection's strong ETag binds its live count.
-func (h *CollectionHandler) collectionView(ctx context.Context, store userstore.UserStore, userID int, profileID string, c userstore.Collection) (PersonalCollectionView, error) {
-	views := h.collectionViewsCounted(ctx, store, userID, profileID, []userstore.Collection{c}, nil)
+func (h *CollectionHandler) collectionView(ctx context.Context, store userstore.UserStore, userID int, profileID string, c userstore.Collection, viewer catalog.AccessFilter) (PersonalCollectionView, error) {
+	views := h.collectionViewsCounted(ctx, store, userID, profileID, []userstore.Collection{c}, nil, viewer)
 	if len(views) == 0 {
 		return PersonalCollectionView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to load collection")
 	}

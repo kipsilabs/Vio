@@ -1,4 +1,4 @@
-.PHONY: frontend build dev-frontend dev-backend dev-proxy dev-transcode lint lint-changed test test-go test-db-pins test-web embed-stub clean jellyfin-web migrate-continuum-check verify-local-paths verify-case-collisions verify-fork-invariants install-hooks migrate-create migrate-validate migrate-status migrate-up migrate-down-to settings-bindings verify-settings-bindings verify-settings-bindings-web verify-settings-bindings-all playback-fixtures verify-playback-fixtures route-inventory verify-route-inventory lint-router-recovery verify-migration-ledger verify-scenario-catalogs offline-routes verify-offline-routes apiv2-openapi verify-apiv2-openapi verify-apiv2-contract apiv2-fixtures verify-apiv2-fixtures apiv2-fixtures-sync verify-apiv2-fixtures-siblings apiv2-web-types verify-apiv2-web-types
+.PHONY: frontend build dev-frontend dev-backend dev-proxy dev-transcode lint lint-changed test test-go test-vio-core test-db-pins test-web embed-stub clean jellyfin-web migrate-continuum-check verify-local-paths verify-case-collisions verify-fork-invariants install-hooks migrate-create migrate-validate migrate-status migrate-up migrate-down-to settings-bindings verify-settings-bindings verify-settings-bindings-web verify-settings-bindings-all playback-fixtures verify-playback-fixtures route-inventory verify-route-inventory lint-router-recovery verify-migration-ledger verify-scenario-catalogs offline-routes verify-offline-routes apiv2-openapi verify-apiv2-openapi verify-apiv2-contract apiv2-fixtures verify-apiv2-fixtures apiv2-fixtures-sync verify-apiv2-fixtures-siblings apiv2-web-types verify-apiv2-web-types
 
 GIT_COMMON_DIR := $(strip $(shell git rev-parse --git-common-dir 2>/dev/null))
 MAIN_CHECKOUT_ROOT := $(if $(GIT_COMMON_DIR),$(abspath $(GIT_COMMON_DIR)/..))
@@ -124,6 +124,12 @@ GO_TEST_PACKAGES ?= ./...
 test-go: embed-stub
 	go test $(GO_TEST_PACKAGES)
 	go test -race -count=1 ./internal/database/queryattr/
+
+# Verify Vio core surfaces: virtual library (Stremio/altmount manifests), virtual
+# playback handlers, playback planner and Jellyfin virtual playback wiring.
+# Required for every upstream adoption slice touching these areas.
+test-vio-core: embed-stub
+	./scripts/verify-vio-core.sh
 
 # Run the DB-backed query-budget pins listed in $(DB_PINS) and the database
 # contracts in $(DB_CONTRACTS), in one pass, against the migrated, disposable
@@ -428,7 +434,7 @@ verify-migrations: migrate-validate
 		go run ./scripts/ci/migrationcheck -base "$$base"
 
 # Use the same Prometheus release locally and in CI.
-PROMTOOL ?= docker run --rm --pull=never --entrypoint promtool -v "$(CURDIR)/deploy/observability:/rules:ro" -w /rules prom/prometheus:v3.5.0
+PROMTOOL ?= docker run --rm --pull=missing --entrypoint promtool -v "$(CURDIR)/deploy/observability:/rules:ro" -w /rules prom/prometheus:v3.13.7
 verify-prometheus-rules:
 	$(PROMTOOL) test rules silo.rules.test.yml
 

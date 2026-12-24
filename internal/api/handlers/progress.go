@@ -461,19 +461,7 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 			return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Catalog access is unavailable")
 		}
 	}
-	var thresholds userstore.ProgressThresholds
-	if h.SettingsRepo != nil {
-		if v, _ := h.SettingsRepo.Get(ctx, "playback.watched_threshold"); v != "" {
-			if pct, err := strconv.Atoi(v); err == nil && pct > 0 {
-				thresholds.WatchedPct = pct
-			}
-		}
-		if v, _ := h.SettingsRepo.Get(ctx, "playback.min_resume_threshold"); v != "" {
-			if pct, err := strconv.Atoi(v); err == nil && pct > 0 {
-				thresholds.MinResumePct = pct
-			}
-		}
-	}
+	thresholds := userstore.ThresholdsFromSettings(ctx, h.SettingsRepo)
 
 	results := make([]syncProgressResultItem, 0, len(updates))
 	hadSuccessfulUpdate := false
@@ -528,7 +516,14 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 			}
 			pos, completed, skip := userstore.ResolveProgressState(item.Position, item.Duration, thresholds)
 			if !skip {
-				_, updateErr = store.SetProgressIfNewer(ctx, profileID, canonicalID, pos, item.Duration, completed, eventAt)
+				var applied bool
+				applied, updateErr = store.SetProgressIfNewer(ctx, profileID, canonicalID, pos, item.Duration, completed, eventAt)
+				if updateErr == nil && !applied && completed {
+					// Another device has newer progress. Its position stays,
+					// but finishing the item still counts: the client drops the
+					// event on success, and nothing else records it.
+					_, updateErr = store.LatchCompletion(ctx, profileID, canonicalID, eventAt)
+				}
 			}
 		case item.ForceOverwrite:
 			updateErr = store.SetProgress(ctx, profileID, canonicalID, item.Position, item.Duration, thresholds)

@@ -49,6 +49,7 @@ import {
   resolveLeafPrimaryAction,
   resolveEpisodeSiblingSeason,
   type EpisodeNavigationState,
+  type SeriesNavigationState,
 } from "./itemDetailLayout";
 import {
   canCurateMetadata as canCurateMetadataForUser,
@@ -75,11 +76,18 @@ import { hasMachineTranslation } from "./components/machineTranslation";
 
 export default function EpisodeContent({
   item,
+  pendingEpisodeId,
   libraryId,
   onStaleVersion,
   onSelectedFileIdChange,
 }: {
   item: ItemDetail & { type: "episode" };
+  /**
+   * The episode the URL already names while its detail loads. The carousel
+   * highlights it, so the viewer's click reads as pending rather than lost,
+   * even though the hero still shows the episode they came from.
+   */
+  pendingEpisodeId?: string;
   /**
    * The page's ?libraryId= scope. Series, season and episode links keep it;
    * Play does not, because playback always sees every version. The series
@@ -287,6 +295,12 @@ export default function EpisodeContent({
     setManualSelectedFileId(null);
     setSubtitleSelectionMode("auto");
     setExplicitSubtitleSelection(null);
+    // These dialogs belong to the episode that opened them. A switch that
+    // lands mid-animation must not carry one over onto the next episode.
+    setMediaInfoOpen(false);
+    setEditOpen(false);
+    setDownloadOpen(false);
+    setSubtitleSearchOpen(false);
   }
 
   const handleSelectVersion = useCallback(
@@ -450,23 +464,26 @@ export default function EpisodeContent({
   const seasonHref =
     navigationState?.parentSeasonHref ??
     (currentSeason ? buildItemHref({ contentId: currentSeason.content_id, libraryId }) : undefined);
-  const episodeLinkState =
-    seasonHref || seasonLabel
-      ? {
-          parentSeasonHref: seasonHref,
-          parentSeasonLabel: seasonLabel,
-        }
-      : undefined;
+  const episodeLinkState: EpisodeNavigationState = {
+    parentSeasonHref: seasonHref,
+    parentSeasonLabel: seasonLabel,
+    episodeSeriesId: seriesId,
+  };
 
   // Build breadcrumb segments
   const breadcrumbSegments = [
     {
       label: seriesTitle,
       href: seriesId ? buildItemHref({ contentId: seriesId, libraryId }) : "/",
+      state: { episodeSeriesId: seriesId },
     },
-  ] as Array<{ label: string; href?: string }>;
+  ] as Array<{ label: string; href?: string; state?: SeriesNavigationState }>;
   if (seasonNum != null) {
-    breadcrumbSegments.push({ label: seasonLabel, href: seasonHref });
+    breadcrumbSegments.push({
+      label: seasonLabel,
+      href: seasonHref,
+      state: { episodeSeriesId: seriesId },
+    });
   }
   if (episodeNum != null) {
     breadcrumbSegments.push({ label: `Episode ${episodeNum}` });
@@ -622,6 +639,7 @@ export default function EpisodeContent({
                 <EpisodeCarousel
                   episodes={siblingEpisodes}
                   currentEpisodeNumber={episodeNum ?? -1}
+                  pendingEpisodeId={pendingEpisodeId}
                   episodeLinkState={episodeLinkState}
                   libraryId={libraryId}
                 />
@@ -669,6 +687,7 @@ export default function EpisodeContent({
         onOpenChange={setSubtitleSearchOpen}
         version={selectedVersion}
         title={title}
+        preferredLanguage={item.effective_subtitle_language}
       />
       {canCurateMetadata && (
         <MediaInfoDialog

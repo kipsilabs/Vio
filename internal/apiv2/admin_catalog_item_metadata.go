@@ -17,6 +17,8 @@ import (
 
 type AdminItemMetadataService interface {
 	CreateItemMetadataRefresh(context.Context, string, adminjob.ItemRefreshMode, int) (*models.AdminJob, error)
+	ResolveItemMetadataRefresh(context.Context, string, adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error)
+	QueueItemMetadataRefresh(context.Context, *adminjob.ItemRefreshRequest, int) (*models.AdminJob, error)
 	UpdateCatalogItemMetadata(context.Context, string, handlers.UpdateItemMetadataRequest, []string) (*catalogsvc.ItemDetail, error)
 }
 type AdminItemMetadataUpdate struct {

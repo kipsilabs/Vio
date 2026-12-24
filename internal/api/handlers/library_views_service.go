@@ -295,6 +295,7 @@ func (h *SectionHandler) librarySectionItems(ctx context.Context, libraryID int,
 				IsCustom:    withItems.IsCustom,
 				Customized:  withItems.Customized,
 				Items:       []sectionItemResponse{},
+				Collections: withItems.Collections,
 			}, nil
 		}
 		return resp.Sections[0], nil

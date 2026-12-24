@@ -42,6 +42,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalogseed"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -49,8 +50,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/intromarkers"
 	"github.com/Silo-Server/silo-server/internal/invitations"
+	"github.com/Silo-Server/silo-server/internal/issues"
+	"github.com/Silo-Server/silo-server/internal/jellycompat"
 	"github.com/Silo-Server/silo-server/internal/keptsub"
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
+	"github.com/Silo-Server/silo-server/internal/librarykind"
 	"github.com/Silo-Server/silo-server/internal/literaryworks"
 	"github.com/Silo-Server/silo-server/internal/logstream"
 	"github.com/Silo-Server/silo-server/internal/mail"
@@ -111,6 +115,7 @@ import (
 	virtuallibrary "github.com/Silo-Server/silo-server/internal/virtuallibrary"
 	"github.com/Silo-Server/silo-server/internal/watchlist"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
+	"github.com/Silo-Server/silo-server/internal/watchsync"
 	"github.com/Silo-Server/silo-server/internal/watchtogether"
 	"github.com/Silo-Server/silo-server/internal/webhooksync"
 )
@@ -199,6 +204,9 @@ type ArtworkDelivery struct {
 }
 
 type Dependencies struct {
+	// WorkQueues tells this process's background workers when their durable
+	// queues hold work; nil leaves each to poll its own.
+	WorkQueues        *workpoll.Poller
 	DirectConnections apiv2.DirectConnectionsService
 	Config            *config.Config
 	// SubtitlePlaySync receives subtitles a player is served, so one never
@@ -337,6 +345,7 @@ type Dependencies struct {
 	APIUsage                  *apiusage.Store // per-session API request summaries (nil without a database)
 	OpsLogRepo                *opslog.Repo
 	FFmpegLogSink             playback.FFmpegLogSink
+	AutoscanSuppressor        *autoscan.RedisSuppressor
 	RedisClient               *redis.Client              // for session listing (may be nil)
 	DownloadBandwidthRedis    *redis.Client              // deadline-enabled client for shared download budgets (may be nil)
 	TaskManager               *taskmanager.TaskManager   // task manager (may be nil)
@@ -475,6 +484,10 @@ type Dependencies struct {
 	// ownership worker past the relay's one-second bound. Without it there is
 	// no control relay (may be nil).
 	PlaybackControlRedisClient *redis.Client
+	// RatingSources tells which optional ratings clients are shown. Every reader
+	// that orders a list by a rating asks it, so a sort by a hidden rating is
+	// skipped everywhere. NewRouter builds one when it is nil.
+	RatingSources *ratingsources.Policy
 }
 
 // absHandler is the narrow interface the router needs from the ABS handler.
@@ -693,6 +706,14 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.DB != nil {
 		settingsRepo = serversettings.NewEncryptedSettingsRepo(serversettings.NewServerSettingsRepo(deps.DB), deps.SecretCipher)
 	}
+	// One policy for the administrator's rating-source choice, shared by the
+	// native API, the section rails and the collection readers built here.
+	// cmd/silo passes its own so the Jellyfin routes share it too.
+	if deps.RatingSources == nil && settingsRepo != nil {
+		deps.RatingSources = ratingsources.NewPolicy(settingsRepo, func(ctx context.Context) ([]ratingsources.DeclaredSource, error) {
+			return metadata.DeclaredRatingSources(ctx, deps.DB)
+		})
+	}
 	// One reader for access.unrated_content shared by every resolver built here.
 	unratedContent := config.NewUnratedContentPolicy(settingsRepo)
 	adminDefaults := deps.AdminDefaults
@@ -806,6 +827,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			signInAttempts = ratelimit.NewMemorySignInLimiter(ratelimit.SignInNamePolicy, ratelimit.SignInSourcePolicy)
 		}
 		authService.SetSignInAttempts(signInAttempts)
+		// A Jellyfin password sign-in from a device that signed in to its
+		// name from the same address is admitted past the shared login
+		// request budget; the name's attempt budget still counts it.
+		if deps.RateLimitMW != nil {
+			deps.RateLimitMW.AdmitOverEndpointBudget("login", jellycompat.SignInAdmission(authService))
+		}
 		if settingsRepo != nil {
 			invitationService = invitations.NewService(
 				invitations.NewRepository(deps.DB),
@@ -1184,7 +1211,8 @@ func newChiRouter(deps Dependencies) chi.Router {
 			WithUserStoreProvider(deps.UserStoreProvider).
 			WithSearchProvider(catalogSearchService.Provider()).
 			WithWatchlistPromoter(watchlistTitles).
-			WithPersonalCollectionAccess(collectionOwners)
+			WithPersonalCollectionAccess(collectionOwners).
+			WithRatingSources(deps.RatingSources)
 		catalogHandler = handlers.NewCatalogHandler(catalogResolver, itemsHandler)
 		shuffleService = shuffle.NewService(deps.DB, catalogResolver)
 		catalogHandler.SetWorkSummaryProvider(literaryRepo)
@@ -1239,6 +1267,10 @@ func newChiRouter(deps Dependencies) chi.Router {
 		// reads the handler variable assigned later in this function — by the
 		// time requests are served it is settled.
 		if deps.UserStoreProvider != nil {
+			onboardingFolderRepo := deps.FolderRepo
+			if onboardingFolderRepo == nil {
+				onboardingFolderRepo = catalog.NewFolderRepository(deps.DB)
+			}
 			onboardingGates := onboarding.Gates{
 				Requests: func(ctx context.Context) bool {
 					settings, err := requestsRepo.GetSettings(ctx)
@@ -1246,6 +1278,21 @@ func newChiRouter(deps Dependencies) chi.Router {
 				},
 				WatchTogether: func(context.Context) bool {
 					return watchTogetherHandler != nil
+				},
+				Audiobooks: func(ctx context.Context) bool {
+					if onboardingFolderRepo == nil {
+						return false
+					}
+					folders, err := onboardingFolderRepo.GetEnabled(ctx)
+					if err != nil {
+						return false
+					}
+					for _, folder := range folders {
+						if librarykind.IsAudiobook(folder.Type) {
+							return true
+						}
+					}
+					return false
 				},
 				Recommendations: func(ctx context.Context) bool {
 					if settingsRepo == nil {
@@ -1273,7 +1320,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 					return strings.TrimSpace(enabled) != "false"
 				},
 			}
-			onboardingHandler = handlers.NewOnboardingHandler(deps.UserStoreProvider, onboardingGates)
+			onboardingHandler = handlers.NewOnboardingHandler(deps.UserStoreProvider, onboardingGates, invitations.NewRepository(deps.DB))
 		}
 
 		autoscanRepo := autoscan.NewRepository(deps.DB, deps.SecretCipher)
@@ -1285,7 +1332,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 				requestsRepo,
 				deps.FolderRepo,
 				deps.LibraryScanQueue,
-				deps.RedisClient,
+				deps.AutoscanSuppressor,
 			)
 			autoscanHandler = handlers.NewAutoscanHandler(autoscanRepo, autoscanSvc)
 			if deps.OnConfigChange != nil {
@@ -1419,8 +1466,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 			progressHandler.EpisodeLookup = episodeRepo
 		}
 		collectionHandler = handlers.NewCollectionHandler(deps.UserStoreProvider)
+		// Without a database the reservation stays nil and poster uploads are
+		// refused rather than written unreserved.
+		var artworkReservations *catalog.ArtworkReservations
 		if deps.DB != nil {
 			collectionHandler.Executor = &catalog.QueryExecutor{Pool: deps.DB}
+			artworkReservations = catalog.NewArtworkReservations(deps.DB)
+			collectionHandler.ArtworkReservations = artworkReservations
 		}
 		collectionHandler.ArtworkStore = deps.Blobs.Assets
 		collectionHandler.ArtworkResolver = deps.ArtworkResolver
@@ -1443,7 +1495,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 				deps.FrontendFS,
 			)
 			userImportHandler.ArtworkStore = deps.Blobs.Assets
+			if artworkReservations != nil {
+				userImportHandler.ArtworkReservations = artworkReservations
+			}
 			userImportHandler.ArtworkResolver = deps.ArtworkResolver
+			if lists, ok := deps.WatchProviderService.(interface {
+				MDBListProfileLists() *watchsync.MDBListProfileLists
+			}); ok {
+				userImportHandler.ProfileMDBListLists = lists.MDBListProfileLists()
+			}
 		}
 		settingsHandler = handlers.NewSettingsHandler(deps.UserStoreProvider)
 		settingsHandler.DeviceSightings = deviceSightings
@@ -1616,23 +1676,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 						if !strings.HasPrefix(stream.URI, "virtual://") || stream.URI == source.FilePath {
 							continue
 						}
-						candidates = append(candidates, scanner.VirtualCandidate{
-							OwnerInstallationID: stream.OwnerInstallationID,
-							URI:                 stream.URI, Label: stream.Label, Resolution: stream.Resolution,
-							CodecVideo: stream.CodecVideo, CodecAudio: stream.CodecAudio,
-							HDR: stream.HDR, FileSize: stream.FileSize, Bitrate: stream.Bitrate,
-							AudioLanguages: stream.AudioLanguages, SubtitleLanguages: stream.SubtitleLanguages,
-							AudioChannels: stream.AudioChannels, HasAtmos: stream.HasAtmos,
-							Is10Bit: stream.Is10Bit, IsMultiAudio: stream.IsMultiAudio,
-							VisualTags:             stream.VisualTags,
-							ResolvedURL:            stream.ProviderURL,
-							ResolvedURLExpiresAt:   stream.ProviderExpiresAt,
-							ProviderVideoHash:      stream.ProviderVideoHash,
-							ProviderGUID:           stream.ProviderGUID,
-							ProviderReleaseName:    stream.ProviderReleaseName,
-							ProviderReleaseSize:    stream.FileSize,
-							ProviderRequestHeaders: stream.RequestHeaders,
-						})
+						candidates = append(candidates, virtualCandidateFromPlaybackStream(stream))
 					}
 					return deps.FileRepo.ReplaceVirtualCandidates(ctx, source, candidates)
 				}
@@ -1704,8 +1748,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 							EpisodeFiles: deps.FileRepo.GetByEpisodeID,
 						}
 						virtualRefreshExecutor = &handlers.VirtualCandidatesRefreshExecutor{
-							Refresh:                    virtualCandidatesRefresh,
-							ProviderRefresher:          deps.VirtualLibraryService,
+							Refresh:           virtualCandidatesRefresh,
+							ProviderRefresher: deps.VirtualLibraryService,
+							ReleaseStreamURL:  deps.VirtualLibraryService.CompletedReleaseStreamURL,
+							PersistCandidate: func(ctx context.Context, source *models.MediaFile, stream handlers.VirtualPlaybackStream) error {
+								_, err := deps.FileRepo.UpsertVirtualCandidate(ctx, source, virtualCandidateFromPlaybackStream(stream))
+								return err
+							},
 							ReleaseDownloading:         deps.VirtualLibraryService.ReleaseDownloading,
 							ReleaseFailed:              deps.VirtualLibraryService.ReleaseFailed,
 							MarkFailed:                 deps.FileRepo.MarkVirtualCandidateFailed,
@@ -1928,6 +1977,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// (failed_at). The same delivered-grace rule as
 			// scanner.MarkVirtualCandidateFailed applies.
 			if streamHandler != nil {
+				if deps.VirtualLibraryService != nil {
+					streamHandler.VirtualReleaseCompletedRecorder = deps.VirtualLibraryService.RecordReleaseCompleted
+				}
 				streamHandler.VirtualCandidateFailMarker = scanner.NewFileRepository(deps.DB).MarkVirtualCandidateFailed
 				// The recovered marker clears a known-bad stamp after the candidate
 				// actually delivered media bytes. Fenced on the delivered candidate
@@ -2013,6 +2065,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// count.
 			adoptionRefusalStore := scanner.NewFileRepository(deps.DB)
 			playbackHandler.VirtualAdoptionRefusalStore = adoptionRefusalStore
+			playbackHandler.VirtualFileLookupByID = func(ctx context.Context, fileID int) (*models.MediaFile, error) {
+				if deps.FileRepo == nil {
+					return nil, nil
+				}
+				return deps.FileRepo.GetByID(ctx, fileID)
+			}
 			playbackHandler.VirtualFileSaver = func(ctx context.Context, args models.VirtualFilePersistArgs) (int64, error) {
 				if deps.DB == nil {
 					return 0, nil
@@ -2087,7 +2145,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 						return probeFile, relayErr
 					}
 					defer release()
-					return scanner.ProbeVirtualSource(
+					probed, probeErr := scanner.ProbeVirtualSource(
 						probeCtx,
 						ffprobePath,
 						deps.Config.Playback.FFmpegPath,
@@ -2097,6 +2155,14 @@ func newChiRouter(deps Dependencies) chi.Router {
 							return playback.DVRPUStrippable(dvCtx, deps.Config.Playback.FFmpegPath, input)
 						},
 					)
+					// A successful ffprobe through any Stremio manifest proves
+					// the release is streamable. Record it indefinitely so Vio
+					// never re-probes, re-hashes, or re-queues it later.
+					if probeErr == nil && probed != nil && deps.VirtualLibraryService != nil && probeFile != nil &&
+						strings.TrimSpace(probeFile.ProviderReleaseName) != "" {
+						deps.VirtualLibraryService.RecordReleaseCompleted(probeCtx, probeFile.ProviderReleaseName, probeFile.ProviderReleaseSize, "probe")
+					}
+					return probed, probeErr
 				})
 			}
 			playbackHandler.VirtualPlaybackSourceProberWithHeaders = virtualSourceProberWithHeaders
@@ -2127,14 +2193,14 @@ func newChiRouter(deps Dependencies) chi.Router {
 				sh.DownloadProgress = deps.PlaybackRealtimeHub
 			}
 			sh.VirtualReleaseCacheStatus = func(ctx context.Context, virtualURI string, ownerInstallationID int) (bool, bool) {
-				if deps.FileRepo == nil || svc.Monitor == nil {
+				if deps.FileRepo == nil {
 					return false, false
 				}
 				file, err := deps.FileRepo.GetByPath(ctx, virtualURI)
 				if err != nil || file == nil || strings.TrimSpace(file.ProviderReleaseName) == "" {
 					return false, false
 				}
-				return svc.Monitor.ReleaseCached(file.ProviderReleaseName)
+				return svc.ReleaseCached(file.ProviderReleaseName, file.ProviderReleaseSize)
 			}
 			sh.VirtualReleaseCacheFiller = handlers.VirtualReleaseCacheFillFunc(func(ctx context.Context, virtualURI string, ownerInstallationID int, report func(playback.DownloadProgressPayload)) error {
 				if deps.FileRepo == nil || svc.Monitor == nil {
@@ -2156,7 +2222,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 				}
 				// The provider only fills a release it does not already hold;
 				// an unconfigured AltMount (known=false) has nothing to fill.
-				if cached, known := svc.Monitor.ReleaseCached(releaseName); !known || cached {
+				// Vio's provider-agnostic registry answers completed for any
+				// manifest first, so a completed release is never re-queued.
+				if svc.ReleaseStateCompleted(releaseName, file.ProviderReleaseSize) {
+					return nil
+				}
+				if cached, known := svc.ReleaseCached(releaseName, file.ProviderReleaseSize); !known || cached {
 					return nil
 				}
 				// Serving the addon URL is the fill: force a fresh provider
@@ -2182,9 +2253,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// pinned release sticky on the start path: a transient resolve
 			// failure retries that release before the cross-release walk.
 			playbackHandler.VirtualReleaseCacheStatus = sh.VirtualReleaseCacheStatus
+			playbackHandler.VirtualReleaseEvidenceLookup = svc.LookupReleaseEvidence
+			playbackHandler.VirtualReleaseEvidenceRecord = svc.RecordReleaseEvidence
 			// Install the completion observer last so the waiter registry is
-			// already wired when the first confirmation can arrive.
-			svc.Monitor.SetReleaseConfirmedObserver(sh.HandleVirtualReleaseConfirmed)
+			// already wired when the first confirmation can arrive. Record the
+			// completion in Vio's provider-agnostic registry before handing off.
+			svc.Monitor.SetReleaseConfirmedObserver(func(releaseKey string) {
+				svc.RecordReleaseCompleted(context.Background(), releaseKey, 0, "altmount")
+				sh.HandleVirtualReleaseConfirmed(releaseKey)
+			})
 		}
 		playbackHandler.StreamTelemetry = deps.StreamTelemetry
 		playbackHandler.ItemAccess = itemRepo
@@ -2246,9 +2323,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 			streamHandler.StreamDeny = playbackHandler.StreamDeny
 			streamHandler.PlanStoreV3 = playbackHandler.PlanStoreV3
 			streamHandler.FinishOtherEnd = playbackHandler.FinishOtherEnd
+			streamHandler.TeardownSession = playbackHandler.TeardownSession
 			if deps.Config != nil {
 				streamHandler.JWTSecret = deps.Config.Auth.JWTSecret
 			}
+			streamHandler.NodeKeys = deps.NodeKeys
 			streamHandler.AdminStore = playbackAdminStore
 			streamHandler.EventsHub = deps.EventsHub
 			streamHandler.SessionSyncer = deps.SessionSyncer
@@ -2344,6 +2423,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.Config != nil && deps.Config.Auth.JWTSecret != "" {
 			playbackHandler.JWTSecret = deps.Config.Auth.JWTSecret
 		}
+		playbackHandler.NodeKeys = deps.NodeKeys
 		// Hand proxy nodes the recipes they serve header-authenticated sessions
 		// from, so an attempt that negotiated authorized media origins egresses
 		// from the pool instead of this server. Nil-safe: without Redis the
@@ -2567,6 +2647,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			if err := watchTogetherService.SetClusterEventBus(deps.EventBus); err != nil {
 				slog.Warn("watch together cluster synchronization unavailable", "error", err)
 			}
+			watchTogetherService.StartHostExpirySweep(deps.WorkQueues)
 			watchTogetherHandler = handlers.NewWatchTogetherHandler(
 				watchTogetherService,
 				viewerResolver,
@@ -2601,6 +2682,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		// persisted version list, so the check publishes the same
 		// versions_updated catalog event as the Refresh List executor.
 		catalogResourceHandler.Events = deps.RealtimeHub
+		if deps.VirtualLibraryService != nil {
+			catalogResourceHandler.VirtualReleaseCompleted = deps.VirtualLibraryService.ReleaseStateCompleted
+		}
 		if playbackHandler != nil {
 			// The liveness check adopts a same-release rematch through the same
 			// saver the playback path uses, so a renumbered provider result id
@@ -2892,7 +2976,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			subtitleSearchHandler.SetSubtitleReadyAnnouncer(subtitleAINotifier)
 		}
 		if deps.FileRepo != nil && settingsRepo != nil {
-			syncService := newSubtitleSyncService(&deps, subtitleManager, subtitleRepo, settingsRepo, subtitleAINotifier)
+			syncService := newSubtitleSyncService(&deps, subtitleManager, subtitleRepo, settingsRepo, subtitleAINotifier, playbackHandler)
 			subtitleSearchHandler.SetSyncService(syncService, subtitleRepo)
 			if deps.SubtitlePlaySync != nil {
 				deps.SubtitlePlaySync.Set(syncService)
@@ -2971,7 +3055,10 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if streamHandler != nil && streamHandler.SubtitleCache != nil {
 			aiService.SetSubtitleCache(streamHandler.SubtitleCache)
 		}
-		aiService.Recover()
+		if playbackHandler != nil {
+			aiService.SetInputResolver(virtualSyncInputResolver(playbackHandler))
+		}
+		aiService.Recover(deps.WorkQueues)
 		if deps.OnConfigChange != nil {
 			deps.OnConfigChange(func(_, updated *config.Config) {
 				newCfg := effectiveSubtitleAIConfig(updated)
@@ -3021,7 +3108,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			aiSem,
 			slog.Default(),
 		)
-		mtService.Recover()
+		mtService.Recover(deps.WorkQueues)
 		if deps.OnConfigChange != nil {
 			deps.OnConfigChange(func(_, updated *config.Config) {
 				mtService.UpdateConfig(mtConfig(updated))
@@ -3064,6 +3151,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	var sectionHandler *handlers.SectionHandler
 	var libraryCollectionHandler *handlers.LibraryCollectionHandler
 	var libraryCollectionGroupHandler *handlers.LibraryCollectionGroupHandler
+	var itemCollections *handlers.ItemCollections
 	libraryCollectionService := deps.CollectionService
 	if deps.DB != nil {
 		sectionRepo := sections.NewRepository(deps.DB)
@@ -3071,6 +3159,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		sectionFetcher.StoreProvider = deps.UserStoreProvider
 		sectionFetcher.AdminDefaults = adminDefaults
 		sectionFetcher.CollectionOwners = collectionOwners
+		sectionFetcher.RatingSources = deps.RatingSources
 		if watchlistTitles != nil {
 			sectionFetcher.WatchlistPromoter = watchlistTitles
 		}
@@ -3127,6 +3216,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 				catalog.NewLibraryItemRepository(deps.DB),
 				nil,
 			)
+		}
+		if libraryCollectionService.RatingSources == nil {
+			libraryCollectionService.RatingSources = deps.RatingSources
 		}
 		if libraryCollectionService.TMDBCollections == nil {
 			libraryCollectionService.TMDBCollections = &tmdbCollectionAdapter{client: deps.TMDB}
@@ -3185,10 +3277,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 			nil,
 		)
 		libraryCollectionHandler.ArtworkStore = deps.Blobs.Assets
+		libraryCollectionHandler.ArtworkReservations = catalog.NewArtworkReservations(deps.DB)
 		libraryCollectionHandler.ArtworkResolver = deps.ArtworkResolver
 		libraryCollectionHandler.ArtworkSigner = deps.ArtworkSigner
 		libraryCollectionHandler.FrontendFS = deps.FrontendFS
 		libraryCollectionHandler.Executor = &catalog.QueryExecutor{Pool: deps.DB}
+		libraryCollectionHandler.EpisodeRepo = episodeRepo
 		libraryCollectionHandler.SectionRepo = sectionRepo
 		libraryCollectionHandler.UserCollectionPool = deps.DB
 		libraryCollectionHandler.CollectionOwners = collectionOwners
@@ -3212,6 +3306,21 @@ func newChiRouter(deps Dependencies) chi.Router {
 			libraryCollectionRepo,
 			deps.DB,
 		)
+		// Rows of collections show cards built with the same per-viewer rules
+		// the collection lists use. A title's page reads the same cards for its
+		// "Also in" row.
+		collectionRowCards := &handlers.CollectionRowCards{
+			Library:  libraryCollectionHandler,
+			Personal: collectionHandler,
+		}
+		sectionFetcher.CollectionCards = collectionRowCards
+		itemCollections = &handlers.ItemCollections{Cards: collectionRowCards, Items: itemRepo}
+		if catalogResolver != nil {
+			itemCollections.BoxSets = catalogResolver
+		}
+		if catalogHandler != nil {
+			itemCollections.Browser = catalogHandler
+		}
 		refresher := &catalog.SmartCountRefresher{
 			Pool:     deps.DB,
 			Executor: &catalog.QueryExecutor{Pool: deps.DB},
@@ -3443,7 +3552,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.RecWorker != nil {
 			historyImportSvc.SetSignalsChangedNotifier(deps.RecWorker)
 		}
-		historyImportSvc.StartBackgroundWork()
+		historyImportSvc.StartBackgroundWork(deps.WorkQueues)
 		historyImportHandler = handlers.NewHistoryImportHandler(historyImportSvc)
 		if deps.UserStoreProvider != nil {
 			webhookSyncSvc := webhooksync.NewService(webhooksync.NewRepository(deps.DB, deps.SecretCipher), historyRepo, deps.UserStoreProvider)
@@ -3555,6 +3664,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		}
 	}
 	v2deps := v2Dependencies(deps, authMiddleware, viewerAccessMiddleware, actingAdmin, metadataCurationAccess, markerEditAccess, settingsRepo)
+	v2deps.ItemCollections = itemCollections
 	v2deps.CompatConnectInfo = compatConnectInfoHandler
 	// Server identity is public discovery data, so it reads through the raw
 	// settings repo: a SECRET_KEY rotation must not change who the server is.
@@ -3581,6 +3691,17 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if deps.OpsLogRepo != nil {
 		v2deps.AdminOperationalLogs = deps.OpsLogRepo
+	}
+	if deps.DB != nil && itemRepo != nil {
+		// Reported issues read through the catalog's access filter. Playback
+		// context needs a session snapshot the fork does not wire yet.
+		issuesStore := issues.NewStore(deps.DB)
+		v2deps.Issues = issues.NewService(issuesStore, itemRepo, nil)
+		if deps.PluginService != nil {
+			v2deps.IssueTrackers = issues.NewTrackers(issuesStore, deps.SecretCipher,
+				issueTrackerPlugins{svc: deps.PluginService},
+				issueRequestServers{repo: mediarequests.NewRepository(deps.DB, deps.SecretCipher), pool: deps.DB})
+		}
 	}
 	if deps.ActivityLogRepo != nil {
 		v2deps.AdminAuditLogs = deps.ActivityLogRepo
@@ -3759,7 +3880,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		bootstrap := progresssync.NewService(deps.DB, deps.UserStoreProvider, settingsRepo, snapshotResolver)
 		v2deps.ProgressBootstrap = bootstrap
 		if deps.AppContext != nil {
-			go bootstrap.RunCleanup(deps.AppContext, func(error) { slog.Warn("progress bootstrap cleanup unavailable", "component", "progresssync") })
+			go bootstrap.RunCleanup(deps.AppContext, deps.WorkQueues, func(error) { slog.Warn("progress bootstrap cleanup unavailable", "component", "progresssync") })
 		}
 	}
 
@@ -4004,13 +4125,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.Config != nil {
 		systemJWTSecret = deps.Config.Auth.JWTSecret
 	}
-	v2deps.AdminHardwareAcceleration = handlers.NewSystemHandler(deps.TranscodePool, systemJWTSecret, func() (string, string, string) {
+	systemHandler := handlers.NewSystemHandler(deps.TranscodePool, systemJWTSecret, func() (string, string, string) {
 		cfg := deps.CurrentConfig()
 		if cfg == nil {
 			return "", "", ""
 		}
 		return cfg.Playback.FFmpegPath, cfg.Playback.HWAccel, cfg.Playback.HWDevice
 	})
+	systemHandler.NodeKeys = deps.NodeKeys
+	v2deps.AdminHardwareAcceleration = systemHandler
 	v2deps.AdminTelemetryParity = &handlers.StreamTelemetryParityHandler{Registry: deps.StreamTelemetry, ViewCache: deps.StreamTelemetryViewCache, Pool: deps.DB, Redis: deps.RedisClient}
 	v2deps.AdminFilesystem = handlers.NewFilesystemHandler()
 	if deps.APIUsage != nil {
@@ -4075,6 +4198,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 	v2deps.AdminResourceSampler = deps.ResourceSampler
 	v2deps.AdminCatalogSearch = adminHandler
 	v2deps.AdminItemMetadata = adminHandler
+	if orders, ok := deps.MetadataService.(apiv2.AdminEpisodeOrderService); ok {
+		v2deps.AdminEpisodeOrders = orders
+	}
+	if seasons, ok := deps.MetadataService.(apiv2.AdminCustomSeasonsService); ok {
+		v2deps.AdminCustomSeasons = seasons
+	}
+	if detailSvc != nil {
+		v2deps.AdminImagePresigner = detailSvc
+	}
 	if adminHandler != nil {
 		v2deps.AdminUnmatchedFiles = adminHandler
 	}
@@ -4356,11 +4488,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 	r.Handle("/api/v1/invitations/{token}/*", v1Tombstone)
 
 	if nodeHandler != nil {
-		nodeHandler.StartConfigurationReconciliation(deps.AppContext)
+		nodeHandler.StartConfigurationReconciliation(deps.AppContext, deps.WorkQueues)
 	}
 	// The sweep ends sessions through the handler's fields, so it starts
 	// once every route above has finished wiring them.
-	playbackHandler.StartLifecycleSweep(deps.AppContext, deps.DB)
+	playbackHandler.StartLifecycleSweep(deps.AppContext, deps.DB, deps.WorkQueues)
 	return r
 }
 
@@ -4837,13 +4969,7 @@ func v2Dependencies(
 	if settings != nil {
 		out.DemoSettings = settings
 		out.CatalogSettings = settings
-		var declared ratingsources.DeclaredFunc
-		if deps.DB != nil {
-			declared = func(ctx context.Context) ([]ratingsources.DeclaredSource, error) {
-				return metadata.DeclaredRatingSources(ctx, deps.DB)
-			}
-		}
-		out.RatingSources = ratingsources.NewPolicy(settings, declared)
+		out.RatingSources = deps.RatingSources
 	}
 	if deps.RateLimitMW != nil {
 		out.RateLimit = deps.RateLimitMW.Handler
@@ -4995,5 +5121,29 @@ type boxSetSyncStarter struct {
 func (s boxSetSyncStarter) SyncBoxSetsSoon() {
 	if _, err := s.tasks.StartTask(tasks.SyncMovieBoxSetsTaskKey); err != nil {
 		slog.Debug("box set sync not started", "component", "api", "error", err)
+	}
+}
+
+// virtualCandidateFromPlaybackStream converts the playback port's candidate
+// shape into the catalog persistence shape. Both the provider-list replacement
+// sink and the completed-indexer single-row upsert use this so the two paths
+// cannot drift on provider identity, URL or header fields.
+func virtualCandidateFromPlaybackStream(stream handlers.VirtualPlaybackStream) scanner.VirtualCandidate {
+	return scanner.VirtualCandidate{
+		OwnerInstallationID: stream.OwnerInstallationID,
+		URI:                 stream.URI, Label: stream.Label, Resolution: stream.Resolution,
+		CodecVideo: stream.CodecVideo, CodecAudio: stream.CodecAudio,
+		HDR: stream.HDR, FileSize: stream.FileSize, Bitrate: stream.Bitrate,
+		AudioLanguages: stream.AudioLanguages, SubtitleLanguages: stream.SubtitleLanguages,
+		AudioChannels: stream.AudioChannels, HasAtmos: stream.HasAtmos,
+		Is10Bit: stream.Is10Bit, IsMultiAudio: stream.IsMultiAudio,
+		VisualTags:             stream.VisualTags,
+		ResolvedURL:            stream.ProviderURL,
+		ResolvedURLExpiresAt:   stream.ProviderExpiresAt,
+		ProviderVideoHash:      stream.ProviderVideoHash,
+		ProviderGUID:           stream.ProviderGUID,
+		ProviderReleaseName:    stream.ProviderReleaseName,
+		ProviderReleaseSize:    stream.FileSize,
+		ProviderRequestHeaders: stream.RequestHeaders,
 	}
 }

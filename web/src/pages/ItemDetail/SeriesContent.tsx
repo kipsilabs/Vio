@@ -21,7 +21,7 @@ import PageBack from "@/components/PageBack";
 import RecommendationGrid from "@/components/RecommendationGrid";
 import DetailHero from "./DetailHero";
 import DetailLayout, { DetailSection } from "./DetailLayout";
-import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
+import { useSeriesDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import SeasonCarousel from "./SeasonCarousel";
 import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
@@ -29,7 +29,7 @@ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import ExtrasSection from "./components/ExtrasSection";
-import CollectionsSection from "./components/CollectionsSection";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
 import MediaUserActionBar from "./components/MediaUserActionBar";
@@ -47,10 +47,13 @@ const SERIES_LEAD_JOBS = ["Creator", "Director"] as const;
 
 export default function SeriesContent({
   item,
+  pendingEpisodeId,
   libraryId,
   showAdvisoryAge,
 }: {
   item: ItemDetail & { type: "series" };
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   /**
    * The page's ?libraryId= scope. Season and episode links keep it, and the
    * match and split dialogs search in it.
@@ -90,7 +93,12 @@ export default function SeriesContent({
   const [requestSeasonsOpen, setRequestSeasonsOpen] = useState(false);
   const tmdbID = Number(item.tmdb_id) || 0;
   const canRequestSeasons = useMissingSeasonsRequestable(Boolean(currentProfile?.id) && tmdbID > 0);
-  const { data: seasonsData, isLoading: seasonsLoading } = useSeasons(item.content_id, libraryId);
+  const {
+    data: seasonsData,
+    isLoading: seasonsLoading,
+    isPending: seasonsPending,
+    isFetching: seasonsFetching,
+  } = useSeasons(item.content_id, libraryId);
   const { data: similarData, isLoading: similarLoading } = useSimilarItems(item.content_id);
   const seasons = useMemo(() => seasonsData?.seasons ?? [], [seasonsData?.seasons]);
   const crewGroups = useMemo(() => buildCrewGroups(item.crew ?? [], "Creator"), [item.crew]);
@@ -135,32 +143,16 @@ export default function SeriesContent({
     ? {
         parentSeasonHref: buildItemHref({ contentId: singleSeason.content_id, libraryId }),
         parentSeasonLabel: getSeasonDisplayTitle(singleSeason),
+        episodeSeriesId: item.content_id,
       }
     : undefined;
 
-  // The party's default episode is the one the play button starts. The server
-  // resolves each season's target with the same rule as the series target, so
-  // the season holding it is the one whose own target matches. Its episode
-  // list (shared with the grid on single-season shows) names the episode.
-  const nextUpSeason = item.play_content_id
-    ? seasons.find((season) => season.play_content_id === item.play_content_id)
-    : undefined;
-  const nextUpEpisode = useItemEpisodes(nextUpSeason?.content_id, libraryId).data?.episodes.find(
-    (episode) => episode.content_id === item.play_content_id,
-  );
-  const watchTogether = useDetailWatchTogether({
+  const watchTogether = useSeriesDetailWatchTogether({
     item,
-    target: nextUpEpisode
-      ? {
-          content_id: nextUpEpisode.content_id,
-          title: nextUpEpisode.title,
-          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
-          poster_url: item.poster_url,
-          poster_thumbhash: item.poster_thumbhash,
-        }
-      : null,
-    seriesId: item.content_id,
-    initialSeasonNumber: nextUpSeason?.season_number,
+    libraryId,
+    seasons,
+    seasonsPending,
+    seasonsFetching,
   });
 
   return (
@@ -282,12 +274,17 @@ export default function SeriesContent({
                     episodes={singleSeasonEpisodes}
                     playbackEpisodes={singleSeasonPlaybackEpisodes}
                     isLoading={singleSeasonEpisodesQuery.isLoading}
+                    pendingEpisodeId={pendingEpisodeId}
                     episodeLinkState={singleSeasonEpisodeLinkState}
                     libraryId={libraryId}
                   />
                 </section>
               ) : (
-                <SeasonCarousel seasons={seasons} libraryId={libraryId} />
+                <SeasonCarousel
+                  seasons={seasons}
+                  seriesId={item.content_id}
+                  libraryId={libraryId}
+                />
               )}
             </div>
           )}
@@ -330,7 +327,7 @@ export default function SeriesContent({
         </DetailSection>
       )}
 
-      <CollectionsSection collections={item.collections} />
+      <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 
       {similarLoading ? (
         <RecommendationGridSkeleton />

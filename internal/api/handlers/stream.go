@@ -28,6 +28,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/remotestream"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
@@ -69,6 +70,9 @@ type StreamHandler struct {
 	// Session from the recipe card after a server restart instead of 404-ing.
 	// May be nil (tests / minimal setups) — reconstruct is then simply off.
 	TM *playback.TranscodeManager
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys nodeauth.Keyring
 	// JWTSecret verifies the stream token carried on the serve URL (?st=), which
 	// is the reconstruction descriptor for direct/remux after a restart. Empty
 	// disables token-based reconstruct (tests / minimal setups).
@@ -94,6 +98,10 @@ type StreamHandler struct {
 	// here took over (same instance). May be nil; the finish hook then
 	// records the stop's history without its provider event.
 	FinishOtherEnd func(ctx context.Context, claim nativeEndClaim, sessionID string)
+	// TeardownSession is the PlaybackHandler's teardown of what an aborted
+	// session still runs, here or on a node (same instance). May be nil
+	// (tests); an abort then leaves the session's transcode running.
+	TeardownSession func(ctx context.Context, session *playback.Session)
 	// PlaybackConfig returns the current playback config; read it through
 	// ffmpegPath(). May be nil (tests).
 	PlaybackConfig func() config.PlaybackConfig
@@ -200,6 +208,10 @@ type StreamHandler struct {
 	// rotated in place to a sibling is never stamped by a late failure of the
 	// candidate the session actually served.
 	VirtualCandidateFailMarker func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
+	// VirtualReleaseCompletedRecorder records a delivered release as
+	// completed/streamable in Vio's provider-agnostic release registry. It is
+	// invoked after media bytes are delivered, for any Stremio manifest.
+	VirtualReleaseCompletedRecorder func(ctx context.Context, releaseName string, size int64, source string)
 	// VirtualCandidateRecoveredMarker clears a known-bad stamp after the
 	// candidate actually delivered media bytes to a client — the only evidence
 	// that forgives a transport failure. The callback is fenced on the
@@ -3022,7 +3034,10 @@ func (h *StreamHandler) SubtitleFontsWithFallback(ctx context.Context, in Subtit
 	// provider round-trip.)
 	if err := preflightPlaybackFile(ctx, file, h.MissingMarker, h.EventsHub); err != nil {
 		if isPlaybackFileMissing(err) {
-			h.abortPlaybackSession(ctx, session)
+			// As for a subtitle, a missing file fails this request and not the
+			// play: the file may be back in a moment or be a version the
+			// session is not playing, and a running transcode can still have
+			// it open.
 			return nil, false, "", apiError(http.StatusNotFound, "not_found", "Source media file is missing")
 		}
 		h.logSubtitleFontInternalError(ctx, in, file.ID, trackIndex, "source_preflight", err)
@@ -3610,16 +3625,36 @@ func (h *StreamHandler) abortPlaybackSession(ctx context.Context, session *playb
 	if h == nil || session == nil || session.ID == "" {
 		return
 	}
-	// Teardown reached from a canceled request (a client-canceled transport or
-	// a track switch aborting the old stream) must still stop the durable
-	// attempt and remove the synced session. Run the durable half detached and
-	// bounded instead of inheriting the dead request context.
-	ctx, cancel := teardownContext(ctx)
-	defer cancel()
-	if err := h.sessionMgr.StopSession(session.ID); err != nil {
+	// session is from the start of the request. A replan holds the lifecycle
+	// lock until it has moved the play to its new transcode, so wait for one
+	// and reload: that transcode is the one to tear down.
+	unlock := func() {}
+	if h.TM != nil {
+		unlock = h.TM.LockSessionLifecycle(session.ID)
+	}
+	live, err := h.sessionMgr.GetSession(session.ID)
+	if err != nil || live.MediaFileID != session.MediaFileID {
+		// Already ended, or moved to a file other than the missing one.
+		unlock()
 		return
 	}
+	session = live
+	err = h.sessionMgr.StopSession(session.ID)
+	unlock()
+	if err != nil {
+		return
+	}
+	// The play ends even if its client hangs up: a teardown without a recorded
+	// end would leave other servers an attempt whose transcode is gone.
+	ctx, cancel := teardownContext(ctx)
+	defer cancel()
 	claim := claimNativeEnd(ctx, h.PlanStoreV3, h.StreamDeny, session.ID, abortStopID(session.ID))
+	// StopSession removed the only record of the session's transcode that a
+	// later stop or expiry would close it from. This runs after the end is
+	// recorded, because stopping a node can take seconds.
+	if h.TeardownSession != nil {
+		defer h.TeardownSession(ctx, session)
+	}
 	h.finalizeSessionAbort(ctx, session, true, "stream_abort")
 	// An earlier stop that won the row and never finished is finished as
 	// that stop by the playback handler, which has its writers.
@@ -3800,6 +3835,9 @@ func (h *StreamHandler) markVirtualCandidateFailed(ctx context.Context, file *mo
 func (h *StreamHandler) clearVirtualCandidateRecovered(ctx context.Context, file *models.MediaFile, deliveredFilePath string, observedFailedAt *time.Time) {
 	if h == nil || file == nil || strings.TrimSpace(deliveredFilePath) == "" {
 		return
+	}
+	if h.VirtualReleaseCompletedRecorder != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+		h.VirtualReleaseCompletedRecorder(ctx, file.ProviderReleaseName, file.ProviderReleaseSize, "playback")
 	}
 	if h.VirtualCandidateRecoveredMarker == nil {
 		return

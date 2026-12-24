@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -258,7 +259,7 @@ func (s stubRecommendationsReader) GetWatchTonight(
 }
 
 type stubDiscoverFetcher struct {
-	items []*models.MediaItem
+	items, episodes []*models.MediaItem
 }
 
 func (s stubDiscoverFetcher) FetchItemsByContentIDs(
@@ -270,11 +271,25 @@ func (s stubDiscoverFetcher) FetchItemsByContentIDs(
 }
 
 func (s stubDiscoverFetcher) FetchEpisodesByContentIDs(
-	context.Context,
-	[]string,
-	catalog.AccessFilter,
+	ctx context.Context,
+	ids []string,
+	filter catalog.AccessFilter,
 ) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
-	return nil, map[string]sections.SectionItemMeta{}, nil
+	return s.FetchPresentEpisodesByContentIDs(ctx, ids, filter)
+}
+
+func (s stubDiscoverFetcher) FetchPresentEpisodesByContentIDs(
+	_ context.Context,
+	ids []string,
+	_ catalog.AccessFilter,
+) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
+	var episodes []*models.MediaItem
+	for _, episode := range s.episodes {
+		if slices.Contains(ids, episode.ContentID) {
+			episodes = append(episodes, episode)
+		}
+	}
+	return episodes, map[string]sections.SectionItemMeta{}, nil
 }
 
 func (s stubDiscoverFetcher) ListOverlaySummaries(

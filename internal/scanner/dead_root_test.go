@@ -381,24 +381,35 @@ func TestListRootsWithCatalogedFilesDB(t *testing.T) {
 	}
 }
 
-// TestScanSubtreeAudiobookVanishedBookUnderEmptyRootDB covers a scoped scan of
-// a deleted book folder. Under a library root that still has entries the
-// book's files are reconciled; under a configured root that is now an empty
-// directory (a lost mount leaving its mountpoint) they must stay untouched.
-func TestScanSubtreeAudiobookVanishedBookUnderEmptyRootDB(t *testing.T) {
+// TestScopedScanAudiobookVanishedBookUnderOfflineRootDB covers a scoped scan of
+// a deleted book: its folder, or one file. Under a library root that still has
+// entries the book's files are reconciled; under a configured root that is now
+// an empty directory (a lost mount leaving its mountpoint) or gone they must
+// stay untouched. The file scan then fails, as it cannot tell what happened to
+// the one file it was asked about.
+func TestScopedScanAudiobookVanishedBookUnderOfflineRootDB(t *testing.T) {
 	pool := newScannerTestPool(t)
 	for _, tc := range []struct {
 		name        string
+		fileScan    bool
 		rootIsEmpty bool
+		rootIsGone  bool
 		wantMissing bool
 	}{
-		{"root still has other entries", false, true},
-		{"configured root is empty", true, false},
+		{name: "root still has other entries", wantMissing: true},
+		{name: "configured root is empty", rootIsEmpty: true},
+		{name: "configured root is gone", rootIsGone: true},
+		{name: "file scan, root still has other entries", fileScan: true, wantMissing: true},
+		{name: "file scan, configured root is empty", fileScan: true, rootIsEmpty: true},
+		{name: "file scan, configured root is gone", fileScan: true, rootIsGone: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			root := t.TempDir()
-			if !tc.rootIsEmpty {
+			switch {
+			case tc.rootIsGone:
+				root = filepath.Join(root, "unmounted")
+			case !tc.rootIsEmpty:
 				if err := os.Mkdir(filepath.Join(root, "Other Author"), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -427,7 +438,11 @@ func TestScanSubtreeAudiobookVanishedBookUnderEmptyRootDB(t *testing.T) {
 			}
 
 			s := NewScanner(NewFileRepository(pool), "", nil, 2, false, time.Hour)
-			if _, err := s.ScanSubtree(ctx, folder, bookDir); err != nil {
+			if tc.fileScan {
+				if err := s.ScanFile(ctx, bookFile, folder); (err == nil) != tc.wantMissing {
+					t.Fatalf("file scan error = %v, want failure = %v", err, !tc.wantMissing)
+				}
+			} else if _, err := s.ScanSubtree(ctx, folder, bookDir); err != nil {
 				t.Fatalf("subtree scan: %v", err)
 			}
 
@@ -723,5 +738,45 @@ JSON
 	}
 	if !renamedFirstSeen.Equal(firstSeen) {
 		t.Fatalf("renamed book first_seen_at = %v, want %v", renamedFirstSeen, firstSeen)
+	}
+}
+
+// TestScanFolderKeepsCatalogWhenEveryReplacementRootIsUnreachableDB: a
+// library whose configured path moved keeps its catalog while the new path
+// cannot be reached. Treating the unreadable replacement as an empty walk
+// would mark every file missing and delete the titles.
+func TestScanFolderKeepsCatalogWhenEveryReplacementRootIsUnreachableDB(t *testing.T) {
+	pool := newScannerTestPool(t)
+	ctx := t.Context()
+	oldRoot := t.TempDir()
+	parent := t.TempDir()
+	unreachable := filepath.Join(parent, "not-mounted")
+	folderID := seedDeadRootTestFolder(t, pool, "movies", fmt.Sprintf("replacement-root-%d", time.Now().UnixNano()))
+	folder := &models.MediaFolder{ID: folderID, Type: "movies", Paths: []string{oldRoot}}
+	s := NewScanner(NewFileRepository(pool), "", nil, 2, false, time.Hour)
+
+	file := filepath.Join(oldRoot, "Kept (2001)", "Kept (2001).mkv")
+	writeRelinkTestMedia(t, file, 1)
+	if _, err := s.ScanFolder(ctx, folder); err != nil {
+		t.Fatalf("first scan: %v", err)
+	}
+
+	folder.Paths = []string{unreachable}
+	result, err := s.ScanFolder(ctx, folder)
+	if err != nil {
+		t.Fatalf("replacement scan: %v", err)
+	}
+	if len(result.UnreachableRoots) != 1 || filepath.Clean(result.UnreachableRoots[0]) != filepath.Clean(unreachable) {
+		t.Fatalf("UnreachableRoots = %v, want only the replacement root", result.UnreachableRoots)
+	}
+	if result.ItemsDeleted != 0 {
+		t.Fatalf("ItemsDeleted = %d, want the catalog kept while the replacement root is unreachable", result.ItemsDeleted)
+	}
+	var missing bool
+	if err := pool.QueryRow(ctx, `SELECT missing_since IS NOT NULL FROM media_files WHERE file_path = $1`, file).Scan(&missing); err != nil {
+		t.Fatalf("read file row: %v", err)
+	}
+	if missing {
+		t.Fatal("file under the previous path marked missing while the replacement root is unreachable")
 	}
 }

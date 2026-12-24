@@ -5,6 +5,17 @@ Silo serves an Audiobookshelf-compatible API on its own listener (`audiobookshel
 code is `internal/audiobooks/abs/` and `internal/audiobooks/abssocket/`. Audiobooks are a beta
 library kind, and this compatibility layer is beta with them.
 
+> **Current surface.** The client playback and library routes are implemented:
+> browse, item detail with audio files, tracks, chapters and sidecar files,
+> playback sessions, progress, bookmarks, collections, playlists, feeds,
+> shares, stats, sign-in and API-key sign-in. The administrator and editing
+> surface described below is not mounted on this build: `/api/users`
+> administration, library editing, server settings, backups, notifications,
+> email, tag/genre/narrator catalog edits, and author/series/cover edits are
+> one coordinated project (see the E6 scoping decision in
+> `docs/architecture/fork-divergence.md`). Treat those sections as the target
+> 2.38 behavior until that project lands.
+
 ## Contract
 
 The reference is Audiobookshelf server **2.38.0** (`ServerVersion` in
@@ -53,8 +64,15 @@ clean against the new release.
   `ino` is not a filesystem inode; `coverPath` names Silo's cover route; covers redirect to
   artwork storage and `width`/`format` map onto Silo's sizes. A finished book reads back
   position 0, so Silo's Continue Watching doesn't treat it as a resume point. Listening time is
-  stored in whole seconds. JSON responses carry no `ETag`, so a conditional request is never
-  answered `304`.
+  stored in whole seconds.
+- **Conditional requests.** Item, library, library item page, series, author, narrator, stats
+  and items-in-progress JSON carries a weak `ETag` over its body with
+  `Cache-Control: private, no-cache`, and a matching `If-None-Match` is answered `304` after the
+  request's access checks. A body over 512 KiB streams out untagged, and so does the streamed
+  `limit=0` item list. Filter data, the personalized shelves and item or series pages with
+  `sort=random` carry no `ETag`: filter data stamps `loadedAt` from each node's five-minute cache,
+  and the Discover shelf and random sorts change on every request, so none of them would match
+  often enough to pay for hashing the body.
 - **Transcoding.** HLS runs on Silo's transcode nodes when they exist; a segment request past
   what the transcode has written waits for it instead of Audiobookshelf's 404-and-restart.
 - **Server administration.** Server settings accept only what Silo can honor (the library

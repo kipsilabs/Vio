@@ -232,3 +232,11 @@ func TestApplyTitlecardPublishesToDetailAndRows(t *testing.T) {
 		t.Fatalf("sibling row still changed: %q/%q", siblingRow.StillURL, siblingRow.StillThumbhash)
 	}
 }
+
+func (f *titlecardPublicationImages) ImageProviderIDs(_ context.Context, item *models.MediaItem, _ *models.Season, _ *models.Episode) map[string]string {
+	return fakeImageProviderIDs(item)
+}
+
+func (f *titlecardPublicationImages) FetchEpisodeImages(ctx context.Context, providerIDs map[string]string, language string, folderID int, _, _ int, _ map[string]string) ([]metadata.RemoteImage, map[string]string, error) {
+	return f.FetchItemImages(ctx, providerIDs, "episode", language, folderID)
+}

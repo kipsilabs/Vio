@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -87,7 +88,7 @@ func TestPlaybackAliasLookupFailureWritesNoProgress(t *testing.T) {
 		Position:    600,
 	}
 
-	handler.persistProgress(context.Background(), session, playback.ProgressSampleV3{Position: session.Position, IsPaused: session.IsPaused})
+	handler.persistProgress(context.Background(), session, playback.ProgressSampleV3{Position: session.Position, IsPaused: session.IsPaused}, time.Now().UTC())
 	if progress, err := store.GetProgress(context.Background(), "profile-1", alias); err != nil || progress != nil {
 		t.Fatalf("alias progress = %v, %v; want none", progress, err)
 	}
@@ -122,7 +123,7 @@ func TestPlaybackAliasFileWritesCanonicalProgressAndHistory(t *testing.T) {
 		Position:    600,
 	}
 
-	handler.persistProgress(context.Background(), session, playback.ProgressSampleV3{Position: session.Position, IsPaused: session.IsPaused})
+	handler.persistProgress(context.Background(), session, playback.ProgressSampleV3{Position: session.Position, IsPaused: session.IsPaused}, time.Now().UTC())
 	progress, err := store.GetProgress(context.Background(), "profile-1", canonical)
 	if err != nil {
 		t.Fatalf("get canonical progress: %v", err)

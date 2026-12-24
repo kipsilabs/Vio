@@ -213,7 +213,7 @@ func newFixture(t *testing.T, truth subtitles.Timing, settings settingsMap, layo
 		files: fakeFiles{file}, artifacts: f.artifacts, settings: settings, notifier: f.notifier, node: "test", now: time.Now,
 		inline: true,
 	}
-	f.svc.sampler = newSampler(settings, nil, func() string { return "ffmpeg" })
+	f.svc.sampler = newSampler(settings, nil, func() string { return "ffmpeg" }, nil)
 	f.svc.sampler.local = func(_ context.Context, req mediasample.Request) (mediasample.Result, error) {
 		f.decodes++
 		f.center = append(f.center, req.Audio.Speech.CenterChannel)
@@ -920,5 +920,54 @@ func TestExecuteNamesFailures(t *testing.T) {
 				t.Fatalf("final update %+v", final)
 			}
 		})
+	}
+}
+
+func TestExecuteSyncsVirtualMediaThroughResolvedInput(t *testing.T) {
+	truth := subtitles.Timing{Scale: 25 / 23.976, OffsetMS: 2500}
+	f := newFixture(t, truth, settingsMap{SettingExecution: ExecutionPreferTranscode}, "5.1(side)")
+	const resolved = "http://127.0.0.1:4321/source/virtual-token/stream"
+	file := f.svc.files.(fakeFiles).file
+	file.FilePath = "virtual://movie/tt1?result=abc"
+	file.Container = "virtual"
+	file.VirtualOwnerInstallationID = 7
+	released := 0
+	f.svc.resolveInput = func(_ context.Context, got *models.MediaFile) (string, func(), error) {
+		if got != file {
+			t.Errorf("resolve got file %p, want %p", got, file)
+		}
+		return resolved, func() { released++ }, nil
+	}
+	var inputs []string
+	local := f.svc.sampler.local
+	f.svc.sampler.local = func(ctx context.Context, req mediasample.Request) (mediasample.Result, error) {
+		inputs = append(inputs, req.Input)
+		return local(ctx, req)
+	}
+	// A node in the pool must never receive the loopback relay URL.
+	node := &nodepool.Node{ID: 1, Name: "gpu-1", URL: "http://node", Enabled: true, Healthy: true}
+	f.svc.sampler.nodes = nodeList{node}
+	f.svc.sampler.remote = fakeRemote(func(req mediasample.Request) (mediasample.Result, error) {
+		t.Errorf("virtual input sent to a node: %q", req.Input)
+		return mediasample.Result{}, &mediasample.RemoteError{Status: http.StatusServiceUnavailable, Reason: mediasample.ReasonNodeUnavailable}
+	})
+
+	job := f.run(t, TriggerManual)
+	if job.Status != string(StatusSynced) {
+		t.Fatalf("status %s: %+v", job.Status, f.jobs.finished[job.ID])
+	}
+	if len(inputs) != sampledWindows {
+		t.Fatalf("local decodes %d, want %d", len(inputs), sampledWindows)
+	}
+	for _, in := range inputs {
+		if in != resolved {
+			t.Fatalf("decoded input %q, want %q", in, resolved)
+		}
+	}
+	if released != 1 {
+		t.Fatalf("release called %d times, want 1", released)
+	}
+	if got := f.jobs.finished[job.ID].ExecutedOn; got != ExecutionLocal {
+		t.Fatalf("executed on %q, want local", got)
 	}
 }

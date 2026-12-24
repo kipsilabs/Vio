@@ -116,3 +116,41 @@ func TestInferGroupAssignments_FileOverrideBeatsRootOverride(t *testing.T) {
 		t.Fatalf("TmdbID = %q, want file-scope override %q", got.TmdbID, "200")
 	}
 }
+
+// A split-moved file keeps the old title's provider tag in its path. The
+// override's provider IDs must replace it rather than letting the leftover tag
+// land on the new title's group.
+func TestInferGroupAssignments_CorrectedFileDropsOldProviderTag(t *testing.T) {
+	t.Parallel()
+
+	right := "/Media/Movies/Harbor (2025) {imdb-tt1111111}/Harbor (2025).mkv"
+	for _, wrong := range []string{"Able", "Zephyr"} {
+		t.Run(wrong, func(t *testing.T) {
+			t.Parallel()
+			moved := "/Media/Movies/" + wrong + " (2025) {tmdb-123}/" + wrong + " (2025).mkv"
+			filePaths := []string{moved, right}
+			rootInference := inferRootAssignments(filePaths, "movies", 1, nil)
+			overrides := newIdentityOverrideSet([]models.MediaIdentityOverride{{
+				MediaFolderID: 1,
+				Scope:         "file",
+				FilePath:      moved,
+				ForcedType:    "movie",
+				ForcedTitle:   "Harbor",
+				ForcedYear:    2025,
+				ForcedImdbID:  "tt1111111",
+			}})
+			result := inferGroupAssignments(filePaths, "movies", 1, rootInference.Assignments, overrides)
+			if got, want := len(result.ScannedGroups), 1; got != want {
+				t.Fatalf("len(ScannedGroups) = %d, want %d", got, want)
+			}
+			group := result.ScannedGroups[0]
+			if group.TmdbID != "" || group.ImdbID != "tt1111111" {
+				t.Fatalf("group IDs = tmdb:%q imdb:%q, want empty tmdb and tt1111111", group.TmdbID, group.ImdbID)
+			}
+			movedIdentity := result.Assignments[moved]
+			if movedIdentity.TmdbID != "" || movedIdentity.ImdbID != "tt1111111" {
+				t.Fatalf("moved identity IDs = tmdb:%q imdb:%q, want empty tmdb and tt1111111", movedIdentity.TmdbID, movedIdentity.ImdbID)
+			}
+		})
+	}
+}

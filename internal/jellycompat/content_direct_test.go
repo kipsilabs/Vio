@@ -817,3 +817,7 @@ func TestListEpisodesBySeasonIDUsesStoredSeasonRow(t *testing.T) {
 func (s *seriesRollupCountingStore) SeriesLatestViewedAt(context.Context, string, []string) (map[string]string, error) {
 	return map[string]string{}, nil
 }
+
+func (s *seriesRollupCountingStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
+	return map[string]int{}, nil
+}

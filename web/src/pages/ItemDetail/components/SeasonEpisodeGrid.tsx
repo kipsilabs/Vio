@@ -2,7 +2,6 @@ import { useMemo, useRef } from "react";
 import { CalendarClock, Play } from "lucide-react";
 import type { EpisodeListItem } from "@/api/types";
 import CardPlayOverlay from "@/components/CardPlayOverlay";
-import { WatchedCheckIndicator } from "@/components/CardWatchedBadge";
 import { toEpisodeUserState } from "@/components/episodeUserState";
 import MediaItemMenu from "@/components/MediaItemMenu";
 import UnreadableFileBadge, { episodeFilesUnreadable } from "@/components/UnreadableFileBadge";
@@ -44,6 +43,8 @@ interface SeasonEpisodeGridProps {
    */
   playbackEpisodes?: EpisodeListItem[];
   isLoading: boolean;
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   episodeLinkState?: EpisodeNavigationState;
   /** The page's library scope, kept on each episode link. */
   libraryId?: number;
@@ -53,6 +54,7 @@ export default function SeasonEpisodeGrid({
   episodes,
   playbackEpisodes,
   isLoading,
+  pendingEpisodeId,
   episodeLinkState,
   libraryId,
 }: SeasonEpisodeGridProps) {
@@ -94,6 +96,7 @@ export default function SeasonEpisodeGrid({
           key={episode.content_id}
           episode={episode}
           playbackEpisode={playbackById.get(episode.content_id) ?? episode}
+          pending={episode.content_id === pendingEpisodeId}
           episodeLinkState={episodeLinkState}
           libraryId={libraryId}
           overlayPrefs={overlayPrefs}
@@ -114,6 +117,7 @@ export default function SeasonEpisodeGrid({
 function SeasonEpisodeCard({
   episode,
   playbackEpisode,
+  pending,
   episodeLinkState,
   libraryId,
   overlayPrefs,
@@ -124,6 +128,7 @@ function SeasonEpisodeCard({
 }: {
   episode: EpisodeListItem;
   playbackEpisode: EpisodeListItem;
+  pending: boolean;
   episodeLinkState?: EpisodeNavigationState;
   libraryId?: number;
   overlayPrefs: CardOverlayPrefs | null;
@@ -158,8 +163,18 @@ function SeasonEpisodeCard({
   return (
     <div ref={cardRef} className="group/card media-card media-card-longpress" {...prefetchHandlers}>
       <div className="group/media relative">
-        <ViewTransitionLink to={episodeHref} state={episodeLinkState} className="group block">
-          <div className="media-card-image relative aspect-video">
+        <ViewTransitionLink
+          to={episodeHref}
+          state={episodeLinkState}
+          aria-current={pending ? "page" : undefined}
+          className="group block"
+        >
+          <div
+            className={cn(
+              "media-card-image relative aspect-video",
+              pending && "ring-primary ring-offset-background ring-2 ring-offset-2",
+            )}
+          >
             {episode.still_url ? (
               <img
                 src={episode.still_url}
@@ -193,13 +208,13 @@ function SeasonEpisodeCard({
                 </span>
               </div>
             )}
-            {overlayPrefs && (
-              <CardOverlays
-                data={overlayDataFromEpisodeListItem(episode)}
-                prefs={overlayPrefs}
-                variant="wide"
-              />
-            )}
+            <CardOverlays
+              data={overlayPrefs ? overlayDataFromEpisodeListItem(episode) : null}
+              prefs={overlayPrefs}
+              userState={toEpisodeUserState(episode.user_data)}
+              variant="wide"
+              hasProgressBar={hasPartialProgress}
+            />
             {/* Hover dim behind the play button */}
             {playable && <div className="media-card-hover-dim absolute inset-0" />}
             {hasPartialProgress && (
@@ -240,11 +255,15 @@ function SeasonEpisodeCard({
           itemTitle={episodeTitle}
         />
       </div>
-      <ViewTransitionLink to={episodeHref} state={episodeLinkState} className="block">
+      <ViewTransitionLink
+        to={episodeHref}
+        state={episodeLinkState}
+        aria-current={pending ? "page" : undefined}
+        className="block"
+      >
         <EpisodeCardCaption
           episode={episode}
           hideOverview={hideOverview}
-          badges={episode.user_data?.played && <WatchedCheckIndicator />}
           notice={upcoming ? "Upcoming" : unreadable ? <UnreadableFileBadge /> : undefined}
         />
       </ViewTransitionLink>

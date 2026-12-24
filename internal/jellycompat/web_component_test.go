@@ -92,6 +92,8 @@ func TestManagedWebSeekPatchRejectsIncompatibleSources(t *testing.T) {
 }
 
 func TestInstallWebComponentUsesTwoPartUpstreamTag(t *testing.T) {
+	// An unpinned version: a pinned release must resolve to its real upstream
+	// commit, which this local fixture cannot produce (see the pin tests).
 	gitDir, err := commandOutput(t.Context(), "", "git", "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		t.Skip("installer fixture requires a Git checkout")
@@ -100,7 +102,7 @@ func TestInstallWebComponentUsesTwoPartUpstreamTag(t *testing.T) {
 	var cloneArgs []string
 	var npmCalls [][]string
 	status, err := InstallWebComponent(t.Context(), WebComponentInstallOptions{
-		InstallRoot: root, Version: "v12.1",
+		InstallRoot: root, Version: "v12.9",
 		RunCommand: func(_ context.Context, dir string, args []string, _ string) error {
 			if args[0] == "git" {
 				cloneArgs = args
@@ -130,8 +132,8 @@ func TestInstallWebComponentUsesTwoPartUpstreamTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(cloneArgs, " "); !strings.Contains(got, "--branch v12.1 ") {
-		t.Fatalf("clone args = %q, want upstream tag v12.1", got)
+	if got := strings.Join(cloneArgs, " "); !strings.Contains(got, "--branch v12.9 ") {
+		t.Fatalf("clone args = %q, want upstream tag v12.9", got)
 	}
 	wantNPM := []string{
 		"npm exec --yes --package=npm@>=11.0.0 -- npm ci",
@@ -145,8 +147,8 @@ func TestInstallWebComponentUsesTwoPartUpstreamTag(t *testing.T) {
 			t.Fatalf("npm call %d = %q, want %q", i, got, want)
 		}
 	}
-	metadata, err := readWebMetadata(filepath.Join(root, "12.1"))
-	if err != nil || metadata.Version != "12.1" || metadata.Tag != "v12.1" {
+	metadata, err := readWebMetadata(filepath.Join(root, "12.9"))
+	if err != nil || metadata.Version != "12.9" || metadata.Tag != "v12.9" {
 		t.Fatalf("metadata=%+v err=%v", metadata, err)
 	}
 	if !metadata.Modified || len(metadata.Patches) != 1 || metadata.Patches[0] != webSeekReanchorPatch {
@@ -159,12 +161,12 @@ func TestInstallWebComponentUsesTwoPartUpstreamTag(t *testing.T) {
 	if want := "npm exec --yes '--package=npm@>=11.0.0' -- npm ci && npm exec --yes '--package=npm@>=11.0.0' -- npm run build:production"; metadata.BuildCommand != want {
 		t.Fatalf("BuildCommand = %q, want %q", metadata.BuildCommand, want)
 	}
-	if status.PinnedVersion != "12.1" || status.InstalledVersion != "12.1" {
+	if status.PinnedVersion != "12.9" || status.InstalledVersion != "12.9" {
 		t.Fatalf("status=%+v", status)
 	}
 	// Once the operation settles, the pinned two-part version must match the
 	// installed release rather than report an update.
-	settled := webComponentStatus(root, ManagedWebInstallPath(root), "12.1", "")
+	settled := webComponentStatus(root, ManagedWebInstallPath(root), "12.9", "")
 	if settled.WebState != WebComponentInstalled {
 		t.Fatalf("settled WebState = %q, want %q (%s)", settled.WebState, WebComponentInstalled, settled.LastError)
 	}
@@ -720,5 +722,210 @@ func writeValidWebRelease(t *testing.T, release, version string) {
 	}
 	if err := writeWebSourceFile(release, metadata); err != nil {
 		t.Fatalf("write source file: %v", err)
+	}
+}
+
+// TestWebInstallBaseEnvDropsServerSecrets: the installer's git and npm
+// subprocesses see an allowlisted environment, so a build plugin cannot read
+// the server's database URL, secret key or cache URL.
+func TestWebInstallBaseEnvDropsServerSecrets(t *testing.T) {
+	env := webInstallBaseEnv([]string{
+		"PATH=/usr/bin", "HOME=/root", "LANG=C", "LC_ALL=C.UTF-8",
+		"DATABASE_URL=postgres://secret", "SECRET_KEY=top-secret", "REDIS_URL=redis://cache",
+		"HTTP_PROXY=http://proxy:3128", "npm_config_cache=/tmp/x",
+	})
+	got := strings.Join(env, "\n")
+	for _, want := range []string{"PATH=/usr/bin", "HOME=/root", "LANG=C", "LC_ALL=C.UTF-8", "HTTP_PROXY=http://proxy:3128", "GIT_TERMINAL_PROMPT=0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("installer env is missing %q: %v", want, env)
+		}
+	}
+	for _, secret := range []string{"DATABASE_URL", "SECRET_KEY", "REDIS_URL", "npm_config_cache"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("installer env leaks %s: %v", secret, env)
+		}
+	}
+}
+
+func createWebFixtureGitRepo(t *testing.T, tag string) (string, string) {
+	t.Helper()
+	repoDir := t.TempDir()
+	seedWebSeekSources(t, repoDir)
+	if err := os.WriteFile(filepath.Join(repoDir, "LICENSE"), []byte("GPL-2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q")
+	runGit("add", ".")
+	runGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+	runGit("tag", tag)
+	return repoDir, runGit("rev-parse", "HEAD")
+}
+
+func webInstallFixtureRunner(repoDir string, npmCalled *bool) func(context.Context, string, []string, string) error {
+	return func(ctx context.Context, dir string, argv []string, _ string) error {
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "clone" {
+			args := append([]string{"-c", "protocol.file.allow=always"}, argv[1:]...)
+			for i, arg := range args {
+				if arg == DefaultWebSourceURL {
+					args[i] = "file://" + repoDir
+				}
+			}
+			cmd := exec.CommandContext(ctx, "git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return errors.New(strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+		if len(argv) > 0 && argv[0] == webNPMExecutable {
+			*npmCalled = true
+			for _, arg := range argv {
+				if arg == "build:production" {
+					distDir := filepath.Join(dir, "dist")
+					if err := os.MkdirAll(distDir, 0o755); err != nil {
+						return err
+					}
+					return os.WriteFile(filepath.Join(distDir, "index.html"), []byte("<!doctype html>\n"), 0o644)
+				}
+			}
+			return nil
+		}
+		return nil
+	}
+}
+
+// A pinned release must resolve to its verified upstream commit: a moved tag
+// stops before patching or running npm and cleans up its workspace.
+func TestInstallWebComponentRejectsMismatchedPinnedCommit(t *testing.T) {
+	version := config.DefaultJellyfinWebVersion
+	repoDir, _ := createWebFixtureGitRepo(t, "v"+version)
+	root := t.TempDir()
+	var npmCalled bool
+
+	_, err := InstallWebComponent(t.Context(), WebComponentInstallOptions{
+		InstallRoot: root,
+		Version:     version,
+		RunCommand:  webInstallFixtureRunner(repoDir, &npmCalled),
+	})
+	if err == nil {
+		t.Fatalf("InstallWebComponent(%q) succeeded for unverified commit; want pin mismatch error", version)
+	}
+	if !strings.Contains(err.Error(), "expected pinned commit") {
+		t.Fatalf("InstallWebComponent(%q) error = %v, want pinned commit mismatch", version, err)
+	}
+	if npmCalled {
+		t.Fatal("npm ran despite commit pin mismatch")
+	}
+	status := webComponentStatus(root, ManagedWebInstallPath(root), version, DefaultWebSourceURL)
+	if status.WebState != WebComponentFailed {
+		t.Fatalf("status.WebState = %q, want %q", status.WebState, WebComponentFailed)
+	}
+	entries, readErr := os.ReadDir(root)
+	if readErr != nil {
+		t.Fatalf("read install root: %v", readErr)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".install-") {
+			t.Fatalf("temporary install workspace %q was not cleaned up", entry.Name())
+		}
+	}
+}
+
+// An unlisted version an administrator enters explicitly installs without a
+// pin, and records the commit it read.
+func TestInstallWebComponentAllowsUnpinnedCustomVersion(t *testing.T) {
+	const customVersion = "99.0.1"
+	repoDir, wantSHA := createWebFixtureGitRepo(t, "v"+customVersion)
+	root := t.TempDir()
+	var npmCalled bool
+
+	_, err := InstallWebComponent(t.Context(), WebComponentInstallOptions{
+		InstallRoot: root,
+		Version:     customVersion,
+		RunCommand:  webInstallFixtureRunner(repoDir, &npmCalled),
+	})
+	if err != nil {
+		t.Fatalf("InstallWebComponent(%q): %v", customVersion, err)
+	}
+	if !npmCalled {
+		t.Fatal("expected npm commands to run for custom version install")
+	}
+	status := webComponentStatus(root, ManagedWebInstallPath(root), customVersion, DefaultWebSourceURL)
+	if status.WebState != WebComponentInstalled {
+		t.Fatalf("status.WebState = %q, want %q", status.WebState, WebComponentInstalled)
+	}
+	if status.CommitSHA != wantSHA {
+		t.Fatalf("status.CommitSHA = %q, want %q", status.CommitSHA, wantSHA)
+	}
+}
+
+func TestSelectPinnedCompatibleWebVersionSkipsUnpinnedReleases(t *testing.T) {
+	got, err := selectPinnedCompatibleWebVersion("12.1.0", []string{"12.1", "12.1.1", "12.5"})
+	if err != nil {
+		t.Fatalf("selectPinnedCompatibleWebVersion: %v", err)
+	}
+	if got != "12.1" {
+		t.Fatalf("selectPinnedCompatibleWebVersion = %q, want %q", got, "12.1")
+	}
+	if _, err := selectPinnedCompatibleWebVersion("12.1.0", []string{"12.1.1", "12.5"}); err == nil {
+		t.Fatal("selectPinnedCompatibleWebVersion succeeded with only unpinned releases; want error")
+	}
+}
+
+func TestReinstallWebComponentKeepsCurrentUntilActivation(t *testing.T) {
+	const version = "99.0.1"
+	repo, _ := createWebFixtureGitRepo(t, "v"+version)
+	root := t.TempDir()
+	var npmCalled bool
+	opts := WebComponentInstallOptions{InstallRoot: root, Version: version, RunCommand: webInstallFixtureRunner(repo, &npmCalled)}
+	if _, err := InstallWebComponent(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, "current", "index.html")
+	if err := os.WriteFile(index, []byte("previous build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Block the temporary symlink so activation fails after staging.
+	blocker := filepath.Join(root, ".current-next", "occupied")
+	if err := os.MkdirAll(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallWebComponent(t.Context(), opts); err == nil {
+		t.Fatal("activation unexpectedly succeeded")
+	}
+	if data, err := os.ReadFile(index); err != nil || string(data) != "previous build" {
+		t.Fatalf("failed activation changed the active release: %q, %v", data, err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if status, err := InstallWebComponent(t.Context(), opts); err != nil || status.InstalledVersion != version {
+			t.Fatalf("reinstall version = %q, err = %v", status.InstalledVersion, err)
+		}
+		if data, err := os.ReadFile(index); err != nil || string(data) == "previous build" {
+			t.Fatalf("new release unavailable: %q, %v", data, err)
+		}
+	}
+	if err := RemoveWebComponent(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "current")); !os.IsNotExist(err) {
+		t.Fatalf("current remains after uninstall: %v", err)
 	}
 }

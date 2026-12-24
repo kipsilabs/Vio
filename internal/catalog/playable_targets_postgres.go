@@ -14,9 +14,14 @@ import (
 // anchor avoids reading the rest of a long-running series entirely.
 func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, args []any, fileConditions, keysByOrd []string, progress string) (map[string]PlayableTarget, error) {
 	fileSQL := strings.Join(fileConditions, " AND ")
+	// The single-row lookup says completed IS TRUE (the column is NOT NULL, so
+	// the rows match) because a plain completed filter matches the partial
+	// index idx_uwp_profile_completed_cursor. Its leading updated_at keeps it
+	// from seeking the episode, so a generic plan that chose it read through
+	// the profile's completed history for each walked episode.
 	completedSQL := fmt.Sprintf(`AND NOT EXISTS (
 		SELECT 1 FROM %s progress
-		WHERE progress.media_item_id = episode.content_id AND progress.completed
+		WHERE progress.media_item_id = episode.content_id AND progress.completed IS TRUE
 		-- Keep the unique-key lookup when profile statistics lag a bulk import.
 		OFFSET 0
 	)`, progress)

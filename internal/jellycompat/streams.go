@@ -42,6 +42,15 @@ import (
 // sharedSecretKeyring adapts Vio's shared auth secret to nodeauth.Keyring.
 type sharedSecretKeyring string
 
+// nodeKeys signs with the deployment's per-node keys when they are wired and
+// with the shared secret otherwise.
+func (h *PlaybackHandler) nodeKeys() nodeauth.Keyring {
+	if h.NodeKeys != nil {
+		return h.NodeKeys
+	}
+	return sharedSecretKeyring(h.JWTSecret)
+}
+
 func (k sharedSecretKeyring) KeyFor(nodeauth.Target, string) (string, error) {
 	return string(k), nil
 }
@@ -1694,7 +1703,7 @@ func (h *PlaybackHandler) fetchRemoteCompatManifest(ctx context.Context, nodeURL
 	if err != nil {
 		return nil, err
 	}
-	if err := nodeauth.Sign(req, nodeURL, h.JWTSecret); err != nil {
+	if err := nodeauth.SignWith(req, nodeauth.TargetTranscode, nodeURL, h.nodeKeys()); err != nil {
 		return nil, err
 	}
 	resp, err := transcodeproxy.DoNode(transcodeproxy.NodeClient(), req, nodeURL, "stream")
@@ -1722,7 +1731,7 @@ func (h *PlaybackHandler) proxyRemoteCompatSegment(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusInternalServerError, "ServerError", "Failed to build remote segment request")
 		return nil
 	}
-	if err := nodeauth.Sign(req, nodeURL, h.JWTSecret); err != nil {
+	if err := nodeauth.SignWith(req, nodeauth.TargetTranscode, nodeURL, h.nodeKeys()); err != nil {
 		writeError(w, http.StatusInternalServerError, "ServerError", "Failed to build remote segment request")
 		return nil
 	}
@@ -3531,6 +3540,7 @@ func (h *PlaybackHandler) ensureTranscodeSessionWithToneMapMode(
 		VideoSampleEntry:       compatSourceVideoSampleEntry(source),
 		FFmpegPath:             h.FFmpegPath,
 		HWAccel:                h.HWAccel,
+		HWDevice:               h.localHWDevice(),
 		AudioTrackIndex:        audioTrackIndex,
 		RequireAudioTrack:      compatRequiresAudioTrack(source),
 		SourceAudioChannels:    sourceAudioChannels,

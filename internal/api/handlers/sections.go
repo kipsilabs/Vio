@@ -492,6 +492,9 @@ type resolvedSectionResponse struct {
 	IsCustom    bool                  `json:"is_custom"`
 	Customized  bool                  `json:"customized"`
 	Items       []sectionItemResponse `json:"items"`
+	// Collections are a row of collections' cards. Only the v2 API carries
+	// them; see SectionView.CollectionCards.
+	Collections []sections.CollectionCard `json:"-"`
 	// HasMore reports that a capped Home row read (SectionViewer.ItemLimitCap)
 	// answered fewer cards than the row holds. Only the v2 API carries it.
 	HasMore bool `json:"-"`
@@ -1315,6 +1318,8 @@ func filterResolvedSectionsByAccess(resolved []sections.ResolvedSection, filter 
 			out = append(out, section)
 		}
 	}
+	// The hero may have been a row the viewer cannot see.
+	sections.PickHero(out)
 	return out
 }
 
@@ -1531,6 +1536,7 @@ func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withIt
 			IsCustom:    s.IsCustom,
 			Customized:  s.Customized,
 			Items:       items,
+			Collections: s.Collections,
 			TitleKey:    s.TitleKey,
 			TitleArgs:   s.TitleArgs,
 		})

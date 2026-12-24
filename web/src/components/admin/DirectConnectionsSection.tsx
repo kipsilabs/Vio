@@ -20,6 +20,16 @@ import { formatFileSize } from "@/lib/mediaFormat";
 import { FieldGroup } from "@/pages/admin-settings/FieldGroup";
 import { SettingField } from "@/pages/admin-settings/SettingField";
 
+/** The IP address of a `host:port` entry, with no port and no brackets. */
+function ipOnly(entry: string) {
+  if (entry.startsWith("[")) {
+    const end = entry.indexOf("]");
+    return end === -1 ? entry : entry.slice(1, end);
+  }
+  const colon = entry.indexOf(":");
+  return colon !== -1 && colon === entry.lastIndexOf(":") ? entry.slice(0, colon) : entry;
+}
+
 const ENABLED = "direct_connections.enabled";
 const PORT_MAPPING = "direct_connections.port_mapping";
 const STUN_SERVERS = "direct_connections.stun_servers";
@@ -262,7 +272,9 @@ function HostRow({ host }: { host: DirectConnectionsHostStatus }) {
                   <p className="text-muted-foreground text-xs">
                     {feature.feature === "reachability" || feature.feature === "nat_mapping"
                       ? t("web.admin.settings.network.direct.observedAddress", {
-                          address: feature.detail,
+                          // A NAT mapping row can name one address with several
+                          // ports; it is shown once.
+                          address: joinList([...new Set(feature.detail.split(",").map(ipOnly))]),
                         })
                       : feature.feature === "port_mapping"
                         ? joinList(

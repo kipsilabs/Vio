@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -17,6 +18,9 @@ type bulkProgressStore struct {
 	userstore.UserStore
 	profiles []string
 	items    []string
+	stale    map[string]bool // dated writes the store rejects as older
+	latched  []string
+	unmarked map[string]bool // items marked unwatched after a stale completion
 }
 
 func (s *bulkProgressStore) UpdateProgress(_ context.Context, profile, item string, _, _ float64, _ userstore.ProgressThresholds) error {
@@ -157,5 +161,53 @@ func TestSyncProgressEventsNameTheEpisodeSeries(t *testing.T) {
 	}), map[string]bool{"episode-1": true}, []ProgressSyncUpdate{{MediaItemID: "episode-1", CheckAccess: true}})
 	if got["episode-1"] != "" {
 		t.Fatalf("failed lookup named series %q", got["episode-1"])
+	}
+}
+
+func (s *bulkProgressStore) SetProgress(_ context.Context, profile, item string, _, _ float64, _ userstore.ProgressThresholds) error {
+	s.profiles = append(s.profiles, profile)
+	s.items = append(s.items, item)
+	return nil
+}
+
+func (s *bulkProgressStore) SetProgressIfNewer(_ context.Context, _, item string, _, _ float64, _ bool, _ time.Time) (bool, error) {
+	return !s.stale[item], nil
+}
+
+func (s *bulkProgressStore) LatchCompletion(_ context.Context, _, item string, _ time.Time) (bool, error) {
+	s.latched = append(s.latched, item)
+	return !s.unmarked[item], nil
+}
+
+// TestSyncProgressLatchesStaleOfflineCompletion covers a client's offline
+// progress snapshot that finishes an item after another device saved newer
+// progress: the older finish still latches the item watched. An older partial
+// write does not, and a completion from before a mark unwatched is recorded
+// but leaves the item unwatched.
+func TestSyncProgressLatchesStaleOfflineCompletion(t *testing.T) {
+	store := &bulkProgressStore{stale: map[string]bool{"older-offline": true, "older-partial": true, "unmarked-since": true},
+		unmarked: map[string]bool{"unmarked-since": true}}
+	h := NewProgressHandler(&bulkProgressProvider{store: store})
+	at := time.Now().Add(-time.Hour)
+	out, err := h.SyncProgress(t.Context(), 17, "profile", []ProgressSyncUpdate{
+		{MediaItemID: "finished", Position: 3500, Duration: 3600, ForceOverwrite: true},
+		{MediaItemID: "halfway", Position: 1800, Duration: 3600, ForceOverwrite: true},
+		{MediaItemID: "finished-bridge", Position: 3500, Duration: 3600},
+		{MediaItemID: "newer-offline", Position: 3500, Duration: 3600, UpdatedAt: &at},
+		{MediaItemID: "older-offline", Position: 3500, Duration: 3600, UpdatedAt: &at},
+		{MediaItemID: "older-partial", Position: 1800, Duration: 3600, UpdatedAt: &at},
+		{MediaItemID: "unmarked-since", Position: 3500, Duration: 3600, UpdatedAt: &at},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range out {
+		if r.Status != "ok" {
+			t.Fatalf("result = %+v", out)
+		}
+	}
+	// Latching marks an item watched, so only a completion may ask for it.
+	if want := []string{"older-offline", "unmarked-since"}; !slices.Equal(store.latched, want) {
+		t.Fatalf("latched completions = %v, want %v", store.latched, want)
 	}
 }

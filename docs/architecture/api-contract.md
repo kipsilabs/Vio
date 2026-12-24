@@ -361,15 +361,18 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   SHA-256 binding over a length-prefixed encoding, since ids may be client-selected, and the
   version source must be monotonic across delete and recreate at the same id, so a
   validator minted for one resource or its deleted predecessor never matches another),
-  `ParseEntityTag` / `ParseETagList` (8.8.3 grammar and the 5.6.1 `#`-list rule),
-  `StrongMatch` / `WeakMatch`, `EvaluateIfMatch` (nil, `428`, `412` with the current `ETag`, or
-  `400 malformed_request` without echoing the value), `EvaluateGuardedPreconditions` (the RFC
+  and the evaluators that map outcomes onto problems: `EvaluateIfMatch` (nil, `428`, `412`
+  with the current `ETag`, or `400 malformed_request` without echoing the value),
+  `EvaluateGuardedPreconditions` (the RFC
   9110 13.2.2 order for a mutation that binds both fields: `If-Match` first, then an
   `If-None-Match` whose match or `*` is `412`), `EvaluateReadPreconditions` and
   `EvaluateCreateOnlyPreconditions` (the same order for a read and a create-only write, with
   an optional `If-Match`), `EvaluateIfNoneMatch` and `NotModified`
   for `304`, `EvaluateCreateOnly` for `If-None-Match: *`, and the `ErrStaleVersion` sentinel a
-  storage compare-and-update returns, mapped by `StaleVersionProblem`. The handler loads
+  storage compare-and-update returns, mapped by `StaleVersionProblem`. The entity-tag grammar
+  (8.8.3 and the 5.6.1 `#`-list rule) and strong and weak comparison live in
+  `internal/httpetag` (`Parse`, `ParseList`, `StrongMatch`, `WeakMatch`, `IfNoneMatch`), which
+  other HTTP surfaces share; `apiv2.EntityTag` is an alias of its type. The handler loads
   first (`404` before any precondition), evaluates, then writes. The registration is the
   record of which operations are guarded; the document's `x-silo-guarded` extension lists them.
   Production guarded operations include watch-provider connection updates.
@@ -637,7 +640,19 @@ problem. JSON is UTF-8 and response content types omit the redundant charset par
 operation's documented representations receives `406 Not Acceptable`.
 
 Response compression is negotiated through `Accept-Encoding` and emits the applicable `Vary`
-field. Compressed request bodies are rejected by default; supporting one requires an explicit
+field; an operation whose `200` is negotiated sends `Vary: Accept-Encoding` on its `304` too
+(`httpstream.AddVary`), because the listener's compression layer cannot tell from a `304`. A body
+shorter than 256 bytes is sent identity-encoded unless the request refuses identity. When a
+request accepts neither a coding the listener produces (`zstd`, `br`, `gzip`) nor identity, that
+layer sends the identity representation with the operation's status and body, as RFC 9110 12.5.3
+permits. It never turns a response into `406` after the operation has run, which would discard the
+outcome of a write that took effect. Validator-bearing operations answer such a request `406`
+before they run (below). An encoded `HEAD` response carries `Content-Encoding` and no
+`Content-Length`, since the encoded length exists only once a body is encoded. When an operation
+states no `Content-Length` up front, its coding depends on how long the body turns out to be, so
+its `HEAD` response may omit the `Content-Encoding` its `GET` carries (RFC 9110 9.3.2 lets `HEAD`
+omit fields whose value is determined only while generating the content). Compressed request
+bodies are rejected by default; supporting one requires an explicit
 operation contract, decoded-size enforcement, and decompression-bomb tests. `HEAD` exists only for
 an explicitly registered and documented operation. When registered, it has the corresponding
 `GET` status and headers without a response body; it is not enabled automatically for every read.
@@ -2628,17 +2643,25 @@ administrator section operations after a conflict or a partial multi-request flo
 `web_only` keeps a featured row (a hero banner) on the web app alone. Create and PATCH accept it
 once the capabilities report `web_only`, and every definition answers it. Only a featured row
 keeps it: a save that leaves the row not featured stores `false`, and so does another row taking
-the page's hero spot (`ClearFeaturedForSurface`). A PATCH that makes a row featured stores `false`
+the page's hero spot. A PATCH that makes a row featured stores `false`
 unless it sends `web_only`, so a value an older server left on a demoted row never returns. The
-web shows a page's first featured section as its banner and any later one as a regular row, so
-`web_only` applies to that first featured section only. The viewer section reads (`getHomeLayout`,
-`listHomeSections`, `getHomeSectionItems`, and the three library page equivalents) answer it
-only to a caller whose `X-Silo-Client-Family` is `web`. Any other caller, including one that sends
-no family, never gets it: layouts and lists leave it out and its single-section read answers
+viewer section reads (`getHomeLayout`, `listHomeSections`, `getHomeSectionItems`, and the three
+library page equivalents) answer the page's web-only hero only to a caller whose
+`X-Silo-Client-Family` is `web`. Any other caller, including one that sends no family, never gets
+it: layouts and lists leave it out and its single-section read answers
 `404`. The rule is a positive match because some native callers, such as the tvOS Top Shelf
 extension, send no client headers at all. A profile that turns the row's hero banner off gets a
 regular row, which every client receives. The profile layout editor reads and the catalog browse
 of a section (`source=section`) are not filtered, so the web's See all keeps working.
+
+A page has one hero banner. A create, bulk create, or PATCH that makes a row featured takes the
+hero from every other row on its page in the same transaction; a save of a row that already was
+featured leaves the other rows alone. Administrator definitions saved before this rule can still
+hold several featured rows until an administrator picks a hero, and the administrator section
+reads answer the stored flags. The viewer section reads and the profile section settings resolve
+at most one featured row per page: the first row in display order that the profile made the hero
+itself, else the first featured administrator row. A hidden row or a row of collections is never
+the hero, and every other row answers `featured: false`.
 
 ### Administrator policy document storage
 

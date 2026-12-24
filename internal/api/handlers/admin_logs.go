@@ -386,7 +386,7 @@ func (h *AdminLogsHandler) serveLogStream(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			seenIDs[entry.ID] = struct{}{}
-			if err := conn.WriteJSON(auditWireMessage(r, msg)); err != nil {
+			if err := wsconn.WriteJSON(conn, auditWireMessage(r, msg)); err != nil {
 				return
 			}
 		}
@@ -431,7 +431,7 @@ func (h *AdminLogsHandler) serveLogStream(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			seenIDs[entry.ID] = struct{}{}
-			if err := conn.WriteJSON(auditWireMessage(r, msg)); err != nil {
+			if err := wsconn.WriteJSON(conn, auditWireMessage(r, msg)); err != nil {
 				return
 			}
 		}
@@ -470,7 +470,7 @@ func (h *AdminLogsHandler) serveLogStream(w http.ResponseWriter, r *http.Request
 				}
 				seenIDs[entry.ID] = struct{}{}
 			}
-			if err := conn.WriteJSON(auditWireMessage(r, msg)); err != nil {
+			if err := wsconn.WriteJSON(conn, auditWireMessage(r, msg)); err != nil {
 				if websocket.IsCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
 					return
 				}
@@ -489,7 +489,7 @@ func writeSnapshotMessage(conn *websocket.Conn, stream logstream.Stream, entries
 	if err != nil {
 		return err
 	}
-	return conn.WriteJSON(logstream.Message{
+	return wsconn.WriteJSON(conn, logstream.Message{
 		Type:       logstream.MessageTypeSnapshot,
 		Stream:     stream,
 		Entries:    raw,
@@ -498,7 +498,7 @@ func writeSnapshotMessage(conn *websocket.Conn, stream logstream.Stream, entries
 }
 
 func (h *AdminLogsHandler) writeStreamError(conn *websocket.Conn, stream logstream.Stream, code, message string) {
-	_ = conn.WriteJSON(logstream.Message{
+	_ = wsconn.WriteJSON(conn, logstream.Message{
 		Type:    logstream.MessageTypeError,
 		Stream:  stream,
 		Code:    code,

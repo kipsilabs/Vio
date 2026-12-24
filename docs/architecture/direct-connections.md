@@ -1,7 +1,8 @@
 # Direct Connections
 
 The administrator setting `direct_connections.enabled` controls readiness
-checks and the direct engine. It defaults to false. API and integrated modes
+checks and the direct engine. It defaults to true, so a server where no administrator
+saved a value runs both. A saved value stands. API and integrated modes
 start the engine only when this setting is true, the configured UDP port is valid,
 and the replica gate permits it. Proxy and transcode modes run neither the engine
 nor the self-check. The engine and gate live in `internal/directconn`.
@@ -368,7 +369,14 @@ in `internal/directconn/wrapper.go` performs these steps:
    ingress headers.
 2. Read the admitted peer from `peerhttp3.PeerFromContext` and its observed UDP endpoint
    from `Engine.Path(peer).Endpoint`. A missing peer or endpoint returns
-   `421 Misdirected Request` without calling the router.
+   `421 Misdirected Request` without calling the router. When the cache and the
+   engine hold the peer but the host has not confirmed its own path yet, the
+   listener waits up to `pathSettleBudget` (750 ms) for that confirmation
+   (`internal/directconn/settle.go`), then checks enrollment again before
+   admitting the request. A wait that times out is remembered for 30 s under
+   the claim it waited for; a changed claim or a fresh confirmation lets the
+   next request wait again. The handler-side waits of upstream #6435 belong to
+   the direct-request planning path, which this fork does not carry.
 3. Look the peer up in the peer cache. A peer that the cache does not hold, or
    whose account is not numeric, also returns `421`.
 4. Set `RemoteAddr` to the observed endpoint.
@@ -643,6 +651,20 @@ The serving host decides the class of a path, never the client.
   `direct` only when the API host serves the media and its path to the device is
   live and confirmed (`internal/api/handlers/playback_direct.go`). A reused session
   transport or a seek re-anchor keeps the session's attribution.
+- Each engine counts the path as direct when its own ping gets a direct pong.
+  The host probes every 500 ms, so a device can see a working path first.
+  The listener (`internal/directconn/settle.go`) waits up to `pathSettleBudget`
+  (750 ms) when the cache and engine hold the peer but the host has not
+  confirmed its own path yet, and on cold start also for a `direct_only` peer
+  with registered endpoints and no confirmations yet; Automatic falls back
+  immediately in that gap. A stale host confirmation or a missing peer does not
+  qualify. Concurrent requests for the same claim share one deadline and poll
+  every 100 ms; a full timeout starts a 30 s `pathSettleBackoff` keyed by the
+  device's node key, both disco keys and the registered endpoints, and a fresh
+  confirmation or changed claim permits another wait. Cancellation drops the
+  wait; a replica without the engine never waits. The handler-side waits of
+  upstream #6435 belong to the direct-request planning path, which this fork
+  does not carry.
 - The probe receipt is signed by the serving host and names the account, the
   device, the host and the class. A result is recorded under the receipt's class.
   On the replica that runs the engine, a direct receipt records only while its
@@ -670,6 +692,14 @@ media. The native handlers compile routes only through `deviceRouteRequestV3`,
 anywhere else in the native handlers, so a path that picks, reuses or counts a
 route cannot skip the rule. `nodepool.MediaReachableVia` and `Node.MediaURLFor`
 stay as a second guard at the node and URL level.
+
+Subtitle and font URLs never name a proxy in any plan. `SubtitleStreamURLV3`,
+`DownloadedSubtitleStreamURLV3` and `SubtitleFontBundleURLV3` in
+`internal/playback/subtitle_inventory_v3.go` build them relative, and
+`subtitle.artifact.url` is one of them, so the API host serves them. The local
+route that carries a `direct_only` device's regular stream therefore reaches
+them too (client rule 5 in the
+[API document](../direct-connections-api.md#client-contract)).
 
 The rule holds for start, replan, seek and the probe redirect. A seek reads the
 device like any other replan. It holds when the device's enrollment cannot be read:

@@ -7,6 +7,7 @@ import {
   downloadKeys,
   libraryKeys,
   profileKeys,
+  recKeys,
   requestKeys,
   sectionKeys,
 } from "@/hooks/queries/keys";
@@ -78,8 +79,9 @@ describe("createCatalogInvalidationScheduler", () => {
 
     await vi.advanceTimersByTimeAsync(1);
 
-    // Exactly one more sweep for all 50 events, not 50 sweeps.
-    expect(invalidateQueries.mock.calls.length).toBe(afterLeadingEdge * 2);
+    // Exactly one more sweep for all 50 events, not 50 sweeps. It leaves the
+    // admin stats to their spaced refresh, so it makes one call fewer.
+    expect(invalidateQueries.mock.calls.length).toBe(afterLeadingEdge * 2 - 1);
   });
 
   it("widens to an unscoped sweep when a window spans several libraries", async () => {
@@ -214,11 +216,15 @@ describe("invalidateAccessDependentState", () => {
       profileKeys.list(),
     ];
     for (const key of keys) queryClient.setQueryData(key, {});
+    const picker = [...recKeys.tasteSeedItems(), "profile-1"];
+    queryClient.setQueryData(picker, { pages: [{ items: [{ content_id: "movie-1" }] }] });
 
     invalidateAccessDependentState(queryClient, { allowDashboardRefetch: false });
     await Promise.resolve();
 
     expect(keys.filter((key) => !queryClient.getQueryState(key)?.isInvalidated)).toEqual([]);
+    // Opening a prefetched picker must not paint a title from the former scope.
+    expect(queryClient.getQueryData(picker)).toBeUndefined();
   });
 
   it("refreshes catalog lists while another list page is on its first read", async () => {

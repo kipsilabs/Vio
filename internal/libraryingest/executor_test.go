@@ -2,8 +2,10 @@ package libraryingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,6 +162,10 @@ func (s *settleStubScanner) ObserveFileRoot(_ context.Context, _ int, filePath, 
 	return observation, ok, nil
 }
 
+func (s *settleStubScanner) RetryDeferredExtras(context.Context, *models.MediaFolder, *scanner.ScanResult) error {
+	return nil
+}
+
 func (s *settleStubScanner) FinalizeVariantsByPathPrefix(context.Context, *models.MediaFolder, string) error {
 	return nil
 }
@@ -167,6 +173,8 @@ func (s *settleStubScanner) FinalizeVariantsByPathPrefix(context.Context, *model
 type retryRecordingMatcher struct {
 	processAllCalls atomic.Int64
 	retryCalls      atomic.Int64
+	// retriedScopes is written by the ingest's own goroutine only.
+	retriedScopes []string
 }
 
 func (m *retryRecordingMatcher) ProcessBatchByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
@@ -178,12 +186,14 @@ func (m *retryRecordingMatcher) ProcessAllByFolderAndPathPrefix(context.Context,
 	return 0, nil
 }
 
-func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context.Context, int, string) (int, int, error) {
+func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(_ context.Context, _ int, scopePath string) (int, int, error) {
 	m.retryCalls.Add(1)
+	m.retriedScopes = append(m.retriedScopes, scopePath)
 	return 0, 0, nil
 }
 
 type finalizeRecordingScanner struct {
+	extraErr      error
 	finalizeCalls atomic.Int64
 }
 
@@ -202,6 +212,10 @@ func (s *finalizeRecordingScanner) ScanFile(context.Context, string, *models.Med
 func (s *finalizeRecordingScanner) ObserveFileRoot(_ context.Context, _ int, filePath, libraryType string, libraryRoots ...string) (scanner.RootObservation, bool, error) {
 	observation, ok := scanner.ObserveRoot(filePath, libraryType, libraryRoots...)
 	return observation, ok, nil
+}
+
+func (s *finalizeRecordingScanner) RetryDeferredExtras(context.Context, *models.MediaFolder, *scanner.ScanResult) error {
+	return s.extraErr
 }
 
 func (s *finalizeRecordingScanner) FinalizeVariantsByPathPrefix(context.Context, *models.MediaFolder, string) error {
@@ -402,5 +416,83 @@ func TestIngestChecksLocalSidecarsAfterMatchingVideoScopes(t *testing.T) {
 				t.Fatalf("result = %+v, want the re-applied count reported and published", result)
 			}
 		})
+	}
+}
+
+// flushingMatcher records a quiet-window flush instead of waiting the settle
+// window after a finished scan.
+type flushingMatcher struct {
+	flushed []struct {
+		folderID int
+		path     string
+	}
+}
+
+func (m *flushingMatcher) ProcessBatchByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (m *flushingMatcher) ProcessAllByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (m *flushingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context.Context, int, string) (int, int, error) {
+	return 0, 0, nil
+}
+func (m *flushingMatcher) FlushTVQuietWindow(_ context.Context, folderID int, pathPrefix string) error {
+	m.flushed = append(m.flushed, struct {
+		folderID int
+		path     string
+	}{folderID, pathPrefix})
+	return nil
+}
+
+func TestIngestFolderFlushesTVQuietWindowInsteadOfWaiting(t *testing.T) {
+	matcher := &flushingMatcher{}
+	exec := &Executor{
+		scanner: &settleStubScanner{result: &scanner.ScanResult{New: 1}},
+		matcher: matcher,
+		now:     time.Now,
+	}
+	folder := &models.MediaFolder{ID: 5, Type: "series", Paths: []string{"/tv"}}
+	started := time.Now()
+	if _, err := exec.IngestFolder(context.Background(), folder); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if len(matcher.flushed) == 0 {
+		t.Fatal("a matcher with FlushTVQuietWindow must be flushed, not waited on")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("ingest took %v; the 11s settle wait should not run when flush is available", elapsed)
+	}
+}
+
+// The steps after a library scan read files under each scope with no timeout,
+// so a root the scan found unreachable must not reach them: on a hung mount
+// the ingest would never finish.
+func TestLibraryIngestSkipsUnreachableRootsAfterScan(t *testing.T) {
+	matcher := &retryRecordingMatcher{}
+	checker := &sidecarRecordingChecker{}
+	exec := &Executor{
+		scanner:       &settleStubScanner{result: &scanner.ScanResult{UnreachableRoots: []string{"/offline"}}},
+		matcher:       matcher,
+		localSidecars: checker,
+		now:           time.Now,
+	}
+	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/online", "/offline/", "/offline/nested", "/offline2"}}
+
+	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	want := []string{"/online", "/offline2"}
+	if !slices.Equal(matcher.retriedScopes, want) || !slices.Equal(checker.scopes, want) {
+		t.Fatalf("retried %v, checked sidecars in %v, want only %v", matcher.retriedScopes, checker.scopes, want)
+	}
+}
+
+func TestDeferredExtrasReadFailureDoesNotFailIngest(t *testing.T) {
+	scan := &finalizeRecordingScanner{extraErr: errors.New("cannot read extra scan state")}
+	exec := NewExecutor(scan, &retryRecordingMatcher{}, nil, nil, nil, nil)
+	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/movies"}}
+	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
+		t.Fatal(err)
 	}
 }

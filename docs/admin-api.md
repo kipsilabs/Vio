@@ -408,7 +408,7 @@ freshness or worker protocol compatibility.
 | `id`, `name`, `type`, `url` | string, string, string, string | Identity. `type` is `proxy` or `transcode`. `url` is the backend address: what the API server dials for health checks, capability fetches, and dispatch, and what a proxy dials to reach a transcode node — a private/internal address is fine and keeps that traffic off the public network. |
 | `public_url` | string | Client-facing base URL, when it differs from `url`. Stream and download URLs handed to players are built on it. Only meaningful on proxy nodes: clients never talk to transcode nodes. Omitted when unset, and clients then use `url`, which must be publicly reachable. |
 | `enabled` | bool | Whether the node is eligible for new placement. Disabling also stops routine health sampling after pool reconciliation; existing streams continue. See [node configuration lifecycle](#node-configuration-lifecycle). |
-| `healthy` | bool | Result of the last health check. |
+| `healthy` | bool | Last stored health result, from whichever API server stored it. Each server places work by its own checks. |
 | `drain_requested` | bool | An administrator asked this transcode node to drain: it stays listed and health-checked, but new work goes to other nodes while its sessions finish. See [node drain](#node-drain). Always `false` on a proxy. |
 | `drain_state` | string | What the node reported on its last health check: `none`, `draining` (after a drain request or SIGTERM, while it finishes its work) or `drained` (nothing left; safe to stop). `none` for a proxy, a node that predates draining, and a node that did not answer. |
 | `key_issued` | bool | A node key has been issued to this transcode node. The key itself is shown only in the response that issues it. Always `false` on a proxy. See [node keys](#node-keys). |
@@ -1283,10 +1283,13 @@ and its view of a media mount is the authoritative one.
 It requires an acting administrator; a secondary profile does not acquire that
 authority from being on an administrator account. It reads the immutable
 snapshot the sampler already published and never probes a device, mount,
-dependency, or worker, so it costs nothing, cannot hang whatever a mount or GPU
-query is doing, and always answers `200`. In a cluster, successive requests can
+dependency, or worker itself, so it cannot hang whatever a mount or GPU query is
+doing, and always answers `200`. In a cluster, successive requests can
 describe different API hosts. Responses use the native API's default no-store
-policy.
+policy. A host nobody has asked for five minutes samples once a minute instead of
+every five seconds. The first request after that waits for a new sample, usually
+just over half a second and at most two. If none comes in time, it gets the old
+one, with its `sampled_at` and `stale` as for any other sample.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -3617,11 +3620,12 @@ separate. There is no revision precondition or replay identity. Reload and recon
 uncertain persistence before another explicit submission.
 
 debounce_seconds is the window in which autoscan drops repeat reports of a path.
-A report is dropped only when the same reported path in the same library was
-claimed within the window and still looks as it did at that claim: still missing,
-or a regular file with the same size and the same modification time to the
-microsecond. A deleted file, or one whose size or modification time changed,
-queues a scan. A same-size replacement that keeps the modification time is
+Autoscan drops a repeat only after it has queued a scan for the same path in
+the same library. If a node stops before queuing the scan, another node can
+process the repeat after a short wait. Two reports match if both observe a
+missing path or both observe a regular file with the same size and modification
+time to the microsecond. A deleted file, or one whose size or modification
+time changed, queues a scan. A same-size replacement that keeps the modification time is
 dropped too, as is a rewrite that keeps the size and the modification time
 within the microsecond, or that a network mount's attribute cache hides.
 Reports of existing directories are never dropped. Repeats do not extend the
@@ -3705,8 +3709,11 @@ change logging have an empty list. Each change has `source_path` (as reported),
 `outcome`: `queued` (created a scan run), `joined` (coalesced into a run for the
 same scope that was already queued or running), `suppressed` (debounced),
 `unresolved` (did not map to a scannable library location), `ignored` (empty path,
-a file change that resolved to a whole library, or a file the library's ignore files
-exclude) or `error` (resolve or enqueue failure). `reason` is a machine code for
+a file change that resolved to a whole library, or a path the resolver rejected
+with `path_ignored`) or `error` (resolve or enqueue failure). The resolver can
+reject a hidden file, a vanished hidden parent folder, or a path excluded by an
+ignore rule. A change that resolves to a folder scan can still queue that scan
+even if the scanner skips the file. `reason` is a machine code for
 unresolved, ignored and error outcomes: resolver reasons such as `no_library_match`,
 `library_root_offline`, `unsupported_extension` or `path_ignored`, plus
 `resolves_to_library`, `resolve_failed` and `enqueue_failed`; clients treat unknown codes and unknown outcomes as opaque and

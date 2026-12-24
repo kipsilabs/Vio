@@ -13,9 +13,31 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 )
+
+// planMayHaveRunOnDirectPathV3 reports whether the attempt served its current
+// plan over the direct path, or cannot tell because the plan attribution is
+// missing or not current.
+func planMayHaveRunOnDirectPathV3(record *playback.AttemptRecordV3) bool {
+	entries, current := playback.ReportedPlanAttribution(record.PlanAttribution, record.CurrentReplanRequestID, record.CurrentPlanID)
+	return !current || slices.ContainsFunc(entries, func(entry playback.PlanAttributionEntryV3) bool {
+		return entry.MediaTransport == playback.MediaTransportDirectV3
+	})
+}
+
+// mediaTransportV3 is the path that carries a request's media: the direct path
+// when the request arrived over it, the regular path otherwise. The path is a
+// property of the request here (directconn sets it from the admitted peer), not
+// a field a client declares.
+func mediaTransportV3(ctx context.Context) string {
+	if netaccess.PathFromContext(ctx).Direct != nil {
+		return playback.MediaTransportDirectV3
+	}
+	return playback.MediaTransportRegularV3
+}
 
 // connectionDeviceV3 is the X-Silo-Device-Id a connection observation is kept
 // under. A value that is not valid UTF-8 cannot be stored, so it is no device
@@ -78,7 +100,8 @@ func (h *PlaybackHandler) applyConnectionReading(r *http.Request, req *playback.
 	if err != nil || c == nil {
 		return err
 	}
-	if kbps := connectionstore.Reading(h.currentReadings(c.Probe, c.PlaybackSample)); kbps > 0 {
+	probe, sample := h.currentReadings(c.Probe, c.PlaybackSample)
+	if kbps := connectionstore.PlanningReading(key, probe, sample); kbps > 0 {
 		req.BandwidthEstimateKbps, req.BandwidthEstimateSource = &kbps, playback.BandwidthEstimateProbeV3
 	}
 	return nil

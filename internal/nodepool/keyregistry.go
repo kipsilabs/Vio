@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
+	"github.com/Silo-Server/silo-server/internal/pace"
 	"github.com/Silo-Server/silo-server/internal/secret"
 )
 
@@ -90,7 +91,7 @@ func newKeyRegistry(load func(context.Context) ([]nodeCredentialRow, error), cip
 // ends. It does not load first; call Refresh for that.
 func (r *KeyRegistry) Start(ctx context.Context) {
 	go func() {
-		ticker := time.NewTicker(keyRegistryRefreshInterval)
+		ticker := pace.NewTicker(keyRegistryRefreshInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -439,3 +440,34 @@ func CanonicalNodeURL(nodeURL string) string {
 	}
 	return scheme + "://" + host + strings.TrimRight(parsed.Path, "/")
 }
+
+// SharedFallbackKeyring is Keyring with the shared worker secret standing in
+// for a transcode node that has no key of its own or is not loaded yet, so a
+// deployment whose fleet is not fully keyed keeps the signing it had. A node
+// with an issued key still signs with that key.
+func (r *KeyRegistry) SharedFallbackKeyring(sharedSecret func() string) nodeauth.Keyring {
+	return sharedFallbackKeyring{inner: r.Keyring(sharedSecret), sharedSecret: sharedSecret}
+}
+
+type sharedFallbackKeyring struct {
+	inner        nodeauth.Keyring
+	sharedSecret func() string
+}
+
+// KeyFor implements nodeauth.Keyring.
+func (k sharedFallbackKeyring) KeyFor(target nodeauth.Target, nodeURL string) (string, error) {
+	key, err := k.inner.KeyFor(target, nodeURL)
+	switch {
+	case err == nil:
+		return key, nil
+	case errors.Is(err, nodeauth.ErrNoNodeKey), errors.Is(err, nodeauth.ErrUnknownNode):
+		if k.sharedSecret == nil {
+			return "", nodeauth.ErrNoSecret
+		}
+		return k.sharedSecret(), nil
+	}
+	return "", err
+}
+
+// ReloadKeysSoon implements nodeauth.KeyReloader.
+func (k sharedFallbackKeyring) ReloadKeysSoon() { nodeauth.ReloadAfterRefusal(k.inner) }

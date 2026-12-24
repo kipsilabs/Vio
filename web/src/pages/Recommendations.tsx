@@ -161,7 +161,11 @@ export default function Recommendations() {
   useDocumentTitle(t("web.recommendations.title"));
 
   const tasteProfileQuery = useTasteProfile();
-  const { data, isLoading, isError, refetch } = useDiscover();
+  const { data, isLoading, isError, isPaused, refetch } = useDiscover();
+  // A first read paused while the browser is offline has not failed, but it
+  // must not read as a page with nothing to recommend either; it loads by
+  // itself on reconnect.
+  const loadFailed = isError || (isPaused && data === undefined);
   const { prefs: overlayPrefs, quickActionMode } = useOverlayPrefs();
   const { cardPresentation } = useUICustomization();
   const posterWidthClasses = carouselCardWidthClasses(cardPresentation.poster_size);
@@ -191,28 +195,30 @@ export default function Recommendations() {
       {/* Content */}
       {isLoading ? (
         <DiscoverSkeletons posterWidthClasses={posterWidthClasses} />
-      ) : isError ? (
+      ) : loadFailed ? (
         <DiscoverErrorState onRetry={() => refetch()} />
       ) : rows.length === 0 ? (
         <DiscoverEmptyState />
       ) : (
-        rows.map((row, i) => (
-          <MediaCarousel
-            key={`${row.type}-${i}`}
-            title={sectionTitle({ ...row, title: row.label })}
-            titleHref={buildSectionHref(row)}
-          >
-            {row.items.map((item) => (
-              <div key={item.content_id} className={posterWidthClasses} role="listitem">
-                <SectionItemCard
-                  item={item}
-                  overlayPrefs={overlayPrefs}
-                  quickActionMode={quickActionMode}
-                />
-              </div>
-            ))}
-          </MediaCarousel>
-        ))
+        <div className="space-y-10">
+          {rows.map((row, i) => (
+            <MediaCarousel
+              key={`${row.type}-${i}`}
+              title={sectionTitle({ ...row, title: row.label })}
+              titleHref={buildSectionHref(row)}
+            >
+              {row.items.map((item) => (
+                <div key={item.content_id} className={posterWidthClasses} role="listitem">
+                  <SectionItemCard
+                    item={item}
+                    overlayPrefs={overlayPrefs}
+                    quickActionMode={quickActionMode}
+                  />
+                </div>
+              ))}
+            </MediaCarousel>
+          ))}
+        </div>
       )}
     </div>
   );

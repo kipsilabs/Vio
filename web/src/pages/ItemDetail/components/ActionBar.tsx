@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -14,6 +15,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 import { useLocation, useNavigate } from "react-router";
 import {
   type LucideIcon,
@@ -69,7 +71,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { FileVersion, PlaybackVariant, WatchDetail } from "@/api/types";
+import { buildPlaybackHistoryHref } from "@/lib/mediaNavigation";
+import type { FileVersion, ItemDetail, PlaybackVariant, WatchDetail } from "@/api/types";
 import type { RedetectMarkersKind, RefreshItemMetadataMode } from "@/hooks/queries/items";
 import type {
   PlayerSubtitleTrackSignature,
@@ -338,6 +341,8 @@ export interface ActionBarProps {
   onMatchItem?: () => void;
   onSplitItem?: () => void;
   onShowMediaInfo?: () => void;
+  /** Library item type for playback history links. */
+  historyType?: ItemDetail["type"];
   isAdmin?: boolean;
   canCurateMetadata?: boolean;
   /** Enables the "Edit Markers" action (playable items only: movies/episodes). */
@@ -391,6 +396,7 @@ export interface ActionBarProps {
 export default function ActionBar({
   compactMobile = false,
   contentId,
+  historyType,
   canAddToCollection = true,
   itemTitle,
   watchTogether,
@@ -462,9 +468,16 @@ export default function ActionBar({
   const location = useLocation();
   const playbackController = useWatchPlaybackController();
   const [playChoiceOpen, setPlayChoiceOpen] = useState(false);
-  const [overflowOpen, setOverflowOpen] = useState(false);
+  const suspended = useContext(DialogPortalsSuspended);
+  const [overflowRequested, setOverflowOpen] = useState(false);
   // The admin and curation actions open in a second menu beside this one.
-  const [manageOpen, setManageOpen] = useState(false);
+  const [manageRequested, setManageOpen] = useState(false);
+  if (suspended && (overflowRequested || manageRequested)) {
+    setOverflowOpen(false);
+    setManageOpen(false);
+  }
+  const overflowOpen = !suspended && overflowRequested;
+  const manageOpen = overflowOpen && manageRequested;
   const [managePosition, setManagePosition] = useState<{ left: number; top: number } | null>(null);
   const manageMenuId = useId();
   const manageTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1209,7 +1222,7 @@ export default function ActionBar({
         <DetailOverflowMenuItem
           key="play-history"
           closeMenu={closeOverflowMenu}
-          onAction={() => navigate(`/admin/history?media_item_id=${encodeURIComponent(contentId)}`)}
+          onAction={() => navigate(buildPlaybackHistoryHref({ contentId, type: historyType }))}
         >
           <MediaActionIcon action="viewPlayHistory" />
           View Play History
@@ -1566,6 +1579,7 @@ export default function ActionBar({
         {showMarkerEditor && contentId && (
           <MarkerEditor
             itemId={contentId}
+            fileId={selectedVersion?.file_id}
             open={markerEditorOpen}
             onOpenChange={setMarkerEditorOpen}
           />

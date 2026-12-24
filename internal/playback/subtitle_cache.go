@@ -1132,6 +1132,9 @@ func (c *SubtitleCache) serveCached(w http.ResponseWriter, r *http.Request, opts
 		subtitleTraceAttrs(r.Context(), opts.SourceCodec, SubtitleTracePhaseServe, size, SubtitleTraceOutcomeCacheHit, -1,
 			"track", opts.TrackIndex, "format", format)...)
 	w.Header().Set("Cache-Control", "private, no-cache")
+	// The compressor varies the 200 on Accept-Encoding but cannot mark the
+	// 304 ServeContent answers a revalidation with; both must carry it.
+	httpstream.AddVary(w.Header(), "Accept-Encoding")
 	http.ServeContent(w, r, "", modTime, cached)
 	return true
 }

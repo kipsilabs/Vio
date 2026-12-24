@@ -29,6 +29,7 @@ var launchesOutsideFspath = map[string]string{
 	"internal/jellycompat/web_component.go:commandOutput":                                    "the web client installer's git and npm",
 	"internal/jellycompat/web_component.go:webInstallCommandRunner":                          "the web client installer's git and npm",
 	"internal/nodeinstall/launchd_darwin.go:launchctl":                                       "launchctl on the user's own LaunchAgent",
+	"internal/nodeinstall/ffmpeg_darwin.go:checkSiloFFmpeg":                                  "ffmpeg -filters on the Silo FFmpeg just unpacked, to test it runs",
 	"internal/nodemetrics/nvidia.go:<package scope>":                                         "nvidia-smi",
 	"internal/playback/transcode.go:supportsScaleReference":                                  "FFmpeg scale filter probe on a lavfi test source",
 	"internal/playback/gpudetect.go:runFFmpegProbe":                                          "FFmpeg on lavfi test sources",
@@ -41,7 +42,7 @@ var launchesOutsideFspath = map[string]string{
 	"internal/playback/transformations_v3.go:probeAudioRecipeFilterV3":                       "FFmpeg on a lavfi anullsrc input",
 	"internal/playback/transformations_v3.go:probeHEVCRecipeV3":                              "FFmpeg on a lavfi testsrc2 input",
 	"internal/pluginhost/host.go:Start":                                                      "a plugin binary",
-	"internal/plugins/installer.go:loadManifestFromBinary":                                   "a plugin binary's manifest command",
+	"internal/pluginhost/process_env.go:ManifestOutput":                                      "a plugin binary's manifest command",
 }
 
 // Every process launch outside internal/fspath and internal/procgroup is one

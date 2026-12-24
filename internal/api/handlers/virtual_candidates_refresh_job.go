@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/prowlarr"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 )
 
 const (
@@ -283,6 +286,13 @@ type VirtualCandidatesRefreshExecutor struct {
 	// the fast-fail must not keep the row selectable for seven days. When
 	// provided, reconcileAltMountVerdicts prefers it over MarkFailedDetailed.
 	MarkProviderFailedDetailed func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) (committed bool, err error)
+	// ReleaseStreamURL builds a direct AltMount stream URL for a release whose
+	// completed file AltMount's native health list reports. Nil disables
+	// materializing completed indexer requests.
+	ReleaseStreamURL func(ctx context.Context, releaseName string) (string, bool)
+	// PersistCandidate inserts or updates one completed indexer release as a
+	// playable virtual candidate, without replacing the provider listing rows.
+	PersistCandidate func(ctx context.Context, source *models.MediaFile, candidate VirtualPlaybackStream) error
 	// Store persists the indexer-only releases (step c).
 	Store *virtuallibrary.IndexerReleaseStore
 	// Searcher is the on-demand Prowlarr lookup (step b). Nil skips the search.
@@ -425,6 +435,10 @@ func (e *VirtualCandidatesRefreshExecutor) Execute(ctx context.Context, req admi
 	if err != nil {
 		return nil, fmt.Errorf("list provider candidates: %w", err)
 	}
+	completedStreams := e.materializeCompletedIndexerReleases(ctx, req, sources, streams)
+	if len(completedStreams) > 0 {
+		streams = append(streams, completedStreams...)
+	}
 	result := &adminjob.VirtualCandidatesRefreshResult{
 		ContentID:          req.ContentID,
 		EpisodeID:          req.EpisodeID,
@@ -503,6 +517,138 @@ func (e *VirtualCandidatesRefreshExecutor) Execute(ctx context.Context, req admi
 		"indexer_search_ok", result.IndexerSearchOK, "enriched", result.Enriched,
 		"pruned_candidates", result.PrunedCandidates)
 	return result, nil
+}
+
+// materializeCompletedIndexerReleases turns queued indexer requests whose
+// AltMount download finished into ordinary playable virtual candidates. The
+// queued indexer row is removed only after the candidate row is persisted, so a
+// failed write never loses the request. A release the provider already lists
+// is simply removed from the indexer list (the provider listing persists it);
+// an AltMount failure marks the queued row failed so the client can retry.
+func (e *VirtualCandidatesRefreshExecutor) materializeCompletedIndexerReleases(ctx context.Context, req adminjob.VirtualCandidatesRefreshRequest, sources []*models.MediaFile, streams []VirtualPlaybackStream) []VirtualPlaybackStream {
+	if e == nil || e.Store == nil || e.ReleaseStreamURL == nil || e.PersistCandidate == nil {
+		return nil
+	}
+	scope := virtuallibrary.IndexerReleaseScope{ContentID: req.ContentID, EpisodeID: req.EpisodeID, MediaFolderID: req.MediaFolderID}
+	var source *models.MediaFile
+	for _, candidate := range sources {
+		if candidate == nil || candidate.ContentID == "" {
+			continue
+		}
+		source = candidate
+		scope = virtuallibrary.IndexerReleaseScope{ContentID: candidate.ContentID, EpisodeID: candidate.EpisodeID, MediaFolderID: candidate.MediaFolderID}
+		break
+	}
+	if source == nil {
+		return nil
+	}
+	releases, err := e.Store.ListIndexerReleases(ctx, scope)
+	if err != nil {
+		e.logger().WarnContext(ctx, "virtual candidates refresh: failed to list queued indexer releases",
+			"component", "api", contentIDKey, req.ContentID, "error", err)
+		return nil
+	}
+	var completed []VirtualPlaybackStream
+	for _, release := range releases {
+		if release.EnqueueState != virtuallibrary.IndexerReleaseStateQueued {
+			continue
+		}
+		name := strings.TrimSpace(release.Title)
+		if name == "" {
+			continue
+		}
+		searchItem := virtuallibrary.SearchItem{
+			GUID: release.GUID, Title: release.Title, Size: release.SizeBytes, Protocol: release.Protocol,
+		}
+		if indexerReleaseMatchesAnyProvider(searchItem, streams) {
+			if err := e.Store.DeleteIndexerRelease(ctx, scope, release.GUID); err != nil {
+				e.logger().WarnContext(ctx, "virtual candidates refresh: failed to clear completed indexer release",
+					"component", "api", contentIDKey, req.ContentID, "error", err)
+			}
+			continue
+		}
+		if e.ReleaseDownloading != nil {
+			if downloading, known := e.ReleaseDownloading(name); known && downloading {
+				continue
+			}
+		}
+		if e.ReleaseFailed != nil {
+			if failed, known := e.ReleaseFailed(name); known && failed {
+				if err := e.Store.MarkIndexerReleaseFailed(ctx, scope, release.GUID, "provider import failed"); err != nil {
+					e.logger().WarnContext(ctx, "virtual candidates refresh: failed to mark indexer release failed",
+						"component", "api", contentIDKey, req.ContentID, "error", err)
+				}
+				continue
+			}
+		}
+		streamURL, ok := e.ReleaseStreamURL(ctx, name)
+		if !ok || strings.TrimSpace(streamURL) == "" {
+			continue
+		}
+		candidate, ok := completedIndexerReleaseCandidate(release, source, streamURL)
+		if !ok {
+			continue
+		}
+		if err := e.PersistCandidate(ctx, source, candidate); err != nil {
+			e.logger().WarnContext(ctx, "virtual candidates refresh: failed to materialize completed indexer release",
+				"component", "api", contentIDKey, req.ContentID, "error", err)
+			continue
+		}
+		if err := e.Store.DeleteIndexerRelease(ctx, scope, release.GUID); err != nil {
+			e.logger().WarnContext(ctx, "virtual candidates refresh: materialized release but failed to clear indexer row",
+				"component", "api", contentIDKey, req.ContentID, "error", err)
+		}
+		completed = append(completed, candidate)
+		e.logger().InfoContext(ctx, "virtual candidates refresh: materialized completed indexer release",
+			"component", "api", contentIDKey, req.ContentID, "release_id", release.ID, "file_id", candidate.ID)
+	}
+	return completed
+}
+
+// completedIndexerReleaseCandidate builds the playable virtual candidate for a
+// queued indexer release whose file AltMount has imported. The result= id is
+// stable for the release GUID and the direct AltMount stream URL is persisted
+// so playback serves it without relying on the provider addon's filtered list.
+func completedIndexerReleaseCandidate(release virtuallibrary.IndexerRelease, source *models.MediaFile, streamURL string) (VirtualPlaybackStream, bool) {
+	if source == nil {
+		return VirtualPlaybackStream{}, false
+	}
+	group, ok := virtualCandidateGroupURI(source.FilePath)
+	if !ok {
+		return VirtualPlaybackStream{}, false
+	}
+	cand := stream.StreamCandidate{
+		URL: streamURL, Name: release.Title, Title: release.Title,
+	}
+	cand.BehaviorHints.Filename = release.Title
+	cand.BehaviorHints.VideoHash = "indexer:" + release.GUID
+	cand.FileSize = release.SizeBytes
+	stream.ParseStreamDetails(&cand)
+	if release.SizeBytes > 0 {
+		cand.FileSize = release.SizeBytes
+	}
+	id := stream.CandidateVariantID(cand)
+	parsed, err := url.Parse(group)
+	if err != nil {
+		return VirtualPlaybackStream{}, false
+	}
+	query := parsed.Query()
+	query.Set("result", id)
+	parsed.RawQuery = query.Encode()
+	releaseName := resolver.CandidateReleaseName(cand)
+	return VirtualPlaybackStream{
+		ID: id, Label: release.Title, URI: parsed.String(),
+		Resolution: cand.Resolution, CodecVideo: cand.CodecVideo, CodecAudio: cand.CodecAudio,
+		HDR: cand.HDR, FileSize: cand.FileSize, Container: cand.Container,
+		Bitrate:        cand.Bitrate,
+		AudioLanguages: cand.AudioLanguages, SubtitleLanguages: cand.SubtitleLanguages,
+		AudioChannels: cand.AudioChannels, HasAtmos: cand.HasAtmos, Is10Bit: cand.Is10Bit,
+		IsMultiAudio: cand.IsMultiAudio, VisualTags: cand.VisualTags, AudioTags: cand.AudioTags,
+		OwnerInstallationID: source.VirtualOwnerInstallationID,
+		ProviderURL:         streamURL,
+		ProviderGUID:        "indexer:" + release.GUID,
+		ProviderReleaseName: releaseName,
+	}, true
 }
 
 // searchIndexerReleases runs the on-demand search under its own budget. A

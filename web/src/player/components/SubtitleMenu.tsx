@@ -529,6 +529,7 @@ export function SubtitleMenu({
             playerConfig={playerConfig}
             isOpen={searchOpen}
             onlineSearchEnabled={onlineSearchEnabled}
+            preferredLanguage={preferredSubtitleLanguage}
             onClose={() => setSearchOpen(false)}
             onSubtitleDownloaded={(subtitle) => {
               setSearchOpen(false);

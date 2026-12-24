@@ -4,7 +4,6 @@ package playback
 const (
 	decisionReasonValidatedOriginalV3 = "validated_original_playback"
 	degradationDVRemovedV3            = "dolby_vision_removed"
-	dvBaseLayerReasonV3               = "base_layer_compatible_hevc"
 	degradationDVBaseLayerOnlyV3      = "dolby_vision_base_layer_only"
 	transcodeReasonCopyExhaustedV3    = "copy_routes_exhausted"
 	audioReasonNoTrackV3              = "no_audio_track"
@@ -19,8 +18,9 @@ type videoFactsV3 struct {
 	quality                                            QualityResultV3
 	videoOK                                            bool
 	high10                                             *AppliedQuirkV3
-	rangeOK, clientManagedRange, dv8BaseOK             bool
-	dv8BaseRange                                       string
+	rangeOK, clientManagedRange                        bool
+	dvBase                                             *dvBaseLayerRouteV3 // the Dolby Vision base-layer route the client may take, if any
+	dvBaseRange                                        string
 	audioOK, originalAudioOK, noAudioTrack             bool
 	audioClaims                                        AudioClaimsV3
 	stripProgressive, stripHLS                         bool
@@ -37,13 +37,13 @@ type remuxAudioFactsV3 struct {
 	progressiveCodecConverts, progressiveChannelLimited, progressiveConverts bool
 	hlsCodecConverts, hlsChannelLimited, hlsTranscode, hlsQuirkConverts      bool
 	// hlsConverts includes the device quirk that converts audio HLS could copy.
-	hlsConverts          bool
-	hlsAACChannels       int
-	firefoxAAC, hlsQuirk *AppliedQuirkV3
+	hlsConverts                            bool
+	progressiveAACChannels, hlsAACChannels int
+	firefoxAAC, hlsQuirk                   *AppliedQuirkV3
 }
 
 func (f *videoFactsV3) originalRangeOK() bool {
-	return f.rangeOK || f.clientManagedRange || f.dv8BaseOK
+	return f.rangeOK || f.clientManagedRange || f.dvBase != nil
 }
 
 func (f *videoFactsV3) anyCopyRange() bool {
@@ -96,7 +96,7 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	rangeOK, videoClaims := outputRangeEligibleV3(source, request)
 	f.rangeOK = rangeOK
 	f.clientManagedRange = clientManagesOriginalDynamicRangeV3(source, request)
-	f.dv8BaseOK, f.dv8BaseRange = clientDV8BaseLayerFallbackV3(source, request)
+	f.dvBase, f.dvBaseRange = clientDVBaseLayerFallbackV3(source, request)
 	audioOK, passthrough, audioClaims := audioEligibilityV3(source, request)
 	f.originalAudioOK = audioSelectionUsesContainerDefaultV3(file, in.AudioTrackIndex) || clientSelectsOriginalAudioTrackV3(request)
 	// Video-only media has no audio to adapt.
@@ -120,7 +120,7 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 		// route exists for this client's output and no HDR transcode recipe is
 		// installed. The start path keeps the retryable refusal so its probe can
 		// still heal the row.
-		if in.DeclaredFactsOnly && declaredHDRTerminalV3(in, source, f.rangeOK, f.clientManagedRange, f.dv8BaseOK,
+		if in.DeclaredFactsOnly && declaredHDRTerminalV3(in, source, f.rangeOK, f.clientManagedRange, f.dvBase != nil,
 			f.stripProgressive || f.stripHLS, f.serverDV81, f.clientDV81, f.clientHDR10) {
 			return refusalV3(hdrTranscodeUnsupportedTerminalV3(resolveToneMapRecipeV3(in, source, nil)))
 		}
@@ -239,7 +239,9 @@ func (p *candidatePlannerV3) remuxAudioFacts() {
 	a := &f.remuxAudio
 	a.progressiveChannelLimited = !f.noAudioTrack && deliveryExceedsMaxChannelsV3(request, DeliveryClassProgressiveV3, source.AudioCodec, source.AudioChannels)
 	a.hlsChannelLimited = !f.noAudioTrack && deliveryExceedsMaxChannelsV3(request, DeliveryClassHLSV3, source.AudioCodec, source.AudioChannels)
-	progressiveCodecOK := f.noAudioTrack || deliverySupportsAudioClaimV3(request, DeliveryClassProgressiveV3, source.AudioCodec, f.audioClaims, f.audioOK)
+	progressiveDecodes := deliverySupportsAudioClaimV3(request, DeliveryClassProgressiveV3, source.AudioCodec, f.audioClaims, f.audioOK)
+	progressiveFitsMP4 := progressiveCopyFitsMP4V3(source.AudioCodec)
+	progressiveCodecOK := f.noAudioTrack || progressiveFitsMP4 && progressiveDecodes
 	hlsCodecOK := f.noAudioTrack || hlsNativeAudioCodecV3(source.AudioCodec) &&
 		deliverySupportsAudioClaimV3(request, DeliveryClassHLSV3, source.AudioCodec, f.audioClaims, f.audioOK)
 	// Matroska AAC timestamps break Firefox once copied into MP4, so both
@@ -247,6 +249,10 @@ func (p *candidatePlannerV3) remuxAudioFacts() {
 	a.firefoxAAC, _ = firefoxMatroskaAACTimingQuirkV3(source, request)
 	a.progressiveCodecConverts = !progressiveCodecOK || a.firefoxAAC != nil
 	a.progressiveConverts = a.progressiveCodecConverts || a.progressiveChannelLimited
+	// A codec the client decodes but MP4 cannot carry keeps its surround, as
+	// many channels as a ceiling allows.
+	a.progressiveAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassProgressiveV3, source.AudioChannels,
+		a.progressiveChannelLimited || progressiveDecodes && !progressiveFitsMP4)
 	a.hlsCodecConverts = !hlsCodecOK || a.firefoxAAC != nil
 	a.hlsTranscode = a.hlsCodecConverts || a.hlsChannelLimited
 	a.hlsQuirk, _ = hlsEAC3AudioCorrectionV3(source, request)
@@ -295,8 +301,10 @@ func (p *candidatePlannerV3) videoCandidates() []candidateV3 {
 		original(candidateClientDV81V3, dv7 && f.clientDV81)
 		original(candidateClientHDR10V3, dv7 && f.clientHDR10)
 		original(candidateCopyV3, !dv7 && f.rangeOK)
-		original(candidateDV8BaseLayerV3, !dv7 && f.dv8BaseOK)
-		original(candidateClientManagedV3, f.clientManagedRange && (dv7 || !f.rangeOK && !f.dv8BaseOK))
+		original(candidateDVBaseLayerV3, !dv7 && f.dvBase != nil)
+		// Even a native output can require client presentation when the
+		// original delivery does not accept that range.
+		original(candidateClientManagedV3, f.clientManagedRange && f.dvBase == nil)
 	}
 	if f.remuxActive {
 		strip := f.stripProgressive || f.stripHLS

@@ -1,12 +1,10 @@
 package abs
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -53,7 +51,7 @@ func (h *Handler) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	for _, lib := range libs {
 		out = append(out, audiobookLibraryMap(lib))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"libraries": out})
+	writeJSONTagged(w, r, map[string]any{"libraries": out})
 }
 
 // handleLibraryDetail — GET /abs/api/libraries/{libraryId}
@@ -69,7 +67,7 @@ func (h *Handler) handleLibraryDetail(w http.ResponseWriter, r *http.Request) {
 	// library }. Returning the wrapped shape unconditionally breaks clients
 	// that read library fields off the top level.
 	if !includeHas(r.URL.Query().Get("include"), "filterdata") {
-		writeJSON(w, http.StatusOK, library)
+		writeJSONTagged(w, r, library)
 		return
 	}
 	// numUserPlaylists drives the bottom-nav "Playlists" tab visibility on the
@@ -99,48 +97,6 @@ func (h *Handler) countUserPlaylists(r *http.Request) int {
 		return 0
 	}
 	return len(rows)
-}
-
-// buildFilterData populates the filter sheet payload from the same store
-// queries /libraries/{id}/authors and /libraries/{id}/series use. Caps at
-// 5000 per kind to keep the response bounded; libraries larger than that
-// will paginate via the dedicated /authors and /series endpoints.
-//
-// Narrators / genres / publishers / languages / tags are left as empty
-// arrays for now — Phase 1 will populate them once the catalog has the
-// aggregations indexed. iOS tolerates empty filter dropdowns gracefully.
-//
-// The two fetch/convert blocks deliberately stay un-abstracted: they target
-// different store methods (ListLibraryAuthors / ListLibrarySeries) and
-// produce different output types (AuthorObj / SeriesObj). A generic helper
-// would need closures at each call site that are longer than the inlined
-// code; the structural parallelism is the cheapest form here.
-func (h *Handler) buildFilterData(ctx context.Context, lib AudiobookLibrary, access catalog.AccessFilter) map[string]any {
-	const fetchCap = 5000
-
-	authorObjs := []AuthorObj{}
-	if rows, _, err := h.deps.MediaStore.ListLibraryAuthors(ctx, lib.ID, fetchCap, 0, "name", false, access); err == nil {
-		for _, a := range rows {
-			authorObjs = append(authorObjs, AuthorObj{ID: a.ID, Name: a.Name})
-		}
-	}
-
-	seriesObjs := []SeriesObj{}
-	if rows, _, err := h.deps.MediaStore.ListLibrarySeries(ctx, lib.ID, fetchCap, 0, access); err == nil {
-		for _, s := range rows {
-			seriesObjs = append(seriesObjs, SeriesObj{ID: s.ID, Name: s.Name})
-		}
-	}
-
-	return map[string]any{
-		"authors":    authorObjs,
-		"series":     seriesObjs,
-		"narrators":  []string{},
-		"genres":     []string{},
-		"publishers": []string{},
-		"languages":  []string{},
-		"tags":       []string{},
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -239,12 +195,25 @@ func (h *Handler) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 		results = pageSlice
 	}
 
-	writeJSON(w, http.StatusOK, pagedEnvelope(results, total, limit, page, sortBy, sortDesc, filterBy, minified, include))
+	writeSortedJSON(w, r, sortBy, pagedEnvelope(results, total, limit, page, sortBy, sortDesc, filterBy, minified, include))
 }
 
 // ---------------------------------------------------------------------------
 // Cover and stub endpoints for authors / series / search / personalized
 // ---------------------------------------------------------------------------
+
+// mountPublicAssetRoutes registers the unauthenticated image routes under
+// prefix: a book's cover, an author's photo, and a shared book's cover.
+func (h *Handler) mountPublicAssetRoutes(r chi.Router, prefix string) {
+	r.Get(prefix+"/items/{id}/cover", h.handleItemCover)
+	r.Get(prefix+"/authors/{id}/image", h.handleAuthorImage)
+	r.Get(prefix+"/public/share/{slug}", h.handlePublicShare)
+	r.Get(prefix+"/public/share/{slug}/track/{index}", h.handlePublicShareTrack)
+	r.Head(prefix+"/public/share/{slug}/track/{index}", h.handlePublicShareTrack)
+	r.Get(prefix+"/public/share/{slug}/download", h.handlePublicShareDownload)
+	r.Patch(prefix+"/public/share/{slug}/progress", h.handlePublicShareProgress)
+	r.Get(prefix+"/public/share/{slug}/cover", h.handlePublicShareCover)
+}
 
 // handleItemCover — GET /abs/api/items/{id}/cover (unauthenticated)
 //
@@ -256,6 +225,13 @@ func (h *Handler) handleItemCover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
+	h.serveAudiobookCover(w, r, contentID)
+}
+
+// serveAudiobookCover redirects to the cover of one audiobook, or answers 404
+// when it has none. The image routes are unauthenticated; a share's cover
+// reaches the same book through its share link.
+func (h *Handler) serveAudiobookCover(w http.ResponseWriter, r *http.Request, contentID string) {
 	// Reads only the poster column: this route runs once per cover on every
 	// bookshelf page.
 	target, err := h.deps.MediaStore.AudiobookPosterPath(r.Context(), contentID)
@@ -566,6 +542,11 @@ func (h *Handler) handlePersonalized(w http.ResponseWriter, r *http.Request) {
 		shelves[0]["total"] = len(items)
 	}
 
+	if items, total, err := h.deps.MediaStore.ListContinueSeries(r.Context(), lib.ID, a.UserID, a.ProfileID, shelfLimit, access); err == nil && len(items) > 0 {
+		shelves[1]["entities"] = minifiedSlice(items, lib, baseURL)
+		shelves[1]["total"] = total
+	}
+
 	if items, err := h.deps.MediaStore.ListRecentlyAdded(r.Context(), lib.ID, shelfLimit, access); err == nil && len(items) > 0 {
 		shelves[2]["entities"] = minifiedSlice(items, lib, baseURL)
 		shelves[2]["total"] = len(items)
@@ -709,13 +690,13 @@ func siloItemToLibraryItem(item *models.MediaItem, lib AudiobookLibrary, baseURL
 			Metadata:      meta,
 			Duration:      duration,
 			CoverPath:     coverPath,
-			AudioFiles:    []AudioTrack{},
+			AudioFiles:    []AudioFile{},
 			Tracks:        []AudioTrack{},
 			Chapters:      []ChapterABS{},
 			NumTracks:     0, // populated by item-detail handler
 			Tags:          []string{},
 		},
-		LibraryFiles: []map[string]any{}, // populated by item-detail handler
+		LibraryFiles: []LibraryFile{}, // populated by item-detail handler
 		LastScan:     addedAtMs,
 		ScanVersion:  ServerVersion,
 		AddedAt:      addedAtMs,
@@ -842,127 +823,63 @@ func audiobookDurationSeconds(item *models.MediaItem) float64 {
 func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFile, lib AudiobookLibrary, baseURL string) LibraryItem {
 	base := siloItemToLibraryItem(item, lib, baseURL)
 
-	tracks := siloFilesToAudioTracks(item.ContentID, files, baseURL, "")
+	now := time.Now().UTC()
+	year := ""
+	if item.Year > 0 {
+		year = strconv.Itoa(item.Year)
+	}
+	root := itemRootPath(files)
+	// ABS reads the item's path and timestamps from its root: the book
+	// folder, or the file of a loose single-file book.
+	setItemRoot(&base, root)
+	audioFiles := buildAudioFiles(item.ContentID, root, files, item.Title, year, now)
+	tracks := buildTracks(item.ContentID, baseURL, audioFiles)
 
 	// media.duration is the summed track duration (real ABS: sum of audio file
 	// durations), NOT the item's Runtime — Runtime is often stale/mis-scanned
 	// (e.g. 222s for a 3.7h book), which desyncs the player's scrubber. Fall
 	// back to Runtime only when there are no tracks to sum.
 	totalDuration := float64(0)
-	for _, t := range tracks {
-		totalDuration += t.Duration
+	for _, af := range audioFiles {
+		totalDuration += af.Duration
 	}
 	if totalDuration == 0 {
 		totalDuration = base.Media.Duration
 	}
 
-	chapters := buildSiloChapters(files)
+	chapters := buildChapters(item.Title, audioFiles)
 
-	// libraryFiles + summed size mirror real ABS toOldJSONExpanded. Each entry
-	// is the real-ABS library file shape (ino + file metadata + fileType).
-	nowMs := time.Now().UnixMilli()
-	libraryFiles := make([]map[string]any, 0, len(tracks))
-	var totalSize int64
-	for _, t := range tracks {
-		if t.Metadata != nil {
-			totalSize += t.Metadata.Size
-		}
-		libraryFiles = append(libraryFiles, map[string]any{
-			"ino":             t.Ino,
-			"metadata":        t.Metadata,
-			"isSupplementary": false,
-			"addedAt":         nowMs,
-			"updatedAt":       nowMs,
-			"fileType":        "audio",
-		})
+	// libraryFiles + summed size mirror real ABS toOldJSONExpanded: the book's
+	// audio files plus the sidecars in its folder (cover, ebook, metadata).
+	var listing []folderEntry
+	var err error
+	if listing, err = listBookFolder(root, files); err != nil {
+		slog.Debug("abs item detail: book folder not readable", "component", "audiobooks", "item", item.ContentID, "err", err)
+	}
+	libraryFiles := buildLibraryFiles(root, audioFiles, listing, base.AddedAt)
+	base.Media.EbookFile = ebookFileFor(listing, base.AddedAt)
+	var mediaSize, totalSize int64
+	for _, af := range audioFiles {
+		mediaSize += af.Metadata.Size
+	}
+	for _, lf := range libraryFiles {
+		totalSize += lf.Metadata.Size
 	}
 
-	base.Media.AudioFiles = tracks
+	base.Media.AudioFiles = audioFiles
 	base.Media.Tracks = tracks
 	base.Media.Chapters = chapters
 	base.Media.NumTracks = len(tracks)
+	base.Media.NumAudioFiles = len(audioFiles)
+	base.Media.NumChapters = len(chapters)
 	base.Media.Duration = totalDuration
-	base.Media.Size = totalSize
+	base.Media.Size = mediaSize
 	base.NumTracks = len(tracks)
+	base.NumFiles = len(libraryFiles)
+	base.IsMissing = len(files) == 0
 	base.LibraryFiles = libraryFiles
 	base.Size = totalSize
 	return base
-}
-
-// siloFilesToAudioTracks converts silo MediaFile rows into ABS AudioTrack
-// entries for the item-detail response. token may be empty (item-detail
-// doesn't embed auth tokens; the ABS client initiates playback via /play).
-func siloFilesToAudioTracks(contentID string, files []*models.MediaFile, baseURL, token string) []AudioTrack {
-	tracks := make([]AudioTrack, 0, len(files))
-	startOffset := float64(0)
-	nowMs := time.Now().UnixMilli()
-
-	for i, f := range files {
-		ino := trackInoFor(contentID, i)
-		ext := strings.ToLower(filepath.Ext(f.FilePath))
-		format := strings.TrimPrefix(ext, ".")
-		mimeType := audioContentType(ext)
-		if mimeType == "" {
-			mimeType = "audio/mpeg"
-		}
-		filename := filepath.Base(f.FilePath)
-		wireIndex := i + 1
-
-		contentURL := baseURL + "/abs/api/items/" + contentID + "/file/" + ino
-		if token != "" {
-			contentURL += "?token=" + token
-		}
-
-		duration := float64(f.Duration)
-		bitRate := f.Bitrate * 1000
-		if bitRate == 0 {
-			bitRate = 128000
-		}
-		channels := f.AudioChannels
-		if channels == 0 {
-			channels = 2
-		}
-		channelLayout := "stereo"
-		if channels > 2 {
-			channelLayout = "surround"
-		}
-
-		tracks = append(tracks, AudioTrack{
-			Index: wireIndex,
-			Ino:   ino,
-			Metadata: &AudioTrackMetadata{
-				Filename:    filename,
-				Ext:         ext,
-				Path:        f.FilePath,
-				RelPath:     filename,
-				Size:        f.FileSize,
-				MtimeMs:     nowMs,
-				CtimeMs:     nowMs,
-				BirthtimeMs: nowMs,
-			},
-			AddedAt:          nowMs,
-			UpdatedAt:        nowMs,
-			ManuallyVerified: false,
-			Exclude:          false,
-			Format:           format,
-			Duration:         duration,
-			BitRate:          bitRate,
-			Language:         nil,
-			Codec:            f.CodecAudio,
-			TimeBase:         "1/14112000",
-			Channels:         channels,
-			ChannelLayout:    channelLayout,
-			Chapters:         []ChapterABS{},
-			EmbeddedCoverArt: nil,
-			MetaTags:         map[string]string{},
-			MimeType:         mimeType,
-			Title:            filename,
-			StartOffset:      startOffset,
-			ContentURL:       contentURL,
-		})
-		startOffset += duration
-	}
-	return tracks
 }
 
 // slugify produces a stable ID-from-name, identical to the plugin's translate.go

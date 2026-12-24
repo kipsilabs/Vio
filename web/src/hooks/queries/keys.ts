@@ -55,6 +55,8 @@ export const itemKeys = {
     ["items", "watchDetail", id, libraryId ?? "default"] as const,
   watchTrickplay: (id: string, fileId: number) => ["items", "watchTrickplay", id, fileId] as const,
   markers: (id: string) => ["items", "markers", id] as const,
+  // Under the item's key, so a media refresh narrows it by item like markers().
+  fileMarkers: (id: string, fileId: string) => ["items", "markers", id, "file", fileId] as const,
   browse: (params: BrowseParams) => ["items", "browse", params] as const,
   infiniteBrowse: (params: InfiniteBrowseParams) => ["items", "infiniteBrowse", params] as const,
   filters: () => ["items", "filters"] as const,
@@ -113,7 +115,6 @@ export const catalogKeys = {
 export const favoriteKeys = {
   all: ["favorites"] as const,
   list: () => ["favorites", "list"] as const,
-  exists: () => ["favorites", "exists"] as const,
   check: (itemId: string) => ["favorites", "check", itemId] as const,
 };
 
@@ -147,6 +148,11 @@ export const collectionKeys = {
   items: (collectionId: string) => ["collections", "items", collectionId] as const,
   /** The list, each own manual collection marked with whether it holds the title. */
   containing: (contentId: string) => ["collections", "containing", contentId] as const,
+  /** Every title page's collections row. */
+  onTitles: () => ["collections", "on-title"] as const,
+  /** The collections row on one title's page. */
+  onTitle: (contentId: string, libraryId: number | undefined) =>
+    ["collections", "on-title", contentId, libraryId ?? ""] as const,
   preview: (scope: "user" | "admin", fingerprint: string) =>
     ["collections", "preview", scope, fingerprint] as const,
   templates: () => ["collections", "templates"] as const,

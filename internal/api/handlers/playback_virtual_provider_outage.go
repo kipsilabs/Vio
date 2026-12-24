@@ -164,10 +164,11 @@ func virtualCandidateTrustedForOutageRetry(row *models.MediaFile, window time.Du
 }
 
 // virtualPendingHoldCap bounds one wait for an in-flight AltMount import
-// (SABnzbd queue, not history). It matches the observed 1–10s fetch window:
-// long enough for a progressing download to flip to completed, short enough
-// that a stuck slot cannot pin playback.
-const virtualPendingHoldCap = 10 * time.Second
+// (SABnzbd queue, not history). Observed imports complete in 1–15s; holding one
+// release through that window is what lets a plain Play hook the release it
+// just queued instead of rotating to another release and queueing again. Short
+// enough that a stuck slot cannot pin playback past the start phase.
+const virtualPendingHoldCap = 20 * time.Second
 
 // virtualPendingHoldReserve is the room the hold leaves for the retry
 // resolve after the pause: one probe-class attempt plus scheduling margin.
@@ -400,6 +401,8 @@ func virtualStartUnresolvedTerminalV3(resolveErr error) playback.DecisionRespons
 		// that version: a fresh start can resolve it again, and the viewer is
 		// never told a different file's fate.
 		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The selected version could not be prepared from its own release. Try again, or choose another version.", true)
+	case errors.Is(resolveErr, virtuallibrary.ErrProviderPending):
+		return playback.NewTerminalResponseV3(virtualSourceUnavailableReasonV3, "The release is still being fetched by the provider.", true)
 	case errors.Is(resolveErr, resolver.ErrProviderUnavailable), errors.Is(resolveErr, context.DeadlineExceeded):
 		// A listing that never answered — the provider request failed/5xx, the
 		// client's wait expired, or the listing stage ran out of budget — is

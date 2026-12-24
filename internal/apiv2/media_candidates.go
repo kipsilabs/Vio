@@ -399,14 +399,11 @@ func (reg *Registry) warmWatchDetailVirtualVersions(ctx context.Context, detail 
 // it never writes a failure verdict, never stamps failed_at, and never fails
 // the detail request.
 //
-// Only the one version the read will actually play is probed: the viewer's
-// selection when the read names one, otherwise the default row (see
-// handlers.VirtualDetailProbeFileID). Every other listed version is still
-// being evaluated, so it stays on the listing's declared metadata; probing
-// each one opened the provider's mutating play endpoint once per version for
-// rows the page never played. Discovery already probes the same target row,
-// and the production prober's single-flight cache makes those two schedules
-// one provider call.
+// A detail read only warms the listing cache: it never schedules a probe,
+// because probing opens the provider's mutating play endpoint and queues the
+// release. Opening a detail page is not a Play, even when the client names the
+// default row; the first Play probes the release the viewer actually chose,
+// and an explicit version inventory check can preprobe one chosen row.
 func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemType string, versions []catalogpkg.FileVersion, filter catalogpkg.AccessFilter) {
 	if reg == nil || reg.deps.VirtualSelectionWarm == nil {
 		return
@@ -415,8 +412,12 @@ func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemTyp
 		return
 	}
 	scheduler := reg.deps.VirtualSelectionWarm
-	probeFileID := handlers.VirtualDetailProbeFileID(versions, filter.SelectedFileID)
-	targetInWarmWindow := false
+	// A detail read is not a Play: the client sends ?file_id= for the row it
+	// resolved to open the page, and that id can differ from the row the Play
+	// press later selects. This hook therefore only warms the provider listing;
+	// it never schedules a probe. Probing on page open queued one release before
+	// Play, then Play queued its chosen release too (and AltMount's own fallback
+	// queued the next releases when that probe failed).
 	warmed := 0
 	for _, version := range versions {
 		if warmed >= maxDetailVirtualWarmVersions {
@@ -432,33 +433,10 @@ func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemTyp
 		// read resolves to the same two rows instead of drifting to the next
 		// pair once the first pair is memoized.
 		warmed++
-		// The probe memo is separate from the warm memo: a row that an earlier
-		// read only warmed as a sibling is still owed its inventory probe when
-		// the viewer selects it inside the same window.
-		if version.FileID == probeFileID {
-			targetInWarmWindow = true
-			if version.ProbedAt == nil && reg.rememberDetailVirtualProbe(contentID, version.FileID) {
-				scheduler.ScheduleSelectedFileProbe(contentID, version.FileID, filter)
-			}
-		}
 		// A probed row still needs the warm because probe evidence says nothing
 		// about whether the provider has fetched the bytes.
 		if reg.rememberDetailVirtualWarm(contentID, version.FileID) {
 			scheduler.ScheduleSelectedFileWarm(contentID, version.FileID, filter)
-		}
-	}
-	// A selection can point at a row beyond the listing-warm cap. The probe is
-	// still owed to the row the viewer will play, but the other rows stay on
-	// declared metadata and are not warmed a third time.
-	if !targetInWarmWindow && probeFileID > 0 {
-		for _, version := range versions {
-			if version.FileID != probeFileID || version.ProbedAt != nil {
-				continue
-			}
-			if reg.rememberDetailVirtualProbe(contentID, probeFileID) {
-				scheduler.ScheduleSelectedFileProbe(contentID, probeFileID, filter)
-			}
-			break
 		}
 	}
 }
@@ -477,14 +455,6 @@ func isVirtualVersion(version catalogpkg.FileVersion) bool {
 // state with no shared admission; it only suppresses duplicate scheduling.
 func (reg *Registry) rememberDetailVirtualWarm(contentID string, fileID int) bool {
 	return reg.rememberDetailVirtualSchedule("warm", contentID, fileID)
-}
-
-// rememberDetailVirtualProbe records a scheduled inventory probe. Probes and
-// warm-ups keep separate namespaces because the read's target can change: a row
-// that only got a warm-up as a sibling must still be probed when the viewer
-// selects it before the warm memo expires.
-func (reg *Registry) rememberDetailVirtualProbe(contentID string, fileID int) bool {
-	return reg.rememberDetailVirtualSchedule("probe", contentID, fileID)
 }
 
 func (reg *Registry) rememberDetailVirtualSchedule(kind, contentID string, fileID int) bool {

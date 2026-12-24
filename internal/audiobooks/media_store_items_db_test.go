@@ -18,8 +18,8 @@ import (
 )
 
 // absItemsFixture is four audiobooks in one library: alpha and bravo in one
-// series spelled two ways, one author on delta, and progress for profiles "a"
-// and "b" on one account.
+// series spelled two ways, one author on delta, one narrator on alpha and
+// bravo, and progress for profiles "a" and "b" on one account.
 type absItemsFixture struct {
 	store                        *ABSMediaStore
 	folderID                     int
@@ -27,6 +27,7 @@ type absItemsFixture struct {
 	alpha, bravo, charlie, delta string
 	series                       string
 	authorID                     int64
+	narratorID                   int64
 	suffix                       int64
 	now                          time.Time
 }
@@ -51,6 +52,7 @@ func seedABSItemsFixture(t *testing.T) absItemsFixture {
 	books := []string{alpha, bravo, charlie, delta}
 	series := fmt.Sprintf("Zq Saga %d", suffix)
 	authorID := suffix % 1_000_000_000_000
+	narratorID := authorID + 500_000_000_000
 
 	var folderID, userID int
 	if err := pool.QueryRow(ctx, `INSERT INTO media_folders (type, name, enabled) VALUES ('audiobooks', $1, true) RETURNING id`, name).Scan(&folderID); err != nil {
@@ -62,7 +64,7 @@ func seedABSItemsFixture(t *testing.T) absItemsFixture {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		_, _ = pool.Exec(ctx, `DELETE FROM media_items WHERE content_id = ANY($1)`, books)
-		_, _ = pool.Exec(ctx, `DELETE FROM people WHERE id = $1`, authorID)
+		_, _ = pool.Exec(ctx, `DELETE FROM people WHERE id = ANY($1)`, []int64{authorID, narratorID})
 		_, _ = pool.Exec(ctx, `DELETE FROM media_folders WHERE id = $1`, folderID)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	})
@@ -82,6 +84,8 @@ func seedABSItemsFixture(t *testing.T) absItemsFixture {
 			SELECT b, $2, $3::timestamptz - (ord * interval '1 hour') FROM unnest($1::text[]) WITH ORDINALITY AS t(b, ord)`, []any{books, folderID, now}},
 		{`INSERT INTO people (id, name) VALUES ($1, $2)`, []any{authorID, fmt.Sprintf("Quillon Vexbury %d", suffix)}},
 		{`INSERT INTO item_people (id, content_id, person_id, kind) VALUES ($1, $2, $1, 7)`, []any{authorID, delta}},
+		{`INSERT INTO people (id, name) VALUES ($1, $2)`, []any{narratorID, fmt.Sprintf("Ottoline Quill %d", suffix)}},
+		{`INSERT INTO item_people (id, content_id, person_id, kind) VALUES ($1, $2, $3, 8), ($1 + 1, $4, $3, 8)`, []any{narratorID, alpha, narratorID, bravo}},
 		// One series spelled two ways.
 		{`INSERT INTO audiobook_series (content_id, series_name, series_index) VALUES ($1, $3, 2), ($2, lower($3), 1)`, []any{alpha, bravo, series}},
 		// Profile "a" is listening to alpha and finished bravo; profile "b"
@@ -98,7 +102,8 @@ func seedABSItemsFixture(t *testing.T) absItemsFixture {
 
 	return absItemsFixture{
 		store: &ABSMediaStore{Items: catalog.NewItemRepository(pool), Pool: pool}, folderID: folderID, uid: strconv.Itoa(userID),
-		alpha: alpha, bravo: bravo, charlie: charlie, delta: delta, series: series, authorID: authorID, suffix: suffix, now: now,
+		alpha: alpha, bravo: bravo, charlie: charlie, delta: delta, series: series,
+		authorID: authorID, narratorID: narratorID, suffix: suffix, now: now,
 	}
 }
 

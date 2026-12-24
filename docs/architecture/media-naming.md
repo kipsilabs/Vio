@@ -69,7 +69,9 @@ folder (`Show/Extras/Show S00E01.mkv` is a special). Anywhere else (`other/`,
 `Trailers/1080p/`, `Season 01/Extras/`, `Extras/Behind The Scenes/`) it is part of an extra's
 name, so a deleted scene numbered `S01E05` never becomes a second version of the real episode.
 An extra binds to its owner's item and never founds a series; while the owner has no item yet
-(a show's first scan), the scan defers it to the next one.
+(a show's first scan), the scan defers it and library ingest retries deferred extras after
+matching in the same scan, so a movie's extra attaches on its first scan. An owner that stays
+ambiguous waits for a later scan.
 
 `deriveSeriesRoot` puts a `Specials/` or `Extras/` folder inside a season folder (`Season 01`,
 `S01`, or a bare `Season` folder) with that season's show. A bare number or a
@@ -207,6 +209,9 @@ override typed as a series (or untyped). Tests: `TestStaleFlatSeriesQueueDoesNot
       unmatched. When another writer matched or removed the item first, the queue row records
       an error and the retry reads the item as it now is.
   - A file identity override beats a root override.
+  - A file an admin split off to another title still has its old title's tags in its path. The
+    group stores them only if they anchor the group the file moved to
+    (`naming.CorrectedProviderIDs`). Test: `TestScanIgnoresTagsAFileWasCorrectedAwayFromDB`.
   - A location that identity overrides split across groups is not flagged ambiguous
     (`aggregateLocationState`).
 - Saving an override does not start a scan; the scanner applies it on the next one, and later

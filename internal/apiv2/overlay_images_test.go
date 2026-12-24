@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/overlays"
 )
 
@@ -154,7 +155,7 @@ func TestOverlayImageServe(t *testing.T) {
 	path := Prefix + "/overlay-images/" + testOverlayRef
 	got := do(t, h, http.MethodGet, path, "", nil)
 	if got.Code != http.StatusOK || got.Body.String() != "RIFF....WEBP" || got.Header().Get("Content-Type") != "image/webp" ||
-		got.Header().Get("ETag") != `"`+testOverlayRef+`"` || got.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		got.Header().Get("ETag") != `"`+testOverlayRef+`"` || got.Header().Get("Cache-Control") != artworkkey.CacheMonth ||
 		got.Header().Get("Content-Security-Policy") != overlayImageContentSecurityPolicy || got.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatal(got.Code, got.Header(), got.Body.String())
 	}

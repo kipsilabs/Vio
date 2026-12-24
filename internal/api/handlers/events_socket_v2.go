@@ -22,6 +22,7 @@ import (
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/gorilla/websocket"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const eventsSchemeHTTP = "http"
@@ -176,6 +177,14 @@ func (h *EventsSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Events.serveWebSocket(w, r.WithContext(ctx), claims, identity.ProfileID, websocket.Upgrader{Subprotocols: []string{EventsSocketProtocol}, CheckOrigin: h.validOrigin, EnableCompression: true}, accessChanged)
 }
 
+// socketCheckContext detaches the socket upgrade request's span before a
+// repeated authority check, so each check's dependency spans start their own
+// traces instead of growing the upgrade trace for the socket's lifetime. The
+// request's deadlines, cancellation and values remain in effect.
+func socketCheckContext(ctx context.Context) context.Context {
+	return trace.ContextWithSpanContext(ctx, trace.SpanContext{})
+}
+
 // awaitAuthorityLoss re-validates the connection's identity every check
 // interval and returns the first validation error, or nil once ctx ends.
 func (h *EventsSocketV2) awaitAuthorityLoss(ctx context.Context, identity evt.SocketIdentity) error {
@@ -190,7 +199,7 @@ func (h *EventsSocketV2) awaitAuthorityLoss(ctx context.Context, identity evt.So
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 			_, _, err := h.Validate(checkCtx, identity)
 			stop()
 			if err != nil {
@@ -338,7 +347,7 @@ func newAPIKeySocketValidator(keys SocketAPIKeys, users access.UserRepository, a
 		return nil
 	}
 	return func(ctx context.Context, identity evt.SocketIdentity) (context.Context, *auth.Claims, error) {
-		checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 		defer stop()
 		if identity.APIKeyID <= 0 || identity.SessionID != "" || identity.ProfileID != "" || !identity.AccessExpiresAt.After(time.Now()) {
 			return ctx, nil, evt.ErrSocketTicket
@@ -394,7 +403,7 @@ func newSocketAuthorityValidator(sessions eventsSessionValidator, users access.U
 		return nil
 	}
 	return func(ctx context.Context, identity evt.SocketIdentity) (context.Context, *auth.Claims, error) {
-		checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 		defer stop()
 		if identity.SessionID == "" || identity.APIKeyID != 0 || !identity.AccessExpiresAt.After(time.Now()) {
 			return ctx, nil, evt.ErrSocketTicket

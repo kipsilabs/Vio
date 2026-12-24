@@ -11,6 +11,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/notifications"
 )
 
 func TestQueueClaimSizeNeverExceedsAvailableWorkers(t *testing.T) {
@@ -57,6 +58,10 @@ type fakeSeriesQueueRepo struct {
 	scopedClaimCalls int
 	claimErr         error
 	releasedLeases   []string
+	flushCalls       int
+	flushCount       int
+	flushFolderID    int
+	flushPath        string
 }
 
 func newFakeSeriesQueueRepo(jobs ...models.SeriesRootMatchJob) *fakeSeriesQueueRepo {
@@ -99,6 +104,12 @@ func (r *fakeSeriesQueueRepo) ClaimByFolderAndPathPrefix(_ context.Context, fold
 		}
 	}
 	return out, nil
+}
+
+func (r *fakeSeriesQueueRepo) FlushQuietWindow(_ context.Context, folderID int, pathPrefix string) (int, error) {
+	r.flushCalls++
+	r.flushFolderID, r.flushPath = folderID, pathPrefix
+	return r.flushCount, nil
 }
 
 func (r *fakeSeriesQueueRepo) claim(limit int, _ time.Time) ([]models.SeriesRootMatchJob, error) {
@@ -239,6 +250,10 @@ func (r *fakeMovieQueueRepo) claim(limit int, folderID int, pathPrefix string, a
 	return out, nil
 }
 
+func (r *fakeMovieQueueRepo) Discard(ctx context.Context, id int, token string) error {
+	return r.Delete(ctx, id, token)
+}
+
 func (r *fakeMovieQueueRepo) Delete(_ context.Context, mediaFileID int, _ string) error {
 	r.deleted[mediaFileID] = struct{}{}
 	filtered := r.files[:0]
@@ -369,6 +384,37 @@ func TestWorkerProcessFile_SkipsDisabledLibrary(t *testing.T) {
 	if cid := h.fileRepo.contentIDs[file.ID]; cid != "" {
 		t.Fatalf("expected file to remain unmatched, got content_id %q", cid)
 	}
+}
+
+type failingMovieCompletion struct{ *fakeMovieQueueRepo }
+
+func (failingMovieCompletion) Delete(context.Context, int, string) error {
+	return errors.New("queue unavailable")
+}
+
+func TestQueuedMatchPublishesDespiteCompletionFailure(t *testing.T) {
+	h := newTestHarness()
+	setWorkerFolder(h, "movies")
+	file := &models.MediaFile{ID: 1, MediaFolderID: 10, FilePath: "/media/movies/Inception (2010)/Inception.mkv"}
+	h.service.hooks.process = func(context.Context, ProcessRequest) (*ProcessResult, error) {
+		return &ProcessResult{Updated: true, ContentID: "matched"}, nil
+	}
+	worker := NewMatchWorker(h.service, h.fileRepo, 1, 1, 0)
+	worker.SetMovieFileClaimer(failingMovieCompletion{newFakeMovieQueueRepo(file)})
+	hub := notifications.NewHub("test", nil)
+	worker.SetRealtimeHub(hub)
+	events, stop := hub.Subscribe()
+	n, err := worker.ProcessBatch(t.Context())
+	stop()
+	if err != nil || n != 0 {
+		t.Fatalf("failed completion: %d, %v", n, err)
+	}
+	for event := range events {
+		if event.Type == notifications.TypeCatalogItemChanged && event.ContentID == "matched" {
+			return
+		}
+	}
+	t.Fatal("missing change event for committed match")
 }
 
 func TestWorkerProcessAllByFolderAndPathPrefix_MovieQueueFailureDoesNotStopLaterClaims(t *testing.T) {
@@ -749,5 +795,24 @@ func TestWorkerProcessAllByFolderAndPathPrefix_SeriesRootFailureKeepsQueueRow(t 
 				t.Fatalf("item.Status = %q, want unmatched", item.Status)
 			}
 		})
+	}
+}
+
+func TestFlushTVQuietWindowForwardsToTheSeriesQueue(t *testing.T) {
+	queue := newFakeSeriesQueueRepo(models.SeriesRootMatchJob{MediaFolderID: 7, ObservedRootPath: "/media/tv/Show"})
+	queue.flushCount = 0
+	worker := NewMatchWorker(nil, nil, 1, 10, time.Second)
+	worker.SetSeriesRootClaimer(queue, true)
+	if err := worker.FlushTVQuietWindow(context.Background(), 7, "/media/tv"); err != nil {
+		t.Fatalf("FlushTVQuietWindow: %v", err)
+	}
+	if queue.flushFolderID != 7 || queue.flushPath != "/media/tv" {
+		t.Fatalf("flushed folder=%d path=%q, want 7, /media/tv", queue.flushFolderID, queue.flushPath)
+	}
+	disabled := NewMatchWorker(nil, nil, 1, 10, time.Second)
+	disabled.SetSeriesRootClaimer(queue, false)
+	before := queue.flushCalls
+	if err := disabled.FlushTVQuietWindow(context.Background(), 7, "/media/tv"); err != nil || queue.flushCalls != before {
+		t.Fatalf("disabled flush = %v, calls %d want %d", err, queue.flushCalls, before)
 	}
 }

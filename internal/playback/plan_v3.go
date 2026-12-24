@@ -386,9 +386,6 @@ func packagedDeliveryAllowListV3(allow []string) []string {
 	return intersection
 }
 
-// planPlaybackOnceV3 chooses the route through the walk. The candidate remains
-// staged behind the shadow parity test until the track-change replan loop the
-// live matrix found on the candidate is fixed.
 // planPlaybackOnceV3 chooses the route through the candidate planner. The walk
 // is kept as planPlaybackWalkV3 for the shadow parity test.
 func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
@@ -539,7 +536,8 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 	}
 	rangeOK, videoClaims := outputRangeEligibleV3(source, input.Request)
 	clientManagedRange := clientManagesOriginalDynamicRangeV3(source, input.Request)
-	clientDV8BaseLayerOK, clientDV8BaseRange := clientDV8BaseLayerFallbackV3(source, input.Request)
+	dvBaseRoute, dvBaseRange := clientDVBaseLayerFallbackV3(source, input.Request)
+	clientDV8BaseLayerOK := dvBaseRoute != nil
 	originalRangeOK := rangeOK || clientManagedRange || clientDV8BaseLayerOK
 	audioOK, passthrough, audioClaims := audioEligibilityV3(source, input.Request)
 	originalAudioSelectionOK := audioSelectionUsesContainerDefaultV3(file, input.AudioTrackIndex) ||
@@ -837,21 +835,21 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 		switch {
 		case nativeDeliverable:
 		case clientDV8BaseLayerOK:
-			// Same bytes, ordinary HEVC decoder, base layer presented. The
-			// recipe names the range that actually reaches the output so the
+			// Same bytes, ordinary decoder, base layer presented. The recipe
+			// names the range that actually reaches the output so the
 			// per-delivery HDR gate below and the attempt key both see the
 			// base range, and the plan never claims Dolby Vision.
-			plan.DecisionReason = decisionReasonClientDV8BaseLayerV3
-			plan.EffectiveRecipe.DynamicRange = clientDV8BaseRange
+			plan.DecisionReason = dvBaseRoute.decisionReason
+			plan.EffectiveRecipe.DynamicRange = dvBaseRange
 			plan.Claims.Video = VideoClaimsV3{
-				HDR10:             clientDV8BaseRange == DynamicRangeHDR10V3,
-				HLG:               clientDV8BaseRange == DynamicRangeHLGV3,
+				HDR10:             dvBaseRange == DynamicRangeHDR10V3,
+				HLG:               dvBaseRange == DynamicRangeHLGV3,
 				DolbyVision:       false,
-				DolbyVisionReason: "base_layer_compatible_hevc",
+				DolbyVisionReason: dvBaseRoute.dvReason,
 			}
 			plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
 				Code:    "dolby_vision_base_layer_only",
-				Message: "This output does not carry Dolby Vision; the file plays unchanged through an HEVC decoder as its " + strings.ToUpper(clientDV8BaseRange) + " base layer and the Dolby Vision metadata is not presented.",
+				Message: "This output does not carry Dolby Vision; the file plays unchanged through an " + dvBaseRoute.decoder + " decoder as its " + strings.ToUpper(dvBaseRange) + " base layer and the Dolby Vision metadata is not presented.",
 			})
 		case clientManagedRange:
 			plan.DecisionReason = decisionReasonClientManagedDynamicRangeV3
@@ -877,7 +875,9 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 		// so the video stays a copy instead of falling through to a transcode.
 		progressiveChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, source.AudioChannels)
 		hlsChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, source.AudioChannels)
-		progressiveCodecAudioOK := noAudioTrack || deliverySupportsAudioClaimV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, audioClaims, audioOK)
+		progressiveDecodesAudio := deliverySupportsAudioClaimV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, audioClaims, audioOK)
+		progressiveFitsMP4 := progressiveCopyFitsMP4V3(source.AudioCodec)
+		progressiveCodecAudioOK := noAudioTrack || progressiveFitsMP4 && progressiveDecodesAudio
 		hlsCodecAudioOK := noAudioTrack || hlsNativeAudioCodecV3(source.AudioCodec) &&
 			deliverySupportsAudioClaimV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, audioClaims, audioOK)
 		// AAC frames in Matroska use a millisecond packet clock while each frame
@@ -982,7 +982,10 @@ func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolin
 			progressivePlan.DecisionReason = decisionReasonContainerNormalizationV3
 			progressiveAudioChannels := 0
 			if progressiveTranscodeAudio && progressiveAudioConvertOK {
-				progressiveAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassProgressiveV3, source.AudioChannels, progressiveChannelLimited)
+				// A codec the client decodes but MP4 cannot carry keeps its
+				// surround, as many channels as a ceiling allows.
+				progressiveAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassProgressiveV3, source.AudioChannels,
+					progressiveChannelLimited || progressiveDecodesAudio && !progressiveFitsMP4)
 				progressivePlan.EffectiveRecipe.AudioCodec = audioCodecAACV3
 				progressivePlan.EffectiveRecipe.AudioChannels = intPointerV3(progressiveAudioChannels)
 				progressivePlan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(progressiveAudioChannels)
@@ -1345,6 +1348,10 @@ const (
 	// HEVC decoder as its compatible base layer. The recipe's dynamic_range is
 	// that base range, not dolby_vision.
 	decisionReasonClientDV8BaseLayerV3 = "client_dv8_base_layer"
+
+	// decisionReasonClientDV10BaseLayerV3 is the same for a Profile 10 source
+	// that the client plays through an ordinary AV1 decoder.
+	decisionReasonClientDV10BaseLayerV3 = "client_dv10_base_layer"
 )
 
 // planAudioOnlyV3 plans sources without a video track (audiobooks, music).
@@ -3103,6 +3110,14 @@ func HLSCopyFitsMPEGTS(videoCodec, audioCodec string) bool {
 // into an HLS delivery. The allowlist follows the HLS authoring spec (AAC,
 // AC-3, E-AC-3, MP3); everything else — DTS, TrueHD, PCM, Opus — must be
 // converted even when the client can decode it in a progressive container.
+// progressiveCopyFitsMP4V3 reports whether a progressive remux, which always
+// writes MP4, can stream-copy an audio codec. FFmpeg's MP4 muxer refuses a
+// TrueHD copy as experimental (exit 88), so TrueHD is converted even when the
+// client decodes it.
+func progressiveCopyFitsMP4V3(codec string) bool {
+	return normalizeCodecV3(codec) != audioCodecTrueHD
+}
+
 func hlsNativeAudioCodecV3(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "aac", "ac3", "eac3", "mp3":

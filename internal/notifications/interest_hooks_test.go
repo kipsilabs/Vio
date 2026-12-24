@@ -67,20 +67,6 @@ func (s *rollupCapableStore) SeasonEpisodeWatchCounts(context.Context, string, [
 	return map[string]userstore.SeriesWatchCounts{}, nil
 }
 
-// completionCapableStore records both completion entry points so the decorator
-// test exercises the production capability assertion and argument forwarding.
-type completionCapableStore struct {
-	call func(context.Context, string, string, []string) (map[string]bool, error)
-}
-
-func (s completionCapableStore) SeriesCompletion(ctx context.Context, profileID string, ids []string) (map[string]bool, error) {
-	return s.call(ctx, "series", profileID, ids)
-}
-
-func (s completionCapableStore) SeasonCompletion(ctx context.Context, profileID string, ids []string) (map[string]bool, error) {
-	return s.call(ctx, "season", profileID, ids)
-}
-
 type atomicProgressObserver struct{ calls int }
 
 func (o *atomicProgressObserver) HandleWatchedCompleted(context.Context, int, string, []string) {

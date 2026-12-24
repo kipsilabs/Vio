@@ -226,6 +226,7 @@ vi.mock("hls.js", () => {
       static Events = {
         ERROR: "error",
         MANIFEST_PARSED: "manifestParsed",
+        MEDIA_ENDED: "mediaEnded",
         BUFFER_APPENDED: "bufferAppended",
         FRAG_LOADING: "fragLoading",
         FRAG_LOADED: "fragLoaded",
@@ -238,6 +239,7 @@ vi.mock("hls.js", () => {
         MANIFEST_LOAD_TIMEOUT: "manifestLoadTimeOut",
         MANIFEST_PARSING_ERROR: "manifestParsingError",
         FRAG_LOAD_ERROR: "fragLoadError",
+        BUFFER_SEEK_OVER_HOLE: "bufferSeekOverHole",
       };
       static isSupported = () => hlsJS.supported;
       static DefaultConfig = { loader: MockPlaylistLoader };
@@ -7914,6 +7916,47 @@ describe("VideoPlayer lost connection", () => {
     expect(hlsJS.startLoad).toHaveBeenCalledOnce();
   });
 
+  it("follows playback when hls.js skips a gap at the requested seek", async () => {
+    hlsJS.supported = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
+    const plan = fixturePlanV3({
+      timeline: { ...fixturePlanV3().timeline, timeline_offset_seconds: 100 },
+    });
+    const { container } = renderPlayer({ plan });
+    await waitFor(() => expect(hlsJS.latest).not.toBeNull());
+    const video = container.querySelector("video")!;
+    markReady(video);
+    const skipHole = (start: number, end: number, len: number, nextStart: number) => {
+      video.currentTime = nextStart + 0.1;
+      hlsJS.latest!.emit("error", {
+        type: "mediaError",
+        details: "bufferSeekOverHole",
+        fatal: false,
+        bufferInfo: { start, end, len, nextStart },
+      });
+      fireEvent.seeked(video);
+    };
+
+    act(() => controls.current!.onSeek(112));
+    act(() => skipHole(4, 4, 0, 6));
+    expect(controls.current!.currentTime).toBe(112);
+
+    act(() => skipHole(12, 12, 0, 14));
+    expect(controls.current!.currentTime).toBeCloseTo(114.1);
+
+    // The next seek lands just inside a buffered range. The gap skip
+    // and seeked event can both arrive before the next render.
+    act(() => {
+      controls.current!.onSeek(112.18);
+      skipHole(0, 12.2, 0.02, 14);
+    });
+    video.currentTime = 20;
+    fireFrameTimeUpdate(video);
+    expect(controls.current!.currentTime).toBe(120);
+    act(() => controls.current!.onSkip!.back());
+    expect(video.currentTime).toBe(10);
+  });
+
   it("loads the manifest again after a fatal manifest error, then reports the route failed", async () => {
     hlsJS.supported = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
@@ -8142,6 +8185,79 @@ describe("VideoPlayer when the server ended the session", () => {
     expect(toastInfo).toHaveBeenCalledWith("An administrator ended this playback session.");
     expect(screen.queryByText("Retry")).toBeNull();
   });
+});
+
+// The host defers what follows an episode until the viewer's Next Up choice
+// resolves. A seek back into the file during that wait ends the episode there,
+// so the player reports the end as no longer current and holds a refused one.
+describe("VideoPlayer episode end during a seek", () => {
+  afterEach(() => {
+    cleanup();
+    hlsJS.supported = false;
+    hlsJS.latest = null;
+    vi.restoreAllMocks();
+  });
+
+  it.each(["accepted", "refused", "queued"])(
+    "suspends episode end during a seek (%s)",
+    async (outcome) => {
+      hlsJS.supported = true;
+      vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
+      const onEnded = vi.fn();
+      const onPlaybackStateChange = vi.fn();
+      let finishSeek!: (ok: boolean) => void;
+      const onReanchorSeek = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSeek = resolve;
+          }),
+      );
+      const { container, rerenderPlayer } = renderPlayer({
+        plan: fixturePlanV3({
+          stream: { ...directPlan.stream, protocol: "hls", url: "/stream/master.m3u8" },
+          timeline: { ...directPlan.timeline, can_seek_anywhere: false },
+        }),
+        replanning: outcome === "queued",
+        onReanchorSeek,
+        onPlaybackStateChange,
+        onEnded,
+      });
+      const video = container.querySelector("video")!;
+      await waitFor(() => expect(hlsJS.latest).not.toBeNull());
+      const original = hlsJS.latest!;
+      act(() => original.emit("mediaEnded", { stalled: true }));
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: true }),
+      );
+
+      act(() => {
+        controls.current?.onSeek(30);
+      });
+      expect(onReanchorSeek).toHaveBeenCalledWith(30, expect.anything());
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: false }),
+      );
+      fireEvent.ended(video);
+      expect(onEnded).toHaveBeenCalledOnce();
+      await act(async () => finishSeek(outcome === "accepted"));
+      if (outcome !== "refused") {
+        // Acceptance can precede the transport switch. The old stream can
+        // still report its end through HLS or the element in that gap.
+        fireEvent.ended(video);
+        expect(onEnded).toHaveBeenCalledOnce();
+        rerenderPlayer({ replanning: false, planRevision: 2 });
+        await waitFor(() => expect(hlsJS.latest).not.toBe(original));
+        expect(onEnded).toHaveBeenCalledOnce();
+        fireEvent.ended(video);
+        expect(onEnded).toHaveBeenCalledTimes(2);
+        act(() => hlsJS.latest?.emit("mediaEnded", { stalled: true }));
+      }
+      expect(onEnded).toHaveBeenCalledTimes(2);
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: true }),
+      );
+    },
+  );
 });
 
 describe("VideoPlayer buffering pill", () => {
@@ -8944,6 +9060,8 @@ describe("VideoPlayer speed test media hold", () => {
 
   afterEach(() => {
     cleanup();
+    hlsJS.supported = false;
+    hlsJS.latest = null;
     vi.restoreAllMocks();
   });
 
@@ -9401,5 +9519,84 @@ describe("VideoPlayer transport identity", () => {
     Object.defineProperty(video, "paused", { configurable: true, value: false });
     fireEvent.play(video);
     expect(controls.current?.playing).toBe(true);
+  });
+});
+
+describe("VideoPlayer buffering summary", () => {
+  beforeEach(() => {
+    realtimeOptions.current = null;
+    controls.current = null;
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"],
+    });
+    // The browser refuses an audible start in a page the viewer has not used.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(
+      new DOMException("play() is not allowed", "NotAllowedError"),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  /** A direct play whose source loads and whose every autoplay is refused. */
+  async function refusedStart() {
+    const onBufferingSummary = vi.fn();
+    const rendered = renderPlayer({ onBufferingSummary });
+    const video = rendered.container.querySelector("video")!;
+    await advance(1_000);
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: HTMLMediaElement.HAVE_ENOUGH_DATA,
+    });
+    fireEvent.loadedMetadata(video);
+    fireEvent.canPlay(video);
+    // Every retry is refused, and the player settles paused on the first frame.
+    await advance(5_000);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(video.paused).toBe(true);
+    return { ...rendered, video, onBufferingSummary };
+  }
+
+  function summary(onBufferingSummary: ReturnType<typeof vi.fn>) {
+    const [, last] = onBufferingSummary.mock.lastCall!;
+    return {
+      played_ms: last.played_ms,
+      stall_count: last.stall_count,
+      stall_total_ms: last.stall_total_ms,
+    };
+  }
+
+  it("does not report a refused autoplay left paused as a stall (#5930)", async () => {
+    const { unmount, onBufferingSummary } = await refusedStart();
+    await advance(600_000);
+    unmount();
+
+    expect(summary(onBufferingSummary)).toEqual({
+      played_ms: 0,
+      stall_count: 0,
+      stall_total_ms: 0,
+    });
+  });
+
+  it("does not count the paused wait when the viewer presses play later (#5930)", async () => {
+    const { unmount, video, onBufferingSummary } = await refusedStart();
+    await advance(600_000);
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    await advance(60_000);
+    unmount();
+
+    const { played_ms, ...stalls } = summary(onBufferingSummary);
+    expect(played_ms).toBeGreaterThanOrEqual(59_000);
+    expect(stalls).toEqual({ stall_count: 0, stall_total_ms: 0 });
   });
 });

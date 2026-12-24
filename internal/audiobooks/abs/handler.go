@@ -60,6 +60,15 @@ type MediaStore interface {
 	// counts the folded entries.
 	ListAudiobooksCollapsed(ctx context.Context, libraryID int64, limit, offset int, access catalog.AccessFilter, q ItemsQuery) ([]CollapsedAudiobook, int, error)
 	GetMediaFiles(ctx context.Context, contentID string, access catalog.AccessFilter) ([]*models.MediaFile, error)
+	// ServerStats returns the server's audiobook totals for the admin stats
+	// route: live audio bytes, distinct books and audio files.
+	ServerStats(ctx context.Context) (ServerStatsTotals, error)
+	// ServerYearStats returns the admin year report's raw numbers for the
+	// window [from, before).
+	ServerYearStats(ctx context.Context, from, before time.Time) (ServerYearStats, error)
+	// GetMediaFilesForAudiobooks batch-fetches the presentation files of many
+	// books in one query, keyed by content_id, for the batch item read.
+	GetMediaFilesForAudiobooks(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error)
 	// ListAudiobookLibraries returns media_folder rows with type='audiobooks'.
 	ListAudiobookLibraries(ctx context.Context, access catalog.AccessFilter) ([]AudiobookLibrary, error)
 	// SearchAudiobooks does a fuzzy title/author/narrator match for the ABS
@@ -72,9 +81,15 @@ type MediaStore interface {
 	// ListRecentlyAdded returns the most recently added audiobooks for the
 	// Home tab's recently-added shelf.
 	ListRecentlyAdded(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	// ListContinueSeries returns, for up to limit series the profile has
+	// started but not finished and not hidden, the next book to listen to.
+	ListContinueSeries(ctx context.Context, libraryID int64, userID, profileID string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, int, error)
 	// ListDiscover returns a randomized sampling of audiobooks for the
 	// Home tab's discover shelf (helps new users browse the library).
 	ListDiscover(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	// ListLibraryNarrators returns the book library's narrators with the
+	// number of books they read. limit <= 0 returns every narrator.
+	ListLibraryNarrators(ctx context.Context, libraryID int64, limit int, access catalog.AccessFilter) ([]NarratorSummary, error)
 	// ListLibraryAuthors returns one page of distinct audiobook authors (from a
 	// precomputed materialized view) plus the total author count. sortBy is one
 	// of "name" (default), "addedAt", or "numBooks"; limit<=0 returns all.
@@ -195,6 +210,29 @@ type ABSToken struct {
 	JTI       string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
+	// SignInID groups the tokens of one device sign-in: the access and
+	// refresh token minted together and every rotation of them.
+	SignInID int64
+}
+
+// SignIn is one of a caller's device sign-ins, as the ABS sessions routes
+// list it.
+type SignIn struct {
+	ID        int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	Current   bool
+}
+
+// SignInStore lists and ends a caller's sign-ins. A TokenStore may implement
+// it; when it does not, the sessions routes answer empty and 404.
+type SignInStore interface {
+	// ListSignIns returns the caller's live sign-ins, newest first, marking
+	// the one the caller's current token belongs to.
+	ListSignIns(ctx context.Context, userID, profileID, currentJTI string) ([]SignIn, error)
+	// EndSignIn revokes every live token of one of the caller's sign-ins,
+	// reporting whether it belonged to the caller.
+	EndSignIn(ctx context.Context, userID, profileID string, id int64) (bool, error)
 }
 
 // TokenSource is the credential a request mints tokens from, which
@@ -207,22 +245,6 @@ type TokenSource struct {
 	Rotate bool
 	// LoginSessionID is the login session a sign-in's credential check
 	// opened.
-	LoginSessionID string
-}
-
-// Principal is who an ABS sign-in authenticated.
-type Principal struct {
-	UserID string
-	// ProfileID is empty only for an account that has no profiles.
-	ProfileID   string
-	DisplayName string
-	// PINRevision is the profile's PIN revision, read before its PIN was
-	// checked. Tokens carry it so a later PIN change ends them (see
-	// ProfileVerifier).
-	PINRevision int64
-	// LoginSessionID is the login session the credential check opened. A
-	// sign-out everywhere revokes it, so the sign-in's tokens are stored
-	// only while it is live.
 	LoginSessionID string
 }
 
@@ -394,6 +416,28 @@ type Dependencies struct {
 	// (demoRestricted); a nil DemoSettings means demo mode cannot be on.
 	DemoSettings   DemoSettingsReader
 	AccountIsAdmin func(ctx context.Context, userID string) (bool, error)
+	// APIKeys authenticates a Silo API key presented as an ABS bearer, the
+	// way AudioBooth's API-key sign-in sends it. May be nil; API-key bearers
+	// are then refused.
+	APIKeys APIKeyAuthenticator
+	// MetadataSearcher looks books up with Silo's metadata providers for the
+	// search dialog. Optional; a nil searcher finds nothing.
+	MetadataSearcher MetadataSearcher
+	// PasswordChanger replaces an account's password on the self-service
+	// route. Optional; the route answers 403 when nil.
+	PasswordChanger PasswordChanger
+	// ShareStore persists public media item share links. Optional; the share
+	// routes answer 503/404 when nil.
+	ShareStore ShareStore
+	// AdminAPIKeys lists the API keys for the admin routes. Optional; the
+	// route answers 503 when nil.
+	AdminAPIKeys AdminAPIKeys
+	// AdminAPIKeyManager creates API keys for the admin routes. Optional;
+	// the route answers 503 when nil.
+	AdminAPIKeyManager AdminAPIKeyManager
+	// AdminAccounts lists login accounts for the admin user routes. Optional;
+	// the route answers 503 when nil.
+	AdminAccounts AdminAccounts
 	// CoverResolver translates a raw silo poster path (e.g.
 	// "local/audiobooks/.../original.webp") into a fully-qualified URL
 	// the ABS client can fetch. Optional; when nil, /api/items/{id}/cover
@@ -536,8 +580,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 	// without auth (getDoesServerImagesRequireToken returns false for our
 	// version), so mounting these outside bearerAuth avoids 401s.
 	for _, prefix := range []string{"/abs/api", "/api"} {
-		r.Get(prefix+"/items/{id}/cover", h.handleItemCover)
-		r.Get(prefix+"/authors/{id}/image", h.handleAuthorImage)
+		h.mountPublicAssetRoutes(r, prefix)
 	}
 
 	// Session-scoped audio streaming (ABS v2.22.0+ DirectPlay). The Android
@@ -587,49 +630,10 @@ func (h *Handler) mountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.bearerAuth)
 		for _, prefix := range []string{"/abs/api", "/api"} {
-			// GET  /me/progress              — all audiobook progress for the caller
-			r.Get(prefix+"/me/progress", h.handleGetMyProgress)
-			// GET  /me/progress/{id}         — progress for one item
-			r.Get(prefix+"/me/progress/{libraryItemId}", h.handleGetItemProgress)
-			// POST /me/progress/{id}         — set / update progress (ABS PATCH semantics)
-			r.Post(prefix+"/me/progress/{libraryItemId}", h.handleSetItemProgress)
-			// PATCH alias — AudioBooth and the canonical ABS server use
-			// PATCH for the same write; route both methods to the handler.
-			r.Patch(prefix+"/me/progress/{libraryItemId}", h.handleSetItemProgress)
-			// DELETE /me/progress/{id}       — clear progress (Reset Progress)
-			r.Delete(prefix+"/me/progress/{libraryItemId}", h.handleDeleteItemProgress)
-			// PATCH /me/progress/{id}/{episodeId} — podcast episode
-			// progress; audiobook-only catalog, so this is a stub.
-			r.Patch(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleSetEpisodeProgress)
-			// POST  /session/{sid}/sync      — real ABS heartbeat path
-			// (SessionController.sync). The official ABS mobile/web clients
-			// POST here; missing it means playback progress never syncs.
-			r.Post(prefix+"/session/{sid}/sync", h.handleSessionSync)
-			// PATCH /session/{sid}           — silo-native heartbeat alias
-			// (kept additive for silo's own clients).
-			r.Patch(prefix+"/session/{sid}", h.handleSessionSync)
-			// POST  /session/{sid}/close     — finalize the play session
-			r.Post(prefix+"/session/{sid}/close", h.handleSessionClose)
-			// POST  /session/local          — sync one offline-recorded session
-			r.Post(prefix+"/session/local", h.handleSyncLocalSession)
-			// POST  /session/local-all      — batch-sync offline-recorded sessions
-			r.Post(prefix+"/session/local-all", h.handleSyncLocalSessions)
-			// Bookmarks — POST/PATCH both upsert; DELETE is idempotent.
-			r.Post(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_created"))
-			r.Patch(prefix+"/me/item/{itemId}/bookmark", h.handleUpsertBookmark("bookmark_updated"))
-			r.Delete(prefix+"/me/item/{itemId}/bookmark/{time}", h.handleDeleteBookmark)
-			// Collections — owner-gated CRUD with cross-user public reads.
-			r.Get(prefix+"/collections", h.handleListCollections)
-			// Per-library collections list — bookshelf "Collections" tab
-			// hits this. Paged envelope with full-shape entries (books[]
-			// included) so the cover stack renders.
-			r.Get(prefix+"/libraries/{libraryId}/collections", h.handleListLibraryCollections)
-			r.Post(prefix+"/collections", h.handleCreateCollection)
-			r.Get(prefix+"/collections/{id}", h.handleGetCollection)
-			r.Patch(prefix+"/collections/{id}", h.handleUpdateCollection)
-			r.Delete(prefix+"/collections/{id}", h.handleDeleteCollection)
-			r.Post(prefix+"/collections/{id}/book/{bookId}", h.handleAddCollectionBook)
-			r.Delete(prefix+"/collections/{id}/book/{bookId}", h.handleRemoveCollectionBook)
+			h.mountProgressRoutes(r, prefix)
+			h.mountSearchRoutes(r, prefix)
+			h.mountBookmarkRoutes(r, prefix)
+			h.mountCollectionRoutes(r, prefix)
 			// Playlists — owner-gated CRUD with cross-user public reads,
 			// realtime events on every mutation, batch endpoints.
 			r.Get(prefix+"/playlists", h.handleListPlaylists)
@@ -638,6 +642,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// `{results: [...]}` with full-shape entries.
 			r.Get(prefix+"/libraries/{libraryId}/playlists", h.handleListLibraryPlaylists)
 			r.Post(prefix+"/playlists", h.handleCreatePlaylist)
+			r.Post(prefix+"/playlists/collection/{collectionId}", h.handleCreatePlaylistFromCollection)
 			r.Get(prefix+"/playlists/{id}", h.handleGetPlaylist)
 			r.Patch(prefix+"/playlists/{id}", h.handleUpdatePlaylist)
 			r.Delete(prefix+"/playlists/{id}", h.handleDeletePlaylist)
@@ -657,13 +662,15 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			r.Get(prefix+"/me/listening-stats", h.handleListeningStats)
 			r.Get(prefix+"/me/listening-sessions", h.handleListeningSessions)
 			r.Get(prefix+"/me/listening-sessions/{sid}", h.handleListeningSessionDetail)
+			r.Get(prefix+"/me/item/listening-sessions/{libraryItemId}", h.handleItemListeningSessions)
+			r.Get(prefix+"/me/item/listening-sessions/{libraryItemId}/{episodeId}", h.handleItemListeningSessionsEpisode)
+			r.Get(prefix+"/me/series/{id}/remove-from-continue-listening", h.handleRemoveSeriesFromContinueListening)
+			r.Get(prefix+"/me/series/{id}/readd-to-continue-listening", h.handleReaddSeriesToContinueListening)
 			r.Get(prefix+"/authors/{id}", h.handleAuthorDetail)
 			r.Get(prefix+"/series/{id}", h.handleSeriesDetail)
 			r.Get(prefix+"/me/progress/{itemId}/remove-from-continue-listening", h.handleRemoveFromContinueListening)
 			r.Get(prefix+"/me/progress/{itemId}/readd-to-continue-listening", h.handleReaddToContinueListening)
-			r.Get(prefix+"/feeds", h.handleListRSSFeeds)
-			r.Post(prefix+"/feeds/item/{itemId}/open", h.handleOpenItemFeed)
-			r.Post(prefix+"/feeds/{id}/close", h.handleCloseFeed)
+			h.mountFeedRoutes(r, prefix)
 			// Year-in-review stats — AudioBooth's "Year Stats" widget on the
 			// profile screen. Synthesized from AggregateStats today.
 			r.Get(prefix+"/me/stats/year/{year}", h.handleYearStats)
@@ -693,6 +700,7 @@ func (h *Handler) mountRoutes(r chi.Router) {
 		for _, prefix := range []string{"/abs/api", "/api"} {
 			// Current user object.
 			r.Get(prefix+"/me", h.handleMe)
+			h.mountAdminRoutes(r, prefix)
 			// Real-ABS /authorize: validates the bearer and re-mints the
 			// /me envelope so the client can resume without retyping creds.
 			r.Post(prefix+"/authorize", h.handleABSAuthorize)
@@ -706,12 +714,15 @@ func (h *Handler) mountRoutes(r chi.Router) {
 			// Author / series / search / personalized — stubbed.
 			r.Get(prefix+"/libraries/{libraryId}/authors", h.handleLibraryAuthors)
 			r.Get(prefix+"/libraries/{libraryId}/series", h.handleLibrarySeries)
+			r.Get(prefix+"/libraries/{libraryId}/series/{seriesId}", h.handleLibrarySeriesDetail)
+			r.Get(prefix+"/libraries/{libraryId}/narrators", h.handleLibraryNarrators)
 			r.Get(prefix+"/libraries/{libraryId}/search", h.handleLibrarySearch)
 			r.Get(prefix+"/libraries/{libraryId}/personalized", h.handlePersonalized)
-			// Single item detail.
-			r.Get(prefix+"/items/{id}", h.handleItem)
-			// Similar items (optional Recommender; empty list when nil).
-			r.Get(prefix+"/items/{id}/similar", h.handleSimilarItems)
+			// Filter menu, statistics and episode download queue.
+			r.Get(prefix+"/libraries/{libraryId}/filterdata", h.handleLibraryFilterData)
+			r.Get(prefix+"/libraries/{libraryId}/stats", h.handleLibraryStats)
+			r.Get(prefix+"/libraries/{libraryId}/episode-downloads", h.handleEpisodeDownloads)
+			h.mountItemRoutes(r, prefix)
 		}
 	})
 
@@ -733,22 +744,6 @@ func (h *Handler) mountRoutes(r chi.Router) {
 type ctxKey struct{}
 
 // ctxAuth carries the decoded ABS JWT claims for the lifetime of a request.
-type ctxAuth struct {
-	UserID    string
-	ProfileID string
-	// PINRevision is the token's pin_rev claim; nil when it has none.
-	PINRevision *int64
-	JTI         string
-	Token       string // raw bearer token
-}
-
-// absAuthFrom extracts ABS auth from the request context. Returns (zero, false)
-// when bearerAuth middleware hasn't run (unauthenticated routes).
-func absAuthFrom(r *http.Request) (ctxAuth, bool) {
-	a, ok := r.Context().Value(ctxKey{}).(ctxAuth)
-	return a, ok
-}
-
 func (h *Handler) accessFilterForAuth(ctx context.Context, a ctxAuth) (catalog.AccessFilter, error) {
 	if h.deps.AccessResolver != nil {
 		return h.deps.AccessResolver.ResolveABSAccess(ctx, a.UserID, a.ProfileID)
@@ -807,6 +802,10 @@ func (h *Handler) bearerAuth(next http.Handler) http.Handler {
 		if raw == "" {
 			slog.DebugContext(r.Context(), "abs bearerAuth: no token", "component", "audiobooks", "path", r.URL.Path, "remote", r.RemoteAddr)
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		if isAPIKey(raw) {
+			h.apiKeyAuth(w, r, raw, next)
 			return
 		}
 		if h.deps.Config == nil || h.deps.TokenStore == nil {

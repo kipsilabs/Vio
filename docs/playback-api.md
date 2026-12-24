@@ -458,7 +458,14 @@ concurrent refresh returns the existing job. The job is owned by the requesting
 user, and a non-administrator can read their own job status (and only their
 own). The pipeline runs, in order:
 
-1. re-list and persist the provider candidates; a failure here fails the job;
+1. re-list and persist the provider candidates; a provider failure fails the
+   job, while a successful empty answer leaves stored candidates untouched and
+   continues to the indexer search;
+   a queued indexer request whose AltMount download has completed is
+   materialized as a playable virtual candidate with its direct stream URL and
+   removed from the indexer-release list; a provider-listed release is likewise
+   removed from the indexer list, and an AltMount failure marks the request
+   retryable;
 2. an on-demand indexer search under its own short budget; a failure, timeout,
    or oversized answer is warned and the job continues with the provider-only
    result;
@@ -778,8 +785,8 @@ renders the message, which names the version list.
 
 Progress accepts `{installation_id, sequence, position, is_paused}`. `sequence`
 is a positive 64-bit integer the client allocates once per sample for the
-session. The server applies it with a compare-and-set on the attempt row
-(`UPDATE ... WHERE stopped_at IS NULL AND last_sequence < $sequence`), so a
+session. The server applies it with a compare-and-set on the attempt row (it
+locks and updates the row only `WHERE stopped_at IS NULL AND last_sequence < $sequence`), so a
 higher sequence wins even when `position` moves backward, and no in-memory
 session is required: any replica accepts progress for any live attempt. The
 receipt is `{outcome, accepted?}`, where `accepted` is the latest committed
@@ -795,14 +802,15 @@ receipt is `{outcome, accepted?}`, where `accepted` is the latest committed
 | Attempt ended by an administrator | 410 `playback_session_ended` |
 | Attempt already stopped otherwise, or unknown | 404 |
 
-An applied sample is persisted through the shared progress writers (resume
-position, scrobbles), from the live session when this replica holds it and from
-the attempt row otherwise. The writers run after the compare-and-set and the
-resume position is last-write-wins, so after writing, the server re-reads the
-row and rewrites if a newer sample landed meanwhile (on this or another
-replica); the stored resume position ends at the row's latest sample. A
-replayed sample persists again, since the client retried because the first
-reply was lost. An attempt started with `progress_persistence: "client"`
+The server persists an applied sample from the live session when this replica
+holds it and from the attempt row otherwise. It checks for a newer sequence
+after writing. A replay retries persistence in case the first write failed,
+using the original acceptance time. Retrying an older heartbeat therefore
+cannot replace a newer seek or completion from another device. An idle or
+paused session that expires without reporting progress leaves the resume
+point alone. The exception is an expiry whose attempt row is missing or
+cannot be read: the server then records the play from its own copy, which
+can save the starting position as progress. An attempt started with `progress_persistence: "client"`
 records no resume position; multi-part audiobooks use it and report their
 global position through `POST /api/v2/sync/progress`.
 
@@ -1141,6 +1149,11 @@ A shuffle is `{id, scope: {kind, id, title, parent_title?}, current, next,
 created_at, updated_at}`. `current` and `next` are catalog item cards; `next`
 equals `current` only when one item can play. `title` names the scope when the
 shuffle started, and `parent_title` is a season's series title.
+
+A shuffle card for a partly watched episode carries `position_seconds` and
+`duration_seconds` when both are positive. Use them to distinguish it from an
+unseen one when applying spoiler preferences. Start shuffled playback at
+the beginning even when a position is present.
 
 Picks never repeat an item until every playable item in the scope has played.
 The next cycle never starts with the item that just played. Each pick

@@ -196,3 +196,11 @@ func TestHandleGetItemImagesUsesSeasonSpecificFetch(t *testing.T) {
 		})
 	}
 }
+
+func (f *imageServiceFake) ImageProviderIDs(_ context.Context, item *models.MediaItem, _ *models.Season, _ *models.Episode) map[string]string {
+	return fakeImageProviderIDs(item)
+}
+
+func (f *imageServiceFake) FetchEpisodeImages(ctx context.Context, providerIDs map[string]string, language string, folderID int, _, _ int, _ map[string]string) ([]metadata.RemoteImage, map[string]string, error) {
+	return f.FetchItemImages(ctx, providerIDs, "episode", language, folderID)
+}

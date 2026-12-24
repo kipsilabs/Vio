@@ -36,7 +36,12 @@ type CatalogResourceHandler struct {
 	// which clients read as unknown; *PlaybackHandler implements it with the
 	// same planner a start uses.
 	VersionPlayability VersionPlayabilityEvaluator
-	watchlistPromoter  WatchlistItemPromoter
+	// VirtualReleaseCompleted reports whether Vio's provider-agnostic release
+	// registry has already observed the release completed/streamable. Such a
+	// release short-circuits resolve/probe/version checks for every Stremio
+	// manifest.
+	VirtualReleaseCompleted func(releaseName string, size int64) bool
+	watchlistPromoter       WatchlistItemPromoter
 }
 
 // WatchlistItemPromoter moves the profile's watchlist entry for a title the

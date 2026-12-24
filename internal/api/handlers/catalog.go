@@ -235,6 +235,14 @@ func (h *CatalogHandler) writeCatalogResponse(w http.ResponseWriter, result *cat
 	writeJSON(w, http.StatusOK, catalogBrowseView(result, items))
 }
 
+// setEpisodeCardIdentity names an episode card's series and its numbers.
+func setEpisodeCardIdentity(resp *itemListResponse, meta episodeBrowseMetadata) {
+	resp.SeriesID = meta.SeriesID
+	resp.SeriesTitle = meta.SeriesTitle
+	resp.SeasonNumber = meta.SeasonNumber
+	resp.EpisodeNumber = meta.EpisodeNumber
+}
+
 type groupedCatalogEntry struct {
 	item    *models.MediaItem
 	summary *catalog.WorkSummary

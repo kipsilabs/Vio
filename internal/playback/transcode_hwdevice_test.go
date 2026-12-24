@@ -47,7 +47,7 @@ const (
 func startQSVPairTranscode(t *testing.T, sessionID, ffmpegPath, avoidDevice string) (*TranscodeSession, error) {
 	t.Helper()
 	resetDeviceLoad(t)
-	fakeDeviceStat(t, qsvPairDevA, qsvPairDevB)
+	fakeOpenableDevices(t, qsvPairDevA, qsvPairDevB)
 	return StartTranscode(context.Background(), TranscodeOpts{
 		InputPath: "/nonexistent/input.mkv", OutputDir: t.TempDir(), SessionID: sessionID,
 		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,

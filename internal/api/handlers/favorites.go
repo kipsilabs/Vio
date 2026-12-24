@@ -30,6 +30,7 @@ import (
 type personalDataItemRepository interface {
 	GetByID(ctx context.Context, contentID string) (*models.MediaItem, error)
 	GetByIDs(ctx context.Context, contentIDs []string) ([]*models.MediaItem, error)
+	ListSeriesIDs(ctx context.Context, contentIDs []string) ([]string, error)
 	EnsureAccessible(ctx context.Context, contentID string, filter catalog.AccessFilter) error
 	EnsureAccessibleIDs(ctx context.Context, contentIDs []string, filter catalog.AccessFilter) (map[string]bool, error)
 }
@@ -1164,11 +1165,14 @@ func resolveItemsByIDs(h *PersonalDataHandler, ctx context.Context, viewer Perso
 					}
 					parent := parentByID[ep.SeriesID]
 					resp := itemListResponse{
-						ContentID:  ep.ContentID,
-						Type:       "episode",
-						Title:      ep.DisplayTitle(),
-						RatingIMDB: ep.RatingIMDB,
-						Overview:   ep.Overview,
+						ContentID:     ep.ContentID,
+						Type:          itemTypeEpisode,
+						Title:         ep.DisplayTitle(),
+						SeriesID:      ep.SeriesID,
+						SeasonNumber:  new(ep.SeasonNumber),
+						EpisodeNumber: new(ep.EpisodeNumber),
+						RatingIMDB:    ep.RatingIMDB,
+						Overview:      ep.Overview,
 					}
 					// Use episode still as backdrop, fall back to parent series images.
 					if ep.StillPath != "" {

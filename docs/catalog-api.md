@@ -334,6 +334,20 @@ each card, and is absent for a title with none. This differs from
 [history ordering](#history-ordering), which uses the latest visible event whether
 or not it was a finished watch.
 
+The catalog's `progress` sort orders titles by how far the profile is into them,
+and `sort_metrics.progress_ratio` reports that share, 0 to 1. A movie, episode, or
+audiobook uses its resume point over its runtime, and an ebook its reading
+progress. A series uses its watched episodes over its available ones, counted as
+for `user_state.watched_count` and `user_state.unplayed_count`: specials count,
+episodes without a file do not, and an episode part way through starts the series
+without adding to the share, so a series with no episode finished yet is at 0. A
+title that is finished or never started has no progress: it sorts last in both
+directions and has no `progress_ratio`. A finished movie, episode, or audiobook
+that is being played again still sorts by its resume point, but its card has no
+`progress_ratio` while its progress is marked finished. An ebook sorts by its reading progress only when `type` is
+`ebook`; in a catalog that mixes types it sorts last, though its card still
+reports the ratio.
+
 ## Feature detection
 
 `GET /api/v2/collections/capabilities` (`getCollectionCapabilities`) returns a
@@ -854,6 +868,36 @@ clients must send it unchanged rather than construct it from visible timestamps.
 by the stored timestamp column so the existing profile/time indexes can serve the page. Visible
 `added_at` fields remain UTC timestamps with millisecond precision.
 
+## Finished series on the watchlist
+
+`GET /api/v2/watchlist`, a catalog query with `source=watchlist` and the home
+Watchlist row leave out a series once the profile has watched every available
+episode of it. The series stays on the watchlist and shows again as soon as an
+unwatched episode becomes available. A movie the profile finishes is removed
+from the watchlist instead. Both follow the profile's stored
+`remove_watched_from_watchlist` setting, which is on by default. It has no field
+in `/api/v2`, so a client can't check whether it's on.
+
+A hidden series still takes its place in the listing's pages, so a
+`GET /api/v2/watchlist` page can hold fewer cards than its `limit`, or none,
+while `page.has_more` is true. Follow `page.next_cursor` until `page.has_more`
+is false.
+
+Reads of the stored list still count these series:
+`GET /api/v2/watchlist/{item_id}` and its `/membership` read, an item's
+`user_state.in_watchlist`, and the `in_watchlist` rule in smart filters and in
+catalog queries over the whole catalog (the default `source=query`). With
+`source=watchlist` the source still leaves them out, whatever the rules say.
+The watchlist listing can therefore hold fewer entries than an
+`in_watchlist is true` query over the whole catalog counts, and the difference
+is the finished series. A client that syncs the watchlist with another service
+should compare against the membership read or that query, not the listing or
+`source=watchlist`, or it will keep adding series that are already on the list.
+Neither read covers titles the library doesn't have; read those from
+`GET /api/v2/watchlist/titles` first, since that read also moves any title
+that has since arrived onto the library watchlist (see
+[Watchlist titles outside the library](#watchlist-titles-outside-the-library)).
+
 ## Not interested
 
 A profile marks a movie or series it does not want recommended with
@@ -950,9 +994,9 @@ and episodes, and when the user store has no episode rollup. "Available" and "wa
 while it belongs to a library, and is watched when its visible progress or a
 visible completed history row says so. Clients draw the episodes-left mark in a
 card's top-right status corner from the pair (see
-[card-overlays.md](architecture/card-overlays.md)). `played` still comes from the
-completion query; the counts come from one batched rollup per kind for just the
-unfinished series and seasons on the page.
+[card-overlays.md](architecture/card-overlays.md)). One batched rollup per kind
+gives both for the series and seasons on the page: a series or season is
+`played` when it has available episodes and the profile watched all of them.
 
 ## Watchlist titles outside the library
 
@@ -1014,6 +1058,27 @@ query cap, and requested sort. Changing these inputs starts a new traversal.
 `skip_total` may change between windows without invalidating the cursor. The
 cursor retains a resolved saved sort so later pages do not reread a changed
 preference. A nonexact total is an estimate or lower bound, not a verified final result count.
+
+For an `episode` query sorted by `date_viewed` with only the `watched is true`
+rule, cursor pages read plays in order. Counting all matches would read the
+profile's entire history. A library filter still allows this shortcut. A
+`name_prefix`, another rule, a search or grouping by work keeps the usual
+count behavior.
+
+This also applies to a personal smart collection with that query when the
+request adds no search, title prefix, rules, library, type, `query_limit` or
+sort, and no saved sort, collection default sort or display filter overrides
+the query. The See all page of a custom filter or genre row with that query
+works the same way. Manual and library collections, a person's titles,
+personal lists and See all pages for recently added, recently released and
+random rows keep the usual count behavior.
+
+When the client requests a total, a streamed page reports the position after
+the page (including any `seek`), plus one if more rows remain. Only a first
+page that holds the whole result returns `total_exact: true`. Later pages
+report an estimate because a rewatch can move an episode ahead of the cursor.
+With `skip_total=true`, streamed pages return `total: 0` and
+`total_exact: false`.
 
 SQL query continuation retains the complete typed ordering tuple, including the
 unique item identity and explicit null ordering. Page rows and an optional count
@@ -1893,6 +1958,10 @@ ordinary localized fields; these members describe it:
   nothing about the overview.
 - `pending_translation_language` on the item detail is this profile's
   metadata language when the item's description is not available in it yet.
+  It is absent when that language is not a registered
+  `language[-script][-region]` tag (a private-use, extension or variant form),
+  since such a tag can't be a translation target. Otherwise it is the stored
+  language tag unchanged, the same key later detail reads use.
   `POST /api/v2/catalog/items/{id}/translate-description` with that value as
   `target_language` queues the translation, and a later detail read carries
   the translated text. Reading the detail queues nothing. `on_view` from

@@ -1,5 +1,5 @@
 {
-  "revision": "6a87601d9e894507e052de99b434f0e5ab0aac86724c3801b517fef58c4d5aa2",
+  "revision": "908332fc38feba363930964b5e824590cad3d179ff34c4d5af569a045ce2386e",
   "state": "available",
   "allowed": true,
   "groups": false,
@@ -35,6 +35,7 @@
   ],
   "create_description": true,
   "mdblist_search": true,
+  "mdblist_account_lists": false,
   "schedule_time_zone": {
     "utc_offset": "-05:00",
     "abbreviation": "CDT",

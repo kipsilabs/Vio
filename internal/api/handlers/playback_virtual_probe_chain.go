@@ -82,11 +82,13 @@ var virtualSelectionProbeBudget = 20 * time.Second
 var virtualSelectionProbeAttemptBudget = 12 * time.Second
 
 // virtualSelectionProbeAttempts is how many enumerations one selection probe
-// earns. Background chains keep one attempt so a dead provider is not hammered;
-// a viewer's fresh pick earns a second because a single cold-relay failure is
-// common and the answer is due now. The second attempt is capped by the chain's
-// remaining budget, so the pair can never exceed virtualSelectionProbeBudget.
-const virtualSelectionProbeAttempts = 2
+// earns. It is deliberately one: every enumeration opens the provider's
+// mutating play endpoint, and a provider that fails a release may queue the
+// next one on each retry (AltMount falls back inside each play request).
+// Retrying a failed selection probe therefore turned one bad pick into several
+// queued releases. A selection that fails reports its reason and the fresh Play
+// path owns any retry.
+const virtualSelectionProbeAttempts = 1
 
 // virtualSelectionProbeRetryDelay separates the attempts of a selection probe.
 // Short on purpose: it is a second chance for a cold relay, not an outage backoff.
@@ -165,6 +167,7 @@ const (
 	virtualProbeChainReasonNoExactCandidate      = "no_exact_candidate"
 	virtualProbeChainReasonRecentlyFailed        = "recently_failed"
 	virtualProbeChainReasonGateBusy              = "gate_busy"
+	virtualProbeChainReasonProviderNotCompleted  = "provider_not_completed"
 )
 
 // logVirtualProbeChainSkip records why one discovered or selected item was
@@ -855,6 +858,23 @@ func (h *PlaybackHandler) runFileProbeChain(ctx context.Context, contentID strin
 	if row.ProbeUpdatedAt != nil && virtualRowCarriesProbeInventory(row) {
 		logVirtualProbeChainSkip(ctx, slog.LevelDebug, trigger, contentID,
 			virtualProbeChainReasonAlreadyProbed, "", virtualEvidenceLogKeyFileID, row.ID)
+		return "", false
+	}
+	if h.virtualReleaseCompleted(ctx, row.FilePath, row.VirtualOwnerInstallationID) {
+		logVirtualProbeChainSkip(ctx, slog.LevelDebug, trigger, contentID,
+			"provider_completed", "", virtualEvidenceLogKeyFileID, row.ID)
+		return "", false
+	}
+	// A discovery/default page read must not open a cold release through the
+	// provider's mutating play endpoint. Opening it queues the release; a
+	// detail-page read is not a Play, and probing the default while the viewer
+	// later plays another row queued several variants for one Play. Probe only
+	// releases the provider already reports streamable (the provider serves
+	// those without queueing), or when no completion signal is wired. Explicit
+	// version selection stays allowed: that is the viewer's own pick.
+	if !explicitSelection && h.virtualReleaseKnownNotCompleted(ctx, row.FilePath, row.VirtualOwnerInstallationID) {
+		logVirtualProbeChainSkip(ctx, slog.LevelDebug, trigger, contentID,
+			virtualProbeChainReasonProviderNotCompleted, "", virtualEvidenceLogKeyFileID, row.ID)
 		return "", false
 	}
 	if row.ProbeUpdatedAt != nil {

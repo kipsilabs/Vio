@@ -324,6 +324,24 @@ func CandidateDeclaredSize(candidate StreamCandidate) int64 {
 	return candidate.BehaviorHints.VideoSize
 }
 
+// leadingCachedBadgePattern matches the completion badge AltMount's Stremio
+// addon prepends to a release's stream name once it is imported ("⚡ Cached ·
+// ..."). The badge is display state, not release identity: including it in the
+// hash gives the same release a different ?result= id before and after it
+// completes, which orphans every persisted row that adopted the pre-cache id.
+var leadingCachedBadgePattern = regexp.MustCompile(`(?i)^\s*⚡\s*cached\s*(?:[·•|:–—-]\s*)?`)
+
+// candidateIdentityName returns the display name with AltMount's leading
+// completion badge stripped, so a release hashes to the same identity whether
+// or not it is cached.
+func candidateIdentityName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.TrimSpace(leadingCachedBadgePattern.ReplaceAllString(trimmed, ""))
+}
+
 // CandidateVariantID computes the stable 24-character hex candidate identity
 // from stable stream fields. It matches the algorithm used by the plugin and
 // ensures ?result= identifiers survive between plugin and core.
@@ -337,7 +355,7 @@ func CandidateVariantID(candidate StreamCandidate) string {
 		urlIdentity = strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host) + "/" + strings.ToLower(filename)
 	}
 	fingerprint := strings.Join([]string{
-		strings.TrimSpace(candidate.Name), strings.TrimSpace(candidate.Title),
+		candidateIdentityName(candidate.Name), strings.TrimSpace(candidate.Title),
 		strconv.FormatInt(candidate.FileSize, 10),
 		strings.TrimSpace(candidate.Resolution), strings.TrimSpace(candidate.CodecVideo),
 		strings.TrimSpace(candidate.CodecAudio), strings.TrimSpace(candidate.HDR),

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Silo-Server/silo-server/internal/database/readtx"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -176,11 +177,24 @@ func cursorSeekSQL(terms []queryCursorTerm, after *QueryCursor, start int) (stri
 // cursorPageMax is the most items PreviewCursorPage answers at once.
 const cursorPageMax = 200
 
+// Only the cursor page reader can skip the count and run the stream with JIT
+// off. Opt in on a copy so seeks, membership queries and previews sharing the
+// executor keep the general plan.
+func (e *QueryExecutor) forCursorPage() *QueryExecutor {
+	if e == nil {
+		return nil
+	}
+	page := *e
+	page.allowDateViewedStream = true
+	return &page
+}
+
 // PreviewCursorPage uses a SQL keyset, including the identity tie breaker. Its
 // rows intentionally use the general episode relation until optimized
-// projections expose exactly the same typed tuple; its total is Count's. Page
-// rows and optional count share one database snapshot; later pages observe
-// live updates, not a retained snapshot.
+// projections expose exactly the same typed tuple; its total is Count's,
+// except on a streamed date-viewed page, which reports an estimate, exact only
+// when the first page holds the whole result. Page rows and optional count share
+// one database snapshot; later pages observe live updates, not a retained snapshot.
 func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefinition, access AccessFilter, limit int, after *QueryCursor, includeTotal bool) (QueryCursorPage, error) {
 	if e == nil || e.Pool == nil {
 		return QueryCursorPage{}, fmt.Errorf("query executor requires a database pool")
@@ -204,7 +218,7 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 		}
 		limit = min(limit, *def.Limit-consumed)
 	}
-	plan, err := e.buildPreviewPagePlan(def, access, limit, 0)
+	plan, err := e.forCursorPage().buildPreviewPagePlan(def, access, limit, 0)
 	if err != nil {
 		return QueryCursorPage{}, err
 	}
@@ -214,6 +228,14 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 	sql, args, err := plan.cursorSQL(after)
 	if err != nil {
 		return QueryCursorPage{}, err
+	}
+	// Counting a streamed date-viewed result reads the profile's whole
+	// history, seconds for a long one, while the page reads a page's worth of
+	// plays; it answers an estimate instead, exact only when the first page
+	// holds the whole result.
+	estimateTotal := includeTotal && plan.streamsDateViewed
+	if estimateTotal {
+		includeTotal = false
 	}
 	// A lone page statement already reads one snapshot; only the count needs
 	// a transaction to share it.
@@ -226,13 +248,7 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 		defer func() { _ = tx.Rollback(ctx) }()
 		q = tx
 	}
-	rows, err := q.Query(ctx, sql, args...) //nolint:rowserrcheck // scanItemsWithMangaCounts checks Err through the cursorRows wrapper
-	if err != nil {
-		return QueryCursorPage{}, fmt.Errorf("querying cursor page: %w", err)
-	}
-	wrapped := &cursorRows{Rows: rows, terms: plan.cursorTerms}
-	items, err := scanItemsWithMangaCounts(wrapped)
-	rows.Close()
+	items, keys, err := e.queryCursorPageRows(ctx, q, plan, sql, args)
 	if err != nil {
 		return QueryCursorPage{}, err
 	}
@@ -241,7 +257,7 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 		result.Items = items[:plan.limit]
 	}
 	if result.HasMore && len(result.Items) > 0 {
-		result.Next = &wrapped.keys[len(result.Items)-1]
+		result.Next = &keys[len(result.Items)-1]
 		result.Next.Consumed = consumed + len(result.Items)
 	}
 	for _, item := range result.Items {
@@ -249,12 +265,19 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 			item.AddedAt = new(item.CreatedAt)
 		}
 	}
+	if estimateTotal {
+		result.Total = consumed + len(result.Items)
+		if result.HasMore {
+			result.Total++
+		}
+		result.TotalExact = after == nil && !result.HasMore
+	}
 	if includeTotal {
 		countSQL, countArgs, err := e.buildCountQuery(def, access)
 		if err != nil {
 			return QueryCursorPage{}, err
 		}
-		if err := tx.QueryRow(ctx, countSQL, countArgs...).Scan(&result.Total); err != nil {
+		if err := e.queryRow(ctx, tx, countSQL, countArgs).Scan(&result.Total); err != nil {
 			return QueryCursorPage{}, fmt.Errorf("counting cursor page: %w", err)
 		}
 		result.TotalExact = true
@@ -263,6 +286,40 @@ func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefiniti
 		}
 	}
 	return result, nil
+}
+
+// queryCursorPageRows runs a cursor page's statement and returns its items
+// and each row's cursor key. A streamed date-viewed page runs with JIT off:
+// the planner costs it far above jit_above_cost, so where an operator turned
+// JIT on, compiling it took about a second of a page that runs in
+// milliseconds. A streamed page never counts, so it needs no shared
+// transaction, and readtx sends the setting in the same round trip as the
+// query.
+func (e *QueryExecutor) queryCursorPageRows(ctx context.Context, q rowQuerier, plan previewPagePlan, sql string, args []any) ([]*models.MediaItem, []QueryCursor, error) {
+	var wrapped *cursorRows
+	var items []*models.MediaItem
+	scanPage := func(rows pgx.Rows) error {
+		wrapped = &cursorRows{Rows: rows, terms: plan.cursorTerms}
+		var err error
+		items, err = scanItemsWithMangaCounts(wrapped)
+		return err
+	}
+	if plan.streamsDateViewed {
+		if err := readtx.Query(ctx, e.Pool, sql, args, scanPage, readtx.NoJIT); err != nil {
+			return nil, nil, fmt.Errorf("querying cursor page: %w", err)
+		}
+		return items, wrapped.keys, nil
+	}
+	rows, err := e.query(ctx, q, sql, args) //nolint:rowserrcheck // scanItemsWithMangaCounts checks Err through the cursorRows wrapper
+	if err != nil {
+		return nil, nil, fmt.Errorf("querying cursor page: %w", err)
+	}
+	err = scanPage(rows)
+	rows.Close()
+	if err != nil {
+		return nil, nil, err
+	}
+	return items, wrapped.keys, nil
 }
 
 func (p previewPagePlan) cursorSQL(after *QueryCursor) (string, []any, error) {
@@ -409,7 +466,8 @@ func (e *QueryExecutor) scanTuple(ctx context.Context, plan previewPagePlan, tai
 		dest[i] = &key.Keys[i].Value
 	}
 	sql := fmt.Sprintf("%sSELECT %s %s %s", plan.withClause(), strings.Join(columns, ", "), plan.fromClausePaged, tail)
-	if err := e.Pool.QueryRow(ctx, sql, args...).Scan(dest...); err != nil {
+	if err := e.queryRow(ctx, e.Pool, sql, args).Scan(dest...); err != nil {
+
 		return nil, err
 	}
 	return key, nil

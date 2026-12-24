@@ -216,8 +216,16 @@ fi
 
 # Working-tree formatting: CI gates gofmt and prettier --check, and the repo
 # pre-commit hook does not. Catch it here before pushing, not after.
-if [ -n "$(gofmt -l internal cmd 2>/dev/null)" ]; then
-  reject "gofmt clean: $(gofmt -l internal cmd 2>/dev/null | tr '\n' ' ')"
+# CI formats with the module's Go toolchain, and gofmt's alignment changed
+# between Go releases, so resolve gofmt from the toolchain `go` selects rather
+# than from PATH: a stale PATH gofmt reports files as unformatted that CI
+# accepts.
+GOFMT="$(go env GOROOT 2>/dev/null)/bin/gofmt"
+if [ ! -x "$GOFMT" ]; then
+  GOFMT=gofmt
+fi
+if [ -n "$("$GOFMT" -l internal cmd 2>/dev/null)" ]; then
+  reject "gofmt clean: $("$GOFMT" -l internal cmd 2>/dev/null | tr '\n' ' ')"
 else
   pass "gofmt clean"
 fi

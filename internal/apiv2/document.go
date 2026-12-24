@@ -134,7 +134,19 @@ func documentDeclaration(op *Operation, input reflect.Type) {
 	op.Security = []map[string][]string{{securitySchemeBearer: {}}}
 	if resolvesProfile(op.Class) {
 		op.Parameters = append(op.Parameters, profileHeaderFor(op))
-		if op.OperationID != "exportProfile" && op.OperationID != "importProfile" && op.OperationID != "getProfileExportCapability" && !strings.HasPrefix(op.OperationID, "getAdminBackup") && !strings.HasPrefix(op.OperationID, "listAdminBackup") && !strings.HasPrefix(op.OperationID, "previewAdminBackup") && !strings.HasPrefix(op.OperationID, "createAdminBackup") && !strings.HasPrefix(op.OperationID, "completeAdminBackup") && !strings.HasPrefix(op.OperationID, "putAdminBackup") && !strings.HasPrefix(op.OperationID, "deleteAdminBackup") && !strings.HasPrefix(op.OperationID, "startAdminBackup") && !strings.HasPrefix(op.OperationID, "acknowledgeAdminBackup") && !strings.HasSuffix(op.OperationID, "AdminUserProfile") && op.OperationID != "testAdminBackupS3" {
+		// An admin-on-profile home operation addresses the profile in its
+		// path and never takes the caller's profile proof: the administrator
+		// acts on the target profile's behalf without proving its PIN.
+		adminProfileOp := strings.Contains(op.Path, "/profiles/{profile_id}/home/") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-titles") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/allowed-collections") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/avatar") ||
+			strings.Contains(op.Path, "/profiles/{profile_id}/settings/") ||
+			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/title-allowances") ||
+			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/settings/values/effective") ||
+			op.Class == ClassActingAdmin && strings.HasSuffix(op.Path, "/settings/values/batch") ||
+			op.Class == ClassActingAdmin && strings.Contains(op.Path, "/settings/plugins")
+		if op.OperationID != "exportProfile" && op.OperationID != "importProfile" && op.OperationID != "getProfileExportCapability" && !strings.HasPrefix(op.OperationID, "getAdminBackup") && !strings.HasPrefix(op.OperationID, "listAdminBackup") && !strings.HasPrefix(op.OperationID, "previewAdminBackup") && !strings.HasPrefix(op.OperationID, "createAdminBackup") && !strings.HasPrefix(op.OperationID, "completeAdminBackup") && !strings.HasPrefix(op.OperationID, "putAdminBackup") && !strings.HasPrefix(op.OperationID, "deleteAdminBackup") && !strings.HasPrefix(op.OperationID, "startAdminBackup") && !strings.HasPrefix(op.OperationID, "acknowledgeAdminBackup") && !strings.HasSuffix(op.OperationID, "AdminUserProfile") && op.OperationID != "testAdminBackupS3" && !adminProfileOp {
 			op.Parameters = append(op.Parameters, profileTokenHeaderParam())
 		}
 	}
@@ -576,6 +588,12 @@ func registerAll(reg *Registry) {
 	registerExternalSignIn(reg)
 	registerNotificationInbox(reg)
 	registerNotificationSeries(reg)
+	registerIssues(reg)
+	registerMyMDBListLists(reg)
+	registerAdminIssues(reg)
+	registerAdminIssueTrackers(reg)
+	registerAdminEpisodeOrder(reg)
+	registerAdminCustomSeasons(reg)
 	registerAdminNotificationPush(reg)
 	registerAdminNotificationDiscord(reg)
 	registerNotificationRelay(reg)

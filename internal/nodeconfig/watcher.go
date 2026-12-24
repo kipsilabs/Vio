@@ -15,6 +15,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/pace"
 	"github.com/Silo-Server/silo-server/internal/secret"
 )
 
@@ -749,7 +750,7 @@ func reloadFailureLevel(err error) slog.Level {
 
 // poll runs the background loop that reloads config on timer or event.
 func (w *Watcher) poll(ctx context.Context) {
-	ticker := time.NewTicker(60 * time.Second)
+	ticker := pace.NewTicker(60 * time.Second)
 	defer ticker.Stop()
 
 	for {

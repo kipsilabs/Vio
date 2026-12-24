@@ -80,6 +80,11 @@ interface MediaCarouselProps {
    * row that loads more of itself; it may fire again as the row scrolls.
    */
   onNearEnd?: () => void;
+  /**
+   * The CSS height the row will have. Browsers lay a row out at this height
+   * until they first render it, so a wrong one moves the rows below.
+   */
+  intrinsicHeight?: string;
 }
 
 /**
@@ -225,6 +230,7 @@ export default function MediaCarousel({
   compact = false,
   windowing,
   onNearEnd,
+  intrinsicHeight,
 }: MediaCarouselProps) {
   const t = useT();
   // "Explore all" keeps its one-line width beside a wrapping heading, up to half
@@ -286,7 +292,8 @@ export default function MediaCarousel({
       className="section-row media-carousel group/carousel relative isolate -mt-2 pt-2"
       style={
         {
-          "--carousel-intrinsic-h": carouselIntrinsicHeight(cardPresentation.poster_size),
+          "--carousel-intrinsic-h":
+            intrinsicHeight ?? carouselIntrinsicHeight(cardPresentation.poster_size),
         } as CSSProperties
       }
     >

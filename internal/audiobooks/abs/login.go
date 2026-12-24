@@ -53,8 +53,7 @@ func (h *Handler) handleStandaloneLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ip := clientIP(r)
-	if !h.deps.LoginLimiter.allow(ip) {
+	if !h.deps.LoginLimiter.allowRequest(r) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many login attempts; try again shortly", http.StatusTooManyRequests)
 		return
@@ -279,7 +278,7 @@ func (h *Handler) handleABSStatus(w http.ResponseWriter, _ *http.Request) {
 // clients that read permissions.download hide offline save when it is false;
 // the /download route enforces it either way. mediaProgress is the caller's
 // progress rows (Handler.userMediaProgress); nil emits an empty list.
-func absUserObject(userID, displayName, token, defaultLibraryID string, mayDownload bool, mediaProgress []map[string]any, now time.Time) map[string]any {
+func absUserObject(userID, displayName, token, defaultLibraryID string, mayDownload bool, mediaProgress []map[string]any, seriesHidden []string, now time.Time) map[string]any {
 	name := displayName
 	if name == "" {
 		name = userID
@@ -299,7 +298,7 @@ func absUserObject(userID, displayName, token, defaultLibraryID string, mayDownl
 		"itemTagsSelected":                []any{},
 		"mediaProgress":                   mediaProgress,
 		"bookmarks":                       []any{},
-		"seriesHideFromContinueListening": []any{},
+		"seriesHideFromContinueListening": seriesHidden,
 		"isOldToken":                      false,
 		"isActive":                        true,
 		"isLocked":                        false,
@@ -365,7 +364,7 @@ func (h *Handler) loginEnvelope(
 	if accessErr == nil {
 		progress = h.userMediaProgress(ctx, a, access)
 	}
-	user := absUserObject(a.UserID, displayName, accessToken, defaultLibraryID, h.mayDownload(ctx, a.UserID), progress, now)
+	user := absUserObject(a.UserID, displayName, accessToken, defaultLibraryID, h.mayDownload(ctx, a.UserID), progress, h.hiddenContinueSeries(ctx, a), now)
 
 	// Real ABS (v2.26+) ALWAYS sets user.accessToken; modern clients read it
 	// from exactly res.user.accessToken. The x-return-tokens header gates ONLY

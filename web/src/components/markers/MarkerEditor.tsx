@@ -19,12 +19,21 @@ import type {
 } from "@/api/types";
 import { MARKER_KINDS, MARKER_LABEL_KEYS, formatClock, parseClock } from "@/lib/markers";
 import { type MessageKey, numberText, type Translate, useT } from "@/i18n";
-import { useItemMarkerHistory, useItemMarkers, useSetItemMarkers } from "@/hooks/queries/markers";
+import {
+  useFileMarkerHistory,
+  useFileMarkers,
+  useItemMarkerHistory,
+  useItemMarkers,
+  useSetFileMarkers,
+} from "@/hooks/queries/markers";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { formatTime, preferredDateLocale } from "@/lib/datetime";
 
 interface MarkerEditorProps {
   itemId: string;
+  /** The version file the item page is showing; when set, markers load and
+   * save on that file instead of the item's default. */
+  fileId?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -41,15 +50,27 @@ function fieldsFromResponse(data: FileMarkersResponse): FieldState {
 }
 
 /**
- * Curator dialog for editing a catalog item's intro/recap/credits/preview
- * markers by typing timecodes. Edits save as source="manual" via the
- * authenticated markers API.
+ * Curator dialog for editing the markers of the item page's displayed file by
+ * typing timecodes. Edits save as source="manual" via the authenticated
+ * markers API; a file chosen in the version picker keeps its own markers.
  */
-export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) {
+export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEditorProps) {
   const t = useT();
   const isAdmin = useIsActingAdmin();
-  const { data, isLoading, isError } = useItemMarkers(itemId, { enabled: open });
-  const history = useItemMarkerHistory(itemId, { enabled: open && isAdmin, limit: 25 });
+  const itemMarkers = useItemMarkers(itemId, { enabled: open && fileId == null });
+  const fileMarkers = useFileMarkers(itemId, fileId, { enabled: open && fileId != null });
+  const { data, isLoading, isError } = fileId != null ? fileMarkers : itemMarkers;
+  const itemHistory = useItemMarkerHistory(itemId, {
+    enabled: open && isAdmin && fileId == null,
+    limit: 25,
+  });
+  const fileHistory = useFileMarkerHistory(itemId, fileId, {
+    enabled: open && isAdmin && fileId != null,
+    limit: 25,
+  });
+  const history = fileId != null ? fileHistory : itemHistory;
+  const setFileMarkers = useSetFileMarkers(itemId);
+  const saving = setFileMarkers.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -72,8 +93,11 @@ export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) 
           // a state-syncing effect.
           <MarkerEditorForm
             key={data.file_id}
-            itemId={itemId}
             data={data}
+            save={(body, onSaved) =>
+              setFileMarkers.mutate({ fileId: data.file_id, body }, { onSuccess: onSaved })
+            }
+            saving={saving}
             history={isAdmin ? (history.data ?? []) : []}
             historyLoading={isAdmin && history.isLoading}
             showHistory={isAdmin}
@@ -86,22 +110,23 @@ export function MarkerEditor({ itemId, open, onOpenChange }: MarkerEditorProps) 
 }
 
 function MarkerEditorForm({
-  itemId,
   data,
+  save,
+  saving,
   history,
   historyLoading,
   showHistory,
   onClose,
 }: {
-  itemId: string;
   data: FileMarkersResponse;
+  save: (body: SetMarkersRequest, onSaved: () => void) => void;
+  saving: boolean;
   history: MarkerEditAuditEntry[];
   historyLoading: boolean;
   showHistory: boolean;
   onClose: () => void;
 }) {
   const t = useT();
-  const setMarkers = useSetItemMarkers(itemId);
   const [fields, setFields] = useState<FieldState>(() => fieldsFromResponse(data));
   const [error, setError] = useState<string | null>(null);
 
@@ -150,7 +175,7 @@ function MarkerEditorForm({
       onClose();
       return;
     }
-    setMarkers.mutate(body, { onSuccess: () => onClose() });
+    save(body, () => onClose());
   };
 
   return (
@@ -195,8 +220,8 @@ function MarkerEditorForm({
         <Button variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button onClick={handleSave} disabled={setMarkers.isPending}>
-          {setMarkers.isPending && <Loader2 className="size-4 animate-spin" />}
+        <Button onClick={handleSave} disabled={saving}>
+          {saving && <Loader2 className="size-4 animate-spin" />}
           {t("web.markers.save")}
         </Button>
       </DialogFooter>

@@ -9,9 +9,13 @@ const (
 	VirtualLibraryName = "Audiobooks"
 	VirtualFolderID    = "main"
 	LibraryMediaType   = "book"
-	ServerVersion      = "2.35.0"
+	ServerVersion      = "2.38.0"
 	ServerSourceTag    = "silo"
 )
+
+// jsonKeyIno is the wire key and route parameter for a file's inode-shaped
+// identifier.
+const jsonKeyIno = "ino"
 
 // AuthorObj is the ABS-shaped author reference. ABS clients filter by id;
 // some screens render only name.
@@ -36,6 +40,11 @@ type ChapterABS struct {
 	Title string  `json:"title"`
 }
 
+// FileMetadata is the file-level metadata block nested inside each AudioFile
+// and LibraryFile. The mobile downloader reads filename/ext to name the local
+// copy, size to budget storage, and the mtime fields for cache invalidation.
+type FileMetadata = AudioTrackMetadata
+
 // AudioTrackMetadata is the file-level metadata block nested inside each
 // AudioTrack. The mobile downloader reads filename/ext to name the local
 // copy, size to budget storage, and the mtime fields for cache invalidation.
@@ -48,6 +57,36 @@ type AudioTrackMetadata struct {
 	MtimeMs     int64  `json:"mtimeMs"`
 	CtimeMs     int64  `json:"ctimeMs"`
 	BirthtimeMs int64  `json:"birthtimeMs"`
+}
+
+// AudioFile is ABS AudioFile.toJSON: the file-level entry media.audioFiles
+// carries, without the placement fields a track adds. Every key is always
+// present; chapters and metaTags are [] and {} when empty, never null.
+type AudioFile struct {
+	Index                int               `json:"index"`
+	Ino                  string            `json:"ino"`
+	Metadata             FileMetadata      `json:"metadata"`
+	AddedAt              int64             `json:"addedAt"`
+	UpdatedAt            int64             `json:"updatedAt"`
+	TrackNumFromMeta     *int              `json:"trackNumFromMeta"`
+	DiscNumFromMeta      *int              `json:"discNumFromMeta"`
+	TrackNumFromFilename *int              `json:"trackNumFromFilename"`
+	DiscNumFromFilename  *int              `json:"discNumFromFilename"`
+	ManuallyVerified     bool              `json:"manuallyVerified"`
+	Exclude              bool              `json:"exclude"`
+	Error                *string           `json:"error"`
+	Format               string            `json:"format"`
+	Duration             float64           `json:"duration"`
+	BitRate              int64             `json:"bitRate"`
+	Language             *string           `json:"language"`
+	Codec                *string           `json:"codec"`
+	TimeBase             string            `json:"timeBase"`
+	Channels             int               `json:"channels"`
+	ChannelLayout        *string           `json:"channelLayout"`
+	Chapters             []ChapterABS      `json:"chapters"`
+	EmbeddedCoverArt     *string           `json:"embeddedCoverArt"`
+	MetaTags             map[string]string `json:"metaTags"`
+	MimeType             string            `json:"mimeType"`
 }
 
 // AudioTrack is a single playable file as the ABS mobile client expects to
@@ -91,6 +130,18 @@ type AudioTrack struct {
 	Title            string            `json:"title"`
 	StartOffset      float64           `json:"startOffset"`
 	ContentURL       string            `json:"contentUrl"`
+}
+
+// LibraryFile is ABS LibraryFile.toJSON: one file in the item's folder.
+// isSupplementary is null for files the scanner never classified, which is
+// every file ABS lists for a book.
+type LibraryFile struct {
+	Ino             string       `json:"ino"`
+	Metadata        FileMetadata `json:"metadata"`
+	IsSupplementary *bool        `json:"isSupplementary"`
+	AddedAt         int64        `json:"addedAt"`
+	UpdatedAt       int64        `json:"updatedAt"`
+	FileType        string       `json:"fileType"`
 }
 
 // Metadata is the book-level metadata block. Authors / Narrators / Series
@@ -148,10 +199,12 @@ type LibraryItemMedia struct {
 	Metadata      Metadata     `json:"metadata"`
 	Duration      float64      `json:"duration"`
 	CoverPath     string       `json:"coverPath"`
-	AudioFiles    []AudioTrack `json:"audioFiles"`
+	AudioFiles    []AudioFile  `json:"audioFiles"`
 	Tracks        []AudioTrack `json:"tracks"`
 	Chapters      []ChapterABS `json:"chapters"`
 	NumTracks     int          `json:"numTracks"`
+	NumAudioFiles int          `json:"numAudioFiles"`
+	NumChapters   int          `json:"numChapters"`
 	// Size is the summed byte size of the media (real ABS
 	// Book.toOldJSONExpanded media.size). 0 when the catalog has no per-file
 	// byte sizes; populated by the detail builder.
@@ -246,9 +299,10 @@ type LibraryItem struct {
 	LastScan         int64              `json:"lastScan"`
 	ScanVersion      string             `json:"scanVersion"`
 	Media            LibraryItemMedia   `json:"media"`
-	LibraryFiles     []map[string]any   `json:"libraryFiles"`
+	LibraryFiles     []LibraryFile      `json:"libraryFiles"`
 	Size             int64              `json:"size"`
 	NumTracks        int                `json:"numTracks,omitempty"`
+	NumFiles         int                `json:"numFiles"`
 	AddedAt          int64              `json:"addedAt"`
 	UpdatedAt        int64              `json:"updatedAt"`
 	CollapsedSeries  *CollapsedSeriesV1 `json:"collapsedSeries,omitempty"`

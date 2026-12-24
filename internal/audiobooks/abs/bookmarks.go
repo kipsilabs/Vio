@@ -16,6 +16,9 @@ type BookmarkStore interface {
 	// (user, profile, item, time) tuple. ID is generated on insert and
 	// preserved on update. Returns the resulting row.
 	Upsert(ctx context.Context, userID, profileID, itemID string, timeSeconds float64, title string) (Bookmark, error)
+	// ListForUser returns every bookmark of (user, profile), ordered by
+	// creation. Returns an empty slice (never nil) when none exist.
+	ListForUser(ctx context.Context, userID, profileID string) ([]Bookmark, error)
 	// Delete removes the bookmark at (user, profile, item, time).
 	// Returns nil when no row matched — DELETE is idempotent (a UX
 	// convenience, not a 404 surface). See spec §6.

@@ -10,12 +10,17 @@ export interface PlayerConfig {
   apiBaseUrl: string;
   /** Sync getter for the current JWT access token. */
   getAccessToken: () => string | null;
-  /** Sync getter for the current profile ID. */
+  /**
+   * Sync getter for the profile this player acts for. A host that can switch
+   * profiles must keep answering with the one that started playback.
+   */
   getProfileId: () => string | null;
-  /** Sync getter for the current verified profile token, when one exists. */
+  /** Sync getter for that profile's verified token, when one exists. */
   getProfileToken?: () => string | null;
   /** Stable device identity used for device-scoped playback settings. */
   getDeviceId: () => string;
+  /** Optional callback after the player's session stop request settles. */
+  onSessionStopped?: () => void;
   /** Optional async token refresh callback on 401 response. */
   refreshToken?: () => Promise<boolean>;
   /** Account/server generation; unchanged by automatic token rotation. */

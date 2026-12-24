@@ -23,7 +23,7 @@ func TestRefusalLogsCarryIdentityPresenceAndRequestID(t *testing.T) {
 
 	ctx := virtuallibrary.WithRequestID(context.Background(), "req-abc-123")
 	ctx = virtuallibrary.WithPersistedCandidateIdentity(ctx, virtuallibrary.PersistedCandidateIdentity{
-		ReleaseName: "alpha.movie.2024.1080p.web.dl.x264",
+		ReleaseName: "Different.Movie.2025.1080p.WEB-DL.x264",
 		ReleaseSize: 8_000_000_000,
 	})
 

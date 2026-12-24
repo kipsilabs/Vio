@@ -11,11 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/workmetrics"
 
 	"github.com/Silo-Server/silo-server/internal/ai/jobrunner"
 	"github.com/Silo-Server/silo-server/internal/ai/llm"
 	aitranslate "github.com/Silo-Server/silo-server/internal/ai/translate"
+	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
@@ -89,6 +91,37 @@ type Service struct {
 	// extractEmbedded demuxes one embedded subtitle stream (ffmpeg's 0:s:N)
 	// as SRT. Nil uses playback.ExtractSubtitle; tests replace it.
 	extractEmbedded func(ctx context.Context, filePath string, ordinal int) ([]byte, error)
+	// resolveInput turns a virtual media file's virtual:// handle into an
+	// ffmpeg-readable URL and a release function. Nil leaves the path as is.
+	resolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
+}
+
+// SetInputResolver lets virtual media files (virtual:// handles) be read by
+// ffmpeg through the playback resolver and the loopback relay.
+func (s *Service) SetInputResolver(fn func(ctx context.Context, file *models.MediaFile) (string, func(), error)) {
+	s.resolveInput = fn
+}
+
+func isVirtualMediaFile(file *models.MediaFile) bool {
+	return file != nil && (strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
+}
+
+// inputFor returns the ffmpeg-readable input for file and a release callback.
+func (s *Service) inputFor(ctx context.Context, file *models.MediaFile) (string, func(), error) {
+	if !isVirtualMediaFile(file) {
+		return file.FilePath, func() {}, nil
+	}
+	if s.resolveInput == nil {
+		return "", nil, errors.New("virtual media input is not configured for subtitle AI")
+	}
+	input, release, err := s.resolveInput(ctx, file)
+	if err != nil {
+		return "", nil, err
+	}
+	if release == nil {
+		release = func() {}
+	}
+	return input, release, nil
 }
 
 // SetExternalTimings makes a sidecar source carry its timing correction, as
@@ -180,8 +213,8 @@ func (s *Service) TranscribeEnabled() bool {
 
 // Recover clears jobs orphaned by a crashed worker and starts a background
 // reaper that keeps doing so. Call once at startup.
-func (s *Service) Recover() {
-	s.runner.Recover()
+func (s *Service) Recover(queues *workpoll.Poller) {
+	s.runner.Recover(queues, "subtitle_ai_jobs")
 }
 
 // Enqueue validates and queues a job, returning immediately. If an identical
@@ -217,18 +250,11 @@ func (s *Service) Enqueue(ctx context.Context, req JobRequest) (*Job, error) {
 		return nil, fmt.Errorf("%w: unsupported job kind %q", ErrInvalidRequest, req.Kind)
 	}
 
-	// A plain transcribe has no target language (the track comes out in the
-	// spoken language); when provided it acts as a language hint. Every other
-	// kind requires a valid target.
-	if req.Kind == JobKindTranscribe && strings.TrimSpace(req.TargetLanguage) == "" {
-		req.TargetLanguage = ""
-	} else {
-		target, err := subtitles.NormalizeLanguageCode(req.TargetLanguage)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid target language %q", ErrInvalidRequest, req.TargetLanguage)
-		}
-		req.TargetLanguage = target
+	target, err := normalizeJobTargetLanguage(req.Kind, req.TargetLanguage)
+	if err != nil {
+		return nil, err
 	}
+	req.TargetLanguage = target
 	req.SourceLanguage = normalizeOptionalLanguageCode(req.SourceLanguage)
 
 	source, stable := strconv.Itoa(req.SourceIndex), false
@@ -251,7 +277,7 @@ func (s *Service) Enqueue(ctx context.Context, req JobRequest) (*Job, error) {
 	// in-flight job above costs nothing, so it stays allowed at the limit.
 	// Enforcement happens inside InsertJob, atomically with the insert, so
 	// concurrent requests cannot race past the limit.
-	quota := s.transcribeQuotaSpec(req)
+	quota := s.jobQuotaSpec(req)
 
 	job := &Job{
 		MediaFileID:     req.MediaFileID,
@@ -476,8 +502,13 @@ func (s *Service) runTranscribe(ctx context.Context, job *Job) {
 		liveChunkSeconds = cfg.LiveASRChunkSeconds
 	}
 	liveTranslate := liveTranslateState{sourceLanguage: hint}
+	input, release, err := s.inputFor(ctx, file)
+	if err != nil {
+		s.finishWithError(ctx, job, fmt.Errorf("resolve virtual input: %w", err))
+		return
+	}
 	cues, detected, err := s.transcriber.Transcribe(ctx, TranscribeJobRequest{
-		FilePath:        file.FilePath,
+		FilePath:        input,
 		AudioTrackIndex: audioIdx,
 		LanguageHint:    hint,
 		StartPosition:   job.StartPosition,
@@ -500,6 +531,7 @@ func (s *Service) runTranscribe(ctx context.Context, job *Job) {
 				toStreamCues(chunk), done, total)
 		}
 	})
+	release()
 	if err != nil {
 		s.finishWithError(ctx, job, err)
 		return
@@ -698,6 +730,47 @@ func progressInBand(start, width float64, done, total int) float64 {
 	return start + width*float64(done)/float64(total)
 }
 
+// embeddedSubtitleText returns the text of one embedded subtitle track as SRT.
+// Virtual files are decoded from the resolved relay URL while the cache stays
+// keyed by the virtual:// handle.
+func (s *Service) embeddedSubtitleText(ctx context.Context, file *models.MediaFile, embeddedIndex int) ([]byte, error) {
+	input, release, err := s.inputFor(ctx, file)
+	if err != nil {
+		return nil, fmt.Errorf("resolve virtual input: %w", err)
+	}
+	defer release()
+	extract := func(ctx context.Context) ([]byte, error) {
+		if s.extractEmbedded != nil {
+			return s.extractEmbedded(ctx, input, embeddedIndex)
+		}
+		data, _, err := playback.ExtractSubtitle(ctx, input, embeddedIndex, s.ffmpegPath)
+		return data, err
+	}
+	if isVirtualMediaFile(file) {
+		if s.subtitleCache == nil {
+			return extract(ctx)
+		}
+		return s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+	}
+	if s.subtitleCache == nil {
+		return extract(ctx)
+	}
+	if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
+		// Native playback already demuxed this track as WebVTT; ParseCues
+		// reads it, so the source is not demuxed again.
+		return cached, nil
+	}
+	// A kept copy of the track, or one read through the file's index,
+	// saves demuxing the whole source.
+	data, sourced, err := s.subtitleCache.ExtractSourcedText(ctx, file.FilePath,
+		playback.EmbeddedSubtitleRefFor(file, embeddedIndex), embeddedIndex, "srt", s.ffmpegPath)
+	if data != nil || sourced || err != nil {
+		return data, err
+	}
+	// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
+	return s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
+}
+
 // loadSource resolves the combined player subtitle index to translatable cues,
 // mirroring the index space used by the playback subtitle endpoints
 // (external → embedded → downloaded). Embedded tracks are extracted to SRT via
@@ -741,33 +814,7 @@ func (s *Service) loadSource(ctx context.Context, job *Job) ([]SubtitleCue, stri
 		if playback.NeedsBurnIn(track.Codec) {
 			return nil, "", fmt.Errorf("%w: bitmap track", ErrSourceUnsupported)
 		}
-		extract := func(ctx context.Context) ([]byte, error) {
-			if s.extractEmbedded != nil {
-				return s.extractEmbedded(ctx, file.FilePath, embeddedIndex)
-			}
-			data, _, err := playback.ExtractSubtitle(ctx, file.FilePath, embeddedIndex, s.ffmpegPath)
-			return data, err
-		}
-		var data []byte
-		var sourced bool
-		if cached, ok := s.subtitleCache.LookupWebVTT(file.FilePath, embeddedIndex); ok {
-			// Native playback already demuxed this track as WebVTT; ParseCues
-			// reads it, so the source is not demuxed again.
-			data = cached
-		} else {
-			// A kept copy of the track, or one read through the file's index,
-			// saves demuxing the whole source.
-			data, sourced, err = s.subtitleCache.ExtractSourcedText(ctx, file.FilePath,
-				playback.EmbeddedSubtitleRefFor(file, embeddedIndex), embeddedIndex, "srt", s.ffmpegPath)
-		}
-		switch {
-		case data != nil || sourced || err != nil:
-		case s.subtitleCache != nil:
-			// ExtractSubtitle writes SRT for ffmpeg's 0:s:N, the cache's key.
-			data, err = s.subtitleCache.ExtractText(ctx, file.FilePath, embeddedIndex, "srt", extract)
-		default:
-			data, err = extract(ctx)
-		}
+		data, err := s.embeddedSubtitleText(ctx, file, embeddedIndex)
 		if err != nil {
 			return nil, "", fmt.Errorf("extract embedded subtitle: %w", err)
 		}
@@ -817,15 +864,27 @@ func isParsableTextFormat(format string) bool {
 }
 
 func normalizeOptionalLanguageCode(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
+	return lang.TranslationTag(value)
+}
+
+// normalizeJobTargetLanguage validates req.TargetLanguage for kind. A plain
+// transcribe accepts an empty target (no hint) or a valid BCP 47 hint;
+// translation kinds require a target and fold prompt-equivalent region/script
+// variants onto one canonical key via aitranslate.CanonicalTargetTag.
+func normalizeJobTargetLanguage(kind JobKind, raw string) (string, error) {
+	if kind == JobKindTranscribe && strings.TrimSpace(raw) == "" {
+		return "", nil
 	}
-	code, err := subtitles.NormalizeLanguageCode(value)
-	if err != nil {
-		return ""
+	var target string
+	if kind == JobKindTranscribe {
+		target = lang.TranslationTag(raw)
+	} else {
+		target = aitranslate.CanonicalTargetTag(raw)
 	}
-	return code
+	if target == "" {
+		return "", fmt.Errorf("%w: invalid target language %q", ErrInvalidRequest, raw)
+	}
+	return target, nil
 }
 
 func translatedReleaseName(sourceLang, targetLang string) string {

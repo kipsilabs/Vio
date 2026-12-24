@@ -28,3 +28,9 @@ func (f *fakeProgressStore) SetHideFromContinue(_ context.Context, _, _, _ strin
 func (f *fakeProgressStore) DeleteProgress(_ context.Context, _, _, _ string) error {
 	return nil
 }
+func (f *fakeProgressStore) SetSeriesHiddenFromContinue(context.Context, string, string, string, bool) (bool, error) {
+	return true, nil
+}
+func (f *fakeProgressStore) ListHiddenSeries(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}

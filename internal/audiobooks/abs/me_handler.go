@@ -43,7 +43,7 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	progress := h.userMediaProgress(r.Context(), a, access)
-	writeJSON(w, http.StatusOK, absUserObject(a.UserID, name, a.Token, defaultLibID, h.mayDownload(r.Context(), a.UserID), progress, time.Now()))
+	writeJSON(w, http.StatusOK, absUserObject(a.UserID, name, a.Token, defaultLibID, h.mayDownload(r.Context(), a.UserID), progress, h.hiddenContinueSeries(r.Context(), a), time.Now()))
 }
 
 // audiobookLibraryID returns the ABS-wire library ID string for an

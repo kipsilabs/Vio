@@ -1,6 +1,6 @@
 {
   "api_version": 1,
-  "revision": 30,
+  "revision": 37,
   "option_sets": {
     "playback_audio_languages": {
       "type": "language_tag",
@@ -743,6 +743,20 @@
       "notes": "Android currently writes player.next_up_prompt_seconds. That alias is migrated to this key and removed from production writes."
     },
     {
+      "key": "playback.next_up_enabled",
+      "introduced_in": 33,
+      "persistence": "remote",
+      "allowed_scopes": ["profile", "profile_device"],
+      "resolution_order": ["profile_device", "profile", "default"],
+      "value_schema": { "type": "boolean" },
+      "default_value": true,
+      "category": "playback",
+      "label": "Show Next Up",
+      "description": "Show the Next Up card near the end of an episode.",
+      "recommended_control": "switch",
+      "notes": "When false, a regular episode plays to the end without a Next Up card, countdown or automatic advance, regardless of playback.auto_play_next. The player closes as its Close action does. On Web, minimized and picture-in-picture players stay open. Shuffle keeps its own queue and can still advance. playback.next_up_prompt_seconds only applies while this is true. Clients may show the two as one picker with an Off choice. A client that predates this key keeps showing Next Up."
+    },
+    {
       "key": "catalog.metadata_language",
       "introduced_in": 1,
       "persistence": "remote",
@@ -752,7 +766,7 @@
       "default_value": null,
       "category": "catalog",
       "label": "Metadata language",
-      "description": "Fallback language Silo prefers for titles, descriptions, and artwork.",
+      "description": "Preferred language for titles, descriptions, and artwork when available.",
       "recommended_control": "select",
       "suggested_options": "catalog_metadata_languages",
       "unset_label": "Library default",
@@ -785,7 +799,7 @@
       "default_value": false,
       "category": "catalog",
       "label": "Show advisory age",
-      "description": "Show a recommended minimum viewer age from an advisory service, such as Common Sense Media, on item detail.",
+      "description": "Show suggested viewer ages on title pages. Doesn't restrict playback.",
       "recommended_control": "switch",
       "notes": "Profile scope because the reader is a household parent deciding what a child may watch, and they browse on their own profile. Default false: the advisory is extra chrome most viewers do not want, and only the profiles that ask for it should carry it. This setting only controls whether the badge is shown: turning it on or off never changes what a profile is allowed to watch. Restricting a profile by advisory age is a separate access field, the profile's max_advisory_age, which a household manager sets on the profile itself. Coverage is partial by nature: the provider that supplies the advisory is rate limited per day, so on a large library some titles carry one and others do not."
     },
@@ -800,7 +814,7 @@
       "platforms": ["web", "ios", "tvos", "macos", "android", "android_tv"],
       "category": "catalog",
       "label": "Blur unwatched episode images",
-      "description": "Blur an episode's thumbnail until you start watching it, so the image does not give away the story.",
+      "description": "Blur an episode's thumbnail until you start watching it.",
       "recommended_control": "switch",
       "notes": "Clients apply this; the server never changes catalog responses, so cached catalog data stays shared across profiles. An episode counts as unwatched while it is neither played nor in progress (user_data.played is false and it has no saved position). Covers episode stills wherever a client shows one for a specific episode: season episode lists, other-episodes rows, Next Up and Continue Watching cards, and the next-episode screen in the player. Series and season artwork is not affected. Profile scope so the choice follows the viewer across devices; default false because most viewers expect to see episode stills."
     },
@@ -1310,6 +1324,21 @@
       "notes": "null means the profile has not chosen whether quick actions are enabled, so the server-wide default from the overlay-config endpoint applies. An explicit profile choice overrides the server-wide default in either direction."
     },
     {
+      "key": "ui.card_unstarted_episode_counts",
+      "introduced_in": 34,
+      "persistence": "remote",
+      "allowed_scopes": ["profile"],
+      "resolution_order": ["profile", "default"],
+      "value_schema": { "type": "boolean" },
+      "default_value": false,
+      "platforms": ["web"],
+      "category": "appearance",
+      "label": "Episode counts on unstarted shows",
+      "description": "Show how many episodes a series or season has on its poster before you start watching it.",
+      "recommended_control": "switch",
+      "notes": "Off: a poster's top-right corner shows the episodes left only once the profile has watched an episode of that series or season. On: a series or season the profile has not started shows its episode count there too, from the same unplayed_count the card carries. The watched check and badges are unaffected. Default false because a count on every new show is clutter most viewers do not want."
+    },
+    {
       "key": "ui.theme_music_enabled",
       "introduced_in": 11,
       "persistence": "remote",
@@ -1625,13 +1654,13 @@
       "allowed_scopes": ["client_local"],
       "resolution_order": ["client_local", "default"],
       "value_schema": { "type": "boolean" },
-      "default_value": false,
+      "default_value": true,
       "platforms": ["ios", "tvos", "macos", "android", "android_tv"],
       "category": "nav",
       "label": "Show audiobooks",
-      "description": "Show the Audiobooks section in navigation.",
+      "description": "Show audiobook libraries in navigation.",
       "recommended_control": "switch",
-      "notes": "Contract-known local: an opt-in navigation surface, hidden by default, with existing Apple (AppNavPreferences.showAudiobooks) and Android parity. Android stores it locally at nav.show_audiobooks.local."
+      "notes": "Contract-known local: controls whether audiobook libraries appear in navigation on Apple (AppNavPreferences.showAudiobooks) and Android (stored locally at nav.show_audiobooks.local). Revision 37 changed default_value from false to true as Audiobooks moved out of Experimental into General > Features; navigation still hides Audiobooks when the server has no audiobook libraries."
     },
     {
       "key": "requests.watchlist_auto_request",
@@ -1699,12 +1728,52 @@
         "schema_ref": "version-sort.json",
         "nullable": true
       },
-      "default_value": null,
+      "default_value": "automatic",
+      "platforms": ["ios", "tvos", "macos", "android", "android_tv"],
       "category": "playback",
       "label": "Version order",
       "description": "Choose how the versions of an item are ordered for you.",
       "recommended_control": "panel",
       "notes": "Profile-scope viewer preference for the per-item version list. The server stores and resolves it but never evaluates it: the watch payload carries the criteria, and the version list applies them client-side over the versions it already has, so an attribute the payload does not expose cannot be honoured. The attribute set is therefore restricted to size, bitrate, resolution, audio_channels, bit_depth, hdr and score, matching the watch payload's sortable fields rather than the wider quality-profile vocabulary (source, confirmed, language). An empty list and an absent/null value are equivalent and mean \"no override\": the list keeps the ranking the selected quality profile returns. The 16-entry cap matches the quality-profile sort cap (maxSortCriteria in internal/virtuallibrary/quality). Duplicate attribute/direction pairs are allowed, as they are in a quality profile; they simply do not change the order. No migration: this is a new key with no legacy column, and it is nullable so a profile with no row inherits the profile ranking."
-    }
+    },
+    {
+    "key": "playback.connection_path",
+    "introduced_in": 31,
+    "persistence": "client_local",
+    "allowed_scopes": [
+      "client_local"
+    ],
+    "resolution_order": [
+      "client_local",
+      "default"
+    ],
+    "value_schema": {
+      "type": "enum",
+      "ordered": false,
+      "values": [
+        {
+          "value": "automatic",
+          "label": "Automatic"
+        },
+        {
+          "value": "direct_only",
+          "label": "Direct only"
+        }
+      ]
+    },
+    "default_value": "automatic",
+    "platforms": [
+      "ios",
+      "tvos",
+      "macos",
+      "android",
+      "android_tv"
+    ],
+    "category": "playback",
+    "label": "Connection path",
+    "description": "Direct only still uses the local network connection when one is available.",
+    "recommended_control": "select",
+    "notes": "Contract-known local: the device chooses how its media reaches it, so the value does not roam. A client sends it as connection_path when it enrolls the device for direct connections (POST /api/v2/direct-connections/enrollment). Automatic lets the server fall back to the regular connection when no direct path is live; direct_only never plays over the regular connection except on a local-network route the client already holds."
+  }
   ]
 }

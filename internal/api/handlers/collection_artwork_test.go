@@ -19,6 +19,10 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
+	"github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest"
+	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/imageutil"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/s3client"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -66,6 +70,94 @@ func (r *collectionArtworkS3Recorder) putPaths() []string {
 	return out
 }
 
+// recordedReservation is one call to a fakeCollectionReserver.
+type recordedReservation struct {
+	original   string
+	imageType  string
+	keys       []string
+	putsBefore int
+}
+
+// fakeCollectionReserver stands in for catalog.ArtworkReservations. It answers
+// held or free, and records each reservation with how many objects the store
+// had been given by then.
+type fakeCollectionReserver struct {
+	held  bool
+	store *putRecordingStore
+	calls []recordedReservation
+}
+
+func (r *fakeCollectionReserver) Reserve(_ context.Context, original, imageType string, keys []string) (bool, error) {
+	call := recordedReservation{original: original, imageType: imageType, keys: slices.Clone(keys)}
+	if r.store != nil {
+		call.putsBefore = len(r.store.written())
+	}
+	r.calls = append(r.calls, call)
+	return r.held, nil
+}
+
+// fakeCollectionRows stands in for the collection repository. Like the real
+// one, it answers not found to GetByID and Update for a collection that does
+// not exist; it records the ids asked and the updates made.
+type fakeCollectionRows struct {
+	missing bool
+	asked   []string
+	updates []catalog.UpdateLibraryCollectionInput
+}
+
+func (f *fakeCollectionRows) GetByID(_ context.Context, id string) (*models.LibraryCollection, error) {
+	f.asked = append(f.asked, id)
+	if f.missing {
+		return nil, catalog.ErrLibraryCollectionNotFound
+	}
+	return &models.LibraryCollection{ID: id}, nil
+}
+
+func (f *fakeCollectionRows) Update(_ context.Context, input catalog.UpdateLibraryCollectionInput) error {
+	if f.missing {
+		return catalog.ErrLibraryCollectionNotFound
+	}
+	f.updates = append(f.updates, input)
+	return nil
+}
+
+// putRecordingStore is a memory store that records the keys written to it.
+type putRecordingStore struct {
+	*blobstoretest.Memory
+	mu   sync.Mutex
+	puts []string
+}
+
+func newPutRecordingStore() *putRecordingStore {
+	return &putRecordingStore{Memory: blobstoretest.New()}
+}
+
+func (s *putRecordingStore) Put(ctx context.Context, key string, data []byte) error {
+	s.mu.Lock()
+	s.puts = append(s.puts, key)
+	s.mu.Unlock()
+	return s.Memory.Put(ctx, key, data)
+}
+
+func (s *putRecordingStore) written() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.puts)
+}
+
+// variantNames returns the variant each key names ("original", "w300", ...),
+// sorted.
+func variantNames(keys []string) []string {
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		file := key[strings.LastIndex(key, "/")+1:]
+		name, _, _ := strings.Cut(file, ".")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func TestStoreBundledCollectionPosterIfS3Configured_UploadsTemplatePoster(t *testing.T) {
 	recorder := newCollectionArtworkS3Recorder(t)
 	frontendFS := fstest.MapFS{
@@ -77,6 +169,7 @@ func TestStoreBundledCollectionPosterIfS3Configured_UploadsTemplatePoster(t *tes
 	gotPath, gotThumbhash, stored, err := storeBundledCollectionPosterIfS3Configured(
 		context.Background(),
 		blobstore.NewS3(recorder.client()),
+		&fakeCollectionReserver{},
 		frontendFS,
 		"collection-1",
 		adminCollectionImagePrefix,
@@ -88,9 +181,13 @@ func TestStoreBundledCollectionPosterIfS3Configured_UploadsTemplatePoster(t *tes
 	if !stored {
 		t.Fatal("stored = false, want true")
 	}
-	// Keys carry a content revision of the source bytes (issue #1258), so the
-	// stored path names the revision of the template's own bytes.
-	revision := collectionImageRevision(testCollectionPosterJPEG(t))
+	// Keys carry the revision of the encoded variants (issue #1258), so the
+	// stored path names the revision of the bytes that were stored.
+	variants, err := imageutil.GenerateVariants(testCollectionPosterJPEG(t), collectionPosterWidths)
+	if err != nil {
+		t.Fatalf("GenerateVariants: %v", err)
+	}
+	revision := variants.Revision()
 	base := "collection-images/collection-1/poster/"
 	if gotPath != base+"original."+revision+".webp" {
 		t.Fatalf("path = %q, want %q", gotPath, base+"original."+revision+".webp")
@@ -123,19 +220,20 @@ func TestStoreBundledCollectionPosterIfS3Configured_UploadsTemplatePoster(t *tes
 func TestUploadCollectionImageVariants_ContentAddressedKeysBustCache(t *testing.T) {
 	recorder := newCollectionArtworkS3Recorder(t)
 	store := blobstore.NewS3(recorder.client())
+	reserver := &fakeCollectionReserver{}
 
 	first := testCollectionPosterJPEG(t)
 	second := testCollectionSolidJPEG(t)
 
-	pathA, _, err := uploadCollectionImageVariants(context.Background(), store, adminCollectionImagePrefix, "collection-1", "poster", first)
+	pathA, _, err := uploadCollectionImageVariants(context.Background(), store, reserver, adminCollectionImagePrefix, "collection-1", "poster", first)
 	if err != nil {
 		t.Fatalf("first upload: %v", err)
 	}
-	pathB, _, err := uploadCollectionImageVariants(context.Background(), store, adminCollectionImagePrefix, "collection-1", "poster", second)
+	pathB, _, err := uploadCollectionImageVariants(context.Background(), store, reserver, adminCollectionImagePrefix, "collection-1", "poster", second)
 	if err != nil {
 		t.Fatalf("second upload: %v", err)
 	}
-	pathARepeat, _, err := uploadCollectionImageVariants(context.Background(), store, adminCollectionImagePrefix, "collection-1", "poster", first)
+	pathARepeat, _, err := uploadCollectionImageVariants(context.Background(), store, reserver, adminCollectionImagePrefix, "collection-1", "poster", first)
 	if err != nil {
 		t.Fatalf("repeat upload: %v", err)
 	}
@@ -192,156 +290,235 @@ func testCollectionPosterJPEG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// stubListDeleteStore satisfies blobstore.Store but only implements List and
-// Delete; removeStaleCollectionImageVariants uses no other method.
-type stubListDeleteStore struct {
-	blobstore.Store
-	keys    []string
-	deleted []string
-}
-
-func (s *stubListDeleteStore) List(_ context.Context, prefix, _ string, _ int) ([]blobstore.ObjectInfo, string, error) {
-	var out []blobstore.ObjectInfo
-	for _, k := range s.keys {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, blobstore.ObjectInfo{Key: k})
-		}
-	}
-	return out, "", nil
-}
-
-func (s *stubListDeleteStore) Delete(_ context.Context, keys []string) (int, error) {
-	s.deleted = append(s.deleted, keys...)
-	return len(keys), nil
-}
-
-func TestRemoveReplacedCollectionImageVersion_DeletesOnlySupersededVersion(t *testing.T) {
-	store := &stubListDeleteStore{keys: []string{
-		"collection-images/c1/poster/original.0000000000000001.webp",
-		"collection-images/c1/poster/w300.0000000000000001.webp",
-		// A concurrent replacement's committed revision must never be deleted.
-		"collection-images/c1/poster/original.00000000000000cc.webp",
-		"collection-images/c1/poster/original.0000000000000002.webp",
-		"collection-images/c1/poster/w300.0000000000000002.webp",
-		// Legacy fixed keys belong to no revision here.
-		"collection-images/c1/poster/original.webp",
-		// Another image type of the same collection is never touched.
-		"collection-images/c1/backdrop/original.0000000000000001.webp",
-	}}
-	oldPath := "collection-images/c1/poster/original.0000000000000001.webp"
-	currentPath := "collection-images/c1/poster/original.0000000000000002.webp"
-	if err := removeReplacedCollectionImageVersion(context.Background(), store, adminCollectionImagePrefix, "c1", "poster", oldPath, currentPath); err != nil {
-		t.Fatalf("removeReplacedCollectionImageVersion: %v", err)
-	}
-	assertCollectionImageDeletes(t, store.deleted,
-		"collection-images/c1/poster/original.0000000000000001.webp",
-		"collection-images/c1/poster/w300.0000000000000001.webp",
-	)
-}
-
-// Replacing pre-revision artwork removes the legacy fixed keys, which no
-// later replacement could otherwise identify, and keeps every revision.
-func TestRemoveReplacedCollectionImageVersion_RemovesLegacyFixedKeys(t *testing.T) {
-	store := &stubListDeleteStore{keys: []string{
-		"collection-images/c1/poster/original.webp",
-		"collection-images/c1/poster/w500.webp",
-		"collection-images/c1/poster/w300.webp",
-		"collection-images/c1/poster/original.0000000000000002.webp",
-		"collection-images/c1/poster/w300.0000000000000002.webp",
-	}}
-	if err := removeReplacedCollectionImageVersion(context.Background(), store, adminCollectionImagePrefix, "c1", "poster",
-		"collection-images/c1/poster/original.webp",
-		"collection-images/c1/poster/original.0000000000000002.webp",
-	); err != nil {
-		t.Fatalf("removeReplacedCollectionImageVersion: %v", err)
-	}
-	assertCollectionImageDeletes(t, store.deleted,
-		"collection-images/c1/poster/original.webp",
-		"collection-images/c1/poster/w500.webp",
-		"collection-images/c1/poster/w300.webp",
-	)
-}
-
-// partialDeleteStore deletes the first okKeys keys of a batch and then fails,
-// as the filesystem store does when one key cannot be removed.
-type partialDeleteStore struct {
-	stubListDeleteStore
-	okKeys int
-}
-
-func (s *partialDeleteStore) Delete(_ context.Context, keys []string) (int, error) {
-	n := min(s.okKeys, len(keys))
-	s.deleted = append(s.deleted, keys[:n]...)
-	if n < len(keys) {
-		return n, errors.New("permission denied")
-	}
-	return n, nil
-}
-
-// Clearing an image removes only the revision the clear displaced. A
-// revision that a concurrent upload stored, committed or not, survives the
-// cleanup, so the upload never ends up referencing deleted artwork.
-func TestCleanUpReplacedCollectionImage_ClearKeepsConcurrentUpload(t *testing.T) {
-	store := &stubListDeleteStore{keys: []string{
-		"collection-images/c1/poster/original.0000000000000001.webp",
-		"collection-images/c1/poster/w300.0000000000000001.webp",
-		"collection-images/c1/poster/original.0000000000000002.webp",
-		"collection-images/c1/poster/w300.0000000000000002.webp",
-		"collection-images/c1/backdrop/original.0000000000000001.webp",
-	}}
-	for _, current := range []string{"", "collection-images/c1/poster/original.0000000000000002.webp"} {
-		store.deleted = nil
-		cleanUpReplacedCollectionImage(t.Context(), store, adminCollectionImagePrefix, "c1", "poster",
-			"collection-images/c1/poster/original.0000000000000001.webp",
-			func(context.Context) (string, error) { return current, nil },
-		)
-		assertCollectionImageDeletes(t, store.deleted,
-			"collection-images/c1/poster/original.0000000000000001.webp",
-			"collection-images/c1/poster/w300.0000000000000001.webp",
-		)
-	}
-}
-
-func assertCollectionImageDeletes(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("deleted = %#v, want %#v", got, want)
-	}
-}
-
-func TestRemoveReplacedCollectionImageVersion_NoopCases(t *testing.T) {
-	current := "collection-images/c1/poster/original.0000000000000002.webp"
-	old := "collection-images/c1/poster/original.0000000000000001.webp"
-	cases := []struct{ name, oldPath, currentPath string }{
-		// A bundled-template path is not one of our S3 keys.
-		{"template path", "/images/collection-templates/x.jpg", current},
-		// Another collection's key is never cleaned up from here.
-		{"other collection", "collection-images/c2/poster/original.0000000000000001.webp", current},
-		{"empty", "", current},
-		// Identical content re-upload: same revision, nothing to delete.
-		{"same revision", current, current},
-		// Concurrent restore of the old content: the row points back at the
-		// revision we would clean up, so it must be preserved.
-		{"row restored old revision", old, old},
-	}
-	for _, tc := range cases {
+// The keys an upload writes name their caching class: an admin upload is
+// public art, a personal upload private art, and each carries the revision of
+// its encoded bytes (64 hex digits), not a short hash of the source.
+func TestUploadCollectionImageVariants_KeysClassifyByNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, imageType, want string
+	}{
+		{"admin poster", adminCollectionImagePrefix, "poster", artworkkey.CacheMonth},
+		{"admin backdrop", adminCollectionImagePrefix, "backdrop", artworkkey.CacheMonth},
+		{"personal poster", userCollectionImagePrefix, "poster", artworkkey.CacheWeek},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &stubListDeleteStore{keys: []string{
-				"collection-images/c1/poster/original.webp",
-				old,
-				current,
-				"collection-images/c2/poster/original.0000000000000001.webp",
-			}}
-			if err := removeReplacedCollectionImageVersion(context.Background(), store, adminCollectionImagePrefix, "c1", "poster", tc.oldPath, tc.currentPath); err != nil {
-				t.Fatalf("removeReplacedCollectionImageVersion: %v", err)
+			store := newPutRecordingStore()
+			if _, _, err := uploadCollectionImageVariants(t.Context(), store, &fakeCollectionReserver{}, tc.prefix, "c1", tc.imageType, testCollectionPosterJPEG(t)); err != nil {
+				t.Fatalf("upload: %v", err)
 			}
-			if len(store.deleted) != 0 {
-				t.Fatalf("expected no deletions, got %#v", store.deleted)
+			keys := store.written()
+			if len(keys) == 0 {
+				t.Fatal("upload wrote no objects")
+			}
+			for _, key := range keys {
+				if got := artworkkey.CacheControl(key); got != tc.want {
+					t.Errorf("CacheControl(%q) = %q, want %q", key, got, tc.want)
+				}
+				if rev := artworkkey.Revision(key); len(rev) != 64 {
+					t.Errorf("revision of %q = %q, want 64 hex digits", key, rev)
+				}
 			}
 		})
 	}
+}
+
+// An upload reserves the exact objects it is about to write before it writes
+// the first one, so the collector cannot take them while they are written, and
+// deletes them if the upload dies before the collection names them.
+func TestCollectionUploadReservesBeforeWriting(t *testing.T) {
+	t.Run("admin backdrop", func(t *testing.T) {
+		store := newPutRecordingStore()
+		reserver := &fakeCollectionReserver{store: store}
+		path, _, err := uploadCollectionImageVariants(t.Context(), store, reserver, adminCollectionImagePrefix, "c1", "backdrop", testCollectionPosterJPEG(t))
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+		if len(reserver.calls) != 1 {
+			t.Fatalf("reservations = %d, want 1", len(reserver.calls))
+		}
+		call := reserver.calls[0]
+		if call.putsBefore != 0 {
+			t.Errorf("%d objects were written before the reservation", call.putsBefore)
+		}
+		if call.original != path || call.imageType != "backdrop" {
+			t.Errorf("reserved %q as %q, want %q as backdrop", call.original, call.imageType, path)
+		}
+		if got, want := variantNames(call.keys), []string{"original", "w1280", "w300"}; !slices.Equal(got, want) {
+			t.Errorf("reserved variants = %v, want %v", got, want)
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(call.keys)), slices.Sorted(slices.Values(store.written()))) {
+			t.Errorf("reserved keys %v differ from the keys written %v", call.keys, store.written())
+		}
+	})
+
+	t.Run("personal poster", func(t *testing.T) {
+		store := newPutRecordingStore()
+		reserver := &fakeCollectionReserver{store: store}
+		row := &posterUpdateStore{}
+		h := &CollectionHandler{ArtworkStore: store, ArtworkReservations: reserver}
+		if _, err := h.processCollectionPoster(t.Context(), row, "c1", "p1", func() ([]byte, error) { return testCollectionPosterJPEG(t), nil }, ""); err != nil {
+			t.Fatalf("processCollectionPoster: %v", err)
+		}
+		if len(reserver.calls) != 1 {
+			t.Fatalf("reservations = %d, want 1", len(reserver.calls))
+		}
+		call := reserver.calls[0]
+		if call.putsBefore != 0 {
+			t.Errorf("%d objects were written before the reservation", call.putsBefore)
+		}
+		if call.original != row.posterURL || call.imageType != "poster" {
+			t.Errorf("reserved %q as %q, want the committed %q as poster", call.original, call.imageType, row.posterURL)
+		}
+		if !strings.HasPrefix(call.original, "user-collection-images/c1/poster/original.") {
+			t.Errorf("reserved %q, want a key in the collection's own poster directory", call.original)
+		}
+		if got, want := variantNames(call.keys), []string{"original", "w300", "w500"}; !slices.Equal(got, want) {
+			t.Errorf("reserved variants = %v, want %v", got, want)
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(call.keys)), slices.Sorted(slices.Values(store.written()))) {
+			t.Errorf("reserved keys %v differ from the keys written %v", call.keys, store.written())
+		}
+	})
+}
+
+// An upload to a collection id that does not exist answers not found before
+// it reserves or writes anything, so no objects wait for the collector.
+func TestCollectionUploadToMissingCollectionWritesNothing(t *testing.T) {
+	for _, kind := range []string{"poster", "backdrop"} {
+		t.Run(kind, func(t *testing.T) {
+			store := newPutRecordingStore()
+			reserver := &fakeCollectionReserver{store: store}
+			rows := &fakeCollectionRows{missing: true}
+			h := &LibraryCollectionHandler{collectionRowsOverride: rows, ArtworkStore: store, ArtworkReservations: reserver}
+
+			err := h.UploadAdminCollectionArtwork(t.Context(), "missing", kind, testCollectionPosterJPEG(t))
+			if !errors.Is(err, catalog.ErrLibraryCollectionNotFound) {
+				t.Fatalf("err = %v, want catalog.ErrLibraryCollectionNotFound", err)
+			}
+			if !slices.Equal(rows.asked, []string{"missing"}) {
+				t.Fatalf("collection lookups = %v, want one for %q", rows.asked, "missing")
+			}
+			if len(reserver.calls) != 0 {
+				t.Fatalf("reservations = %+v, want none", reserver.calls)
+			}
+			if got := store.written(); len(got) != 0 {
+				t.Fatalf("an upload to a missing collection wrote %v", got)
+			}
+		})
+	}
+}
+
+// A path the collector holds may be mid-delete, so an upload that would write
+// the same keys is refused: busy, retry later, with nothing written and the
+// collection unchanged.
+func TestCollectionUploadRefusedWhileCollectorHoldsPath(t *testing.T) {
+	requireHeld := func(t *testing.T, err error) {
+		t.Helper()
+		apiErr, ok := errors.AsType[*APIError](err)
+		if !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != policyErrorUnavailable || apiErr.RetryAfter != 30 {
+			t.Fatalf("err = %#v, want a 503 %s with Retry-After 30", err, policyErrorUnavailable)
+		}
+	}
+
+	t.Run("admin upload", func(t *testing.T) {
+		store := newPutRecordingStore()
+		h := &LibraryCollectionHandler{collectionRowsOverride: &fakeCollectionRows{}, ArtworkStore: store, ArtworkReservations: &fakeCollectionReserver{held: true}}
+		err := h.UploadAdminCollectionArtwork(t.Context(), "c1", "poster", testCollectionPosterJPEG(t))
+		requireHeld(t, err)
+		requireHeld(t, collectionArtworkError(err, "Failed to process uploaded images"))
+		if got := store.written(); len(got) != 0 {
+			t.Fatalf("a refused upload wrote %v", got)
+		}
+	})
+
+	t.Run("personal upload", func(t *testing.T) {
+		store := newPutRecordingStore()
+		row := &posterUpdateStore{posterURL: "user-collection-images/c1/poster/original.kept.webp"}
+		h := &CollectionHandler{ArtworkStore: store, ArtworkReservations: &fakeCollectionReserver{held: true}}
+		_, err := h.processCollectionPoster(t.Context(), row, "c1", "p1", func() ([]byte, error) { return testCollectionPosterJPEG(t), nil }, "")
+		requireHeld(t, collectionArtworkError(err, "Failed to store collection artwork"))
+		if got := store.written(); len(got) != 0 {
+			t.Fatalf("a refused upload wrote %v", got)
+		}
+		if row.posterURL != "user-collection-images/c1/poster/original.kept.webp" {
+			t.Fatalf("a refused upload changed the poster to %q", row.posterURL)
+		}
+	})
+}
+
+// A bundled template poster whose path is held takes the existing failed
+// upload path: the helper stores nothing and changes nothing.
+func TestImportBundledPosterHeldLeavesCollectionUnchanged(t *testing.T) {
+	store := newPutRecordingStore()
+	row := &countingPosterStore{}
+	h := &UserCollectionImportHandler{
+		ArtworkStore:        store,
+		ArtworkReservations: &fakeCollectionReserver{held: true},
+		frontendFS: fstest.MapFS{
+			"images/collection-templates/template.jpg": {Data: testCollectionPosterJPEG(t)},
+		},
+	}
+	collection := &userstore.Collection{ID: "c1", CreatorProfileID: "p1"}
+
+	if err := h.storeBundledTemplatePoster(t.Context(), row, collection, collectionTemplateImageDir+"template.jpg"); err != nil {
+		t.Fatalf("storeBundledTemplatePoster: %v", err)
+	}
+	if got := store.written(); len(got) != 0 {
+		t.Fatalf("a held poster wrote %v", got)
+	}
+	if row.updates != 0 || collection.PosterURL != "" {
+		t.Fatalf("a held poster changed the collection: %d updates, poster %q", row.updates, collection.PosterURL)
+	}
+}
+
+// With no reservation service wired, an upload is refused before it writes
+// anything, instead of writing objects the collector does not know about.
+func TestCollectionUploadRefusesWithoutReserver(t *testing.T) {
+	requireInternalError := func(t *testing.T, err error) {
+		t.Helper()
+		if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.Status != http.StatusInternalServerError {
+			t.Fatalf("err = %#v, want a 500 APIError", err)
+		}
+	}
+
+	t.Run("admin upload", func(t *testing.T) {
+		store := newPutRecordingStore()
+		h := &LibraryCollectionHandler{collectionRowsOverride: &fakeCollectionRows{}, ArtworkStore: store}
+		err := h.UploadAdminCollectionArtwork(t.Context(), "c1", "poster", testCollectionPosterJPEG(t))
+		if err == nil {
+			t.Fatal("upload without a reserver succeeded")
+		}
+		requireInternalError(t, collectionArtworkError(err, "Failed to process uploaded images"))
+		if got := store.written(); len(got) != 0 {
+			t.Fatalf("an upload without a reserver wrote %v", got)
+		}
+	})
+
+	t.Run("personal upload", func(t *testing.T) {
+		store := newPutRecordingStore()
+		row := &posterUpdateStore{}
+		h := &CollectionHandler{ArtworkStore: store}
+		_, err := h.processCollectionPoster(t.Context(), row, "c1", "p1", func() ([]byte, error) { return testCollectionPosterJPEG(t), nil }, "")
+		if err == nil {
+			t.Fatal("upload without a reserver succeeded")
+		}
+		requireInternalError(t, collectionArtworkError(err, "Failed to store collection artwork"))
+		if got := store.written(); len(got) != 0 || row.posterURL != "" {
+			t.Fatalf("an upload without a reserver wrote %v and set the poster to %q", got, row.posterURL)
+		}
+	})
+
+	t.Run("bundled template poster", func(t *testing.T) {
+		store := newPutRecordingStore()
+		frontendFS := fstest.MapFS{"images/collection-templates/template.jpg": {Data: testCollectionPosterJPEG(t)}}
+		_, _, stored, err := storeBundledCollectionPosterIfS3Configured(t.Context(), store, nil, frontendFS, "c1", adminCollectionImagePrefix, collectionTemplateImageDir+"template.jpg")
+		if err == nil || stored {
+			t.Fatalf("stored = %v, err = %v, want a refusal", stored, err)
+		}
+		if got := store.written(); len(got) != 0 {
+			t.Fatalf("an upload without a reserver wrote %v", got)
+		}
+	})
 }
 
 // posterUpdateStore is a personal collection store that holds one poster path
@@ -366,9 +543,23 @@ func (s *posterUpdateStore) UpdateCollection(_ context.Context, input userstore.
 	return nil
 }
 
+// countingPosterStore counts the collection updates that leave the poster
+// alone.
+type countingPosterStore struct {
+	userstore.UserStore
+	updates int
+}
+
+func (s *countingPosterStore) UpdateCollection(_ context.Context, input userstore.UpdateCollectionInput) error {
+	if input.PosterURL == nil {
+		s.updates++
+	}
+	return nil
+}
+
 func seedPersonalPoster(t *testing.T, artwork blobstore.Store) string {
 	t.Helper()
-	oldPath, _, err := uploadCollectionImageVariants(t.Context(), artwork, userCollectionImagePrefix, "c1", collectionImagePoster, testCollectionPosterJPEG(t))
+	oldPath, _, err := uploadCollectionImageVariants(t.Context(), artwork, &fakeCollectionReserver{}, userCollectionImagePrefix, "c1", collectionImagePoster, testCollectionPosterJPEG(t))
 	if err != nil {
 		t.Fatalf("seed poster: %v", err)
 	}
@@ -384,7 +575,7 @@ func TestProcessCollectionPoster_FailedUpdateKeepsStoredPoster(t *testing.T) {
 	}
 	oldPath := seedPersonalPoster(t, artwork)
 	store := &posterUpdateStore{posterURL: oldPath, updateErr: errors.New("update failed")}
-	h := &CollectionHandler{ArtworkStore: artwork}
+	h := &CollectionHandler{ArtworkStore: artwork, ArtworkReservations: &fakeCollectionReserver{}}
 
 	replacement := testCollectionSolidJPEG(t)
 	if _, err := h.processCollectionPoster(t.Context(), store, "c1", "p1", func() ([]byte, error) { return replacement, nil }, ""); err == nil {
@@ -397,15 +588,17 @@ func TestProcessCollectionPoster_FailedUpdateKeepsStoredPoster(t *testing.T) {
 	}
 }
 
-// A committed replacement removes the revision it superseded and keeps its own.
-func TestProcessCollectionPoster_ReplacementRemovesOldRevision(t *testing.T) {
+// A committed replacement points at a new revision and leaves the superseded
+// one in storage: a link issued before the replacement keeps working until it
+// expires, and the collector removes the objects after the retention.
+func TestProcessCollectionPoster_ReplacementKeepsOldRevisionForRetention(t *testing.T) {
 	artwork, err := blobstore.NewFilesystem(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFilesystem: %v", err)
 	}
 	oldPath := seedPersonalPoster(t, artwork)
 	store := &posterUpdateStore{posterURL: oldPath}
-	h := &CollectionHandler{ArtworkStore: artwork}
+	h := &CollectionHandler{ArtworkStore: artwork, ArtworkReservations: &fakeCollectionReserver{}}
 
 	replacement := testCollectionSolidJPEG(t)
 	if _, err := h.processCollectionPoster(t.Context(), store, "c1", "p1", func() ([]byte, error) { return replacement, nil }, ""); err != nil {
@@ -417,35 +610,11 @@ func TestProcessCollectionPoster_ReplacementRemovesOldRevision(t *testing.T) {
 	if _, err := artwork.Stat(t.Context(), store.posterURL); err != nil {
 		t.Fatalf("new poster %q missing: %v", store.posterURL, err)
 	}
-	items, _, err := artwork.List(t.Context(), "user-collection-images/c1/poster/", "", 0)
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	for _, item := range items {
-		if artworkkey.Revision(item.Key) != artworkkey.Revision(store.posterURL) {
-			t.Fatalf("superseded object %q was not removed", item.Key)
+	for _, key := range []string{oldPath, artworkkey.Variant(oldPath, "w300")} {
+		if _, err := artwork.Stat(t.Context(), key); err != nil {
+			t.Fatalf("superseded object %q was deleted before its retention: %v", key, err)
 		}
 	}
-}
-
-// A replacement committed just before the client disconnects still removes the
-// revision it superseded.
-func TestCleanUpReplacedCollectionImage_OutlivesCanceledRequest(t *testing.T) {
-	store := &stubListDeleteStore{keys: []string{
-		"collection-images/c1/poster/original.0000000000000001.webp",
-		"collection-images/c1/poster/original.0000000000000002.webp",
-	}}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	readCurrent := func(ctx context.Context) (string, error) {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		return "collection-images/c1/poster/original.0000000000000002.webp", nil
-	}
-	cleanUpReplacedCollectionImage(ctx, store, adminCollectionImagePrefix, "c1", "poster",
-		"collection-images/c1/poster/original.0000000000000001.webp", readCurrent)
-	assertCollectionImageDeletes(t, store.deleted, "collection-images/c1/poster/original.0000000000000001.webp")
 }
 
 func TestDownloadCollectionImageURL_ClientErrorsAre400(t *testing.T) {
@@ -497,7 +666,7 @@ func TestUploadCollectionImageVariants_TruncatedPNGIsNotAServerError(t *testing.
 	if err != nil {
 		t.Fatalf("NewFilesystem: %v", err)
 	}
-	_, _, err = uploadCollectionImageVariants(t.Context(), store, userCollectionImagePrefix, "c1", "poster", data[:len(data)/2])
+	_, _, err = uploadCollectionImageVariants(t.Context(), store, &fakeCollectionReserver{}, userCollectionImagePrefix, "c1", "poster", data[:len(data)/2])
 	if err == nil {
 		return
 	}
@@ -515,7 +684,7 @@ func TestProcessCollectionPoster_InvalidImageKeepsStoredPoster(t *testing.T) {
 	}
 	oldPath := seedPersonalPoster(t, artwork)
 	store := &posterUpdateStore{posterURL: oldPath}
-	h := &CollectionHandler{ArtworkStore: artwork}
+	h := &CollectionHandler{ArtworkStore: artwork, ArtworkReservations: &fakeCollectionReserver{}}
 
 	_, err = h.processCollectionPoster(t.Context(), store, "c1", "p1", func() ([]byte, error) { return []byte("not an image"), nil }, "")
 	mapped := collectionArtworkError(err, "Failed to store collection artwork")

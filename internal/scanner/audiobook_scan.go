@@ -127,14 +127,16 @@ type audiobookDiskFile struct {
 //
 // Every part of a multi-file book carries the chapter the scanner synthesized
 // for it. Earlier builds let playback's probe repair erase those, so a part
-// without chapters is reprocessed to restore them.
+// without chapters is reprocessed to restore them. A part probed before
+// per-file audio details were stored, or before the probe's current
+// models.AudioFileDetailsVersion, is reprocessed once to record them.
 func audiobookFolderUnchanged(existing []*models.MediaFile, onDisk []audiobookDiskFile) bool {
 	if len(existing) != len(onDisk) {
 		return false
 	}
 	byPath := make(map[string]*models.MediaFile, len(existing))
 	for _, mf := range existing {
-		if mf == nil || mf.HasLegacyAttachedPictureVideo() {
+		if mf == nil || mf.HasLegacyAttachedPictureVideo() || mf.AudioDetails == nil || mf.AudioDetails.Version < models.AudioFileDetailsVersion {
 			return false
 		}
 		if len(existing) > 1 && len(mf.Chapters) == 0 {
@@ -1699,9 +1701,9 @@ const (
 // so manual edits to fields not driven by the file (e.g., poster_path
 // set by the metadata enricher) survive.
 //
-// Tags own the title. Year, genres and studios belong to the tags only
-// while the book has no provider match; once matched, the provider owns
-// them and the tags only fill a field that is still empty, so a rescan
+// Tags own the title. Year, release date, genres and studios belong to the
+// tags only while the book has no provider match; once matched, the provider
+// owns them and the tags only fill a field that is still empty, so a rescan
 // cannot mix a second source into a matched book.
 //
 // Audiobook titles are stripped of trailing narrator/edition suffixes
@@ -1741,7 +1743,7 @@ func applyBookToMediaItem(item *models.MediaItem, book *parsedAudiobook, provide
 	if len(book.Genres) > 0 && !slices.Contains(item.LockedFields, lockedFieldGenres) && (!providerMatched || len(item.Genres) == 0) {
 		item.Genres = mergeUniqueStrings(item.Genres, book.Genres)
 	}
-	if rd := normalizeReleaseDateForSQL(book.ReleaseDate); rd != "" && !releaseDatesLocked && (item.ReleaseDate == nil || *item.ReleaseDate == "") {
+	if rd := normalizeReleaseDateForSQL(book.ReleaseDate); rd != "" && !releaseDatesLocked && (!providerMatched || item.ReleaseDate == nil || *item.ReleaseDate == "") {
 		item.ReleaseDate = &rd
 	}
 	if book.Language != "" && item.OriginalLanguage == "" {
@@ -1911,6 +1913,8 @@ func (s *Scanner) upsertAudiobookPresentationTx(
 			ProbeSource:        "local",
 			ProbeUpdatedAt:     &probeUpdatedAt,
 			Duration:           af.Duration,
+			PreciseDuration:    af.PreciseDuration,
+			AudioDetails:       af.AudioDetails,
 			Bitrate:            af.Bitrate,
 			CodecAudio:         af.CodecAudio,
 			Container:          af.Container,

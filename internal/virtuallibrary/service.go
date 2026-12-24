@@ -7,15 +7,16 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/monitor"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/prowlarr"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/releasestate"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 )
@@ -59,6 +60,11 @@ type Service struct {
 	// title with nothing to serve fails fast instead of paying a full
 	// alternate walk per start. Nil means untracked (never marked).
 	emptyTitles *emptyTitleTracker
+
+	// releaseStates is Vio's provider-agnostic release registry. Completed /
+	// streamable state is retained indefinitely across every Stremio manifest
+	// (AltMount, aiostreams, StreamNZB, ...) and short-circuits re-probing.
+	releaseStates *releasestate.Store
 
 	cfg    Config
 	logger *slog.Logger
@@ -270,9 +276,29 @@ func New(cfg Config, registrar *catalog.VirtualMediaRegistrar, logger *slog.Logg
 	if store := m.ReleaseStore(); store != nil {
 		r.SetReleaseGate(store)
 	}
-	service := &Service{Resolver: r, Monitor: m, registrarAdapter: registrarAdapter, cfg: cfg, logger: logger, emptyTitles: newEmptyTitleTracker()}
-	if pool := registrarPool(registrar); pool != nil {
+	pool := registrarPool(registrar)
+	releaseStates := releasestate.New(pool, logger)
+	if pool != nil {
+		loadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := releaseStates.Load(loadCtx); err != nil {
+			logger.Warn("virtual release state load failed; starting with empty state", "error", err)
+		}
+		cancel()
+	}
+	service := &Service{
+		Resolver: r, Monitor: m, registrarAdapter: registrarAdapter,
+		cfg: cfg, logger: logger, emptyTitles: newEmptyTitleTracker(),
+		releaseStates: releaseStates,
+	}
+	if pool != nil {
 		service.indexerReleases = NewIndexerReleaseStore(pool)
+		go func() {
+			backfillCtx, backfillCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer backfillCancel()
+			if err := releaseStates.BackfillFromCatalog(backfillCtx); err != nil {
+				logger.Warn("virtual release state backfill failed", "error", err)
+			}
+		}()
 	}
 	return service
 }
@@ -305,6 +331,17 @@ func (s *Service) EnqueueIndexerRelease(ctx context.Context, downloadURL, name s
 		return "", ErrVirtualLibraryUnavailable
 	}
 	return s.Monitor.EnqueueRelease(ctx, downloadURL, name)
+}
+
+// CompletedReleaseStreamURL returns a direct AltMount stream URL for a release
+// whose completed file AltMount's native health list reports. The URL is
+// server-internal and carries the download-key hash; callers must never hand it
+// to a client.
+func (s *Service) CompletedReleaseStreamURL(ctx context.Context, releaseName string) (string, bool) {
+	if s == nil || s.Monitor == nil {
+		return "", false
+	}
+	return s.Monitor.ReleaseStreamURL(ctx, releaseName)
 }
 
 // ClassifyProviderCandidates applies the provider's completion classification
@@ -377,22 +414,129 @@ func (s *Service) RefreshNativeStatus(ctx context.Context) error {
 	return s.Monitor.RefreshNativeStatus(ctx)
 }
 
-// ReleaseFailed reports whether AltMount's authoritative snapshot records the
-// named release failed. known is false when AltMount is unconfigured, so a
-// caller never prunes a row on an unconfigured provider's silence.
+// RecordReleaseObservation merges one provider or playback observation into
+// the provider-agnostic release registry. Completed is sticky and never expires;
+// a later failed/downloading report never downgrades it.
+func (s *Service) RecordReleaseObservation(ctx context.Context, obs releasestate.Observation) {
+	if s == nil || s.releaseStates == nil {
+		return
+	}
+	s.releaseStates.RecordObservation(ctx, obs)
+}
+
+// RecordReleaseCompleted marks a release streamable for any Stremio manifest.
+func (s *Service) RecordReleaseCompleted(ctx context.Context, releaseName string, size int64, source string) {
+	if s == nil || s.releaseStates == nil || strings.TrimSpace(releaseName) == "" {
+		return
+	}
+	s.releaseStates.RecordObservation(ctx, releasestate.Observation{
+		ProviderKey:  releaseName,
+		ProviderKeys: []string{releaseName},
+		ReleaseName:  releaseName,
+		Size:         size,
+		State:        releasestate.StateCompleted,
+		Source:       source,
+	})
+}
+
+// ReleaseStateCompleted reports whether Vio has already observed this release
+// completed/streamable through any provider.
+func (s *Service) ReleaseStateCompleted(releaseName string, size int64) bool {
+	if s == nil || s.releaseStates == nil {
+		return false
+	}
+	return s.releaseStates.Completed(releaseName, size)
+}
+
+// RecordReleaseEvidence persists one variant's probed inventory by canonical
+// release identity + variant so completed releases keep their probed tracks
+// across provider result-id rotation and row replacement.
+func (s *Service) RecordReleaseEvidence(ctx context.Context, releaseName string, size int64, variant string, payload []byte) {
+	if s == nil || s.releaseStates == nil || strings.TrimSpace(releaseName) == "" || len(payload) == 0 {
+		return
+	}
+	s.releaseStates.RecordEvidence(ctx, releaseName, size, variant, payload)
+}
+
+// LookupReleaseEvidence returns persisted variant evidence for a release.
+func (s *Service) LookupReleaseEvidence(providerKey string, size int64, variant string) []byte {
+	if s == nil || s.releaseStates == nil {
+		return nil
+	}
+	payload, ok := s.releaseStates.LookupEvidence(providerKey, size, variant)
+	if !ok {
+		return nil
+	}
+	return payload
+}
+
+// ReleaseCached reports whether a pinned release is streamable, consulting
+// Vio's provider-agnostic completed registry first and then a configured
+// provider completion signal (the AltMount snapshot adapter). known is false
+// when neither has evidence.
+func (s *Service) ReleaseCached(releaseName string, size int64) (cached bool, known bool) {
+	if s == nil {
+		return false, false
+	}
+	if s.releaseStates != nil {
+		if state, found := s.releaseStates.Lookup(releaseName, size); found {
+			switch state {
+			case releasestate.StateCompleted:
+				return true, true
+			case releasestate.StateFailed, releasestate.StateDownloading:
+				return false, true
+			}
+		}
+	}
+	if s.Monitor == nil {
+		return false, false
+	}
+	return s.Monitor.ReleaseCached(releaseName)
+}
+
+// ReleaseFailed reports whether the release registry or a configured provider
+// records the named release failed. Completed always wins: a release Vio has
+// observed streamable is never reported dead.
 func (s *Service) ReleaseFailed(releaseName string) (failed bool, known bool) {
-	if s == nil || s.Monitor == nil {
+	if s == nil {
+		return false, false
+	}
+	if s.releaseStates != nil {
+		if state, found := s.releaseStates.Lookup(releaseName, 0); found {
+			switch state {
+			case releasestate.StateCompleted:
+				return false, true
+			case releasestate.StateFailed:
+				return true, true
+			case releasestate.StateDownloading:
+				return false, true
+			}
+		}
+	}
+	if s.Monitor == nil {
 		return false, false
 	}
 	return s.Monitor.ReleaseFailed(releaseName)
 }
 
-// ReleaseDownloading reports whether AltMount's authoritative snapshot
-// records the named release as actively fetching. known is false when
-// AltMount is unconfigured. A downloading release is pending: neither dead
-// nor ready.
+// ReleaseDownloading reports whether the named release is actively fetching.
+// known is false when neither the registry nor AltMount has state. A
+// downloading release is pending: neither dead nor ready.
 func (s *Service) ReleaseDownloading(releaseName string) (downloading bool, known bool) {
-	if s == nil || s.Monitor == nil {
+	if s == nil {
+		return false, false
+	}
+	if s.releaseStates != nil {
+		if state, found := s.releaseStates.Lookup(releaseName, 0); found {
+			switch state {
+			case releasestate.StateCompleted, releasestate.StateFailed:
+				return false, true
+			case releasestate.StateDownloading:
+				return true, true
+			}
+		}
+	}
+	if s.Monitor == nil {
 		return false, false
 	}
 	return s.Monitor.ReleaseDownloading(releaseName)

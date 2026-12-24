@@ -18,12 +18,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/releaseidentity"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 )
 
 const (
 	defaultAltmountCheckMinutes = 15
-	minAltmountCheckMinutes     = 5
+	minAltmountCheckMinutes     = 1
 	maxAltmountCheckMinutes     = 10080
 	maxAltmountBodyBytes        = 32 << 20
 	maxAltmountStateBytes       = 16 << 20
@@ -281,8 +282,42 @@ func (c *altmountStateClient) ConfigureIndexFile(path string) error {
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return fmt.Errorf("decode AltMount state: %w", err)
 	}
-	c.state = pruneAltmountSnapshot(snapshot, time.Now())
+	c.state = pruneAltmountSnapshot(canonicalizeAltmountSnapshot(snapshot), time.Now())
 	return nil
+}
+
+// canonicalizeAltmountSnapshot re-keys persisted state through the current
+// canonical release normalizer. Older state files were written with an earlier
+// normalization (for example x264 left as its own token instead of h264); a
+// release that is now completed must keep matching after the upgrade.
+func canonicalizeAltmountSnapshot(snapshot altmountStateSnapshot) altmountStateSnapshot {
+	rekey := func(in map[string]altmountReleaseRecord, dst map[string]altmountReleaseRecord) {
+		for key, record := range in {
+			normalized := releaseNameKey(key)
+			if normalized == "" {
+				normalized = key
+			}
+			if _, exists := dst[normalized]; !exists {
+				dst[normalized] = record
+			}
+		}
+	}
+	out := altmountStateSnapshot{
+		Completed:          map[string]altmountReleaseRecord{},
+		Failed:             map[string]altmountReleaseRecord{},
+		Downloading:        map[string]altmountReleaseRecord{},
+		ExpiredDownloading: map[string]altmountReleaseRecord{},
+	}
+	rekey(snapshot.Completed, out.Completed)
+	rekey(snapshot.Downloading, out.Downloading)
+	rekey(snapshot.ExpiredDownloading, out.ExpiredDownloading)
+	rekey(snapshot.Failed, out.Failed)
+	for key := range out.Completed {
+		delete(out.Failed, key)
+		delete(out.Downloading, key)
+		delete(out.ExpiredDownloading, key)
+	}
+	return out
 }
 
 // ReleaseCompleted reports whether AltMount's authoritative snapshot records
@@ -300,8 +335,18 @@ func (c *altmountStateClient) ReleaseCompleted(releaseKey string) (completed boo
 	if key == "" {
 		return false, false
 	}
-	_, ok := c.state.Completed[key]
-	return ok, true
+	if _, ok := c.state.Completed[key]; ok {
+		return true, true
+	}
+	// The native queue/health surface can report a completed release before
+	// the history refresh moves it into state.Completed (for example while a
+	// start holds a pending import). Treat that authoritative streamable
+	// verdict as completion too, so the hold can stop polling and re-probe the
+	// cached stream instead of settling for incomplete declared metadata.
+	if state, known := c.native.verdict(key); known && state == NativeStreamable {
+		return true, true
+	}
+	return false, true
 }
 
 // ReleaseFailed reports whether AltMount's authoritative snapshot records the
@@ -323,6 +368,9 @@ func (c *altmountStateClient) ReleaseFailed(releaseKey string) (failed bool, kno
 	key := ReleaseKey(releaseKey)
 	if key == "" {
 		return false, false
+	}
+	if _, ok := c.state.Completed[key]; ok {
+		return false, true
 	}
 	if _, ok := c.state.Failed[key]; ok {
 		return true, true
@@ -1109,20 +1157,10 @@ func altmountReleaseIdentity(values ...string) string {
 // relative path, so mirroring all of them avoids missing a match when the
 // display name differs from the stored filename.
 func altmountSlotKeys(values ...string) []string {
-	seen := make(map[string]struct{}, len(values))
-	keys := make([]string, 0, len(values))
-	for _, value := range values {
-		key := releaseNameKey(value)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		keys = append(keys, key)
-	}
-	return keys
+	// Include the release-name key without AltMount's trailing storage hash
+	// suffix so history/failed/completed records match the provider's plain
+	// release names (the same normalization native queue/health keys use).
+	return nativeReleaseKeys(values...)
 }
 
 // mergeAltmountSnapshots resolves per-key state by newest report, so a release
@@ -1138,8 +1176,20 @@ func mergeAltmountSnapshots(existing, incoming altmountStateSnapshot, now time.T
 	consider := func(records map[string]altmountReleaseRecord, failed bool) {
 		for key, record := range records {
 			current, ok := all[key]
-			if !ok || record.CompletedAt > current.record.CompletedAt ||
-				(record.CompletedAt == current.record.CompletedAt && !failed && current.failed) {
+			if !ok {
+				all[key] = entry{record: record, failed: failed}
+				continue
+			}
+			// A completed copy is terminal and never replaced by a failed
+			// posting, even one with a later timestamp.
+			if !current.failed && failed {
+				continue
+			}
+			if current.failed && !failed {
+				all[key] = entry{record: record, failed: false}
+				continue
+			}
+			if record.CompletedAt > current.record.CompletedAt {
 				all[key] = entry{record: record, failed: failed}
 			}
 		}
@@ -1158,6 +1208,12 @@ func mergeAltmountSnapshots(existing, incoming altmountStateSnapshot, now time.T
 		} else {
 			merged.Completed[key] = item.record
 		}
+	}
+	// A completed copy of a release is authoritative. A later failed posting
+	// under the same canonical name (another indexer, retry, or duplicate
+	// queue row) must not erase the streamable release AltMount already keeps.
+	for key := range merged.Completed {
+		delete(merged.Failed, key)
 	}
 	return pruneAltmountSnapshot(merged, now)
 }
@@ -1178,9 +1234,11 @@ func pruneAltmountSnapshot(snapshot altmountStateSnapshot, now time.Time) altmou
 	}
 	cutoff := now.Add(-altmountStateRetention).Unix()
 	for key, record := range snapshot.Completed {
-		if record.CompletedAt != 0 && record.CompletedAt < cutoff {
-			continue
-		}
+		// Completed releases are retained indefinitely: AltMount keeps its
+		// imported/streamable copies for Stremio playback, so Vio must not age
+		// out the completion state and then re-list/re-probe/queue the same
+		// release years later. Removal happens only when AltMount stops
+		// reporting the release or explicitly reports it failed/deleted.
 		pruned.Completed[key] = record
 	}
 	for key, record := range snapshot.Failed {
@@ -1349,6 +1407,17 @@ func (c *altmountStateClient) ClassifyCandidates(candidates []stream.StreamCandi
 			switch nativeState {
 			case NativeUnstreamable:
 				candidates[i].SourceFailed = true
+				continue
+			case NativeStreamable:
+				// A completed AltMount queue item (or a healthy file) is
+				// streamable now, even while its background health check is
+				// still pending/checking. Adopt the history identity/size when
+				// present so the row stays re-matchable across re-lists.
+				if record, ok := completed[key]; ok && releaseSizesMatch(record.Size, candidates[i].FileSize) {
+					adoptAltmountIdentity(&candidates[i], record)
+					confirmedKeys = append(confirmedKeys, key)
+				}
+				candidates[i].SourceConfirmed = true
 				continue
 			case NativeNotReady:
 				candidates[i].SourcePending = true
@@ -1563,26 +1632,10 @@ func (c *altmountStateClient) validateQueue(ctx context.Context, apiKey string) 
 // the package compiles standalone without importing unexported resolver
 // helpers. HTTP logic is identical. ---
 
-// prowlarrCleanPattern reduces a release name to a comparable identity:
-// lowercase, extension stripped, all non-alphanumerics removed.
-var prowlarrCleanPattern = regexp.MustCompile(`[^a-z0-9]+`)
-
-// releaseNameKey reduces a release or provider filename to a comparable
-// identity: lowercase, extension stripped, all non-alphanumerics removed. Two
-// postings of the same scene release normalize to the same key even when one
-// uses dots and the other spaces.
+// releaseNameKey delegates to the canonical release normalizer shared by the
+// resolver, catalog, and playback paths.
 func releaseNameKey(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return ""
-	}
-	if idx := strings.IndexAny(value, "?#"); idx != -1 {
-		value = value[:idx]
-	}
-	for _, ext := range []string{".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".nzb"} {
-		value = strings.TrimSuffix(value, ext)
-	}
-	return prowlarrCleanPattern.ReplaceAllString(value, "")
+	return releaseidentity.CanonicalName(value)
 }
 
 func firstReleaseLine(value string) string {
@@ -1636,18 +1689,7 @@ func stripAltmountCachedBadge(value string) string {
 // tolerance is wider than a byte-exact comparison. Unknown sizes never reject a
 // match.
 func releaseSizesMatch(a, b int64) bool {
-	if a <= 0 || b <= 0 {
-		return true
-	}
-	diff := a - b
-	if diff < 0 {
-		diff = -diff
-	}
-	largest := a
-	if b > largest {
-		largest = b
-	}
-	return float64(diff)/float64(largest) <= 0.10
+	return releaseidentity.SizesAgree(a, b)
 }
 
 // sameParentDomain reports whether host a and host b share at least two

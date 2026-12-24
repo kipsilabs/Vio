@@ -2,7 +2,14 @@
 // for collection poster and backdrop uploads.
 package imageutil
 
-import "errors"
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"io"
+	"sort"
+)
 
 // The declarations both builds share. The full build (imageutil.go and
 // budget.go) and the transcode node build (imageutil_node.go) each define
@@ -33,4 +40,26 @@ type Variant struct {
 type VariantResult struct {
 	Variants []Variant
 	Ext      string // file extension including dot: ".webp"
+}
+
+// Revision is a content revision shared by a set of generated variants: a
+// hash over the extension and each variant's key, length and bytes, in key
+// order. Object names carry it, so equal bytes give equal names on every
+// process.
+func (r *VariantResult) Revision() string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, "silo-artwork-v1\x00")
+	_, _ = io.WriteString(h, r.Ext)
+	_, _ = h.Write([]byte{0})
+	variants := append([]Variant(nil), r.Variants...)
+	sort.Slice(variants, func(i, j int) bool { return variants[i].Key < variants[j].Key })
+	var size [8]byte
+	for _, variant := range variants {
+		_, _ = io.WriteString(h, variant.Key)
+		_, _ = h.Write([]byte{0})
+		binary.BigEndian.PutUint64(size[:], uint64(len(variant.Data)))
+		_, _ = h.Write(size[:])
+		_, _ = h.Write(variant.Data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

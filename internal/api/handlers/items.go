@@ -1379,7 +1379,21 @@ func (h *ItemsHandler) listEpisodeBrowseMetadata(
 	ctx context.Context,
 	items []*models.MediaItem,
 ) map[string]episodeBrowseMetadata {
-	if h == nil || h.episodeRepo == nil {
+	if h == nil {
+		return map[string]episodeBrowseMetadata{}
+	}
+	return listEpisodeCardMetadata(ctx, h.episodeRepo, items)
+}
+
+// listEpisodeCardMetadata loads what the episode cards among items need
+// beyond their catalog row, in one query, keyed by episode content ID. Other
+// types are not looked up; a nil repo or a failed read answers an empty map.
+func listEpisodeCardMetadata(
+	ctx context.Context,
+	episodeRepo *catalog.EpisodeRepository,
+	items []*models.MediaItem,
+) map[string]episodeBrowseMetadata {
+	if episodeRepo == nil {
 		return map[string]episodeBrowseMetadata{}
 	}
 
@@ -1394,7 +1408,7 @@ func (h *ItemsHandler) listEpisodeBrowseMetadata(
 		return map[string]episodeBrowseMetadata{}
 	}
 
-	contexts, err := h.episodeRepo.ListCardContexts(ctx, episodeIDs)
+	contexts, err := episodeRepo.ListCardContexts(ctx, episodeIDs)
 	if err != nil || len(contexts) == 0 {
 		return map[string]episodeBrowseMetadata{}
 	}
@@ -1823,8 +1837,13 @@ func (h *ItemsHandler) listUserSortMetrics(
 
 	switch sortField {
 	case "progress":
+		seriesProgress := listSeriesProgress(ctx, items, store, profileID)
 		for _, item := range items {
 			if item == nil || item.ContentID == "" {
+				continue
+			}
+			if ratio, ok := seriesProgress[item.ContentID]; ok {
+				metrics[item.ContentID] = &sortMetricsResponse{ProgressRatio: &ratio}
 				continue
 			}
 			progress, ok := progressMap[item.ContentID]
@@ -1854,11 +1873,12 @@ func (h *ItemsHandler) listUserSortMetrics(
 			}
 			historyCounts[entry.MediaItemID]++
 		}
+		seriesPlays := listSeriesPlayCounts(ctx, items, store, profileID)
 		for _, item := range items {
 			if item == nil || item.ContentID == "" {
 				continue
 			}
-			playCount := historyCounts[item.ContentID]
+			playCount := max(historyCounts[item.ContentID], seriesPlays[item.ContentID])
 			if progress, ok := progressMap[item.ContentID]; ok && progress.Completed && playCount < 1 {
 				playCount = 1
 			}
@@ -1907,6 +1927,41 @@ func listSeriesViewedAt(ctx context.Context, items []*models.MediaItem, store us
 		return nil
 	}
 	return viewed
+}
+
+// listSeriesProgress returns the watched share of each series in items that
+// the profile is part way through, from the same episode counts as the card's
+// watched_count and unplayed_count. Without the store's rollup, or when it
+// fails, series get no share but other titles still do.
+func listSeriesProgress(ctx context.Context, items []*models.MediaItem, store userstore.UserStore, profileID string) map[string]float64 {
+	rollup, ok := store.(userstore.SeriesEpisodeRollupStore)
+	if !ok {
+		return nil
+	}
+	shares := make(map[string]float64)
+	for seriesID, counts := range loadEpisodeCounts(ctx, "series", rollup.SeriesEpisodeWatchCounts, profileID, seriesItemIDs(items)) {
+		if share, started := counts.ProgressRatio(); started {
+			shares[seriesID] = share
+		}
+	}
+	return shares
+}
+
+// listSeriesPlayCounts returns the finished plays of each series in items,
+// added up over its episodes as the plays sort does. Without the store's
+// rollup, or when it fails, series go uncounted but other titles still are.
+func listSeriesPlayCounts(ctx context.Context, items []*models.MediaItem, store userstore.UserStore, profileID string) map[string]int {
+	seriesIDs := seriesItemIDs(items)
+	rollup, ok := store.(userstore.SeriesEpisodeRollupStore)
+	if len(seriesIDs) == 0 || !ok {
+		return nil
+	}
+	plays, err := rollup.SeriesPlayCounts(ctx, profileID, seriesIDs)
+	if err != nil {
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "counting series plays", "component", "api", "error", err)
+		return nil
+	}
+	return plays
 }
 
 // listViewedAtSortMetrics sets each item's latest finished play for a date
@@ -3096,6 +3151,11 @@ func (h *ItemsHandler) canViewFilePaths(ctx context.Context) bool {
 	}
 	if h == nil || h.UserRepo == nil {
 		return false
+	}
+	// The viewer gate read the same account and group for this request.
+	if account, ok := access.GetResolvedAccount(ctx, claims.UserID); ok {
+		return account.Enabled && slices.Contains(account.Permissions, string(auth.PermissionMetadataCuration)) &&
+			slices.Contains(auth.PolicyPermissions(account.Policy), string(auth.PermissionMetadataCuration))
 	}
 	user, err := h.UserRepo.GetByID(ctx, claims.UserID)
 	if err != nil {

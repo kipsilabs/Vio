@@ -18,6 +18,7 @@ import { usePageActivity } from "@/hooks/usePageActivity";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { HeroOverviewText } from "./HeroOverviewText";
 import { LocalErrorBoundary } from "./LocalErrorBoundary";
+import { joinList } from "@/lib/appLocale";
 import { hasArabicScript } from "@/lib/direction";
 import { cn } from "@/lib/utils";
 import type { SectionItem } from "@/api/types";
@@ -162,6 +163,10 @@ function heroPlayLabel(
     return t("web.home.hero.listenAgain");
   }
   return t("web.home.hero.listen");
+}
+
+function seriesHeading(slide: SectionItem | undefined) {
+  return slide?.type === "episode" ? slide.series_title?.trim() : undefined;
 }
 
 export default function HeroBanner({
@@ -328,6 +333,9 @@ export default function HeroBanner({
     </div>
   ) : null;
 
+  const series = seriesHeading(current);
+  const heading = series || current.title;
+  const episodeTitle = series && series !== current.title.trim() ? current.title : undefined;
   const metadata = formatHeroMetadata(current);
 
   const slideCount = slides.length;
@@ -451,12 +459,24 @@ export default function HeroBanner({
           <div className="max-w-3xl">
             <h1
               key={current.content_id}
-              className="bidi-text font-display mb-4 max-w-4xl text-4xl font-extrabold tracking-[-0.04em] text-balance sm:text-5xl lg:text-6xl xl:text-7xl"
-              data-cursive={hasArabicScript(current.title) || undefined}
+              className={cn(
+                "bidi-text font-display max-w-4xl text-4xl font-extrabold tracking-[-0.04em] text-balance wrap-anywhere sm:text-5xl lg:text-6xl xl:text-7xl",
+                episodeTitle ? "mb-2" : "mb-4",
+              )}
+              data-cursive={hasArabicScript(heading) || undefined}
               style={{ textShadow: "var(--hero-text-shadow, none)" }}
             >
-              {current.title}
+              {heading}
             </h1>
+            {episodeTitle && (
+              <p
+                className="bidi-text mb-4 text-lg font-semibold text-balance wrap-anywhere text-white/90 sm:text-xl lg:text-2xl"
+                data-cursive={hasArabicScript(episodeTitle) || undefined}
+                style={{ textShadow: "var(--hero-text-shadow, none)" }}
+              >
+                {episodeTitle}
+              </p>
+            )}
             {metadata.length > 0 && (
               <div className="hero-meta-track mb-5 text-white/85">
                 {metadata.map((entry) =>
@@ -507,8 +527,8 @@ export default function HeroBanner({
       </div>
 
       {/* Live region for screen readers */}
-      <div aria-live="polite" className="sr-only">
-        {slides[activeIndex]?.title}
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
+        {episodeTitle ? joinList([heading, episodeTitle]) : heading}
       </div>
 
       {/* Slide controls. They sit in a band the content's padding keeps

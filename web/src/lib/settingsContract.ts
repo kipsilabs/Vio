@@ -9,7 +9,7 @@
  */
 
 export const SETTINGS_API_VERSION = 1;
-export const SETTINGS_REVISION = 30;
+export const SETTINGS_REVISION = 37;
 
 export interface SettingSuggestedOption {
   value: string;
@@ -235,10 +235,14 @@ export const SETTING_KEYS = {
   PLAYBACK_CELLULAR_MAX_BITRATE_KBPS: "playback.cellular_max_bitrate_kbps",
   /** Cellular quality */
   PLAYBACK_CELLULAR_PREFERRED_QUALITY: "playback.cellular_preferred_quality",
+  /** Connection path */
+  PLAYBACK_CONNECTION_PATH: "playback.connection_path",
   /** Skip intros */
   PLAYBACK_INTRO_SKIP_MODE: "playback.intro_skip_mode",
   /** Maximum bitrate */
   PLAYBACK_MAX_BITRATE_KBPS: "playback.max_bitrate_kbps",
+  /** Show Next Up */
+  PLAYBACK_NEXT_UP_ENABLED: "playback.next_up_enabled",
   /** Next up prompt */
   PLAYBACK_NEXT_UP_PROMPT_SECONDS: "playback.next_up_prompt_seconds",
   /** Preferred quality */
@@ -311,6 +315,8 @@ export const SETTING_KEYS = {
   UI_CARD_QUICK_ACTIONS: "ui.card_quick_actions",
   /** Card quick actions enabled */
   UI_CARD_QUICK_ACTIONS_ENABLED: "ui.card_quick_actions_enabled",
+  /** Episode counts on unstarted shows */
+  UI_CARD_UNSTARTED_EPISODE_COUNTS: "ui.card_unstarted_episode_counts",
   /** Custom CSS */
   UI_CUSTOM_CSS: "ui.custom_css",
   /** Custom theme variables */
@@ -418,8 +424,7 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     resolutionOrder: ["profile", "default"],
     defaultValue: false,
     label: "Blur unwatched episode images",
-    description:
-      "Blur an episode's thumbnail until you start watching it, so the image does not give away the story.",
+    description: "Blur an episode's thumbnail until you start watching it.",
     category: "catalog",
     control: "switch",
     platforms: ["web", "ios", "tvos", "macos", "android", "android_tv"],
@@ -451,7 +456,7 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     resolutionOrder: ["profile", "default"],
     defaultValue: null,
     label: "Metadata language",
-    description: "Fallback language Silo prefers for titles, descriptions, and artwork.",
+    description: "Preferred language for titles, descriptions, and artwork when available.",
     category: "catalog",
     control: "select",
     suggestedOptions: "catalog_metadata_languages",
@@ -483,8 +488,7 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     resolutionOrder: ["profile", "default"],
     defaultValue: false,
     label: "Show advisory age",
-    description:
-      "Show a recommended minimum viewer age from an advisory service, such as Common Sense Media, on item detail.",
+    description: "Show suggested viewer ages on title pages. Doesn't restrict playback.",
     category: "catalog",
     control: "switch",
   },
@@ -601,9 +605,9 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopes: ["client_local"],
     scopeIntroducedIn: [1],
     resolutionOrder: ["client_local", "default"],
-    defaultValue: false,
+    defaultValue: true,
     label: "Show audiobooks",
-    description: "Show the Audiobooks section in navigation.",
+    description: "Show audiobook libraries in navigation.",
     category: "nav",
     control: "switch",
     platforms: ["ios", "tvos", "macos", "android", "android_tv"],
@@ -766,6 +770,26 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     ordered: true,
     constrainedBy: { policyInput: "max_playback_quality", constraint: "ceiling" },
   },
+  "playback.connection_path": {
+    key: "playback.connection_path",
+    type: "enum",
+    nullable: false,
+    persistence: "client_local",
+    introducedIn: 31,
+    scopes: ["client_local"],
+    scopeIntroducedIn: [31],
+    resolutionOrder: ["client_local", "default"],
+    defaultValue: "automatic",
+    label: "Connection path",
+    description: "Direct only still uses the local network connection when one is available.",
+    category: "playback",
+    control: "select",
+    platforms: ["ios", "tvos", "macos", "android", "android_tv"],
+    values: [
+      { value: "automatic", label: "Automatic", introducedIn: 31 },
+      { value: "direct_only", label: "Direct only", introducedIn: 31 },
+    ],
+  },
   "playback.intro_skip_mode": {
     key: "playback.intro_skip_mode",
     type: "enum",
@@ -805,6 +829,21 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     unit: "kbps",
     minimum: 100,
     maximum: 200000,
+  },
+  "playback.next_up_enabled": {
+    key: "playback.next_up_enabled",
+    type: "boolean",
+    nullable: false,
+    persistence: "remote",
+    introducedIn: 33,
+    scopes: ["profile", "profile_device"],
+    scopeIntroducedIn: [33, 33],
+    resolutionOrder: ["profile_device", "profile", "default"],
+    defaultValue: true,
+    label: "Show Next Up",
+    description: "Show the Next Up card near the end of an episode.",
+    category: "playback",
+    control: "switch",
   },
   "playback.next_up_prompt_seconds": {
     key: "playback.next_up_prompt_seconds",
@@ -968,11 +1007,12 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopes: ["profile"],
     scopeIntroducedIn: [10],
     resolutionOrder: ["profile", "default"],
-    defaultValue: null,
+    defaultValue: "automatic",
     label: "Version order",
     description: "Choose how the versions of an item are ordered for you.",
     category: "playback",
     control: "panel",
+    platforms: ["ios", "tvos", "macos", "android", "android_tv"],
   },
   "player.audio_sync_ms": {
     key: "player.audio_sync_ms",
@@ -1484,6 +1524,23 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     defaultValue: null,
     label: "Card quick actions enabled",
     description: "Show the selected favorite and watched shortcuts on media cards.",
+    category: "appearance",
+    control: "switch",
+    platforms: ["web"],
+  },
+  "ui.card_unstarted_episode_counts": {
+    key: "ui.card_unstarted_episode_counts",
+    type: "boolean",
+    nullable: false,
+    persistence: "remote",
+    introducedIn: 34,
+    scopes: ["profile"],
+    scopeIntroducedIn: [34],
+    resolutionOrder: ["profile", "default"],
+    defaultValue: false,
+    label: "Episode counts on unstarted shows",
+    description:
+      "Show how many episodes a series or season has on its poster before you start watching it.",
     category: "appearance",
     control: "switch",
     platforms: ["web"],

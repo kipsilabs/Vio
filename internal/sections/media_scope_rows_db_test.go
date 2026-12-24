@@ -3,6 +3,7 @@ package sections
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -231,4 +232,53 @@ func sortedContentIDs(items []*models.MediaItem) []string {
 	ids := contentIDs(items)
 	slices.Sort(ids)
 	return ids
+}
+
+// A watched-state row with a query limit and a hidden rating sort selects its
+// titles through a membership subquery on PostgreSQL viewer state. Its See All
+// page refuses a user store whose viewer state is elsewhere, as a direct
+// personalized query does, rather than reading unrelated PostgreSQL rows.
+func TestCustomRowHiddenRatingSortRefusesStoreWithoutCatalogSQLPostgres(t *testing.T) {
+	pool, prefix := mediaScopeTestPool(t)
+	library := seedScopeLibrary(t, pool, prefix, "movies")
+	seedHiddenRatingTitles(t, pool, prefix, library)
+
+	config := json.RawMessage(`{"media_scope":"movie","groups":[{"match":"all","rules":[{"field":"watched","op":"is","value":false}]}],"sort":{"field":"rating_rt_critic","order":"desc"},"limit":2}`)
+	resolver := catalog.NewCatalogResolver(catalog.NewBrowseRepository(pool), catalog.NewItemRepository(pool)).
+		WithUserStoreProvider(storeWithoutCatalogSQL{}).
+		WithSectionResolver(seeAllSection{sectionType: SectionCustomFilter, config: config})
+	_, err := resolver.Resolve(context.Background(), catalog.CatalogRequest{
+		Source: catalog.CatalogSourceSection, Scope: "library", LibraryID: library, SectionID: "hidden-rating", Limit: 100, CursorPaging: true,
+	}, catalog.AccessFilter{UserID: 1, ProfileID: "scope"})
+	if !errors.Is(err, catalog.ErrCatalogStorageUnsupported) {
+		t.Fatalf("resolve See All = %v, want %v", err, catalog.ErrCatalogStorageUnsupported)
+	}
+}
+
+type storeWithoutCatalogSQL struct{}
+
+func (storeWithoutCatalogSQL) ForUser(context.Context, int) (userstore.UserStore, error) {
+	return struct{ userstore.UserStore }{}, nil
+}
+
+func (storeWithoutCatalogSQL) Close() error { return nil }
+
+// seedHiddenRatingTitles seeds three movies for a hidden rating sort: critic
+// order is X, Y, Z; newest first is Z, Y, X.
+func seedHiddenRatingTitles(t *testing.T, pool *pgxpool.Pool, prefix string, library int) (x, y, z string) {
+	t.Helper()
+	exec := seedExec(t, pool)
+	for _, title := range []struct {
+		key, release, added string
+		critic              int
+	}{
+		{"x", "2003-06-01", "2024-01-01T00:00:00Z", 90},
+		{"y", "2001-06-01", "2024-02-01T00:00:00Z", 80},
+		{"z", "2002-06-01", "2024-03-01T00:00:00Z", 10},
+	} {
+		exec(`INSERT INTO media_items (content_id, type, title, status, genres, release_date, rating_rt_critic, created_at)
+			VALUES ($1, 'movie', $1, 'released', '{}', $2::date, $3, $4::timestamptz)`, prefix+title.key, title.release, title.critic, title.added)
+		exec(`INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at) VALUES ($1, $2, $3::timestamptz)`, prefix+title.key, library, title.added)
+	}
+	return prefix + "x", prefix + "y", prefix + "z"
 }

@@ -147,7 +147,7 @@ func (h *AdminLogsSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+				checkCtx, stop := context.WithTimeout(socketCheckContext(ctx), 2*time.Second)
 				_, current, err := h.Validate(checkCtx, identity)
 				stop()
 				if err != nil || current.Role != eventsAdminRole {

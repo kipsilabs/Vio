@@ -102,6 +102,8 @@ type MediaFile struct {
 	HDR                          bool
 	Container                    string             // mkv, mp4
 	Duration                     int                // seconds
+	PreciseDuration              float64            // fractional seconds (precise_duration); 0 when not recorded
+	AudioDetails                 *AudioFileDetails  // audio-only probe details (audio_details); nil when not recorded
 	Bitrate                      int                // kbps
 	VideoTracks                  []VideoTrack       // JSONB
 	AudioTracks                  []AudioTrack       // JSONB
@@ -315,13 +317,20 @@ type AudioOnlyProbeFacts struct {
 	HasNonImageVideoTracks bool
 }
 
-func isImageVideoCodec(codec string) bool {
+// IsImageVideoCodec reports whether codec names a still-image stream that
+// audio containers embed for cover or chapter artwork.
+func IsImageVideoCodec(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case mediaCodecMJPEG, "jpeg", "png", "webp", "gif", "bmp":
 		return true
 	default:
 		return false
 	}
+}
+
+// IsAudioBaseType reports whether baseType names a known audio media kind.
+func IsAudioBaseType(baseType string) bool {
+	return baseType == mediaBaseTypeAudiobook || baseType == mediaBaseTypePodcast
 }
 
 // HasLegacyAttachedPictureVideo reports the stale shape in which every video
@@ -333,12 +342,12 @@ func (f AudioOnlyProbeFacts) HasLegacyAttachedPictureVideo() bool {
 		return false
 	}
 	if !f.HasVideoTracks {
-		return isImageVideoCodec(f.CodecVideo)
+		return IsImageVideoCodec(f.CodecVideo)
 	}
 	if f.HasNonImageVideoTracks {
 		return false
 	}
-	return strings.TrimSpace(f.CodecVideo) == "" || isImageVideoCodec(f.CodecVideo)
+	return strings.TrimSpace(f.CodecVideo) == "" || IsImageVideoCodec(f.CodecVideo)
 }
 
 // IsAudioOnly reports whether these facts contain positive evidence for known
@@ -362,7 +371,7 @@ func (f *MediaFile) AudioOnlyProbeFacts() AudioOnlyProbeFacts {
 		HasAudioTracks: len(f.AudioTracks) > 0,
 	}
 	for _, track := range f.VideoTracks {
-		if !isImageVideoCodec(track.Codec) {
+		if !IsImageVideoCodec(track.Codec) {
 			facts.HasNonImageVideoTracks = true
 			break
 		}
@@ -397,6 +406,25 @@ func (f *MediaFile) ProbeRejected() bool {
 // probe removes their stale image-only video metadata.
 func (f *MediaFile) IsAudioOnly() bool {
 	return f.AudioOnlyProbeFacts().IsAudioOnly()
+}
+
+// HEVCLevelNeedsDecPicBuffering reports whether a video stream's
+// MaxDecPicBuffering is read: an HEVC stream tagged level 6 (general_level_idc
+// 180) or higher. Level 6 allows a 4K picture 16 buffered pictures where the
+// levels decoders commonly report allow 6, so playback can admit such a
+// stream on a lower-level decoder only by its declared buffer.
+func HEVCLevelNeedsDecPicBuffering(codec string, level int) bool {
+	return strings.EqualFold(strings.TrimSpace(codec), "hevc") && level >= 180
+}
+
+// HEVCCodedDimension is the coded picture dimension playback assumes for an
+// HEVC stream's stored (display) dimension: the display dimension rounded up
+// to a whole 64-sample coding block. An encoder pads the coded picture to its
+// coding block size and crops the padding for display, so the coded picture
+// is no larger unless the stream crops more than that. The scanner records
+// MaxDecPicBuffering only for streams whose coded picture fits this size.
+func HEVCCodedDimension(display int) int {
+	return (display + 63) &^ 63
 }
 
 // NormalizeVideoBitDepth returns an explicit probe value when available and
@@ -487,6 +515,15 @@ type VideoTrack struct {
 	BitDepth        int    `json:"bit_depth,omitempty"`
 	PixelFormat     string `json:"pixel_format,omitempty"`
 	ReferenceFrames int    `json:"reference_frames,omitempty"`
+	// MaxDecPicBuffering is how many decoded pictures an HEVC stream's
+	// sequence parameter set says a decoder must hold
+	// (sps_max_dec_pic_buffering_minus1 + 1 at the highest sub-layer). It is
+	// read only for tracks HEVCLevelNeedsDecPicBuffering selects. Nil means it
+	// was never read; 0 means the stream's parameter sets could not be parsed,
+	// its pictures use tiles, or its coded picture is larger than
+	// HEVCCodedDimension assumes for the stored size. It is stored probe state
+	// for the playback planner: API responses leave it out.
+	MaxDecPicBuffering *int `json:"max_dec_pic_buffering,omitempty" hidden:"true"`
 	// MultiplePPS records whether an H.264 stream redefines the same
 	// pic_parameter_set_id in-band with more than one distinct content. Such
 	// streams cannot be safely stream-copied into an avc1/fMP4 HLS segment:

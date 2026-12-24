@@ -10,12 +10,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 )
 
 const (
-	defaultArtworkGCGracePeriod = 24 * time.Hour
+	// defaultArtworkGCGracePeriod is how long displaced artwork waits before the
+	// collector may delete it: every link issued before the replacement has
+	// expired by then.
+	defaultArtworkGCGracePeriod = artworkkey.ReplacedRetention
 	artworkTargetSeason         = "season"
 	artworkTargetEpisode        = "episode"
+	artworkCacheTargetItem      = "item"
 	artworkImagePoster          = "poster"
 	artworkImageBackdrop        = "backdrop"
 	artworkImageLogo            = "logo"
@@ -69,17 +75,24 @@ func (t *ArtworkRevisionTracker) TrackArtworkRevision(ctx context.Context, origi
 		return nil
 	}
 	notBefore := time.Now().Add(t.gracePeriod)
+	// The list is stored once, in published_keys. object_keys holds keys only
+	// for a row without an image type, which the table requires of it; the
+	// collector reads both.
+	untypedKeys := []string{}
+	if imageType == "" {
+		untypedKeys = keys
+	}
 	// deleted_at is cleared because this upsert precedes a re-upload of the
 	// exact manifest: the objects exist again once the cacher finishes.
 	// Exact keys arrive only after every upload succeeded.
 	_, err := t.pool.Exec(ctx, `
 		INSERT INTO artwork_revision_gc_candidates (
 			original_path, image_type, object_keys, published_keys, not_before, next_attempt_at
-		) VALUES ($1, $2, $3, $3, $4, $4)
+		) VALUES ($1, $2, $3, $4, $5, $5)
 		ON CONFLICT (original_path) DO UPDATE SET
 			object_keys = EXCLUDED.object_keys,
             published_keys = CASE
-                WHEN cardinality(EXCLUDED.object_keys) > 0 THEN EXCLUDED.object_keys
+                WHEN cardinality(EXCLUDED.published_keys) > 0 THEN EXCLUDED.published_keys
                 WHEN artwork_revision_gc_candidates.deleted_at IS NOT NULL THEN '{}'::text[]
                 ELSE coalesce(artwork_revision_gc_candidates.published_keys, '{}'::text[]) END,
 			image_type = CASE
@@ -99,7 +112,7 @@ func (t *ArtworkRevisionTracker) TrackArtworkRevision(ctx context.Context, origi
 			locked_at = NULL,
 			locked_by = '',
 			last_error = '',
-			updated_at = NOW()`, originalPath, imageType, keys, notBefore)
+			updated_at = NOW()`, originalPath, imageType, untypedKeys, keys, notBefore)
 	if err != nil {
 		return fmt.Errorf("catalog: track artwork revision: %w", err)
 	}
@@ -213,6 +226,9 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	if tag.RowsAffected() == 0 {
 		return ErrItemNotFound
 	}
+	if err := dropReplacedArtworkCacheJob(ctx, tx, artworkCacheTarget(selection.TargetType), selection); err != nil {
+		return err
+	}
 	// The selected revision is referenced by construction once this transaction
 	// commits, so park it dormant immediately: no first-pass verification cycle
 	// is needed, and database triggers re-arm it if a later writer displaces it.
@@ -224,6 +240,37 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 		if err := queueArtworkRevisionGC(ctx, tx, previousPath, selection.ImageType, time.Now().Add(defaultArtworkGCGracePeriod)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// artworkCacheTarget names the image cache job target_type for a selection target.
+func artworkCacheTarget(targetType string) string {
+	switch targetType {
+	case artworkTargetSeason:
+		return artworkTargetSeason
+	case artworkTargetEpisode:
+		return artworkTargetEpisode
+	default:
+		return artworkCacheTargetItem
+	}
+}
+
+// dropReplacedArtworkCacheJob deletes the slot's image cache job when it is for
+// a source other than the one just published. The queue keeps one job per slot,
+// and one that succeeded tells a later enqueue of the same source that the slot
+// already shows that source's copy. The publication made that untrue: once an
+// admin undoes the pick, the refresh offers the earlier source again, and the
+// finished job would keep the picked image on screen. Deleting a running job
+// also keeps its worker, which finishes only a job it still holds, from
+// recording that success after this transaction.
+func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, cacheTarget string, selection ArtworkSelection) error {
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM metadata_image_cache_jobs
+		WHERE target_type = $1 AND target_content_id = $2 AND image_type = $3 AND target_language = ''
+		  AND source_path <> $4`,
+		cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
+		return fmt.Errorf("catalog: drop replaced artwork cache job: %w", err)
 	}
 	return nil
 }

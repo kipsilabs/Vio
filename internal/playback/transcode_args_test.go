@@ -1172,8 +1172,17 @@ var buildFFmpegArgsEmitsRecipeTokensCases = []ffmpegArgsTokenCase{
 		},
 		want: []string{"-force_key_frames expr:gte(t,n_forced*2)", "-g 60 -keyint_min 60", "-forced_idr 1"},
 	},
+	{
+		name: "NVENC promotes forced segment keyframes to IDR",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", OutputDir: "/tmp/out", SessionID: "session-nvenc-idr", SourceVideoCodec: "vp9",
+			TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2, HWAccel: "nvenc",
+			SourceVideoProgressive: true,
+		},
+		want:   []string{"-force_key_frames expr:gte(t,n_forced*2)", "-g 60 -keyint_min 60", "-forced-idr 1"},
+		forbid: []string{"-forced_idr"},
+	},
 	nonQSVForcedIDR("vaapi"),
-	nonQSVForcedIDR("nvenc"),
 	nonQSVForcedIDR("none"),
 	{
 		name: "VAAPI scaling uses hardware filter",
@@ -1585,5 +1594,68 @@ func TestPrepareSubtitleFilterInputLinksDecodedNonUTF8Path(t *testing.T) {
 	}
 	if target != rawInput {
 		t.Fatalf("subtitle filter alias target = %q, want %q", target, rawInput)
+	}
+}
+
+// overlay_cuda draws on its main input in place, so a fitted PGS graph must
+// convert the split main picture to yuv420p before the overlay. Otherwise
+// FFmpeg copies the still-shared frame and can emit the padded GPU surface
+// height (1088 rows for 1080), squeezing the picture with a green strip.
+func TestCUDABitmapSubtitleGraphDrawsOnOwnPicture(t *testing.T) {
+	opts := TranscodeOpts{
+		SubtitleBurnIn: true, SubtitleTrackIndex: 0, SubtitleCodec: "hdmv_pgs_subtitle",
+		TargetCodecVideo: "h264", TargetResolution: "1080p",
+		SourceVideoCodec: "hevc", SourceVideoProfile: "Main 10", SourceVideoBitDepth: 10,
+		ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+		ToneMapFilter:     tonemap.HardwareFilterCUDA,
+		bitmapFitResolved: true, bitmapFit: true,
+	}
+	graph := cudaToneMappedBitmapSubtitleGraph(opts, "[0:s:0]")
+	for _, want := range []string{
+		"scale_cuda=w=-2:h=1080:format=nv12,split=3[bsmain][bsref1][bsref2];",
+		"[bsmain]scale_cuda=format=yuv420p:passthrough=0[bsdraw];[bsdraw][sub]overlay_cuda=eof_action=pass,scale_cuda=format=nv12," + tonemap.HDRMetadataRemovalFilter() + "[vout]",
+	} {
+		if !strings.Contains(graph, want) {
+			t.Fatalf("CUDA tone-map bitmap graph missing %q:\n%s", want, graph)
+		}
+	}
+	if strings.Contains(graph, "[bsmain][sub]overlay_cuda") {
+		t.Fatalf("overlay_cuda draws on the shared split picture:\n%s", graph)
+	}
+
+	vaapi := gpuBitmapSubtitleGraph("scale_vaapi=w=-2:h=1080", "[0:s:0]", vaapiBitmapSubtitleUploadFilter, overlayVAAPIFilter, vaapiNV12Filter, true)
+	if strings.Contains(vaapi, "bsdraw") {
+		t.Fatalf("VAAPI overlay must keep drawing on bsmain directly:\n%s", vaapi)
+	}
+}
+
+// QSV decodes HEVC through VAAPI on this fork; one host decode thread avoids
+// holding an extra 4K surface per core. H.264 and interlaced/tone-mapped
+// sources keep the existing decode threading.
+func TestQSVHEVCDecodeUsesOneThread(t *testing.T) {
+	base := TranscodeOpts{
+		InputPath: "/media/movie.mkv", OutputDir: "/tmp/out", SessionID: "session-qsv-hevc-threads",
+		SourceVideoCodec: "hevc", SourceVideoBitDepth: 10, SourceVideoProgressive: true,
+		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
+		HWAccel: "qsv", TargetResolution: "1080p",
+	}
+	joined := func(opts TranscodeOpts) string { return strings.Join(buildFFmpegArgs(opts), " ") }
+	if got := joined(base); !strings.Contains(got, "-hwaccel vaapi -hwaccel_output_format vaapi -threads:v:0 1 -noautorotate") {
+		t.Fatalf("QSV HEVC args missing one-thread VAAPI decode: %s", got)
+	}
+	avc := base
+	avc.SourceVideoCodec = "h264"
+	if got := joined(avc); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("QSV H.264 args pinned decode threads: %s", got)
+	}
+	interlaced := base
+	interlaced.SourceVideoProgressive = false
+	if got := joined(interlaced); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("interlaced QSV HEVC args pinned decode threads: %s", got)
+	}
+	burnIn := base
+	burnIn.SubtitleBurnIn, burnIn.SubtitleTrackIndex, burnIn.SubtitleCodec = true, 0, "hdmv_pgs_subtitle"
+	if got := joined(burnIn); strings.Contains(got, "-threads:v:0 1") {
+		t.Fatalf("QSV HEVC burn-in args pinned decode threads: %s", got)
 	}
 }

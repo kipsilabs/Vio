@@ -34,7 +34,11 @@ func (f hydratingFetcher) FetchItemsByContentIDs(_ context.Context, ids []string
 	return items, nil
 }
 
-func (hydratingFetcher) FetchEpisodesByContentIDs(context.Context, []string, catalog.AccessFilter) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
+func (f hydratingFetcher) FetchEpisodesByContentIDs(ctx context.Context, ids []string, filter catalog.AccessFilter) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
+	return f.FetchPresentEpisodesByContentIDs(ctx, ids, filter)
+}
+
+func (hydratingFetcher) FetchPresentEpisodesByContentIDs(context.Context, []string, catalog.AccessFilter) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
 	return nil, map[string]sections.SectionItemMeta{}, nil
 }
 

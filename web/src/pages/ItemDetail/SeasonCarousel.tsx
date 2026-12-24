@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Season } from "@/api/types";
 import { usePrefetchCatalogSeason } from "@/hooks/queries/catalogRead";
 import { useCarouselEmbla } from "@/hooks/useCarouselEmbla";
@@ -15,15 +15,18 @@ import WatchProgressBar from "@/components/WatchProgressBar";
 
 interface SeasonCarouselProps {
   seasons: Season[];
+  /** The series these seasons belong to, so a link can bridge to its page. */
+  seriesId?: string;
   /** The series page's library scope, kept on each season link. */
   libraryId?: number;
 }
 
-export default function SeasonCarousel({ seasons, libraryId }: SeasonCarouselProps) {
+export default function SeasonCarousel({ seasons, seriesId, libraryId }: SeasonCarouselProps) {
   useAppLanguage();
   const sorted = seasons.slice().sort((a, b) => a.season_number - b.season_number);
   const prefetchSeason = usePrefetchCatalogSeason(libraryId);
   const { prefs: overlayPrefs } = useOverlayPrefs();
+  const linkState = seriesId ? { episodeSeriesId: seriesId } : undefined;
 
   if (sorted.length === 0) {
     return null;
@@ -51,6 +54,7 @@ export default function SeasonCarousel({ seasons, libraryId }: SeasonCarouselPro
               <div className="group/media relative">
                 <ViewTransitionLink
                   to={seasonHref}
+                  state={linkState}
                   prefetchOn="intent"
                   onPrefetch={() => prefetchSeason(season.content_id)}
                   className="media-card-image relative block aspect-[2/3] overflow-hidden rounded-xl"
@@ -69,21 +73,12 @@ export default function SeasonCarousel({ seasons, libraryId }: SeasonCarouselPro
                     </div>
                   )}
 
-                  {overlayPrefs && (
-                    <CardOverlays
-                      data={overlayDataFromSeason(season)}
-                      prefs={overlayPrefs}
-                      hasProgressBar={isCompleted || hasProgress}
-                    />
-                  )}
-
-                  {/* Completed checkmark: black, like CardWatchStatus; white on this green is under 3:1 */}
-                  {isCompleted && (
-                    // eslint-disable-next-line silo/no-physical-direction -- on the poster artwork, which doesn't mirror; matches CardOverlays and CardWatchStatus
-                    <div className="absolute top-2.5 right-2.5 z-20 rounded-full bg-green-500/90 p-1 text-black shadow-sm">
-                      <Check className="size-3.5" strokeWidth={3} />
-                    </div>
-                  )}
+                  <CardOverlays
+                    data={overlayPrefs ? overlayDataFromSeason(season) : null}
+                    prefs={overlayPrefs}
+                    userState={userData}
+                    hasProgressBar={isCompleted || hasProgress}
+                  />
 
                   {(isCompleted || hasProgress) && (
                     <WatchProgressBar
@@ -105,6 +100,7 @@ export default function SeasonCarousel({ seasons, libraryId }: SeasonCarouselPro
               {/* Info — always the same height */}
               <ViewTransitionLink
                 to={seasonHref}
+                state={linkState}
                 onPrefetch={() => prefetchSeason(season.content_id)}
                 className="block px-0.5 pt-2.5"
               >

@@ -42,6 +42,7 @@ jobs:
     permissions:
       actions: write
       contents: read
-    uses: Silo-Server/silo-server/.github/workflows/trusted-linux-ci.yml@main
-    with:
-      self_hosted: false
+    # Pinned to the last upstream workflow before #6352/#6374/#6377: @main
+    # now runs sharded tests whose parpkg step fails on cold module-cache
+    # downloads and whose PG17 cluster lacks the vector extension.
+    uses: Silo-Server/silo-server/.github/workflows/trusted-linux-ci.yml@9caa8f954e26325eb7e5e3157012edb185506da3

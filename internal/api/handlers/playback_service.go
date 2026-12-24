@@ -425,6 +425,7 @@ func playbackCallerSessionRequest(ctx context.Context, caller PlaybackCaller, se
 // (idempotent on playback_attempt_id + request digest) behind the installation
 // check.
 func (h *PlaybackHandler) StartPlaybackV2(ctx context.Context, caller PlaybackCaller, request playback.StartRequestV3) (playback.DecisionResponseV3, error) {
+	ctx = withVirtualPlayProbeBudget(ctx)
 	if err := h.validatePlaybackCaller(ctx, caller); err != nil {
 		return playback.DecisionResponseV3{}, err
 	}
@@ -508,29 +509,17 @@ const maxProgressWritePassesV2 = 3
 // a stale one carries the newer sample in Accepted. ok is false when the
 // attempt is stopped, gone, or the store failed, and nothing should be
 // persisted.
-func latestAcceptedSampleV2(ctx context.Context, store playback.ProgressStoreV3, sessionID string, sample playback.ProgressSampleV3) (latest playback.ProgressSampleV3, ok bool) {
+func latestAcceptedSampleV2(ctx context.Context, store playback.ProgressStoreV3, sessionID string, sample playback.ProgressSampleV3) (playback.ProgressSampleV3, time.Time, bool) {
 	receipt, err := store.ApplyProgress(ctx, sessionID, sample)
-	if err != nil {
-		return playback.ProgressSampleV3{}, false
+	if err != nil || receipt.Accepted == nil {
+		return playback.ProgressSampleV3{}, time.Time{}, false
 	}
-	if receipt.Outcome == playback.ProgressStaleSampleV3 && receipt.Accepted != nil {
-		return *receipt.Accepted, true
-	}
-	return sample, true
+	return *receipt.Accepted, receipt.AcceptedAt, true
 }
 
-// persistProgressV2 runs the v1 progress side effects and leaves them at the
-// attempt's latest accepted sample.
-//
-// The CAS orders samples on the row, but the writers run after it and the
-// user-store write is last-write-wins, so two replicas can finish in the
-// opposite order to the row: sequence 1 lands on replica A after sequence 2
-// landed on replica B. A process-local lock cannot order that, so the row is
-// the guard instead. The writers run for the admitted sample, then the row is
-// read again; if it moved while they ran, the newer sample is written on top.
-// Whoever writes last therefore writes the latest: a later sample's writer
-// either ran after this caller's final check or was the one that moved the row,
-// and it finishes with the same check.
+// persistProgressV2 reconciles local side effects with the attempt after
+// each write. Another replica can accept a newer sequence during the write.
+// The user store also orders samples across attempts by acceptance time.
 func (h *PlaybackHandler) persistProgressV2(ctx context.Context, store playback.ProgressStoreV3, record *playback.AttemptRecordV3, sessionID string, sample playback.ProgressSampleV3) {
 	// Acquire with the request context: a progress write that has already hit
 	// the client's deadline must not queue behind another writer. The row CAS
@@ -547,28 +536,31 @@ func (h *PlaybackHandler) persistProgressV2(ctx context.Context, store playback.
 	// moved, the extra read doubled this path's store round trips. The read after
 	// each write is what still leaves the side effects at the row's latest sample.
 	target := sample
-	for pass := 0; pass < maxProgressWritePassesV2; pass++ {
+	for pass := 0; ; pass++ {
 		if ctx.Err() != nil {
 			// The client aborted. The row is committed, so the retry replays and
 			// re-runs the writers; do not keep writing under a canceled context.
 			return
 		}
-		h.writeProgressSideEffectsV2(ctx, record, sessionID, target)
-		latest, ok := latestAcceptedSampleV2(ctx, store, sessionID, target)
+		latest, acceptedAt, ok := latestAcceptedSampleV2(ctx, store, sessionID, target)
 		if !ok {
 			return
 		}
-		if latest == target {
+		if pass > 0 && latest == target {
+			return
+		}
+		if pass == maxProgressWritePassesV2 {
+			slog.WarnContext(ctx, "playback progress side effects trail the attempt row", "component", "api", "session", sessionID, "playback_session_id", sessionID, "sequence", latest.Sequence)
 			return
 		}
 		target = latest
+		h.writeProgressSideEffectsV2(ctx, record, sessionID, target, acceptedAt)
 	}
-	slog.WarnContext(ctx, "playback progress side effects trail the attempt row", "component", "api", "session", sessionID, "playback_session_id", sessionID, "sequence", target.Sequence)
 }
 
 // writeProgressSideEffectsV2 applies one sample to the live session when this
 // replica holds it and to the user-store writer either way.
-func (h *PlaybackHandler) writeProgressSideEffectsV2(ctx context.Context, record *playback.AttemptRecordV3, sessionID string, sample playback.ProgressSampleV3) {
+func (h *PlaybackHandler) writeProgressSideEffectsV2(ctx context.Context, record *playback.AttemptRecordV3, sessionID string, sample playback.ProgressSampleV3, acceptedAt time.Time) {
 	session, err := h.sessionMgr.GetSession(sessionID)
 	if err == nil && session != nil {
 		wasPaused := session.IsPaused
@@ -596,12 +588,12 @@ func (h *PlaybackHandler) writeProgressSideEffectsV2(ctx context.Context, record
 			// session sync is not replayed by that path: it heals only on the
 			// periodic reconcile tick or the next pause/resume transition.
 			h.scrobblePauseTransitionV2(ctx, current, wasPaused)
-			h.persistProgress(ctx, current, sample)
+			h.persistProgress(ctx, current, sample, acceptedAt)
 			h.syncSessionsOnPauseChange(ctx, wasPaused, current.IsPaused)
 			return
 		}
 	}
-	h.persistProgress(ctx, h.attemptSessionV2(ctx, record, sample.Position, sample.IsPaused), sample)
+	h.persistProgress(ctx, h.attemptSessionV2(ctx, record, sample.Position, sample.IsPaused), sample, acceptedAt)
 }
 
 // sessionSideEffectLockEntry is one session's side-effect lock plus a reference
@@ -894,7 +886,7 @@ func (h *PlaybackHandler) finalizeStopV2(ctx context.Context, store playback.Pro
 	finalDeadline, _ := finalCtx.Deadline()
 	cleanupCtx, cancelCleanup := context.WithDeadline(finalCtx, finalDeadline.Add(-stopFinalizationReceiptGrace))
 	defer cancelCleanup()
-	historyID, cleanupErr := h.finishStop(cleanupCtx, record, sessionID, receipt.Accepted, receipt.HistoryID, endReasonForStop(sessionID, receipt.StopID))
+	historyID, cleanupErr := h.finishStop(cleanupCtx, record, sessionID, receipt)
 	receipt.HistoryID = historyID
 	// A cleanup that did not finish leaves the stop replayable: the receipt is
 	// stored unfinalized so a later replay re-runs the idempotent writers rather
@@ -932,7 +924,11 @@ func (h *PlaybackHandler) finalizeStopV2(ctx context.Context, store playback.Pro
 // second row; every other step is naturally idempotent (progress, deny marker,
 // synced-session delete, proxy grant). The finalization therefore finalizes the
 // receipt only when this returns nil.
-func (h *PlaybackHandler) finishStop(ctx context.Context, record *playback.AttemptRecordV3, sessionID string, accepted *playback.ProgressSampleV3, priorHistoryID string, reason PlaybackEndReason) (string, error) {
+func (h *PlaybackHandler) finishStop(ctx context.Context, record *playback.AttemptRecordV3, sessionID string, receipt playback.StopReceiptV3) (string, error) {
+	reason := endReasonForStop(sessionID, receipt.StopID)
+	accepted := receipt.Accepted
+	priorHistoryID := receipt.HistoryID
+	ctx = withNativeStop(ctx, sessionID, receipt)
 	// The sole caller, finalizeStopV2, passes an already-detached, bounded
 	// context, so the deny marker, the final position, and the history writer run
 	// on the finalization budget instead of resetting another.
@@ -962,7 +958,11 @@ func (h *PlaybackHandler) finishStop(ctx context.Context, record *playback.Attem
 		// the row-synthesized writers so the final sample is still recorded and
 		// the shared rows are cleaned up.
 	}
+	if accepted == nil {
+		position = playback.PositionUnknown
+	}
 	synthesized := h.attemptSessionV2(ctx, record, position, paused)
+	h.fillDetachedSession(ctx, synthesized, record.CreatedAt)
 	if reason == PlaybackEndAborted || reason == PlaybackEndReplaced {
 		h.recordAdminStopHistory(ctx, synthesized, reason)
 		if err := h.notifyStoppedSession(ctx, synthesized, watchstate.PlaybackStopResult{HistoryID: priorHistoryID}, reason); err != nil {

@@ -52,6 +52,15 @@ func (h *Handler) handleListRSSFeeds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"feeds": out})
 }
 
+// mountFeedRoutes registers the RSS feed reads, opens and close under prefix.
+func (h *Handler) mountFeedRoutes(r chi.Router, prefix string) {
+	r.Get(prefix+"/feeds", h.handleListRSSFeeds)
+	r.Post(prefix+"/feeds/item/{itemId}/open", h.handleOpenItemFeed)
+	r.Post(prefix+"/feeds/collection/{collectionId}/open", h.handleOpenCollectionFeed)
+	r.Post(prefix+"/feeds/series/{seriesId}/open", h.handleOpenSeriesFeed)
+	r.Post(prefix+"/feeds/{id}/close", h.handleCloseFeed)
+}
+
 func (h *Handler) handleOpenItemFeed(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
@@ -132,6 +141,175 @@ func (h *Handler) handleOpenItemFeed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rssFeedToABS(persisted, h.absBaseURL(r)))
 }
 
+// feedOwnerAccess resolves the caller as a feed owner: an acting
+// administrator who may download, since a feed hands its files to any podcast
+// app. On false the response is written.
+func (h *Handler) feedOwnerAccess(w http.ResponseWriter, r *http.Request, a ctxAuth) (catalog.AccessFilter, bool) {
+	if h.deps.AccessResolver == nil {
+		http.Error(w, "feed store unavailable", http.StatusServiceUnavailable)
+		return catalog.AccessFilter{}, false
+	}
+	access, actingAdmin, err := h.deps.AccessResolver.ResolveABSOwnerAccess(r.Context(), a.UserID, a.ProfileID)
+	if errors.Is(err, ErrOwnerUnavailable) || (err == nil && !actingAdmin) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return catalog.AccessFilter{}, false
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs feed owner access failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "feed open failed", http.StatusInternalServerError)
+		return catalog.AccessFilter{}, false
+	}
+	if err := h.checkDownload(r.Context(), a.UserID); err != nil {
+		if downloadRefused(err) {
+			http.Error(w, "download not allowed", http.StatusForbidden)
+		} else {
+			slog.ErrorContext(r.Context(), "abs feed download check failed", "component", "audiobooks", "err", err, "user", a.UserID)
+			http.Error(w, "feed open failed", http.StatusInternalServerError)
+		}
+		return catalog.AccessFilter{}, false
+	}
+	return access, true
+}
+
+// feedOpenSlug reads the slug a feed-open body asks for, generating one when
+// the body names none. On false the response is written.
+func feedOpenSlug(w http.ResponseWriter, r *http.Request, body feedOpenBody) (string, bool) {
+	slug := strings.ToLower(strings.TrimSpace(body.Slug))
+	if slug == "" {
+		return randomSlug(), true
+	}
+	if !slugRe.MatchString(slug) {
+		http.Error(w, "invalid slug", http.StatusBadRequest)
+		return "", false
+	}
+	return slug, true
+}
+
+// handleOpenCollectionFeed — POST /feeds/collection/{collectionId}/open (admin)
+// Opens an RSS feed of a collection's books. The collection must be readable
+// by the caller (their own or public); its books are re-checked against the
+// owner's access on every fetch.
+func (h *Handler) handleOpenCollectionFeed(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.deps.RSSFeedStore == nil || h.deps.CollectionStore == nil {
+		http.Error(w, "feed store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if _, ok := h.feedOwnerAccess(w, r, a); !ok {
+		return
+	}
+	c, err := h.deps.CollectionStore.GetCollection(r.Context(), chi.URLParam(r, "collectionId"))
+	if errors.Is(err, ErrNotFound) || (err == nil && !sameABSPrincipal(a, c.UserID, c.ProfileID) && !c.IsPublic) {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs collection feed get failed", "component", "audiobooks", "err", err)
+		http.Error(w, "feed open failed", http.StatusInternalServerError)
+		return
+	}
+	var body feedOpenBody
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	slug, ok := feedOpenSlug(w, r, body)
+	if !ok {
+		return
+	}
+	f := RSSFeed{
+		ID:           ulid.Make().String(),
+		UserID:       a.UserID,
+		ProfileID:    a.ProfileID,
+		EntityType:   FeedEntityCollection,
+		EntityID:     c.ID,
+		CollectionID: c.ID,
+		Title:        c.Name,
+		Slug:         slug,
+		Minified:     body.Minified,
+	}
+	if c.UserID != a.UserID {
+		f.CollectionUserID = c.UserID
+	}
+	if err := h.deps.RSSFeedStore.CreateFeed(r.Context(), f); err != nil {
+		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
+			http.Error(w, "slug taken", http.StatusConflict)
+			return
+		}
+		slog.ErrorContext(r.Context(), "abs collection feed create failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "feed persist failed", http.StatusInternalServerError)
+		return
+	}
+	persisted, err := h.deps.RSSFeedStore.GetFeed(r.Context(), f.ID)
+	if err != nil {
+		f.CreatedAt = time.Now()
+		persisted = f
+	}
+	writeJSON(w, http.StatusOK, rssFeedToABS(persisted, h.absBaseURL(r)))
+}
+
+// handleOpenSeriesFeed — POST /feeds/series/{seriesId}/open (admin)
+// Opens an RSS feed of a series' books, re-checked against the owner's access
+// on every fetch.
+func (h *Handler) handleOpenSeriesFeed(w http.ResponseWriter, r *http.Request) {
+	a, ok := absAuthFrom(r)
+	if !ok || a.UserID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.deps.RSSFeedStore == nil {
+		http.Error(w, "feed store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	access, ok := h.feedOwnerAccess(w, r, a)
+	if !ok {
+		return
+	}
+	seriesID := chi.URLParam(r, "seriesId")
+	series, err := h.deps.MediaStore.GetSeriesByName(r.Context(), seriesID, access)
+	if errors.Is(err, ErrNotFound) {
+		http.Error(w, "series not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs series feed lookup failed", "component", "audiobooks", "err", err, "series", seriesID)
+		http.Error(w, "feed open failed", http.StatusInternalServerError)
+		return
+	}
+	var body feedOpenBody
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	slug, ok := feedOpenSlug(w, r, body)
+	if !ok {
+		return
+	}
+	f := RSSFeed{
+		ID:         ulid.Make().String(),
+		UserID:     a.UserID,
+		ProfileID:  a.ProfileID,
+		EntityType: FeedEntitySeries,
+		EntityID:   series.ID,
+		Title:      series.Name,
+		Slug:       slug,
+		Minified:   body.Minified,
+	}
+	if err := h.deps.RSSFeedStore.CreateFeed(r.Context(), f); err != nil {
+		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
+			http.Error(w, "slug taken", http.StatusConflict)
+			return
+		}
+		slog.ErrorContext(r.Context(), "abs series feed create failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "feed persist failed", http.StatusInternalServerError)
+		return
+	}
+	persisted, err := h.deps.RSSFeedStore.GetFeed(r.Context(), f.ID)
+	if err != nil {
+		f.CreatedAt = time.Now()
+		persisted = f
+	}
+	writeJSON(w, http.StatusOK, rssFeedToABS(persisted, h.absBaseURL(r)))
+}
+
 func (h *Handler) handleCloseFeed(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
@@ -179,21 +357,15 @@ func (h *Handler) handlePublicFeed(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), f.LibraryItemID, access)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "abs public feed item failed", "component", "audiobooks", "err", err, "feed", f.ID)
-		http.Error(w, "feed get failed", http.StatusInternalServerError)
-		return
-	}
-	if item == nil {
-		http.Error(w, "feed not found", http.StatusNotFound)
-		return
-	}
-	files, ok := h.publicFeedFiles(w, r, f, access)
+	entries, ok := h.publicFeedEntries(w, r, f, access)
 	if !ok {
 		return
 	}
-	xml := renderFeedXML(f, item, files, h.absBaseURL(r))
+	if len(entries) == 0 {
+		http.Error(w, "feed not found", http.StatusNotFound)
+		return
+	}
+	xml := renderFeedXMLEntries(f, entries, h.absBaseURL(r))
 	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
 	_, _ = w.Write([]byte(xml))
 }
@@ -245,34 +417,114 @@ func (h *Handler) resolvePublicFeed(w http.ResponseWriter, r *http.Request, slug
 	return f, access, true
 }
 
-// publicFeedFiles returns the feed item's files that pass the owner's access.
-// On false the response is written.
-func (h *Handler) publicFeedFiles(w http.ResponseWriter, r *http.Request, f RSSFeed, access catalog.AccessFilter) ([]*models.MediaFile, bool) {
-	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), f.LibraryItemID, access)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "abs public feed files failed", "component", "audiobooks", "err", err, "feed", f.ID)
-		http.Error(w, "feed get failed", http.StatusInternalServerError)
-		return nil, false
-	}
-	return files, true
+// feedEntry is one book a feed publishes, with the files that pass the
+// owner's access.
+type feedEntry struct {
+	Item  *models.MediaItem
+	Files []*models.MediaFile
 }
 
-// renderFeedXML builds a minimal RSS 2.0 + iTunes document.
-func renderFeedXML(f RSSFeed, item *models.MediaItem, files []*models.MediaFile, baseURL string) string {
+// publicFeedEntries returns the books a feed publishes. A collection feed
+// lists the collection's books the owner may see, a series feed the series'
+// books, and a libraryItem feed its one book. On false the response is
+// written.
+func (h *Handler) publicFeedEntries(w http.ResponseWriter, r *http.Request, f RSSFeed, access catalog.AccessFilter) ([]feedEntry, bool) {
+	ctx := r.Context()
+	var items []*models.MediaItem
+	switch f.EntityType {
+	case FeedEntityCollection:
+		if h.deps.CollectionStore == nil {
+			http.Error(w, "feed not found", http.StatusNotFound)
+			return nil, false
+		}
+		rows, err := h.deps.CollectionStore.ListCollectionItems(ctx, f.CollectionID)
+		if err != nil {
+			slog.ErrorContext(ctx, "abs public feed items failed", "component", "audiobooks", "err", err, "feed", f.ID)
+			http.Error(w, "feed get failed", http.StatusInternalServerError)
+			return nil, false
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.LibraryItemID)
+		}
+		visible, err := h.deps.MediaStore.GetAudiobooksByIDs(ctx, ids, access)
+		if err != nil {
+			slog.ErrorContext(ctx, "abs public feed books failed", "component", "audiobooks", "err", err, "feed", f.ID)
+			http.Error(w, "feed get failed", http.StatusInternalServerError)
+			return nil, false
+		}
+		for _, id := range ids {
+			if item := visible[id]; item != nil {
+				items = append(items, item)
+			}
+		}
+	case FeedEntitySeries:
+		series, err := h.deps.MediaStore.GetSeriesByName(ctx, f.EntityID, access)
+		if errors.Is(err, ErrNotFound) {
+			http.Error(w, "feed not found", http.StatusNotFound)
+			return nil, false
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "abs public feed series failed", "component", "audiobooks", "err", err, "feed", f.ID)
+			http.Error(w, "feed get failed", http.StatusInternalServerError)
+			return nil, false
+		}
+		items = series.Books
+	default:
+		item, err := h.deps.MediaStore.GetAudiobookByID(ctx, f.LibraryItemID, access)
+		if err != nil {
+			slog.ErrorContext(ctx, "abs public feed item failed", "component", "audiobooks", "err", err, "feed", f.ID)
+			http.Error(w, "feed get failed", http.StatusInternalServerError)
+			return nil, false
+		}
+		if item == nil {
+			http.Error(w, "feed not found", http.StatusNotFound)
+			return nil, false
+		}
+		items = []*models.MediaItem{item}
+	}
+	out := make([]feedEntry, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		files, err := h.deps.MediaStore.GetMediaFiles(ctx, item.ContentID, access)
+		if err != nil {
+			slog.ErrorContext(ctx, "abs public feed files failed", "component", "audiobooks", "err", err, "feed", f.ID, "item", item.ContentID)
+			http.Error(w, "feed get failed", http.StatusInternalServerError)
+			return nil, false
+		}
+		if len(files) == 0 {
+			continue
+		}
+		out = append(out, feedEntry{Item: item, Files: files})
+	}
+	return out, true
+}
+
+// renderFeedXMLEntries builds a minimal RSS 2.0 + iTunes document for the
+// feed's books, one item per file.
+func renderFeedXMLEntries(f RSSFeed, entries []feedEntry, baseURL string) string {
+	title := f.Title
+	if title == "" && len(entries) > 0 {
+		title = entries[0].Item.Title
+	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">` + "\n")
 	b.WriteString("<channel>\n")
-	b.WriteString("<title>" + xmlEscape(item.Title) + "</title>\n")
+	b.WriteString("<title>" + xmlEscape(title) + "</title>\n")
 	b.WriteString("<link>" + xmlEscape(baseURL+"/feed/"+f.Slug+".xml") + "</link>\n")
 	b.WriteString("<description>silo audiobook feed</description>\n")
-	for _, mf := range files {
-		enc := baseURL + "/feed/" + f.Slug + "/file/" + strconv.Itoa(mf.ID)
-		b.WriteString("<item>\n")
-		b.WriteString("<title>" + xmlEscape(item.Title) + "</title>\n")
-		b.WriteString(`<enclosure url="` + xmlEscape(enc) + `" type="audio/mpeg" length="0"/>` + "\n")
-		b.WriteString("<guid>" + xmlEscape(f.Slug+"-"+strconv.Itoa(mf.ID)) + "</guid>\n")
-		b.WriteString("</item>\n")
+	for _, entry := range entries {
+		for _, mf := range entry.Files {
+			enc := baseURL + "/feed/" + f.Slug + "/file/" + strconv.Itoa(mf.ID)
+			b.WriteString("<item>\n")
+			b.WriteString("<title>" + xmlEscape(entry.Item.Title) + "</title>\n")
+			b.WriteString(`<enclosure url="` + xmlEscape(enc) + `" type="audio/mpeg" length="0"/>` + "\n")
+			b.WriteString("<guid>" + xmlEscape(f.Slug+"-"+strconv.Itoa(mf.ID)) + "</guid>\n")
+			b.WriteString("</item>\n")
+		}
 	}
 	b.WriteString("</channel>\n")
 	b.WriteString("</rss>\n")
@@ -299,23 +551,25 @@ func (h *Handler) handlePublicFeedFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// GetMediaFiles returns nothing for an item the owner can no longer see,
 	// which answers like a closed feed.
-	files, ok := h.publicFeedFiles(w, r, f, access)
+	entries, ok := h.publicFeedEntries(w, r, f, access)
 	if !ok {
 		return
 	}
-	if len(files) == 0 {
-		http.Error(w, "feed not found", http.StatusNotFound)
-		return
+	var mf *models.MediaFile
+	for _, entry := range entries {
+		if idx := slices.IndexFunc(entry.Files, func(file *models.MediaFile) bool { return file.ID == ino }); idx >= 0 {
+			mf = entry.Files[idx]
+			break
+		}
 	}
-	idx := slices.IndexFunc(files, func(mf *models.MediaFile) bool { return mf.ID == ino })
-	if idx < 0 {
+	if mf == nil {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
-	mf := files[idx]
 	// §4.2b: "the RSS feed route must resolve the feed owner". The slug is the
 	// capability and there is no authenticated caller, so the subject is the
 	// feed's owner rather than whoever fetched it.
 	attachABSTransfer(r.Context(), f.UserID, f.ProfileID, mf.ID)
+	setABSMediaNoStore(w.Header(), absMediaCacheControl)
 	http.ServeFile(w, r, fspath.Decode(mf.FilePath))
 }

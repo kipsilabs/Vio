@@ -13,7 +13,16 @@ export interface LeafPrimaryAction {
   progress?: number;
 }
 
-export interface EpisodeNavigationState {
+/**
+ * State a link carries inside one series. The next page uses it to keep the
+ * current artwork mounted while the selected item loads, instead of falling
+ * back to a skeleton between two episodes, seasons or the series itself.
+ */
+export interface SeriesNavigationState {
+  episodeSeriesId?: string;
+}
+
+export interface EpisodeNavigationState extends SeriesNavigationState {
   parentSeasonHref?: string;
   parentSeasonLabel?: string;
 }

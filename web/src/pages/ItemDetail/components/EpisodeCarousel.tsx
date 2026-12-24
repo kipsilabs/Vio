@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { CalendarClock, Play, ChevronLeft, ChevronRight } from "lucide-react";
 import type { EpisodeListItem } from "@/api/types";
-import { WatchedCheckIndicator } from "@/components/CardWatchedBadge";
 import { toEpisodeUserState } from "@/components/episodeUserState";
 import { isEpisodeStill, isEpisodeUnwatched, SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
 import { decodeThumbhash } from "@/lib/thumbhash";
@@ -23,6 +22,8 @@ import WatchProgressBar from "@/components/WatchProgressBar";
 interface EpisodeCarouselProps {
   episodes: EpisodeListItem[];
   currentEpisodeNumber: number;
+  /** The episode the URL already names while its detail loads. */
+  pendingEpisodeId?: string;
   episodeLinkState?: EpisodeNavigationState;
   /** The page's library scope, kept on each episode link. */
   libraryId?: number;
@@ -31,6 +32,7 @@ interface EpisodeCarouselProps {
 export default function EpisodeCarousel({
   episodes,
   currentEpisodeNumber,
+  pendingEpisodeId,
   episodeLinkState,
   libraryId,
 }: EpisodeCarouselProps) {
@@ -83,7 +85,9 @@ export default function EpisodeCarousel({
               <EpisodeCarouselCard
                 key={ep.content_id}
                 ep={ep}
-                isCurrent={ep.episode_number === currentEpisodeNumber}
+                isCurrent={
+                  ep.content_id === pendingEpisodeId || ep.episode_number === currentEpisodeNumber
+                }
                 episodeLinkState={linkState}
                 libraryId={libraryId}
                 quickActionMode={quickActionMode}
@@ -248,7 +252,6 @@ function EpisodeCarouselCard({
             episode={ep}
             hideOverview={hideOverviewIfUnwatched && isEpisodeUnwatched(ep.user_data)}
             isCurrent={isCurrent}
-            badges={ep.user_data?.played && <WatchedCheckIndicator />}
             notice={upcoming ? "Upcoming" : undefined}
           />
         </ViewTransitionLink>

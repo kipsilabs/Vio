@@ -33,16 +33,26 @@ func (h *Handler) handleAuthorDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
-	writeJSON(w, http.StatusOK, authorToABS(author, lib, h.absBaseURL(r)))
+	writeJSONTagged(w, r, authorToABS(author, lib, h.absBaseURL(r)))
 }
 
 func (h *Handler) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
+	h.writeSeriesDetail(w, r, chi.URLParam(r, "id"))
+}
+
+// handleLibrarySeriesDetail — GET /libraries/{libraryId}/series/{seriesId}.
+// The series itself is global; the library segment only scopes the link the
+// client followed, so the answer is the same series page.
+func (h *Handler) handleLibrarySeriesDetail(w http.ResponseWriter, r *http.Request) {
+	h.writeSeriesDetail(w, r, chi.URLParam(r, "seriesId"))
+}
+
+func (h *Handler) writeSeriesDetail(w http.ResponseWriter, r *http.Request, idRaw string) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	idRaw := chi.URLParam(r, "id")
 	id, err := url.PathUnescape(idRaw)
 	if err != nil {
 		id = idRaw
@@ -64,7 +74,7 @@ func (h *Handler) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
-	writeJSON(w, http.StatusOK, seriesToABS(series, lib, h.absBaseURL(r)))
+	writeJSONTagged(w, r, seriesToABS(series, lib, h.absBaseURL(r)))
 }
 
 // authorObjectABS builds the real ABS Author.toOldJSON(+numBooks) shape

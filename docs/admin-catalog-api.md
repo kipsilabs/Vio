@@ -363,7 +363,11 @@ is checked by the item-scoped permission middleware.
 | `POST /api/v2/admin/items/{id}/metadata-translation/jobs/{job_id}/cancel` | Empty `204` after a cancellation request |
 
 Enqueue accepts `target_language`, optional `include_children`, and optional
-`force`. A job fills only fields with no localized text; `force` also replaces
+`force`. Here and on the library prewarm below, `target_language` must be a
+registered `language[-script][-region]` tag whose region is a country or a
+numeric UN M.49 region (`es-419`, `ar-001`); private-use, extension, variant and
+extlang forms, and `und`, `mul`, `zxx` and `mis`, are refused with a `422`
+`validation_failed` Problem. A job fills only fields with no localized text; `force` also replaces
 text an earlier AI translation wrote. Provider and manual text is never
 replaced, and the repository enforces the same rule on every AI write.
 Children default to included for item targets; season and episode targets
@@ -489,7 +493,9 @@ dates. `null` on any other field preserves its value. Explicit empty strings,
 zeroes, and empty arrays remain edits. An air timezone must be empty or a valid
 IANA timezone. A date must be a `YYYY-MM-DD` calendar date; any other string,
 an empty one included, is `422 validation_failed` at that member and nothing is
-written. `imdb_id`, `tmdb_id` and `tvdb_id` are stored trimmed, an IMDb ID in
+written. `countries` is stored as a refresh stores it: two-letter ISO 3166-1
+codes without repeats, and a value that isn't a country code in uppercase.
+`imdb_id`, `tmdb_id` and `tvdb_id` are stored trimmed, an IMDb ID in
 lowercase, and a TMDB ID without the slug of a TMDB URL (`550-fight-club` saves as
 `550`). An empty string clears the ID. Any other value that isn't an IMDb title ID
 (`tt` and 7 to 10 digits) or a positive TMDB or TVDB number is
@@ -901,6 +907,19 @@ the provider list again; pagination bounds response size, not provider work or
 memory, and stores no server-side snapshot. Provider failures expose generic
 messages. The web drains all pages under one captured authority and refuses
 repeated or invalid continuation rather than publishing a partial list.
+
+The picker reads the title fields, stored provider IDs and rejected IDs
+together so a concurrent Identify cannot mix IDs from two shows. It excludes
+rejected IDs from both sources. Populated TMDB, TVDB and IMDb fields take
+precedence over other stored values. Season and episode lookups use the
+series IDs. The picker uses the episode's own IDs to match stills. The same
+read checks that the season or episode still belongs to the series and that
+its numbers and episode IDs still match. If the check fails, the picker
+skips the provider request.
+
+On lookup failure the picker omits unverified title IDs and reports a generic
+error under `chain` in `provider_errors`. It can still offer local artwork and
+uploads. A successful lookup with no eligible IDs adds no error.
 
 For a movie or series the list also offers its local sidecar artwork (the
 `poster.jpg`, `fanart.jpg` and similar files a refresh would use), found by

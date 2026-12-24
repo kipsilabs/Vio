@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -46,6 +47,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/resolver"
 )
 
@@ -712,7 +714,7 @@ func wrapSubtitleStoreErrorV3(err error) error {
 }
 
 type v3ReplanLock struct {
-	mu   sync.Mutex
+	gate *semaphore.Weighted
 	refs int
 }
 
@@ -1055,7 +1057,7 @@ func (h *PlaybackHandler) lookupRemoteCapabilitiesV3(ctx context.Context, nodeUR
 		// learns describes the node as it was when the request left.
 		invalidations := h.nodeCapabilityInvalidationsV3(nodeURL)
 		requestCtx, cancel := context.WithTimeout(ctx, h.remoteToneMapProbeTimeoutV3(nodeURL))
-		info, err = fetchRemoteTranscodeCapabilities(requestCtx, nodeURL, h.JWTSecret)
+		info, err = fetchRemoteTranscodeCapabilities(requestCtx, nodeURL, h.NodeKeys, h.JWTSecret)
 		cancel()
 		nodepool.ReportConnectFailure(h.NodePlanner, nodeURL, err)
 		completedAt = time.Now()
@@ -2298,6 +2300,7 @@ func (h *PlaybackHandler) HandlePlaybackCapabilityV3(w http.ResponseWriter, r *h
 
 // handleStartPlaybackV3 validates, plans, and starts a protocol-v3 request.
 func (h *PlaybackHandler) handleStartPlaybackV3(w http.ResponseWriter, r *http.Request, body []byte) {
+	r = r.WithContext(withVirtualPlayProbeBudget(r.Context()))
 	response, err := h.startPlaybackApplicationV3(r, body)
 	if err != nil {
 		writePlaybackOperationError(w, err)
@@ -2414,11 +2417,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 			}
 			baseReq := req
 			baseAudioIndex := audioIndex
-			var firstFailureResult playback.PlannerResultV3
-			var firstFailureToneMapErr error
-			var firstFailureFile *models.MediaFile
-			var firstFailureReq playback.StartRequestV3
-			firstFailureAudioIndex := 0
 			var droppedSubtitle *alternateCandidateV3
 			// A candidate that cannot honor the subtitle selection is held as a
 			// last-resort degrade and only used after every candidate has been
@@ -2452,13 +2450,13 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 				var candidateToneMapErr error
 				subtitleDropped, err := h.remapSubtitleSelectionV3(r.Context(), requestedFile, candidateFile, &candidateReq)
 				if err != nil {
-					candidateResult = playback.PlannerResultV3{Terminal: &playback.TerminalV3{Reason: terminalSubtitleUnavailableInVersionV3, Message: err.Error(), Retryable: false}}
 					if errors.Is(err, errSubtitleUnavailableInTargetV3) && subtitleMissFile == nil {
 						subtitleMissFile = candidateFile
 						subtitleMissReq = candidateReq
 						subtitleMissProvenance = candidateProvenance
 						subtitleMissAudioIndex = candidateAudioIndex
 					}
+					continue
 				} else {
 					if err := preflightPlaybackFile(r.Context(), candidateFile, h.MissingMarker, h.EventsHub); err != nil {
 						continue
@@ -2494,13 +2492,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 					resolutionProvenance = candidateProvenance
 					break
 				}
-				if firstFailureFile == nil {
-					firstFailureResult = candidateResult
-					firstFailureToneMapErr = candidateToneMapErr
-					firstFailureFile = candidateFile
-					firstFailureReq = candidateReq
-					firstFailureAudioIndex = candidateAudioIndex
-				}
 			}
 			subtitleNotShown := false
 			if droppedSubtitle != nil && result.SubtitleRefusal() {
@@ -2524,12 +2515,6 @@ func (h *PlaybackHandler) planStartV3(r *http.Request, req playback.StartRequest
 				} else {
 					warnings = append(warnings, playback.SubtitleTrackUnavailableWarningV3())
 				}
-			} else if result.Terminal != nil && firstFailureFile != nil {
-				req = firstFailureReq
-				effectiveFile = firstFailureFile
-				audioIndex = firstFailureAudioIndex
-				result = firstFailureResult
-				toneMapCapabilityErr = firstFailureToneMapErr
 			}
 			if result.Terminal != nil && subtitleMissFile != nil {
 				// Every alternate that could honor the subtitle selection has
@@ -2603,9 +2588,6 @@ func (h *PlaybackHandler) planWithoutLowerVersionV3(ctx context.Context, input p
 	}
 	input.LowerVersion = nil
 	result, toneMapErr := h.planPlaybackWithCapabilitiesV3(ctx, input)
-	if result.Terminal != nil {
-		return nil
-	}
 	return &alternateCandidateV3{file: input.EffectiveFile, request: input.Request, audioIndex: input.AudioTrackIndex, result: result, toneMapErr: toneMapErr}
 }
 
@@ -2790,6 +2772,19 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 			resolved = retained
 		} else {
 			resolved, resolveErr = h.resolveVirtualStartWithVersionFallback(walkSourceReq, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps))
+			if resolveErr != nil && errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+				pendingRelease := ""
+				var pendingErr *virtualPendingReleaseError
+				if errors.As(resolveErr, &pendingErr) {
+					pendingRelease = pendingErr.releaseName
+				}
+				slog.InfoContext(r.Context(), "virtual start holding for AltMount import",
+					"component", "api", "file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath,
+					"release", pendingRelease)
+				resolved, resolveErr = h.waitVirtualStartPendingImport(
+					startPhaseCtx, r, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps), pendingRelease,
+				)
+			}
 		}
 		if resolveErr == nil {
 			// The plan must name an effective row from the same version list
@@ -2825,6 +2820,21 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 					"phase_budget_ms", virtualStartPhaseBudget.Milliseconds(),
 					"error", resolveErr)
 				return playback.DecisionResponseV3{}, startBudgetExhaustedOperationErrorV3()
+			}
+			if errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+				// The release is still importing after the bounded hold. A
+				// terminal 201 would tell the client this play can never start
+				// while the provider is still making progress; answer the
+				// transient dependency failure instead so the client can retry
+				// once the import lands, without the server re-opening the
+				// provider's play URL and queueing another release.
+				slog.InfoContext(persistCtx, "virtual playback start answering the pending import as retryable",
+					"component", "api", "signal", "provider_pending_hold_lapsed",
+					"file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath)
+				return playback.DecisionResponseV3{}, retryableStartOperationErrorV3(&transportErrorV3{
+					cause:   virtuallibrary.ErrProviderPending,
+					message: "The release is still being fetched by the provider; retry shortly",
+				})
 			}
 			// A confirmed-dead pinned release is indicted here so a retry does
 			// not re-resolve it; an empty provider listing is not a verdict and
@@ -3077,6 +3087,24 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 	// user which version they are running.
 	clientInfo := playbackClientInfoForStartV3(r, req.ClientPlaybackContext)
 	if result.Terminal != nil {
+		if result.Terminal.Reason == sourceMetadataIncompleteReasonV3 &&
+			(isVirtualPlaybackFile(effectiveFile) || isVirtualPlaybackFile(requestedFile)) &&
+			resolutionProvenance != ProbeProvenanceVerified {
+			// A virtual release whose import just finished still has no
+			// measured planner metadata on this start. A terminal 201 would
+			// tell the viewer playback is permanently unavailable and show the
+			// local-file "wait for scan" copy; answer the transient dependency
+			// failure so a retry runs against the now-cached stream and gets
+			// its inventory.
+			slog.InfoContext(r.Context(), "virtual playback start answering incomplete metadata as retryable",
+				"component", "api", "signal", "virtual_metadata_incomplete_retryable",
+				"file_id", catalogFileIDOrZero(effectiveFile), "requested_file_id", catalogFileIDOrZero(requestedFile),
+				"resolution_provenance", resolutionProvenance)
+			return playback.DecisionResponseV3{}, retryableStartOperationErrorV3(&transportErrorV3{
+				cause:   virtuallibrary.ErrProviderPending,
+				message: "The release is still being prepared by the provider; retry shortly",
+			})
+		}
 		slog.InfoContext(r.Context(), "playback plan decided", append([]any{
 			logComponentKey, playbackLogValueV3,
 			requestIDLogKeyV3, chimw.GetReqID(r.Context()),
@@ -3155,6 +3183,13 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 	// or the fallback's real cause instead of "unknown".
 	if result.Plan != nil && result.Plan.SubstitutionReason == "" {
 		result.Plan.SubstitutionReason = virtualDecision.substitutionReason
+	}
+	// Mark the path that carries the media before the commit records the plan,
+	// so the stored attribution and the wire agree on it. A request that arrived
+	// over the direct path plays over it; every other request uses the regular
+	// path.
+	if result.Plan != nil {
+		result.Plan.MediaTransport = mediaTransportV3(r.Context())
 	}
 	phasesCtx, phaseTimings := withTransportPhaseTimingsV3(r.Context())
 	response, statusErr := h.startPlannedPlaybackV3(r.WithContext(phasesCtx), userID, profileID, req, requestDigests, requestedFile, effectiveFile, audioIndex, intent, result, clientInfo)
@@ -3547,6 +3582,168 @@ func runVirtualVersionFallbackCandidatesV3(
 		<-drained
 		return preferWinner()
 	}
+}
+
+// virtualStartPendingRetryReserve leaves room in the start phase for the
+// retry resolve and transport readiness after a pending-import hold.
+const virtualStartPendingRetryReserve = 5 * time.Second
+
+// waitVirtualStartPendingImport holds a fresh start whose selected release is
+// already importing in AltMount. The provider play request that queued the
+// release is the one queue side effect this Play is allowed; while the import
+// is pending it only polls the provider's queue/health snapshot and re-resolves
+// once the release leaves the pending state. Re-resolving every pause re-ran the
+// probe and opened the provider play URL again: each failed attempt let
+// AltMount fall back to the next release and queue another variant, turning one
+// Play of a bad release into a cascade of queue entries. AltMount completes a
+// good NZB in a few seconds, so the hold still lets a good release connect
+// instead of walking away from its import.
+func (h *PlaybackHandler) waitVirtualStartPendingImport(
+	ctx context.Context,
+	r *http.Request,
+	file *models.MediaFile,
+	profileID string,
+	req playback.StartRequestV3,
+	allowFailedCandidate bool,
+	bandwidthCapKbps int,
+	pendingRelease string,
+) (resolvedVirtualPlaybackSource, error) {
+	deadline := time.Now().Add(virtualPendingHoldCap)
+	if ctxDeadline, ok := ctx.Deadline(); ok {
+		if maxDeadline := ctxDeadline.Add(-virtualStartPendingRetryReserve); maxDeadline.Before(deadline) {
+			deadline = maxDeadline
+		}
+	}
+	names := virtualPendingReleaseNames(file, pendingRelease)
+	pollOnly := h.VirtualReleaseDownloading != nil && len(names) > 0
+	sawPending := false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		wait := min(virtualPendingLoopPause, time.Until(deadline))
+		if wait <= 0 || !sleepWithContext(ctx, wait) {
+			break
+		}
+		_ = h.refreshVirtualNativeStatusNow(ctx)
+		if pollOnly {
+			downloading, known := h.virtualReleasesDownloading(names)
+			if known && downloading {
+				sawPending = true
+				continue
+			}
+			if failed, failedName := h.virtualPendingReleaseFailed(names); failed {
+				// The release we queued failed to import. Resolving or probing
+				// again would re-open the provider's play URL, and AltMount
+				// would fall back to the next release and queue another
+				// variant for this one Play. Report the confirmed-dead release
+				// instead; the viewer can choose another version.
+				return resolvedVirtualPlaybackSource{}, fmt.Errorf("no usable stream: release %s failed to import", failedName)
+			}
+			// Only the release we queued leaving its pending slot warrants the
+			// one final resolve. While the provider snapshot does not name it yet
+			// keep polling instead of re-opening the play URL speculatively.
+			if !h.virtualPendingReadyToResolve(ctx, file, names, sawPending, known) {
+				continue
+			}
+			reqCtx := withVirtualSessionBindingV3(ctx, false)
+			return h.resolveVirtualStartWithVersionFallback(
+				r.WithContext(reqCtx), file, profileID, req, allowFailedCandidate, bandwidthCapKbps,
+			)
+		}
+		// Without a provider pending signal we cannot poll status; preserve the
+		// old retry behavior for callers whose deployment does not wire one.
+		reqCtx := withVirtualSessionBindingV3(ctx, false)
+		resolved, resolveErr := h.resolveVirtualStartWithVersionFallback(
+			r.WithContext(reqCtx), file, profileID, req, allowFailedCandidate, bandwidthCapKbps,
+		)
+		if !errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+			return resolved, resolveErr
+		}
+	}
+	slog.InfoContext(ctx, "virtual release did not finish importing inside the start hold",
+		"component", "api", "file_id", file.ID, "candidate_uri", file.FilePath)
+	return resolvedVirtualPlaybackSource{}, virtuallibrary.ErrProviderPending
+}
+
+func virtualPendingReleaseNames(file *models.MediaFile, extra ...string) []string {
+	names := make([]string, 0, len(extra)+1)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		for _, existing := range names {
+			if existing == name {
+				return
+			}
+		}
+		names = append(names, name)
+	}
+	for _, name := range extra {
+		add(name)
+	}
+	if file != nil {
+		add(file.ProviderReleaseName)
+	}
+	return names
+}
+
+func (h *PlaybackHandler) virtualReleasesDownloading(names []string) (downloading bool, known bool) {
+	if h == nil || h.VirtualReleaseDownloading == nil {
+		return false, false
+	}
+	for _, name := range names {
+		pending, ok := h.VirtualReleaseDownloading(name)
+		if ok && pending {
+			return true, true
+		}
+		if ok {
+			known = true
+		}
+	}
+	return false, known
+}
+
+func (h *PlaybackHandler) virtualPendingReleaseFailed(names []string) (bool, string) {
+	if h == nil || h.VirtualReleaseFailed == nil {
+		return false, ""
+	}
+	for _, name := range names {
+		if failed, ok := h.VirtualReleaseFailed(name); ok && failed {
+			return true, name
+		}
+	}
+	return false, ""
+}
+
+func (h *PlaybackHandler) virtualPendingReadyToResolve(ctx context.Context, file *models.MediaFile, names []string, sawPending, known bool) bool {
+	if sawPending {
+		return true
+	}
+	if !known {
+		return false
+	}
+	return h.virtualPendingReleaseSettled(ctx, file, names)
+}
+
+func (h *PlaybackHandler) virtualPendingReleaseSettled(ctx context.Context, file *models.MediaFile, names []string) bool {
+	if h == nil {
+		return false
+	}
+	if failed, _ := h.virtualPendingReleaseFailed(names); failed {
+		return true
+	}
+	if file != nil {
+		if cached, known := h.virtualReleaseStatus(ctx, file.FilePath, file.VirtualOwnerInstallationID); known && cached {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *PlaybackHandler) virtualReleaseStatus(ctx context.Context, virtualURI string, ownerInstallationID int) (cached bool, known bool) {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false, false
+	}
+	return h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
 }
 
 // resolveVirtualStartWithVersionFallback resolves the virtual source for a
@@ -9509,7 +9706,10 @@ func (h *PlaybackHandler) replanPlaybackApplicationV3(r *http.Request, sessionID
 		return playback.DecisionResponseV3{}, playbackOperationError(http.StatusServiceUnavailable, "replan_capacity_exhausted", "The server is replanning too many sessions; retry shortly")
 	}
 	defer releaseSlot()
-	unlockReplan := h.lockReplanV3(sessionID)
+	unlockReplan, err := h.lockReplanV3(r.Context(), sessionID)
+	if err != nil {
+		return playback.DecisionResponseV3{}, playbackOperationError(http.StatusServiceUnavailable, "replan_capacity_exhausted", "The server is replanning too many sessions; retry shortly")
+	}
 	defer unlockReplan()
 	unlockStore, err := h.PlanStoreV3.AcquireSessionLock(r.Context(), sessionID)
 	if err != nil {
@@ -9741,6 +9941,13 @@ func (h *PlaybackHandler) reserveReplanLeaseV3(r *http.Request, sessionID string
 	}
 	audit.record = record
 	var lease playback.ReplanLeaseV3
+	// A stop can land on another replica while this request queues on the
+	// replan slot and the per-session locks, and the local session can outlive
+	// that stop. Check the locked record before reserving a lease or replaying
+	// a completed decision.
+	if record.StoppedAt != nil {
+		return nil, playback.ReplanLeaseV3{}, nil, stoppedAttemptOperationErrorV3(sessionID, record)
+	}
 	// The durable attempt can outlive the in-memory session: a stop or an idle
 	// reap can land while this request waits on the replan slot and the
 	// per-session locks, between the pre-lock check and here. Re-check now so it
@@ -10206,11 +10413,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 	baseStart := start
 	baseEffectiveFile := effectiveFile
 	baseAudioIndex := audioIndex
-	var firstFailureResult playback.PlannerResultV3
-	var firstFailureToneMapErr error
-	var firstFailureFile *models.MediaFile
-	var firstFailureStart playback.StartRequestV3
-	firstFailureAudioIndex := 0
 	var droppedSubtitle *alternateCandidateV3
 	for _, alternate := range alternates {
 		if alternate.ID == baseEffectiveFile.ID {
@@ -10236,11 +10438,7 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 			subtitleDropped, err = h.remapSubtitleSelectionV3(r.Context(), baseEffectiveFile, candidateFile, &candidateStart)
 		}
 		if err != nil {
-			candidateResult = playback.PlannerResultV3{Terminal: &playback.TerminalV3{
-				Reason:    terminalSubtitleUnavailableInVersionV3,
-				Message:   "The selected subtitle track is unavailable in the fallback media version.",
-				Retryable: false,
-			}}
+			continue
 		} else {
 			candidateStart.FileID = candidateFile.ID
 			if err := preflightPlaybackFile(r.Context(), candidateFile, h.MissingMarker, h.EventsHub); err != nil {
@@ -10266,13 +10464,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 			toneMapCapabilityErr = candidateToneMapErr
 			break
 		}
-		if firstFailureFile == nil {
-			firstFailureResult = candidateResult
-			firstFailureToneMapErr = candidateToneMapErr
-			firstFailureFile = candidateFile
-			firstFailureStart = candidateStart
-			firstFailureAudioIndex = candidateAudioIndex
-		}
 	}
 	// A held-back requested edition is already the picture the
 	// viewer asked for, so it keeps its place.
@@ -10293,12 +10484,6 @@ func (h *PlaybackHandler) planReplanAlternateV3(r *http.Request, p replanPlannin
 		result = droppedSubtitle.result
 		toneMapCapabilityErr = droppedSubtitle.toneMapErr
 		subtitleDegraded = true
-	} else if result.Terminal != nil && firstFailureFile != nil {
-		start = firstFailureStart
-		effectiveFile = firstFailureFile
-		audioIndex = firstFailureAudioIndex
-		result = firstFailureResult
-		toneMapCapabilityErr = firstFailureToneMapErr
 	}
 	if result.Terminal != nil {
 		if fallback := h.planWithoutLowerVersionV3(r.Context(), h.replanInputV3(r, p, baseStart, baseEffectiveFile, baseAudioIndex)); fallback != nil {
@@ -10452,6 +10637,41 @@ func (h *PlaybackHandler) syncSessionsAfterReplanDetached(ctx context.Context) {
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	h.syncSessionsNow(syncCtx, "v3_replan")
+}
+
+// stampReplanDeferredInventoryPendingV3 keeps the deferred track-inventory
+// signal on a replan's plan while the session's post-commit probe is still
+// outstanding for the plan's effective row. A replan normally re-plans from a
+// freshly loaded row; when the probe that will persist its tracks is still
+// running, that row is still unprobed and the plan must continue to advertise
+// the same provisional contract as the start plan (tracks_pending, pending
+// provenance, inventory_url) or a negotiated client stops waiting for the
+// inventory update and treats the empty menu's fallback ordinals as addressable.
+func (h *PlaybackHandler) stampReplanDeferredInventoryPendingV3(record *playback.AttemptRecordV3, effectiveFile *models.MediaFile, plan *playback.PlanV3) {
+	if h == nil || h.sessionMgr == nil || record == nil || effectiveFile == nil || plan == nil {
+		return
+	}
+	if !isVirtualPlaybackFile(effectiveFile) || !attemptNegotiatedDeferTrackInventoryV3(record) {
+		return
+	}
+	// A plan built from verified evidence is final even if this session's own
+	// probe has not yet recorded its terminal outcome.
+	if plan.InventoryStatus == string(ProbeProvenanceVerified) ||
+		plan.InventoryProvenance == playback.InventoryProvenanceVerifiedV3 {
+		return
+	}
+	live, err := h.sessionMgr.GetSession(record.SessionID)
+	if err != nil || live == nil || live.MediaFileID != effectiveFile.ID || !live.VirtualProbeInventoryPending() {
+		return
+	}
+	if plan.EffectiveVirtualURI != "" && live.VirtualSourceURI != "" &&
+		plan.EffectiveVirtualURI != live.VirtualSourceURI {
+		return
+	}
+	plan.TracksPending = true
+	if plan.InventoryProvenance == "" {
+		plan.InventoryProvenance = string(ProbeProvenancePending)
+	}
 }
 
 func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.AttemptRecordV3, req playback.ReplanRequestV3) (playback.DecisionResponseV3, playback.AttemptRecordV3, *preparedTransportV3, *transportErrorV3) {
@@ -10655,7 +10875,20 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	// A recovery whose node stopped answering failed on the node, not on its
 	// recipe: keep the failed plan eligible so the replacement can run the same
 	// recipe on another node instead of stepping down or running out of plans.
-	nodeRecovery := !userIntentOperation && len(unreachableNodes) > 0
+	// So does a replan that moves the media between the direct path and the
+	// regular one: the path failed, not the recipe. A move onto the direct path
+	// counts only when the API host served the failed plan and the request
+	// arrived over that direct path, so the replacement never retries on the
+	// path that failed. It counts once for a plan in an attempt: when the
+	// attempt already served the plan over the direct path, or the attribution
+	// cannot tell, the plan is excluded, so a recipe that fails on its own is
+	// not handed between the two paths at every recovery.
+	currentDirect := record.CurrentPlan.MediaTransport == playback.MediaTransportDirectV3
+	requestDirect := mediaTransportV3(r.Context()) == playback.MediaTransportDirectV3
+	pathFailureRecovery := !userIntentOperation && (currentDirect && !requestDirect ||
+		!currentDirect && requestDirect && !planMayHaveRunOnDirectPathV3(record) &&
+			strings.HasPrefix(record.CurrentPlan.Stream.URL, "/"))
+	nodeRecovery := !userIntentOperation && (len(unreachableNodes) > 0 || pathFailureRecovery)
 	intentChange := false
 	if seekScopedRecovery {
 		if err := validateSeekRecoveryRequestV3(record, req); err != nil {
@@ -10988,7 +11221,8 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	// A recovery whose node stopped answering failed on the node, not on its
 	// recipe: keep the failed plan eligible so the replacement can run the same
 	// recipe on another node instead of stepping down or running out of plans.
-	nodeRecovery = !userIntentOperation && len(unreachableNodes) > 0
+	// A path failure counts here too: see pathFailureRecovery.
+	nodeRecovery = !userIntentOperation && (len(unreachableNodes) > 0 || pathFailureRecovery)
 	currentKey := playback.PlanAttemptKeyV3(record.CurrentPlan, record.NormalizedRequest.ClientPlaybackContext.Output.OutputContextID, req.LocalMutations)
 	unmutatedKey := playback.PlanAttemptKeyV3(record.CurrentPlan, record.NormalizedRequest.ClientPlaybackContext.Output.OutputContextID, nil)
 	if abandonedRecipe {
@@ -11834,6 +12068,13 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 		durableInventory := replanDurableInventoryV3(record)
 		remapCarry := h.replanRemapSourceV3(r.Context(), currentEffectiveFile, session, durableInventory)
 		remapSource := remapCarry.file
+		if trackChange {
+			// A subtitle pick made from the plan's menu immediately after a
+			// sibling-owner rotation can reach a row whose evidence write is
+			// still in flight. Validate the pick against the predecessor
+			// plan's captured inventory when the live row has not received it.
+			effectiveFile = repairVirtualReplanSubtitleFileV3(effectiveFile, remapSource, start)
+		}
 		// A track_change replaces the seeded selection with the viewer's choice
 		// from the current menu, so its ordinals already address the live
 		// inventory. Every other replan carries the plan-time ordinal and relies
@@ -12421,7 +12662,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 				}
 
 				baseEffectiveFile := effectiveFile
-				var firstFailureEval *candidateEvaluationV3
 				var subtitleMissAlternate *models.MediaFile
 				// A terminal that names a server-wide condition (no tone-map
 				// recipe, transcoding disabled) is not per-candidate: every
@@ -12480,9 +12720,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 						}
 						break
 					}
-					if firstFailureEval == nil && eval != nil {
-						firstFailureEval = eval
-					}
 				}
 				if result.Terminal != nil && subtitleMissAlternate != nil {
 					// Every candidate with an equivalent track is exhausted.
@@ -12498,12 +12735,6 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 						transportPrepared = true
 						reservationHeld = eval.reservationHeld
 					}
-				}
-				if result.Terminal != nil && firstFailureEval != nil {
-					start = firstFailureEval.start
-					effectiveFile = firstFailureEval.file
-					result = firstFailureEval.result
-					toneMapCapabilityErr = firstFailureEval.toneMapErr
 				}
 			}
 		}
@@ -12723,6 +12954,9 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	_, reservationHeld = h.sessionMgr.(replacementReservationCancellerV3)
 	result.Plan.SessionID = session.ID
 	result.Plan.InventoryURL = "/api/v2/playback/" + session.ID + "/inventory"
+	if !seekReanchor {
+		h.stampReplanDeferredInventoryPendingV3(record, effectiveFile, result.Plan)
+	}
 	artifactRecipe = record.FrozenRecipe
 	if seekReanchor && seekSubtitleDegraded {
 		// Replay the same route with the subtitle selection cleared. Clearing
@@ -13287,6 +13521,8 @@ func (h *PlaybackHandler) freezeExecutableRecipeV3(_ context.Context, file *mode
 		recipe.SourceVideoCodec = sourceMetadata.VideoCodec
 		recipe.SourceVideoProfile = sourceMetadata.VideoProfile
 		recipe.SourceVideoBitDepth = sourceMetadata.VideoBitDepth
+		recipe.SourceVideoWidth = sourceMetadata.VideoWidth
+		recipe.SourceVideoHeight = sourceMetadata.VideoHeight
 		recipe.SoftwareVideoDecode = sourceMetadata.SoftwareVideoDecode
 		if result.Plan != nil && result.Plan.EffectiveRecipe.SoftwareVideoDecode {
 			// The plan, not the source facts, is authoritative for a reactive
@@ -14297,7 +14533,6 @@ const (
 	terminalNoAlternateVersionV3            = "no_alternate_version"
 	terminalHDRTranscodeUnsupportedV3       = playback.TerminalHDRTranscodeUnsupportedV3
 	terminalSubtitleConversionUnsupportedV3 = "subtitle_conversion_unsupported"
-	terminalSubtitleUnavailableInVersionV3  = "subtitle_unavailable_in_version"
 	terminalBitratePolicyUnavailableV3      = playback.TerminalBitratePolicyUnavailableV3
 	// sourceMetadataIncompleteReasonV3 is the planner terminal for a source
 	// missing video metadata. A version pick (not a subtitle/audio pick)
@@ -14628,21 +14863,21 @@ func hintExplicitSelectionAlternateAvailableV3(terminal *playback.TerminalV3, fi
 	terminal.Message += "A compatible version of this title is available; choose it from the version list."
 }
 
-func (h *PlaybackHandler) lockReplanV3(sessionID string) func() {
+// A canceled request must give up its slot even while a previous replan
+// still owns the session. Count both owners and waiters until they leave.
+func (h *PlaybackHandler) lockReplanV3(ctx context.Context, sessionID string) (func(), error) {
 	h.v3ReplanMu.Lock()
 	if h.v3ReplanLocks == nil {
 		h.v3ReplanLocks = make(map[string]*v3ReplanLock)
 	}
 	entry := h.v3ReplanLocks[sessionID]
 	if entry == nil {
-		entry = &v3ReplanLock{}
+		entry = &v3ReplanLock{gate: semaphore.NewWeighted(1)}
 		h.v3ReplanLocks[sessionID] = entry
 	}
 	entry.refs++
 	h.v3ReplanMu.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
+	unref := func() {
 		h.v3ReplanMu.Lock()
 		entry.refs--
 		if entry.refs == 0 {
@@ -14650,6 +14885,14 @@ func (h *PlaybackHandler) lockReplanV3(sessionID string) func() {
 		}
 		h.v3ReplanMu.Unlock()
 	}
+	if err := entry.gate.Acquire(ctx, 1); err != nil {
+		unref()
+		return nil, err
+	}
+	return func() {
+		entry.gate.Release(1)
+		unref()
+	}, nil
 }
 
 // maxConcurrentReplansV3 bounds simultaneous replan executions. Each replan
@@ -14670,6 +14913,9 @@ type sessionLockCapacityAdvisorV3 interface {
 // acquireReplanSlotV3 blocks until a replan slot frees or the request context
 // is cancelled; excess replans queue here holding no DB resources at all.
 func (h *PlaybackHandler) acquireReplanSlotV3(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	h.v3ReplanSlotsOnce.Do(func() {
 		capacity := maxConcurrentReplansV3
 		if advisor, ok := h.PlanStoreV3.(sessionLockCapacityAdvisorV3); ok {

@@ -37,9 +37,8 @@ var (
 	// bytes nobody is serving any more, so it must not overwrite the row and
 	// must not be pushed at live sessions.
 	ErrStaleCopySafetyScan = errors.New("copy-safety verdict superseded by a newer generation of the file")
-	// ErrFileMoved reports a link write refused because the row no longer has
-	// the path the caller read: a scan moved it, typically retitling it for
-	// rematch (see RetitleMovedFile), after the caller's snapshot was taken.
+	// ErrFileMoved reports a stale link write after a scan moved the file
+	// or converted it from a primary file to an extra.
 	ErrFileMoved = errors.New("media file moved since it was read")
 )
 
@@ -90,7 +89,7 @@ const fileColumns = `id, content_id, episode_id, extra_id, season_number, episod
 	base_title, base_year, base_type, identity_confidence, identity_json,
 	file_path, file_size, file_modified_at, file_hash,
 	codec_video, codec_audio, resolution, audio_channels, hdr, container,
-	duration, bitrate, video_tracks, audio_tracks, subtitle_tracks, external_subtitles, chapters, marker_thumbnails,
+	duration, precise_duration, audio_details, bitrate, video_tracks, audio_tracks, subtitle_tracks, external_subtitles, chapters, marker_thumbnails,
 	chapter_thumbnail_retry_after, chapter_thumbnail_failure_count, chapter_thumbnail_last_error,
 	intro_start, intro_end, credits_start, credits_end, recap_start, recap_end, preview_start, preview_end, marker_segments, markers_source, markers_confidence,
 	intro_markers_source, intro_markers_provider, intro_markers_confidence, intro_markers_algorithm, intro_markers_detected_at,
@@ -125,7 +124,7 @@ const mfFileColumns = `mf.id, mf.content_id, mf.episode_id, mf.extra_id, mf.seas
 	mf.base_title, mf.base_year, mf.base_type, mf.identity_confidence, mf.identity_json,
 	mf.file_path, mf.file_size, mf.file_modified_at, mf.file_hash,
 	mf.codec_video, mf.codec_audio, mf.resolution, mf.audio_channels, mf.hdr, mf.container,
-	mf.duration, mf.bitrate, mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.chapters, mf.marker_thumbnails,
+	mf.duration, mf.precise_duration, mf.audio_details, mf.bitrate, mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.chapters, mf.marker_thumbnails,
 	mf.chapter_thumbnail_retry_after, mf.chapter_thumbnail_failure_count, mf.chapter_thumbnail_last_error,
 	mf.intro_start, mf.intro_end, mf.credits_start, mf.credits_end, mf.recap_start, mf.recap_end, mf.preview_start, mf.preview_end, mf.marker_segments, mf.markers_source, mf.markers_confidence,
 	mf.intro_markers_source, mf.intro_markers_provider, mf.intro_markers_confidence, mf.intro_markers_algorithm, mf.intro_markers_detected_at,
@@ -169,6 +168,8 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 	var audioChannels *int
 	var hdr *bool
 	var duration, bitrate *int
+	var preciseDuration *float64
+	var audioDetailsJSON []byte
 	var chapterThumbnailFailureCount *int
 	var markersConfidence, introMarkersConfidence, creditsMarkersConfidence *float64
 	var recapMarkersConfidence, previewMarkersConfidence *float64
@@ -217,6 +218,8 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 		&hdr,
 		&container,
 		&duration,
+		&preciseDuration,
+		&audioDetailsJSON,
 		&bitrate,
 		&videoTracksJSON,
 		&audioTracksJSON,
@@ -400,6 +403,15 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 	if duration != nil {
 		f.Duration = *duration
 	}
+	if preciseDuration != nil {
+		f.PreciseDuration = *preciseDuration
+	}
+	if len(audioDetailsJSON) > 0 {
+		f.AudioDetails = &models.AudioFileDetails{}
+		if err := json.Unmarshal(audioDetailsJSON, f.AudioDetails); err != nil {
+			return nil, fmt.Errorf("unmarshaling audio_details: %w", err)
+		}
+	}
 	if bitrate != nil {
 		f.Bitrate = *bitrate
 	}
@@ -549,6 +561,8 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 		var audioChannels *int
 		var hdr *bool
 		var duration, bitrate *int
+		var preciseDuration *float64
+		var audioDetailsJSON []byte
 		var chapterThumbnailFailureCount *int
 		var markersConfidence, introMarkersConfidence, creditsMarkersConfidence *float64
 		var recapMarkersConfidence, previewMarkersConfidence *float64
@@ -597,6 +611,8 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 			&hdr,
 			&container,
 			&duration,
+			&preciseDuration,
+			&audioDetailsJSON,
 			&bitrate,
 			&videoTracksJSON,
 			&audioTracksJSON,
@@ -745,6 +761,15 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 		}
 		if duration != nil {
 			f.Duration = *duration
+		}
+		if preciseDuration != nil {
+			f.PreciseDuration = *preciseDuration
+		}
+		if len(audioDetailsJSON) > 0 {
+			f.AudioDetails = &models.AudioFileDetails{}
+			if err := json.Unmarshal(audioDetailsJSON, f.AudioDetails); err != nil {
+				return nil, fmt.Errorf("unmarshaling audio_details: %w", err)
+			}
 		}
 		if bitrate != nil {
 			f.Bitrate = *bitrate
@@ -1133,6 +1158,10 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 	if err != nil {
 		return nil, fmt.Errorf("marshaling chapters: %w", err)
 	}
+	audioDetailsJSON, err := serializeJSONB(mf.AudioDetails)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling audio_details: %w", err)
+	}
 
 	// Convert empty strings to nil for nullable text columns.
 	var contentID *string
@@ -1170,7 +1199,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		presentation_kind, presentation_group_key, presentation_part_index, presentation_part_total,
 		multi_episode_start, multi_episode_end,
 		probe_source, probe_updated_at, probe_failed_at, probe_version, missing_since,
-		first_seen_scan_run_id, virtual_owner_installation_id
+		first_seen_scan_run_id, virtual_owner_installation_id,
+		precise_duration, audio_details
 	) VALUES (
 		$1, $2, $3, $4, $5,
 		$6, $7, $8, $9, $10,
@@ -1182,7 +1212,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		$39, $40, $41, $42, $43, $44,
 		$45, $46, $47, $48,
 		$49, $50,
-		$51, $52, $53, $54, $55, $56, $57
+		$51, $52, $53, $54, $55, $56, $57,
+		$58, $59
 	)
 	ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO UPDATE SET
 		content_id = CASE
@@ -1222,6 +1253,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		hdr = EXCLUDED.hdr,
 		container = EXCLUDED.container,
 		duration = EXCLUDED.duration,
+		precise_duration = EXCLUDED.precise_duration,
+		audio_details = EXCLUDED.audio_details,
 		bitrate = EXCLUDED.bitrate,
 		video_tracks = EXCLUDED.video_tracks,
 		audio_tracks = EXCLUDED.audio_tracks,
@@ -1345,6 +1378,8 @@ func (r *FileRepository) upsertWithQueryer(ctx context.Context, queryer fileQuer
 		mf.MissingSince,
 		nilIfEmpty(scanbatch.RunID(ctx)),
 		virtualOwnerInstallationValue(mf),
+		nilIfZeroFloat(mf.PreciseDuration),
+		audioDetailsJSON,
 	)
 	if _, ok := queryer.(*fileUpsertCapture); ok {
 		return nil, nil
@@ -1611,7 +1646,34 @@ func (r *FileRepository) ReplaceVirtualCandidates(ctx context.Context, source *m
 				-- (real delivery), ClearVirtualCandidateFailed (a liveness
 				-- success), or an explicit user retry/forced relink. A genuinely
 				-- new row is inserted without a failed_at and is unaffected.
-				updated_at=NOW()
+				-- Do not bump updated_at when the listing is unchanged: evidence
+				-- writers use it as their CAS revision, and repeated discovery
+				-- of the same unchanged listing was superseding in-flight probe
+				-- writes.
+				updated_at = CASE WHEN
+					media_files.file_size IS DISTINCT FROM EXCLUDED.file_size
+					OR media_files.edition_raw IS DISTINCT FROM EXCLUDED.edition_raw
+					OR media_files.resolved_url IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url ELSE media_files.resolved_url END
+					OR media_files.resolved_url_expires_at IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url_expires_at ELSE media_files.resolved_url_expires_at END
+					OR media_files.provider_video_hash IS DISTINCT FROM COALESCE(EXCLUDED.provider_video_hash, media_files.provider_video_hash)
+					OR media_files.provider_guid IS DISTINCT FROM COALESCE(EXCLUDED.provider_guid, media_files.provider_guid)
+					OR media_files.provider_release_name IS DISTINCT FROM COALESCE(EXCLUDED.provider_release_name, media_files.provider_release_name)
+					OR media_files.provider_release_size IS DISTINCT FROM COALESCE(EXCLUDED.provider_release_size, media_files.provider_release_size)
+					OR media_files.provider_request_headers IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.provider_request_headers ELSE COALESCE(EXCLUDED.provider_request_headers, media_files.provider_request_headers) END
+					OR media_files.missing_since IS NOT NULL
+					OR (media_files.probe_updated_at IS NULL AND (
+						media_files.resolution IS DISTINCT FROM EXCLUDED.resolution
+						OR media_files.codec_video IS DISTINCT FROM EXCLUDED.codec_video
+						OR media_files.codec_audio IS DISTINCT FROM EXCLUDED.codec_audio
+						OR media_files.audio_channels IS DISTINCT FROM EXCLUDED.audio_channels
+						OR media_files.hdr IS DISTINCT FROM EXCLUDED.hdr
+						OR media_files.container IS DISTINCT FROM 'virtual'
+						OR media_files.bitrate IS DISTINCT FROM EXCLUDED.bitrate
+						OR media_files.audio_tracks IS DISTINCT FROM EXCLUDED.audio_tracks
+						OR media_files.subtitle_tracks IS DISTINCT FROM EXCLUDED.subtitle_tracks
+						OR media_files.video_tracks IS DISTINCT FROM EXCLUDED.video_tracks
+					))
+				THEN NOW() ELSE media_files.updated_at END
 			RETURNING id`,
 			source.ContentID, source.EpisodeID, source.MediaFolderID, candidate.URI,
 			fileSize, candidate.Resolution, candidate.CodecVideo,
@@ -1709,6 +1771,140 @@ func (r *FileRepository) ReplaceVirtualCandidates(ctx context.Context, source *m
 		return fmt.Errorf("commit virtual candidate replacement: %w", err)
 	}
 	return nil
+}
+
+// upsertVirtualCandidateSQL inserts one virtual candidate row under a source,
+// preserving probed evidence and provider identity exactly like the provider
+// listing replacement path.
+const upsertVirtualCandidateSQL = `
+		INSERT INTO media_files (
+			content_id, episode_id, media_folder_id, file_path, file_size,
+			resolution, codec_video, codec_audio, audio_channels, hdr, container, bitrate,
+			edition_raw, release_name, release_group, audio_tracks, subtitle_tracks, video_tracks, probe_source,
+			probe_updated_at, virtual_owner_installation_id,
+			resolved_url, resolved_url_expires_at,
+			provider_video_hash, provider_guid, provider_release_name, provider_release_size,
+			provider_request_headers
+		) VALUES (
+			$1, NULLIF($2,''), $3, $4, $5,
+			NULLIF($6,''), NULLIF($7,''), NULLIF($8,''), NULLIF($9,0), $10, 'virtual',
+			NULLIF($11,0), $12, '', '', $13, $14, $15, 'virtual', NULL, $16,
+			NULLIF($17,''), $18,
+			NULLIF($19,''), NULLIF($20,''), NULLIF($21,''), NULLIF($22::bigint,0),
+			$23
+		)
+		ON CONFLICT (file_path, virtual_owner_installation_id, media_folder_id)
+			WHERE virtual_owner_installation_id IS NOT NULL
+		DO UPDATE SET
+			content_id=EXCLUDED.content_id,
+			episode_id=EXCLUDED.episode_id,
+			media_folder_id=EXCLUDED.media_folder_id,
+			file_size=EXCLUDED.file_size,
+			resolution = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.resolution ELSE EXCLUDED.resolution END,
+			codec_video = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.codec_video ELSE EXCLUDED.codec_video END,
+			codec_audio = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.codec_audio ELSE EXCLUDED.codec_audio END,
+			audio_channels = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.audio_channels ELSE EXCLUDED.audio_channels END,
+			hdr = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.hdr ELSE EXCLUDED.hdr END,
+			container = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.container ELSE 'virtual' END,
+			bitrate = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.bitrate ELSE EXCLUDED.bitrate END,
+			edition_raw=EXCLUDED.edition_raw,
+			release_name='', release_group='',
+			audio_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.audio_tracks ELSE EXCLUDED.audio_tracks END,
+			subtitle_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.subtitle_tracks ELSE EXCLUDED.subtitle_tracks END,
+			video_tracks = CASE WHEN media_files.probe_updated_at IS NOT NULL THEN media_files.video_tracks ELSE EXCLUDED.video_tracks END,
+			probe_source='virtual',
+			resolved_url = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url ELSE media_files.resolved_url END,
+			resolved_url_expires_at = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url_expires_at ELSE media_files.resolved_url_expires_at END,
+			provider_video_hash=COALESCE(EXCLUDED.provider_video_hash, media_files.provider_video_hash),
+			provider_guid=COALESCE(EXCLUDED.provider_guid, media_files.provider_guid),
+			provider_release_name=COALESCE(EXCLUDED.provider_release_name, media_files.provider_release_name),
+			provider_release_size=COALESCE(EXCLUDED.provider_release_size, media_files.provider_release_size),
+			provider_request_headers = CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.provider_request_headers ELSE COALESCE(EXCLUDED.provider_request_headers, media_files.provider_request_headers) END,
+			probe_updated_at = CASE WHEN media_files.probe_updated_at IS NULL THEN NULL ELSE media_files.probe_updated_at END,
+			missing_since=NULL,
+			updated_at=NOW()
+		RETURNING id`
+
+// virtualCandidateOwnerInstallation resolves the owner installation for a
+// single candidate upsert, preferring the candidate's own owner, then the
+// source row, then the item's stored owner or the first enabled installation.
+func (r *FileRepository) virtualCandidateOwnerInstallation(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) int {
+	if candidate.OwnerInstallationID > 0 {
+		return candidate.OwnerInstallationID
+	}
+	if source.VirtualOwnerInstallationID > 0 {
+		return source.VirtualOwnerInstallationID
+	}
+	var ownerID int
+	if source.ContentID != "" {
+		_ = r.pool.QueryRow(ctx, `SELECT COALESCE(virtual_owner_installation_id, 0) FROM media_items WHERE content_id = $1`, source.ContentID).Scan(&ownerID)
+	}
+	if ownerID <= 0 {
+		_ = r.pool.QueryRow(ctx, `SELECT id FROM plugin_installations WHERE enabled = true ORDER BY id ASC LIMIT 1`).Scan(&ownerID)
+	}
+	source.VirtualOwnerInstallationID = ownerID
+	return ownerID
+}
+
+// UpsertVirtualCandidate inserts or updates one virtual candidate row under a
+// source without sweeping or rewriting the source's other candidates. It is
+// used when a completed indexer release becomes a playable version; the
+// provider listing replacement path remains ReplaceVirtualCandidates.
+func (r *FileRepository) UpsertVirtualCandidate(ctx context.Context, source *models.MediaFile, candidate VirtualCandidate) (int, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("file repository is not configured")
+	}
+	if source == nil || source.ContentID == "" {
+		return 0, errors.New("virtual candidate source is required")
+	}
+	ownerInstallationID := r.virtualCandidateOwnerInstallation(ctx, source, candidate)
+	group, ok := virtualCandidateGroup(source.FilePath)
+	if !ok {
+		return 0, errors.New("virtual candidate source URI is invalid")
+	}
+	candidateGroup, candidateOK := virtualCandidateGroup(candidate.URI)
+	if !candidateOK || candidateGroup != group || !virtualCandidateSelection(candidate.URI) {
+		return 0, errors.New("virtual candidate URI is outside its source group")
+	}
+	fileSize := max(candidate.FileSize, 0)
+	audioTracks, err := json.Marshal(syntheticAudioTracks(candidate)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate audio tracks: %w", err)
+	}
+	subtitleTracks, err := json.Marshal(languageSubtitleTracks(candidate.SubtitleLanguages)) //nolint:errchkjson // synthetic track slices cannot fail to marshal
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate subtitle tracks: %w", err)
+	}
+	videoTracks, err := json.Marshal(syntheticVideoTracks(candidate))
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate video tracks: %w", err)
+	}
+	audioChannels := virtualChannelsCount(candidate.AudioChannels)
+	bitrate := max(candidate.Bitrate, 0)
+	var resolvedURLExpiresAt *time.Time
+	if strings.TrimSpace(candidate.ResolvedURL) != "" {
+		resolvedURLExpiresAt = candidate.ResolvedURLExpiresAt
+	}
+	providerRequestHeadersJSON, err := serializeJSONB(candidate.ProviderRequestHeaders)
+	if err != nil {
+		return 0, fmt.Errorf("marshal virtual candidate request headers: %w", err)
+	}
+	var id int
+	err = r.pool.QueryRow(ctx, upsertVirtualCandidateSQL,
+		source.ContentID, source.EpisodeID, source.MediaFolderID, candidate.URI,
+		fileSize, candidate.Resolution, candidate.CodecVideo,
+		candidate.CodecAudio, audioChannels, candidate.HDR != "", bitrate,
+		candidate.Label, audioTracks, subtitleTracks, videoTracks,
+		ownerInstallationID,
+		candidate.ResolvedURL, resolvedURLExpiresAt,
+		candidate.ProviderVideoHash, candidate.ProviderGUID,
+		candidate.ProviderReleaseName, candidate.ProviderReleaseSize,
+		providerRequestHeadersJSON,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("upsert virtual candidate: %w", err)
+	}
+	return id, nil
 }
 
 // virtualCandidateRetentionSQL returns the SQL predicate that protects a stale
@@ -2949,7 +3145,7 @@ func (r *FileRepository) SetChapterThumbnailFailure(
 // left untouched. Only rows with no successful probe are marked, so a probe
 // that succeeded concurrently, or valid metadata from an earlier probe, is never
 // overridden, and a row already marked is not rewritten. The next successful
-// probe clears the mark through Upsert.
+// probe clears the mark through Upsert or SaveProbeRepair.
 //
 // probedSize and probedMtime describe the bytes ffprobe rejected, and the row
 // is marked only while it still carries them. A scan that replaced the file
@@ -2980,6 +3176,150 @@ func (r *FileRepository) MarkProbeFailed(ctx context.Context, fileID int, probed
 	return nil
 }
 
+// SaveProbeRepair locks the media_files row for fileID, passes the latest
+// committed row to build, and writes the probe fields of the row build returns
+// in the same transaction, unless build reports that no write is needed.
+//
+// Only probe columns are written, so what a scan, match, or library move wrote
+// while the file was probed stays. Unlike Upsert it leaves missing_since,
+// match_suppressed_at and stand_in_for_file_id alone. Of the probe columns,
+// only what build carries over from the locked row survives: chapter
+// thumbnails and a duration lowered by ShortenDuration are replaced by the
+// probe's values.
+func (r *FileRepository) SaveProbeRepair(
+	ctx context.Context,
+	fileID int,
+	build func(latest *models.MediaFile) (*models.MediaFile, bool),
+) (*models.MediaFile, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beginning probe repair transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	latest, err := scanMediaFile(tx.QueryRow(
+		ctx,
+		`SELECT `+fileColumns+` FROM media_files WHERE id = $1 FOR NO KEY UPDATE`,
+		fileID,
+	))
+	if err != nil {
+		return nil, err
+	}
+
+	updated, apply := build(latest)
+	if !apply || updated == nil {
+		return latest, nil
+	}
+
+	saved, err := r.updateProbeRepairTx(ctx, tx, *updated)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("committing probe repair: %w", err)
+	}
+	return saved, nil
+}
+
+func (r *FileRepository) updateProbeRepairTx(ctx context.Context, tx pgx.Tx, mf models.MediaFile) (*models.MediaFile, error) {
+	videoTracksJSON, err := serializeJSONB(mf.VideoTracks)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling video_tracks: %w", err)
+	}
+	audioTracksJSON, err := serializeJSONB(mf.AudioTracks)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling audio_tracks: %w", err)
+	}
+	subtitleTracksJSON, err := serializeJSONB(mf.SubtitleTracks)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling subtitle_tracks: %w", err)
+	}
+	chaptersJSON, err := serializeJSONB(mf.Chapters)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling chapters: %w", err)
+	}
+	audioDetailsJSON, err := serializeJSONB(mf.AudioDetails)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling audio_details: %w", err)
+	}
+
+	return scanMediaFile(tx.QueryRow(ctx, `
+		UPDATE media_files
+		SET codec_video = $2,
+		    codec_audio = $3,
+		    resolution = $4,
+		    audio_channels = $5,
+		    hdr = $6,
+		    container = $7,
+		    duration = $8,
+		    precise_duration = $9,
+		    audio_details = $10,
+		    bitrate = $11,
+		    video_tracks = $12,
+		    audio_tracks = $13,
+		    subtitle_tracks = $14,
+		    chapters = $15,
+		    probe_source = $16,
+		    probe_updated_at = $17,
+		    probe_failed_at = NULL,
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+fileColumns,
+		mf.ID,
+		nilIfEmpty(mf.CodecVideo),
+		nilIfEmpty(mf.CodecAudio),
+		nilIfEmpty(mf.Resolution),
+		nilIfZero(mf.AudioChannels),
+		mf.HDR,
+		nilIfEmpty(mf.Container),
+		nilIfZero(mf.Duration),
+		nilIfZeroFloat(mf.PreciseDuration),
+		audioDetailsJSON,
+		nilIfZero(mf.Bitrate),
+		videoTracksJSON,
+		audioTracksJSON,
+		subtitleTracksJSON,
+		chaptersJSON,
+		nilIfEmpty(mf.ProbeSource),
+		mf.ProbeUpdatedAt,
+	))
+}
+
+// ShortenDuration lowers a file's stored duration from from, the duration the
+// transcode was planned with, to seconds, where it found the media ends, and
+// reports whether it did. A row whose duration is no longer from, or that was
+// probed at or after probedBefore (when the measuring run started reading the
+// file), keeps it: the file may have been replaced since, even by one with
+// the same duration. A row with no probe time keeps it too. It never
+// lengthens one and leaves probe_updated_at alone: the probe itself did not
+// change, and live recipes key their source revision on it. A later probe of
+// a changed file stores its own duration again. A file with more than one
+// audio track keeps its duration: the transcode read one of them, and another
+// can run longer.
+func (r *FileRepository) ShortenDuration(ctx context.Context, fileID, from, seconds int, probedBefore time.Time) (bool, error) {
+	if seconds <= 0 {
+		return false, nil
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE media_files
+		SET duration = $2,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND duration = $3
+		  AND duration > $2
+		  AND probe_updated_at < $4
+		  AND COALESCE(jsonb_array_length(audio_tracks), 0) <= 1`,
+		fileID,
+		seconds,
+		from,
+		probedBefore,
+	)
+	if err != nil {
+		return false, fmt.Errorf("shortening media file duration: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // segmentState tracks the mutable per-segment fields used by UpsertMarkers.
 // Each segment kind (intro, credits, recap, preview) has an independent state
 // that the apply step mutates if the priority check allows the write.
@@ -2995,9 +3335,9 @@ type segmentState struct {
 }
 
 func applySegmentRanges(
-	state *segmentState, legacySharedSource *string, source string, provider *string,
+	state *segmentState, mutation *markerMutationState, source string, provider *string,
 	confidence *float64, algorithm string, patchStart, patchEnd *float64,
-	ranges []models.MarkerSegment, duration float64, segmentName string, mutationAt time.Time,
+	ranges []models.MarkerSegment, segmentName string, mutationAt time.Time,
 ) (bool, error) {
 	if len(ranges) == 0 {
 		if patchStart == nil && patchEnd == nil {
@@ -3021,8 +3361,8 @@ func applySegmentRanges(
 		if !segment.Valid() || segment.Kind != segmentName {
 			return false, fmt.Errorf("invalid %s marker range %.3f-%.3f", segmentName, segment.StartSeconds, segment.EndSeconds)
 		}
-		if duration > 0 && segment.EndSeconds > duration+1 {
-			return false, fmt.Errorf("%s marker end %.3f exceeds duration %.3f", segmentName, segment.EndSeconds, duration)
+		if mutation.duration > 0 && segment.EndSeconds > mutation.duration+1 {
+			return false, fmt.Errorf("%s marker end %.3f exceeds duration %.3f", segmentName, segment.EndSeconds, mutation.duration)
 		}
 	}
 	// placedCredits has already dropped misplaced credits, so the credits
@@ -3031,7 +3371,7 @@ func applySegmentRanges(
 	singular := models.SingularMarkerSegment(segmentName, ranges)
 	incoming := markers.SegmentPayload{Start: &singular.StartSeconds, End: &singular.EndSeconds, Ranges: ranges,
 		Source: source, Provider: provider, Confidence: confidence, Algorithm: algorithm}
-	if !markers.CanWriteMarkerUpdate(existingSegmentPayload(*state, legacySharedSource), incoming) {
+	if !markers.CanWriteMarkerUpdate(existingSegmentPayload(*state, mutation.existingSource), incoming, mutation.file.Chapters) {
 		return false, nil
 	}
 	next := segmentState{start: incoming.Start, end: incoming.End, ranges: ranges, source: &source,
@@ -3050,11 +3390,11 @@ func applySegmentRanges(
 // applyAbsentSegment writes a provider's absent answer as a tombstone, its
 // provenance without bounds, when source precedence lets it replace state.
 func applyAbsentSegment(
-	state *segmentState, legacySharedSource *string, source string, provider *string,
+	state *segmentState, mutation *markerMutationState, source string, provider *string,
 	confidence *float64, algorithm string, mutationAt time.Time,
 ) bool {
 	incoming := markers.SegmentPayload{Source: source, Provider: provider, Confidence: confidence, Algorithm: algorithm}
-	if !markers.CanWriteMarkerUpdate(existingSegmentPayload(*state, legacySharedSource), incoming) {
+	if !markers.CanWriteMarkerUpdate(existingSegmentPayload(*state, mutation.existingSource), incoming, mutation.file.Chapters) {
 		return false
 	}
 	next := segmentState{source: &source, provider: provider, confidence: confidence, algorithm: &algorithm, detectedAt: &mutationAt}
@@ -3131,8 +3471,8 @@ func (r *FileRepository) UpsertMarkers(ctx context.Context, fileID int, update M
 // still holds the scanner result algorithm wrote, and reports whether it
 // cleared it. Local analysis uses it to take back a result its current rules
 // no longer produce. A marker another source or detector has written since
-// stays. expected, when set, guards the file identity like
-// MarkerUpdate.ExpectedFile.
+// stays. expected guards the file identity and the observed intro under
+// the same row lock. Another analysis can use the same detector again.
 func (r *FileRepository) WithdrawScannerMarker(ctx context.Context, fileID int, segment, algorithm string, expected *models.MediaFile) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -3155,6 +3495,9 @@ func (r *FileRepository) WithdrawScannerMarker(ctx context.Context, fileID int, 
 	switch {
 	case flags.intro:
 		target = &state.intro
+		if expected != nil && !target.matchesIntro(expected) {
+			return false, nil
+		}
 	case flags.credits:
 		target = &state.credits
 	default:
@@ -3181,6 +3524,17 @@ func (r *FileRepository) WithdrawScannerMarker(ctx context.Context, fileID int, 
 		return false, fmt.Errorf("commit marker withdrawal transaction: %w", err)
 	}
 	return wrote, nil
+}
+
+func (s segmentState) matchesIntro(file *models.MediaFile) bool {
+	if !ptrFloatEqual(s.start, file.IntroStart) || !ptrFloatEqual(s.end, file.IntroEnd) ||
+		!ptrFloatEqual(s.confidence, file.IntroMarkersConfidence) || !ptrStringEqual(s.algorithm, file.IntroMarkersAlgorithm) {
+		return false
+	}
+	if s.detectedAt == nil || file.IntroMarkersDetectedAt == nil {
+		return s.detectedAt == file.IntroMarkersDetectedAt
+	}
+	return s.detectedAt.Equal(*file.IntroMarkersDetectedAt)
 }
 
 // UpsertAndClearMarkers applies manual marker sets and clears in one row-locking
@@ -3435,7 +3789,10 @@ func loadMarkerMutationState(ctx context.Context, tx pgx.Tx, fileID int) (marker
 		        preview_markers_detected_at,
                 marker_segments, id, COALESCE(file_hash, ''), COALESCE(file_size, 0), file_modified_at,
                 COALESCE(content_id, ''), COALESCE(episode_id, ''), COALESCE(extra_id, ''),
-                COALESCE(season_number, 0), COALESCE(episode_number, 0)
+                COALESCE(season_number, 0), COALESCE(episode_number, 0),
+                CASE WHEN intro_markers_algorithm LIKE 'chapter:%'
+                       OR COALESCE(intro_markers_source, markers_source) IN ('online', 'plugin')
+                     THEN chapters END
          FROM media_files WHERE id = $1 FOR UPDATE`,
 		fileID,
 	).Scan(
@@ -3448,6 +3805,7 @@ func loadMarkerMutationState(ctx context.Context, tx pgx.Tx, fileID int) (marker
 		&state.preview.start, &state.preview.end, &state.preview.source, &state.preview.provider, &state.preview.confidence, &state.preview.algorithm, &state.preview.detectedAt,
 		&ranges, &state.file.ID, &state.file.FileHash, &state.file.FileSize, &state.file.FileModifiedAt,
 		&state.file.ContentID, &state.file.EpisodeID, &state.file.ExtraID, &state.file.SeasonNumber, &state.file.EpisodeNumber,
+		&state.file.Chapters,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return markerMutationState{}, ErrFileNotFound
@@ -3498,7 +3856,7 @@ func applyMarkerUpdateToMutationState(update *MarkerUpdate, state *markerMutatio
 	} {
 		if patch.provenance != nil && patch.provenance.Absent {
 			source, provider, confidence, algorithm := resolveSegmentProvenance(*update, patch.provenance)
-			*patch.changed = applyAbsentSegment(patch.state, state.existingSource, source, provider, confidence, algorithm, mutationAt)
+			*patch.changed = applyAbsentSegment(patch.state, state, source, provider, confidence, algorithm, mutationAt)
 			continue
 		}
 		start, end, kindRanges := patch.start, patch.end, ranges[patch.kind]
@@ -3508,8 +3866,16 @@ func applyMarkerUpdateToMutationState(update *MarkerUpdate, state *markerMutatio
 			start, end, kindRanges = placedCredits(state, start, end, kindRanges)
 		}
 		source, provider, confidence, algorithm := resolveSegmentProvenance(*update, patch.provenance)
-		changed, err := applySegmentRanges(patch.state, state.existingSource, source, provider, confidence, algorithm,
-			start, end, kindRanges, state.duration, patch.kind, mutationAt)
+		// A concurrent episode scan may have corrected the intro since
+		// this comparison read it. Only a scan that saw that correction
+		// may supersede it. The same pass can still replace its own chapter.
+		if patch.kind == models.MarkerSegmentIntro && source == models.MarkerSourceScanner &&
+			update.ExpectedFile != nil && patch.state.algorithm != nil &&
+			*patch.state.algorithm == markers.ChromaprintRecapAlgorithm && !patch.state.matchesIntro(update.ExpectedFile) {
+			continue
+		}
+		changed, err := applySegmentRanges(patch.state, state, source, provider, confidence, algorithm,
+			start, end, kindRanges, patch.kind, mutationAt)
 		if err != nil {
 			return markerSegmentFlags{}, err
 		}
@@ -4513,6 +4879,31 @@ func (r *FileRepository) ClaimUnmatchedNonSeries(ctx context.Context, limit int)
 	return scanMediaFiles(rows)
 }
 
+// unmatchedMixedCond selects the files ClaimUnmatchedMixed takes, from
+// media_files mf joined to media_folders folders.
+const unmatchedMixedCond = `(mf.content_id IS NULL OR mf.content_id = '') AND mf.extra_id IS NULL
+			  AND mf.missing_since IS NULL
+			  AND mf.match_suppressed_at IS NULL
+			  AND folders.enabled = true
+			  AND lower(trim(folders.type)) NOT IN ('series', 'tv', 'show', 'tvshows', 'movie', 'movies')
+			  AND lower(trim(COALESCE(mf.base_type, ''))) NOT IN ('series', 'movie')`
+
+// HasUnmatchedMixed reports whether ClaimUnmatchedMixed could claim a file.
+func (r *FileRepository) HasUnmatchedMixed(ctx context.Context) (bool, error) {
+	var found bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM media_files mf
+			JOIN media_folders folders ON folders.id = mf.media_folder_id
+			WHERE `+unmatchedMixedCond+`
+		)`).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("checking for unmatched mixed files: %w", err)
+	}
+	return found, nil
+}
+
 // ClaimUnmatchedMixed atomically selects unmatched files for mixed libraries
 // only, excluding movie and TV libraries that are routed through dedicated
 // durable queues.
@@ -4526,12 +4917,7 @@ func (r *FileRepository) ClaimUnmatchedMixed(ctx context.Context, limit int) ([]
 			SELECT mf.id
 			FROM media_files mf
 			JOIN media_folders folders ON folders.id = mf.media_folder_id
-			WHERE (mf.content_id IS NULL OR mf.content_id = '') AND mf.extra_id IS NULL
-			  AND mf.missing_since IS NULL
-			  AND mf.match_suppressed_at IS NULL
-			  AND folders.enabled = true
-			  AND lower(trim(folders.type)) NOT IN ('series', 'tv', 'show', 'tvshows', 'movie', 'movies')
-			  AND lower(trim(COALESCE(mf.base_type, ''))) NOT IN ('series', 'movie')
+			WHERE `+unmatchedMixedCond+`
 			ORDER BY mf.match_attempted_at ASC NULLS FIRST, mf.id ASC
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
@@ -5435,6 +5821,38 @@ func (r *FileRepository) GetByContentIDPresentation(ctx context.Context, content
 	return files, nil
 }
 
+// GetByContentIDsPresentation returns the live files of many content ids in
+// one query, each id in GetByContentIDPresentation's presentation order.
+func (r *FileRepository) GetByContentIDsPresentation(ctx context.Context, contentIDs []string) (map[string][]*models.MediaFile, error) {
+	out := make(map[string][]*models.MediaFile, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return out, nil
+	}
+	query := `SELECT ` + fileColumns + ` FROM media_files
+		WHERE content_id = ANY($1) AND missing_since IS NULL
+		ORDER BY COALESCE(presentation_part_index, 2147483647), file_path ASC, id ASC`
+	rows, err := r.pool.Query(ctx, query, contentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("querying presentation files by content_ids: %w", err)
+	}
+	defer rows.Close()
+	files, err := scanMediaFiles(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if f == nil || f.ContentID == "" {
+			continue
+		}
+		out[f.ContentID] = append(out[f.ContentID], f)
+	}
+	for id, group := range out {
+		sortPresentationFiles(group)
+		out[id] = group
+	}
+	return out, nil
+}
+
 // sortPresentationFiles orders multipart rows for one content ID: indexed rows
 // by part index, then legacy rows without one by natural file path. The SQL
 // ordering already places the null-index group last, so this only fixes the
@@ -5514,78 +5932,95 @@ func (r *FileRepository) GetByExtraID(ctx context.Context, extraID string) ([]*m
 	return scanMediaFiles(rows)
 }
 
-// FindParentContentIDForStem finds the owning content id of a primary file in
-// dir whose filename stem matches exactly ("Movie A" matches "Movie A.mkv").
-// Used to bind suffix-classified extras ("Movie A-trailer.mkv") in flat
-// multi-item directories.
-func (r *FileRepository) FindParentContentIDForStem(ctx context.Context, folderID int, dir, stem string) (string, error) {
-	pattern := pathscope.EscapeLike(filepath.Join(dir, stem)) + ".%"
-	var parentID *string
-	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(e.series_id, mf.content_id)
-		FROM media_files mf
-		LEFT JOIN episodes e ON e.content_id = mf.episode_id
-		WHERE mf.media_folder_id = $1
-		  AND mf.file_path LIKE $2 ESCAPE '\'
-		  AND mf.extra_id IS NULL
-		  AND (mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL)
-		ORDER BY mf.id ASC
-		LIMIT 1`, folderID, pattern).Scan(&parentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("finding parent by stem: %w", err)
-	}
-	if parentID == nil {
-		return "", nil
-	}
-	return *parentID, nil
+// An unmatched movie can display an extra once its queue row retains that
+// path for a possible rebind. A pending skeleton must wait for matching.
+const extraParentID = `COALESCE(e.series_id, CASE WHEN NOT EXISTS (
+	SELECT 1 FROM movie_match_queue q JOIN media_items mi ON mi.content_id = mf.content_id
+	WHERE q.media_file_id = mf.id AND q.state IN ('pending', 'parked')
+	  AND (lower(trim(mi.status)) = 'pending'
+	       OR (lower(trim(mi.status)) IN ('unmatched', 'ambiguous')
+	           AND NOT COALESCE($4 = ANY(q.deferred_extra_paths), false)))
+) THEN NULLIF(mf.content_id, '') END)`
+
+// The movie queue stops claiming a job beneath a root the matcher skipped as
+// a misplaced series, so that job neither keeps an owner open nor carries an
+// extra.
+const notUnderSkippedSeries = `NOT EXISTS (SELECT 1 FROM skipped_media_roots sr
+	WHERE sr.media_folder_id = mf.media_folder_id AND sr.reason = '` + models.SkippedRootSeriesInMovieLibrary + `'
+	  AND strpos(mf.file_path, sr.root_path || '/') = 1)`
+
+// A missing owner may still resolve. Distinct known owners cannot agree.
+type extraParent struct {
+	id        string
+	ambiguous bool
 }
 
-// FindUnambiguousParentContentIDForDir returns the single content id owning
-// the primary files under dir, or "" when the directory holds no matched
-// content or more than one distinct item (ambiguous — caller defers). Rows
-// marked missing still count: dropping them could leave a sibling as the sole
-// owner and bind the extra to the wrong item. Rows at excludePaths are
-// ignored: they are extras still carrying a primary link from before they
-// were classified.
-func (r *FileRepository) FindUnambiguousParentContentIDForDir(ctx context.Context, folderID int, dir string, excludePaths []string) (string, error) {
+const extraParentSelection = `CASE WHEN count(owner) = count(*) AND min(owner) = max(owner) THEN min(owner) ELSE '' END,
+		       COALESCE(min(owner) <> max(owner), false)`
+
+// Prefer an exact filename stem to dotted variants such as Movie.1080p.mkv.
+// Within the winning group every primary must agree, including pending files.
+func findExtraParentForStem(ctx context.Context, db fileQueryer, folderID int, dir, stem, extraPath string, excludePaths []string) (*extraParent, error) {
+	base := filepath.Join(dir, stem)
+	var parent extraParent
+	err := db.QueryRow(ctx, `
+		WITH candidates AS (
+			SELECT `+extraParentID+` AS owner,
+			       substr(mf.file_path, length($3::text) + 2) AS suffix
+			FROM media_files mf LEFT JOIN episodes e ON e.content_id = mf.episode_id
+			WHERE mf.media_folder_id = $1 AND mf.file_path LIKE $2 ESCAPE '\'
+			  AND mf.extra_id IS NULL AND mf.file_path <> ALL($5::text[])
+			  AND (mf.missing_since IS NULL OR mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL)
+		)
+		SELECT `+extraParentSelection+`
+		FROM candidates WHERE strpos(suffix, '/') = 0
+		GROUP BY strpos(suffix, '.') = 0
+		ORDER BY (strpos(suffix, '.') = 0) DESC LIMIT 1`, folderID, pathscope.EscapeLike(base)+".%", base, extraPath, stemExclusions(excludePaths, base)).Scan(&parent.id, &parent.ambiguous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding parent by stem: %w", err)
+	}
+	return &parent, nil
+}
+
+// Rows marked missing still count: dropping them could leave a sibling as the sole
+// owner and bind the extra to the wrong item. A movie library queues each
+// movie file as it writes it, so there an unlinked file counts only while a
+// match job that can still run holds it: the matcher leaves a skipped file,
+// such as a stray episode, unlinked for good. Other libraries queue later or
+// not at all, and the stem lookup always counts unlinked files, so a new
+// movie's own trailer waits for its match. Rows at excludePaths are ignored:
+// they are extras still carrying a primary link from before they were
+// classified.
+func findExtraParentForDir(ctx context.Context, db fileQueryer, folderID int, dir, extraPath string, excludePaths []string) (extraParent, error) {
 	if excludePaths == nil {
 		excludePaths = []string{}
 	}
-	rows, err := r.pool.Query(ctx, `
-		SELECT DISTINCT COALESCE(e.series_id, mf.content_id) AS parent_id
-		FROM media_files mf
-		LEFT JOIN episodes e ON e.content_id = mf.episode_id
-		WHERE mf.media_folder_id = $1
-		  AND mf.file_path LIKE $2 ESCAPE '\'
-		  AND mf.file_path <> ALL($3::text[])
-		  AND mf.extra_id IS NULL
-		  AND (mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL)
-		LIMIT 2`, folderID, pathPrefixLike(dir), excludePaths)
+	// Three distinct rows suffice for two known owners plus a possible NULL.
+	var parent extraParent
+	err := db.QueryRow(ctx, `
+		WITH candidates AS (
+			SELECT DISTINCT `+extraParentID+` AS owner
+			FROM media_files mf
+			LEFT JOIN episodes e ON e.content_id = mf.episode_id
+			WHERE mf.media_folder_id = $1
+			  AND mf.file_path LIKE $2 ESCAPE '\'
+			  AND mf.file_path <> ALL($3::text[])
+			  AND mf.extra_id IS NULL
+			  AND (mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL OR (mf.missing_since IS NULL AND (
+				NOT EXISTS (SELECT 1 FROM media_folders f WHERE f.id = $1 AND lower(trim(f.type)) IN ('movie', 'movies'))
+				OR EXISTS (SELECT 1 FROM movie_match_queue q
+					WHERE q.media_file_id = mf.id AND q.state IN ('pending', 'parked') AND `+notUnderSkippedSeries+`))))
+			LIMIT 3
+		)
+		SELECT `+extraParentSelection+`
+		FROM candidates`, folderID, pathPrefixLike(dir), excludePaths, extraPath).Scan(&parent.id, &parent.ambiguous)
 	if err != nil {
-		return "", fmt.Errorf("finding parent by dir: %w", err)
+		return extraParent{}, fmt.Errorf("finding parent by dir: %w", err)
 	}
-	defer rows.Close()
-
-	parents := make([]string, 0, 2)
-	for rows.Next() {
-		var parentID *string
-		if err := rows.Scan(&parentID); err != nil {
-			return "", fmt.Errorf("scanning parent id: %w", err)
-		}
-		if parentID != nil && *parentID != "" {
-			parents = append(parents, *parentID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("iterating parent ids: %w", err)
-	}
-	if len(parents) != 1 {
-		return "", nil
-	}
-	return parents[0], nil
+	return parent, nil
 }
 
 // ListByContentIDs returns media files grouped by content ID for the given
@@ -5852,15 +6287,12 @@ func (r *FileRepository) ListOverlayFilesByEpisodeIDs(ctx context.Context, episo
 	return grouped, nil
 }
 
-// UpdateContentID sets the content_id on a media file, linking it to a matched
-// media item. The matcher calls it with the path it read the file at, and the
-// write applies only while the row still has that path: a scan that moved the
-// row to another title meanwhile (RetitleMovedFile) cleared its links for a
-// rematch, and a decision made from the old path must not link it back. A
-// refused write returns ErrFileMoved; a missing row returns ErrFileNotFound.
+// UpdateContentID links a primary file to its matched item. If the scanner
+// moved the file or converted it to an extra after the matcher read it,
+// the stale write returns ErrFileMoved. A missing row returns ErrFileNotFound.
 func (r *FileRepository) UpdateContentID(ctx context.Context, fileID int, filePath, contentID string) error {
 	tag, err := r.pool.Exec(ctx,
-		"UPDATE media_files SET content_id = $1, updated_at = NOW() WHERE id = $2 AND file_path = $3",
+		"UPDATE media_files SET content_id = $1, updated_at = NOW() WHERE id = $2 AND file_path = $3 AND extra_id IS NULL",
 		contentID, fileID, filePath)
 	if err != nil {
 		return err
@@ -5887,7 +6319,7 @@ func (r *FileRepository) UnlinkContentID(ctx context.Context, fileID int, conten
 }
 
 // unwrittenFileError explains a path-fenced write that matched no row:
-// ErrFileNotFound when the row is gone, ErrFileMoved when it has another path.
+// ErrFileNotFound when the row is gone, ErrFileMoved for a stale match.
 func (r *FileRepository) unwrittenFileError(ctx context.Context, fileID int) error {
 	var exists bool
 	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_files WHERE id = $1)`, fileID).Scan(&exists); err != nil {
@@ -6599,6 +7031,15 @@ func nilIfEmpty(s string) *string {
 }
 
 // nilIfZero returns nil if the int is zero, otherwise a pointer to it.
+// nilIfZeroFloat returns nil for a zero or non-positive value, otherwise a
+// pointer to it.
+func nilIfZeroFloat(n float64) *float64 {
+	if n <= 0 {
+		return nil
+	}
+	return &n
+}
+
 func nilIfZero(n int) *int {
 	if n == 0 {
 		return nil

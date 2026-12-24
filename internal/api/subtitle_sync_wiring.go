@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/mediaartifact"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/serversettings"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
@@ -21,10 +24,12 @@ func newSubtitleSyncService(
 	repo *subtitles.PgRepository,
 	settings serversettings.SettingsStore,
 	notifier *playback.SubtitleReadyNotifier,
+	playbackHandler *handlers.PlaybackHandler,
 ) *subsync.Service {
 	node, _ := os.Hostname()
 	d := subsync.Deps{
 		AppContext: deps.AppContext,
+		WorkQueues: deps.WorkQueues,
 		Jobs:       subsync.NewStore(deps.DB),
 		Subtitles:  manager,
 		Rows:       repo,
@@ -34,6 +39,7 @@ func newSubtitleSyncService(
 		Settings:   settings,
 		FFmpegPath: func() string { return deps.CurrentConfig().Playback.FFmpegPath },
 		Node:       node,
+		NodeKeys:   deps.NodeKeys,
 	}
 	if deps.TranscodePool != nil {
 		d.Nodes = deps.TranscodePool
@@ -41,7 +47,63 @@ func newSubtitleSyncService(
 	if notifier != nil {
 		d.Notifier = syncNotifier{notifier}
 	}
+	if playbackHandler != nil {
+		d.ResolveInput = virtualSyncInputResolver(playbackHandler)
+	}
 	return subsync.NewService(d)
+}
+
+// virtualSyncInputResolver turns a virtual media file's virtual:// handle into
+// an ffmpeg-readable loopback relay URL, reusing the playback virtual resolver
+// and remote stream relay. Without it the sync job hands ffmpeg a virtual://
+// URI it cannot open and the client only sees a generic busy failure.
+func virtualSyncInputResolver(p *handlers.PlaybackHandler) func(context.Context, *models.MediaFile) (string, func(), error) {
+	return func(ctx context.Context, file *models.MediaFile) (string, func(), error) {
+		if file == nil {
+			return "", nil, errors.New("no media file")
+		}
+		var resolvedURL string
+		var headers map[string]string
+		ownerID := file.VirtualOwnerInstallationID
+		switch {
+		case p.VirtualMediaDetailedResolver != nil:
+			resolved, err := p.VirtualMediaDetailedResolver.ResolveVirtualMediaDetailed(
+				ctx, file.FilePath, file.VirtualOwnerInstallationID, 0, "", false, nil, "",
+			)
+			if err != nil {
+				return "", nil, err
+			}
+			resolvedURL, headers = resolved.URL, resolved.RequestHeaders
+			if resolved.OwnerID != 0 {
+				ownerID = resolved.OwnerID
+			}
+		case p.VirtualMediaResolver != nil:
+			url, err := p.VirtualMediaResolver.ResolveVirtualMedia(
+				ctx, file.FilePath, file.VirtualOwnerInstallationID, 0, "",
+			)
+			if err != nil {
+				return "", nil, err
+			}
+			resolvedURL = url
+		default:
+			return "", nil, errors.New("virtual media resolver is not configured")
+		}
+		if p.RemoteStreamRelay == nil {
+			return resolvedURL, func() {}, nil
+		}
+		if p.AllowPrivateStreams != nil && p.AllowPrivateStreams(ownerID) {
+			relayURL, cleanup, err := p.RemoteStreamRelay.RegisterInsecureWithHeaders(ctx, resolvedURL, headers)
+			if err != nil {
+				return "", nil, err
+			}
+			return relayURL, cleanup, nil
+		}
+		relayURL, cleanup, err := p.RemoteStreamRelay.RegisterWithHeaders(ctx, resolvedURL, headers)
+		if err != nil {
+			return "", nil, err
+		}
+		return relayURL, cleanup, nil
+	}
 }
 
 // syncNotifier hands sync job updates to the playback realtime notifier in

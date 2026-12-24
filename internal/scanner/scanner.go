@@ -37,6 +37,8 @@ var ignoredDirNames = map[string]bool{
 	"@eadir":       true,
 	"#recycle":     true,
 	"$recycle.bin": true,
+	// Left by unzipping an archive made on macOS.
+	"__macosx": true,
 }
 
 // ignoredMovieSupplementalDirNames holds movie-library directory names whose
@@ -172,6 +174,8 @@ type Scanner struct {
 	literaryWorkLinker   LiteraryWorkLinker
 	// scanBatchSize overrides defaultFullScanBatchSize when positive.
 	scanBatchSize int
+	// statisticsMinFiles overrides defaultScanStatisticsMinFiles when set.
+	statisticsMinFiles int
 }
 
 // SetImageCacher installs the imagecache.Cacher used by book scanners to push
@@ -223,8 +227,9 @@ func (s *Scanner) SetLiteraryWorkLinker(linker LiteraryWorkLinker) {
 }
 
 // MovieQueueSyncer synchronizes pending movie-file match queue state from the
-// scanner's persisted file rows.
+// scanner's persisted file rows and hands unresolved extras to pending matches.
 type MovieQueueSyncer interface {
+	DeferMovieExtras(ctx context.Context, folderID int, assignPaths func([]string) map[string][]string) (map[string]bool, error)
 	SyncForFolder(ctx context.Context, folderID int) error
 	SyncInScope(ctx context.Context, folderID int, scopePath string) error
 }
@@ -355,7 +360,7 @@ func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*
 
 	result, err := s.scanPaths(watchCtx, folder, folder.Paths, folder.Paths, true)
 	if err == nil && result != nil && !result.EmptyRootGuarded {
-		err = s.scanOptionalThemeSongs(watchCtx, folder, "", false)
+		err = s.scanOptionalThemeSongs(watchCtx, folder, "", false, result.UnreachableRoots)
 	}
 	return result, err
 }
@@ -434,7 +439,7 @@ func (s *Scanner) ScanSubtree(ctx context.Context, folder *models.MediaFolder, s
 	}
 	result, err := s.scanPaths(watchCtx, folder, []string{cleanSubtree}, []string{cleanSubtree}, false)
 	if err == nil && result != nil && !result.EmptyRootGuarded {
-		err = s.scanOptionalThemeSongs(watchCtx, folder, cleanSubtree, false)
+		err = s.scanOptionalThemeSongs(watchCtx, folder, cleanSubtree, false, nil)
 	}
 	return result, err
 }
@@ -536,6 +541,14 @@ func canonicalWalkPath(path string) (string, error) {
 // library root is walked whatever its name.
 func SkippedDirName(name string) bool {
 	return strings.HasPrefix(name, ".") || ignoredDirNames[strings.ToLower(name)]
+}
+
+// SkippedFileName reports whether scans skip a file with this name (a base
+// name or a full path): a hidden (dot-prefixed) file, as in Jellyfin. That
+// covers the AppleDouble "._" file macOS writes beside every file it copies
+// to a network share, which keeps the original's extension.
+func SkippedFileName(name string) bool {
+	return strings.HasPrefix(filepath.Base(name), ".")
 }
 
 // recordWalkFailure counts an entry the walk could not read or resolve.
@@ -773,6 +786,13 @@ func collectLogicalFilePathsAndSidecars(ctx context.Context, walkRoots []string,
 		sidecars = make(SidecarListing)
 	}
 
+	readDir := fspath.ReadDir
+	if walkPrefetchEnabled {
+		prefetch := newWalkPrefetch(ctx, walkRoots, fspath.ReadDir)
+		defer prefetch.Close()
+		readDir = prefetch.read
+	}
+
 	for _, rootPath := range walkRoots {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -796,7 +816,7 @@ func collectLogicalFilePathsAndSidecars(ctx context.Context, walkRoots []string,
 		if ignored {
 			continue
 		}
-		if err := walkLogicalTree(ctx, cleanRoot, cleanRoot, mode, visitedPhysicalDirs, rules, &filePaths, &walkFailures, sidecars, fspath.ReadDir); err != nil {
+		if err := walkLogicalTree(ctx, cleanRoot, cleanRoot, mode, visitedPhysicalDirs, rules, &filePaths, &walkFailures, sidecars, readDir); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1072,11 +1092,8 @@ func (s *Scanner) scanPaths(
 		return result, ctx.Err()
 	}
 
-	extraStats := s.processExtraFiles(ctx, folder, extraCandidates, existingByPath, sidecars)
-	result.New += extraStats.New
-	result.Updated += extraStats.Updated
-	result.Unchanged += extraStats.Unchanged
-	result.Errors += extraStats.Errors
+	extraStats := s.processExtraFiles(ctx, folder, extraCandidates, existingByPath, result.Sidecars, nil)
+	extraStats.addTo(result)
 
 	if err := s.syncPresentPathState(ctx, folder.ID, reconcileRoots[0]); err != nil {
 		return nil, fmt.Errorf("syncing present library state for folder %d: %w", folder.ID, err)
@@ -1222,6 +1239,13 @@ func (s *Scanner) scanFolderByRoots(
 		configuredRoots = cleanScanRoots(walkRoots)
 	}
 	roots := compactScanRoots(configuredRoots)
+	// With no usable root (every path blank or cleaning to "."), nothing is
+	// walked and the empty-root guard below never fires, so the end-of-scan
+	// sweep would take every cataloged file as outside the library's roots
+	// and delete it. Refuse the scan before any destructive step.
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("folder %d has no usable library path; refusing a full scan", folder.ID)
+	}
 
 	// An unreachable root (dead drive, lost mount) is temporarily offline, not
 	// removed from the library: its files are left untouched below — not
@@ -1230,30 +1254,9 @@ func (s *Scanner) scanFolderByRoots(
 	// read filters on missing_since IS NULL. Probe every CONFIGURED path, not
 	// the compacted traversal roots: a nested child mount is dropped by
 	// compaction but can die independently of its reachable parent.
-	configuredProbes := rootcheck.ProbeManyWithTimeout(ctx, configuredRoots, rootcheck.DefaultProbeTimeout)
-	unreachableRoots := make([]string, 0)
-	emptyRoots := make([]string, 0)
-	for i, root := range configuredRoots {
-		probe := configuredProbes[i]
-		if !probe.Reachable {
-			logUnreachableRoot(ctx, folder.ID, root, probe)
-			unreachableRoots = append(unreachableRoots, root)
-			continue
-		}
-		if probe.Empty {
-			emptyRoots = append(emptyRoots, root)
-		}
-	}
-	// Ask only whether the catalog holds anything under each empty root.
-	// Loading the rows to count them decoded every file row of a dropped
-	// mount in full, with its track, chapter and marker JSON, on every scan
-	// for as long as the drive stayed missing.
-	suspectRoots, err := s.fileRepo.ListRootsWithCatalogedFiles(ctx, folder.ID, emptyRoots)
+	unreachableRoots, suspectRoots, err := s.probeScanRoots(ctx, folder.ID, configuredRoots)
 	if err != nil {
-		return nil, fmt.Errorf("listing files under empty roots: %w", err)
-	}
-	if suspectRoots == nil {
-		suspectRoots = make([]string, 0)
+		return nil, err
 	}
 	result.UnreachableRoots = unreachableRoots
 	unreachableSet := make(map[string]bool, len(unreachableRoots))
@@ -1288,7 +1291,8 @@ func (s *Scanner) scanFolderByRoots(
 	// as an offline root's do.
 	unreadablePaths := make([]string, 0)
 
-	pendingEmptyScopes := make([]*scopedScan, 0)
+	var pendingScopes []*scopedScan
+	var pendingRoots []string
 	totalExisting := 0
 	seenAnyFiles := false
 	allowEmptyCleanup := false
@@ -1301,10 +1305,8 @@ func (s *Scanner) scanFolderByRoots(
 		})
 		scopeWalkRoots := []string{root}
 		if unreachableSet[root] {
-			// Skip walking a dead root — it would yield nothing anyway. Its
-			// scope still reconciles below (roots, groups, memberships), but
-			// its existing rows are protected from missing-marking rather
-			// than swept up by the empty walk.
+			// Keep the catalog inventory for reporting even when the root
+			// cannot be walked.
 			scopeWalkRoots = nil
 		}
 		scope, err := s.scanScope(ctx, folder, scopeWalkRoots, []string{root})
@@ -1318,6 +1320,9 @@ func (s *Scanner) scanFolderByRoots(
 			return result, ctx.Err()
 		}
 
+		for _, unreadable := range scope.walkFailures {
+			unreadablePaths = appendUniquePath(unreadablePaths, unreadable)
+		}
 		if scope.walkedFiles > 0 {
 			seenAnyFiles = true
 			beforeErrors := scope.result.Errors
@@ -1337,14 +1342,7 @@ func (s *Scanner) scanFolderByRoots(
 			if !cleanupArmed {
 				scopeProtected = append(scopeProtected, suspectRoots...)
 			}
-			// unreachableRoots/suspectRoots were sampled before the walk. A
-			// nested child can drop in between — healthy at probe time, gone
-			// by the time its parent is walked — and the post-walk re-probe
-			// below only revisits scopes that walked empty, never a populated
-			// parent like this one. Re-probe this root's configured children
-			// now so a mid-scan disconnect is caught before its rows are
-			// reconciled.
-			freshUnreachable, freshSuspect, err := s.reprobeNestedRoots(ctx, folder.ID, configuredRoots, root, cleanupArmed)
+			freshUnreachable, freshSuspect, err := s.reprobeScopeRoots(ctx, folder.ID, configuredRoots, scope, cleanupArmed)
 			if err != nil {
 				return nil, err
 			}
@@ -1362,67 +1360,49 @@ func (s *Scanner) scanFolderByRoots(
 			for _, protectedRoot := range freshSuspect {
 				reprobedSuspect = appendUniquePath(reprobedSuspect, protectedRoot)
 			}
-			for _, unreadable := range scope.walkFailures {
-				unreadablePaths = appendUniquePath(unreadablePaths, unreadable)
-			}
-			if err := s.applyScopedScan(ctx, folder, scope, false, scopeProtected); err != nil {
+			if slices.Contains(freshUnreachable, root) {
+				// Skip reconciliation, but keep retirements already committed
+				// during file processing in the scan totals.
+				scope.result.MissingSkippedProtected = len(scope.unseenExisting)
+			} else if err := s.applyScopedScan(ctx, folder, scope, false, scopeProtected); err != nil {
 				return nil, err
 			}
 			mergeCleanupResult(result, scope.result, beforeErrors)
 			continue
 		}
 
-		// Empty scopes stay pending until after the loop: whether they may
-		// force-delete (confirmed cleanup) and whether their roots must be
-		// treated as suspect depends on what the other roots produced.
-		for _, unreadable := range scope.walkFailures {
-			unreadablePaths = appendUniquePath(unreadablePaths, unreadable)
-		}
-		pendingEmptyScopes = append(pendingEmptyScopes, scope)
+		pendingScopes = append(pendingScopes, scope)
+		pendingRoots = append(pendingRoots, root)
 	}
 
-	// Re-probe empty scopes after walking. A root can disconnect after the
-	// initial check; promote that transition into the protected set before any
-	// empty-root guard or reconciliation decision is made.
-	for _, pending := range pendingEmptyScopes {
-		root := firstScope(pending.reconcileRoots)
-		if root == "" || unreachableSet[root] || pending.existingCount == 0 {
-			continue
-		}
-		// Re-probe this scope's nested configured children too. A parent whose
-		// only media lived in a child walks empty when that child drops, and
-		// probing the parent alone says nothing — it still contains the
-		// child's bare mountpoint directory, so it reads as present and
-		// non-empty. Without this the child is never classified and its rows
-		// are marked or swept. The populated-scope branch does the same.
-		nestedUnreachable, nestedSuspect, nerr := s.reprobeNestedRoots(ctx, folder.ID, configuredRoots, root, cleanupArmed)
-		if nerr != nil {
-			return nil, nerr
-		}
-		for _, protectedRoot := range nestedUnreachable {
-			reprobedUnreachable = appendUniquePath(reprobedUnreachable, protectedRoot)
-		}
-		for _, protectedRoot := range nestedSuspect {
-			reprobedSuspect = appendUniquePath(reprobedSuspect, protectedRoot)
-		}
-		probe := rootcheck.ProbeWithTimeout(ctx, root, rootcheck.DefaultProbeTimeout)
-		if !probe.Reachable {
-			logUnreachableRoot(ctx, folder.ID, root, probe)
-			unreachableSet[root] = true
-			unreachableRoots = appendUniquePath(unreachableRoots, root)
-			result.UnreachableRoots = unreachableRoots
-			suspectRoots = removePath(suspectRoots, root)
-		} else if probe.Empty {
-			suspectRoots = appendUniquePath(suspectRoots, root)
+	// Recheck every configured path in a pending scope, even if it has no
+	// catalog rows yet. A child can be reachable through a parent that
+	// cannot be listed, so use each path's own initial probe.
+	var recheck []string
+	for _, root := range configuredRoots {
+		if !unreachableSet[root] && pathWithinAnyRoot(root, pendingRoots) {
+			recheck = append(recheck, root)
 		}
 	}
+	dropped, suspect, err := s.probeScanRoots(ctx, folder.ID, recheck)
+	if err != nil {
+		return nil, err
+	}
+	reprobedUnreachable = append(reprobedUnreachable, dropped...)
+	for _, root := range suspect {
+		suspectRoots = appendUniquePath(suspectRoots, root)
+	}
 
-	// When EVERY configured root is unreachable this is an outage, not an
-	// intentionally emptied library: skip the empty-root confirm flow (and do
-	// not consume the operator's one-time cleanup allowance) and let the
-	// dead_root warning below explain the state. The pending scopes still run,
-	// but every root is in the protected set, so their files are neither
-	// marked missing nor deleted.
+	// A root that dropped mid-scan is as much an outage as one that failed the
+	// initial probe; report it so the folder warning and scan result do not
+	// present a partial scan as clean. Each keeps its own classification —
+	// reporting a suspect-empty child as unreachable would hand an operator
+	// contradictory failure information.
+	for _, protectedRoot := range reprobedUnreachable {
+		unreachableRoots = appendUniquePath(unreachableRoots, protectedRoot)
+		suspectRoots = removePath(suspectRoots, protectedRoot)
+	}
+	result.UnreachableRoots = unreachableRoots
 	allRootsUnreachable := len(unreachableRoots) > 0 && len(unreachableRoots) == len(configuredRoots)
 	if !seenAnyFiles && totalExisting > 0 && !allRootsUnreachable {
 		var err error
@@ -1444,6 +1424,32 @@ func (s *Scanner) scanFolderByRoots(
 			}
 			return result, nil
 		}
+	}
+
+	finishWithDeadRoots := func() (*ScanResult, error) {
+		if err := s.folderRepo.SetScanWarning(ctx, folder.ID,
+			"dead_root",
+			deadRootWarningMessage(len(configuredRoots), unreachableRoots, suspectRoots),
+			time.Now().UTC(),
+		); err != nil {
+			return nil, fmt.Errorf("recording dead-root warning for folder %d: %w", folder.ID, err)
+		}
+		if err := s.setPartialWalkWarning(ctx, folder.ID, len(unreadablePaths), true); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+
+	// During a total outage even rows outside the configured roots may belong
+	// to a library being moved. Defer cleanup until a root is reachable.
+	if allRootsUnreachable {
+		// Count only files the walk did not see, as missing-file
+		// reconciliation would have done.
+		for _, pending := range pendingScopes {
+			result.MissingSkippedProtected += len(pending.unseenExisting)
+		}
+		logProtectedMissingSkips(ctx, folder.ID, result.MissingSkippedProtected, unreachableRoots)
+		return finishWithDeadRoots()
 	}
 
 	// A reachable root that is a LITERALLY empty directory while rows remain
@@ -1468,20 +1474,11 @@ func (s *Scanner) scanFolderByRoots(
 	if allowEmptyCleanup {
 		suspectRoots = nil
 	}
-	// A root that dropped mid-scan is as much an outage as one that failed the
-	// initial probe; report it so the folder warning and scan result do not
-	// present a partial scan as clean. Each keeps its own classification —
-	// reporting a suspect-empty child as unreachable would hand an operator
-	// contradictory failure information.
-	for _, protectedRoot := range reprobedUnreachable {
-		unreachableRoots = appendUniquePath(unreachableRoots, protectedRoot)
-	}
 	if !allowEmptyCleanup {
 		for _, protectedRoot := range reprobedSuspect {
 			suspectRoots = appendUniquePath(suspectRoots, protectedRoot)
 		}
 	}
-	result.UnreachableRoots = unreachableRoots
 	result.SuspectEmptyRoots = suspectRoots
 
 	// The single protected set every later destructive step reads: offline
@@ -1492,7 +1489,7 @@ func (s *Scanner) scanFolderByRoots(
 	for _, unreadable := range unreadablePaths {
 		protectedScanRoots = appendUniquePath(protectedScanRoots, unreadable)
 	}
-	for _, pending := range pendingEmptyScopes {
+	for _, pending := range pendingScopes {
 		beforeErrors := pending.result.Errors
 		// forceDeleteAll only ever fires for confirmed cleanup, and even then
 		// rows under a probe-dead root must survive: an outage is not a
@@ -1597,19 +1594,7 @@ func (s *Scanner) scanFolderByRoots(
 
 	switch {
 	case len(unreachableRoots) > 0 || len(suspectRoots) > 0:
-		// Surface the outage so the admin UI explains why part of the library
-		// vanished; the mount-check endpoint or the next fully-healthy scan
-		// clears it (both clear "dead_root" the same way as "empty_root").
-		if err := s.folderRepo.SetScanWarning(ctx, folder.ID,
-			"dead_root",
-			deadRootWarningMessage(len(configuredRoots), unreachableRoots, suspectRoots),
-			time.Now().UTC(),
-		); err != nil {
-			return nil, fmt.Errorf("recording dead-root warning for folder %d: %w", folder.ID, err)
-		}
-		if err := s.setPartialWalkWarning(ctx, folder.ID, len(unreadablePaths), true); err != nil {
-			return nil, err
-		}
+		return finishWithDeadRoots()
 	case len(unreadablePaths) > 0:
 		if err := s.setPartialWalkWarning(ctx, folder.ID, len(unreadablePaths), false); err != nil {
 			return nil, err
@@ -1625,6 +1610,37 @@ func (s *Scanner) scanFolderByRoots(
 	}
 
 	return result, nil
+}
+
+// probeScanRoots checks reachability and emptiness in one bounded batch.
+// Only a reachable, empty directory with cataloged files suggests a lost mount.
+func (s *Scanner) probeScanRoots(ctx context.Context, folderID int, configuredRoots []string) ([]string, []string, error) {
+	configuredProbes := rootcheck.ProbeManyWithTimeout(ctx, configuredRoots, rootcheck.DefaultProbeTimeout)
+	unreachableRoots := make([]string, 0)
+	emptyRoots := make([]string, 0)
+	for i, root := range configuredRoots {
+		probe := configuredProbes[i]
+		if !probe.Reachable {
+			logUnreachableRoot(ctx, folderID, root, probe)
+			unreachableRoots = append(unreachableRoots, root)
+			continue
+		}
+		if probe.Empty {
+			emptyRoots = append(emptyRoots, root)
+		}
+	}
+	// Ask only whether the catalog holds anything under each empty root.
+	// Loading the rows to count them decoded every file row of a dropped
+	// mount in full, with its track, chapter and marker JSON, on every scan
+	// for as long as the drive stayed missing.
+	suspectRoots, err := s.fileRepo.ListRootsWithCatalogedFiles(ctx, folderID, emptyRoots)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing files under empty roots: %w", err)
+	}
+	if suspectRoots == nil {
+		suspectRoots = make([]string, 0)
+	}
+	return unreachableRoots, suspectRoots, nil
 }
 
 // probeUnreachableRoots returns the subset of roots that are currently
@@ -1825,7 +1841,7 @@ func (s *Scanner) scanScope(
 	result.Errors = int(run.errorCount.Load())
 	reportProgress(ctx, run.progress("reconciling", "Reconciling scan state"))
 
-	if err := s.processScopeExtras(ctx, folder, extraCandidates, sidecars, result); err != nil {
+	if err := s.processScopeExtras(ctx, folder, extraCandidates, result, nil); err != nil {
 		return nil, err
 	}
 
@@ -1928,6 +1944,7 @@ func mergeScanResult(dst *ScanResult, src *ScanResult) {
 	if dst == nil || src == nil {
 		return
 	}
+	dst.deferredExtras = append(dst.deferredExtras, src.deferredExtras...)
 	dst.New += src.New
 	dst.Updated += src.Updated
 	dst.Unchanged += src.Unchanged
@@ -1994,74 +2011,31 @@ func (s *Scanner) markMissingExcludingProtected(
 	logProtectedMissingSkips(ctx, folderID, result.MissingSkippedProtected, protectedRoots)
 }
 
-// reprobeNestedRoots re-checks the configured roots nested strictly beneath
-// parent and returns those that must now be protected, split by why.
-//
-// Root compaction folds a child mount into its parent for traversal, so a
-// child that dies after the initial probe leaves no scope of its own and is
-// never revisited by the post-walk re-probe, which only inspects scopes that
-// walked empty. Without this, a child dropping mid-scan is indistinguishable
-// from its contents having been deleted.
-//
-// Classification comes from ONE probe batch. Probing twice — once for
-// reachability, then again for emptiness — leaves a window where a child that
-// drops between the two samples is seen as reachable by the first and
-// discarded by the second (which only returns reachable-and-empty roots),
-// yielding no protection at all during exactly the disconnect this is meant
-// to catch.
-//
-// cleanupArmed mirrors the caller's rule: an unreachable child is protected
-// regardless, while a suspect-empty one yields to an explicit operator
-// confirmation.
-func (s *Scanner) reprobeNestedRoots(
+// reprobeScopeRoots checks the configured children folded into a populated
+// root. A failed walk or file read can mean the root itself disappeared
+// after listing, even if the scanner already read some of its files.
+func (s *Scanner) reprobeScopeRoots(
 	ctx context.Context,
 	folderID int,
 	configuredRoots []string,
-	parent string,
+	scope *scopedScan,
 	cleanupArmed bool,
 ) (unreachable []string, suspect []string, err error) {
-	nested := make([]string, 0)
+	parent := firstScope(scope.reconcileRoots)
+	complete := scope.result.Errors == 0 && len(scope.walkFailures) == 0
+	var recheck []string
 	for _, root := range configuredRoots {
-		if root == parent {
+		if root == parent && complete {
 			continue
 		}
-		if pathWithinAnyRoot(root, []string{parent}) {
-			nested = append(nested, root)
+		if pathWithinAnyRoot(root, scope.reconcileRoots) {
+			recheck = append(recheck, root)
 		}
 	}
-	if len(nested) == 0 {
-		return nil, nil, nil
+	if cleanupArmed {
+		return probeUnreachableRoots(ctx, folderID, recheck), nil, nil
 	}
-
-	probes := rootcheck.ProbeManyWithTimeout(ctx, nested, rootcheck.DefaultProbeTimeout)
-	unreachable = make([]string, 0)
-	emptyRoots := make([]string, 0)
-	for i, root := range nested {
-		probe := probes[i]
-		switch {
-		case !probe.Reachable:
-			logUnreachableRoot(ctx, folderID, root, probe)
-			unreachable = append(unreachable, root)
-		case probe.Empty:
-			emptyRoots = append(emptyRoots, root)
-		}
-	}
-
-	if cleanupArmed || len(emptyRoots) == 0 || s == nil || s.fileRepo == nil {
-		return unreachable, nil, nil
-	}
-	// An empty child that still owns cataloged rows is a lost mount, not an
-	// emptied library — the same rule suspectEmptyRoots applies, reusing the
-	// probe results already gathered above.
-	suspect, err = s.fileRepo.ListRootsWithCatalogedFiles(ctx, folderID, emptyRoots)
-	if err != nil {
-		return nil, nil, fmt.Errorf("listing suspect-empty nested roots for folder %d: %w", folderID, err)
-	}
-	if len(suspect) > 0 {
-		slog.WarnContext(ctx, "scanner: nested empty roots still hold cataloged files; protecting them from cleanup",
-			"component", "scanner", "folder_id", folderID, "roots", suspect)
-	}
-	return unreachable, suspect, nil
+	return s.probeScanRoots(ctx, folderID, recheck)
 }
 
 // emptyCleanupArmed reports whether the operator has armed the folder's
@@ -2629,7 +2603,11 @@ func (s *Scanner) sweepMissingWithProtectedRoots(ctx context.Context, folder *mo
 	if s.emptyTrashAfterScan {
 		trashed, err = s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots)
 		if err != nil {
-			return 0, 0, 0, fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err)
+			return 0, removedMemberships, deletedItems, &TrashError{
+				Err:                fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err),
+				MembershipsRemoved: removedMemberships,
+				ItemsDeleted:       deletedItems,
+			}
 		}
 	}
 	if s.artworkStore != nil && len(orphanedImageDirs) > 0 {
@@ -2809,7 +2787,7 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.
 		if !pathWithinAnyRoot(dir, folder.Paths) {
 			return fmt.Errorf("theme owner is outside the library")
 		}
-		return s.scanThemeSongs(ctx, folder, dir, true)
+		return s.scanThemeSongs(ctx, folder, dir, true, nil)
 	}
 	if !SupportsVideoFile(cleanFile) {
 		if reason := unsupportedVideoFileReason(cleanFile); reason != "" {
@@ -2834,8 +2812,14 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.
 	// A local extra (Trailers/ dir, -trailer suffix, ...) bypasses identity
 	// inference and matching entirely.
 	if candidate, isExtra := newWatchExtrasClassifier(folder.Type, folder.Paths).classify(cleanFile); isExtra {
-		stats := s.processExtraFiles(ctx, folder, []extraCandidate{candidate}, existingByPath, nil)
-		if stats.Errors > 0 {
+		stats := s.processExtraFiles(ctx, folder, []extraCandidate{candidate}, existingByPath, nil, nil)
+		// File scans have no later folder drain to hand off a pending owner.
+		var result ScanResult
+		stats.addTo(&result)
+		if err := s.RetryDeferredExtras(ctx, folder, &result); err != nil {
+			return err
+		}
+		if result.Errors > 0 {
 			return fmt.Errorf("processing extra file %s failed", cleanFile)
 		}
 		// The Upsert above already nulled this row's content/episode links as
@@ -2925,7 +2909,7 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.
 			"scope", filepath.Clean(filePath),
 		)
 	}
-	return s.scanOptionalThemeSongs(ctx, folder, filepath.Dir(filePath), true)
+	return s.scanOptionalThemeSongs(ctx, folder, filepath.Dir(filePath), true, nil)
 }
 
 // reconcileRetiredNoVideoFile finishes a single-file scan that left the file
@@ -3008,9 +2992,21 @@ const (
 // unmarked, so the check runs once more with a new time: a file still gone
 // is then marked. If the row is written again before that mark too, the scan
 // fails rather than report success with the file still listed.
+//
+// Under a library root that is unreachable or empty the check says
+// nothing about the file, so a present row stays listed and the scan fails.
+// The next scan that finds the root back settles the file. A root emptied on
+// purpose looks the same: a library scan reports it, and an administrator
+// confirms the cleanup.
 func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFolder, filePath string) (vanishedFileOutcome, error) {
 	const attempts = 2
 	for attempt := 1; attempt <= attempts; attempt++ {
+		// The caller found the file gone before this check. Look for it again
+		// after, so a root that comes back in between shows the file present.
+		offlineRoots, err := s.offlineRootsOf(ctx, folder, filePath)
+		if err != nil {
+			return vanishedFileNeedsSweep, fmt.Errorf("reconcile vanished file: %w", err)
+		}
 		checkedAt, err := s.scanInventoryTime(ctx)
 		if err != nil {
 			return vanishedFileNeedsSweep, fmt.Errorf("reconcile vanished file: %w", err)
@@ -3033,6 +3029,10 @@ func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFold
 		if file.MissingSince != nil {
 			return vanishedFileNeedsSweep, nil
 		}
+		if len(offlineRoots) > 0 {
+			return vanishedFileNeedsSweep, fmt.Errorf("media file %s not found, but its library root is unreachable or empty (lost mount?): %s; the file stays listed until the root is back, or until its cleanup is confirmed after a library scan",
+				filePath, strings.Join(offlineRoots, ", "))
+		}
 		err = s.fileRepo.MarkMissingWrittenBefore(ctx, file.ID, file.FilePath, time.Now().UTC(), checkedAt)
 		if errors.Is(err, ErrFileNotFound) {
 			continue
@@ -3043,6 +3043,35 @@ func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFold
 		return vanishedFileNeedsSweep, nil
 	}
 	return vanishedFileNeedsSweep, fmt.Errorf("marking vanished media file %s missing: its row changed during each of %d attempts", filePath, attempts)
+}
+
+// offlineRootsOf returns the configured library roots holding filePath that
+// are unreachable or empty. It is for a file with a row in the catalog, so an
+// empty root is suspect without asking the catalog.
+func (s *Scanner) offlineRootsOf(ctx context.Context, folder *models.MediaFolder, filePath string) ([]string, error) {
+	configuredPaths, err := s.configuredFolderPaths(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	var holding, offline []string
+	for _, root := range cleanScanRoots(configuredPaths) {
+		if pathWithinAnyRoot(filePath, []string{root}) {
+			holding = append(holding, root)
+		}
+	}
+	// Callers share a probe in progress, so the first can be one that began
+	// listing the root before its mount was lost. The second cannot.
+	for range 2 {
+		for i, probe := range rootcheck.ProbeRoots(ctx, holding) {
+			if !probe.Reachable || probe.Empty {
+				offline = append(offline, holding[i])
+			}
+		}
+		if len(offline) > 0 {
+			break
+		}
+	}
+	return offline, nil
 }
 
 func (s *Scanner) syncVanishedVideoQueues(ctx context.Context, folderID int, filePath string) error {
@@ -4381,6 +4410,8 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string) 
 	mf.HDR = probe.HDR
 	mf.Container = probe.Container
 	mf.Duration = probe.Duration
+	mf.PreciseDuration = probe.PreciseDuration
+	mf.AudioDetails = probe.AudioDetails
 	mf.Bitrate = probe.Bitrate
 	if mf.Bitrate <= 0 && mf.Duration > 0 && mf.FileSize > 0 {
 		// ffprobe legitimately omits format.bit_rate for some containers. Size
@@ -4433,6 +4464,7 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string) 
 			BitDepth:            vt.BitDepth,
 			PixelFormat:         vt.PixelFormat,
 			ReferenceFrames:     vt.ReferenceFrames,
+			MaxDecPicBuffering:  vt.MaxDecPicBuffering,
 			HDR10PlusUnchecked:  vt.HDR10PlusUnchecked,
 		}
 	}

@@ -2,6 +2,7 @@ import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { CalendarClock, Play, Star } from "lucide-react";
 import type { EpisodeListItem } from "@/api/types";
 import CardOverlays from "@/components/overlays/CardOverlays";
+import WatchProgressBar from "@/components/WatchProgressBar";
 import UnreadableFileBadge, { episodeFilesUnreadable } from "@/components/UnreadableFileBadge";
 import { useOverlayPrefs } from "@/hooks/useOverlayPrefs";
 import { overlayDataFromEpisodeListItem } from "@/lib/overlays";
@@ -87,25 +88,14 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
             </span>
           </div>
         )}
-        {overlayPrefs && (
-          <CardOverlays
-            data={overlayDataFromEpisodeListItem(episode)}
-            prefs={overlayPrefs}
-            variant="wide"
-            hasProgressBar={hasProgress}
-          />
-        )}
-        {hasProgress && (
-          <div className="bg-background/40 absolute inset-x-0 bottom-0 h-[3px]">
-            <div
-              className="h-full rounded-r-sm"
-              style={{
-                width: `${derivedProgress}%`,
-                background: "var(--primary)",
-              }}
-            />
-          </div>
-        )}
+        <CardOverlays
+          data={overlayPrefs ? overlayDataFromEpisodeListItem(episode) : null}
+          prefs={overlayPrefs}
+          userState={watchedState ? { played: true } : undefined}
+          variant="wide"
+          hasProgressBar={hasProgress}
+        />
+        {hasProgress && <WatchProgressBar percent={derivedProgress} />}
       </div>
 
       {/* Info */}
@@ -114,19 +104,6 @@ export default function EpisodeRow({ episode, rating, watched, progress }: Episo
           <span className="text-foreground truncate text-sm font-semibold">
             {episode.title || `Episode ${episode.episode_number}`}
           </span>
-          {watchedState && (
-            <svg
-              className="text-success size-3.5 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-          )}
         </div>
         <div className="text-muted-foreground text-xs">
           {upcoming ? (

@@ -127,7 +127,13 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 		totalDuration += t.Duration
 	}
 
-	chapters := buildSiloChapters(files)
+	// The play session reports the same chapter timeline as item detail, so
+	// the scrubber and the chapter list cannot disagree.
+	year := ""
+	if item.Year > 0 {
+		year = strconv.Itoa(item.Year)
+	}
+	chapters := buildChapters(item.Title, buildAudioFiles(contentID, itemRootPath(files), files, item.Title, year, time.Now()))
 
 	mediaMetadata := buildSiloPlayMediaMetadata(item)
 	libraryItem := buildSiloPlayLibraryItem(item, contentID, mediaMetadata, audioTracks, chapters, totalDuration, baseURL)
@@ -278,25 +284,6 @@ func buildSiloAudioTracks(
 	return tracks
 }
 
-// buildSiloChapters builds the shared item-detail and playback chapter timeline.
-// File-relative timestamps use the same cumulative durations as audio tracks.
-func buildSiloChapters(files []*models.MediaFile) []ChapterABS {
-	chapters := make([]ChapterABS, 0)
-	offset := float64(0)
-	for _, f := range files {
-		for _, c := range f.Chapters {
-			chapters = append(chapters, ChapterABS{
-				ID:    len(chapters),
-				Start: offset + c.StartSeconds,
-				End:   offset + c.EndSeconds,
-				Title: c.Title,
-			})
-		}
-		offset += float64(f.Duration)
-	}
-	return chapters
-}
-
 // buildSiloPlayMediaMetadata builds the playbackSession.mediaMetadata object
 // from a silo MediaItem. The mobile player reads this for the "Now Playing"
 // widget and playback history; missing keys cause the audio loader to abort.
@@ -403,7 +390,7 @@ func buildSiloPlayLibraryItem(
 	for _, t := range audioTracks {
 		nowMs := time.Now().UnixMilli()
 		libraryFiles = append(libraryFiles, map[string]any{
-			"ino":             t.Ino,
+			jsonKeyIno:        t.Ino,
 			"metadata":        t.Metadata,
 			"isSupplementary": false,
 			"addedAt":         nowMs,
@@ -423,7 +410,7 @@ func buildSiloPlayLibraryItem(
 
 	return map[string]any{
 		"id":               contentID,
-		"ino":              firstIno,
+		jsonKeyIno:         firstIno,
 		"oldLibraryItemId": nil,
 		"libraryId":        VirtualLibraryID,
 		"folderId":         VirtualFolderID,
