@@ -3087,6 +3087,24 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 	// user which version they are running.
 	clientInfo := playbackClientInfoForStartV3(r, req.ClientPlaybackContext)
 	if result.Terminal != nil {
+		if result.Terminal.Reason == sourceMetadataIncompleteReasonV3 &&
+			(isVirtualPlaybackFile(effectiveFile) || isVirtualPlaybackFile(requestedFile)) &&
+			resolutionProvenance != ProbeProvenanceVerified {
+			// A virtual release whose import just finished still has no
+			// measured planner metadata on this start. A terminal 201 would
+			// tell the viewer playback is permanently unavailable and show the
+			// local-file "wait for scan" copy; answer the transient dependency
+			// failure so a retry runs against the now-cached stream and gets
+			// its inventory.
+			slog.InfoContext(r.Context(), "virtual playback start answering incomplete metadata as retryable",
+				"component", "api", "signal", "virtual_metadata_incomplete_retryable",
+				"file_id", catalogFileIDOrZero(effectiveFile), "requested_file_id", catalogFileIDOrZero(requestedFile),
+				"resolution_provenance", resolutionProvenance)
+			return playback.DecisionResponseV3{}, retryableStartOperationErrorV3(&transportErrorV3{
+				cause:   virtuallibrary.ErrProviderPending,
+				message: "The release is still being prepared by the provider; retry shortly",
+			})
+		}
 		slog.InfoContext(r.Context(), "playback plan decided", append([]any{
 			logComponentKey, playbackLogValueV3,
 			requestIDLogKeyV3, chimw.GetReqID(r.Context()),

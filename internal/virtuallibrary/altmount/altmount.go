@@ -335,8 +335,18 @@ func (c *altmountStateClient) ReleaseCompleted(releaseKey string) (completed boo
 	if key == "" {
 		return false, false
 	}
-	_, ok := c.state.Completed[key]
-	return ok, true
+	if _, ok := c.state.Completed[key]; ok {
+		return true, true
+	}
+	// The native queue/health surface can report a completed release before
+	// the history refresh moves it into state.Completed (for example while a
+	// start holds a pending import). Treat that authoritative streamable
+	// verdict as completion too, so the hold can stop polling and re-probe the
+	// cached stream instead of settling for incomplete declared metadata.
+	if state, known := c.native.verdict(key); known && state == NativeStreamable {
+		return true, true
+	}
+	return false, true
 }
 
 // ReleaseFailed reports whether AltMount's authoritative snapshot records the

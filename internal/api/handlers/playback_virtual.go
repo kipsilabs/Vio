@@ -2951,6 +2951,43 @@ func (h *PlaybackHandler) virtualStartImportPending(ctx context.Context, file *m
 	return false
 }
 
+// retryCompletedVirtualProbeAfterTimeout handles a probe that timed out just as
+// the provider finished the import. It refreshes the native snapshot and, when
+// the release is now streamable, re-probes the cached stream once so the start
+// gets measured inventory instead of falling back to incomplete declared
+// metadata (which plans as source_metadata_incomplete).
+func (h *PlaybackHandler) retryCompletedVirtualProbeAfterTimeout(
+	ctx context.Context,
+	file *models.MediaFile,
+	transient *models.MediaFile,
+	cand VirtualPlaybackStream,
+	ownerID int,
+	streamURL string,
+	budget time.Duration,
+) *models.MediaFile {
+	if !isVirtualPlaybackFile(transient) && !isVirtualPlaybackFile(file) {
+		return nil
+	}
+	_ = h.refreshVirtualNativeStatusNow(ctx)
+	if !h.virtualReleaseCompleted(ctx, cand.URI, ownerID) {
+		return nil
+	}
+	retryFile := cloneVirtualProbeTransient(*transient)
+	retryFile.Duration = 0
+	retryFile.VirtualExpectedRuntimeMinutes = h.virtualExpectedRuntimeMinutes(ctx, file)
+	forwardVirtualCandidateDeclaredAudio(&retryFile, cand)
+	retryCtx, retryCancel := context.WithTimeout(ctx, budget)
+	retryWait := startVirtualResolveWaitLog(retryCtx, "probe", "ffprobe_cached", file.ContentID, file.ID, cand.URI,
+		budget, virtualStartProbeBudget)
+	retried, retryErr := h.probeVirtualSource(retryCtx, streamURL, &retryFile, cand.RequestHeaders)
+	retryWait.finish(retryErr)
+	retryCancel()
+	if retryErr != nil || retried == nil {
+		return nil
+	}
+	return retried
+}
+
 func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *models.MediaFile, profileID string, deferProbe bool, excludedCandidateIDs []string, preferredCandidateID string, qualityPreference string, bandwidthCapKbps int, forceRelist bool, opts ...virtualResolveOptionsV3) (resolvedVirtualPlaybackSource, error) {
 	options := virtualResolveOptionsV3{}
 	if len(opts) > 0 {
@@ -4369,6 +4406,12 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		probeWait.finish(probeErr)
 		trace.probe += time.Since(probeStart)
 		probeCancel()
+		if (probeErr != nil || probed == nil) && !errors.Is(probeErr, scanner.ErrVirtualProbePartial) {
+			if retried := h.retryCompletedVirtualProbeAfterTimeout(attemptCtx, file, &transient, cand, oid, streamURL, probeBudget); retried != nil {
+				probed = retried
+				probeErr = nil
+			}
+		}
 		if probeErr != nil || probed == nil {
 			if !errors.Is(probeErr, scanner.ErrVirtualProbePartial) && h.virtualStartImportPending(attemptCtx, file, cand) {
 				slog.InfoContext(r.Context(), "virtual release is still importing in AltMount; holding the start",
