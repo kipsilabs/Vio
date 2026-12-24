@@ -749,7 +749,11 @@ func (h *Handler) revokeLogoutPrincipal(r *http.Request) {
 	if raw == "" || h.deps.TokenStore == nil || h.deps.Config == nil {
 		return
 	}
-	secret, err := h.deps.Config.JWTSecret(r.Context())
+	// A revocation can wait for a refresh in progress, so it outlives a
+	// client that hangs up after sending its logout.
+	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancelRevoke()
+	secret, err := h.deps.Config.JWTSecret(revokeCtx)
 	if err != nil {
 		slog.DebugContext(r.Context(), "abs logout: jwt secret fetch failed", "component", "audiobooks", "err", err)
 		return
@@ -759,7 +763,7 @@ func (h *Handler) revokeLogoutPrincipal(r *http.Request) {
 		slog.DebugContext(r.Context(), "abs logout: parse failed", "component", "audiobooks", "err", err)
 		return
 	}
-	if restricted, err := h.demoRestricted(r.Context(), claims.UserID); err != nil || restricted {
+	if restricted, err := h.demoRestricted(revokeCtx, claims.UserID); err != nil || restricted {
 		// Demo visitors share one account and profile: end only the
 		// caller's own credentials, the presented access token and the
 		// refresh token the request carries, if any. No playback session
@@ -770,19 +774,21 @@ func (h *Handler) revokeLogoutPrincipal(r *http.Request) {
 			if jti == "" {
 				continue
 			}
-			if err := h.deps.TokenStore.RevokeTokenByJTI(r.Context(), jti); err != nil {
-				slog.WarnContext(r.Context(), "abs logout: revoke token failed", "component", "audiobooks", "jti", jti, "err", err)
+			if err := h.deps.TokenStore.RevokeTokenByJTI(revokeCtx, jti); err != nil {
+				slog.WarnContext(revokeCtx, "abs logout: revoke token failed", "component", "audiobooks", "jti", jti, "err", err)
 			}
 		}
 		return
 	}
-	if err := h.deps.TokenStore.RevokeTokensForPrincipal(r.Context(), claims.UserID, claims.ProfileID); err != nil {
+	if err := h.deps.TokenStore.RevokeTokensForPrincipal(revokeCtx, claims.UserID, claims.ProfileID); err != nil {
 		slog.WarnContext(r.Context(), "abs logout: revoke principal tokens failed", "component", "audiobooks", "jti", claims.JTI, "user", claims.UserID, "err", err)
 		return
 	}
 	if h.deps.PlaybackSessionStore != nil {
-		if err := h.deps.PlaybackSessionStore.CloseOpenSessionsForPrincipal(r.Context(), claims.UserID, claims.ProfileID); err != nil {
-			slog.WarnContext(r.Context(), "abs logout: close sessions failed", "component", "audiobooks", "user", claims.UserID, "profile", claims.ProfileID, "err", err)
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		if err := h.deps.PlaybackSessionStore.CloseOpenSessionsForPrincipal(closeCtx, claims.UserID, claims.ProfileID); err != nil {
+			slog.WarnContext(closeCtx, "abs logout: close sessions failed", "component", "audiobooks", "user", claims.UserID, "profile", claims.ProfileID, "err", err)
 		}
 	}
 	slog.DebugContext(r.Context(), "abs logout: revoked principal tokens", "component", "audiobooks", "jti", claims.JTI, "user", claims.UserID)
