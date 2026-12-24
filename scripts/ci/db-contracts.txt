@@ -402,6 +402,9 @@
 ./internal/audiobooks TestABSTokensMintedDuringSignOutEverywhereDB
 ./internal/audiobooks TestABSTokenIssuanceWaitsForTheAccountDB
 
+# Audiobookshelf-compatible tokens a refresh is storing while its profile logs out do not outlive the logout.
+./internal/audiobooks TestABSLogoutRevokesTokensBeingIssuedDB
+
 # Scoped administrator keys cannot redirect recovery through either API version.
 ./internal/apiv2 TestScopedAdminKeyCannotRedirectRecoveryDB
 

@@ -208,16 +208,22 @@ func (s *ABSSessionStore) RevokeTokensForPrincipal(ctx context.Context, userID, 
 	if err != nil {
 		return fmt.Errorf("abs_session_store: invalid user id %q: %w", userID, err)
 	}
-	_, err = s.Pool.Exec(ctx, `
-		UPDATE abs_sessions
-		SET revoked_at = now()
-		WHERE user_id = $1 AND profile_id = $2 AND revoked_at IS NULL`,
-		uid, profileID,
-	)
-	if err != nil {
-		return fmt.Errorf("abs_session_store: revoke principal tokens: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// A separate statement, so the UPDATE's snapshot is taken after the
+		// wait. NO KEY leaves inserts that reference the account unblocked.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, uid); err != nil {
+			return fmt.Errorf("abs_session_store: lock account: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE abs_sessions
+			SET revoked_at = now()
+			WHERE user_id = $1 AND profile_id = $2 AND revoked_at IS NULL`,
+			uid, profileID,
+		); err != nil {
+			return fmt.Errorf("abs_session_store: revoke principal tokens: %w", err)
+		}
+		return nil
+	})
 }
 
 // TouchToken bumps last_seen_at for active-session bookkeeping.
