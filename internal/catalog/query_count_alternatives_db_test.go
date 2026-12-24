@@ -191,7 +191,7 @@ func TestSplitCountsMatchTheWholeOrDB(t *testing.T) { //nolint:funlen // one DB 
 				if want == 0 {
 					t.Errorf("%s: matches nothing, so it compares nothing", name)
 				}
-				if plan := explainText(t, tx, splitSQL, splitArgs); !tc.perTitle && strings.Contains(plan, "SubPlan") {
+				if plan := explainText(t, tx, splitSQL, splitArgs); !tc.perTitle && hasMediaFilesSubPlan(plan) {
 					t.Errorf("%s: a file rule runs outside a join:\n%s", name, plan)
 				}
 			}
@@ -257,4 +257,30 @@ func explainText(t *testing.T, tx pgx.Tx, sql string, args []any) string {
 		t.Fatal(err)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// hasMediaFilesSubPlan reports whether any SubPlan in an EXPLAIN text scans
+// media_files. Other subplans, such as the fork's episode library scope, are
+// expected.
+func hasMediaFilesSubPlan(plan string) bool {
+	inSubPlan, indent := false, 0
+	for _, line := range strings.Split(plan, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		level := len(line) - len(trimmed)
+		if strings.HasPrefix(trimmed, "SubPlan") {
+			inSubPlan, indent = true, level
+			continue
+		}
+		if !inSubPlan {
+			continue
+		}
+		if level <= indent {
+			inSubPlan = false
+			continue
+		}
+		if strings.Contains(trimmed, "Relation Name: media_files") {
+			return true
+		}
+	}
+	return false
 }
