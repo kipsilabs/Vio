@@ -387,9 +387,14 @@ type TranscodeSession struct {
 	copyTimeline        observedCopyTimeline
 	segmentGeneration   uint64
 	segmentIncarnation  string
-	dv81Mu              sync.Mutex
-	dv81Converted       map[string]uint64
-	dv81Track           dovirpu.Track
+	// segmentAudioRecipe is the audio recipe of the run that owns the
+	// segments on disk. It is separate from opts because an audio switch
+	// changes opts before it restarts FFmpeg. StartTranscode sets it, then only
+	// the restart in flight reads or writes it.
+	segmentAudioRecipe string
+	dv81Mu             sync.Mutex
+	dv81Converted      map[string]uint64
+	dv81Track          dovirpu.Track
 	// restartStartSegment is the absolute HLS segment number the most recent
 	// in-place restart began producing at. Zero means no restart has happened
 	// (or the restart cut from zero, as a planned copy stream does), so segment
@@ -999,6 +1004,7 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 		lastPruneFloor:       opts.StartSegmentNumber - 1,
 		lastPruneHighWater:   opts.StartSegmentNumber - 1,
 		segmentIncarnation:   uuid.NewString(),
+		segmentAudioRecipe:   audioRecipeKey(opts),
 		hwWorkloadDevice:     hwWorkloadDevice,
 		copyPlan:             copyPlan,
 		subtitleSpans:        subtitleSpans,
@@ -5574,6 +5580,13 @@ type emittedStreamRecipe struct {
 	segmentDuration   int
 }
 
+// audioRecipeKey identifies the audio bytes a run emits. Segments assembled
+// from another audio recipe can't be served with this one.
+func audioRecipeKey(opts TranscodeOpts) string {
+	return fmt.Sprintf("%d/%d/%s/%d/%d", opts.AudioTrackIndex, opts.SourceAudioChannels,
+		strings.ToLower(opts.TargetCodecAudio), opts.TargetAudioChannels, opts.TargetAudioBitrateKbps)
+}
+
 func emittedRecipeOf(opts TranscodeOpts) emittedStreamRecipe {
 	return emittedStreamRecipe{
 
@@ -5666,13 +5679,33 @@ func (s *TranscodeSession) cleanStaleOutputForRestart(first interface{}, rest ..
 	}
 }
 
+// cleanSegmentsForAudioSwitch removes the manifest and every segment when next
+// emits another audio recipe than the segments on disk, and reports whether it
+// did. Segments before the restart point go too: a backward seek would replay
+// the old track, and recovery can encode any of them again. A copy session
+// can't always do that, since its recovery needs FFmpeg's playlist to list the
+// segment, so it keeps them (see cleanStaleOutputForRestart).
+//
+// The recipe is recorded before the replacement starts, so a restart that rolls
+// a failed switch back removes any segment written for the new track meanwhile.
+func (s *TranscodeSession) cleanSegmentsForAudioSwitch(next TranscodeOpts) bool {
+	previous, current := s.segmentAudioRecipe, audioRecipeKey(next)
+	s.segmentAudioRecipe = current
+	if previous == "" || previous == current || strings.EqualFold(next.TargetCodecVideo, "copy") {
+		return false
+	}
+	s.cleanStaleSegments(0)
+	return true
+}
+
 // Restart kills the current ffmpeg process and starts a new one seeking to
 // the given position. startSegment sets -hls_segment_start_number so that
 // output filenames align with the expected segment numbering. Existing segment
 // files are preserved so backward seeks can reuse them, but only while the
 // replacement generation emits the same recipe; copy-mode restarts and
 // recipe-changing restarts clean the manifest and the segments at or after the
-// restart point (see cleanStaleOutputForRestart).
+// restart point (see cleanStaleOutputForRestart), and an encoded session's
+// audio switch cleans every segment (see cleanSegmentsForAudioSwitch).
 func (s *TranscodeSession) Restart(ctx context.Context, seekSeconds float64, startSegment int) error {
 	return s.restart(ctx, seekSeconds, startSegment, 0, false, 0)
 }
@@ -6031,6 +6064,9 @@ func (s *TranscodeSession) restart(
 		}
 		s.cleanStaleSegments(cleanedFrom)
 		cleanedOutput = true
+	} else if s.cleanSegmentsForAudioSwitch(opts) {
+		cleanedFrom = 0
+		cleanedOutput = true
 	} else {
 		cleanedOutput = s.cleanStaleOutputForRestart(nextRecipe, startSegment)
 	}
@@ -6130,8 +6166,14 @@ func (s *TranscodeSession) restart(
 	}
 	s.cmd = cmd
 	s.cancel = cancel
+	// An audio switch sets its options, then waits to restart FFmpeg behind
+	// this restart, which began with the old ones: keep the switch's.
+	latest := s.opts
 	s.opts = opts
 	s.runningRecipe = nextRecipe
+	s.opts.AudioTrackIndex = latest.AudioTrackIndex
+	s.opts.RequireAudioTrack = latest.RequireAudioTrack
+	s.opts.SourceAudioChannels = latest.SourceAudioChannels
 	s.running = true
 	s.restarting = nil
 	// Publish the generation rotation now that a replacement process exists:
