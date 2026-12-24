@@ -1494,7 +1494,7 @@ func (r *recordingSelectionProber) warmSnapshot() []selectionProbeCall {
 // with fresh inventory all schedule no probe. Every explicit virtual selection
 // (probed or not) schedules a provider fetch warm-up, because probe evidence
 // does not mean the provider has fetched the bytes.
-func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.T) {
+func TestWatchDetailSelectionOnlyWarmsAndNeverProbesOnDetailRead(t *testing.T) {
 	prober := &recordingSelectionProber{}
 	h := &ItemsHandler{virtualSelectionProber: prober}
 	detail := &catalog.WatchDetail{
@@ -1502,8 +1502,6 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		Type:      itemTypeEpisode,
 		Versions: []catalog.FileVersion{
 			{FileID: 21, FilePath: "/media/local/episode.mkv"},
-			// 23 is the default (first playable virtual row); 22 is an explicit
-			// alternative selection.
 			{FileID: 23, FilePath: "virtual://series/show/s01e01?result=default"},
 			{FileID: 22, FilePath: "virtual://series/show/s01e01?result=lupins03e01hdr2160pwebh265edith"},
 		},
@@ -1518,8 +1516,8 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		t.Fatalf("bare read scheduled %d warm-ups, want none", len(got))
 	}
 
-	// A detail read that names the default row is still a page open: it warms
-	// the listing but must not open the provider's play URL and queue a release.
+	// A detail read that names the default row warms the listing but must not
+	// open the provider's play URL and queue a release.
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 23})
 	if got := prober.snapshot(); len(got) != 0 {
 		t.Fatalf("default-row page read scheduled %d probes, want none", len(got))
@@ -1528,44 +1526,36 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		t.Fatalf("default-row page read scheduled %d warm-ups, want 1", len(got))
 	}
 
-	// An explicit selection of a non-default virtual row schedules exactly that
-	// row's probe and its warm-up.
+	// A non-default selection on a detail read also only warms: the client
+	// sends ?file_id= for the row it resolved, and page open is not a Play.
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 22})
-	got := prober.snapshot()
-	if len(got) != 1 {
-		t.Fatalf("explicit selection scheduled %d probes, want 1", len(got))
+	if got := prober.snapshot(); len(got) != 0 {
+		t.Fatalf("non-default detail selection scheduled %d probes, want none", len(got))
 	}
-	if got[0].contentID != detail.ContentID || got[0].fileID != 22 || got[0].filter.SelectedFileID != 22 {
-		t.Fatalf("scheduled probe = %+v, want content %q file 22 with its selection", got[0], detail.ContentID)
-	}
-	warm := prober.warmSnapshot()
-	if len(warm) != 2 {
-		t.Fatalf("explicit selection scheduled %d warm-ups, want 2", len(warm))
+	if got := prober.warmSnapshot(); len(got) != 2 {
+		t.Fatalf("non-default detail selection scheduled %d warm-ups, want 2", len(got))
 	}
 
-	// Selecting a local row has no provider bytes to enumerate or fetch.
+	// Selecting a local row has no provider bytes to warm or probe.
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 21})
-	if got := prober.snapshot(); len(got) != 1 {
-		t.Fatalf("local selection scheduled %d probes, want none", len(got)-1)
+	if got := prober.snapshot(); len(got) != 0 {
+		t.Fatalf("local selection scheduled %d probes, want none", len(got))
 	}
 	if got := prober.warmSnapshot(); len(got) != 2 {
 		t.Fatalf("local selection scheduled %d warm-ups, want none", len(got)-2)
 	}
 
-	// A selected row with fresh inventory needs no probe, but still warms: the
-	// bytes may be cold even though the inventory is known. The inventory has
-	// to be there for the stamp to mean it: a stamp over empty track arrays is
-	// the shape the selection gate re-probes (see
-	// TestScheduleSelectedVirtualProbeRepairsAStampedEmptyRow).
+	// A probed selection still warms: the bytes may be cold even when the
+	// inventory is known.
 	probedAt := time.Now()
 	detail.Versions[2].ProbedAt = &probedAt
 	detail.Versions[2].AudioTracks = []models.AudioTrack{{Index: 1, Codec: "ac3", Channels: 6}}
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 22})
-	if got := prober.snapshot(); len(got) != 1 {
-		t.Fatalf("fresh selection scheduled %d probes, want none", len(got)-1)
+	if got := prober.snapshot(); len(got) != 0 {
+		t.Fatalf("probed detail selection scheduled %d probes, want none", len(got))
 	}
 	if got := prober.warmSnapshot(); len(got) != 3 {
-		t.Fatalf("fresh selection scheduled %d warm-ups, want a third one", len(got))
+		t.Fatalf("probed detail selection scheduled %d warm-ups, want a third one", len(got))
 	}
 }
 
