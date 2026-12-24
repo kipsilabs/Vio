@@ -55,12 +55,12 @@ func TestClassifyCandidatesAdoptsAltmountIdentity(t *testing.T) {
 	record := altmountReleaseRecord{
 		Size:        8_500_000_000,
 		CompletedAt: time.Now().Unix(),
-		Identity:    "mymovie20241080pwebdlx264grp",
+		Identity:    "mymovie20241080pwebdlh264grp",
 	}
 	client := newAltmountStateClient(nil)
 	client.state = altmountStateSnapshot{
 		Completed: map[string]altmountReleaseRecord{
-			"mymovie20241080pwebdlx264grp": record,
+			"mymovie20241080pwebdlh264grp": record,
 		},
 		Failed: map[string]altmountReleaseRecord{},
 	}
@@ -76,7 +76,7 @@ func TestClassifyCandidatesAdoptsAltmountIdentity(t *testing.T) {
 	if !got.SourceConfirmed {
 		t.Fatal("candidate was not confirmed by the matching release key")
 	}
-	if got.SourceGUID != "altmount:mymovie20241080pwebdlx264grp" {
+	if got.SourceGUID != "altmount:mymovie20241080pwebdlh264grp" {
 		t.Fatalf("SourceGUID = %q, want the namespaced AltMount key", got.SourceGUID)
 	}
 	if got.FileSize != 8_500_000_000 {
@@ -91,12 +91,12 @@ func TestClassifyCandidatesNeverOverwritesDeclaredIdentity(t *testing.T) {
 	record := altmountReleaseRecord{
 		Size:        8_500_000_000,
 		CompletedAt: time.Now().Unix(),
-		Identity:    "mymovie20241080pwebdlx264grp",
+		Identity:    "mymovie20241080pwebdlh264grp",
 	}
 	client := newAltmountStateClient(nil)
 	client.state = altmountStateSnapshot{
 		Completed: map[string]altmountReleaseRecord{
-			"mymovie20241080pwebdlx264grp": record,
+			"mymovie20241080pwebdlh264grp": record,
 		},
 		Failed: map[string]altmountReleaseRecord{},
 	}

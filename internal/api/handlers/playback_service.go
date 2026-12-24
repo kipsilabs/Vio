@@ -425,6 +425,7 @@ func playbackCallerSessionRequest(ctx context.Context, caller PlaybackCaller, se
 // (idempotent on playback_attempt_id + request digest) behind the installation
 // check.
 func (h *PlaybackHandler) StartPlaybackV2(ctx context.Context, caller PlaybackCaller, request playback.StartRequestV3) (playback.DecisionResponseV3, error) {
+	ctx = withVirtualPlayProbeBudget(ctx)
 	if err := h.validatePlaybackCaller(ctx, caller); err != nil {
 		return playback.DecisionResponseV3{}, err
 	}

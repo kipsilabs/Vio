@@ -102,42 +102,38 @@ func (r *selectionWarmRecorder) ScheduleSelectedFileWarm(_ string, fileID int, _
 	r.warms = append(r.warms, fileID)
 }
 
-// TestScheduleSelectedVirtualProbeRepairsAStampedEmptyRow pins the selection
-// gate's repair shape: a row stamped with no tracks still needs its inventory
-// enumerated, because the stamp only says a probe ran — not that its evidence
-// was adopted. Production's four stamped-empty rows were never re-probed here,
-// so their menus stayed blank through every visit.
-func TestScheduleSelectedVirtualProbeRepairsAStampedEmptyRow(t *testing.T) {
+// TestScheduleSelectedVirtualProbeOnlyWarmsOnDetailRead pins that a detail
+// read never probes a version: opening a page is not a Play, and the client
+// sends ?file_id= for the row it resolved (which can differ from the row Play
+// later selects). The listing warm-up still runs for the selected row.
+func TestScheduleSelectedVirtualProbeOnlyWarmsOnDetailRead(t *testing.T) {
 	probedAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for _, tc := range []struct {
-		name      string
-		version   catalog.FileVersion
-		wantProbe bool
+		name    string
+		version catalog.FileVersion
 	}{
 		{
-			name:      "stamped empty",
-			version:   catalog.FileVersion{FileID: 7, FilePath: "virtual://movie/tt0113277?result=a", ProbedAt: &probedAt},
-			wantProbe: true,
+			name:    "stamped empty",
+			version: catalog.FileVersion{FileID: 7, FilePath: "virtual://movie/tt0113277?result=a", ProbedAt: &probedAt},
 		},
 		{
 			name: "stamped with tracks",
 			version: catalog.FileVersion{FileID: 8, FilePath: "virtual://movie/tt0113277?result=b", ProbedAt: &probedAt,
 				AudioTracks: []models.AudioTrack{{Index: 1, Codec: "ac3"}}},
-			wantProbe: false,
 		},
 		{
-			name:      "unstamped",
-			version:   catalog.FileVersion{FileID: 9, FilePath: "virtual://movie/tt0113277?result=c"},
-			wantProbe: true,
+			name:    "unstamped",
+			version: catalog.FileVersion{FileID: 9, FilePath: "virtual://movie/tt0113277?result=c"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := &selectionWarmRecorder{}
 			h := &ItemsHandler{virtualSelectionProber: recorder}
-			h.scheduleSelectedVirtualProbe("movie:tt0113277", itemTypeMovie, []catalog.FileVersion{tc.version},
+			defaultRow := catalog.FileVersion{FileID: 99, FilePath: "virtual://movie/tt0113277?result=default"}
+			h.scheduleSelectedVirtualProbe("movie:tt0113277", itemTypeMovie, []catalog.FileVersion{defaultRow, tc.version},
 				catalog.AccessFilter{SelectedFileID: tc.version.FileID})
-			if got := len(recorder.probes) == 1; got != tc.wantProbe {
-				t.Fatalf("probe scheduled = %v, want %v (probes %v)", got, tc.wantProbe, recorder.probes)
+			if len(recorder.probes) != 0 {
+				t.Fatalf("detail read scheduled probes %v, want none (a page open must not queue a release)", recorder.probes)
 			}
 			if len(recorder.warms) != 1 {
 				t.Fatalf("warm scheduled %v times, want 1", len(recorder.warms))

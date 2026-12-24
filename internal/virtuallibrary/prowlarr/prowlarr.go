@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/releaseidentity"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 )
 
@@ -924,17 +925,7 @@ func normalizedReleaseTitle(raw string) string {
 // postings of the same scene release normalize to the same key even when one
 // uses dots and the other spaces.
 func releaseNameKey(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return ""
-	}
-	if idx := strings.IndexAny(value, "?#"); idx != -1 {
-		value = value[:idx]
-	}
-	for _, ext := range []string{".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm"} {
-		value = strings.TrimSuffix(value, ext)
-	}
-	return prowlarrCleanPattern.ReplaceAllString(value, "")
+	return releaseidentity.CanonicalName(value)
 }
 
 // candidateReleaseName returns the most release-like identity carried by a
@@ -971,18 +962,7 @@ func firstReleaseLine(value string) string {
 // tolerance is wider than a byte-exact comparison. Unknown sizes never reject a
 // match.
 func releaseSizesMatch(a, b int64) bool {
-	if a <= 0 || b <= 0 {
-		return true
-	}
-	diff := a - b
-	if diff < 0 {
-		diff = -diff
-	}
-	largest := a
-	if b > largest {
-		largest = b
-	}
-	return float64(diff)/float64(largest) <= 0.10
+	return releaseidentity.SizesAgree(a, b)
 }
 
 // prowlarrReleaseConfirmsCandidate reports whether a provider candidate is the

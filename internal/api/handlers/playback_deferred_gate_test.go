@@ -199,6 +199,69 @@ func TestDeferredTrackInventoryGateV2WithFeature(t *testing.T) {
 	}
 }
 
+// TestDeferredTrackInventoryReplanKeepsPendingUntilProbeLands is the regression
+// for a replan that runs while the deferred probe is still outstanding. The
+// replan re-plans from the unprobed row, so its plan must keep advertising the
+// deferred contract (tracks_pending + pending provenance + inventory_url); a
+// negotiated client otherwise treats the empty inventory as final and sends
+// fallback-menu ordinals that the server rejects with selection_unavailable.
+// Once the probe reaches a terminal outcome, the next replan clears the marker.
+func TestDeferredTrackInventoryReplanKeepsPendingUntilProbeLands(t *testing.T) {
+	fx := newDeferredGateFixture(t, 737)
+	startRequest := v3HandlerStartRequest()
+	startRequest.FileID = fx.source.ID
+	startRequest.QualityPreference = "original"
+	startRequest.ClientFeatures = append(startRequest.ClientFeatures, playback.FeatureDeferredTrackInventoryV3)
+	started := fx.start(t, true, true, nil)
+	if started.PlaybackPlan == nil || !started.PlaybackPlan.TracksPending {
+		t.Fatalf("deferred start plan = %#v, want tracks_pending", started.PlaybackPlan)
+	}
+
+	trackChange := func(requestID, planAttemptID, failedPlanID, currentKey string) playback.ReplanRequestV3 {
+		return playback.ReplanRequestV3{
+			ProtocolVersion:       playback.ProtocolV3,
+			Operation:             playback.ReplanOperationTrackChangeV3,
+			PlaybackAttemptID:     startRequest.PlaybackAttemptID,
+			ReplanRequestID:       requestID,
+			FailedPlanID:          failedPlanID,
+			PlanAttemptID:         planAttemptID,
+			PlanAttemptKey:        currentKey,
+			AttemptCount:          1,
+			QualityPreference:     "original",
+			SelectedTracks:        started.PlaybackPlan.SelectedTracks,
+			Capabilities:          startRequest.Capabilities,
+			ClientPlaybackContext: startRequest.ClientPlaybackContext,
+		}
+	}
+	currentKey := playback.PlanAttemptKeyV3(*started.PlaybackPlan, startRequest.ClientPlaybackContext.Output.OutputContextID, nil)
+	replanned := postPlaybackReplanV2ForHandlerTest(t, fx.handler, started.SessionID,
+		trackChange("deferred-replan-1", "plan-attempt-deferred-1", started.PlaybackPlan.PlanID, currentKey))
+	if replanned.PlaybackPlan == nil {
+		t.Fatalf("replan returned no plan: terminal=%#v", replanned.Terminal)
+	}
+	if !replanned.PlaybackPlan.TracksPending {
+		t.Fatal("replan dropped tracks_pending while the deferred probe was still outstanding")
+	}
+	if replanned.PlaybackPlan.InventoryProvenance != string(ProbeProvenancePending) {
+		t.Fatalf("replan inventory provenance = %q, want pending", replanned.PlaybackPlan.InventoryProvenance)
+	}
+	if replanned.PlaybackPlan.InventoryURL == "" {
+		t.Fatal("replan dropped inventory_url while the deferred probe was still outstanding")
+	}
+
+	fx.releaseProbe()
+	requireDeferredInventoryStatus(t, fx.handler, started.SessionID, string(ProbeProvenanceVerified))
+	nextKey := playback.PlanAttemptKeyV3(*replanned.PlaybackPlan, startRequest.ClientPlaybackContext.Output.OutputContextID, nil)
+	terminal := postPlaybackReplanV2ForHandlerTest(t, fx.handler, started.SessionID,
+		trackChange("deferred-replan-2", "plan-attempt-deferred-2", replanned.PlaybackPlan.PlanID, nextKey))
+	if terminal.PlaybackPlan == nil {
+		t.Fatalf("post-probe replan returned no plan: terminal=%#v", terminal.Terminal)
+	}
+	if terminal.PlaybackPlan.TracksPending {
+		t.Fatal("replan kept tracks_pending after the deferred probe reached a terminal outcome")
+	}
+}
+
 // TestDeferredTrackInventoryAttemptReplayKeepsPending is the point-2 replay
 // regression: an idempotent retry of the same playback_attempt_id must replay
 // the durable provisional decision, tracks_pending and all, instead of

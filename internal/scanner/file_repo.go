@@ -1646,7 +1646,34 @@ func (r *FileRepository) ReplaceVirtualCandidates(ctx context.Context, source *m
 				-- (real delivery), ClearVirtualCandidateFailed (a liveness
 				-- success), or an explicit user retry/forced relink. A genuinely
 				-- new row is inserted without a failed_at and is unaffected.
-				updated_at=NOW()
+				-- Do not bump updated_at when the listing is unchanged: evidence
+				-- writers use it as their CAS revision, and repeated discovery
+				-- of the same unchanged listing was superseding in-flight probe
+				-- writes.
+				updated_at = CASE WHEN
+					media_files.file_size IS DISTINCT FROM EXCLUDED.file_size
+					OR media_files.edition_raw IS DISTINCT FROM EXCLUDED.edition_raw
+					OR media_files.resolved_url IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url ELSE media_files.resolved_url END
+					OR media_files.resolved_url_expires_at IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.resolved_url_expires_at ELSE media_files.resolved_url_expires_at END
+					OR media_files.provider_video_hash IS DISTINCT FROM COALESCE(EXCLUDED.provider_video_hash, media_files.provider_video_hash)
+					OR media_files.provider_guid IS DISTINCT FROM COALESCE(EXCLUDED.provider_guid, media_files.provider_guid)
+					OR media_files.provider_release_name IS DISTINCT FROM COALESCE(EXCLUDED.provider_release_name, media_files.provider_release_name)
+					OR media_files.provider_release_size IS DISTINCT FROM COALESCE(EXCLUDED.provider_release_size, media_files.provider_release_size)
+					OR media_files.provider_request_headers IS DISTINCT FROM CASE WHEN EXCLUDED.resolved_url IS NOT NULL THEN EXCLUDED.provider_request_headers ELSE COALESCE(EXCLUDED.provider_request_headers, media_files.provider_request_headers) END
+					OR media_files.missing_since IS NOT NULL
+					OR (media_files.probe_updated_at IS NULL AND (
+						media_files.resolution IS DISTINCT FROM EXCLUDED.resolution
+						OR media_files.codec_video IS DISTINCT FROM EXCLUDED.codec_video
+						OR media_files.codec_audio IS DISTINCT FROM EXCLUDED.codec_audio
+						OR media_files.audio_channels IS DISTINCT FROM EXCLUDED.audio_channels
+						OR media_files.hdr IS DISTINCT FROM EXCLUDED.hdr
+						OR media_files.container IS DISTINCT FROM 'virtual'
+						OR media_files.bitrate IS DISTINCT FROM EXCLUDED.bitrate
+						OR media_files.audio_tracks IS DISTINCT FROM EXCLUDED.audio_tracks
+						OR media_files.subtitle_tracks IS DISTINCT FROM EXCLUDED.subtitle_tracks
+						OR media_files.video_tracks IS DISTINCT FROM EXCLUDED.video_tracks
+					))
+				THEN NOW() ELSE media_files.updated_at END
 			RETURNING id`,
 			source.ContentID, source.EpisodeID, source.MediaFolderID, candidate.URI,
 			fileSize, candidate.Resolution, candidate.CodecVideo,

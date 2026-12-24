@@ -816,6 +816,13 @@ func (h *PlaybackHandler) persistVirtualEvidenceTask(task *virtualEvidenceTask, 
 		if err == nil {
 			if !updated {
 				lastErr = errVirtualEvidenceStale
+				// A concurrent listing refresh can bump updated_at while the
+				// probe is in flight. Rebase the same row's expected revision and
+				// retry instead of dropping verified inventory; only a moved
+				// path or changed durable identity remains terminal.
+				if h.rebaseVirtualEvidenceArgs(writeCtx, &task.args) {
+					continue
+				}
 				goto terminal
 			}
 			// The row now carries the probe evidence. Push the verified inventory
@@ -828,6 +835,9 @@ func (h *PlaybackHandler) persistVirtualEvidenceTask(task *virtualEvidenceTask, 
 			// rotation), and the session-bound lookup reaches every live menu on
 			// it. The delivery log below is what makes a rotation's publish
 			// observable; it does not publish a second time.
+			if task.args.StampProbe {
+				h.recordVirtualReleaseEvidence(task.args)
+			}
 			h.logInventoryDelivery(h.PublishInventoryUpdated(context.Background(), task.args.FileID), task.originFileID)
 			// The verified inventory is committed: replay cold-start default
 			// audio intent against its order so the executable recipe keeps
@@ -939,5 +949,39 @@ func virtualEvidenceRetryable(err error) bool {
 			}
 		}
 	}
+	return true
+}
+
+// rebaseVirtualEvidenceArgs refreshes the CAS revision from the current row
+// when a concurrent same-row listing refresh landed between the probe read and
+// the evidence write. It refuses when the row moved to another path or release
+// identity, so a rebase can never stamp evidence onto a different release.
+func (h *PlaybackHandler) rebaseVirtualEvidenceArgs(ctx context.Context, args *models.VirtualFilePersistArgs) bool {
+	if h == nil || args == nil || h.VirtualFileLookupByID == nil || args.FileID <= 0 {
+		return false
+	}
+	row, err := h.VirtualFileLookupByID(ctx, args.FileID)
+	if err != nil || row == nil || row.ID != args.FileID {
+		return false
+	}
+	if row.FilePath != args.ExpectedFilePath {
+		return false
+	}
+	if args.ExpectedProviderReleaseName != "" && row.ProviderReleaseName != "" &&
+		args.ExpectedProviderReleaseName != row.ProviderReleaseName {
+		return false
+	}
+	if args.ExpectedProviderGUID != "" && row.ProviderGUID != "" &&
+		args.ExpectedProviderGUID != row.ProviderGUID {
+		return false
+	}
+	if args.ExpectedProviderVideoHash != "" && row.ProviderVideoHash != "" &&
+		args.ExpectedProviderVideoHash != row.ProviderVideoHash {
+		return false
+	}
+	args.UpdatedAt = row.UpdatedAt
+	args.ProbeUpdatedAt = row.ProbeUpdatedAt
+	args.OwnerID = row.VirtualOwnerInstallationID
+	args.LibraryID = row.MediaFolderID
 	return true
 }

@@ -641,21 +641,19 @@ func TestCatalogDetailWarmsVirtualVersions(t *testing.T) {
 			t.Fatal(rec.Body.String())
 		}
 	}
-	if want := []int{1}; !reflect.DeepEqual(warm.probes, want) {
-		t.Fatalf("probes = %v, want %v (two-version cap, then deduped)", warm.probes, want)
+	if len(warm.probes) != 0 {
+		t.Fatalf("probes = %v, want none for a default detail read (opening a page must not queue a release)", warm.probes)
 	}
 	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
 		t.Fatalf("warms = %v, want %v (two-version cap, then deduped)", warm.warms, want)
 	}
 }
 
-// A multi-version item must not be probed one version at a time by the page.
-// Only the row the read will actually play is probed: the default (first
-// playable) when no selection is named, or the selected row when one is. The
-// remaining versions are planned from the listing's declared metadata; probing
-// each opened the provider's mutating play endpoint for releases the page never
-// played.
-func TestCatalogDetailWarmProbesOnlyThePlayableTarget(t *testing.T) {
+// A multi-version item must not be probed by the page at all. Opening a detail
+// page is not a Play; the client sends a file_id for the row it resolved, which
+// can differ from what Play later selects, and probing on page open queued a
+// release before Play. The page only warms the listing for up to two rows.
+func TestCatalogDetailWarmsAtMostTwoVersionsWithoutProbing(t *testing.T) {
 	probedAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	versions := make([]catalogpkg.FileVersion, 0, 6)
 	for i := 1; i <= 6; i++ {
@@ -676,47 +674,36 @@ func TestCatalogDetailWarmProbesOnlyThePlayableTarget(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
-	if want := []int{1}; !reflect.DeepEqual(warm.probes, want) {
-		t.Fatalf("probes = %v, want %v (only the default row, not every version)", warm.probes, want)
+	if len(warm.probes) != 0 {
+		t.Fatalf("default detail read probes = %v, want none", warm.probes)
 	}
 	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
 		t.Fatalf("warms = %v, want %v (listing warm cap is unchanged)", warm.warms, want)
 	}
 
-	// The next read selects a row the first read only warmed as a sibling. The
-	// probe is still owed: the warm memo must not suppress it.
+	// Naming the default row is still a page open, not a Play: no probe.
+	rec = do(t, h, http.MethodGet, "/api/v2/catalog/items/movie:heat-1995?file_id=1", "", viewerHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	if len(warm.probes) != 0 {
+		t.Fatalf("default-row selection probes = %v, want none", warm.probes)
+	}
+
+	// A non-default file_id on a page read is also only a warm: the client
+	// sends the selected row id on page open, not a Play intent.
 	rec = do(t, h, http.MethodGet, "/api/v2/catalog/items/movie:heat-1995?file_id=2", "", viewerHeaders())
 	if rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
-	if want := []int{1, 2}; !reflect.DeepEqual(warm.probes, want) {
-		t.Fatalf("probes after selecting a warmed row = %v, want %v", warm.probes, want)
+	if len(warm.probes) != 0 {
+		t.Fatalf("non-default detail selection probes = %v, want none", warm.probes)
 	}
 	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
 		t.Fatalf("warms after selecting a warmed row = %v, want %v (memo suppresses the repeat)", warm.warms, want)
 	}
 
-	// A selection beyond the listing-warm cap is still the row the viewer will
-	// play, so it is probed even though it is not one of the two warmed rows.
-	warm = &fakeSelectionWarm{}
-	deps.VirtualSelectionWarm = warm
-	h = newTestHandler(t, deps)
-	rec = do(t, h, http.MethodGet, "/api/v2/catalog/items/movie:heat-1995?file_id=5", "", viewerHeaders())
-	if rec.Code != http.StatusOK {
-		t.Fatal(rec.Body.String())
-	}
-	if want := []int{5}; !reflect.DeepEqual(warm.probes, want) {
-		t.Fatalf("selected probes = %v, want %v", warm.probes, want)
-	}
-	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
-		t.Fatalf("selected warms = %v, want %v", warm.warms, want)
-	}
-
-	// A selected row that already carries probe evidence costs no provider call.
-	probedVersions := append([]catalogpkg.FileVersion(nil), versions...)
-	probedVersions[4].ProbedAt = &probedAt
-	deps.CatalogItems = &fakePreplayCatalog{fakeCatalog: base,
-		detail: catalogpkg.ItemDetail{ContentID: "movie:heat-1995", Type: "movie", Versions: probedVersions}}
+	// A selection beyond the listing-warm cap is not probed on a page read.
 	warm = &fakeSelectionWarm{}
 	deps.VirtualSelectionWarm = warm
 	h = newTestHandler(t, deps)
@@ -725,8 +712,12 @@ func TestCatalogDetailWarmProbesOnlyThePlayableTarget(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 	if len(warm.probes) != 0 {
-		t.Fatalf("probed selection scheduled another probe: %v", warm.probes)
+		t.Fatalf("selected detail read probes = %v, want none", warm.probes)
 	}
+	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
+		t.Fatalf("selected warms = %v, want %v", warm.warms, want)
+	}
+	_ = probedAt
 }
 
 // An unwired warm seam leaves the detail read untouched rather than failing it.

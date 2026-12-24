@@ -164,10 +164,11 @@ func virtualCandidateTrustedForOutageRetry(row *models.MediaFile, window time.Du
 }
 
 // virtualPendingHoldCap bounds one wait for an in-flight AltMount import
-// (SABnzbd queue, not history). It matches the observed 1–10s fetch window:
-// long enough for a progressing download to flip to completed, short enough
-// that a stuck slot cannot pin playback.
-const virtualPendingHoldCap = 10 * time.Second
+// (SABnzbd queue, not history). Observed imports complete in 1–15s; holding one
+// release through that window is what lets a plain Play hook the release it
+// just queued instead of rotating to another release and queueing again. Short
+// enough that a stuck slot cannot pin playback past the start phase.
+const virtualPendingHoldCap = 20 * time.Second
 
 // virtualPendingHoldReserve is the room the hold leaves for the retry
 // resolve after the pause: one probe-class attempt plus scheduling margin.

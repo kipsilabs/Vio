@@ -85,6 +85,55 @@ func TestResolveDetailedRematchesSameReleaseByIdentity(t *testing.T) {
 	}
 }
 
+// TestResolveDetailedRematchesWhenStaleResultIDNamesAnotherRelease proves a
+// listed result id that now maps to a different release is not trusted over
+// the row's durable identity. Providers renumber result ids per listing, so a
+// stale id can still be present and point at a sibling release; the resolve
+// must re-identify the row's own release under its current id and report
+// IdentityRematched.
+func TestResolveDetailedRematchesWhenStaleResultIDNamesAnotherRelease(t *testing.T) {
+	server := identityRematchProvider(t)
+	svc := virtuallibrary.New(virtuallibrary.Config{
+		Enabled:             true,
+		ManifestURL:         server.URL + "/manifest.json",
+		AllowInsecureHTTP:   true,
+		AllowPrivateStreams: true,
+	}, nil, nil)
+	ctx := context.Background()
+	streams, err := svc.ListStreams(ctx, "virtual://movie/tt100")
+	if err != nil || len(streams) != 2 {
+		t.Fatalf("ListStreams: count=%d err=%v, want 2", len(streams), err)
+	}
+	alpha, beta := streams[0], streams[1]
+	if alpha.ProviderReleaseName == beta.ProviderReleaseName {
+		t.Fatalf("fixture releases share a name: %+v", streams)
+	}
+	identity := virtuallibrary.PersistedCandidateIdentity{
+		ReleaseName: alpha.ProviderReleaseName,
+		ReleaseSize: alpha.FileSize,
+	}
+
+	// The row is an auto selection (unbound, substitution allowed), and the
+	// stale id is present in the fresh listing under the other release.
+	res, err := svc.ResolveDetailed(
+		virtuallibrary.WithPersistedCandidateIdentity(ctx, identity),
+		"virtual://movie/tt100?result="+beta.ID,
+		false, nil, "", false, true,
+	)
+	if err != nil {
+		t.Fatalf("stale-id rematch resolve: %v", err)
+	}
+	if !res.IdentityRematched {
+		t.Fatal("resolver did not report the stale result id re-identification")
+	}
+	if res.CandidateID != alpha.ID {
+		t.Fatalf("resolved candidate = %q, want the row's release %q (not the stale id's %q)", res.CandidateID, alpha.ID, beta.ID)
+	}
+	if !strings.Contains(res.URI, "result="+alpha.ID) {
+		t.Fatalf("resolved URI = %q, want the current result id %q", res.URI, alpha.ID)
+	}
+}
+
 // TestResolveDetailedRematchUpdatesSessionPreferredID is the regression for a
 // session-bound rematch whose caller also passes the dead preferred id: both the
 // requested result id and the session's preferred id name the old, now-absent

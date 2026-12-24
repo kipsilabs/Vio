@@ -2902,6 +2902,30 @@ func (h *PlaybackHandler) refreshVirtualNativeStatusNow(ctx context.Context) boo
 	return err == nil
 }
 
+// virtualPendingReleaseError carries the release name whose provider import is
+// still pending so the start hold can poll that release's status instead of
+// re-resolving (and re-opening the provider play URL) on every pause.
+type virtualPendingReleaseError struct {
+	releaseName string
+}
+
+func (e *virtualPendingReleaseError) Error() string {
+	return virtuallibrary.ErrProviderPending.Error()
+}
+
+func (e *virtualPendingReleaseError) Unwrap() error {
+	return virtuallibrary.ErrProviderPending
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 // virtualStartImportPending reports whether the candidate's release is in
 // AltMount's queue (pending/processing) after a probe could not read its
 // bytes. AltMount completes a good queue item in a few seconds; the start path
@@ -2925,6 +2949,43 @@ func (h *PlaybackHandler) virtualStartImportPending(ctx context.Context, file *m
 		}
 	}
 	return false
+}
+
+// retryCompletedVirtualProbeAfterTimeout handles a probe that timed out just as
+// the provider finished the import. It refreshes the native snapshot and, when
+// the release is now streamable, re-probes the cached stream once so the start
+// gets measured inventory instead of falling back to incomplete declared
+// metadata (which plans as source_metadata_incomplete).
+func (h *PlaybackHandler) retryCompletedVirtualProbeAfterTimeout(
+	ctx context.Context,
+	file *models.MediaFile,
+	transient *models.MediaFile,
+	cand VirtualPlaybackStream,
+	ownerID int,
+	streamURL string,
+	budget time.Duration,
+) *models.MediaFile {
+	if !isVirtualPlaybackFile(transient) && !isVirtualPlaybackFile(file) {
+		return nil
+	}
+	_ = h.refreshVirtualNativeStatusNow(ctx)
+	if !h.virtualReleaseCompleted(ctx, cand.URI, ownerID) {
+		return nil
+	}
+	retryFile := cloneVirtualProbeTransient(*transient)
+	retryFile.Duration = 0
+	retryFile.VirtualExpectedRuntimeMinutes = h.virtualExpectedRuntimeMinutes(ctx, file)
+	forwardVirtualCandidateDeclaredAudio(&retryFile, cand)
+	retryCtx, retryCancel := context.WithTimeout(ctx, budget)
+	retryWait := startVirtualResolveWaitLog(retryCtx, "probe", "ffprobe_cached", file.ContentID, file.ID, cand.URI,
+		budget, virtualStartProbeBudget)
+	retried, retryErr := h.probeVirtualSource(retryCtx, streamURL, &retryFile, cand.RequestHeaders)
+	retryWait.finish(retryErr)
+	retryCancel()
+	if retryErr != nil || retried == nil {
+		return nil
+	}
+	return retried
 }
 
 func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *models.MediaFile, profileID string, deferProbe bool, excludedCandidateIDs []string, preferredCandidateID string, qualityPreference string, bandwidthCapKbps int, forceRelist bool, opts ...virtualResolveOptionsV3) (resolvedVirtualPlaybackSource, error) {
@@ -3027,12 +3088,18 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// stale provider state once under the cold budget so the gate sees the
 	// current verdict on this attempt; a healthy release keeps its durable
 	// resume, so the refresh only costs the staleness check.
-	h.refreshStaleVirtualProvider(coldCtx)
-	// The provider listing classifies candidates against the native queue and
-	// health verdicts. Refresh them on the start path (throttled) so a release
-	// AltMount is importing or has just completed is seen by classification
-	// instead of an answer up to one refresh interval old.
-	_ = h.refreshVirtualNativeStatusForGate(coldCtx)
+	// A release Vio already proved completed/streamable needs no provider
+	// verdict refresh: skipping it keeps a completed release independent of a
+	// transient provider outage and avoids re-listing/re-probing any manifest.
+	completedRelease := h.virtualReleaseCompleted(coldCtx, file.FilePath, file.VirtualOwnerInstallationID)
+	if !completedRelease {
+		h.refreshStaleVirtualProvider(coldCtx)
+		// The provider listing classifies candidates against the native queue
+		// and health verdicts. Refresh them on the start path (throttled) so a
+		// release AltMount is importing or has just completed is seen by
+		// classification instead of an answer up to one refresh interval old.
+		_ = h.refreshVirtualNativeStatusForGate(coldCtx)
+	}
 	userID := apimw.GetUserID(r.Context())
 	parsed, _ := url.Parse(file.FilePath)
 	candidates := []VirtualPlaybackStream{{
@@ -3068,7 +3135,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	// a bounded native refresh here when this row names a provider release, so
 	// the gate cannot serve a stored URL from a verdict map that is empty or old
 	// while the shared stale-gated refresh stays inside its interval.
-	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" {
+	if persistedResultURI && needsProbeVerification && file != nil && strings.TrimSpace(file.ProviderReleaseName) != "" && !completedRelease {
 		// A row naming a provider release must not be served while that
 		// release's verdict is unknowable: at process startup the provider
 		// client can still be unconfigured, and an empty native map would
@@ -3401,6 +3468,9 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 	if (forceRelist && !options.sessionBound) || options.rotateCandidates || bypassProviderFloor {
 		attemptCtx = virtuallibrary.WithProviderOutageRelist(attemptCtx)
 	}
+	if rotateCandidates {
+		attemptCtx = withFreshVirtualPlayProbeBudget(attemptCtx)
+	}
 	attemptCtx = withVirtualCandidateRotationV3(attemptCtx, rotateCandidates)
 	attemptCtx = withVirtualSessionBindingV3(attemptCtx, options.sessionBound)
 	// An auto-picked quality profile that matches no candidate degrades to the
@@ -3675,12 +3745,17 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			// the trusted flag so a delisted same-identity candidate is not
 			// reported absent (which would let a pinned caller rotate to a
 			// sibling under the viewer's selection). Only the row's own
-			// release is annotated, and only for a pinned resolve (a session
-			// binding or an explicit pick): an auto selection must not inherit
-			// a trust that would suppress its fallback.
+			// release is annotated. An auto selection gets the identity (so a
+			// result id that now names a different release is re-matched to the
+			// row's own release) but not the trust flag: it must keep its
+			// ordinary fallback when the release truly is gone.
 			candidateCtx := attemptCtx
-			if sameVirtualReleaseIdentity(file.FilePath, cand.URI) && (options.sessionBound || explicitSelection) {
-				candidateCtx = virtualResolveContextWithPersistedTrust(attemptCtx, file, time.Now(), h.virtualCandidateTrustWindow(), h.storedVirtualURLAllowInsecure(file, oid))
+			if sameVirtualReleaseIdentity(file.FilePath, cand.URI) {
+				if options.sessionBound || explicitSelection {
+					candidateCtx = virtualResolveContextWithPersistedTrust(attemptCtx, file, time.Now(), h.virtualCandidateTrustWindow(), h.storedVirtualURLAllowInsecure(file, oid))
+				} else {
+					candidateCtx = virtualResolveContextWithPersistedIdentity(attemptCtx, file)
+				}
 			}
 			res, err := h.VirtualMediaDetailedResolver.ResolveVirtualMediaDetailed(
 				candidateCtx, cand.URI, oid, userID, profileID, candidateProviderRelist, excludedCandidateIDs, preferredCandidateID,
@@ -3938,12 +4013,30 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		// dead substitute committed on that claim held the transport until its
 		// startup budget elapsed before rotating. A release the provider already
 		// reports completed is already local, so the declaration is enough.
+		// Reuse probed inventory persisted by canonical release + variant across
+		// row replacement, result-id rotation, and restart before deciding to
+		// probe again. This preserves verified audio/subtitle tracks.
+		h.applyVirtualReleaseEvidence(attemptCtx, &transient, cand)
 		probeAllowed := h.virtualCandidateProbeAffordable(attemptCtx, cand.URI, oid, i == 0 && !options.startPathProbe)
 		substituteNeedsVerification := false
 		if !probeAllowed && (options.startPathProbe || !sameVirtualReleaseIdentity(file.FilePath, cand.URI)) &&
+			!h.virtualReleaseSignalKnown(attemptCtx, cand.URI, oid) &&
 			h.virtualSubstituteVerificationRequired(attemptCtx, cand.URI, oid) {
 			substituteNeedsVerification = true
 			probeAllowed = true
+		}
+		// Completed/streamable releases are terminal. Do not re-probe, re-hash,
+		// or re-resolve their identity just because the catalog row or provider
+		// listing changed; plan from the completed release's declared/owned data.
+		// A freshly discovered variant that still lacks complete planner-grade
+		// evidence (for example DV profile/provenance) needs one cached-stream
+		// probe to obtain its inventory; once stamped, later plays skip it.
+		if probeAllowed && !forceRelist && h.virtualReleaseCompleted(attemptCtx, cand.URI, oid) &&
+			completedReleaseProbeSkipSafe(&transient) {
+			slog.DebugContext(attemptCtx, "completed virtual release short-circuit: skipping probe",
+				"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "owner_id", oid)
+			probeAllowed = false
+			substituteNeedsVerification = false
 		}
 		hasCompleteVideoEvidence := completeVirtualVideoEvidenceV3(&transient)
 		hasCompleteAudioEvidence := completeVirtualAudioEvidenceV3(&transient)
@@ -4313,11 +4406,17 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 		probeWait.finish(probeErr)
 		trace.probe += time.Since(probeStart)
 		probeCancel()
+		if (probeErr != nil || probed == nil) && !errors.Is(probeErr, scanner.ErrVirtualProbePartial) {
+			if retried := h.retryCompletedVirtualProbeAfterTimeout(attemptCtx, file, &transient, cand, oid, streamURL, probeBudget); retried != nil {
+				probed = retried
+				probeErr = nil
+			}
+		}
 		if probeErr != nil || probed == nil {
 			if !errors.Is(probeErr, scanner.ErrVirtualProbePartial) && h.virtualStartImportPending(attemptCtx, file, cand) {
 				slog.InfoContext(r.Context(), "virtual release is still importing in AltMount; holding the start",
 					"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "error", probeErr)
-				return nil, virtuallibrary.ErrProviderPending
+				return nil, &virtualPendingReleaseError{releaseName: firstNonEmptyString(cand.ProviderReleaseName, file.ProviderReleaseName)}
 			}
 			if errors.Is(probeErr, scanner.ErrVirtualProbePartial) {
 				// The enumeration is incomplete, not the candidate invalid: the
@@ -8147,6 +8246,58 @@ func virtualRotationWouldDropTracks(selected, target, probed *models.MediaFile) 
 // more, but a dead release cannot hold the start indefinitely.
 const virtualCompletedReleaseRetryBudget = 20 * time.Second
 
+// virtualPlayProbeBudget enforces one mutating provider play call per start
+// request. Opening an AltMount Stremio link queues the release; a fresh Play
+// that probes the selected release and then walks substitutes must not queue
+// several versions of the same title. Only the selected release may spend the
+// single probe; fallback and sibling candidates stay metadata-only.
+type virtualPlayProbeBudget struct {
+	used atomic.Bool
+}
+
+type virtualPlayProbeBudgetKey struct{}
+
+func withVirtualPlayProbeBudget(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, virtualPlayProbeBudgetKey{}, &virtualPlayProbeBudget{})
+}
+
+// withFreshVirtualPlayProbeBudget grants a new one-probe budget for a deliberate
+// rotation after the selected source was rejected (decode/transport failure).
+// Ordinary fallback walks keep the original request budget, so one Play cannot
+// probe or queue a burst of speculative releases; an explicit rotation must be
+// allowed to validate its replacement before commit.
+func withFreshVirtualPlayProbeBudget(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, virtualPlayProbeBudgetKey{}, &virtualPlayProbeBudget{})
+}
+
+func virtualPlayProbeBudgetUsed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	budget, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget)
+	return ok && budget.used.Load()
+}
+
+func claimVirtualPlayProbeBudget(ctx context.Context) bool {
+	if ctx == nil {
+		return true
+	}
+	budget, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget)
+	if !ok {
+		return true
+	}
+	return budget.used.CompareAndSwap(false, true)
+}
+
 // virtualCandidateProbeAffordable reports whether a start may spend a provider
 // probe on this candidate. The selected candidate always may: it is the release
 // the viewer asked to play, and a genuinely unplayable pick must be detected so
@@ -8161,13 +8312,59 @@ const virtualCompletedReleaseRetryBudget = 20 * time.Second
 // unchanged.
 func (h *PlaybackHandler) virtualCandidateProbeAffordable(ctx context.Context, virtualURI string, ownerInstallationID int, selected bool) bool {
 	if selected {
-		return true
+		// A start request carries a one-probe budget. The first selected
+		// candidate spends it; subsequent walks cannot reach the provider's
+		// mutating play endpoint. Callers without a budget (background chains,
+		// direct resolve) keep the historical behavior.
+		return claimVirtualPlayProbeBudget(ctx)
+	}
+	if virtualPlayProbeBudgetUsed(ctx) {
+		return false
 	}
 	if h == nil || h.VirtualReleaseCacheStatus == nil {
 		return true
 	}
 	_, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
 	return !known
+}
+
+// virtualReleaseSignalKnown reports whether the provider's completion signal
+// is wired and knows this candidate's release state. When true, speculative
+// start-path siblings must not be probed through the provider's play endpoint:
+// opening an AltMount Stremio link queues the NZB, so one probe per alternate
+// turned a plain Play into a burst of imports. The selected release is still
+// probed; siblings are planned from the listing until one is committed.
+func (h *PlaybackHandler) virtualReleaseSignalKnown(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	_, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known
+}
+
+// virtualReleaseCompleted reports whether the wired provider completion signal
+// says this release is already held/streamable. Such a release is terminal:
+// callers short-circuit re-probing and provider-side recalculation instead of
+// measuring or queueing it again.
+func (h *PlaybackHandler) virtualReleaseCompleted(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	cached, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known && cached
+}
+
+// virtualReleaseKnownNotCompleted reports whether a wired completion signal
+// positively knows this release is not streamable yet (cold, downloading, or
+// failed). Speculative page-read probes must not open such a release through a
+// mutating provider play endpoint. An unwired signal answers false so existing
+// non-provider callers keep their behavior.
+func (h *PlaybackHandler) virtualReleaseKnownNotCompleted(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	cached, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known && !cached
 }
 
 // virtualSubstituteVerificationRequired reports whether a candidate that would
@@ -8180,6 +8377,14 @@ func (h *PlaybackHandler) virtualCandidateProbeAffordable(ctx context.Context, v
 // This is consulted only where a substitute is about to be committed, never for
 // sibling planning, so a canonical start still pays one probe.
 func (h *PlaybackHandler) virtualSubstituteVerificationRequired(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	// Inside a start request's one-probe budget only the selected release may
+	// be probed. A substitute must never open the provider's mutating play
+	// endpoint and queue another release; it is planned from listed metadata.
+	if ctx != nil {
+		if _, ok := ctx.Value(virtualPlayProbeBudgetKey{}).(*virtualPlayProbeBudget); ok {
+			return false
+		}
+	}
 	if h == nil || h.VirtualReleaseCacheStatus == nil {
 		return true
 	}
@@ -8851,12 +9056,19 @@ func (h *PlaybackHandler) resolveVirtualCandidateSource(
 		return &resolved, nil
 	}
 	selected := sameVirtualReleaseIdentity(file.FilePath, candidate.URI)
-	if !h.virtualCandidateProbeAffordable(ctx, candidate.URI, ownerID, selected) &&
-		!h.virtualSubstituteVerificationRequired(ctx, candidate.URI, ownerID) {
-		// The substitute is not the selected release and the provider reports
-		// it already completed: its bytes are local, so plan it from the
-		// listing. Any other substitute falls through to the probe below; a
-		// dead release must not be committed on a declaration alone.
+	if h.virtualReleaseCompleted(ctx, candidate.URI, ownerID) {
+		// The provider already holds this release; do not re-probe completed
+		// bytes while walking fallbacks.
+		mergeVirtualCandidateTracks(resolved.File, candidate)
+		return &resolved, nil
+	}
+	if !h.virtualCandidateProbeAffordable(ctx, candidate.URI, ownerID, selected) {
+		// A completion signal is wired and this candidate is not the selected
+		// release. Do not open the provider's mutating play URL for a
+		// speculative sibling: serving that URL is what mints an NZB queue item
+		// on AltMount, and one start walking siblings queued a release per hop.
+		// The listing's declared metadata is enough to plan it; the post-commit
+		// probe collects the inventory for the candidate actually chosen.
 		mergeVirtualCandidateTracks(resolved.File, candidate)
 		return &resolved, nil
 	}
@@ -10524,4 +10736,18 @@ func sameRowDifferentCandidate(bound, offered string) bool {
 		return false
 	}
 	return !sameVirtualCandidate(bound, offered)
+}
+
+// completedReleaseProbeSkipSafe reports whether a completed release's row
+// already carries the probed inventory the planner needs, including DV base-layer
+// provenance. An unprobed or partially probed variant gets one cached-stream
+// probe on play; then this returns true and all later starts skip the probe.
+func completedReleaseProbeSkipSafe(row *models.MediaFile) bool {
+	if row == nil || !virtualRowCarriesProbeInventory(row) {
+		return false
+	}
+	if row.IsAudioOnly() {
+		return completeVirtualAudioEvidenceV3(row)
+	}
+	return virtualMergedSupportsValidatedRoute(row)
 }
