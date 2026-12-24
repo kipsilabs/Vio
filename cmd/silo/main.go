@@ -2724,6 +2724,15 @@ func main() {
 			if metadataImageCacheProcessor != nil {
 				itemRefreshExecutor.SetArtworkCacher(metadataImageCacheProcessor)
 			}
+			if itemRepo != nil {
+				itemRefreshExecutor.SetItemStatusReader(itemRepo)
+			}
+			if seriesQueueRepo != nil {
+				itemRefreshExecutor.SetSeriesRootWaker(seriesQueueRepo)
+			}
+			if audiobookEnricher != nil {
+				itemRefreshExecutor.SetAudiobookEnricher(audiobookEnricher)
+			}
 		}
 	}
 
