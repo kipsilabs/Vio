@@ -404,9 +404,10 @@ func (f *fakeWatchVirtualDetail) WatchDetail(_ context.Context, _ int, _ string,
 // Native clients open an episode through getWatchState without declaring a
 // file_id, so the selected-file hook warms nothing. The watch read must warm
 // the virtual rows it lists, with the same cap and memo as the catalog leaf
-// read: unprobed rows get the probe and the warm-up, probed rows only the
-// warm-up, local and failed rows are skipped, and a repeat read schedules
-// nothing again.
+// read. A bare/default read only warms the listing (it must not open the
+// provider's play URL and queue a release); probes are for an explicit
+// non-default selection. Local and failed rows are skipped, and a repeat read
+// schedules nothing again.
 func TestWatchDetailWarmsVirtualVersions(t *testing.T) {
 	probedAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	watch := &fakeWatchVirtualDetail{detail: catalogpkg.WatchDetail{
@@ -430,8 +431,8 @@ func TestWatchDetailWarmsVirtualVersions(t *testing.T) {
 			t.Fatal(rec.Body.String())
 		}
 	}
-	if want := []int{1}; !reflect.DeepEqual(warm.probes, want) {
-		t.Fatalf("probes = %v, want %v (two-version cap, then deduped)", warm.probes, want)
+	if len(warm.probes) != 0 {
+		t.Fatalf("probes = %v, want none for a bare watch read (page open must not queue a release)", warm.probes)
 	}
 	if want := []int{1, 2}; !reflect.DeepEqual(warm.warms, want) {
 		t.Fatalf("warms = %v, want %v (two-version cap, then deduped)", warm.warms, want)

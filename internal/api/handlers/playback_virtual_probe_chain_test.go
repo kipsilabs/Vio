@@ -210,6 +210,26 @@ func TestScheduleDefaultFileProbeProbesTheDefaultRowsOwnBytes(t *testing.T) {
 	}
 }
 
+// A default/discovery page read must not open a cold release through the
+// provider's mutating play endpoint when the completion signal knows the
+// release is not streamable yet. Opening it queues the release before the user
+// has pressed Play.
+func TestScheduleDefaultFileProbeSkipsColdReleaseWithCompletionSignal(t *testing.T) {
+	row := probeChainRow(303, "virtual://movie/probe-chain?result=cold", nil)
+	h, target, prober := probeChainHandler(row)
+	target.releaseRow()
+	h.VirtualReleaseCacheStatus = func(context.Context, string, int) (bool, bool) { return false, true }
+
+	h.ScheduleDefaultFileProbe(probeChainTestContent, probeChainSourceRow(), probeChainStreams(row), catalog.AccessFilter{})
+	h.probeChainWG.Wait()
+	if prober.count() != 0 {
+		t.Fatalf("cold speculative probe calls = %d, want 0", prober.count())
+	}
+	if target.callCount() != 1 {
+		t.Fatalf("target reads = %d, want 1", target.callCount())
+	}
+}
+
 func TestNewVirtualDefaultProbeTargetUsesSelectedFile(t *testing.T) {
 	defaultRow := probeChainRow(700, "virtual://movie/probe-chain?result=default", nil)
 	selectedRow := probeChainRow(701, "virtual://movie/probe-chain?result=selected", nil)
@@ -1482,6 +1502,9 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		Type:      itemTypeEpisode,
 		Versions: []catalog.FileVersion{
 			{FileID: 21, FilePath: "/media/local/episode.mkv"},
+			// 23 is the default (first playable virtual row); 22 is an explicit
+			// alternative selection.
+			{FileID: 23, FilePath: "virtual://series/show/s01e01?result=default"},
 			{FileID: 22, FilePath: "virtual://series/show/s01e01?result=lupins03e01hdr2160pwebh265edith"},
 		},
 	}
@@ -1495,8 +1518,18 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		t.Fatalf("bare read scheduled %d warm-ups, want none", len(got))
 	}
 
-	// An explicit selection of the virtual row schedules exactly that row's
-	// probe and its warm-up.
+	// A detail read that names the default row is still a page open: it warms
+	// the listing but must not open the provider's play URL and queue a release.
+	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 23})
+	if got := prober.snapshot(); len(got) != 0 {
+		t.Fatalf("default-row page read scheduled %d probes, want none", len(got))
+	}
+	if got := prober.warmSnapshot(); len(got) != 1 {
+		t.Fatalf("default-row page read scheduled %d warm-ups, want 1", len(got))
+	}
+
+	// An explicit selection of a non-default virtual row schedules exactly that
+	// row's probe and its warm-up.
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 22})
 	got := prober.snapshot()
 	if len(got) != 1 {
@@ -1506,11 +1539,8 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 		t.Fatalf("scheduled probe = %+v, want content %q file 22 with its selection", got[0], detail.ContentID)
 	}
 	warm := prober.warmSnapshot()
-	if len(warm) != 1 {
-		t.Fatalf("explicit selection scheduled %d warm-ups, want 1", len(warm))
-	}
-	if warm[0].contentID != detail.ContentID || warm[0].fileID != 22 || warm[0].filter.SelectedFileID != 22 {
-		t.Fatalf("scheduled warm-up = %+v, want content %q file 22 with its selection", warm[0], detail.ContentID)
+	if len(warm) != 2 {
+		t.Fatalf("explicit selection scheduled %d warm-ups, want 2", len(warm))
 	}
 
 	// Selecting a local row has no provider bytes to enumerate or fetch.
@@ -1518,8 +1548,8 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 	if got := prober.snapshot(); len(got) != 1 {
 		t.Fatalf("local selection scheduled %d probes, want none", len(got)-1)
 	}
-	if got := prober.warmSnapshot(); len(got) != 1 {
-		t.Fatalf("local selection scheduled %d warm-ups, want none", len(got)-1)
+	if got := prober.warmSnapshot(); len(got) != 2 {
+		t.Fatalf("local selection scheduled %d warm-ups, want none", len(got)-2)
 	}
 
 	// A selected row with fresh inventory needs no probe, but still warms: the
@@ -1528,14 +1558,14 @@ func TestWatchDetailSelectionSchedulesProbeOnlyForUnprobedVirtualRow(t *testing.
 	// the shape the selection gate re-probes (see
 	// TestScheduleSelectedVirtualProbeRepairsAStampedEmptyRow).
 	probedAt := time.Now()
-	detail.Versions[1].ProbedAt = &probedAt
-	detail.Versions[1].AudioTracks = []models.AudioTrack{{Index: 1, Codec: "ac3", Channels: 6}}
+	detail.Versions[2].ProbedAt = &probedAt
+	detail.Versions[2].AudioTracks = []models.AudioTrack{{Index: 1, Codec: "ac3", Channels: 6}}
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, catalog.AccessFilter{SelectedFileID: 22})
 	if got := prober.snapshot(); len(got) != 1 {
 		t.Fatalf("fresh selection scheduled %d probes, want none", len(got)-1)
 	}
-	if got := prober.warmSnapshot(); len(got) != 2 {
-		t.Fatalf("fresh selection scheduled %d warm-ups, want a second one", len(got))
+	if got := prober.warmSnapshot(); len(got) != 3 {
+		t.Fatalf("fresh selection scheduled %d warm-ups, want a third one", len(got))
 	}
 }
 
@@ -1651,11 +1681,11 @@ func TestSelectionProbeIgnoresTheFailureDamper(t *testing.T) {
 	}
 }
 
-// TestSelectionProbeRetriesOnceAndReportsItsReason pins the retry inside the
-// selection's own bound and the reason it leaves behind: one provider failure earns
-// a second attempt, and the final state names the cause instead of a generic
-// "unavailable".
-func TestSelectionProbeRetriesOnceAndReportsItsReason(t *testing.T) {
+// TestSelectionProbeDoesNotRetryAndReportsItsReason pins the one-attempt
+// selection probe and the reason it leaves behind: every attempt opens the
+// provider's mutating play endpoint, so a failed probe reports its cause instead
+// of re-opening the URL and letting the provider fall back to another release.
+func TestSelectionProbeDoesNotRetryAndReportsItsReason(t *testing.T) {
 	prevDelay := virtualSelectionProbeRetryDelay
 	virtualSelectionProbeRetryDelay = time.Millisecond
 	t.Cleanup(func() { virtualSelectionProbeRetryDelay = prevDelay })
@@ -1690,8 +1720,8 @@ func TestSelectionProbeRetriesOnceAndReportsItsReason(t *testing.T) {
 	mu.Lock()
 	attempts := calls
 	mu.Unlock()
-	if attempts != virtualSelectionProbeAttempts {
-		t.Fatalf("attempts = %d, want %d inside the selection bound", attempts, virtualSelectionProbeAttempts)
+	if attempts != 1 || virtualSelectionProbeAttempts != 1 {
+		t.Fatalf("attempts = %d (const %d), want exactly 1; a selection probe must not retry a mutating play URL", attempts, virtualSelectionProbeAttempts)
 	}
 	if reason := virtualProbeFailures.reason(key); !strings.Contains(reason, "exit status 1") {
 		t.Fatalf("recorded failure reason = %q, want the provider's own error", reason)

@@ -399,14 +399,13 @@ func (reg *Registry) warmWatchDetailVirtualVersions(ctx context.Context, detail 
 // it never writes a failure verdict, never stamps failed_at, and never fails
 // the detail request.
 //
-// Only the one version the read will actually play is probed: the viewer's
-// selection when the read names one, otherwise the default row (see
-// handlers.VirtualDetailProbeFileID). Every other listed version is still
-// being evaluated, so it stays on the listing's declared metadata; probing
-// each one opened the provider's mutating play endpoint once per version for
-// rows the page never played. Discovery already probes the same target row,
-// and the production prober's single-flight cache makes those two schedules
-// one provider call.
+// Only an explicit viewer selection of a non-default row is probed. A
+// default/bare detail read only warms the listing cache: it never schedules a
+// probe, because probing opens the provider's mutating play endpoint and
+// queues the release. Opening a detail page is not a Play, even when the client
+// names the default row; the first Play probes the release the viewer actually
+// chose. Every other listed version stays on declared metadata until selected
+// or played.
 func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemType string, versions []catalogpkg.FileVersion, filter catalogpkg.AccessFilter) {
 	if reg == nil || reg.deps.VirtualSelectionWarm == nil {
 		return
@@ -415,6 +414,14 @@ func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemTyp
 		return
 	}
 	scheduler := reg.deps.VirtualSelectionWarm
+	// A detail read may name the default file id explicitly (the web client
+	// sends the row it resolved as ?file_id=). That is still a page open, not a
+	// Play: only a selection of a non-default row is a viewer asking for a
+	// specific version, and only that selection earns a probe. Probing the
+	// default on page open queued one release before Play, and Play then queued
+	// its chosen release too.
+	defaultProbeID := handlers.VirtualDetailProbeFileID(versions, 0)
+	explicitSelection := filter.SelectedFileID > 0 && filter.SelectedFileID != defaultProbeID
 	probeFileID := handlers.VirtualDetailProbeFileID(versions, filter.SelectedFileID)
 	targetInWarmWindow := false
 	warmed := 0
@@ -435,7 +442,7 @@ func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemTyp
 		// The probe memo is separate from the warm memo: a row that an earlier
 		// read only warmed as a sibling is still owed its inventory probe when
 		// the viewer selects it inside the same window.
-		if version.FileID == probeFileID {
+		if explicitSelection && version.FileID == probeFileID {
 			targetInWarmWindow = true
 			if version.ProbedAt == nil && reg.rememberDetailVirtualProbe(contentID, version.FileID) {
 				scheduler.ScheduleSelectedFileProbe(contentID, version.FileID, filter)
@@ -450,7 +457,7 @@ func (reg *Registry) warmVirtualVersions(ctx context.Context, contentID, itemTyp
 	// A selection can point at a row beyond the listing-warm cap. The probe is
 	// still owed to the row the viewer will play, but the other rows stay on
 	// declared metadata and are not warmed a third time.
-	if !targetInWarmWindow && probeFileID > 0 {
+	if explicitSelection && !targetInWarmWindow && probeFileID > 0 {
 		for _, version := range versions {
 			if version.FileID != probeFileID || version.ProbedAt != nil {
 				continue

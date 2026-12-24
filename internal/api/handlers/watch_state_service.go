@@ -84,19 +84,22 @@ func (h *ItemsHandler) scheduleSelectedVirtualProbe(contentID, itemType string, 
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(version.FilePath)), virtualPlaybackPrefix) {
 			return
 		}
-		// Only an unstamped row still needs the inventory probe; a probed row
-		// skips it but still warms, because the probe says nothing about whether
-		// the provider's copy is fetched. Scheduling the probe first lets a live
-		// chain for an unprobed row cover the warm-up (it opens the same URL and
-		// starts the same fetch), while a refused probe leaves the warm-up to
-		// start the fetch on its own.
+		// Only an unstamped, non-default row still needs the inventory probe; a
+		// probed row skips it but still warms, because the probe says nothing
+		// about whether the provider's copy is fetched. Probing the default
+		// row is skipped: the client sends ?file_id= for the row it resolved
+		// when opening the detail page, and opening a page must not open the
+		// provider's play URL and queue a release before the viewer presses
+		// Play. The Play path probes the release the viewer actually chose.
 		//
 		// A stamp is not an inventory: an evidence write that landed no tracks
 		// (or whose tracks were invalidated afterwards) leaves a row stamped and
 		// empty, and that row is exactly the one whose menu stays blank forever.
 		// The probe chain already calls this "stamp_without_inventory" and
 		// re-probes it, but this gate kept a selection from ever reaching it.
-		if version.ProbedAt == nil || !versionCarriesProbeInventory(*version) {
+		defaultProbeID := VirtualDetailProbeFileID(versions, 0)
+		isDefaultRow := version.FileID == defaultProbeID
+		if !isDefaultRow && (version.ProbedAt == nil || !versionCarriesProbeInventory(*version)) {
 			h.virtualSelectionProber.ScheduleSelectedFileProbe(contentID, version.FileID, filter)
 		}
 		h.virtualSelectionProber.ScheduleSelectedFileWarm(contentID, version.FileID, filter)

@@ -2773,10 +2773,16 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 		} else {
 			resolved, resolveErr = h.resolveVirtualStartWithVersionFallback(walkSourceReq, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps))
 			if resolveErr != nil && errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+				pendingRelease := ""
+				var pendingErr *virtualPendingReleaseError
+				if errors.As(resolveErr, &pendingErr) {
+					pendingRelease = pendingErr.releaseName
+				}
 				slog.InfoContext(r.Context(), "virtual start holding for AltMount import",
-					"component", "api", "file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath)
+					"component", "api", "file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath,
+					"release", pendingRelease)
 				resolved, resolveErr = h.waitVirtualStartPendingImport(
-					startPhaseCtx, r, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps),
+					startPhaseCtx, r, requestedFile, profileID, req, allowFailedCandidate, intOrZeroHandlerV3(req.BandwidthCapKbps), pendingRelease,
 				)
 			}
 		}
@@ -2814,6 +2820,21 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 					"phase_budget_ms", virtualStartPhaseBudget.Milliseconds(),
 					"error", resolveErr)
 				return playback.DecisionResponseV3{}, startBudgetExhaustedOperationErrorV3()
+			}
+			if errors.Is(resolveErr, virtuallibrary.ErrProviderPending) {
+				// The release is still importing after the bounded hold. A
+				// terminal 201 would tell the client this play can never start
+				// while the provider is still making progress; answer the
+				// transient dependency failure instead so the client can retry
+				// once the import lands, without the server re-opening the
+				// provider's play URL and queueing another release.
+				slog.InfoContext(persistCtx, "virtual playback start answering the pending import as retryable",
+					"component", "api", "signal", "provider_pending_hold_lapsed",
+					"file_id", requestedFile.ID, "candidate_uri", requestedFile.FilePath)
+				return playback.DecisionResponseV3{}, retryableStartOperationErrorV3(&transportErrorV3{
+					cause:   virtuallibrary.ErrProviderPending,
+					message: "The release is still being fetched by the provider; retry shortly",
+				})
 			}
 			// A confirmed-dead pinned release is indicted here so a retry does
 			// not re-resolve it; an empty provider listing is not a verdict and
@@ -3550,11 +3571,15 @@ func runVirtualVersionFallbackCandidatesV3(
 const virtualStartPendingRetryReserve = 5 * time.Second
 
 // waitVirtualStartPendingImport holds a fresh start whose selected release is
-// already importing in AltMount. It refreshes the native queue/health snapshot
-// and retries the resolve on the start-path cadence until the release leaves
-// the pending state (completed or failed) or the bounded hold lapses. AltMount
-// completes a good NZB in a few seconds, so walking away on the first probe
-// timeout turns one play into a version walk and a fresh enqueue each time.
+// already importing in AltMount. The provider play request that queued the
+// release is the one queue side effect this Play is allowed; while the import
+// is pending it only polls the provider's queue/health snapshot and re-resolves
+// once the release leaves the pending state. Re-resolving every pause re-ran the
+// probe and opened the provider play URL again: each failed attempt let
+// AltMount fall back to the next release and queue another variant, turning one
+// Play of a bad release into a cascade of queue entries. AltMount completes a
+// good NZB in a few seconds, so the hold still lets a good release connect
+// instead of walking away from its import.
 func (h *PlaybackHandler) waitVirtualStartPendingImport(
 	ctx context.Context,
 	r *http.Request,
@@ -3563,6 +3588,7 @@ func (h *PlaybackHandler) waitVirtualStartPendingImport(
 	req playback.StartRequestV3,
 	allowFailedCandidate bool,
 	bandwidthCapKbps int,
+	pendingRelease string,
 ) (resolvedVirtualPlaybackSource, error) {
 	deadline := time.Now().Add(virtualPendingHoldCap)
 	if ctxDeadline, ok := ctx.Deadline(); ok {
@@ -3570,12 +3596,47 @@ func (h *PlaybackHandler) waitVirtualStartPendingImport(
 			deadline = maxDeadline
 		}
 	}
+	names := virtualPendingReleaseNames(file, pendingRelease)
+	pollOnly := h.VirtualReleaseDownloading != nil && len(names) > 0
+	sawPending := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		wait := min(virtualPendingLoopPause, time.Until(deadline))
 		if wait <= 0 || !sleepWithContext(ctx, wait) {
 			break
 		}
 		_ = h.refreshVirtualNativeStatusNow(ctx)
+		if pollOnly {
+			downloading, known := h.virtualReleasesDownloading(names)
+			if known && downloading {
+				sawPending = true
+				continue
+			}
+			if failed, failedName := h.virtualPendingReleaseFailed(names); failed {
+				// The release we queued failed to import. Resolving or probing
+				// again would re-open the provider's play URL, and AltMount
+				// would fall back to the next release and queue another
+				// variant for this one Play. Report the confirmed-dead release
+				// instead; the viewer can choose another version.
+				return resolvedVirtualPlaybackSource{}, fmt.Errorf("no usable stream: release %s failed to import", failedName)
+			}
+			// Only the release we queued leaving its pending slot warrants the
+			// one final resolve. While the provider snapshot does not name it yet
+			// keep polling instead of re-opening the play URL speculatively.
+			if !sawPending {
+				if !known {
+					continue
+				}
+				if !h.virtualPendingReleaseSettled(ctx, file, names) {
+					continue
+				}
+			}
+			reqCtx := withVirtualSessionBindingV3(ctx, false)
+			return h.resolveVirtualStartWithVersionFallback(
+				r.WithContext(reqCtx), file, profileID, req, allowFailedCandidate, bandwidthCapKbps,
+			)
+		}
+		// Without a provider pending signal we cannot poll status; preserve the
+		// old retry behavior for callers whose deployment does not wire one.
 		reqCtx := withVirtualSessionBindingV3(ctx, false)
 		resolved, resolveErr := h.resolveVirtualStartWithVersionFallback(
 			r.WithContext(reqCtx), file, profileID, req, allowFailedCandidate, bandwidthCapKbps,
@@ -3587,6 +3648,79 @@ func (h *PlaybackHandler) waitVirtualStartPendingImport(
 	slog.InfoContext(ctx, "virtual release did not finish importing inside the start hold",
 		"component", "api", "file_id", file.ID, "candidate_uri", file.FilePath)
 	return resolvedVirtualPlaybackSource{}, virtuallibrary.ErrProviderPending
+}
+
+func virtualPendingReleaseNames(file *models.MediaFile, extra ...string) []string {
+	names := make([]string, 0, len(extra)+1)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		for _, existing := range names {
+			if existing == name {
+				return
+			}
+		}
+		names = append(names, name)
+	}
+	for _, name := range extra {
+		add(name)
+	}
+	if file != nil {
+		add(file.ProviderReleaseName)
+	}
+	return names
+}
+
+func (h *PlaybackHandler) virtualReleasesDownloading(names []string) (downloading bool, known bool) {
+	if h == nil || h.VirtualReleaseDownloading == nil {
+		return false, false
+	}
+	for _, name := range names {
+		pending, ok := h.VirtualReleaseDownloading(name)
+		if ok && pending {
+			return true, true
+		}
+		if ok {
+			known = true
+		}
+	}
+	return false, known
+}
+
+func (h *PlaybackHandler) virtualPendingReleaseFailed(names []string) (bool, string) {
+	if h == nil || h.VirtualReleaseFailed == nil {
+		return false, ""
+	}
+	for _, name := range names {
+		if failed, ok := h.VirtualReleaseFailed(name); ok && failed {
+			return true, name
+		}
+	}
+	return false, ""
+}
+
+func (h *PlaybackHandler) virtualPendingReleaseSettled(ctx context.Context, file *models.MediaFile, names []string) bool {
+	if h == nil {
+		return false
+	}
+	if failed, _ := h.virtualPendingReleaseFailed(names); failed {
+		return true
+	}
+	if file != nil {
+		if cached, known := h.virtualReleaseStatus(ctx, file.FilePath, file.VirtualOwnerInstallationID); known && cached {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *PlaybackHandler) virtualReleaseStatus(ctx context.Context, virtualURI string, ownerInstallationID int) (cached bool, known bool) {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false, false
+	}
+	return h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
 }
 
 // resolveVirtualStartWithVersionFallback resolves the virtual source for a

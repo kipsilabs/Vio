@@ -2902,6 +2902,30 @@ func (h *PlaybackHandler) refreshVirtualNativeStatusNow(ctx context.Context) boo
 	return err == nil
 }
 
+// virtualPendingReleaseError carries the release name whose provider import is
+// still pending so the start hold can poll that release's status instead of
+// re-resolving (and re-opening the provider play URL) on every pause.
+type virtualPendingReleaseError struct {
+	releaseName string
+}
+
+func (e *virtualPendingReleaseError) Error() string {
+	return virtuallibrary.ErrProviderPending.Error()
+}
+
+func (e *virtualPendingReleaseError) Unwrap() error {
+	return virtuallibrary.ErrProviderPending
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 // virtualStartImportPending reports whether the candidate's release is in
 // AltMount's queue (pending/processing) after a probe could not read its
 // bytes. AltMount completes a good queue item in a few seconds; the start path
@@ -4349,7 +4373,7 @@ func (h *PlaybackHandler) resolveVirtualPlaybackSource(r *http.Request, file *mo
 			if !errors.Is(probeErr, scanner.ErrVirtualProbePartial) && h.virtualStartImportPending(attemptCtx, file, cand) {
 				slog.InfoContext(r.Context(), "virtual release is still importing in AltMount; holding the start",
 					"component", "api", "file_id", file.ID, "candidate_uri", cand.URI, "error", probeErr)
-				return nil, virtuallibrary.ErrProviderPending
+				return nil, &virtualPendingReleaseError{releaseName: firstNonEmptyString(cand.ProviderReleaseName, file.ProviderReleaseName)}
 			}
 			if errors.Is(probeErr, scanner.ErrVirtualProbePartial) {
 				// The enumeration is incomplete, not the candidate invalid: the
@@ -8285,6 +8309,19 @@ func (h *PlaybackHandler) virtualReleaseCompleted(ctx context.Context, virtualUR
 	}
 	cached, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
 	return known && cached
+}
+
+// virtualReleaseKnownNotCompleted reports whether a wired completion signal
+// positively knows this release is not streamable yet (cold, downloading, or
+// failed). Speculative page-read probes must not open such a release through a
+// mutating provider play endpoint. An unwired signal answers false so existing
+// non-provider callers keep their behavior.
+func (h *PlaybackHandler) virtualReleaseKnownNotCompleted(ctx context.Context, virtualURI string, ownerInstallationID int) bool {
+	if h == nil || h.VirtualReleaseCacheStatus == nil {
+		return false
+	}
+	cached, known := h.VirtualReleaseCacheStatus(ctx, virtualURI, ownerInstallationID)
+	return known && !cached
 }
 
 // virtualSubstituteVerificationRequired reports whether a candidate that would

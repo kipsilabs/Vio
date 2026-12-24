@@ -134,7 +134,8 @@ func TestScheduleSelectedVirtualProbeRepairsAStampedEmptyRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := &selectionWarmRecorder{}
 			h := &ItemsHandler{virtualSelectionProber: recorder}
-			h.scheduleSelectedVirtualProbe("movie:tt0113277", itemTypeMovie, []catalog.FileVersion{tc.version},
+			defaultRow := catalog.FileVersion{FileID: 99, FilePath: "virtual://movie/tt0113277?result=default"}
+			h.scheduleSelectedVirtualProbe("movie:tt0113277", itemTypeMovie, []catalog.FileVersion{defaultRow, tc.version},
 				catalog.AccessFilter{SelectedFileID: tc.version.FileID})
 			if got := len(recorder.probes) == 1; got != tc.wantProbe {
 				t.Fatalf("probe scheduled = %v, want %v (probes %v)", got, tc.wantProbe, recorder.probes)
