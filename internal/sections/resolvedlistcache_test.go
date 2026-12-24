@@ -825,7 +825,7 @@ func TestScanWithoutRedisRefreshesRecentlyAdded(t *testing.T) {
 	read := func(loader resolvedListLoader) {
 		t.Helper()
 		key := resolvedListCacheKey(ResolvedSection{SectionType: SectionRecentlyAdded, ItemLimit: 20}, nil, []int{1}, catalog.AccessFilter{})
-		items, _, err := getOrRefresh(t.Context(), key, time.Now(), 0, resolvedListMaxStale, loader)
+		items, _, err := getOrRefresh(t.Context(), key, time.Now(), loader)
 		if err != nil || !slices.Equal(itemIDs(items), []string{"old"}) {
 			t.Fatalf("read = %v, %v; want [old]", itemIDs(items), err)
 		}
