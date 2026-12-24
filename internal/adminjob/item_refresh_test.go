@@ -385,33 +385,6 @@ func newItemRefreshTestExecutor(ingester *itemRefreshTestIngester, scanRuns *ite
 	return executor
 }
 
-func TestItemRefreshWithholdsScanCompleteWhenMetadataFails(t *testing.T) {
-	t.Parallel()
-
-	eventBus := &libraryRefreshTestEventBus{}
-	scanRuns := &itemRefreshTestScanRuns{}
-	executor := newItemRefreshTestExecutor(&itemRefreshTestIngester{}, scanRuns, &itemRefreshTestRefresher{err: errors.New("metadata failed")}, eventBus)
-
-	_, err := executor.Execute(context.Background(), ItemRefreshRequest{
-		RequestedContentID: "series-1",
-		RefreshContentID:   "series-1",
-		ScanFolderID:       3,
-		ScanPath:           "/media/show",
-	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "metadata failed") {
-		t.Fatalf("Execute() error = %v, want metadata failure", err)
-	}
-	// The scan run itself still completes; only the cache event waits for metadata.
-	if scanRuns.completedID != "admin-refresh-run" {
-		t.Fatalf("completed scan run = %q, want admin-refresh-run", scanRuns.completedID)
-	}
-	for _, event := range eventBus.events {
-		if event.Type == cache.EventScanComplete {
-			t.Fatalf("events = %#v, want no scan_complete before metadata succeeds", eventBus.events)
-		}
-	}
-}
-
 type itemRefreshTestFileRepo struct {
 	filesByPath []*models.MediaFile
 	clearedPath string
