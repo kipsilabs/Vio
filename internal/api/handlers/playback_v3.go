@@ -12033,6 +12033,13 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 		durableInventory := replanDurableInventoryV3(record)
 		remapCarry := h.replanRemapSourceV3(r.Context(), currentEffectiveFile, session, durableInventory)
 		remapSource := remapCarry.file
+		if trackChange {
+			// A subtitle pick made from the plan's menu immediately after a
+			// sibling-owner rotation can reach a row whose evidence write is
+			// still in flight. Validate the pick against the predecessor
+			// plan's captured inventory when the live row has not received it.
+			effectiveFile = repairVirtualReplanSubtitleFileV3(effectiveFile, remapSource, start)
+		}
 		// A track_change replaces the seeded selection with the viewer's choice
 		// from the current menu, so its ordinals already address the live
 		// inventory. Every other replan carries the plan-time ordinal and relies
