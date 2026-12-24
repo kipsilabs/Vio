@@ -480,6 +480,8 @@ func (p *unlistedTVDB) Search(context.Context, metadata.SearchQuery) ([]metadata
 // off. A Complete Refresh clears the match and must return the folder to
 // Unmatched Items instead of leaving its files unlinked until the back-off
 // ends, also when a worker holds the root meanwhile.
+//
+//nolint:funlen // upstream contract test keeps its full refresh sequence in one flow.
 func TestCompleteRefreshKeepsHandMatchedFolderVisibleDB(t *testing.T) {
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
