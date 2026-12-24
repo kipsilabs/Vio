@@ -9,7 +9,7 @@ func TestAttachPreparationsPostgres(t *testing.T) {
 	repo := statusEventTestRepo(t)
 	if _, err := repo.pool.Exec(t.Context(), `CREATE TABLE download_artifacts(
  id text PRIMARY KEY, status text NOT NULL, created_at timestamptz NOT NULL, completed_at timestamptz, next_retry_at timestamptz,
- lease_expires_at timestamptz,
+ lease_expires_at timestamptz, attempts integer NOT NULL DEFAULT 0, max_attempts integer NOT NULL DEFAULT 3,
  progress_encoded_seconds double precision, progress_duration_seconds double precision, progress_speed double precision,
  progress_updated_at timestamptz, progress_unavailable boolean NOT NULL DEFAULT false, paused_at timestamptz)`); err != nil {
 		t.Fatal(err)
