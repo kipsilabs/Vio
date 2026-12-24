@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPublishedSubtitleTracks,
+  resolveVersionSubtitleTracks,
   subtitleLanguageBase,
   type SubtitleInventoryTrackInput,
 } from "./subtitleInventory";
@@ -215,5 +216,54 @@ describe("buildPublishedSubtitleTracks round-trip against the server", () => {
     ]);
     expect(published).toHaveLength(2);
     expect(published.map((track) => track.index)).toEqual([0, 1]);
+  });
+});
+
+describe("resolveVersionSubtitleTracks", () => {
+  const fallback = [
+    {
+      index: 0,
+      media_file_id: 3050654,
+      language: "eng",
+      codec: "subrip",
+      label: "English",
+      source: "embedded" as const,
+      url: "",
+    },
+  ];
+
+  it("does not borrow another version's subtitles when the effective virtual row is missing", () => {
+    // The effective row created during playback is not in the watch-detail
+    // version list yet; the flat prop names versions[0], a different release.
+    expect(
+      resolveVersionSubtitleTracks(undefined, "virtual://series/tt/1/1?result=eff", fallback),
+    ).toEqual([]);
+  });
+
+  it("honors an empty effective row while the session names a concrete virtual source", () => {
+    expect(
+      resolveVersionSubtitleTracks(
+        { subtitle_tracks: [] },
+        "virtual://series/tt/1/1?result=eff",
+        fallback,
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps the legacy flat fallback when no concrete virtual source is known", () => {
+    expect(resolveVersionSubtitleTracks(undefined, null, fallback)).toBe(fallback);
+    expect(resolveVersionSubtitleTracks({ subtitle_tracks: undefined }, undefined, fallback)).toBe(
+      fallback,
+    );
+  });
+
+  it("publishes the resolved row's own tracks", () => {
+    const tracks = resolveVersionSubtitleTracks(
+      { subtitle_tracks: [{ index: 2, language: "eng", codec: "subrip", title: "English" }] },
+      "virtual://series/tt/1/1?result=eff",
+      fallback,
+    );
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]?.index).toBe(0);
   });
 });

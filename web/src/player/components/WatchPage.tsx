@@ -20,7 +20,10 @@ import {
 } from "../utils/playableSubtitles";
 import { isOverlayInventoryProvisional } from "../utils/inventoryProvenance";
 import { patchVersionMarkers, resolveActiveVersionMarkers } from "../utils/watchPageMarkers";
-import { buildPublishedSubtitleTracks } from "../utils/subtitleInventory";
+import {
+  buildPublishedSubtitleTracks,
+  resolveVersionSubtitleTracks,
+} from "../utils/subtitleInventory";
 import {
   buildSubtitleChoiceRequests,
   sendSubtitleChoiceRequest,
@@ -544,17 +547,15 @@ function WatchPagePlayer({
     audioTracks.length,
   );
 
-  const versionSubtitles = useMemo(() => {
-    if (activeVersion?.subtitle_tracks !== undefined) {
-      if (activeVersion.subtitle_tracks.length === 0) {
-        return [];
-      }
+  const versionSubtitles = useMemo(
+    () =>
       // Shared ordinal derivation; see subtitleInventory.ts. Keeps this
-      // fallback's indexes aligned with the plan's published inventory.
-      return buildPublishedSubtitleTracks(activeVersion.subtitle_tracks);
-    }
-    return subtitles;
-  }, [activeVersion, subtitles]);
+      // fallback's indexes aligned with the plan's published inventory. When
+      // the session names a concrete effective virtual source, never borrow the
+      // flat prop's list from another version row.
+      resolveVersionSubtitleTracks(activeVersion, session.effectiveVirtualUri, subtitles),
+    [activeVersion, session.effectiveVirtualUri, subtitles],
+  );
 
   // Merge point for the two gated fallbacks above: the audio menu's
   // `audioTracks` and the subtitle menu's `versionSubtitles`. Both read catalog
@@ -1093,9 +1094,11 @@ function WatchPagePlayer({
               : isVirtualActiveFile
                 ? currentRowSubtitleTracks.length > 0
                   ? currentRowSubtitleTracks
-                  : (detail.versions.find(
-                      (candidate) => (candidate.subtitle_tracks?.length ?? 0) > 0,
-                    )?.subtitle_tracks ?? [])
+                  : effectiveVirtualUri
+                    ? []
+                    : (detail.versions.find(
+                        (candidate) => (candidate.subtitle_tracks?.length ?? 0) > 0,
+                      )?.subtitle_tracks ?? [])
                 : resolvedSubtitleTracks;
           const subtitleMenuIncomplete =
             !hasSelectableSessionSubtitles(current.subtitleUrls) ||
