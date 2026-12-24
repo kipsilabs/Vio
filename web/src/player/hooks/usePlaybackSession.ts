@@ -1330,7 +1330,8 @@ function planRejectsSubtitleSelection(plan: PlanV3): boolean {
 function planSubtitleInventoryUnavailable(plan: PlanV3): boolean {
   return (
     plan.claims?.subtitles?.reason === SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 ||
-    plan.tracks_pending === true
+    plan.tracks_pending === true ||
+    isInventoryProvisional(plan.inventory_status, plan.inventory_provenance, plan.tracks_pending)
   );
 }
 
@@ -3608,6 +3609,21 @@ export function usePlaybackSession(
       void issueReplanRef.current(options);
       return;
     }
+    const currentState = stateRef.current;
+    if (currentState.inventoryFailed) {
+      pendingTrackPicksRef.current = pendingTrackPicksRef.current.slice(1);
+      surfaceTrackPickFailure(pick);
+      return;
+    }
+    // A deferred inventory is terminal only when its push or poll lands. Keep
+    // the pick held until then instead of spending the one no-op refresh (which
+    // cannot establish an inventory the probe still owes) or surfacing a
+    // rejection while the probe is outstanding.
+    const deferredInventoryPending =
+      currentState.inventoryPending ||
+      (currentState.subtitleInventoryProvisional &&
+        (plan.tracks_pending === true || plan.inventory_provenance === "pending"));
+    if (deferredInventoryPending) return;
     const menuIdentity = menuIdentityRef.current;
     const sourceMoved =
       menuIdentity.fileId !== plan.effective_media_file_id ||
@@ -3619,8 +3635,8 @@ export function usePlaybackSession(
     const provisionalInventory =
       plan.tracks_pending === true ||
       isInventoryProvisional(plan.inventory_status, plan.inventory_provenance) ||
-      stateRef.current.audioInventoryProvisional ||
-      stateRef.current.subtitleInventoryProvisional;
+      currentState.audioInventoryProvisional ||
+      currentState.subtitleInventoryProvisional;
     if (!pick.refreshAttempted && (sourceMoved || provisionalInventory)) {
       // The menu followed a rotated source (or a probe the plan has not
       // refreshed yet). One no-op replan re-reads it; a pick that still has no
@@ -3640,12 +3656,19 @@ export function usePlaybackSession(
   }, [surfaceTrackPickFailure]);
   flushPendingTrackPicksRef.current = flushPendingTrackPicks;
 
-  // A replacement plan is the point at which a held pick can be resolved
-  // against the inventory that won. Run after React commits the new plan so
-  // the refs and rendered menu agree.
+  // A replacement plan or a terminal inventory push is the point at which a
+  // held pick can be resolved against the inventory that won. Run after React
+  // commits so the refs and rendered menu agree.
   useEffect(() => {
     flushPendingTrackPicksRef.current();
-  }, [state.planRevision, state.replanning, state.replacing]);
+  }, [
+    state.planRevision,
+    state.replanning,
+    state.replacing,
+    state.inventoryPending,
+    state.inventoryFailed,
+    state.subtitleInventoryProvisional,
+  ]);
 
   useEffect(() => {
     if (!capabilitiesSettled) return;
@@ -4743,10 +4766,18 @@ export function usePlaybackSession(
         verified ||
         inventory.length > plan.subtitle.inventory.length ||
         stateRef.current.subtitleInventoryProvisional;
+      const terminalInventory = inventoryStatus === "verified" || inventoryStatus === "failed";
       const nextPlan: PlanV3 = {
         ...plan,
         effective_media_file_id: effectiveFileId,
         effective_virtual_uri: effectiveVirtualUri,
+        ...(terminalInventory
+          ? {
+              tracks_pending: false,
+              inventory_status: inventoryStatus,
+              inventory_provenance: inventoryStatus,
+            }
+          : {}),
         subtitle: { ...plan.subtitle, inventory },
       };
       if (replace) planRef.current = nextPlan;

@@ -10639,6 +10639,41 @@ func (h *PlaybackHandler) syncSessionsAfterReplanDetached(ctx context.Context) {
 	h.syncSessionsNow(syncCtx, "v3_replan")
 }
 
+// stampReplanDeferredInventoryPendingV3 keeps the deferred track-inventory
+// signal on a replan's plan while the session's post-commit probe is still
+// outstanding for the plan's effective row. A replan normally re-plans from a
+// freshly loaded row; when the probe that will persist its tracks is still
+// running, that row is still unprobed and the plan must continue to advertise
+// the same provisional contract as the start plan (tracks_pending, pending
+// provenance, inventory_url) or a negotiated client stops waiting for the
+// inventory update and treats the empty menu's fallback ordinals as addressable.
+func (h *PlaybackHandler) stampReplanDeferredInventoryPendingV3(record *playback.AttemptRecordV3, effectiveFile *models.MediaFile, plan *playback.PlanV3) {
+	if h == nil || h.sessionMgr == nil || record == nil || effectiveFile == nil || plan == nil {
+		return
+	}
+	if !isVirtualPlaybackFile(effectiveFile) || !attemptNegotiatedDeferTrackInventoryV3(record) {
+		return
+	}
+	// A plan built from verified evidence is final even if this session's own
+	// probe has not yet recorded its terminal outcome.
+	if plan.InventoryStatus == string(ProbeProvenanceVerified) ||
+		plan.InventoryProvenance == playback.InventoryProvenanceVerifiedV3 {
+		return
+	}
+	live, err := h.sessionMgr.GetSession(record.SessionID)
+	if err != nil || live == nil || live.MediaFileID != effectiveFile.ID || !live.VirtualProbeInventoryPending() {
+		return
+	}
+	if plan.EffectiveVirtualURI != "" && live.VirtualSourceURI != "" &&
+		plan.EffectiveVirtualURI != live.VirtualSourceURI {
+		return
+	}
+	plan.TracksPending = true
+	if plan.InventoryProvenance == "" {
+		plan.InventoryProvenance = string(ProbeProvenancePending)
+	}
+}
+
 func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.AttemptRecordV3, req playback.ReplanRequestV3) (playback.DecisionResponseV3, playback.AttemptRecordV3, *preparedTransportV3, *transportErrorV3) {
 	r = r.WithContext(withPlaybackRoutingPolicySnapshotV3(r.Context(), h.playbackRoutingPolicyV3()))
 	r = r.WithContext(withServerBitrateCapV3(r.Context(), record.ServerBitrateCapKbps))
@@ -12919,6 +12954,9 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	_, reservationHeld = h.sessionMgr.(replacementReservationCancellerV3)
 	result.Plan.SessionID = session.ID
 	result.Plan.InventoryURL = "/api/v2/playback/" + session.ID + "/inventory"
+	if !seekReanchor {
+		h.stampReplanDeferredInventoryPendingV3(record, effectiveFile, result.Plan)
+	}
 	artifactRecipe = record.FrozenRecipe
 	if seekReanchor && seekSubtitleDegraded {
 		// Replay the same route with the subtitle selection cleared. Clearing
