@@ -23,6 +23,7 @@ import {
   V2TransportError,
   problemFieldDetail,
   problemId,
+  readableErrorText,
   v2,
   v2RetryDelayMs,
 } from "./request";
@@ -513,5 +514,22 @@ describe("problem text in a translated interface", () => {
     expect(
       problemFieldDetail({ code, detail: "Rewrite the path first.", location: "body.x" }),
     ).toBe(expected);
+  });
+});
+
+describe("readableErrorText", () => {
+  it.each([
+    ["a failed fetch", new TypeError("Failed to fetch")],
+    ["an unparseable body", new SyntaxError("Unexpected token '<'")],
+    ["a browser refusal", new DOMException("Registration failed", "AbortError")],
+    ["a proxy page", new V2TransportError("GET /api/v2/x", 502, "the response body is not JSON")],
+  ])("shows the fallback for %s", (_name, error) => {
+    expect(readableErrorText(error, "Fallback")).toBe("Fallback");
+  });
+
+  it("keeps text written for the reader", () => {
+    expect(readableErrorText(new Error("Written for the reader"), "Fallback")).toBe(
+      "Written for the reader",
+    );
   });
 });
