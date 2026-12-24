@@ -443,7 +443,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     queryClient.clear();
     // An open notice's Undo or Try again would run as the session followed here.
-    toast.dismiss();
+    for (const openToast of toast.getToasts()) toast.dismiss(openToast.id);
     setProfile(null);
     setUser(null);
     setSessionRestoreUnavailable(false);
