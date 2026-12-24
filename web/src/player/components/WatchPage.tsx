@@ -20,10 +20,7 @@ import {
 } from "../utils/playableSubtitles";
 import { isOverlayInventoryProvisional } from "../utils/inventoryProvenance";
 import { patchVersionMarkers, resolveActiveVersionMarkers } from "../utils/watchPageMarkers";
-import {
-  buildPublishedSubtitleTracks,
-  resolveVersionSubtitleTracks,
-} from "../utils/subtitleInventory";
+import { resolveVersionSubtitleTracks } from "../utils/subtitleInventory";
 import {
   buildSubtitleChoiceRequests,
   sendSubtitleChoiceRequest,
