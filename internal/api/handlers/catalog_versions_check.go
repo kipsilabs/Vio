@@ -470,7 +470,9 @@ func (h *CatalogResourceHandler) CheckVersionsWithInventory(ctx context.Context,
 	// four stamped-empty rows were never re-probed by the surface the pre-play
 	// bar asks through. A dead pin is still not worth a synchronous provider
 	// read.
-	if isVirtualPlaybackFile(file) &&
+	releaseCompleted := h.VirtualReleaseCompleted != nil && file.ProviderReleaseName != "" &&
+		h.VirtualReleaseCompleted(file.ProviderReleaseName, file.ProviderReleaseSize)
+	if isVirtualPlaybackFile(file) && !releaseCompleted &&
 		(file.ProbeUpdatedAt == nil || !virtualRowCarriesProbeInventory(file)) &&
 		file.FailedAt == nil && h.items != nil {
 		probeCtx, cancel := context.WithTimeout(ctx, versionCheckPreprobeBudget)
@@ -559,6 +561,15 @@ func (h *CatalogResourceHandler) checkVersionWithPermit(ctx context.Context, fil
 	// warm row here fan-outs one provider call per version and used to take
 	// whole seconds for a season page.
 	if file.ProbeUpdatedAt != nil && file.FailedAt == nil {
+		outcome.available = true
+		return outcome
+	}
+	// A release Vio already observed completed/streamable is terminal: never
+	// spend a provider resolve/probe on it again, for any Stremio manifest.
+	if h.VirtualReleaseCompleted != nil && file.ProviderReleaseName != "" &&
+		h.VirtualReleaseCompleted(file.ProviderReleaseName, file.ProviderReleaseSize) {
+		outcome.checked = true
+		outcome.file = h.clearVirtualCandidateIfFailed(ctx, fileID, file)
 		outcome.available = true
 		return outcome
 	}

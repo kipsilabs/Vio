@@ -1034,6 +1034,9 @@ func (h *PlaybackHandler) probeVirtualFallbackSource(ctx context.Context, resolv
 		ownerID = file.VirtualOwnerInstallationID
 		selected = sameVirtualReleaseIdentity(file.FilePath, resolved.URI)
 	}
+	if h.virtualReleaseCompleted(ctx, resolved.URI, ownerID) {
+		return nil
+	}
 	if !h.virtualCandidateProbeAffordable(ctx, resolved.URI, ownerID, selected) {
 		return nil
 	}

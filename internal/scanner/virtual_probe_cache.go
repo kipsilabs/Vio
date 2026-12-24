@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/releaseidentity"
 )
 
 const (
@@ -230,7 +231,16 @@ func virtualProbeCacheKey(sourceURL string, file *models.MediaFile) string {
 	// to a row that declares audio without the gate ever seeing it. Fold the
 	// signal into the key so both expectations re-run the real probe.
 	expectAudio := virtualSourceExpectsAudio(file)
-	digest := sha256.Sum256([]byte(strconv.Itoa(fileID) + "\x00" + strconv.Itoa(ownerID) + "\x00" + canonical + "\x00" + streamIdentity + "\x00" + strconv.FormatBool(expectAudio)))
+	// Evidence is keyed by canonical release identity plus variant: the
+	// release name+size bucket identifies the content, while fileID, canonical
+	// pin, and provider URL identity preserve the specific version/variant.
+	releaseKey := ""
+	sizeBucket := int64(0)
+	if file != nil {
+		releaseKey = releaseidentity.CanonicalName(file.ProviderReleaseName)
+		sizeBucket = releaseidentity.SizeBucket(file.ProviderReleaseSize)
+	}
+	digest := sha256.Sum256([]byte(strconv.Itoa(fileID) + "\x00" + strconv.Itoa(ownerID) + "\x00" + canonical + "\x00" + streamIdentity + "\x00" + strconv.FormatBool(expectAudio) + "\x00" + releaseKey + "\x00" + strconv.FormatInt(sizeBucket, 10)))
 	return hex.EncodeToString(digest[:])
 }
 
