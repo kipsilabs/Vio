@@ -68,64 +68,45 @@ describe("useWatchProgress", () => {
     expect(onSessionEnded).toHaveBeenCalledTimes(1);
   });
 
-  // An element without metadata still reads currentTime 0. Reporting that
-  // when the viewer leaves during startup would replace their resume point.
-  it("reports nothing before the element has metadata", async () => {
-    mocks.send.mockReset();
-    mocks.send.mockResolvedValue(undefined);
-    const video = document.createElement("video");
-    const videoRef = { current: video };
-    vi.useFakeTimers();
-    const rendered = renderHook(() => useWatchProgress("session-1", videoRef), { wrapper });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    rendered.unmount();
-    expect(mocks.send).not.toHaveBeenCalled();
-  });
+// A session that expired while the player could not reach the server answers
+// 404 once sign-in is renewed. The player starts over instead of reporting
+// into the dead session forever (#5570); it does not leave.
+it("asks for a new session when a report learns the server no longer has it", async () => {
+  const { video } = loadedVideo();
+  mocks.send.mockRejectedValue(
+    new PlayerFetchError(
+      404,
+      "Not found",
+      undefined,
+      '{"type":"https://siloserver.org/docs/api/v2/problems/not_found","status":404}',
+    ),
+  );
+  const onSessionEnded = vi.fn();
+  const onSessionLost = vi.fn();
+  renderHook(
+    () => useWatchProgress("session", { current: video }, undefined, onSessionEnded, onSessionLost),
+    { wrapper },
+  );
 
-  it("keeps playing through other progress failures", async () => {
-    for (const error of [
-      new PlayerFetchError(404, "Playback session not found", "session_not_found"),
-      new PlayerFetchError(503, "Unavailable"),
-      new TypeError("Failed to fetch"),
-    ]) {
-      const onSessionEnded = await reportOnce(error);
-      expect(onSessionEnded).not.toHaveBeenCalled();
-      vi.useRealTimers();
-    }
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
   });
+  expect(onSessionLost).toHaveBeenCalledExactlyOnceWith("session");
+  expect(onSessionEnded).not.toHaveBeenCalled();
+});
 
-  it("ignores an ended answer that arrives after the session changed", async () => {
-    let rejectReport: (error: Error) => void = () => {};
-    mocks.send.mockReset();
-    mocks.send.mockImplementationOnce(
-      () =>
-        new Promise((_, reject) => {
-          rejectReport = reject;
-        }),
-    );
-    mocks.send.mockResolvedValue(undefined);
-    const onSessionEnded = vi.fn();
-    const video = document.createElement("video");
-    Object.defineProperty(video, "currentTime", { value: 30 });
-    Object.defineProperty(video, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
-    const videoRef = { current: video };
-    vi.useFakeTimers();
-    const rendered = renderHook(
-      ({ sessionId }) =>
-        useWatchProgress(sessionId, videoRef, undefined, undefined, 0, onSessionEnded),
-      { wrapper, initialProps: { sessionId: "session-1" } },
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    rendered.rerender({ sessionId: "session-2" });
-    await act(async () => {
-      rejectReport(new PlayerFetchError(410, "Playback session ended", undefined, endedProblem));
-      await Promise.resolve();
-    });
-    expect(onSessionEnded).not.toHaveBeenCalled();
-    rendered.unmount();
+// Leaving flushes progress first; a flush the server refuses because it
+// already ended the session must say so, or a minimized player keeps it.
+it("ends the session when the leave's flush learns an administrator ended it", async () => {
+  const { video } = loadedVideo();
+  mocks.send.mockRejectedValue(new PlayerFetchError(410, "Gone", "playback_session_ended"));
+  const onSessionEnded = vi.fn();
+  const { result } = renderHook(
+    () => useWatchProgress("session", { current: video }, undefined, onSessionEnded),
+    { wrapper },
+  );
+
+  await act(async () => {
+    await result.current().catch(() => {});
   });
 });

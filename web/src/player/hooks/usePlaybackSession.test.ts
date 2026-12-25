@@ -13256,6 +13256,330 @@ describe("usePlaybackSession mid-stream reconnect", () => {
     unmount();
   });
 
+  it("reopens a progressive remux on the same route and keeps the routes that failed", async () => {
+    const enginePlan = fixturePlanV3({
+      delivery: "original_http",
+      plan_attempt_key: "v3:engine000000000",
+    });
+    const remuxPlan = fixturePlanV3({
+      plan_id: "plan:2222222222222222",
+      delivery: "server_remux_progressive",
+      plan_attempt_key: "v3:remux0000000000",
+      stream: { ...fixturePlanV3().stream, url: "/stream/session-1/remux?seek=100" },
+    });
+    const harness = reconnectHarness({
+      initialPlan: enginePlan,
+      // Recovery moves to the remux; the server answers a reanchor with the
+      // same plan, reopened at the position.
+      replan: () => jsonResponse(playable("session-1", remuxPlan)),
+    });
+    const { result, unmount } = await startPlaying();
+
+    act(() =>
+      result.current.recoverFromFailure({ classification: "browser_engine_startup_timeout" }, 100),
+    );
+    await advance(0);
+    expect(result.current.plan?.delivery).toBe("server_remux_progressive");
+
+    act(() => result.current.recoverConnection(120, true));
+    await advance(RECONNECT_BASE_DELAY_MS);
+
+    // A no-op track_change would replan the route and could return the
+    // engine plan that already failed.
+    expect(harness.replanBodies[1]?.operation).toBe("seek_reanchor");
+    expect(harness.replanBodies[1]?.position_seconds).toBe(120);
+    expect(result.current.connectionStatus).toBe("connected");
+    expect(result.current.plan?.plan_id).toBe(remuxPlan.plan_id);
+
+    // The reconnect kept the attempt's history: a later recovery still
+    // excludes the engine plan.
+    act(() => result.current.recoverFromFailure({ classification: "decoder_error" }, 125));
+    await advance(0);
+    expect(harness.replanBodies[2]?.operation).toBe("failure_recovery");
+    expect(harness.replanBodies[2]?.attempted_plan_keys).toEqual([
+      "v3:engine000000000",
+      "v3:remux0000000000",
+    ]);
+
+    unmount();
+  });
+
+  describe("a progressive remux that drops again after its reopen", () => {
+    // Playback started at 0. The reconnect reopens the remux on the keyframe
+    // at 2.002 before the drop at 2.8.
+    const remuxPlan = fixturePlanV3({
+      plan_id: "plan:3333333333333333",
+      delivery: "server_remux_progressive",
+      plan_attempt_key: "v3:remux1111111111",
+      timeline: { ...fixturePlanV3().timeline, stream_origin_seconds: 0, player_start_seconds: 0 },
+    });
+    const reopenedPlan = fixturePlanV3({
+      plan_id: "plan:5555555555555555",
+      delivery: "server_remux_progressive",
+      plan_attempt_key: "v3:remux1111111111",
+      stream: { ...fixturePlanV3().stream, url: "/stream/session-1/remux?seek=2.8" },
+      timeline: {
+        ...fixturePlanV3().timeline,
+        stream_origin_seconds: 2.002,
+        player_start_seconds: 0.798,
+      },
+    });
+    const hlsPlan = fixturePlanV3({
+      plan_id: "plan:4444444444444444",
+      delivery: "server_remux_hls",
+      plan_attempt_key: "v3:hls00000000000",
+    });
+
+    const noOtherRoute = {
+      protocol_version: 3,
+      server_features: ["playback_plan_v3"],
+      outcome: "terminal",
+      terminal: {
+        reason: "no_playable_route",
+        message: "No other route can play this title.",
+        retryable: false,
+      },
+    };
+
+    async function dropAndReopen(
+      secondDropAt: number,
+      {
+        recovery = () => jsonResponse(playable("session-1", hlsPlan)),
+        afterRecovery = () => jsonResponse(playable("session-1", reopenedPlan)),
+        restart,
+        playing = true,
+        played = true,
+        beforeDrop,
+      }: {
+        recovery?: () => Response;
+        afterRecovery?: () => Response;
+        restart?: () => Response;
+        playing?: boolean;
+        /** False: the streams showed frames but never played. */
+        played?: boolean;
+        beforeDrop?: (session: UsePlaybackSessionResult) => void;
+      } = {},
+    ) {
+      const harness = reconnectHarness({
+        initialPlan: remuxPlan,
+        // A reanchor reopens the remux until a recovery excludes it. That
+        // recovery gets `recovery`, and replans after it `afterRecovery`.
+        replan: () => {
+          const bodies = harness.replanBodies;
+          const recoveryAt = bodies.findIndex((body) => body.operation === "failure_recovery");
+          if (recoveryAt < 0) return jsonResponse(playable("session-1", reopenedPlan));
+          return recoveryAt === bodies.length - 1 ? recovery() : afterRecovery();
+        },
+        restart,
+      });
+      const rendered = await startPlaying(played);
+      act(() => rendered.result.current.recoverConnection(2.8, played));
+      await advance(RECONNECT_BASE_DELAY_MS);
+      expect(harness.replanBodies[0]?.operation).toBe("seek_reanchor");
+      expect(rendered.result.current.connectionStatus).toBe("connected");
+
+      // The reopened stream plays, and the element is reported paused before
+      // the drop: by Chromium, or by the viewer when `playing` is false.
+      act(() => {
+        rendered.result.current.reportFirstFrame();
+        rendered.result.current.updatePlaybackState(2.8, played);
+        beforeDrop?.(rendered.result.current);
+        rendered.result.current.updatePlaybackState(secondDropAt, false);
+      });
+      act(() => rendered.result.current.recoverConnection(secondDropAt, playing));
+      act(() => rendered.result.current.updatePlaybackState(secondDropAt, false));
+      await advance(reconnectDelayMs(1));
+      return { harness, ...rendered };
+    }
+
+    it("reports the route failed when it drops at the same point", async () => {
+      const { harness, result, unmount } = await dropAndReopen(2.8);
+
+      const body = harness.replanBodies[1];
+      expect(body?.operation).toBe("failure_recovery");
+      expect(body?.position_seconds).toBe(2.8);
+      expect(body?.failure).toMatchObject({ classification: FAILURE_PROGRESSIVE_DROP_REPEATED });
+      expect(body?.attempted_plan_keys).toEqual(["v3:remux1111111111"]);
+      expect(result.current.connectionStatus).toBe("connected");
+      expect(result.current.plan?.delivery).toBe("server_remux_hls");
+      expect(result.current.shouldAutoPlay).toBe(true);
+
+      unmount();
+    });
+
+    it("shows the server's refusal instead of starting over when no other route plays", async () => {
+      const { harness, result, unmount } = await dropAndReopen(2.8, {
+        recovery: () => jsonResponse(noOtherRoute),
+      });
+
+      expect(harness.replanBodies[1]?.operation).toBe("failure_recovery");
+      // A fresh start would forget the excluded remux and could pick it again.
+      expect(harness.startBodies).toHaveLength(1);
+      expect(result.current.errorReason).toBe("no_playable_route");
+
+      unmount();
+    });
+
+    it("keeps a viewer's pause when the recovery request cannot reach the server", async () => {
+      const { harness, result, unmount } = await dropAndReopen(2.8, {
+        recovery: unreachable,
+        playing: false,
+      });
+      // The failed request starts a reconnect, which reopens the remux.
+      await advance(RECONNECT_MAX_DELAY_MS);
+
+      expect(harness.replanBodies.map((body) => body.operation)).toEqual([
+        "seek_reanchor",
+        "failure_recovery",
+        "seek_reanchor",
+      ]);
+      expect(result.current.connectionStatus).toBe("connected");
+      expect(result.current.shouldAutoPlay).toBe(false);
+
+      unmount();
+    });
+
+    it("starts a new session when the server no longer has this one", async () => {
+      // A restarted server or a dead node can also drop the reopened stream at
+      // the same point.
+      const sessionGone = () =>
+        jsonResponse(
+          { error: "playback_session_not_found", message: "Playback session not found" },
+          { status: 404 },
+        );
+      const { harness, result, unmount } = await dropAndReopen(2.8, {
+        recovery: sessionGone,
+        afterRecovery: sessionGone,
+        restart: () =>
+          jsonResponse(playable("session-2", { ...hlsPlan, session_id: "session-2" }), {
+            status: 201,
+          }),
+      });
+      await advance(RECONNECT_MAX_DELAY_MS);
+
+      expect(harness.replanBodies[1]?.operation).toBe("failure_recovery");
+      expect(harness.startBodies).toHaveLength(2);
+      expect(harness.startBodies[1]?.start_position).toBe(2.8);
+      expect(result.current.sessionId).toBe("session-2");
+      expect(result.current.connectionStatus).toBe("connected");
+      expect(result.current.error).toBeNull();
+
+      unmount();
+    });
+
+    it("reconnects when a report finds the reopened session gone at the drop", async () => {
+      // A session the server no longer has is no route failure: the remux
+      // stays eligible, and a new session starts at the same position.
+      const sessionGone = () =>
+        jsonResponse(
+          { error: "not_found", message: "Playback session not found" },
+          { status: 404 },
+        );
+      const harness = reconnectHarness({
+        initialPlan: remuxPlan,
+        replan: () =>
+          harness.replanBodies.length === 1
+            ? jsonResponse(playable("session-1", reopenedPlan))
+            : sessionGone(),
+        restart: () =>
+          jsonResponse(playable("session-2", { ...hlsPlan, session_id: "session-2" }), {
+            status: 201,
+          }),
+      });
+      const { result, unmount } = await startPlaying();
+      act(() => result.current.recoverConnection(2.8, true));
+      await advance(RECONNECT_BASE_DELAY_MS);
+      act(() => {
+        result.current.reportFirstFrame();
+        result.current.updatePlaybackState(2.8, true);
+        result.current.updatePlaybackState(2.8, false);
+      });
+      act(() => {
+        expect(result.current.recoverConnection(2.8, false, "session-1")).toBe(true);
+      });
+      await advance(RECONNECT_MAX_DELAY_MS);
+
+      expect(harness.replanBodies.map((body) => body.operation)).toEqual([
+        "seek_reanchor",
+        "seek_reanchor",
+      ]);
+      expect(harness.startBodies).toHaveLength(2);
+      expect(harness.startBodies[1]?.start_position).toBe(2.8);
+      expect(result.current.sessionId).toBe("session-2");
+
+      unmount();
+    });
+
+    it("reopens it again after the viewer seeks back inside the buffer", async () => {
+      // A browser whose seekable range covers what it buffered takes the seek
+      // without a reanchor, so the plan stays the same.
+      const { harness, result, unmount } = await dropAndReopen(2.1, {
+        beforeDrop: (session) => {
+          session.updatePlaybackState(6, true);
+          session.reportSeek(2.1);
+        },
+      });
+
+      expect(harness.replanBodies[1]?.operation).toBe("seek_reanchor");
+      expect(result.current.plan?.delivery).toBe("server_remux_progressive");
+
+      unmount();
+    });
+
+    it("starts a new session when the recovery carries the old installation", async () => {
+      const installationChanged = () =>
+        jsonResponse(
+          { error: "installation_changed", message: "The server was reinstalled" },
+          { status: 409 },
+        );
+      const { harness, result, unmount } = await dropAndReopen(2.8, {
+        recovery: installationChanged,
+        afterRecovery: installationChanged,
+        restart: () =>
+          jsonResponse(playable("session-2", { ...hlsPlan, session_id: "session-2" }), {
+            status: 201,
+          }),
+      });
+      await advance(RECONNECT_MAX_DELAY_MS);
+
+      expect(harness.replanBodies[1]?.operation).toBe("failure_recovery");
+      expect(harness.startBodies).toHaveLength(2);
+      expect(result.current.sessionId).toBe("session-2");
+      expect(result.current.error).toBeNull();
+
+      unmount();
+    });
+
+    it("reconnects a stream that showed frames but never played when the recovery cannot reach the server", async () => {
+      const { harness, result, unmount } = await dropAndReopen(2.8, {
+        recovery: unreachable,
+        played: false,
+        playing: false,
+      });
+      await advance(RECONNECT_MAX_DELAY_MS);
+
+      expect(harness.replanBodies.map((body) => body.operation)).toEqual([
+        "seek_reanchor",
+        "failure_recovery",
+        "seek_reanchor",
+      ]);
+      expect(result.current.connectionStatus).toBe("connected");
+      expect(result.current.error).toBeNull();
+
+      unmount();
+    });
+
+    it("reopens it again when it played on past the previous drop", async () => {
+      const { harness, result, unmount } = await dropAndReopen(9);
+
+      expect(harness.replanBodies[1]?.operation).toBe("seek_reanchor");
+      expect(harness.replanBodies[1]?.failure).toBeUndefined();
+      expect(result.current.plan?.delivery).toBe("server_remux_progressive");
+
+      unmount();
+    });
+  });
+
   it("starts a new session at the saved position when the old one did not survive a restart", async () => {
     const harness = reconnectHarness({
       replan: () =>
@@ -13286,248 +13610,58 @@ describe("usePlaybackSession mid-stream reconnect", () => {
     unmount();
   });
 
-  it("enters the lost state when the server says the session is gone and nothing played", async () => {
-    const harness = reconnectHarness({ replan: () => unreachable() });
-    const rendered = renderHook(
-      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
-      { wrapper },
-    );
-    await waitFor(() => expect(rendered.result.current.planRevision).toBe(1));
+  // A progress report can find the session gone after the hook adopted another
+  // one, or while a version switch that retired it is still starting. Neither
+  // may start a reconnect of its own.
+  it("ignores a lost session reported for a session already replaced", async () => {
+    const harness = reconnectHarness({
+      replan: () =>
+        jsonResponse(
+          { error: "not_found", message: "Playback session not found" },
+          { status: 404 },
+        ),
+    });
+    const { result, unmount } = await startPlaying();
 
-    // A session-scoped call (ticket mint, progress) answered 404 before the
-    // first frame: there is no played stream for the reconnect to reposition,
-    // so the player goes straight to the terminal state.
-    act(() => rendered.result.current.reportSessionLost());
+    act(() => {
+      expect(result.current.recoverConnection(240, false, "replaced-session")).toBe(false);
+    });
+    await advance(RECONNECT_BASE_DELAY_MS);
 
-    expect(rendered.result.current.connectionStatus).toBe("lost");
-    expect(rendered.result.current.connectionErrorTitle).toBe("Connection lost");
     expect(harness.replanBodies).toHaveLength(0);
     expect(harness.startBodies).toHaveLength(1);
-
-    rendered.unmount();
-  });
-
-  it("retries a pre-first-frame loss from the position the start asked for", async () => {
-    const harness = reconnectHarness({
-      replan: () =>
-        jsonResponse(
-          { error: "playback_session_not_found", message: "Playback session not found" },
-          { status: 404 },
-        ),
-      restart: () => jsonResponse(playable("session-2"), { status: 201 }),
-    });
-    const rendered = renderHook(
-      () => usePlaybackSession("request-1", [], [], 7, 240, true, "auto"),
-      { wrapper },
-    );
-    await waitFor(() => expect(rendered.result.current.planRevision).toBe(1));
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-
-    // The session is answered gone before the first frame: no stream played, so
-    // no reconnect cycle recorded where the viewer asked to be.
-    act(() => rendered.result.current.reportSessionLost());
-    expect(rendered.result.current.connectionStatus).toBe("lost");
-
-    // Retry must rebuild at the start's own position, not zero.
-    act(() => rendered.result.current.retryConnection());
-    await advance(0);
-
-    const restart = harness.startBodies[1];
-    expect(restart?.start_position).toBe(240);
-    expect(rendered.result.current.sessionId).toBe("session-2");
-    expect(rendered.result.current.connectionStatus).toBe("connected");
-
-    rendered.unmount();
-  });
-
-  it("retries a pre-first-frame loss from the server-resolved resume position", async () => {
-    // The caller asked for automatic resume (position zero); the server
-    // resolved where it actually starts.
-    const resumedPlan = fixturePlanV3({ session_id: "session-1" });
-    resumedPlan.timeline = {
-      ...resumedPlan.timeline,
-      source_start_seconds: 275,
-      player_start_seconds: 5,
-      timeline_offset_seconds: 270,
-    };
-    const harness = reconnectHarness({
-      initialPlan: resumedPlan,
-      replan: () =>
-        jsonResponse(
-          { error: "playback_session_not_found", message: "Playback session not found" },
-          { status: 404 },
-        ),
-      restart: () => jsonResponse(playable("session-2"), { status: 201 }),
-    });
-    const rendered = renderHook(
-      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
-      { wrapper },
-    );
-    await waitFor(() => expect(rendered.result.current.planRevision).toBe(1));
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-
-    // The session is answered gone before the first frame, so no reconnect
-    // cycle recorded the server-resolved resume.
-    act(() => rendered.result.current.reportSessionLost());
-    expect(rendered.result.current.connectionStatus).toBe("lost");
-
-    // Retry must rebuild at the adopted plan's position, not the request zero.
-    act(() => rendered.result.current.retryConnection());
-    await advance(0);
-
-    const restart = harness.startBodies[1];
-    expect(restart?.start_position).toBe(275);
-    expect(rendered.result.current.sessionId).toBe("session-2");
-    expect(rendered.result.current.connectionStatus).toBe("connected");
-    expect(rendered.result.current.shouldAutoPlay).toBe(true);
-
-    rendered.unmount();
-  });
-
-  it("keeps the adopted-plan discriminator across a replacement in the same request", async () => {
-    // The first plan resolved a server position; a version switch then replaces
-    // it while the request stays the same. The adopted-plan flag is not reset
-    // by that replacement, so a pre-first-frame loss still retries at the
-    // replaced plan's position instead of the request's own.
-    const firstPlan = fixturePlanV3({ session_id: "session-1" });
-    firstPlan.timeline = {
-      ...firstPlan.timeline,
-      source_start_seconds: 275,
-      player_start_seconds: 5,
-      timeline_offset_seconds: 270,
-    };
-    const switchedPlan = fixturePlanV3({
-      session_id: "session-1",
-      plan_id: "plan:switched00000000001",
-      requested_media_file_id: 99,
-      effective_media_file_id: 99,
-    });
-    switchedPlan.timeline = {
-      ...switchedPlan.timeline,
-      source_start_seconds: 120,
-      player_start_seconds: 120,
-    };
-    let restarts = 0;
-    const harness = reconnectHarness({
-      initialPlan: firstPlan,
-      replan: () =>
-        jsonResponse(
-          { error: "playback_session_not_found", message: "Playback session not found" },
-          { status: 404 },
-        ),
-      restart: () => {
-        restarts += 1;
-        return restarts === 1
-          ? jsonResponse(playable("session-1", switchedPlan), { status: 201 })
-          : jsonResponse(playable("session-2"), { status: 201 });
-      },
-    });
-    const { result, unmount } = renderHook(
-      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
-      { wrapper },
-    );
-    await waitFor(() => expect(result.current.planRevision).toBe(1));
-
-    act(() => result.current.switchVersion(99, 120));
-    await waitFor(() => expect(result.current.plan?.plan_id).toBe("plan:switched00000000001"));
-    expect(result.current.initialPosition).toBe(120);
-
-    // The replacement's session is answered gone before its first frame.
-    act(() => result.current.reportSessionLost());
-    expect(result.current.connectionStatus).toBe("lost");
-
-    act(() => result.current.retryConnection());
-    await waitFor(() => expect(harness.startBodies).toHaveLength(3));
-
-    // Retry rebuilds at the replaced plan's position, proving the replacement
-    // did not clear the adopted-plan flag and fall back to the request zero.
-    expect(harness.startBodies[2]?.start_position).toBe(120);
-    expect(result.current.sessionId).toBe("session-2");
     expect(result.current.connectionStatus).toBe("connected");
 
     unmount();
   });
 
-  it("keeps a paused adopted plan's resume intent through a pre-first-frame loss", async () => {
-    // The player was paused when the connection dropped, so the replacement the
-    // reconnect adopts is paused too, and the server resolved it to zero. A
-    // pre-first-frame loss must carry both through Retry: the pause stays, and
-    // the adopted zero supersedes the previous plan's position.
-    const firstPlan = fixturePlanV3({ session_id: "session-1" });
-    firstPlan.timeline = {
-      ...firstPlan.timeline,
-      source_start_seconds: 275,
-      player_start_seconds: 5,
-      timeline_offset_seconds: 270,
-    };
-    const pausedPlan = fixturePlanV3({
-      session_id: "session-1",
-      plan_id: "plan:paused000000000001",
-    });
-    let replans = 0;
+  it("leaves a lost session to the replan already in flight for it", async () => {
+    let answerReplan: (response: Response) => void = () => {};
     const harness = reconnectHarness({
-      initialPlan: firstPlan,
-      replan: () => {
-        replans += 1;
-        return replans === 1
-          ? jsonResponse(playable("session-1", pausedPlan))
-          : jsonResponse(
-              { error: "playback_session_not_found", message: "Playback session not found" },
-              { status: 404 },
-            );
-      },
-      restart: () => jsonResponse(playable("session-2"), { status: 201 }),
+      replan: () =>
+        new Promise<Response>((resolve) => {
+          answerReplan = resolve;
+        }),
     });
-    const rendered = renderHook(
-      () => usePlaybackSession("request-1", [], [], 7, 0, false, "auto"),
-      { wrapper },
-    );
-    await waitFor(() => expect(rendered.result.current.planRevision).toBe(1));
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-
-    // The viewer paused, then the connection dropped: the reconnect's first
-    // attempt adopts a replacement plan, paused and resolved to zero.
-    act(() => rendered.result.current.recoverConnection(275, false));
-    await advance(RECONNECT_BASE_DELAY_MS);
-
-    expect(rendered.result.current.plan?.plan_id).toBe("plan:paused000000000001");
-    expect(rendered.result.current.shouldAutoPlay).toBe(false);
-    expect(rendered.result.current.initialPosition).toBe(0);
-
-    // The replacement's session is answered gone before its first frame.
-    act(() => rendered.result.current.reportSessionLost());
-    expect(rendered.result.current.connectionStatus).toBe("lost");
-
-    // Retry keeps the pause and the adopted zero, not the previous plan's 275.
-    act(() => rendered.result.current.retryConnection());
-    await advance(0);
-
-    const restart = harness.startBodies[1];
-    expect(restart?.start_position).toBe(0);
-    expect(rendered.result.current.shouldAutoPlay).toBe(false);
-    expect(rendered.result.current.sessionId).toBe("session-2");
-
-    rendered.unmount();
-  });
-
-  it("runs the reconnect's pending attempt immediately when a gone session is reported", async () => {
-    const harness = reconnectHarness({ replan: () => unreachable() });
     const { result, unmount } = await startPlaying();
 
-    // A network drop starts the reconnect and arms its first backoff.
-    act(() => result.current.recoverConnection(100, true));
-    expect(result.current.connectionStatus).toBe("reconnecting");
-    expect(harness.replanBodies).toHaveLength(0);
-
-    // A session-scoped call answers that the session is gone while the backoff
-    // is still armed. The reconnect replaces a dead session with a fresh start,
-    // so its next attempt must run now rather than wait out the delay.
-    act(() => result.current.expediteReconnect());
-    await advance(0);
+    act(() => {
+      result.current.changeQuality("720p", 100);
+    });
+    act(() => {
+      expect(result.current.recoverConnection(240, false, result.current.sessionId ?? "")).toBe(
+        false,
+      );
+    });
+    await advance(RECONNECT_BASE_DELAY_MS * 4);
 
     expect(harness.replanBodies).toHaveLength(1);
-    expect(result.current.connectionStatus).toBe("reconnecting");
+    expect(harness.startBodies).toHaveLength(1);
+    expect(result.current.connectionStatus).toBe("connected");
 
+    answerReplan(
+      jsonResponse({ error: "not_found", message: "Playback session not found" }, { status: 404 }),
+    );
     unmount();
   });
 
