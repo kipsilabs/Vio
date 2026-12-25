@@ -1,8 +1,5 @@
 import { useDiscover, useTasteProfile } from "@/hooks/queries/recommendations";
 import type { DiscoverRow } from "@/api/v2/recommendations";
-import { captureProfileRequestContext } from "@/api/client";
-import { isTransientV2Error } from "@/api/v2/request";
-import RefreshFailedNotice from "@/components/RefreshFailedNotice";
 import MediaCarousel from "@/components/MediaCarousel";
 import SectionItemCard from "@/components/SectionItemCard";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -173,6 +170,8 @@ export default function Recommendations() {
   const { cardPresentation } = useUICustomization();
   const posterWidthClasses = carouselCardWidthClasses(cardPresentation.poster_size);
 
+  const rows = data?.rows ?? [];
+
   return (
     <div className="space-y-2 pb-10">
       {/* Header */}
@@ -193,18 +192,8 @@ export default function Recommendations() {
         </div>
       </div>
 
-      {isError && rows.length > 0 && (
-        <RefreshFailedNotice
-          className="mx-4 sm:mx-6 lg:mx-10 xl:mx-12"
-          message={t("web.library.recommended.refreshFailed")}
-          error={error}
-          onRetry={() => void refetch()}
-          retrying={isFetching}
-        />
-      )}
-
       {/* Content */}
-      {isLoading || (isFetching && dataUpdatedAt === 0) ? (
+      {isLoading ? (
         <DiscoverSkeletons posterWidthClasses={posterWidthClasses} />
       ) : loadFailed ? (
         <DiscoverErrorState onRetry={() => refetch()} />

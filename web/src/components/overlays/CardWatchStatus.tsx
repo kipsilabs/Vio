@@ -16,21 +16,23 @@ import {
   type WatchStatusState,
 } from "./overlayScale";
 
-// The fields this corner reads, so a season's watch rollup fits as well as a
-// card's user state.
-type WatchStatusState = Pick<MediaItemUserState, "played" | "watched_count" | "unplayed_count">;
-
 interface CardWatchStatusProps {
   userState: WatchStatusState | undefined;
+  variant?: CardOverlayVariant;
 }
 
-// The episodes a started, unfinished series or season has left, or null.
-// An untouched one shows nothing: its count would be on every new show.
-function remainingEpisodes(userState: WatchStatusState | undefined): number | null {
-  if (!userState || userState.played) return null;
-  const watched = userState.watched_count ?? 0;
-  const left = userState.unplayed_count ?? 0;
-  return watched > 0 && left > 0 ? left : null;
+// Standalone watch-status corner for cards that draw only watch status without
+// CardOverlays. Cards that render CardOverlays pass `userState` into it instead
+// so the top badge row shares one flex row with this indicator.
+export default function CardWatchStatus({ userState, variant = "poster" }: CardWatchStatusProps) {
+  const staticStatus = resolveStaticWatchStatus(userState, variant);
+  if (staticStatus !== null) {
+    return <StandaloneWatchStatus status={staticStatus} variant={variant} />;
+  }
+  const unstarted = unstartedEpisodeCount(userState, variant);
+  return unstarted === null ? null : (
+    <StandaloneUnstartedEpisodeCount count={unstarted} variant={variant} />
+  );
 }
 
 // A series or season the profile hasn't started shows its count only when the
