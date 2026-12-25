@@ -6,11 +6,7 @@ import {
   observeSessionProgress,
   captureSessionProgress,
 } from "../session-mutations";
-import {
-  isPlaybackSessionNotFound,
-  playbackSessionEndReason,
-  type PlaybackSessionEndReason,
-} from "../player-fetch";
+import { isPlaybackSessionEndedError } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
 
 /**
@@ -30,31 +26,21 @@ import { toMediaTime } from "../utils/mediaTimeline";
  * keepalive so the backend records the last known position even when
  * the user seeks and closes quickly.
  *
- * `onSessionEnded` runs, with the reason, when a report learns the server
- * ended the session for good: an administrator stopped it while the player
- * was unreachable, or it stayed paused too long.
- *
- * `onSessionLost` runs, with the session's id, when a periodic or pause report
- * learns the server no longer has the session (404 `not_found`, for example
- * after it expired while the player could not reach the server). The player
- * starts a new session at the same position instead of reporting into one
- * that is gone.
+ * `onSessionEnded` runs when a report learns the server ended the session for
+ * good (an administrator stopped it while the player was unreachable).
  */
 export function useWatchProgress(
   sessionId: string | null,
   videoRef: React.RefObject<HTMLVideoElement | null>,
   streamOriginRef?: React.RefObject<number>,
-  onSessionEnded?: (reason: PlaybackSessionEndReason) => void,
-  onSessionLost?: (sessionId: string) => void,
+  onSessionLost?: () => void,
+  recoveryRevision = 0,
+  onSessionEnded?: () => void,
 ) {
   const onSessionEndedRef = useRef(onSessionEnded);
   useEffect(() => {
     onSessionEndedRef.current = onSessionEnded;
   }, [onSessionEnded]);
-  const onSessionLostRef = useRef(onSessionLost);
-  useEffect(() => {
-    onSessionLostRef.current = onSessionLost;
-  }, [onSessionLost]);
   const config = usePlayerConfig();
   const configRef = useRef(config);
   configRef.current = config;
@@ -140,24 +126,7 @@ export function useWatchProgress(
     reportedLostRef.current = false;
     let disposed = false;
 
-    const report = () => {
-      reportProgress().catch((error: unknown) => {
-        // Best effort — don't disrupt playback on progress report failure,
-        // unless the server says the session is over or no longer has it.
-        if (!active) return;
-        if (isPlaybackSessionNotFound(error)) onSessionLostRef.current?.(sessionId);
-        else reportSessionEnd(error);
-      });
-    };
-    intervalRef.current = setInterval(report, 10_000);
-    const video = videoRef.current;
-    const pauseEvents = ["play", "pause"];
-    pauseEvents.forEach((event) => video?.addEventListener(event, report));
-
-    return () => {
-      active = false;
-      liveSessionRef.current = null;
-      pauseEvents.forEach((event) => video?.removeEventListener(event, report));
+    const stopPolling = () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
       intervalRef.current = null;
     };
