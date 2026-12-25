@@ -29,10 +29,8 @@ type TTLCache[V comparable] struct {
 	entries map[string]entry[V]
 	// maxEntries caps the entry count when positive; see NewBoundedTTLCache.
 	maxEntries int
-	// peak is the most entries the current map has held; see shrinkLocked.
-	peak int
-	stop chan struct{}
-	once sync.Once // ensures Close is idempotent
+	stop       chan struct{}
+	once       sync.Once // ensures Close is idempotent
 }
 
 // NewTTLCache creates a new TTLCache and starts the background sweeper
