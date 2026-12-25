@@ -498,7 +498,6 @@ func loadNodeSessionsSnapshot(ctx context.Context, tx pgx.Tx, reportingNode stri
 	for rows.Next() {
 		sessions = append(sessions, SessionSync{})
 		s := &sessions[len(sessions)-1]
-		var positionUpdatedAt *time.Time
 		if err := rows.Scan(
 			&s.SessionID,
 			&s.UserID,
@@ -549,9 +548,6 @@ func loadNodeSessionsSnapshot(ctx context.Context, tx pgx.Tx, reportingNode stri
 			&s.PlanID,
 		); err != nil {
 			return nil, err
-		}
-		if positionUpdatedAt != nil {
-			s.PositionUpdatedAt = *positionUpdatedAt
 		}
 	}
 	if err := rows.Err(); err != nil {
