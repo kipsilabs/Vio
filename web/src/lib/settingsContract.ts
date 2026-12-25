@@ -9,7 +9,7 @@
  */
 
 export const SETTINGS_API_VERSION = 1;
-export const SETTINGS_REVISION = 33;
+export const SETTINGS_REVISION = 37;
 
 export interface SettingSuggestedOption {
   value: string;

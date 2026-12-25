@@ -241,7 +241,7 @@ function DeviceSettingRow({
               type="button"
               onClick={() => (nextUp ? nextUp.choose(null) : onReset(settingKey))}
               disabled={disabled || nextUpDisabled}
-              className="text-muted-foreground hover:text-foreground inline-flex min-h-11 items-center gap-1 text-[0.8125rem] transition-colors disabled:opacity-50 sm:min-h-0 sm:pt-0.5 sm:text-xs"
+              className="text-muted-foreground hover:text-foreground inline-flex min-h-11 items-center gap-1 text-[13px] transition-colors disabled:opacity-50 sm:min-h-0 sm:pt-0.5 sm:text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
               {t("web.settings.deviceSettingGroups.useOwnerSetting", ownerValues(owner))}

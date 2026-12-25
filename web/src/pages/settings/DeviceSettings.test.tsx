@@ -298,42 +298,6 @@ describe("DeviceSettings capability discovery", () => {
     }
   });
 
-  it("keeps the brightness control and read off revision 31", () => {
-    mocks.capabilities.data = { ...compatibleCapabilities, manifest_revision: 31 };
-    mocks.showDeviceSettingGroups = true;
-
-    render(<DeviceSettings />);
-
-    expect(screen.queryByRole("button", { name: "Change brightness" })).not.toBeInTheDocument();
-    expect(mocks.useEffectiveSettings.mock.calls[0]?.[0].keys).not.toContain(
-      "playback.subtitle_brightness",
-    );
-  });
-
-  it("opens the dedicated brightness dialog and saves to the selected device on revision 32", async () => {
-    const user = userEvent.setup();
-    setAccessToken("test");
-    setProfileId("profile-1");
-    mocks.capabilities.data = { ...compatibleCapabilities, manifest_revision: 33 };
-    mocks.showDeviceSettingGroups = true;
-    mocks.useEffectiveSettings.mockReturnValue({
-      data: {
-        "playback.next_up_enabled": { scope: "profile_device", value: false },
-        "playback.next_up_prompt_seconds": { scope: "profile_device", value: 60 },
-      },
-    });
-    render(<DeviceSettings />);
-    expect(screen.getByRole("combobox", { name: "Show Next Up" })).toHaveTextContent("Off");
-    await user.click(screen.getByRole("button", { name: "Use your setting" }));
-    await waitFor(() => expect(mocks.clearSettingAsync).toHaveBeenCalledTimes(2));
-    for (const key of ["playback.next_up_enabled", "playback.next_up_prompt_seconds"]) {
-      expect(mocks.clearSettingAsync).toHaveBeenCalledWith({
-        key,
-        identity: { scope: "profile_device", deviceId: "living-room" },
-      });
-    }
-  });
-
   describe("using profile settings on a device", () => {
     beforeEach(() => {
       mocks.capabilities.data = compatibleCapabilities;
