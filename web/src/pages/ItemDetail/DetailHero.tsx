@@ -94,14 +94,10 @@ export default function DetailHero({
     onLoad: onPosterLoad,
     onError: onPosterError,
   } = useImageLoaded(posterUrl);
-  const showTitleArt = useShowTitleArt();
   // A logo that failed to load; the title then falls back to text, as on the
   // home hero.
   const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
-  const titleLogoUrl = showTitleArt && logoUrl !== failedLogoUrl ? logoUrl : undefined;
-  // Until the profile's choice is known, a title with a logo reserves the logo
-  // box without fetching the art or drawing the text.
-  const holdTitle = showTitleArt === undefined && Boolean(logoUrl);
+  const { titleLogoUrl, holdTitle } = useTitleLogo(logoUrl !== failedLogoUrl ? logoUrl : undefined);
   // A plain-text context is the title's type; it shares one eyebrow line with
   // the studio or network. Richer context (an episode breadcrumb) keeps its own row.
   const eyebrowType = typeof context === "string" ? context : undefined;
