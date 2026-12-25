@@ -3315,13 +3315,66 @@ describe("VideoPlayer plan failure recovery", () => {
     expect(playerSeek).toHaveBeenLastCalledWith(0);
   });
 
-  it("chains skips from a pending seek instead of the element's stale clock", async () => {
-    const ready = vi.fn();
-    const { container } = renderPlayer({
-      shouldAutoPlay: false,
-      plan: { ...directPlan, source: { ...directPlan.source, duration_seconds: 1000 } },
-      seekIntervals: { back: 15, forward: 60 },
-      onPlaybackTransportReady: ready,
+  it("does not send the previous file's duplicate subtitle index to a new session", () => {
+    const onSubtitleTrackChange = vi.fn();
+    const track = (index: number, language: string): PlayerSubtitleInfo => ({
+      index,
+      language,
+      label: language,
+      codec: "subrip",
+      source: "embedded",
+      url: `/stream/subtitles/${index}.vtt`,
+    });
+    const plan = (file: number, index: number) =>
+      fixturePlanV3({
+        ...directPlan,
+        effective_media_file_id: file,
+        plan_id: `plan:${file}`,
+        selected_tracks: {
+          ...directPlan.selected_tracks,
+          subtitle: { id: `file:${file}:subtitle:${index}`, index },
+        },
+      });
+    const { rerenderPlayer } = renderPlayer({
+      plan: plan(7, 1),
+      subtitleUrls: [track(0, "en"), track(1, "en")],
+      subtitleMode: "always",
+      preferredSubtitleTrackSignature: {
+        source: "embedded",
+        language: "en",
+        label: "en",
+        codec: "subrip",
+      },
+      onSubtitleTrackChange,
+    });
+    expect(controls.current?.activeSubtitleIndex).toBe(1);
+    rerenderPlayer({
+      sessionId: "session-2",
+      activeFileId: 8,
+      plan: plan(8, 0),
+      planRevision: 2,
+      subtitleUrls: [track(0, "en"), track(1, "fr")],
+    });
+    expect(controls.current?.activeSubtitleIndex).toBe(0);
+    expect(onSubtitleTrackChange).not.toHaveBeenCalled();
+  });
+
+  // Deleting a stored subtitle moves the later ones down an ordinal. A pick
+  // still waiting for its replan names the old ordinal, which the next plan
+  // gives another track.
+  it("moves a pending stored-subtitle pick to its ordinal in the next plan", async () => {
+    const onSubtitleTrackChange = vi.fn();
+    const stored = (index: number, id: number, language: string): PlayerSubtitleInfo => ({
+      index,
+      media_file_id: 7,
+      track_id: `file:7:subtitle:${index}`,
+      language,
+      codec: "srt",
+      label: language,
+      source: "downloaded",
+      stored_subtitle_id: id,
+      sync_key: `stored-${id}`,
+      url: `/stream/session-1/subtitles/${index}.vtt`,
     });
     const video = container.querySelector("video")!;
     Object.defineProperty(video, "readyState", { configurable: true, value: 3 });
