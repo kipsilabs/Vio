@@ -164,13 +164,11 @@ export default function Recommendations() {
   useDocumentTitle(t("web.recommendations.title"));
 
   const tasteProfileQuery = useTasteProfile();
-  const { data, dataUpdatedAt, isLoading, isError, isPaused, isFetching, error, refetch } =
-    useDiscover();
-  // useDiscover keeps rows on a transient error only when the response
-  // confirms the same viewer scope. A paused request has no such response.
-  const canKeepRows = captureProfileRequestContext() !== null && isTransientV2Error(error);
-  const rows = isPaused || (isError && !canKeepRows) ? [] : (data?.rows ?? []);
-  const loadFailed = (isError || isPaused) && rows.length === 0;
+  const { data, isLoading, isError, isPaused, refetch } = useDiscover();
+  // A first read paused while the browser is offline has not failed, but it
+  // must not read as a page with nothing to recommend either; it loads by
+  // itself on reconnect.
+  const loadFailed = isError || (isPaused && data === undefined);
   const { prefs: overlayPrefs, quickActionMode } = useOverlayPrefs();
   const { cardPresentation } = useUICustomization();
   const posterWidthClasses = carouselCardWidthClasses(cardPresentation.poster_size);
