@@ -420,7 +420,7 @@ function DeviceDetail({
             device.custom_name !== device.device_name ? (
               // The reported name still identifies the hardware, which is what
               // someone checks before forgetting a device.
-              <p className="text-muted-foreground mt-0.5 text-[13px] leading-snug break-words">
+              <p className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug break-words">
                 {t("web.settings.device.reportsItselfAs", { name: device.device_name })}
               </p>
             ) : null}
