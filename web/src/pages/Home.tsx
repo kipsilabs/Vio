@@ -77,18 +77,6 @@ export default function Home() {
   const cacheResetKeyRef = useRef(cacheResetKey);
 
   const [loadedSections, setLoadedSections] = useState(initialCachedSections);
-  // Rows the layout brought are cached by the time it arrives. Read them in
-  // the render that first draws the layout, not in the effect below, which
-  // runs after the browser may have painted those rows as loading and then
-  // removed the empty ones, moving every row below.
-  const [readCacheFor, setReadCacheFor] = useState(cacheResetKey);
-  if (readCacheFor !== cacheResetKey) {
-    setReadCacheFor(cacheResetKey);
-    const cachedSections = readCachedHomeSections(queryClient, layout);
-    setLoadedSections((current) =>
-      mapsHaveSameEntries(current, cachedSections) ? current : cachedSections,
-    );
-  }
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [inFlightIds, setInFlightIds] = useState<Set<string>>(new Set());
   const [completedIds, setCompletedIds] = useState<Set<string>>(() =>
