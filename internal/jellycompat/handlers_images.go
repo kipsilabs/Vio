@@ -717,7 +717,7 @@ func (h *ImagesHandler) serveLibraryImage(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if imageURL := h.presignLibraryPosterURL(r.Context(), poster); imageURL != "" {
-		h.images.RememberSizedUntil(routeID, imageType, imageURL, imageSize, time.Time{})
+		h.images.RememberSizedUntil(routeID, imageType, imageURL, imageSize, nil)
 		h.serveImageURL(w, r, imageURL)
 		return true
 	}
