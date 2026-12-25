@@ -73,7 +73,7 @@ var tourSteps = []Step{
 		ID:           StepIDWatchTogether,
 		Kind:         KindFeatureCard,
 		Title:        "Watch Party: same movie, different couches",
-		Body:         "Open a movie you can play, start a Watch Party from the More menu, and share the link. Playback stays in sync for everyone. You can turn Watch Party off anytime in Settings → General.",
+		Body:         "Open a movie you can play, start a Watch Party from the More menu, and share the link. Playback stays in sync for everyone. On iPhone, iPad, Apple TV, Android, and Android TV, turn on Watch Party in Settings first. On Mac, use the web app.",
 		Illustration: StepIDWatchTogether,
 		Route:        "/rooms",
 		ActionLabel:  "Open Watch Party",
