@@ -101,6 +101,50 @@ func TestStudiosListsAllWithoutLimitAndHonorsNameBounds(t *testing.T) {
 	}
 }
 
+// People cannot be favorites in Silo, so a favorites listing is empty rather
+// than every person in the catalog.
+func TestFavoritePersonsListIsEmpty(t *testing.T) {
+	for _, query := range []string{"?IsFavorite=true", "?Filters=IsFavorite"} {
+		people := &personTotalsSource{}
+		h := &PersonsHandler{personRepo: people, codec: NewResourceIDCodec()}
+		req := httptest.NewRequest(http.MethodGet, "/Persons"+query, nil)
+		req = req.WithContext(context.WithValue(req.Context(), compatSessionKey, collectionsTestSession()))
+		rec := httptest.NewRecorder()
+		h.HandleGetPersons(rec, req)
+		var result queryResultDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Items) != 0 || result.TotalRecordCount != 0 || people.limit != 0 {
+			t.Fatalf("%s: %+v (repo queried with limit %d)", query, result, people.limit)
+		}
+	}
+}
+
+// Jellyfin compares Min/MaxPremiereDate instants with premiere dates at
+// midnight UTC.
+func TestParsePremiereDateBound(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		isMin bool
+		want  string
+	}{
+		{"2024-12-31", false, "2024-12-31"},
+		{"2020-01-02T00:00:00.0000000Z", true, "2020-01-02"},
+		{"2026-09-25T14:10:16.95-04:00", true, "2026-09-26"},
+		{"2026-09-25T14:10:16.95-04:00", false, "2026-09-25"},
+		{"2026-09-25T23:30:00-04:00", false, "2026-09-26"},
+		{"2026-09-25T10:00:00+0000", false, "2026-09-25"},
+		{"2026-09-25 10:00:00", true, "2026-09-26"},
+		{"2026-09-25Tgarbage", true, "2026-09-25"},
+		{"not a date", true, ""},
+	} {
+		if got := parsePremiereDateBound(tc.raw, tc.isMin); got != tc.want {
+			t.Errorf("parsePremiereDateBound(%q, min=%v) = %q, want %q", tc.raw, tc.isMin, got, tc.want)
+		}
+	}
+}
+
 type countingBrowseSource struct {
 	stubBrowseSource
 	counts int
