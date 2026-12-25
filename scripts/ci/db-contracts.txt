@@ -934,6 +934,10 @@
 # A retried push attempt key migration keeps the key an earlier run built.
 ./internal/database TestPushAttemptKeyMigrationRetriesKeepTheBuiltKeyPostgres
 
+# A retried snapshot scope path index migration keeps the indexes an earlier run
+# built, in both directions.
+./internal/database TestSnapshotScopePathIndexesMigrationRetriesKeepTheBuiltIndexesPostgres
+
 # Stored sidecar subtitles take the scanner's reading of their names.
 ./internal/database TestPostgresExternalSubtitleNameBackfill
 
@@ -1966,33 +1970,32 @@
 ./internal/metadata TestLocalArtworkReplayAfterDrainDB
 ./internal/metadata TestExplicitRereadStartsFreshCopyDB
 ./internal/worker TestHeartbeatWritesBuildRevisionDB
-./internal/catalog TestCatalogStreamsWatchedEpisodesByDateViewedDB
 
-# Replacing the activity log indexes keeps every lookup they served indexed.
-./internal/activitylog TestReplaceIndexesKeepsLookupsIndexedDB
+# A scan writes a scan snapshot row only when it changed, deletes only the unseen
+# rows of its own scope (siblings, wildcard characters, "/" and an empty scope
+# included), and a scan that skips an equal row cannot lose it to a prune that
+# commits just after. Partial walks and single-file scans prune nothing; a
+# complete rescan prunes what it did not see, and the snapshots under a removed
+# library path, except those of an offline root and those a media file inside the
+# library paths backs, missing or not. A scan that loaded the library
+# paths before an edit deletes nothing for the removed path, so it cannot take
+# the snapshots the scan of the edit wrote under the new one. A full scan writes
+# the root and group snapshots it inferred above its library folder, a subtree
+# scan leaves the root and group snapshots above its scope alone, and one
+# Reconcile stamps all its rows with one time.
+./internal/scanner TestSnapshotReconcileDB
+./internal/scanner TestSnapshotReconcileWaitsForConcurrentPruneDB
+./internal/scanner TestRescanRewritesChangedSnapshotsDB
+./internal/scanner TestPartialWalkKeepsUnseenSnapshotsDB
+./internal/scanner TestCompleteRescanPrunesUnseenSnapshotsDB
+./internal/scanner TestFullScanWritesRootPromotedAboveLibraryFolderDB
+./internal/scanner TestFullScanWritesPromotedGroupRowsDB
+./internal/scanner TestSubtreeScanKeepsRootAboveItsScopeDB
+./internal/scanner TestSnapshotUpsertStampsOneTimePerStatementDB
+./internal/scanner TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB
+./internal/scanner TestSnapshotSweepKeepsRowsBackedByFilesDB
 
-# Because You Watched reads recent completions past long runs.
-./internal/recommendations TestRecentCompletedItemIDsReadPastLongRunsPostgres
-
-# Provider watches Silo already holds are skipped, and corrected watches replace kept ones.
-./internal/watchsync TestSavePendingWatchesReplacesACorrectedWatchDB
-
-# HDR10+ backfill settles files beside a hung share.
-./internal/scanner TestHDR10PlusBackfillSettlesFilesBesideAHungShareDB
-
-# The image ladder backfill confirmation sees concurrent publications and gone sources.
-./internal/metadata TestLadderBackfillConfirmationDB
-
-# Four frequent tasks run only when these checks find work, so each check is
-# true for every row its task takes. TestMatchQueuesSkipIgnoredItemsDB covers the
-# match queues.
-./internal/autoscan TestHasDueWebhookDeliveriesDB
-./internal/downloads TestHasQueuedWorkDB
-./internal/metadata TestImageCacheHasDrainWorkDB
-./internal/scanner TestHasUnmatchedMixedDB
-./internal/metadata TestSeriesQueueGroupOverrideKeepsTheMatchedShowPostgres
-./internal/catalog TestSemanticCoverageKeepsTitlesWithoutEmbeddingDB
-./internal/catalog TestListedCollectionDeletedBeforeCountStaysHiddenDB
-./internal/sections TestReturningShowsGoesBySeasonArrivalPostgres
-./internal/catalog TestPersonEnrichmentSkipsHeldProviderIDsPostgres
-./internal/catalog TestSearchNamePrefixNarrowsTextSearchDB
+# A scan-warning clear writes only when it changes a column, and a library scan
+# still clears the skipped row of a tagged root.
+./internal/catalog TestClearScanWarningWritesOnlyChangesDB
+./internal/metadata TestScanClearsSkippedRowOfTaggedRootDB
