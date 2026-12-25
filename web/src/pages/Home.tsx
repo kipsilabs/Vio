@@ -37,7 +37,7 @@ import { isFirefoxEngine, isWebKitEngine } from "@/hooks/useImmediateSidebarColl
 import { prefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { SIDEBAR_DETAILS_REVEAL_DEADLINE_MS } from "@/components/sidebarItemNavigation";
 import { markCriticalContentLoaded } from "@/lib/startupPriority";
-import { homeBannerHint, storage } from "@/utils/storage";
+import { homeBannerHint } from "@/utils/storage";
 
 const MAX_CONCURRENT_SECTION_REQUESTS = 5;
 const EAGER_HOME_ROW_COUNT = 2;
@@ -77,6 +77,18 @@ export default function Home() {
   const cacheResetKeyRef = useRef(cacheResetKey);
 
   const [loadedSections, setLoadedSections] = useState(initialCachedSections);
+  // Rows the layout brought are cached by the time it arrives. Read them in
+  // the render that first draws the layout, not in the effect below, which
+  // runs after the browser may have painted those rows as loading and then
+  // removed the empty ones, moving every row below.
+  const [readCacheFor, setReadCacheFor] = useState(cacheResetKey);
+  if (readCacheFor !== cacheResetKey) {
+    setReadCacheFor(cacheResetKey);
+    const cachedSections = readCachedHomeSections(queryClient, layout);
+    setLoadedSections((current) =>
+      mapsHaveSameEntries(current, cachedSections) ? current : cachedSections,
+    );
+  }
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [inFlightIds, setInFlightIds] = useState<Set<string>>(new Set());
   const [completedIds, setCompletedIds] = useState<Set<string>>(() =>
@@ -371,21 +383,18 @@ export default function Home() {
   const hasHeroSlot = heroSlot !== null;
   // Remember whether this profile's Home has a banner once that is settled,
   // so the next cold load's skeleton reserves one only when it will be drawn.
-  // The profile is the one Home opened with: another tab can change the stored
-  // one while this Home is still loading.
-  const [profileId] = useState(() => storage.get(storage.KEYS.PROFILE_ID));
   const heroSettled = data !== undefined && viewModel.hero?.state !== "loading";
   useEffect(() => {
-    if (heroSettled) homeBannerHint.set(profileId, hasHeroSlot);
-  }, [heroSettled, hasHeroSlot, profileId]);
-  const posterSize = cardPresentation.poster_size;
+    if (heroSettled) homeBannerHint.set(hasHeroSlot);
+  }, [heroSettled, hasHeroSlot]);
+  const rowPlaceholderHeight = carouselIntrinsicHeight(cardPresentation.poster_size);
   // Rows count toward the eager budget by layout position: a loading or
   // failed row still holds its place on screen, a row that came back empty
   // does not.
   let layoutRowIndex = 0;
 
   if (isLoading && !data) {
-    return <HomePageSkeleton banner={homeBannerHint.get(profileId)} posterSize={posterSize} />;
+    return <HomePageSkeleton banner={homeBannerHint.get()} />;
   }
 
   if (isError && !data) {
@@ -708,9 +717,9 @@ function renderHeroSlot(
   return <Skeleton className={`${HERO_BANNER_SIZE} w-full rounded-[1.8rem]`} />;
 }
 
-function HomePageSkeleton({ banner, posterSize }: { banner: boolean; posterSize: PosterSize }) {
+function HomePageSkeleton({ banner }: { banner: boolean }) {
   return (
-    <div className={`space-y-10 ${banner ? "pb-2" : "pt-6 pb-2"}`}>
+    <div className="space-y-8 py-4">
       {banner && <Skeleton className={`${HERO_BANNER_SIZE} w-full rounded-[1.8rem]`} />}
       {Array.from({ length: 3 }).map((_, i) => (
         <SectionLoadingRow key={i} posterSize={posterSize} />

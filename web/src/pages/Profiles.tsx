@@ -86,14 +86,8 @@ export default function Profiles() {
     ? PIN_PURPOSE_DESCRIPTIONS[pinRequest.purpose]
     : undefined;
 
-  function enterApp(profile: Profile) {
-    if (redirectTarget) {
-      // Used once: left in the history, it would send the next person who
-      // comes Back to this picker to the same page.
-      navigate(redirectTarget, { replace: true });
-      return;
-    }
-    const target = returnPage(personId(user, profile)) ?? "/";
+  function enterApp() {
+    const target = redirectTarget ?? "/";
     // Home is next: ask for its layout now rather than once it has mounted.
     if (target === "/") void queryClient.prefetchQuery(homeLayoutQueryOptions(queryClient));
     navigate(target);
