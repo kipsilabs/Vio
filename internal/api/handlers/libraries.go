@@ -1026,6 +1026,9 @@ func scanBoolMetric(result *libraryingest.Result, pick func(*scanner.ScanResult)
 	return pick(result.ScanResult)
 }
 
+// mountCheckTimeout bounds one Check Mount across all of a library's roots.
+const mountCheckTimeout = 60 * time.Second
+
 func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.MediaFolder) libraryMountCheckResponse {
 	resp := libraryMountCheckResponse{
 		Status:      "ok",
@@ -1059,8 +1062,13 @@ func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.M
 		return resp
 	}
 	unreachable := 0
-	emptyPaths := make([]string, 0, len(fsPaths))
-	probes := rootcheck.ProbeManyWithTimeout(ctx, fsPaths, rootcheck.DefaultProbeTimeout)
+	emptyPaths := make([]string, 0, len(folder.Paths))
+	// Leave the catalog query and warning update well inside the API
+	// listener's 120 s write timeout even when many roots list slowly: a root
+	// still listing when this runs out reports a probe timeout.
+	probeCtx, cancel := context.WithTimeout(ctx, mountCheckTimeout)
+	defer cancel()
+	probes := rootcheck.ProbeRoots(probeCtx, fsPaths)
 	probeByPath := make(map[string]rootcheck.Result, len(fsPaths))
 	for i, path := range fsPaths {
 		probeByPath[path] = probes[i]
