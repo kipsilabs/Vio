@@ -559,8 +559,9 @@ export interface CreateHistoryImportMappingRequest {
 }
 
 export interface UpdateHistoryImportMappingRequest {
-  vio_user_id?: number;
-  vio_profile_id?: string;
+  expected_profile_name?: string;
+  silo_user_id?: number;
+  silo_profile_id?: string;
 }
 
 export interface AdminHistoryImportBulkRunResult {
