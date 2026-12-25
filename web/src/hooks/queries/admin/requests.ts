@@ -31,7 +31,6 @@ import {
   searchAdminRequestRouteTitlesV2,
   getAdminRequestRoutingV2,
   putAdminRequestRoutingV2,
-  requestServerDeleteRefusal,
   type AdminRequestQueueFilter,
   type RequestRoute,
   type RequestRouteBody,
@@ -527,8 +526,7 @@ export function useDeleteRequestIntegration() {
     },
     onError: (err) => {
       toast.error(
-        requestServerDeleteRefusal(err) ??
-          (err instanceof Error ? err.message : t("web.admin.requests.toast.serverDeleteFailed")),
+        err instanceof Error ? err.message : t("web.admin.requests.toast.serverDeleteFailed"),
       );
     },
   });
