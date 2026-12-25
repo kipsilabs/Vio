@@ -44,7 +44,11 @@ var loggedTables = []string{"activity_log", "operational_logs", "policy_decision
 	tablePluginProvisionStatus, "plugin_provision_placement",
 	// Plugin builds for other platforms: a server fetches its own again
 	// from the catalog.
-	"plugin_platform_archives"}
+	"plugin_platform_archives",
+	// Seasons the marker run may skip, by row version: a restore writes every
+	// row again, so they would describe rows that no longer exist.
+	"marker_season_checks",
+}
 
 const tableIntroFingerprints = "media_intro_fingerprints"
 
