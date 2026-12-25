@@ -1773,9 +1773,9 @@ func main() {
 		if err := nodeKeys.Refresh(appCtx); err != nil {
 			fatalf("load stream node credentials: %v", err)
 		}
-		keyRegistry.Start(appCtx)
-		deps.NodeKeyRegistry = keyRegistry
-		deps.NodeKeys = keyRegistry.SharedFallbackKeyring(func() string { return cfg.Auth.JWTSecret })
+		nodeKeys.Start(appCtx)
+		deps.NodeKeyRegistry = nodeKeys
+		deps.NodeKeys = nodeKeys.SharedFallbackKeyring(func() string { return cfg.Auth.JWTSecret })
 		planner := nodepool.NewPlanner(proxyPool, transcodePool)
 		deps.NodePlanner = planner
 
