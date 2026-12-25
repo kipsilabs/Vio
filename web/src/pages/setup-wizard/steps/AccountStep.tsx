@@ -7,7 +7,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProfile } from "@/hooks/queries/profiles";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
-import { newPasswordProblem } from "@/lib/newPassword";
+import {
+  newPasswordFieldProblem,
+  newPasswordHint,
+  passwordErrorMessage,
+  refusedPasswordMember,
+} from "@/lib/newPassword";
 
 import { StepFrame, StepSkeleton } from "../StepFrame";
 import { useWizardContext } from "../WizardContext";
@@ -42,20 +47,18 @@ export function AccountStep() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mismatch, setMismatch] = useState(false);
+  // The rule a refused password broke, shown under the field until it changes.
+  const [passwordError, setPasswordError] = useState("");
   const [emailInvalid, setEmailInvalid] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const badEmail = !isValidEmail(email);
-    const badMatch = password !== confirmPassword;
+    const passwordProblem = newPasswordFieldProblem(password, confirmPassword, passwordPolicy);
     setEmailInvalid(badEmail);
-    setMismatch(badMatch);
-    if (badEmail || badMatch) return;
-    const passwordProblem = newPasswordProblem(password, confirmPassword);
-    if (passwordProblem) {
-      toast.error(passwordProblem);
-      return;
-    }
+    setMismatch(passwordProblem?.field === "confirmation");
+    setPasswordError(passwordProblem?.field === "password" ? passwordProblem.message : "");
+    if (badEmail || passwordProblem) return;
 
     setSubmitting(true);
     try {
@@ -64,7 +67,11 @@ export function AccountStep() {
       // Stay busy: this step unmounts as soon as the account exists.
     } catch (err) {
       setSubmitting(false);
-      toast.error(err instanceof Error ? err.message : "Failed to create admin account");
+      const message = passwordErrorMessage(err, t("web.setup.account.createFailed"));
+      // A password the server's policy refused shows under its field, as a
+      // refusal before sending does.
+      if (refusedPasswordMember(err, "password")) setPasswordError(message);
+      else toast.error(message);
     }
   }
 
@@ -141,11 +148,25 @@ export function AccountStep() {
             <Input
               id="setup-password"
               type="password"
+              aria-invalid={passwordError ? true : undefined}
+              aria-describedby={
+                passwordError ? "setup-password-hint setup-password-error" : "setup-password-hint"
+              }
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setPasswordError("");
+                // A mismatch can be corrected here too.
+                setMismatch(false);
+              }}
               autoComplete="new-password"
               required
             />
+            {passwordError ? (
+              <p id="setup-password-error" role="alert" className="text-destructive text-xs">
+                {passwordError}
+              </p>
+            ) : null}
           </Field>
           <Field id="setup-confirm-password" label="Confirm password">
             <Input
