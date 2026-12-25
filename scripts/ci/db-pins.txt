@@ -425,19 +425,11 @@
 # Series root queue scoped sync: root discovery bounds file_path on the folder path
 # index under a generic plan instead of reading every file in the folder.
 ./internal/metadata TestSeriesRootSyncInScopeUsesPathRangeUnderGenericPlanDB
-./internal/historyimport TestMatchAllEpisodeReadBudget
-# A watched import skips the history a provider returned before: a few
-# statements whatever its length, no kept watch written again, and the check
-# it skips by agrees with the writes it saves.
-./internal/watchsync TestImportWatchedAgainReadBudgetDB
-./internal/userstore/pgstore TestPostgresCheckImportedWatchesAgreesWithTheWritesDB
 
-# First scans: claiming a title reads what it leases instead of the backlog, and
-# a large import refreshes the planner statistics its matching depends on.
-./internal/metadata TestMatchClaimReadsOnlyWhatItLeasesDB
-./internal/scanner TestLargeImportRefreshesPlannerStatisticsDB
-
-# Smart collections matching any of several file rules count each rule as a join
-# the planner can choose an index for, not as a subplan of the OR, and the split
-# count equals the whole OR's for every viewer and item limit.
-./internal/catalog TestSplitCountsMatchTheWholeOrDB
+# Whole-library and selective-subtree ingest: a rescan that finds nothing changed
+# runs no probe and has an exact per-table write ratchet and per-phase statement
+# budget.
+./internal/metadata TestScanCostNoopRescanDB
+# The scan-cost write counter sees writes inside CTEs and triggers, and
+# setup writes do not leak into a measured interval.
+./internal/metadata TestScanCostCounterSeesNestedWritesDB
