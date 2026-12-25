@@ -895,16 +895,24 @@ reanchor, and is excluded from plan identity.
 | Subtitle sidecar | GET/HEAD `/api/v2/stream/{session_id}/subtitles/{track}` |
 | Subtitle fonts | GET `/api/v2/stream/{session_id}/subtitles/{track}/fonts`, JSON `{items: [{name, data}]}` |
 
-A font bundle that is still being extracted answers an empty collection with
-`Cache-Control: no-store` and `X-Vio-Font-Bundle-Pending: true`; the client
-falls back to default fonts and re-fetches. When the complete attached pack is
-past the 48 MiB ceiling and script-driven subsetting cannot produce a bundle
-(the script is unreadable, more than eight tracks, more than 8 MiB of decoded
-script, or no referenced attachment matched), the response also carries
-`X-Vio-Font-Bundle-Fallback: subset_unavailable`. That marker means the server
-has answered for this source and the client is on system fonts; it is not a
-still-running extraction. A definitive empty bundle for a file with no
-attachments keeps the cacheable response and carries neither marker.
+A text subtitle the API sends whole (a sidecar, a downloaded subtitle, or a
+conversion) carries a weak `ETag` of its bytes; a `GET` whose `If-None-Match`
+names it gets `304` with `Vary: Accept-Encoding`. Whole WebVTT, SRT and ASS
+documents and `sub_*.vtt` segments are compressed under the request's
+`Accept-Encoding` and state the encoded `Content-Length`, except that one over
+8 MiB, more than the compressor holds, is sent identity-encoded with its
+length. A proxy compresses the subtitles and WebVTT segments it serves the
+same way.
+
+An encoded transcode's playlist can list video segments past the end of the
+media. Once an FFmpeg run of the session has exited 0 without a demux error, or a
+run started past the end and wrote nothing, a request for such a segment answers
+`200` with the segment's media type and a segment that holds no media: an
+MPEG-TS PAT and PMT, or an fMP4 fragment whose tracks have no samples. It does
+not restart FFmpeg. How far a player steps over such segments depends on the
+player; the conditions and the duration correction that follows are in the
+[protocol](architecture/playback-protocol-v3.md). Transcode nodes and the
+Jellyfin-compatible transcode answer it the same way.
 
 These reuse the shared byte-delivery handlers behind the v2 listener, as the raw
 playback registry allows. The plan's URLs
