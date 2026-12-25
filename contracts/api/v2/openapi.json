@@ -12410,6 +12410,7 @@
             "type": "integer"
           },
           "feature": {
+            "description": "The Silo feature that made the requests.",
             "enum": [
               "subtitle_translation",
               "metadata_translation",

@@ -19664,7 +19664,10 @@ export interface components {
        * @description Input tokens the provider served from its prompt cache.
        */
       cached_input_tokens: number;
-      /** @enum {string} */
+      /**
+       * @description The Silo feature that made the requests.
+       * @enum {string}
+       */
       feature:
         | "subtitle_translation"
         | "metadata_translation"
