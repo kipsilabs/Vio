@@ -28225,7 +28225,7 @@ export interface components {
        * @enum {string}
        */
       match?: "all" | "any";
-      /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
+      /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. With q, the search finds the same titles as without name_prefix and keeps only prefix matches before query_limit and group=work apply. Results can include titles a capped unprefixed search omits or a different edition of a work. */
       name_prefix?: string;
       /** @enum {string} */
       order?: "asc" | "desc";
@@ -112311,7 +112311,7 @@ export interface operations {
         logo_width?: number;
         /** @description How the filters combine; default all */
         match?: "all" | "any";
-        /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
+        /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. With q, the search finds the same titles as without name_prefix and keeps only prefix matches before query_limit and group=work apply. Results can include titles a capped unprefixed search omits or a different edition of a work. */
         name_prefix?: string;
         /** @description For source=person */
         person_id?: string;
