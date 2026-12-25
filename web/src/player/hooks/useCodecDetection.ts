@@ -100,10 +100,9 @@ const CONTAINER_MAP: Record<string, string[]> = {
 const UNPROBED_MAX_RESOLUTION = "2160p";
 
 /**
- * How long a playback start waits for the decoder size probe. Starts already
- * wait for the HDR10 probe; a slow size answer must not add more than this.
+ * The size and HDR probes run concurrently. Neither may block playback indefinitely.
  */
-const MAX_DECODE_RESOLUTION_WAIT_MS = 2_000;
+const DECODE_PROBE_TIMEOUT_MS = 2_000;
 
 function mp4VideoConfiguration(
   codec: string,
@@ -220,20 +219,64 @@ export function detectHDRFromMatchMedia(matchMediaFn: typeof matchMedia | undefi
  * describes the active output, not the decoder, and browsers tone-map HDR
  * content onto SDR outputs. The shape has to decode in real time
  * (decodesInRealTime), checked against a small SDR HEVC reference stream.
+ * Resolves to the highest frame rate that does (60 or 24), or 0 when neither
+ * does; the answer is the claim's `hdr10_max_frame_rate`. After
+ * DECODE_PROBE_TIMEOUT_MS it resolves to what is proven so far; `onAnswer`
+ * gets the browser's full answer whenever it arrives.
  */
-export async function probeHDR10PlaybackSupport(): Promise<boolean> {
-  if (typeof navigator === "undefined" || !navigator.mediaCapabilities) return false;
+export async function probeHDR10PlaybackSupport(
+  onAnswer?: (maxFrameRate: number) => void,
+): Promise<number> {
+  if (typeof navigator === "undefined" || !navigator.mediaCapabilities) return 0;
 
-  try {
-    return await decodesInRealTime(HDR10_PROGRESSIVE_CONFIGURATION, HEVC_REFERENCE_CONFIGURATION);
-  } catch {
-    return false;
-  }
+  // The entire sequence shares one deadline. A stuck 60 fps query must not
+  // block SDR playback or discard the 24 fps answer we already have.
+  const decodes = (configuration: MediaDecodingConfiguration) =>
+    decodesInRealTime(configuration, HEVC_REFERENCE_CONFIGURATION).catch(() => false);
+  let provenRate = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<number>((resolve) => {
+    timer = setTimeout(() => resolve(provenRate), DECODE_PROBE_TIMEOUT_MS);
+  });
+  const probe = async () => {
+    if (!(await decodes(HDR10_PROGRESSIVE_CONFIGURATION))) return 0;
+    provenRate = 24;
+    return (await decodes(HDR10_PROGRESSIVE_60FPS_CONFIGURATION)) ? 60 : 24;
+  };
+  const answer = probe();
+  if (onAnswer) void answer.then(onAnswer);
+  return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
 }
 
-let initialHDR10Probe: Promise<boolean> | null = null;
+// A window can move between prewarming in the shell and opening the player.
+// Track both planes, including the case where only one of them changes.
+function currentOutput(): string {
+  if (typeof matchMedia === "undefined") return "";
+  return [
+    matchMedia("(dynamic-range: high)").matches,
+    matchMedia("(video-dynamic-range: high)").matches,
+  ].join("/");
+}
+let hdr10Output: string | undefined;
+let initialHDR10Probe: Promise<number> | null = null;
+let initialHDR10Answer: number | null = null;
 let maxDecodeResolutionProbe: Promise<string> | null = null;
 let maxDecodeResolutionAnswer: string | null = null;
+
+/** A late answer from a previous output must not reach the next player. */
+function refreshHDR10Support(): Promise<number> {
+  hdr10Output = currentOutput();
+  initialHDR10Answer = null;
+  const adopt = (answer: number) => {
+    if (initialHDR10Probe === probe) initialHDR10Answer = answer;
+  };
+  // The app shell starts this probe while the browser is still starting its
+  // GPU process, so the full answer can arrive after the deadline.
+  const probe = probeHDR10PlaybackSupport(adopt);
+  initialHDR10Probe = probe;
+  void probe.then(adopt);
+  return probe;
+}
 
 /**
  * The decoder's size limit does not change with the output route, so unlike
@@ -249,7 +292,7 @@ function startMaxDecodeResolutionProbe(): Promise<string> {
 
 /**
  * The size probe's answer, or 2160p if it has not answered within
- * MAX_DECODE_RESOLUTION_WAIT_MS. Once the probe has answered, even late, its
+ * DECODE_PROBE_TIMEOUT_MS. Once the probe has answered, even late, its
  * answer is used without waiting, so an output-change refresh settles as
  * soon as its HDR10 re-probe does.
  */
@@ -257,10 +300,7 @@ function maxDecodeResolutionWithDeadline(): Promise<string> {
   const probe = startMaxDecodeResolutionProbe();
   if (maxDecodeResolutionAnswer !== null) return Promise.resolve(maxDecodeResolutionAnswer);
   return new Promise((resolve) => {
-    const deadline = setTimeout(
-      () => resolve(UNPROBED_MAX_RESOLUTION),
-      MAX_DECODE_RESOLUTION_WAIT_MS,
-    );
+    const deadline = setTimeout(() => resolve(UNPROBED_MAX_RESOLUTION), DECODE_PROBE_TIMEOUT_MS);
     void probe.then((resolution) => {
       clearTimeout(deadline);
       resolve(resolution);
@@ -275,11 +315,13 @@ function maxDecodeResolutionWithDeadline(): Promise<string> {
  */
 export function prewarmCodecDetection(): Promise<boolean> {
   void startMaxDecodeResolutionProbe();
-  initialHDR10Probe ??= probeHDR10PlaybackSupport();
-  return initialHDR10Probe;
+  return initialHDR10Probe && hdr10Output === currentOutput()
+    ? initialHDR10Probe
+    : refreshHDR10Support();
 }
 
 export function resetCodecDetectionForTests(): void {
+  hdr10Output = undefined;
   initialHDR10Probe = null;
   maxDecodeResolutionProbe = null;
   maxDecodeResolutionAnswer = null;
@@ -471,10 +513,17 @@ export interface SettledWebCapabilityProbe extends WebCapabilityProbe {
 }
 
 export function useCodecDetection(): SettledWebCapabilityProbe {
-  const [capabilities, setCapabilities] = useState<SettledWebCapabilityProbe>(() => ({
-    ...probeWebCapabilities(),
-    settled: false,
-  }));
+  const [capabilities, setCapabilities] = useState<SettledWebCapabilityProbe>(() => {
+    const base = probeWebCapabilities();
+    if (
+      initialHDR10Answer !== null &&
+      maxDecodeResolutionAnswer !== null &&
+      hdr10Output === currentOutput()
+    ) {
+      return applySettledProbeAnswers(base, initialHDR10Answer, maxDecodeResolutionAnswer);
+    }
+    return { ...base, settled: false };
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -517,8 +566,23 @@ export function useCodecDetection(): SettledWebCapabilityProbe {
         }));
       });
     };
-    refresh(prewarmCodecDetection());
-    const refreshForOutputChange = () => refresh(probeHDR10PlaybackSupport());
+    // When prewarming has already settled both async probes before mount,
+    // avoid resetting `settled` back to false (which would stall start).
+    const hdr10Answer = initialHDR10Answer;
+    const resolutionAnswer = maxDecodeResolutionAnswer;
+    if (hdr10Answer === null || resolutionAnswer === null || hdr10Output !== currentOutput()) {
+      refresh(prewarmCodecDetection(), false);
+    } else {
+      // The answers can land after the state initializer ran but before this
+      // effect, which leaves the state unsettled with nothing left to settle
+      // it; playback start waits on `settled`.
+      setCapabilities((current) =>
+        current.settled
+          ? current
+          : applySettledProbeAnswers(current, hdr10Answer, resolutionAnswer),
+      );
+    }
+    const refreshForOutputChange = () => refresh(refreshHDR10Support(), true);
     for (const query of queries) {
       if (typeof query.addEventListener === "function")
         query.addEventListener("change", refreshForOutputChange);
