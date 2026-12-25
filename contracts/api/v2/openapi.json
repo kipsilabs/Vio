@@ -11729,6 +11729,22 @@
             ],
             "minLength": 1,
             "type": "string"
+          },
+          "vio_profile_id": {
+            "description": "Opaque identifier",
+            "examples": [
+              "1"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "vio_user_id": {
+            "description": "Opaque identifier",
+            "examples": [
+              "1"
+            ],
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -11736,6 +11752,8 @@
           "source_id",
           "external_user_id",
           "external_user_name",
+          "vio_user_id",
+          "vio_profile_id",
           "silo_user_id",
           "silo_profile_id"
         ],
@@ -11803,6 +11821,23 @@
             "type": "string"
           },
           "silo_user_id": {
+            "description": "Opaque identifier",
+            "examples": [
+              "1"
+            ],
+            "minLength": 1,
+            "pattern": "^[1-9][0-9]*$",
+            "type": "string"
+          },
+          "vio_profile_id": {
+            "description": "Opaque identifier",
+            "examples": [
+              "1"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "vio_user_id": {
             "description": "Opaque identifier",
             "examples": [
               "1"

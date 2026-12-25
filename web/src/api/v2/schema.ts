@@ -19285,6 +19285,16 @@ export interface components {
        * @example 1
        */
       source_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_profile_id: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_user_id: string;
     };
     AdminHistoryImportMappingCreateInputBody: {
       external_user_id: string;
@@ -19318,6 +19328,16 @@ export interface components {
        * @example 1
        */
       silo_user_id?: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_profile_id?: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      vio_user_id?: string;
     };
     AdminHistoryImportPlexLoginInputBody: {
       password: string;

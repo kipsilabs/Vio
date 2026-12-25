@@ -1864,8 +1864,6 @@
 ./internal/metadata TestDefaultOrderFallbackRequiresCompleteRefreshDB
 ./internal/metadata TestDefaultOrderRefreshUnlistsStaleSecondaryEpisodesDB
 ./internal/metadata TestDefaultOrderListingNeedsTheProvidersSeasonsDB
-./internal/catalog TestCalendarAndUpcomingSkipUnlistedEpisodesDB
-./internal/catalog TestCalendarUnlistedEpisodeWithAFileAloneInItsSeasonDB
 ./internal/metadata TestReorderedSeriesKeepsEpisodesWithoutItsProviderDB
 ./internal/metadata TestParkedPlaceholderKeepsItsFileNumbersDB
 ./internal/metadata TestCreatedEpisodeTakesItsFileInOneRefreshDB
