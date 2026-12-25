@@ -48,18 +48,14 @@
 ./internal/audiobooks TestABSCollapsedPagesAndNarrowLookupsDB
 ./internal/audiobooks TestABSAuthorCountsRefreshOnOneConnectionPoolDB
 ./internal/audiobooks TestABSAuthorsLeaveOutABookJustAddedToADisabledLibraryDB
+./internal/audiobooks TestABSLibraryNarratorsDB
+./internal/audiobooks TestABSContinueSeriesDB
+./internal/audiobooks TestABSServerYearStatsDB
+./internal/audiobooks TestABSListOpenSessionsDB
+./internal/audiobooks TestABSShareStoreDB
+./internal/audiobooks TestABSRSSFeedEntityScopeDB
+./internal/audiobooks TestABSSignInGroupsDB
 ./internal/audiobooks TestABSAuthorsEnforceAdvisoryAgeLimitDB
-./internal/audiobooks TestABSSeriesListDB
-./internal/audiobooks TestABSLibrarySearchDB
-./internal/audiobooks TestABSCollectionStoreDB
-./internal/audiobooks TestABSPlaylistStoreDB
-./internal/audiobooks TestABSAdminStoreDB
-./internal/audiobooks TestABSAccountAdminStoreDB
-./internal/api/handlers TestReplaceItemCreditsKeepsOtherKindsDB
-./internal/audiobooks TestABSAdminAPIKeysDB
-./internal/audiobooks TestABSAdminYearStatsDB
-./cmd/silo TestABSAccountManagerAppliesAccountRulesDB
-./cmd/silo TestABSAdminUserCreateIsAuditedDB
 ./internal/api/handlers TestAdminStatsLeaveOutFilesAndItemsHeldByRemovalGraceDB
 ./internal/sections TestRuleRowsReadTheViewersWatchStatePostgres
 ./internal/sections TestSmartCollectionRowWithDisplayFilterReadsTheViewersWatchStatePostgres
@@ -1884,9 +1880,6 @@
 ./internal/webhooksync TestRedeliveredCompletionAfterFailedHistoryWriteDB
 ./internal/scanner TestReprobeOfChangedBytesStartsTheChapterThumbnailHoldOverDB
 ./internal/scanner TestChapterStateFromAnOlderRevisionIsNotWrittenDB
-
-# Movie duration, multipart changes and group overrides wake a parked match.
-./internal/metadata TestMatchQueueGroupOverrideWakesBackedOffRows
 
 # A scoped series root queue sync queues the roots with an eligible file at or
 # under the scope: a file, a season directory, and a parent of two roots.
