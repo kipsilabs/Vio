@@ -318,7 +318,6 @@ func (r *ItemRepository) buildMixedSearchCursorSQL(parsed parsedSearchQuery, ite
 	prefixCondition := ""
 	if prefix := strings.TrimSpace(filter.NamePrefix); prefix != "" {
 		relation := "scored"
-		//nolint:nestif // search match family narrowing
 		if grouped {
 			relation = "source_scored"
 		}
@@ -327,6 +326,7 @@ func (r *ItemRepository) buildMixedSearchCursorSQL(parsed parsedSearchQuery, ite
 		args = append(args, arg)
 		argIdx++
 	}
+	//nolint:nestif // search match family narrowing
 	if grouped {
 		if prefixCondition != "" || cursor.request.Definition.Limit != nil {
 			// Like the combined path: prefix, then cap, then work representative.
