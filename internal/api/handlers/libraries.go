@@ -1068,9 +1068,17 @@ func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.M
 	// still listing when this runs out reports a probe timeout.
 	probeCtx, cancel := context.WithTimeout(ctx, mountCheckTimeout)
 	defer cancel()
-	probes := rootcheck.ProbeRoots(probeCtx, folder.Paths)
-	for i, path := range folder.Paths {
-		probe := probes[i]
+	probes := rootcheck.ProbeRoots(probeCtx, fsPaths)
+	probeByPath := make(map[string]rootcheck.Result, len(fsPaths))
+	for i, path := range fsPaths {
+		probeByPath[path] = probes[i]
+	}
+	for _, path := range folder.Paths {
+		if rootcheck.IsVirtualRoot(path) {
+			resp.Roots = append(resp.Roots, libraryMountCheckRootResponse{Path: path, Reachable: true})
+			continue
+		}
+		probe := probeByPath[path]
 		root := libraryMountCheckRootResponse{
 			Path:      path,
 			Reachable: probe.Reachable,
