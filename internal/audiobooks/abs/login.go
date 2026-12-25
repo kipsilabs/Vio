@@ -467,15 +467,41 @@ func (h *Handler) handleABSAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.loginEnvelope(r.Context(), a, "", nil))
-}
-
-// allowAuthAttempt applies real ABS's authentication rate limit, shared by
-// /login, /auth/refresh, and /api/me/password, per client address. Over the
-// limit it answers 429 with ABS's JSON body and returns false.
-func (h *Handler) allowAuthAttempt(w http.ResponseWriter, r *http.Request) bool {
-	if h.deps.LoginLimiter.allowRequest(r) {
-		return true
+	// Mint a NEW access token. ABS v2.26.0+ clients check whether the
+	// stored `serverConfig.token` equals the `user.token` echoed by
+	// /authorize; if equal they assume the server is still on the
+	// pre-v2.26 single-token shape and force re-login. Rotating the
+	// access JWT here keeps the client happy without changing the
+	// refresh-token contract. The OLD access JTI stays valid for its
+	// natural TTL (don't revoke — multiple devices share the same JTI
+	// via the share-on-login pattern, and a hard revoke would log
+	// other devices out).
+	access := a.Token
+	if h.deps.Config != nil && h.deps.TokenStore != nil {
+		if secret, err := h.deps.Config.JWTSecret(r.Context()); err == nil {
+			accessTTL, _ := h.deps.Config.AccessTTL(r.Context())
+			if accessTTL == 0 {
+				accessTTL = 24 * time.Hour
+			}
+			newJTI := ulid.Make().String()
+			if token, mintErr := IssueAccessToken(secret, a.UserID, a.ProfileID, a.PINRevision, newJTI, accessTTL); mintErr == nil {
+				persistErr := h.deps.TokenStore.IssueTokens(r.Context(), TokenSource{JTI: a.JTI}, ABSToken{
+					ID:        newJTI,
+					UserID:    a.UserID,
+					ProfileID: a.ProfileID,
+					Type:      "access",
+					JTI:       newJTI,
+					ExpiresAt: time.Now().Add(accessTTL),
+				})
+				if persistErr == nil {
+					access = token
+				} else if errors.Is(persistErr, ErrNotFound) {
+					// Revoked since bearerAuth checked it.
+					http.Error(w, "token revoked", http.StatusUnauthorized)
+					return
+				}
+			}
+		}
 	}
 	// /authorize never issues a refresh token (the client already holds one),
 	// so there is nothing to return in the body.
