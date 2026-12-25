@@ -89,9 +89,8 @@ func explainPlanJSON(t *testing.T, conn *pgxpool.Conn, explain string) []byte {
 
 // requirePlanBoundsPath fails the test unless every scan of relation in the plan
 // raw is an index scan whose condition bounds column: an equality on it, or both
-// range bounds. At least one scan must carry both bounds. With C collation,
-// PostgreSQL can use a regular text index (>= and <) instead of a
-// text_pattern_ops index (~>=~ and ~<~). The check walks the whole plan, so every
+// range bounds (~>=~ and ~<~, the operators text_pattern_ops indexes serve), and
+// at least one scan carries both bounds. It walks the whole plan, so every
 // branch under a BitmapOr counts: one branch bounded by the folder alone would
 // read every row of the folder and filter them. A non-empty lower or upper is
 // the operand a range bound must have: a generic plan keeps the statement's
@@ -119,11 +118,7 @@ func requirePlanBoundsPath(t *testing.T, raw []byte, relation, column, lower, up
 		}
 		scans = append(scans, node.NodeType+" "+node.IndexName+" "+node.IndexCond)
 		equal := strings.Contains(node.IndexCond, column+" = ")
-		hasRange := func(lowerOp, upperOp string) bool {
-			return strings.Contains(node.IndexCond, column+" "+lowerOp+" "+lower) &&
-				strings.Contains(node.IndexCond, column+" "+upperOp+" "+upper)
-		}
-		both := hasRange("~>=~", "~<~") || hasRange(">=", "<")
+		both := strings.Contains(node.IndexCond, column+" ~>=~ "+lower) && strings.Contains(node.IndexCond, column+" ~<~ "+upper)
 		if !equal && !both {
 			t.Errorf("plan scans %s by index %s without bounding %s: %s", relation, node.IndexName, column, node.IndexCond)
 		}

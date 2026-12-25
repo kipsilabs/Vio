@@ -403,6 +403,16 @@ func upsertStaleProviderIDValues(
 	}
 }
 
+// PluginProvider cannot fetch seasons or episodes without its own series
+// ID. Its nil result in that case is not an answer from the plugin.
+func seriesEpisodeFetcher(p Provider, ids map[string]string) (EpisodeProvider, bool) {
+	if plugin, ok := p.(*PluginProvider); ok && ids[plugin.Slug()] == "" {
+		return nil, false
+	}
+	ep, ok := p.(EpisodeProvider)
+	return ep, ok
+}
+
 func handleProvider404(
 	provider404s *provider404State,
 	providerIDs map[string]string,
@@ -2378,8 +2388,11 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		}
 		seasonsComplete := true
 		for _, p := range seasonChain {
-			ep, ok := p.(EpisodeProvider)
+			ep, ok := seriesEpisodeFetcher(p, accumulatedIDs)
 			if !ok {
+				if _, plugin := p.(*PluginProvider); plugin {
+					structures.of(p.Slug(), false).missingSeriesID = true
+				}
 				continue
 			}
 			// A skipped local hint provider (NFO): a stale season.nfo must not
@@ -2449,6 +2462,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			}
 		}
 		sort.Ints(episodeSeasonNumbers)
+		structures.episodeSeasonCount = len(episodeSeasonNumbers)
 		if len(episodeSeasonNumbers) > 0 {
 			episodeChain, err = resolveChain("episode")
 			if err != nil {
@@ -2460,7 +2474,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			showFiles := showFilePaths(childCtx.episodeFilePaths)
 			for _, seasonNumber := range episodeSeasonNumbers {
 				for _, p := range episodeChain {
-					ep, ok := p.(EpisodeProvider)
+					ep, ok := seriesEpisodeFetcher(p, accumulatedIDs)
 					if !ok {
 						continue
 					}
@@ -2510,6 +2524,9 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 						markLocalEpisodeTitles(episodes)
 					}
 					structure := structures.of(p.Slug(), isIdentityHinter)
+					if err == nil {
+						structure.episodeResponses++
+					}
 					structure.episodes = append(structure.episodes, episodes...)
 				}
 			}
@@ -2552,11 +2569,18 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			// explicit order, the calendar and air dates follow the
 			// provider that numbers the series.
 			if !explicitOrder {
-				preferred, err := s.seriesDefaultStructureProvider(ctx, req.ContentID, episodeChain)
+				chain, err := s.seriesDefaultStructureChain(ctx, req.ContentID, episodeChain)
 				if err != nil {
 					return nil, err
 				}
+				preferred := firstRemoteEpisodeProvider(chain)
 				structure.defaultOrder, structure.defaultListing = defaultOrderMarking(structures, preferred)
+				if structures.artworkPlugin(preferred) {
+					// A numbering plugin may have no translations. Only the
+					// canonical write can adopt another provider's listing.
+					fallback := structures.fallbackProvider(chain, seasonChain, episodeChain)
+					_, structure.canonicalFallback = defaultOrderMarking(structures, fallback)
+				}
 			}
 		}
 		ctx = withEpisodeStructure(ctx, structure)
@@ -2949,6 +2973,7 @@ func (s *MetadataService) mergeAndPersist(
 
 	isNew := req.ContentID == "" && req.Mode == ModeInitialMatch
 	contentID := req.ContentID
+	mergedIntoExisting := false
 	var existingItem *models.MediaItem
 	// Rebinding, canonicalizing and re-anchoring each commit the item's new
 	// ID before the rest of the write. A later failure reports that ID with
@@ -2964,6 +2989,7 @@ func (s *MetadataService) mergeAndPersist(
 		unlockDedup := s.lockDedupKey(dedupKeyFromProviderIDs(contentType, accumulator.ProviderIDs))
 		existing, _ := s.findExistingByProviderIDs(ctx, accumulator.ProviderIDs, contentType, contentID)
 		if existing != nil && isConfirmedOwnershipStatus(existing.Status) {
+			mergedIntoExisting = true
 			contentID = existing.ContentID
 			isNew = false
 			existingItem = existing
@@ -3041,6 +3067,7 @@ func (s *MetadataService) mergeAndPersist(
 			return nil, err
 		}
 		if reboundTo != "" {
+			mergedIntoExisting = true
 			contentID = reboundTo
 			if err := fence.enter(ctx, contentID); err != nil {
 				return nil, err
@@ -3077,6 +3104,7 @@ func (s *MetadataService) mergeAndPersist(
 			if err := fence.enter(ctx, contentID); err != nil {
 				return nil, err
 			}
+			mergedIntoExisting = mergedIntoExisting || !renamed
 			replacesShow = replacesShow && renamed
 			resetsRow = resetsRow && renamed
 			rebuildsRow = rebuildsRow && renamed
@@ -3111,6 +3139,7 @@ func (s *MetadataService) mergeAndPersist(
 			if err := fence.enter(ctx, contentID); err != nil {
 				return nil, err
 			}
+			mergedIntoExisting = mergedIntoExisting || !renamed
 			replacesShow = replacesShow && renamed
 			resetsRow = resetsRow && renamed
 			rebuildsRow = rebuildsRow && renamed
@@ -3519,6 +3548,16 @@ func (s *MetadataService) mergeAndPersist(
 			contentID = persistedContentID
 		}
 		return nil, err
+	}
+	// A merge (including conflict recovery during persistence) can change
+	// which library leads the survivor's chain. Only a full refresh of that
+	// series can choose its fallback. A plain ID rename keeps the same chain.
+	// Recovery can also leave the fallback provider's ID with another title,
+	// whose episodes the listing then holds.
+	if structure := episodeStructureOf(ctx); structure.canonicalFallback != nil &&
+		(mergedIntoExisting || persistedContentID != contentID || accumulator.ProviderIDs[structure.canonicalFallback.provider] == "") {
+		structure.canonicalFallback = nil
+		ctx = withEpisodeStructure(ctx, structure)
 	}
 	contentID = persistedContentID
 	item.ContentID = contentID
@@ -5876,6 +5915,9 @@ func accumulateEpisodeResults(accumulator map[episodeResultKey]*EpisodeResult, e
 		existing := accumulator[key]
 		if existing == nil {
 			cp := episode
+			// Later providers add their IDs; the provider's own answer must
+			// not gain them (artworkOnly).
+			cp.ProviderIDs = maps.Clone(episode.ProviderIDs)
 			accumulator[key] = &cp
 			continue
 		}
@@ -7493,6 +7535,8 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 		switch {
 		case !isCanonicalWrite:
 			err = s.unlistCreatedEpisodes(ctx, seriesID, createdIDs, structure.defaultListing)
+		case structure.canonicalFallback != nil:
+			err = s.reconcileDefaultOrderListing(ctx, seriesID, *structure.canonicalFallback, false)
 		case structure.defaultListing != nil:
 			err = s.reconcileDefaultOrderListing(ctx, seriesID, *structure.defaultListing, false)
 		}
