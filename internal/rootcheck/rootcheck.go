@@ -152,7 +152,6 @@ func (c *probeCoordinator) probe(
 			c.mu.Lock()
 			delete(c.inFlight, path)
 			c.mu.Unlock()
-			close(call.done)
 		}()
 	}
 	c.mu.Unlock()
