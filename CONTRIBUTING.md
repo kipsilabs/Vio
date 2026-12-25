@@ -2,9 +2,10 @@
 
 > [!IMPORTANT]
 > The most helpful way to contribute to Silo right now is a clear, accurate
-> issue. Pull requests are welcome from contributors who've had one merged in a
-> Silo repository, or when a maintainer asks for one. We close other pull
-> requests without review.
+> issue. Feature ideas go in
+> [Discussions → Ideas](https://github.com/Silo-Server/silo-server/discussions/categories/ideas).
+> Check [who can submit a pull request](#pull-requests) before starting work.
+> Every pull request needs evidence.
 
 ## Why we're asking for issues
 
@@ -51,20 +52,36 @@ the repository's Security tab, not in a public issue.
 
 ## Pull requests
 
-Pull requests are welcome from contributors who've had a pull request merged in
-a Silo repository, and from anyone a maintainer has asked for one, usually in
-an issue comment. The rest of this guide applies to those pull requests.
+Authors with triage or higher access can go straight to
+[preparing the change](#before-you-start). Everyone follows the validation,
+evidence and disclosure requirements.
 
-We close other pull requests without review. That isn't a judgment of the
-work. If the problem still matters, open an issue for it and link the closed
-pull request; we may use the code as a reference.
+### Contributor eligibility
+
+These rules apply to authors without triage or higher access.
+
+- You need a merged pull request in a Silo repository or a maintainer’s
+  invitation. Until you have a merged pull request, the workflow closes new
+  submissions automatically. The inviting maintainer can reopen yours.
+- For a feature (`feat`), propose the idea in Discussions → Ideas first.
+  In the pull request description, link an issue in this repository that
+  a maintainer has labeled `accepted`.
+- Open the pull request ready for review. The workflow closes drafts,
+  including pull requests converted to drafts.
+- If the `Evidence` check still needs evidence after 24 hours, the workflow
+  closes the pull request. The clock starts when the PR opens. It restarts
+  when a maintainer reopens it or someone marks it ready for review.
+  Reopening your own PR as a contributor does not reset the clock.
+
+If the workflow closes your pull request, link it from the bug report or
+feature idea. Once you meet the requirements, ask a maintainer to reopen it.
 
 ## Before you start
 
 > [!IMPORTANT]
-> An open issue is not required before a pull request. State the problem in the
-> pull request itself: what breaks or is missing, who it affects, and why this
-> change is the right answer. Link an issue when one already covers the work.
+> Only [feature submissions from contributors without triage access](#contributor-eligibility)
+> require an issue. Describe the problem, who it affects and why the change
+> addresses it. Link existing issues that cover the work.
 
 Silo is pre-1.0 and moves quickly. Coordinating first avoids duplicate work,
 conflicts with changes already in flight, and proposals outside scope. Read the relevant
@@ -384,18 +401,50 @@ template or issue form.
 
 ## Open the pull request
 
+Authors without triage access should check [eligibility](#contributor-eligibility)
+first. For changes users notice, follow [cross-client parity](#cross-client-parity).
+
 Use a [Conventional Commit](https://www.conventionalcommits.org/) title and fill
 in the pull request template. For each issue the change fully resolves, add a
 `Closes #NNN` line (`Closes Silo-Server/<repo>#NNN` for another repository) so
 GitHub closes the issue when the pull request merges into `main`; the
 `Related issue:` line alone does not close anything. Name an epic, scope item,
 or partly addressed issue on `Related issue:`, and write `Related issue: N/A`
-when none applies. Either way, the Problem section has to stand on its own. Keep the commit history intentional and the diff
-limited to the stated problem. Keep the description proportional to the change;
-omit session history, full logs, and private report links other than a
-maintainer's `Evidence:` line. Follow the
-[public-content and media rules](AGENTS.md#pull-requests). Screenshots and recordings
-are not routine PR requirements; attach them only when explicitly requested.
+when none applies. Keep both lines accurate when the pull request's scope
+changes. Either way, the Problem section has to stand on its own. Keep the
+commit history intentional and the diff limited to the stated problem. Keep the
+description proportional to the change; omit session history, full logs, and
+private report links other than an `Evidence:` line. Follow the
+[public-content and media rules](AGENTS.md#pull-requests), and include
+evidence, as [Show visible changes](#show-visible-changes) describes.
+
+Until 1.0 ships, maintainers check each 1.0 feature by hand on the
+[Silo v1.0.0 board](https://github.com/orgs/Silo-Server/projects/5). A
+`[v1] <Feature>` issue holds the acceptance criteria, and each validation task
+under it records a result for its cases `C1…`. Work out which passed cases your
+change could reach, and list the affected tasks and cases on the
+`Validation tasks:` line, for example
+`Validation tasks: unblocks #1144 C3; changes #1200 C1`, or write `none`.
+Breaking a passed case unintentionally is a regression and blocks merge. A
+deliberate change to validated behavior must say why and still meet the
+published criterion; changing the criterion itself needs a maintainer decision.
+
+### Cross-client parity
+
+For behavior users can observe, check Apple, Android, Roku and Web. Explain which
+clients already behave correctly, differ by design or fall outside scope.
+When opening the pull request, search each affected client’s issues.
+Update an existing report or file one for each gap. Use
+`Parity: <behavior> (from Silo-Server/silo-server#NNN)` and link the pull request
+and implementation. When you can build and verify the change and that
+repository permits it, open a linked pull request there too.
+
+For agents, permission to open the original pull request covers parity
+issues unless the developer limits publication. Open additional pull
+requests only when the developer or an authorized workflow covers them.
+
+Record each issue, pull request or reason for exclusion on `Other clients:`.
+Use `Other clients: N/A (no client-visible change)` when appropriate.
 
 ### Write the description
 
@@ -419,6 +468,77 @@ change does; the rest should help them decide how closely to review.
   subtle change can take more. There is no word limit, so do not count words
   or trim to a target. Long supporting evidence, such as tables or
   measurements, can go in a `<details>` block after the summary.
+
+### Show visible changes
+
+Every pull request needs evidence. For changes with no visible effect, give
+the steps, build or commit and a short test or command result. Put the result
+in a fenced code block under Evidence or link the private evidence page.
+
+A pull request that changes what a user sees must show the change in its
+Evidence section. In this repository that means the web app and web admin, and
+every client that renders server data. A change is visible when it alters any of
+these:
+
+- layout, styling, copy, navigation, focus, empty and error states;
+- which items a screen shows, or in what order: search results, home sections,
+  recommendations, library browsing, collections, sorting, or filtering;
+- what an item shows: titles, artwork, descriptions, ratings, badges, episode
+  grouping, or availability;
+- playback behavior a user notices, such as default audio or subtitle tracks,
+  markers, controls, or resume position;
+- a native API or jellycompat response field that clients render.
+
+Provide evidence that fits the change:
+
+- **Changes to a screen:** before-and-after screenshots of the same screen with
+  the same data, one pair per affected surface. Add a short recording when
+  motion, timing, focus movement, or a multi-step flow matters.
+- **Web app and web admin:** desktop and mobile web are separate surfaces. When
+  the change is also visible at a phone-width viewport, include before-and-after
+  captures for both desktop and mobile web (or a short recording that covers
+  both). Desktop-only screenshots are not enough unless the pull request shows
+  the change is desktop-only and mobile layout is unaffected.
+- **Server changes no client shows yet:** before-and-after excerpts of the API
+  response for the same request, trimmed to the fields that changed, such as the
+  ordered list of result titles.
+- **Changes nothing shows**, such as internal refactors, CI, or performance
+  work: the steps you ran, the build or commit, and trimmed test, benchmark, or
+  API results that show the change does what the description says.
+- Name the surface and the build or commit each capture came from.
+
+Capture against a test library or public-domain media where you can, and keep
+passwords, tokens, and API keys out of every capture. Then put the evidence in
+one of two places:
+
+- **On GitHub:** attach the screenshots or recordings, or paste response
+  excerpts in a code block, under the pull request's Evidence heading.
+  Everything on GitHub is public, so crop or blur hostnames, URLs, account
+  names, and personal library contents.
+- **On [evidence.siloserver.org](https://evidence.siloserver.org/) (optional):**
+  only you and Silo maintainers can open what you publish there, after signing
+  in with GitHub, so captures need no cropping or blurring. Captions that start
+  with `Before:` and `After:` become a side-by-side comparison, and recordings
+  get a player. Upload from the Details link of the pull request's `Evidence`
+  check, or with the command line (Node.js 22 or later):
+  `npx @silo-server/evidence login` once on each computer, then
+  `npx @silo-server/evidence publish <folder> --pr <number>`. The
+  [package README](https://www.npmjs.com/package/@silo-server/evidence) describes
+  the folder. Then write
+  `Evidence: https://evidence.siloserver.org/r/silo-server/pr-<number>/` under
+  the Evidence heading. Until a pull request of yours has merged here, a
+  maintainer approves you once before your first upload. If that approval
+  hasn't come through, attach the evidence on GitHub instead.
+
+If the evidence CLI exits 4, the developer runs `npx @silo-server/evidence login`.
+Agents must never approve that login or read the saved key.
+
+The pull request's `Evidence` check asks for evidence on every pull request and
+passes once evidence is published or attached. A maintainer can waive it with
+the `evidence-not-needed` label, for example for an automated dependency
+update. See [contributor eligibility](#contributor-eligibility) for the
+deadline. If you could not capture part of the evidence, explain why so the
+reviewer can decide whether the pull request can merge without it.
 
 ## Review expectations
 
