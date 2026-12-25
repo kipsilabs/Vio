@@ -371,7 +371,7 @@ function CatalogResults({
             {subtitle ? <p className="page-subtitle text-sm sm:text-base">{subtitle}</p> : null}
           </div>
           {/* The rule sets the count apart, so the column goes when the count does. */}
-          {showResultCount ? (
+          {showExactResultCount ? (
             <div className="flex flex-col items-start gap-3 sm:items-end">
               <div className="items-baseline gap-3 sm:flex">
                 <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
