@@ -167,7 +167,7 @@ func TestAdminHistoryListCursorAndAuthority(t *testing.T) {
 	requireProblem(t, do(t, h, http.MethodGet, Prefix+"/admin/history-imports/mappings?source_id=1&cursor="+page.Page.NextCursor, "", actingRequestAdmin), TypeInvalidCursor)
 }
 
-func (f *fakeAdminHistoryImports) ListMappings(context.Context, int) ([]historyimport.UserMapping, error) {
+func (f *fakeAdminHistoryImports) ListMappings(context.Context, *int) ([]historyimport.UserMapping, error) {
 	return []historyimport.UserMapping{f.mapping}, nil
 }
 

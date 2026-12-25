@@ -91,7 +91,7 @@ func registerAdminHistoryImportLists(reg *Registry, op func(string, string, stri
 		if p != nil {
 			return nil, p
 		}
-		source, p := adminHistoryID(in.SourceID)
+		source, p := adminHistoryOptionalID(in.SourceID)
 		if p != nil {
 			return nil, p
 		}

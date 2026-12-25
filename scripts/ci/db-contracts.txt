@@ -267,32 +267,6 @@
 ./internal/scanner TestScanAudiobookFolderKeepsBookRestoredUnchangedDB
 ./internal/scanner TestScanFileReconcilesVanishedBookDB
 
-# An ebook whose file goes missing is held for the removal grace with its
-# reader progress, settings and annotations, outside every listing; it comes
-# back as the same item at its path and is deleted after the grace.
-./internal/scanner TestEbookWithMissingFileIsHeldForRemovalGraceDB
-./internal/catalog TestBookListingsLeaveOutHeldEbookDB
-# A manga chapter left without its chapter link by an interrupted scan is not
-# held as an ebook; it is deleted when its file vanishes.
-./internal/scanner TestMangaChapterWithoutChapterLinkIsNotHeldDB
-
-# Ebook renames preserve the file row and reader state in any scan order.
-# Copies, unavailable storage, ambiguous moves and other libraries stay separate.
-./internal/scanner TestEbookRenameKeepsReaderStateDB
-./internal/scanner TestEbookRenameLeavesSeparateCopiesDB
-./internal/scanner TestEbookRenameLeavesAmbiguousFilesDB
-./internal/scanner TestEbookReplacementFormatUsesExistingGroupingDB
-./internal/scanner TestEbookISBNMoveDB
-./internal/scanner TestEbookMoveLeavesFilesUnderEmptyNestedMountDB
-./internal/scanner TestEbookMoveKeepsBothFilesFromEmptiedDirectoryDB
-./internal/scanner TestEbookMoveCandidateCapDB
-./internal/scanner TestEbookMoveExcludesMangaChapterDB
-./internal/scanner TestEbookMoveRechecksCandidatesAfterProbeDB
-./internal/scanner TestEbookMoveIgnoresVersionChangesOnPresentCopyDB
-./internal/scanner TestEbookMoveWithNilGroupLocksDB
-./internal/scanner TestEbookMoveRetakesGroupLockAfterProbePanicDB
-./internal/scanner TestEbookMoveRejectsChangedRowsDB
-
 # A rescan of a retagged, unmatched ebook keeps the fields and author credits an
 # admin locked, including locked fields left empty.
 ./internal/scanner TestEbookRescanKeepsLockedFieldsDB

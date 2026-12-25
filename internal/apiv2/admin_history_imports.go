@@ -22,7 +22,7 @@ type AdminHistoryImportService interface {
 	DeleteSourceConditional(context.Context, int, int64) error
 	SetSourceAdminTokenConditional(context.Context, int, string, int64) (*historyimport.Source, error)
 	ClearSourceAdminTokenConditional(context.Context, int, int64) (*historyimport.Source, error)
-	ListMappings(context.Context, int) ([]historyimport.UserMapping, error)
+	ListMappings(context.Context, *int) ([]historyimport.UserMapping, error)
 	GetMapping(context.Context, int) (*historyimport.UserMapping, error)
 	CreateMapping(context.Context, historyimport.CreateMappingInput) (*historyimport.UserMapping, error)
 	UpdateMappingConditional(context.Context, int, historyimport.UpdateMappingInput, historyimport.MappingGuard) (*historyimport.UserMapping, error)
@@ -244,6 +244,16 @@ func adminHistoryID(id ID) (int, *Problem) {
 		return 0, NewProblem(TypeValidationFailed, "Invalid history import identifier.")
 	}
 	return n, nil
+}
+func adminHistoryOptionalID(id ID) (*int, *Problem) {
+	if id == "" {
+		return nil, nil
+	}
+	n, p := adminHistoryID(id)
+	if p != nil {
+		return nil, p
+	}
+	return &n, nil
 }
 func (reg *Registry) getAdminHistorySource(ctx context.Context, in *AdminHistoryImportIDInput) (*AdminHistoryImportSourceOutput, error) {
 	s, p := reg.adminHistoryImports()

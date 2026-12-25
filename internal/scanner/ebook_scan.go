@@ -642,41 +642,15 @@ func (s *Scanner) reconcileEbookFileWithSkipState(ctx context.Context, folder *m
 	}
 
 	groupKey := ebookContentGroupKey(&parsed, filePath)
-	group := groupLocks.mutex(groupKey)
-	group.Lock()
-	defer group.Unlock()
+	unlock := groupLocks.lock(groupKey)
+	defer unlock()
 
-	var probes *ebookMoveProbes
-	if groupLocks == nil {
-		probes = new(ebookMoveProbes)
-	} else {
-		probes = &groupLocks.moveProbes
-	}
-	file := buildEbookMediaFile(folder, "", filePath, size, modifiedAt, &parsed, groupKey)
-	contentID, ambiguous, err := s.relinkMovedEbook(ctx, folder, file, group, probes)
-	if err != nil {
-		return fmt.Errorf("relink moved ebook: %w", err)
-	}
-	moved := contentID != ""
-	var curated bool
-	if moved {
-		files.wrote(false)
-		curated, err = updateExistingEbookMediaItem(ctx, s.itemRepo, s.itemRepo, contentID, &parsed)
-	} else {
-		itemKey := groupKey
-		if ambiguous {
-			// A sibling format must not pick one of the ambiguous items.
-			itemKey = ""
-		}
-		contentID, curated, err = s.upsertEbookMediaItem(ctx, folder.ID, filePath, &parsed, itemKey)
-	}
+	contentID, curated, err := s.upsertEbookMediaItem(ctx, folder.ID, filePath, &parsed, groupKey)
 	if err != nil {
 		return fmt.Errorf("upsert ebook item: %w", err)
 	}
-	if !moved { // relinkMovedEbook wrote the row of a moved file
-		if err := s.upsertEbookMediaFile(ctx, folder, contentID, filePath, size, modifiedAt, &parsed, groupKey, files); err != nil {
-			return fmt.Errorf("upsert ebook file: %w", err)
-		}
+	if err := s.upsertEbookMediaFile(ctx, folder, contentID, filePath, size, modifiedAt, &parsed, groupKey, files); err != nil {
+		return fmt.Errorf("upsert ebook file: %w", err)
 	}
 	if err := applyEbookLocalCover(ctx, s.itemRepo, s.imageCacher, contentID, filePath, &parsed); err != nil {
 		slog.WarnContext(ctx, "ebook scan: local cover upload failed", "component", "scanner",
@@ -692,10 +666,8 @@ func (s *Scanner) reconcileEbookFileWithSkipState(ctx context.Context, folder *m
 	if err := s.upsertEbookSeries(ctx, contentID, &parsed, curated); err != nil {
 		return fmt.Errorf("upsert ebook series: %w", err)
 	}
-	if !moved {
-		if err := insertEbookLibraryMembership(ctx, s.fileRepo.Pool(), contentID, folder.ID); err != nil {
-			return fmt.Errorf("upsert ebook library membership: %w", err)
-		}
+	if err := insertEbookLibraryMembership(ctx, s.fileRepo.Pool(), contentID, folder.ID); err != nil {
+		return fmt.Errorf("upsert ebook library membership: %w", err)
 	}
 	if parsed.ISBN != "" {
 		if err := insertEbookISBNProviderID(ctx, s.fileRepo.Pool(), contentID, parsed.ISBN); err != nil {
@@ -1269,9 +1241,8 @@ func normalizeEbookIdentityPart(value string) string {
 }
 
 type ebookGroupLocks struct {
-	mu         sync.Mutex
-	locks      map[string]*sync.Mutex
-	moveProbes ebookMoveProbes
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
 }
 
 func newEbookGroupLocks() *ebookGroupLocks {
@@ -1279,14 +1250,8 @@ func newEbookGroupLocks() *ebookGroupLocks {
 }
 
 func (l *ebookGroupLocks) lock(key string) func() {
-	group := l.mutex(key)
-	group.Lock()
-	return group.Unlock
-}
-
-func (l *ebookGroupLocks) mutex(key string) *sync.Mutex {
 	if l == nil || strings.TrimSpace(key) == "" {
-		return new(sync.Mutex)
+		return func() {}
 	}
 	l.mu.Lock()
 	groupLock := l.locks[key]
@@ -1296,7 +1261,8 @@ func (l *ebookGroupLocks) mutex(key string) *sync.Mutex {
 	}
 	l.mu.Unlock()
 
-	return groupLock
+	groupLock.Lock()
+	return groupLock.Unlock
 }
 
 // localEbookPosterPrefix mirrors the storage layout produced by
