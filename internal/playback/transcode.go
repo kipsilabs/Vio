@@ -1777,8 +1777,8 @@ func appendTimestampNormalizationArgs(args []string, opts TranscodeOpts) []strin
 // of source frames. The historical 30 fps ceiling is used when the source rate
 // is unknown, so zero-valued legacy recipes keep their old GOP.
 func framesPerSegment(opts TranscodeOpts) int {
-	fps := opts.SourceFrameRate
-	if fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
+	fps := PlausibleFrameRate(opts.SourceFrameRate)
+	if fps <= 0 {
 		fps = 30
 	}
 	segmentDuration := opts.SegmentDuration
@@ -1895,6 +1895,9 @@ func appendHWAccelArgs(args []string, opts TranscodeOpts) []string {
 		)
 		if hwDevice := strings.TrimSpace(opts.HWDevice); hwDevice != "" {
 			args = append(args, "-hwaccel_device", hwDevice)
+		}
+		if opts.ToneMapMode == "" {
+			args = append(args, "-threads", "1")
 		}
 	case transcodeHWVideoToolbox:
 		// Hardware tone mapping keeps decoded frames as IOSurfaces for

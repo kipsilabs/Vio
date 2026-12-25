@@ -2226,6 +2226,9 @@ func planVideoTranscodeV3(input PlannerInputV3, base PlanV3, source SourceDescri
 // ladder, so a 1080p decoder limited to 3 Mbps gets 720p, as downloads do.
 // The bitrate then stays within the limit of a decoder that takes the output.
 func h264BoundedQualityV3(request StartRequestV3, quality QualityResultV3, source SourceDescriptorV3) QualityResultV3 {
+	// Without a floor on the frame, an impossible rate would shrink it to a
+	// thumbnail. Judge it as unknown instead.
+	source.FrameRate = PlausibleFrameRate(source.FrameRate)
 	decoders := attestedH264DecodersV3(request, source.FrameRate)
 	if len(decoders) == 0 {
 		return quality

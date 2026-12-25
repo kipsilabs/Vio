@@ -512,12 +512,17 @@ func compatSourceEncodeKbps(version catalog.FileVersion, sourceVideo models.Vide
 }
 
 func h264EncodeFacts(video models.VideoTrack, videoBitrateKbps int, source catalog.FileVersion) (profile string, level int) {
+	// An unknown frame size keeps the 4.1 allowance rather than a ceiling that
+	// could withhold the transcode from a file whose probe lacks dimensions.
+	if video.Width <= 0 || video.Height <= 0 {
+		return playback.H264EncodeProfile, h264StreamingLevel
+	}
 	kbps := videoBitrateKbps
 	if kbps <= 0 {
 		kbps = compatSourceEncodeKbps(source, compatPrimaryVideoTrack(source), compatTargetVideoCodec)
 	}
-	// Not max: this package's max(value, fallback) returns any positive value.
-	level = playback.H264LevelFor(video.Width, video.Height, parseCompatFrameRate(video.FrameRate), kbps)
+	// Missing or implausible rates count as 30 fps in H264LevelFor.
+	level = playback.H264LevelFor(video.Width, video.Height, playback.PlausibleFrameRate(parseCompatFrameRate(video.FrameRate)), kbps)
 	if level < h264StreamingLevel {
 		level = h264StreamingLevel
 	}
