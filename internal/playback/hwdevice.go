@@ -310,7 +310,7 @@ func acquireHWDevice(configured, resolvedHWAccel, avoidDevice string) (device, w
 		// sessions for every transcode it runs. Fall back to the device
 		// execution is about to pick anyway, which is this same first render
 		// node; appendHWAccelArgs resolves an empty value the same way.
-		if detected := detectRenderDevice(defaultDRIDir); detected != "" {
+		if detected := defaultHWDevice(resolvedHWAccel); detected != "" {
 			return detected, detected, countHWDeviceWorkload(detected)
 		}
 		return "", "", noop
