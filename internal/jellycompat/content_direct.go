@@ -746,6 +746,17 @@ func (s *directContentService) GetItemDetail(ctx context.Context, session *Sessi
 	return &result, nil
 }
 
+// GetItemVersions refuses audiobooks and podcasts as GetItemDetail does. The
+// viewer filter excludes both types by their exact names only.
+func (s *directContentService) GetItemVersions(ctx context.Context, session *Session, contentID string) ([]catalog.FileVersion, error) {
+	versions, err := s.detailSvc.GetItemVersionsWithOptions(ctx, contentID, s.resolveFilter(ctx, session), catalog.ItemVersionsOptions{RefuseType: isCompatExcludedMediaType})
+	if err != nil {
+		return nil, wrapCatalogError(err)
+	}
+	sortCompatVersions(versions, false)
+	return versions, nil
+}
+
 // enrichDetailUserData populates the per-profile UserData on an item detail from
 // the user store: leaf progress for movies/episodes, and an episode rollup for
 // series (which never own a progress row of their own). Shared by GetItemDetail
@@ -1618,13 +1629,21 @@ func mediaItemToListItem(mi *models.MediaItem) upstreamListItem {
 	return item
 }
 
+// sortCompatVersions puts the widest version first. applyListFileFields picks
+// the same first version in SQL; keep the two orders in step.
+func sortCompatVersions(versions []catalog.FileVersion, idTieBreak bool) {
+	sort.SliceStable(versions, func(i, j int) bool {
+		wi, wj := compatPrimaryVideoTrack(versions[i]).Width, compatPrimaryVideoTrack(versions[j]).Width
+		if wi != wj {
+			return wi > wj
+		}
+		return idTieBreak && versions[i].FileID < versions[j].FileID
+	})
+}
+
 func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 	versions := append([]catalog.FileVersion(nil), d.Versions...)
-	// applyListFileFields picks the same first version in SQL; keep the two
-	// orders in step.
-	sort.SliceStable(versions, func(i, j int) bool {
-		return compatPrimaryVideoTrack(versions[i]).Width > compatPrimaryVideoTrack(versions[j]).Width
-	})
+	sortCompatVersions(versions, false)
 	detail := upstreamItemDetail{
 		ContentID:        d.ContentID,
 		Type:             d.Type,
