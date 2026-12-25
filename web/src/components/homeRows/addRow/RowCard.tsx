@@ -59,14 +59,14 @@ export function KindCard({
             type="button"
             aria-describedby={sentenceId}
             onClick={onPick}
-            className="flex min-h-5 items-center gap-2 text-start text-[14.5px] font-semibold tracking-[-0.01em] outline-none after:absolute after:inset-0 after:rounded-[14px]"
+            className="flex min-h-5 items-center gap-2 text-start text-[0.90625rem] font-semibold tracking-[-0.01em] outline-none after:absolute after:inset-0 after:rounded-[14px]"
           >
             {label}
           </button>
           {tag ? (
             <span
               aria-hidden
-              className="bg-background/70 ring-border inline-flex min-h-[22px] max-w-full min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset"
+              className="bg-background/70 ring-border inline-flex h-[22px] max-w-full min-w-0 items-center gap-1 rounded-full px-2 text-xs font-semibold ring-1 ring-inset"
             >
               <Check className="text-success size-3 shrink-0" />
               <span className="truncate">{tag.label}</span>
