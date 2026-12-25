@@ -78,7 +78,7 @@ import {
 } from "@/pages/watchRouteHelpers";
 import { canEditMarkers as canEditMarkersForUser } from "@/lib/permissions";
 import { markPlaybackIntent } from "@/player/first-frame";
-import { usePlaybackNetworkTier } from "@/hooks/queries/qualityPreference";
+import { onMeteredConnection } from "@/player/bandwidth-probe";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
 
@@ -711,6 +711,7 @@ function WatchPlaybackHostContent() {
         ? SETTING_KEYS.PLAYBACK_INTRO_SKIP_MODE
         : SETTING_KEYS.PLAYBACK_AUTO_SKIP_INTRO,
       SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP,
+      SETTING_KEYS.PLAYBACK_AUTO_PLAY_NEXT_PREVIEW,
       // How long before the end of the file Next Up opens, and whether it
       // opens at all.
       SETTING_KEYS.PLAYBACK_NEXT_UP_PROMPT_SECONDS,
@@ -1075,9 +1076,9 @@ function WatchPlaybackHostContent() {
   const choiceKnown =
     capabilitiesKnown &&
     (!supportsNextUpEnabled ||
-      effectivePlaybackSettings?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
+      playbackSettings.data?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
   const nextUp = resolveNextUp({
-    settings: choiceKnown ? effectivePlaybackSettings : undefined,
+    settings: choiceKnown ? playbackSettings.data : undefined,
     readFailed:
       playbackSettings.isError ||
       playbackSettings.isPaused ||

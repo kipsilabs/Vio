@@ -13,7 +13,8 @@ import type {
 import type { PlayerPlaybackVariant } from "@/player/types";
 import { resolveVersionAudioLanguage } from "@/player/utils/effectiveAudioLanguage";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
-import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
+import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
+import { resolveSubtitleAutoSelect } from "@/player/utils/subtitleSort";
 
 export interface WatchRouteRequest {
   contentId: string;
@@ -221,7 +222,6 @@ function buildInitialSubtitleTrackIndexes({
   subtitleMode,
   preferredSubtitleLanguage,
   preferredSubtitleTrackSignature,
-  pickedSubtitleTrack,
   showForcedSubtitles,
 }: {
   item: WatchDetail;
@@ -229,8 +229,6 @@ function buildInitialSubtitleTrackIndexes({
   subtitleMode: SubtitleMode;
   preferredSubtitleLanguage: string | null;
   preferredSubtitleTrackSignature: PlayerSubtitleTrackSignature | null;
-  /** The track picked on the item page: its file and catalog index. */
-  pickedSubtitleTrack?: { fileId?: number; index?: number };
   showForcedSubtitles: boolean;
 }): {
   start: Record<number, number>;
@@ -244,41 +242,12 @@ function buildInitialSubtitleTrackIndexes({
     return { start, bitmap };
   }
 
-  // A catalog index names a track of the file the item page described only.
-  const pickedOn = (fileId: number) =>
-    pickedSubtitleTrack?.index !== undefined &&
-    (pickedSubtitleTrack.fileId === undefined
-      ? item.versions.length === 1
-      : pickedSubtitleTrack.fileId === fileId);
-
   for (const version of item.versions) {
-    // Playback v3 assigns dense combined ordinals with sidecars first and
-    // embedded tracks second. Catalog stream indexes are not those ordinals.
-    const catalogTracks = (version.subtitle_tracks ?? []).map((track, catalogIndex) => ({
-      ...track,
-      index: track.index ?? catalogIndex,
-    }));
-    const orderedTracks = [
-      ...catalogTracks.filter((track) => track.external),
-      ...catalogTracks.filter((track) => !track.external),
-    ];
-    const tracks: PlayerSubtitleInfo[] = orderedTracks.map((track, index) => ({
-      index,
-      language: track.language?.trim() || UNTAGGED_SUBTITLE_LANGUAGE,
-      codec: track.codec,
-      label:
-        track.title?.trim() ||
-        track.embedded_title?.trim() ||
-        track.file_name?.trim() ||
-        track.language?.trim() ||
-        // Keep matching legacy numbered labels, but let an empty signature
-        // distinguish a genuinely untitled track from a named one.
-        (preferredSubtitleTrackSignature?.label ? `Subtitle ${index + 1}` : ""),
-      source: track.external ? "external" : "embedded",
-      forced: track.forced,
-      hearing_impaired: track.hearing_impaired,
-      url: "",
-    }));
+    // The helper mirrors the server's BuildSubtitleInventoryV3 so `index` is the
+    // published dense combined ordinal, not the track's position in the wire
+    // array. Downloadless versions still resolve because the helper assigns the
+    // same ordinals the server will.
+    const tracks = buildPublishedSubtitleTracks(version.subtitle_tracks);
     const selectedAudioTrackIndex =
       audioTrackIndex ??
       version.effective_audio_track_index ??
@@ -288,13 +257,6 @@ function buildInitialSubtitleTrackIndexes({
       tracks,
       preferredLanguage: preferredSubtitleLanguage,
       preferredTrackSignature: preferredSubtitleTrackSignature,
-      currentTrackIndex: pickedOn(version.file_id)
-        ? tracks.find(
-            (track, ordinal) =>
-              track.source === preferredSubtitleTrackSignature?.source &&
-              orderedTracks[ordinal]?.index === pickedSubtitleTrack?.index,
-          )?.index
-        : undefined,
       audioLanguage: resolveVersionAudioLanguage(version, selectedAudioTrackIndex),
       showForcedSubtitles,
     });
@@ -411,8 +373,7 @@ export function buildWatchPageProps({
   const preferredSubtitleLanguage =
     request.prePlaySubtitleMode === "off"
       ? ""
-      : request.prePlaySubtitleMode === "explicit" &&
-          requestSubtitleSelection?.language !== UNTAGGED_SUBTITLE_LANGUAGE
+      : request.prePlaySubtitleMode === "explicit"
         ? (requestSubtitleSelection?.language ?? null)
         : basePreferredSubtitleLanguage;
   const subtitleMode =
@@ -440,10 +401,6 @@ export function buildWatchPageProps({
     subtitleMode,
     preferredSubtitleLanguage,
     preferredSubtitleTrackSignature: effectivePreferredSubtitleTrackSignature,
-    pickedSubtitleTrack:
-      request.prePlaySubtitleMode === "explicit"
-        ? { fileId: request.fileId, index: requestSubtitleSelection?.track_index }
-        : undefined,
     showForcedSubtitles,
   });
   // A pre-play pick names its row by the dense combined ordinal the popover
