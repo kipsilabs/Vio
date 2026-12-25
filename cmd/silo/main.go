@@ -4344,11 +4344,9 @@ func main() {
 			log.Fatal("reconciler must be initialized before starting workers")
 		}
 		reconciler.Start()
-		defer reconciler.Stop()
 
 		if heartbeatWriter != nil {
 			heartbeatWriter.Start()
-			defer heartbeatWriter.Stop()
 		}
 
 		// RefreshWorker is kept as a RefreshCandidateFinder for the task manager's
@@ -4982,7 +4980,27 @@ func main() {
 		}
 	}
 
-	// 2b. Remove this node's heartbeat and sessions from shared state.
+	// 2b. Remove this node's heartbeat and sessions from shared state, after
+	// stopping the writers so neither puts a removed row back (#5861).
+	if reconciler != nil || heartbeatWriter != nil {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			var writers sync.WaitGroup
+			if reconciler != nil {
+				writers.Go(reconciler.Stop)
+			}
+			if heartbeatWriter != nil {
+				writers.Go(heartbeatWriter.Stop)
+			}
+			writers.Wait()
+		}()
+		if err := runShutdownWorkWithTimeout(5*time.Second, func(cleanupCtx context.Context) error {
+			return waitForShutdownWork(cleanupCtx, []<-chan struct{}{stopped})
+		}); err != nil {
+			slog.Error("heartbeat and session writers did not stop in time", "error", err)
+		}
+	}
 	if heartbeatWriter != nil {
 		if err := heartbeatWriter.CleanupSelf(shutdownCtx); err != nil {
 			slog.Error("heartbeat cleanup error", "error", err)
