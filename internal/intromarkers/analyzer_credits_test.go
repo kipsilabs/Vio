@@ -133,19 +133,6 @@ func TestRunWritesAudioCreditsAndSeasonState(t *testing.T) {
 	}
 }
 
-// creditsFailingExtractor fails every credits extraction and counts them.
-type creditsFailingExtractor struct {
-	fakeFingerprintExtractor
-	err error
-}
-
-func (e *creditsFailingExtractor) ExtractCredits(context.Context, Candidate) (Fingerprint, bool, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.creditsExtractCalls++
-	return Fingerprint{}, false, e.err
-}
-
 // After an upgrade rejects "Post – Credits", a run can stop between
 // withdrawing the old marker and comparing the season. The next run
 // must still find the ending from the cached audio.
