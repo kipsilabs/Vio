@@ -7,6 +7,7 @@ import { buildItemHref } from "@/lib/mediaNavigation";
 import { formatSeasonMeta, formatSeasonProgress, getSeasonDisplayTitle } from "./itemDetailLayout";
 import CardPlayOverlay from "@/components/CardPlayOverlay";
 import CardOverlays from "@/components/overlays/CardOverlays";
+import CardWatchStatus from "@/components/overlays/CardWatchStatus";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { useOverlayPrefs } from "@/hooks/useOverlayPrefs";
 import { useAppLanguage, useT } from "@/i18n";
@@ -73,12 +74,16 @@ export default function SeasonCarousel({ seasons, seriesId, libraryId }: SeasonC
                     </div>
                   )}
 
-                  <CardOverlays
-                    data={overlayPrefs ? overlayDataFromSeason(season) : null}
-                    prefs={overlayPrefs}
-                    userState={userData}
-                    hasProgressBar={isCompleted || hasProgress}
-                  />
+                  {overlayPrefs && (
+                    <CardOverlays
+                      data={overlayDataFromSeason(season)}
+                      prefs={overlayPrefs}
+                      hasProgressBar={isCompleted || hasProgress}
+                    />
+                  )}
+
+                  {/* The check on a watched season, or the episodes left on a started one, as on library posters */}
+                  <CardWatchStatus userState={userData} />
 
                   {(isCompleted || hasProgress) && (
                     <WatchProgressBar
