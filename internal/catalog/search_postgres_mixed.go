@@ -318,6 +318,7 @@ func (r *ItemRepository) buildMixedSearchCursorSQL(parsed parsedSearchQuery, ite
 	prefixCondition := ""
 	if prefix := strings.TrimSpace(filter.NamePrefix); prefix != "" {
 		relation := "scored"
+		//nolint:nestif // search match family narrowing
 		if grouped {
 			relation = "source_scored"
 		}
