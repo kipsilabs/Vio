@@ -1896,6 +1896,9 @@ func appendHWAccelArgs(args []string, opts TranscodeOpts) []string {
 		if hwDevice := strings.TrimSpace(opts.HWDevice); hwDevice != "" {
 			args = append(args, "-hwaccel_device", hwDevice)
 		}
+		if opts.ToneMapMode == "" {
+			args = append(args, "-threads", "1")
+		}
 	case transcodeHWVideoToolbox:
 		// Hardware tone mapping keeps decoded frames as IOSurfaces for
 		// scale_vt/VTPixelTransferSession. Other VideoToolbox transcodes land
