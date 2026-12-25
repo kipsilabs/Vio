@@ -16,6 +16,8 @@ import (
 // full-size encode of a 3840x1600 file, "800p" for that file's 1080p rung), so
 // it is classified with the source's aspect ratio before comparing: bucketing
 // heights alone would call every cinema-scope encode a downscale.
+//
+//nolint:goconst // resolution vocabulary
 var insightsResolutionClassRank = map[string]int{"480p": 1, "720p": 2, "1080p": 3, "2160p": 4, "4320p": 5}
 
 // insightsSourceResolutionClass classifies a source file from its probed
@@ -26,6 +28,7 @@ func insightsSourceResolutionClass(label string, width, height int) string {
 		return scanner.ResolutionLabel(width, height)
 	}
 	switch label = strings.ToLower(strings.TrimSpace(label)); label {
+	//nolint:goconst // resolution aliases
 	case "4k", "uhd":
 		return "2160p"
 	case "8k":

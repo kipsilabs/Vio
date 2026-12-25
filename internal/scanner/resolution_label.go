@@ -3,6 +3,8 @@ package scanner
 // ResolutionLabel converts video dimensions to the standard resolution label
 // stored on media_files.resolution. Uses upper-bound bucketing checking both
 // width and height, handling ultra-wide and non-standard aspect ratios.
+//
+//nolint:goconst // resolution vocabulary
 func ResolutionLabel(width, height int) string {
 	switch {
 	case width <= 0 && height <= 0:

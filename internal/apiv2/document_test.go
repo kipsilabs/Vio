@@ -434,6 +434,10 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 		"getAdminPluginCapabilities", "listAdminPluginProvisioningStatus",
 		"getAdminDirectConnectionsCapabilities", "getAdminDirectConnectionsStatus",
 		"getAdminRequestPoster", "getProfileSectionBaseline",
+		"getAdminInsightsActivity", "getAdminInsightsPeople", "getAdminInsightsDevices",
+		"getAdminInsightsBandwidth", "getAdminInsightsTitles", "getAdminInsightsTitle",
+		"getAdminInsightsLibrary", "getAdminInsightsProblems", "getAdminInsightsProblemsPage",
+		"getAdminInsightsAI", "getAdminInsightsCapabilities",
 	} {
 		profileToken[id] = true
 	}
