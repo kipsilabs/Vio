@@ -6,6 +6,8 @@ import {
   downloadKeys,
   episodeKeys,
   libraryKeys,
+  profileKeys,
+  recKeys,
   requestKeys,
   profileKeys,
   recKeys,
@@ -84,8 +86,8 @@ export function invalidateAccessDependentState(
   queryClient: QueryClient,
   options: Pick<CatalogInvalidationOptions, "allowDashboardRefetch">,
 ) {
-  // A prefetched picker can still be off screen when access changes.
-  void queryClient.resetQueries({ queryKey: recKeys.tasteSeedItems() });
+  // A failed refresh may otherwise keep rows from the previous access rules.
+  void queryClient.resetQueries({ queryKey: recKeys.discover() });
   // Lists showing titles the viewer may no longer see refresh now, without
   // waiting for a page still on its first read.
   invalidateCatalogState(queryClient, {
