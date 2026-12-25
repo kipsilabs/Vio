@@ -372,3 +372,35 @@ describe("effective reads before a profile is chosen", () => {
     expect(v2Mock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("effective reads before a profile is chosen", () => {
+  afterEach(() => {
+    cleanup();
+    v2Mock.mockReset();
+    v2Mock.mockResolvedValue(undefined);
+  });
+
+  it("waits for a profile instead of sending a read the server refuses", async () => {
+    storage.remove(storage.KEYS.PROFILE_ID);
+    v2Mock.mockResolvedValue({
+      items: [{ key: SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP, source: "default", value: false }],
+    });
+
+    const { result, rerender } = renderHook(
+      () => useEffectiveSettings({ keys: [SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP] }),
+      { wrapper },
+    );
+    // Signed in, no profile yet: the sole-profile bootstrap or "Who's
+    // watching?" picks one a moment later.
+    expect(result.current.fetchStatus).toBe("idle");
+    // Keyed reads go out from a zero-delay batch timer; let it run first.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(v2Mock).not.toHaveBeenCalled();
+
+    storage.set(storage.KEYS.PROFILE_ID, "profile-1");
+    rerender();
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(v2Mock).toHaveBeenCalledTimes(1);
+  });
+});
