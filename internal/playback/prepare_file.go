@@ -229,6 +229,18 @@ var h264Levels = []h264Level{
 	{52, 36_864, 2_073_600, 300_000, 300_000},
 }
 
+// maxPlausibleFrameRate is the highest stored rate the planner believes.
+const maxPlausibleFrameRate = 240
+
+// PlausibleFrameRate returns frameRate, or 0 (unknown) when it cannot be a
+// video's rate.
+func PlausibleFrameRate(frameRate float64) float64 {
+	if frameRate > 0 && frameRate <= maxPlausibleFrameRate {
+		return frameRate
+	}
+	return 0
+}
+
 // h264LevelFor is the lowest H.264 level (as level_idc, 41 for 4.1) that
 // holds a width x height stream at frameRate and kbps with the encoder's
 // buffer of twice the rate, which is what libx264 picks when no level is
