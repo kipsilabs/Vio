@@ -2254,13 +2254,25 @@ export function VideoPlayer({
     if (!roomNudgeActiveRef.current) video.playbackRate = baseRate;
   }, [baseRate]);
 
-  // Playback restarted or came back into the file: the finish is no longer
-  // current, even while the element is still paused at its last frame.
   const resumeAfterEnd = useCallback(() => {
     if (endStateRef.current === "playing") return;
     endStateRef.current = "playing";
     setHasEnded(false);
   }, []);
+
+  // Records a seek the viewer made: where playback is heading and, while a
+  // replan is in flight, where the stream that replan brings starts. The
+  // newest seek replaces an older one either way.
+  const noteViewerSeek = useCallback(
+    (seconds: number) => {
+      rememberPendingSeek(seconds);
+      replanSeekRef.current = replanningRef.current
+        ? { sessionId: sessionIdRef.current, revision: planRevisionRef.current, seconds }
+        : null;
+      setCurrentTime(seconds);
+    },
+    [rememberPendingSeek],
+  );
 
   // Asks the server for a stream anchored at `seconds`. The replan decides
   // whether that took: a refused or failed replan leaves playback where it
@@ -2268,14 +2280,6 @@ export function VideoPlayer({
   const reanchorAt = useCallback(
     (seconds: number): boolean | Promise<boolean> => {
       if (!onReanchorSeek) return false;
-      // Capture where the media is before the controls move to the target: a
-      // refused seek must land back here, not on the target that never played.
-      const video = videoRef.current;
-      seekOriginTimeRef.current = video
-        ? toMediaTime(video.currentTime, timelineOffsetRef.current)
-        : seconds;
-      // Seeking back into the file while ended leaves the finish held until
-      // the replacement stream commits. Only a refused seek restores it.
       const seekFromEnd =
         endStateRef.current !== "playing" && seconds < durationRef.current
           ? { revision: planRevisionRef.current }
@@ -2284,19 +2288,15 @@ export function VideoPlayer({
         endStateRef.current = seekFromEnd;
         setHasEnded(false);
       }
-      rememberPendingSeek(seconds);
-      setCurrentTime(seconds);
+      noteViewerSeek(seconds);
       const finish = (ok: boolean) => {
         if (!ok) {
-          releaseRefusedSeek(seconds);
+          releasePendingSeek(seconds);
           if (seekFromEnd && endStateRef.current === seekFromEnd) setRefusedEndSeek(seekFromEnd);
         }
         return ok;
       };
-      // Carry the viewer's intent through the replacement. The outgoing
-      // transport may already be paused by its teardown, and the session must
-      // not read that as a pause the viewer asked for.
-      const accepted = onReanchorSeek(seconds, viewerPlayIntentRef.current);
+      const accepted = onReanchorSeek(seconds);
       if (typeof accepted === "boolean") return finish(accepted);
       return accepted.then(finish, (error: unknown) => {
         finish(false);
@@ -2321,20 +2321,12 @@ export function VideoPlayer({
 
       resetRoomCatchupRate();
 
-      // A fence parked this transport: it has no live media, so the
-      // buffer-first and native paths below would write a time to an empty
-      // element, leaving the last frame on screen and reporting a seek that
-      // never reached the server. Rebuild at the target instead.
-      if (fenceParkedRef.current) {
-        fenceParkedRef.current = false;
-        return recoverParkedTransportRef.current(seconds);
-      }
-
-      // A seek this stream takes on its own leaves the finish at once. A seek
-      // that needs a replacement stream holds it in reanchorAt instead, until
-      // that stream commits or the server refuses the seek.
-      const takeSeekInPlace = () => {
+      // A seek this stream takes: the replan in flight, and a change queued
+      // behind it, resume there too.
+      const takeSeek = () => {
         if (seconds < durationRef.current) resumeAfterEnd();
+        noteViewerSeek(seconds);
+        onSeek?.(seconds);
       };
 
       if (directPlayOriginPendingRef.current) {
@@ -2345,29 +2337,16 @@ export function VideoPlayer({
       }
 
       const nativeSeconds = toPlayerTime(seconds, timelineOffsetRef.current);
-      // Buffer-first: bytes already in the element's buffer play without any
-      // server round trip, so a target inside them is a local seek no matter
-      // what `canSeekAnywhere` claims or what window the server last planned.
-      // This is what keeps a ±skip step seamless on routes that report
-      // can_seek_anywhere=false. Falling through to the seekable/reanchor
-      // checks still rebuilds a genuinely unbuffered far seek.
-      if (isTimeBuffered(video, nativeSeconds)) {
-        takeSeekInPlace();
-        video.currentTime = nativeSeconds;
-        return true;
-      }
-      // A progressive remux is not byte-seekable, whatever the plan's
-      // `can_seek_anywhere` claims: it is one forward-only generation anchored
-      // where the plan started, so a native seek makes Chromium re-request the
-      // stream at a byte offset the transport has no media position for. The
-      // element's own seekable range is the honest signal that the target needs
-      // no request at all; everything else goes back through the server as a
-      // reanchor, which is the seek this transport can actually serve.
-      const canNativeSeek = isProgressiveRemux
-        ? isNativePositionInRanges(video.seekable, nativeSeconds)
-        : canSeekAnywhere || isNativePositionInRanges(video.seekable, nativeSeconds);
-      if (canNativeSeek) {
-        takeSeekInPlace();
+      // A draining stream can only play what it buffered. The reconnect
+      // resumes at a target that needs the server, unless a later seek has
+      // replaced it while the reanchor was failing.
+      const draining = hlsDrainingRef.current && connectionStatusRef.current === "connected";
+      const seekGeneration = ++playerSeekGenerationRef.current;
+      const reconnectAtTarget = () => {
+        if (!hlsDrainingRef.current || playerSeekGenerationRef.current !== seekGeneration) return;
+        // Reconnect owns the seek now. A refused reanchor must not
+        // restore the old finish while the replacement stream loads.
+        setRefusedEndSeek(null);
         rememberPendingSeek(seconds);
         // The replan now in flight may already be building the stream this
         // seek will play on, from a position the seek has moved past. Hand the
@@ -3155,13 +3134,13 @@ export function VideoPlayer({
   useEffect(() => {
     const held = endStateRef.current;
     if (typeof held === "object" && held.revision !== planRevision) resumeAfterEnd();
-    if (!refusedEndSeek || planChangeInFlight) return;
+    if (!refusedEndSeek || replanSeekChangeInFlight) return;
     setRefusedEndSeek(null);
     if (endStateRef.current !== refusedEndSeek) return;
     endStateRef.current = "ended";
     setHasEnded(true);
     onEndedRef.current?.();
-  }, [refusedEndSeek, planChangeInFlight, planRevision, resumeAfterEnd]);
+  }, [refusedEndSeek, replanSeekChangeInFlight, planRevision, resumeAfterEnd]);
 
   const onFirstFrameRef = useRef(onFirstFrame);
   useEffect(() => {
@@ -5109,20 +5088,6 @@ export function VideoPlayer({
     const video = videoRef.current;
     if (!video) return;
 
-    // A page without a gesture is not allowed to start an unmuted element, and
-    // the readiness event the transport's autoplay waits for can arrive before
-    // it is listening. This runs from the element's own listeners, which are
-    // bound for as long as the player exists, and settles a player the browser
-    // will only start on a tap.
-    const probeBlockedAutoplay = () => {
-      if (!shouldAutoPlayRef.current || roomPlaybackActiveRef.current) return;
-      if (connectionReplacedRef.current || video.error) return;
-      if (startupGuardRef.current?.hasFailed()) return;
-      if (!isAutoplayBlockedByPolicy(video)) return;
-      settlePausedRef.current();
-      setAutoplayBlocked(true);
-    };
-
     // Native and HLS end events can describe the same finish. Accept another
     // one only after playback restarts or the viewer seeks back into the file.
     const onResume = () => {
@@ -5135,10 +5100,8 @@ export function VideoPlayer({
         video.pause();
         return;
       }
-      // Playback started, whether from autoplay or a viewer control: the
-      // intent is to play, and a replay leaves the finish behind.
-      viewerPlayIntentRef.current = true;
       onResume();
+      viewerPlayingRef.current = true;
       setPlaying(true);
       deliveredNoFramesRef.current?.setPlaying(true);
       setAutoplayBlocked(false);
@@ -7516,40 +7479,17 @@ export function VideoPlayer({
       playing,
       // An end event may have arrived since the render that queued this effect.
       ended: endStateRef.current === "ended",
+      fileId: activeFileId ?? selectedVersion?.file_id,
     });
-  }, [currentTime, duration, hasEnded, onPlaybackStateChange, playing]);
-
-  // A stable signature of the audio inventory the host's transport publishes.
-  // The list itself is often a fresh array of equal rows (a default `[]` on a
-  // caller that passes none), so keying the transport effect on its identity
-  // would rebuild the transport on every render and dispatch it back into the
-  // provider.
-  const audioTransportSignature = useMemo(
-    () =>
-      [
-        audioTracks
-          .map(
-            (track) =>
-              `${track.track_id ?? ""}:${track.index ?? ""}:${track.language ?? ""}:${track.codec ?? ""}:${track.channels ?? ""}:${track.title ?? ""}`,
-          )
-          .join("|"),
-        activeAudioIndex,
-        audioInventoryProvisional,
-        inventoryPending,
-        inventoryFailed,
-        onAudioSelect ? 1 : 0,
-        onRetryInventory ? 1 : 0,
-      ].join("#"),
-    [
-      audioTracks,
-      activeAudioIndex,
-      audioInventoryProvisional,
-      inventoryPending,
-      inventoryFailed,
-      onAudioSelect,
-      onRetryInventory,
-    ],
-  );
+  }, [
+    activeFileId,
+    currentTime,
+    duration,
+    hasEnded,
+    onPlaybackStateChange,
+    playing,
+    selectedVersion,
+  ]);
 
   useEffect(() => {
     if (!onPlaybackTransportReady) {

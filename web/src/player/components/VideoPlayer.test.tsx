@@ -177,21 +177,17 @@ vi.mock("../hooks/useSubtitleAppearance", () => ({
 vi.mock("../hooks/useSubtitleLayout", () => ({
   useSubtitleLayout: () => ({ positionStyle: {}, fontScale: 1 }),
 }));
-vi.mock("hls.js", () => {
-  // The base loader the fenced-playlist wrapper delegates to. It answers the
-  // bodies a test queues in `hlsJS.playlists`, so the real gate can be driven
-  // through its retry bound.
-  class MockPlaylistLoader {
-    stats = {
-      aborted: false,
-      loaded: 0,
-      retry: 0,
-      total: 0,
-      chunkCount: 0,
-      bwEstimate: 0,
-      loading: { start: 0, first: 0, end: 0 },
-      parsing: { start: 0, end: 0 },
-      buffering: { start: 0, first: 0, end: 0 },
+vi.mock("hls.js", () => ({
+  default: class MockHls {
+    static Events = {
+      ERROR: "error",
+      MANIFEST_PARSED: "manifestParsed",
+      MEDIA_ENDED: "mediaEnded",
+      BUFFER_APPENDED: "bufferAppended",
+      FRAG_LOADING: "fragLoading",
+      FRAG_LOADED: "fragLoaded",
+      FRAG_BUFFERED: "fragBuffered",
+      BUFFER_EOS: "bufferEos",
     };
     context = null;
     load(
@@ -8053,11 +8049,116 @@ describe("VideoPlayer lost connection", () => {
     expect(onPlanFailure.mock.calls[0]?.[0]).toMatchObject({ classification: "startup_timeout" });
   });
 
-  // A corrupt source asks the server for the same segment on every recovery,
-  // and a mid-stream transport without a reconnect handler had no bound: one
-  // deployment fetched seg_00037.ts 86 times in two minutes and kept the
-  // segment layer compiling a frame RPS it could never finish.
-  it("stops retrying the same segment and reports the route failed", async () => {
+  it("reconnects at an unbuffered seek target inside the window of a draining HLS stream", async () => {
+    const onConnectionLost = vi.fn();
+    const onReanchorSeek = vi.fn();
+    const onSeek = vi.fn();
+    const { video } = await drainingHlsStream({ onConnectionLost, onReanchorSeek, onSeek });
+    Object.defineProperty(video, "paused", { configurable: true, value: true });
+    fireEvent.pause(video);
+    expect(onConnectionLost).not.toHaveBeenCalled();
+
+    act(() => controls.current?.onSeek(1_200));
+
+    expect(onReanchorSeek).not.toHaveBeenCalled();
+    // A change queued behind the replan in flight resumes at the target too.
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(1_200);
+    expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(1_200, false);
+  });
+
+  it.each([
+    { reanchored: false, reconnectsAt: [1_200, true] },
+    { reanchored: true, reconnectsAt: null },
+  ])(
+    "reanchors a draining HLS stream's seek outside the window first (reanchored: $reanchored)",
+    async ({ reanchored, reconnectsAt }) => {
+      const onConnectionLost = vi.fn();
+      const onReanchorSeek = vi.fn(() => Promise.resolve(reanchored));
+      await drainingHlsStream({ onConnectionLost, onReanchorSeek }, false);
+
+      await act(async () => {
+        await controls.current?.onSeek(1_200);
+      });
+
+      expect(onReanchorSeek).toHaveBeenCalledExactlyOnceWith(1_200);
+      if (reconnectsAt) expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(...reconnectsAt);
+      else expect(onConnectionLost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the end suspended when a refused seek falls back to reconnect", async () => {
+    const onConnectionLost = vi.fn();
+    const onEnded = vi.fn();
+    const { video } = await drainingHlsStream(
+      { onConnectionLost, onEnded, onReanchorSeek: async () => false },
+      false,
+    );
+    setElementBuffer(video, {
+      currentTime: 3600,
+      bufferedEnd: 3600,
+      readyState: HTMLMediaElement.HAVE_CURRENT_DATA,
+    });
+    fireEvent.ended(video);
+    await act(async () => {
+      await controls.current?.onSeek(1_200);
+    });
+    expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(1_200, true);
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a seek back into the buffer when a draining stream's earlier reanchor fails", async () => {
+    const onConnectionLost = vi.fn();
+    let settleReanchor: (ok: boolean) => void = () => {};
+    const onReanchorSeek = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settleReanchor = resolve;
+        }),
+    );
+    const { video } = await drainingHlsStream({ onConnectionLost, onReanchorSeek }, false);
+    Object.defineProperty(video, "seekable", {
+      configurable: true,
+      value: { length: 1, start: () => 0, end: () => 70 } as unknown as TimeRanges,
+    });
+
+    let outsideSeek: unknown;
+    act(() => {
+      outsideSeek = controls.current?.onSeek(1_200);
+    });
+    // The viewer seeks back into what is buffered before the reanchor fails.
+    act(() => controls.current?.onSeek(30));
+    await act(async () => {
+      settleReanchor(false);
+      await outsideSeek;
+    });
+
+    expect(onReanchorSeek).toHaveBeenCalledExactlyOnceWith(1_200);
+    expect(onConnectionLost).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(30);
+  });
+
+  it("skips from a draining stream's reconnect target after its reanchor fails", async () => {
+    const onConnectionLost = vi.fn();
+    const ready = vi.fn();
+    const onReanchorSeek = vi.fn((_seconds: number) => Promise.resolve(false));
+    const { rerenderPlayer } = await drainingHlsStream(
+      { onConnectionLost, onReanchorSeek, onPlaybackTransportReady: ready },
+      false,
+    );
+
+    await act(async () => {
+      await controls.current?.onSeek(1_200);
+    });
+    expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(1_200, true);
+    // The session reports the failed reanchor as the reconnect starts.
+    rerenderPlayer({ replanError: "Update failed.", connectionStatus: "reconnecting" });
+    const transport = ready.mock.lastCall![0];
+    act(() => transport.skipForward());
+
+    expect(onReanchorSeek).toHaveBeenLastCalledWith(1_230);
+  });
+
+  it("hands a fatal hls.js network error on a stream that settled paused to the reconnect", async () => {
     hlsJS.supported = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
     const onPlanFailure = vi.fn();
@@ -9204,19 +9305,84 @@ describe("VideoPlayer transport identity", () => {
 
   afterEach(() => {
     cleanup();
+    hlsJS.supported = false;
+    hlsJS.latest = null;
     vi.restoreAllMocks();
   });
 
-  it("keeps the mounted element when a track change reuses the transport", async () => {
-    const removeAttr = vi.spyOn(HTMLMediaElement.prototype, "removeAttribute");
-    const load = vi.spyOn(HTMLMediaElement.prototype, "load");
-    const { container, rerenderPlayer } = renderPlayer({ transportRevision: 1 });
-    await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toBeTruthy());
-    const video = container.querySelector("video");
-    if (!video) throw new Error("expected video element");
-    const src = video.getAttribute("src");
-    removeAttr.mockClear();
-    load.mockClear();
+  it.each(["accepted", "refused", "queued"])(
+    "suspends episode end during a seek (%s)",
+    async (outcome) => {
+      hlsJS.supported = true;
+      vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
+      const onEnded = vi.fn();
+      const onPlaybackStateChange = vi.fn();
+      let finishSeek!: (ok: boolean) => void;
+      const onReanchorSeek = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSeek = resolve;
+          }),
+      );
+      const { container, rerenderPlayer } = renderPlayer({
+        plan: fixturePlanV3({
+          stream: { ...directPlan.stream, protocol: "hls", url: "/stream/master.m3u8" },
+          timeline: { ...directPlan.timeline, can_seek_anywhere: false },
+        }),
+        replanning: outcome === "queued",
+        onReanchorSeek,
+        onPlaybackStateChange,
+        onEnded,
+      });
+      const video = container.querySelector("video")!;
+      await waitFor(() => expect(hlsJS.latest).not.toBeNull());
+      const original = hlsJS.latest!;
+      act(() => original.emit("mediaEnded", { stalled: true }));
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: true }),
+      );
+
+      act(() => {
+        controls.current?.onSeek(30);
+      });
+      expect(onReanchorSeek).toHaveBeenCalledWith(30);
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: false }),
+      );
+      fireEvent.ended(video);
+      expect(onEnded).toHaveBeenCalledOnce();
+      await act(async () => finishSeek(outcome === "accepted"));
+      if (outcome !== "refused") {
+        // Acceptance can precede the transport switch. The old stream can
+        // still report its end through HLS or the element in that gap.
+        fireEvent.ended(video);
+        expect(onEnded).toHaveBeenCalledOnce();
+        rerenderPlayer({ replanning: false, planRevision: 2 });
+        await waitFor(() => expect(hlsJS.latest).not.toBe(original));
+        expect(onEnded).toHaveBeenCalledOnce();
+        fireEvent.ended(video);
+        expect(onEnded).toHaveBeenCalledTimes(2);
+        act(() => hlsJS.latest?.emit("mediaEnded", { stalled: true }));
+      }
+      expect(onEnded).toHaveBeenCalledTimes(2);
+      expect(onPlaybackStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ended: true }),
+      );
+    },
+  );
+
+  // The server ends the session while a minimize is still finishing: the
+  // minimized player must still leave once the minimize is done.
+  it("leaves when the session ends while the player is minimizing", async () => {
+    let finishMinimize: () => void = () => {};
+    const onMinimize = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishMinimize = resolve;
+        }),
+    );
+    const onExit = vi.fn();
+    const { getByRole, rerenderPlayer } = renderPlayer({ onMinimize, onExit });
 
     // A `track_change` on the running stream: the session adopted a new plan
     // revision, but the A/V transport is the same one and the server rewrote

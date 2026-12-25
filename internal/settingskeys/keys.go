@@ -9,7 +9,7 @@
 package settingskeys
 
 // Revision is the manifest revision these bindings were generated from.
-const Revision = 37
+const Revision = 33
 
 // Setting keys, one constant per definition.
 const (
