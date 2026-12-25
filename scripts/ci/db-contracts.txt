@@ -1984,3 +1984,4 @@
 ./internal/catalog TestListedCollectionDeletedBeforeCountStaysHiddenDB
 ./internal/sections TestReturningShowsGoesBySeasonArrivalPostgres
 ./internal/catalog TestPersonEnrichmentSkipsHeldProviderIDsPostgres
+./internal/catalog TestSearchNamePrefixNarrowsTextSearchDB
