@@ -375,14 +375,14 @@ export default function Home() {
   useEffect(() => {
     if (heroSettled) homeBannerHint.set(hasHeroSlot);
   }, [heroSettled, hasHeroSlot]);
-  const rowPlaceholderHeight = carouselIntrinsicHeight(cardPresentation.poster_size);
+  const posterSize = cardPresentation.poster_size;
   // Rows count toward the eager budget by layout position: a loading or
   // failed row still holds its place on screen, a row that came back empty
   // does not.
   let layoutRowIndex = 0;
 
   if (isLoading && !data) {
-    return <HomePageSkeleton banner={homeBannerHint.get()} />;
+    return <HomePageSkeleton banner={homeBannerHint.get()} posterSize={posterSize} />;
   }
 
   if (isError && !data) {
@@ -705,9 +705,9 @@ function renderHeroSlot(
   return <Skeleton className={`${HERO_BANNER_SIZE} w-full rounded-[1.8rem]`} />;
 }
 
-function HomePageSkeleton({ banner }: { banner: boolean }) {
+function HomePageSkeleton({ banner, posterSize }: { banner: boolean; posterSize: PosterSize }) {
   return (
-    <div className="space-y-8 py-4">
+    <div className={`space-y-10 ${banner ? "pb-2" : "pt-6 pb-2"}`}>
       {banner && <Skeleton className={`${HERO_BANNER_SIZE} w-full rounded-[1.8rem]`} />}
       {Array.from({ length: 3 }).map((_, i) => (
         <SectionLoadingRow key={i} posterSize={posterSize} />
