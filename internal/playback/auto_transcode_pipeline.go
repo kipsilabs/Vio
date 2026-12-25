@@ -24,6 +24,9 @@ const (
 // a whole readiness-gated start size their budget to it.
 const MaxAutoTranscodeStartupAttempts = int(autoTranscodeSoftware) + 1
 
+// MaxAutoTranscodeStartupStages counts full manifest waits for a compat start.
+const MaxAutoTranscodeStartupStages = int(autoTranscodeSoftware) + 1
+
 // AutoTranscodeStartupPerPathTimeout is how long one hw_accel=auto execution
 // path may wait for its first manifest. It is the frame gate's grace
 // (noVideoFramesGrace): a video encode that has muxed past it without decoding
