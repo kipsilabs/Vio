@@ -387,15 +387,9 @@ interface VideoPlayerProps {
   /**
    * The stream already played and then lost its connection to the server. The
    * session reconnects and resumes at `positionSeconds`, playing again only
-   * when `resume` is set. `lostSessionId` names the session a request found
-   * gone, so a late answer about a session already replaced is ignored; the
-   * callback then returns false.
+   * when `resume` is set.
    */
-  onConnectionLost?: (
-    positionSeconds: number,
-    resume: boolean,
-    lostSessionId?: string,
-  ) => boolean | void;
+  onConnectionLost?: (positionSeconds: number, resume: boolean) => void;
   /** Starts another reconnect after the session gave up. */
   onRetryConnection?: () => void;
   /** The session's mid-stream connection state. */
@@ -1116,13 +1110,10 @@ export function VideoPlayer({
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState<number | null>(
     () => plan.selected_tracks.subtitle?.index ?? null,
   );
-  // A version switch reuses this player. Adopt the new grant before any
-  // effect can request the previous file's ordinal on the new session.
-  const [subtitleSessionId, setSubtitleSessionId] = useState(sessionId);
-  if (subtitleSessionId !== sessionId) {
-    setSubtitleSessionId(sessionId);
-    setActiveSubtitleIndex(plan.selected_tracks.subtitle?.index ?? null);
-  }
+  const [activeSubtitleSourceKey, setActiveSubtitleSourceKey] = useState<string>(
+    () =>
+      `${plan.effective_media_file_id}|${plan.effective_virtual_uri ?? ""}|${plan.virtual_source_revision ?? ""}`,
+  );
   const lastSubtitleIndexRef = useRef<number | null>(null);
   // The plan whose committed subtitle selection the marker has reconciled to.
   // A successful replan can re-mint combined ordinals without changing the
@@ -1379,32 +1370,17 @@ export function VideoPlayer({
    * keeps going through route recovery: a stream that never started may be
    * one this route cannot deliver.
    */
-  const reportConnectionLost = useCallback(
-    (lostSessionId?: string): boolean => {
-      const video = videoRef.current;
-      if (!onConnectionLost || !video || !streamFramedRef.current) return false;
-      if (connectionStatusRef.current === "connected") {
-        // A seek still in flight is where the viewer wants to be.
-        const positionSeconds =
-          pendingSeekTimeRef.current ?? toMediaTime(video.currentTime, timelineOffsetRef.current);
-        const revision = planRevisionRef.current;
-        // The transport is gone. When the session recovers the route instead of
-        // reconnecting (a progressive remux that drops again at the same point),
-        // a refusal of that recovery is this revision's to show. A session the
-        // server lost marks it only once the session hook takes the loss on.
-        if (lostSessionId === undefined) {
-          transportFailedForPlanRevisionRef.current = revision;
-          onConnectionLost(positionSeconds, viewerPlayingRef.current);
-        } else if (
-          onConnectionLost(positionSeconds, viewerPlayingRef.current, lostSessionId) !== false
-        ) {
-          transportFailedForPlanRevisionRef.current = revision;
-        }
-      }
-      return true;
-    },
-    [onConnectionLost],
-  );
+  const reportConnectionLost = useCallback((): boolean => {
+    const video = videoRef.current;
+    if (!onConnectionLost || !video || !streamPlayedRef.current) return false;
+    if (connectionStatusRef.current === "connected") {
+      // A seek still in flight is where the viewer wants to be.
+      const positionSeconds =
+        pendingSeekTimeRef.current ?? toMediaTime(video.currentTime, timelineOffsetRef.current);
+      onConnectionLost(positionSeconds, !video.paused);
+    }
+    return true;
+  }, [onConnectionLost]);
   // The transport effect reads it through a ref so a new callback identity
   // never tears the transport down.
   const reportConnectionLostRef = useRef(reportConnectionLost);
@@ -2278,25 +2254,13 @@ export function VideoPlayer({
     if (!roomNudgeActiveRef.current) video.playbackRate = baseRate;
   }, [baseRate]);
 
+  // Playback restarted or came back into the file: the finish is no longer
+  // current, even while the element is still paused at its last frame.
   const resumeAfterEnd = useCallback(() => {
     if (endStateRef.current === "playing") return;
     endStateRef.current = "playing";
     setHasEnded(false);
   }, []);
-
-  // Records a seek the viewer made: where playback is heading and, while a
-  // replan is in flight, where the stream that replan brings starts. The
-  // newest seek replaces an older one either way.
-  const noteViewerSeek = useCallback(
-    (seconds: number) => {
-      rememberPendingSeek(seconds);
-      replanSeekRef.current = replanningRef.current
-        ? { sessionId: sessionIdRef.current, revision: planRevisionRef.current, seconds }
-        : null;
-      setCurrentTime(seconds);
-    },
-    [rememberPendingSeek],
-  );
 
   // Asks the server for a stream anchored at `seconds`. The replan decides
   // whether that took: a refused or failed replan leaves playback where it
@@ -2304,6 +2268,14 @@ export function VideoPlayer({
   const reanchorAt = useCallback(
     (seconds: number): boolean | Promise<boolean> => {
       if (!onReanchorSeek) return false;
+      // Capture where the media is before the controls move to the target: a
+      // refused seek must land back here, not on the target that never played.
+      const video = videoRef.current;
+      seekOriginTimeRef.current = video
+        ? toMediaTime(video.currentTime, timelineOffsetRef.current)
+        : seconds;
+      // Seeking back into the file while ended leaves the finish held until
+      // the replacement stream commits. Only a refused seek restores it.
       const seekFromEnd =
         endStateRef.current !== "playing" && seconds < durationRef.current
           ? { revision: planRevisionRef.current }
@@ -2312,15 +2284,19 @@ export function VideoPlayer({
         endStateRef.current = seekFromEnd;
         setHasEnded(false);
       }
-      noteViewerSeek(seconds);
+      rememberPendingSeek(seconds);
+      setCurrentTime(seconds);
       const finish = (ok: boolean) => {
         if (!ok) {
-          releasePendingSeek(seconds);
+          releaseRefusedSeek(seconds);
           if (seekFromEnd && endStateRef.current === seekFromEnd) setRefusedEndSeek(seekFromEnd);
         }
         return ok;
       };
-      const accepted = onReanchorSeek(seconds);
+      // Carry the viewer's intent through the replacement. The outgoing
+      // transport may already be paused by its teardown, and the session must
+      // not read that as a pause the viewer asked for.
+      const accepted = onReanchorSeek(seconds, viewerPlayIntentRef.current);
       if (typeof accepted === "boolean") return finish(accepted);
       return accepted.then(finish, (error: unknown) => {
         finish(false);
@@ -2345,12 +2321,20 @@ export function VideoPlayer({
 
       resetRoomCatchupRate();
 
-      // A seek this stream takes: the replan in flight, and a change queued
-      // behind it, resume there too.
-      const takeSeek = () => {
+      // A fence parked this transport: it has no live media, so the
+      // buffer-first and native paths below would write a time to an empty
+      // element, leaving the last frame on screen and reporting a seek that
+      // never reached the server. Rebuild at the target instead.
+      if (fenceParkedRef.current) {
+        fenceParkedRef.current = false;
+        return recoverParkedTransportRef.current(seconds);
+      }
+
+      // A seek this stream takes on its own leaves the finish at once. A seek
+      // that needs a replacement stream holds it in reanchorAt instead, until
+      // that stream commits or the server refuses the seek.
+      const takeSeekInPlace = () => {
         if (seconds < durationRef.current) resumeAfterEnd();
-        noteViewerSeek(seconds);
-        onSeek?.(seconds);
       };
 
       if (directPlayOriginPendingRef.current) {
@@ -2361,16 +2345,29 @@ export function VideoPlayer({
       }
 
       const nativeSeconds = toPlayerTime(seconds, timelineOffsetRef.current);
-      // A draining stream can only play what it buffered. The reconnect
-      // resumes at a target that needs the server, unless a later seek has
-      // replaced it while the reanchor was failing.
-      const draining = hlsDrainingRef.current && connectionStatusRef.current === "connected";
-      const seekGeneration = ++playerSeekGenerationRef.current;
-      const reconnectAtTarget = () => {
-        if (!hlsDrainingRef.current || playerSeekGenerationRef.current !== seekGeneration) return;
-        // Reconnect owns the seek now. A refused reanchor must not
-        // restore the old finish while the replacement stream loads.
-        setRefusedEndSeek(null);
+      // Buffer-first: bytes already in the element's buffer play without any
+      // server round trip, so a target inside them is a local seek no matter
+      // what `canSeekAnywhere` claims or what window the server last planned.
+      // This is what keeps a ±skip step seamless on routes that report
+      // can_seek_anywhere=false. Falling through to the seekable/reanchor
+      // checks still rebuilds a genuinely unbuffered far seek.
+      if (isTimeBuffered(video, nativeSeconds)) {
+        takeSeekInPlace();
+        video.currentTime = nativeSeconds;
+        return true;
+      }
+      // A progressive remux is not byte-seekable, whatever the plan's
+      // `can_seek_anywhere` claims: it is one forward-only generation anchored
+      // where the plan started, so a native seek makes Chromium re-request the
+      // stream at a byte offset the transport has no media position for. The
+      // element's own seekable range is the honest signal that the target needs
+      // no request at all; everything else goes back through the server as a
+      // reanchor, which is the seek this transport can actually serve.
+      const canNativeSeek = isProgressiveRemux
+        ? isNativePositionInRanges(video.seekable, nativeSeconds)
+        : canSeekAnywhere || isNativePositionInRanges(video.seekable, nativeSeconds);
+      if (canNativeSeek) {
+        takeSeekInPlace();
         rememberPendingSeek(seconds);
         // The replan now in flight may already be building the stream this
         // seek will play on, from a position the seek has moved past. Hand the
@@ -2567,19 +2564,8 @@ export function VideoPlayer({
   useMediaSkipHandlers(displayMode !== "postroll", skipActions.back, skipActions.forward);
 
   // -- Watch progress reporting --
-  const [progressSessionEnded, setProgressSessionEnded] = useState<PlaybackSessionEndReason | null>(
-    null,
-  );
-  const markSessionEnded = useCallback(
-    (reason: PlaybackSessionEndReason) => setProgressSessionEnded(reason),
-    [],
-  );
-  // A report the server answered 404: it no longer has the session, as after
-  // it expired while this player could not reach it. The session's reconnect
-  // starts a new one at the same position, playing only if the viewer was.
-  const restartLostSession = useCallback((lostSessionId: string) => {
-    reportConnectionLostRef.current(lostSessionId);
-  }, []);
+  const [progressSessionEnded, setProgressSessionEnded] = useState(false);
+  const markSessionEnded = useCallback(() => setProgressSessionEnded(true), []);
   const flushWatchProgress = useWatchProgress(
     sessionId,
     videoRef,
@@ -2587,7 +2573,6 @@ export function VideoPlayer({
     handleSessionGone,
     planRevision,
     markSessionEnded,
-    restartLostSession,
   );
 
   const buildExitState = useCallback((): PlaybackExitState => {
@@ -3170,13 +3155,13 @@ export function VideoPlayer({
   useEffect(() => {
     const held = endStateRef.current;
     if (typeof held === "object" && held.revision !== planRevision) resumeAfterEnd();
-    if (!refusedEndSeek || replanSeekChangeInFlight) return;
+    if (!refusedEndSeek || planChangeInFlight) return;
     setRefusedEndSeek(null);
     if (endStateRef.current !== refusedEndSeek) return;
     endStateRef.current = "ended";
     setHasEnded(true);
     onEndedRef.current?.();
-  }, [refusedEndSeek, replanSeekChangeInFlight, planRevision, resumeAfterEnd]);
+  }, [refusedEndSeek, planChangeInFlight, planRevision, resumeAfterEnd]);
 
   const onFirstFrameRef = useRef(onFirstFrame);
   useEffect(() => {
@@ -5124,6 +5109,20 @@ export function VideoPlayer({
     const video = videoRef.current;
     if (!video) return;
 
+    // A page without a gesture is not allowed to start an unmuted element, and
+    // the readiness event the transport's autoplay waits for can arrive before
+    // it is listening. This runs from the element's own listeners, which are
+    // bound for as long as the player exists, and settles a player the browser
+    // will only start on a tap.
+    const probeBlockedAutoplay = () => {
+      if (!shouldAutoPlayRef.current || roomPlaybackActiveRef.current) return;
+      if (connectionReplacedRef.current || video.error) return;
+      if (startupGuardRef.current?.hasFailed()) return;
+      if (!isAutoplayBlockedByPolicy(video)) return;
+      settlePausedRef.current();
+      setAutoplayBlocked(true);
+    };
+
     // Native and HLS end events can describe the same finish. Accept another
     // one only after playback restarts or the viewer seeks back into the file.
     const onResume = () => {
@@ -5136,8 +5135,10 @@ export function VideoPlayer({
         video.pause();
         return;
       }
+      // Playback started, whether from autoplay or a viewer control: the
+      // intent is to play, and a replay leaves the finish behind.
+      viewerPlayIntentRef.current = true;
       onResume();
-      viewerPlayingRef.current = true;
       setPlaying(true);
       deliveredNoFramesRef.current?.setPlaying(true);
       setAutoplayBlocked(false);
@@ -6493,9 +6494,6 @@ export function VideoPlayer({
       tracks: effectiveSubtitleTracks,
       preferredLanguage: preferredSubtitleLanguage ?? null,
       preferredTrackSignature: preferredSubtitleTrackSignature ?? null,
-      // The track this session's plan started, not one a previous file's
-      // session left behind.
-      currentTrackIndex: grantedSubtitleIndexRef.current,
       audioLanguage: audioLang,
       profileLanguage: profileLanguage ?? null,
       showForcedSubtitles: showForcedSubtitles ?? true,
@@ -7518,17 +7516,40 @@ export function VideoPlayer({
       playing,
       // An end event may have arrived since the render that queued this effect.
       ended: endStateRef.current === "ended",
-      fileId: activeFileId ?? selectedVersion?.file_id,
     });
-  }, [
-    activeFileId,
-    currentTime,
-    duration,
-    hasEnded,
-    onPlaybackStateChange,
-    playing,
-    selectedVersion,
-  ]);
+  }, [currentTime, duration, hasEnded, onPlaybackStateChange, playing]);
+
+  // A stable signature of the audio inventory the host's transport publishes.
+  // The list itself is often a fresh array of equal rows (a default `[]` on a
+  // caller that passes none), so keying the transport effect on its identity
+  // would rebuild the transport on every render and dispatch it back into the
+  // provider.
+  const audioTransportSignature = useMemo(
+    () =>
+      [
+        audioTracks
+          .map(
+            (track) =>
+              `${track.track_id ?? ""}:${track.index ?? ""}:${track.language ?? ""}:${track.codec ?? ""}:${track.channels ?? ""}:${track.title ?? ""}`,
+          )
+          .join("|"),
+        activeAudioIndex,
+        audioInventoryProvisional,
+        inventoryPending,
+        inventoryFailed,
+        onAudioSelect ? 1 : 0,
+        onRetryInventory ? 1 : 0,
+      ].join("#"),
+    [
+      audioTracks,
+      activeAudioIndex,
+      audioInventoryProvisional,
+      inventoryPending,
+      inventoryFailed,
+      onAudioSelect,
+      onRetryInventory,
+    ],
+  );
 
   useEffect(() => {
     if (!onPlaybackTransportReady) {
