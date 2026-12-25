@@ -327,7 +327,7 @@ func newTestDiagnosticsService(repo ReportStore, store ObjectStore) *Service {
 		KeyConsentNoticeVersion: "1",
 		KeyServerInstanceID:     "server-1",
 	})
-	svc := NewService(repo, settings, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc := NewService(repo, settings, store, slog.New(slog.DiscardHandler))
 	svc.SetProfileLookup(func(_ context.Context, _ int, id string) (*userstore.Profile, error) {
 		return &userstore.Profile{ID: id}, nil
 	})
