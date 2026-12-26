@@ -15,7 +15,6 @@ import {
   useLoginEmbyConnect,
 } from "@/hooks/queries/history-import";
 import type { EmbyConnectLoginResponse } from "@/api/types";
-import type { CreateHistoryImportRunRequest, EmbyConnectLoginResponse } from "@/api/types";
 import { readableErrorText } from "@/api/v2/request";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { Button } from "@/components/ui/button";

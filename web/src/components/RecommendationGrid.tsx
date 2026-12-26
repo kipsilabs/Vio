@@ -94,14 +94,6 @@ function RecommendationItemCard({
           {item.title}
         </ViewTransitionLink>
       ) : null}
-      <ViewTransitionLink
-        to={`/item/${encodeURIComponent(itemId)}`}
-        itemType={item.type}
-        dir="auto"
-        className="bidi-text mt-1.5 block truncate text-sm font-medium hover:underline"
-      >
-        {item.title}
-      </ViewTransitionLink>
     </div>
   );
 }

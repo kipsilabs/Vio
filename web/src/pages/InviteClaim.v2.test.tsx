@@ -3,11 +3,10 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { useNavigate } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setAccessToken, setRefreshToken } from "@/api/client";
-import { bodiesSentTo, json, openLink, renderRoutes } from "./authPage.test-support";
+import { json, problemResponse, renderRoutes } from "./authPage.test-support";
 import InviteClaim from "./InviteClaim";
 import { expectNoLinkCarrying } from "@/components/appKeys/codeLinkGuard.test-support";
 import accepted from "../../../contracts/api/v2/fixtures/invitation_accepted.json";
-import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
 const auth = vi.hoisted(() => ({ completeLogin: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, loading: false, completeLogin: auth.completeLogin }),
@@ -36,7 +35,7 @@ const issuedCode = {
 };
 const linkInvitation = { ...invitation, email: "", email_required: true, note: "For Sam" };
 function posts() {
-  return fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/v2/invitations/accept"));
+  return fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
 }
 function problem(status: number) {
   return new Response(
@@ -50,14 +49,13 @@ let lookup: () => Promise<Response>;
 const fetchMock = vi.fn<typeof fetch>();
 function Move() {
   const navigate = useNavigate();
-  return <button onClick={() => navigate("/login")}>Leave invitation</button>;
+  return <button onClick={() => navigate("/invite/second-secret")}>Change invitation</button>;
 }
-function mount(link = "/invite#first-secret") {
-  openLink(link);
+function mount() {
   return renderRoutes(
-    "/invite",
+    "/invite/first-secret",
     {
-      "/invite": <InviteClaim />,
+      "/invite/:token": <InviteClaim />,
       "/household-setup": <p>Household setup</p>,
       "/login": <p>Ordinary login</p>,
     },
@@ -79,13 +77,10 @@ beforeEach(() => {
   setRefreshToken("existing-refresh");
   submit = async () => json(accepted, 201);
   lookup = async () => json(invitation);
-  appCode = async () => json(issuedCode);
-  fetchMock.mockImplementation(async (url) => {
-    if (String(url).endsWith("/accept")) return submit();
-    if (String(url).endsWith("/app-code")) return appCode();
+  fetchMock.mockImplementation(async (url, options) => {
+    if (options?.method === "POST") return submit();
     if (String(url).endsWith("/capabilities"))
       return json({ revision: "1", state: "available", default_profile: true, profileless: true });
-    if (String(url).endsWith("/auth/password-policy")) return json(policyFixture);
     return lookup();
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -104,22 +99,26 @@ it("installs the nested v2 session and continues household setup", async () => {
   expect(screen.getByLabelText("Email")).toBeDisabled();
   send();
   await screen.findByText("Household setup");
-  expect(bodiesSentTo(fetchMock, "/api/v2/invitations/lookup")).toEqual([
-    { token: "first-secret" },
-  ]);
-  expect(JSON.parse(String(posts()[0]![1]!.body))).toEqual({
-    token: "first-secret",
-    password: "password123",
-  });
-  // The token travels only in request bodies, and the address no longer has it.
-  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("first-secret"))).toBe(false);
-  expect(window.location.href).not.toContain("first-secret");
+  expect(JSON.parse(String(posts()[0]![1]!.body))).toEqual({ password: "password123" });
   expect(auth.completeLogin).toHaveBeenCalledWith(
     expect.objectContaining({
       access_token: accepted.tokens.access_token,
       user: expect.objectContaining({ id: Number(accepted.tokens.user.id) }),
     }),
   );
+});
+it("treats sign-in-required as committed, clears passwords, and offers ordinary login", async () => {
+  submit = async () =>
+    json({ status: "accepted", login_status: "sign_in_required", username: invitation.email }, 201);
+  mount();
+  await fill();
+  send();
+  await screen.findByText(/Your account was created/);
+  expect(screen.queryByLabelText("Password", { exact: true })).toBeNull();
+  expect(auth.completeLogin).not.toHaveBeenCalled();
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole("link", { name: "Sign in" })[0]!);
+  await screen.findByText("Ordinary login");
 });
 it("does not refresh or replay a 401 accept and requires explicit reload before another attempt", async () => {
   submit = async () => problem(401);
@@ -128,12 +127,40 @@ it("does not refresh or replay a 401 accept and requires explicit reload before 
   send();
   await screen.findByText(/We could not confirm the result/);
   send();
-  expect(posts()).toHaveLength(1);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   expect(screen.getByLabelText("Password", { exact: true })).toHaveValue("password123");
   fireEvent.click(screen.getByRole("button", { name: "Reload invitation" }));
   await screen.findByLabelText("Email");
   expect(screen.getByRole("button", { name: "Create account" })).not.toBeDisabled();
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/auth/refresh"))).toBe(false);
+});
+it("explains a refusal because password sign-in is off instead of offering recovery", async () => {
+  submit = async () =>
+    problemResponse(403, "local_login_disabled", { title: "Local password sign-in is turned off" });
+  mount();
+  await fill();
+  send();
+  await screen.findByText(/Password sign-in is turned off on this server/);
+  expect(screen.getByText(/Ask Admin to add you/)).toBeTruthy();
+  expect(screen.queryByText(/We could not confirm the result/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Create account" })).toBeDisabled();
+  expect(auth.completeLogin).not.toHaveBeenCalled();
+});
+it("does not confuse a storage failure with an unavailable invitation", async () => {
+  lookup = async () => problem(500);
+  mount();
+  await screen.findByText("Could not load invitation");
+  expect(screen.queryByText("Invitation unavailable")).toBeNull();
+  lookup = async () => problem(404);
+  fireEvent.click(screen.getByRole("button", { name: "Reload invitation" }));
+  await screen.findByText("Invitation unavailable");
+});
+it("blocks unsupported per-invitation profile creation", async () => {
+  lookup = async () => json({ ...invitation, acceptance_available: false });
+  mount();
+  await fill();
+  send();
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
 });
 it.each(["account", "route"])(
   "rejects delayed installation after a %s change and blocks double submit",
@@ -148,11 +175,13 @@ it.each(["account", "route"])(
     const form = screen.getByRole("button", { name: "Create account" }).closest("form")!;
     fireEvent.submit(form);
     fireEvent.submit(form);
-    await waitFor(() => expect(posts()).toHaveLength(1));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1),
+    );
     if (change === "account") {
       setAccessToken("other-account");
       setAccessToken(null);
-    } else fireEvent.click(screen.getByRole("button", { name: "Leave invitation" }));
+    } else fireEvent.click(screen.getByRole("button", { name: "Change invitation" }));
     await act(async () => {
       resolve(json(accepted, 201));
     });
@@ -161,21 +190,51 @@ it.each(["account", "route"])(
   },
 );
 
-it("joins a link invitation through the Silo app without creating anything first", async () => {
-  lookup = async () => json({ ...linkInvitation, app_join: true });
-  const { container } = mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Join with the Silo app" }));
-  fireEvent.change(screen.getByLabelText("Username"), { target: { value: " sam " } });
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await screen.findByText("sam");
-  expectNoLinkCarrying(container, issuedCode.code);
-  expect(screen.getByRole("img", { name: "Scan code for the Silo app" })).toBeVisible();
-  fireEvent.click(screen.getByText("Enter the code manually"));
-  expect(screen.getByText(issuedCode.code)).toBeVisible();
-  expectNoLinkCarrying(container, issuedCode.code);
-  expect(bodiesSentTo(fetchMock, "/api/v2/invitations/app-code")).toEqual([
-    { token: "first-secret", username: "sam" },
-  ]);
+it("rejects a submit when credentials arrived before auth context rerender", async () => {
+  mount();
+  await fill();
+  setAccessToken("new-account");
+  send();
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  expect(auth.completeLogin).not.toHaveBeenCalled();
+});
+it("asks for an address on a link invitation and sends it with the password", async () => {
+  lookup = async () => json(linkInvitation);
+  mount();
+  const email = await screen.findByLabelText("Email");
+  expect(email).not.toBeDisabled();
+  expect(screen.getByText("Note from Admin")).toBeInTheDocument();
+  expect(screen.getByText("For Sam")).toBeInTheDocument();
+  await fill();
+  send();
+  expect(
+    screen.getByText("Enter a valid email address, like name@example.com"),
+  ).toBeInTheDocument();
   expect(posts()).toHaveLength(0);
+  fireEvent.change(email, { target: { value: "sam@example.test" } });
+  send();
+  await screen.findByText("Household setup");
+  expect(JSON.parse(String(posts()[0]![1]!.body))).toEqual({
+    email: "sam@example.test",
+    password: "password123",
+  });
+});
+it("keeps a link invitation usable when the address already has an account", async () => {
+  lookup = async () => json(linkInvitation);
+  submit = async () => emailProblem("conflict", 409);
+  mount();
+  await fill();
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "taken@example.test" } });
+  send();
+  await screen.findByText(/An account already uses this email address/);
+  expect(screen.queryByText(/We could not confirm the result/)).toBeNull();
+  submit = async () =>
+    emailProblem("validation_failed", 422, [
+      { location: "body.email", code: "invalid", detail: "x" },
+    ]);
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "other@example.test" } });
+  send();
+  await screen.findByText("Enter a valid email address, like name@example.com");
+  expect(posts()).toHaveLength(2);
   expect(auth.completeLogin).not.toHaveBeenCalled();
 });

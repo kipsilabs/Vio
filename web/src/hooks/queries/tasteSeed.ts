@@ -248,8 +248,6 @@ export function useCheckTasteSeedFavorites(profile: ProfileRequestContextSnapsho
  *
  * Bind every write to the profile that rendered the picks. Another tab
  * can switch the active profile before Done or between batches.
- * Bind every write to the profile that rendered the picks. The active
- * profile can change before Done or between batches.
  */
 export function useSubmitTasteSeed(profileContext = captureProfileRequestContext()) {
   const queryClient = useQueryClient();

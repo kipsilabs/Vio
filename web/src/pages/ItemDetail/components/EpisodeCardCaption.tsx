@@ -97,8 +97,6 @@ export default function EpisodeCardCaption({
             )}
           </span>
           <span className="sr-only">{episodeCardSpokenTitle(episode)}</span>
-          <EpisodeTitleText prefix={prefix} title={title} aria-hidden="true" />
-          <span className="sr-only">{episodeCardSpokenTitle(episode, episodeLabels)}</span>
         </p>
         {badges && <span className="flex shrink-0 items-center gap-2">{badges}</span>}
       </div>

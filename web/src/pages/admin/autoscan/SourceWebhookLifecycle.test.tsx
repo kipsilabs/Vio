@@ -92,11 +92,6 @@ it("successful rotation shows current readback when parent cache remains old", a
     ),
   );
 });
-/** A notice replaces the URL as wrapping text, and no input is left to clip it. */
-function expectNotice(notice: string) {
-  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  expect(screen.getByRole("status", { name: "Webhook delivery URL" })).toHaveTextContent(notice);
-}
 it("uncertain rotation hides old secret and disables copying and replacement", async () => {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("private-secret")));
   mount();

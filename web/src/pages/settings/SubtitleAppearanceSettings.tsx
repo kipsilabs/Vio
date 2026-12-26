@@ -1,20 +1,14 @@
-import { useId, useState } from "react";
-import { captureProfileRequestContext, StaleApiRequestContextError } from "@/api/client";
-import { adminAuthorityScope } from "@/api/v2/adminAuthority";
-import { SubtitleSettingsLoadError } from "@/components/settings/SubtitleSettingsLoadError";
+import { useId, useState, type ReactNode } from "react";
+import { Minus, Plus } from "lucide-react";
 import { PageHeader } from "@/components/page/PageHeader";
-import { SubtitleBrightnessFields } from "@/components/settings/SubtitleBrightnessFields";
-import { useSubtitleBrightnessSetting } from "@/hooks/queries/subtitleBrightness";
-import {
-  type SubtitleBrightness,
-  type SubtitleDynamicRange,
-  subtitleBrightnessFilter,
-} from "@/lib/subtitleBrightness";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { LanguageSelect } from "@/components/settings/LanguageSelect";
 import { MetadataLanguageSetting } from "@/components/settings/MetadataLanguageSetting";
 import { Button } from "@/components/ui/button";
-import { SelectItem } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { usePercentDraft } from "@/hooks/usePercentDraft";
 import {
   SettingRow,
   SubtitleBehaviorFields,
@@ -23,14 +17,14 @@ import {
   SubtitleBackgroundFields,
 } from "@/components/settings/SubtitleFields";
 import { useSubtitleAppearanceSetting } from "@/hooks/queries/subtitleAppearance";
-import { useSubtitleSyncSetting } from "@/hooks/queries/subtitleSync";
+import { SUBTITLE_SYNC_MAX_MS, useSubtitleSyncSetting } from "@/hooks/queries/subtitleSync";
 import { useEffectiveSettings } from "@/hooks/queries/settingValues";
 import { useProfileDefaultWriter } from "@/hooks/queries/profileDefaults";
-import { useOptionalAuth } from "@/hooks/useAuth";
-import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
-import { useT } from "@/i18n";
-import { settingUnsetLabel } from "@/lib/settingsText";
-import { languagePickerValue, namedLanguageOptionsFor } from "@/lib/languageOptions";
+import { SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
+import { numberText, useT } from "@/i18n";
+import { optionsFor } from "@/lib/settingsDisplay";
+import { settingLabel, settingUnsetLabel } from "@/lib/settingsText";
+import { namedLanguageOptionsFor } from "@/lib/languageOptions";
 import {
   normalizeMetadataLanguageOverrides,
   type MetadataLanguageOverrides,
@@ -39,7 +33,7 @@ import type { SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { toast } from "sonner";
 
 import { ResetButton } from "./ResetButton";
-import { SubtitleOffsetControl } from "./SubtitleOffsetControl";
+import { isImeComposing } from "@/lib/imeComposition";
 
 /* Languages, subtitle behavior and subtitle appearance are profile preferences. */
 
@@ -53,34 +47,141 @@ const PROFILE_KEYS: SettingKey[] = [
   SETTING_KEYS.PLAYBACK_SHOW_FORCED_SUBTITLES,
 ];
 
-export default function SubtitleAppearanceSettings() {
-  useOptionalAuth();
-  return <ProfileSubtitleAppearanceSettings key={adminAuthorityScope()} />;
+interface ColorPaletteProps {
+  colors: { hex: string; label: string }[];
+  selected: string;
+  onChange: (hex: string) => void;
+  disabled?: boolean;
+  labelId?: string;
+  descriptionId?: string;
 }
 
-function ProfileSubtitleAppearanceSettings() {
+function ColorPalette({
+  colors,
+  selected,
+  onChange,
+  disabled,
+  labelId,
+  descriptionId,
+}: ColorPaletteProps) {
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      aria-describedby={descriptionId}
+      className={`flex flex-wrap gap-2 ${disabled ? "opacity-40" : ""}`}
+    >
+      {colors.map((color) => (
+        <button
+          key={color.hex}
+          type="button"
+          title={color.label}
+          aria-label={color.label}
+          onClick={() => onChange(color.hex)}
+          disabled={disabled}
+          className="h-7 w-7 rounded-full border-2 transition-transform hover:scale-110"
+          style={{
+            backgroundColor: color.hex,
+            borderColor: selected === color.hex ? "var(--primary)" : "transparent",
+            boxShadow:
+              color.hex === "#000000" ? "inset 0 0 0 1px rgba(255,255,255,0.2)" : undefined,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** A typed percentage value (1-100). A slider makes the low end — where a few
+ * percent is the difference between legible and invisible — fiddly to hit;
+ * typing the number directly doesn't have that problem. */
+function PercentInput({
+  value,
+  onChange,
+  min = 1,
+  disabled,
+  id,
+  descriptionId,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  disabled?: boolean;
+  id?: string;
+  descriptionId?: string;
+}) {
   const t = useT();
-  const authority = captureProfileRequestContext();
+  const { draft, setDraft, commit } = usePercentDraft(value, min, onChange);
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        id={id}
+        aria-describedby={descriptionId}
+        type="number"
+        inputMode="numeric"
+        min={min}
+        max={100}
+        disabled={disabled}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !isImeComposing(e)) e.currentTarget.blur();
+        }}
+        className="w-20 [appearance:textfield] text-end [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+      />
+      <span className="text-muted-foreground text-sm">
+        {t("web.settings.subtitleAppearance.percentSign")}
+      </span>
+    </div>
+  );
+}
+
+interface SettingRowProps {
+  label: string;
+  description?: string;
+  labelForControl?: boolean;
+  children: (props: { id: string; labelId: string; descriptionId: string }) => ReactNode;
+}
+
+function SettingRow({ label, description, labelForControl = true, children }: SettingRowProps) {
+  const controlId = useId();
+  const labelId = useId();
+  const descriptionId = useId();
+
+  return (
+    <div className="border-border/50 grid gap-3 border-t pt-4 first:border-t-0 first:pt-0 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+      <div className="min-w-0 space-y-0.5">
+        <Label
+          id={labelId}
+          htmlFor={labelForControl ? controlId : undefined}
+          className="text-sm font-medium"
+        >
+          {label}
+        </Label>
+        {description ? (
+          <p id={descriptionId} className="text-muted-foreground text-[13px] leading-relaxed">
+            {description}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex md:justify-end">
+        {children({ id: controlId, labelId, descriptionId })}
+      </div>
+    </div>
+  );
+}
+
+export default function SubtitleAppearanceSettings() {
+  const t = useT();
   const {
     appearance: effectiveSettings,
     isCustomized,
-    isReady: appearanceReady,
-    loadFailure: appearanceLoadFailure,
     save: saveAppearance,
     reset: resetAppearance,
     isSaving,
   } = useSubtitleAppearanceSetting();
-  const brightnessSetting = useSubtitleBrightnessSetting();
-  const canReset = appearanceReady && brightnessSetting.canReset;
-  const loadFailure = appearanceLoadFailure ?? brightnessSetting.loadFailure;
-  const previewRangeName = useId();
-  const [previewRange, setPreviewRange] = useState<SubtitleDynamicRange>("sdr");
-  const [brightnessPatch, setBrightnessPatch] = useState<Partial<SubtitleBrightness>>({});
-  const hasBrightnessChanges =
-    brightnessSetting.isSupported && Object.keys(brightnessPatch).length > 0;
-  const brightness = { ...brightnessSetting.brightness, ...brightnessPatch };
-  const [pending, setPending] = useState(false);
-  const saving = pending || isSaving || brightnessSetting.isSaving;
   const subtitleSync = useSubtitleSyncSetting();
   const { data: profileValues } = useEffectiveSettings({ keys: PROFILE_KEYS });
   const {
@@ -145,7 +246,6 @@ function ProfileSubtitleAppearanceSettings() {
   }
 
   function discardLocalChanges() {
-    setBrightnessPatch({});
     setDraftState({
       key: baselineKey,
       settings: effectiveSettings,
@@ -153,40 +253,23 @@ function ProfileSubtitleAppearanceSettings() {
   }
 
   async function handleSave() {
-    setPending(true);
     try {
-      if (hasAppearanceChanges) await saveAppearance(settings);
-      if (hasBrightnessChanges) {
-        await brightnessSetting.save(brightnessPatch, authority);
-        setBrightnessPatch({});
-      }
+      await saveAppearance(settings);
       toast.success(t("web.settings.subtitleAppearance.saved"));
-    } catch (error) {
-      if (error instanceof StaleApiRequestContextError) return;
+    } catch {
       toast.error(t("web.settings.subtitleAppearance.saveFailed"));
-    } finally {
-      setPending(false);
     }
   }
 
   // Clears the profile's look (and this browser's own copy), so the built-in
   // one applies on every device again. Any unsaved edits go with it.
   async function handleResetAppearance() {
-    if (!canReset) return;
-    setPending(true);
     try {
-      if (isCustomized) await resetAppearance();
-      if (brightnessSetting.isSupported && brightnessSetting.isCustomized) {
-        await brightnessSetting.reset(authority);
-      }
+      await resetAppearance();
       discardLocalChanges();
       toast.success(t("web.settings.subtitleAppearance.resetDone"));
-    } catch (error) {
-      if (!(error instanceof StaleApiRequestContextError)) {
-        toast.error(t("web.settings.subtitleAppearance.resetFailed"));
-      }
-    } finally {
-      setPending(false);
+    } catch {
+      toast.error(t("web.settings.subtitleAppearance.resetFailed"));
     }
   }
 
@@ -221,8 +304,10 @@ function ProfileSubtitleAppearanceSettings() {
     });
   }
 
-  const hasAppearanceChanges = JSON.stringify(settings) !== JSON.stringify(effectiveSettings);
-  const hasUnsavedChanges = hasAppearanceChanges || hasBrightnessChanges;
+  const hasUnsavedChanges = JSON.stringify(settings) !== JSON.stringify(effectiveSettings);
+  const usesTextOutline = settings.textOutline || settings.backgroundStyle === "outline";
+  const isBoxStyle = settings.backgroundStyle === "box";
+  const { containerStyle, cueStyle } = computeSubtitleStyles(settings);
 
   return (
     <div className="space-y-6">
@@ -295,91 +380,50 @@ function ProfileSubtitleAppearanceSettings() {
         title={t("web.settings.subtitleAppearance.preview.title")}
         description={t("web.settings.subtitleAppearance.preview.description")}
         actions={
-          isCustomized || brightnessSetting.isCustomized ? (
+          isCustomized ? (
             <ResetButton
               label={t("web.settings.subtitleAppearance.preview.reset")}
-              disabled={saving || !canReset}
+              disabled={isSaving}
               onClick={() => void handleResetAppearance()}
             />
           ) : null
         }
       >
-        {loadFailure && <SubtitleSettingsLoadError failure={loadFailure} />}
-        <SubtitlePreview
-          settings={settings}
-          filter={
-            brightnessSetting.isSupported
-              ? subtitleBrightnessFilter(brightness[previewRange])
-              : undefined
-          }
-        />
-        {brightnessSetting.isSupported && (
-          <fieldset className="flex flex-wrap gap-2">
-            <legend className="mb-2 text-sm font-medium">
-              {t("web.settings.subtitleAppearance.brightness.previewRange")}
-            </legend>
-            {(
-              [
-                ["sdr", t("web.settings.subtitlePanel.brightnessSdr")],
-                ["hdr", t("web.settings.subtitlePanel.brightnessHdr")],
-                ["dolbyVision", t("web.settings.subtitlePanel.brightnessDolbyVision")],
-              ] as const
-            ).map(([range, label]) => (
-              <label key={range} className="cursor-pointer">
-                <input
-                  className="peer sr-only"
-                  type="radio"
-                  name={previewRangeName}
-                  checked={previewRange === range}
-                  onChange={() => setPreviewRange(range)}
-                />
-                <span className="border-border peer-checked:bg-accent peer-checked:text-accent-foreground peer-focus-visible:ring-ring block rounded-full border px-3 py-1 text-sm peer-focus-visible:ring-2">
-                  {label}
-                </span>
-              </label>
-            ))}
-          </fieldset>
-        )}
+        <div
+          className="surface-panel-subtle relative overflow-hidden rounded-[1.3rem]"
+          style={{ aspectRatio: "16 / 9", background: "linear-gradient(135deg, #0f0f1a, #1a1a3e)" }}
+        >
+          <div
+            className="absolute inset-x-0 z-10 flex flex-col items-center gap-1"
+            style={containerStyle}
+          >
+            <span
+              className="inline-block rounded px-3 py-1 text-center leading-snug"
+              style={{ ...cueStyle, whiteSpace: "pre-line" }}
+            >
+              {t("web.settings.subtitleAppearance.preview.sampleLine1")}
+            </span>
+            <span
+              className="inline-block rounded px-3 py-1 text-center leading-snug"
+              style={{ ...cueStyle, whiteSpace: "pre-line" }}
+            >
+              {t("web.settings.subtitleAppearance.preview.sampleLine2")}
+            </span>
+          </div>
+        </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={handleSave} disabled={!hasUnsavedChanges || saving}>
-            {brightnessSetting.isSupported
-              ? t("common.save")
-              : t("web.settings.subtitleAppearance.preview.save")}
+          <Button onClick={handleSave} disabled={!hasUnsavedChanges || isSaving}>
+            {t("web.settings.subtitleAppearance.preview.save")}
           </Button>
           <Button
             variant="outline"
             onClick={discardLocalChanges}
-            disabled={!hasUnsavedChanges || saving}
+            disabled={!hasUnsavedChanges || isSaving}
           >
             {t("web.settings.subtitleAppearance.preview.discard")}
           </Button>
         </div>
       </SettingsGroup>
-
-      {brightnessSetting.isSupported && (
-        <SettingsGroup
-          title={t("web.settings.subtitleAppearance.brightness.title")}
-          description={t("web.settings.subtitleAppearance.brightness.description")}
-        >
-          <SubtitleBrightnessFields
-            value={brightness}
-            disabled={!brightnessSetting.isReady || saving}
-            onChange={(range, value) =>
-              setBrightnessPatch((previous) => {
-                const next = { ...previous };
-                if (value === brightnessSetting.brightness[range]) delete next[range];
-                else next[range] = value;
-                return next;
-              })
-            }
-          />
-          {brightnessSetting.isDeviceOverride && (
-            <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
-              {t("settings.subtitles.brightnessScopeDeviceOnly")}
-            </p>
-          )}
-        </SettingsGroup>
-      )}
 
       <SettingsGroup
         title={t("web.settings.subtitleAppearance.text.title")}
@@ -419,6 +463,77 @@ function ProfileSubtitleAppearanceSettings() {
           )}
         </SettingRow>
       </SettingsGroup>
+    </div>
+  );
+}
+
+const SUBTITLE_OFFSET_STEP_MS = 100;
+
+/** The signed offset number ("+100", "−100", "0") the offset message wraps with its unit. */
+function formatSubtitleOffset(ms: number): string {
+  if (ms === 0) return numberText(0);
+  return `${ms > 0 ? "+" : "−"}${numberText(Math.abs(ms))}`;
+}
+
+function SubtitleOffsetControl({
+  labelId,
+  descriptionId,
+  valueMs,
+  disabled,
+  onChange,
+}: {
+  labelId: string;
+  descriptionId: string;
+  valueMs: number;
+  disabled: boolean;
+  onChange: (ms: number) => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      aria-describedby={descriptionId}
+      className="flex items-center gap-1"
+    >
+      <Button
+        variant="outline"
+        size="icon"
+        aria-label={t("web.settings.subtitleAppearance.timing.earlier", {
+          ms: SUBTITLE_OFFSET_STEP_MS,
+        })}
+        disabled={disabled || valueMs <= -SUBTITLE_SYNC_MAX_MS}
+        onClick={() => onChange(valueMs - SUBTITLE_OFFSET_STEP_MS)}
+      >
+        <Minus className="h-4 w-4" />
+      </Button>
+      <output
+        aria-live="polite"
+        className="min-w-[5.5rem] text-center font-mono text-sm tabular-nums"
+      >
+        {t("web.settings.subtitleAppearance.timing.offsetValue", {
+          offset: formatSubtitleOffset(valueMs),
+        })}
+      </output>
+      <Button
+        variant="outline"
+        size="icon"
+        aria-label={t("web.settings.subtitleAppearance.timing.later", {
+          ms: SUBTITLE_OFFSET_STEP_MS,
+        })}
+        disabled={disabled || valueMs >= SUBTITLE_SYNC_MAX_MS}
+        onClick={() => onChange(valueMs + SUBTITLE_OFFSET_STEP_MS)}
+      >
+        <Plus className="h-4 w-4" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={disabled || valueMs === 0}
+        onClick={() => onChange(0)}
+      >
+        {t("web.settings.subtitleAppearance.timing.reset")}
+      </Button>
     </div>
   );
 }

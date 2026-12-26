@@ -140,7 +140,6 @@ it("retries a replica-local mint 404 with backoff instead of treating it as gone
 });
 
 it("degrades the control lane after the bounded mint 404s without reporting the session gone", async () => {
-it("waits at least the Retry-After a rebuilding session's refusal names", async () => {
   vi.useFakeTimers();
   mocks.mint.mockRejectedValue(notFoundProblem());
   const { result, rerender } = renderHook(
@@ -184,7 +183,6 @@ it("waits at least the Retry-After a rebuilding session's refusal names", async 
 });
 
 it("ignores a gone answer for a session the player replaced before it landed", async () => {
-it("backs off to one mint every 30 seconds while minting keeps failing", async () => {
   vi.useFakeTimers();
   const pending = new Map<string, { reject: (error: unknown) => void }>();
   mocks.mint.mockImplementation((sessionId: string) => {

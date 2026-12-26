@@ -224,10 +224,6 @@ export function claimClientManagedDVBaseLayerV3(compatID: number): string | null
  * The source-preserving rung label. Vio keeps it as its own quality choice
  * rather than collapsing it into `auto`; the server publishes it when the
  * source fits the configured cap.
- * The legacy source-preserving quality label. Servers before the v2 menu
- * change still publish it as an `available_qualities` entry; as a preference
- * it is an alias of `auto`, which already plays the source whenever the
- * device and connection can carry it.
  */
 export const QUALITY_ORIGINAL_V3 = "original";
 

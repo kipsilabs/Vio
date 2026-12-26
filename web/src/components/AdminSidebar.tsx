@@ -127,26 +127,6 @@ export default function AdminSidebar({
   const badges: Record<string, ReactNode> = {
     ...useBrokenSettingsBadges(),
     "/admin/activity": activityBadge,
-  const openIssues = useAdminIssueCounts().data?.open ?? 0;
-  const issuesBadge =
-    openIssues > 0 ? (
-      <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-px text-[0.625rem] font-semibold tabular-nums">
-        <span aria-hidden="true">{numberText(openIssues)}</span>
-        <span className="sr-only">
-          {t("web.admin.issues.nav.openBadge", { count: openIssues, count_text: openIssues })}
-        </span>
-      </span>
-    ) : undefined;
-  const liveTv = useLiveTvAttention();
-  const badges: Record<string, ReactNode> = {
-    ...useBrokenSettingsBadges(),
-    [SOURCES_HREF]:
-      liveTv.length > 0 ? (
-        <SideNavAttentionDot
-          label={t("web.admin.tv.live.attention.menu", counted(liveTv.length))}
-        />
-      ) : undefined,
-    "/admin/insights": activityBadge,
     "/admin/requests": requestsBadge,
   };
   const sections = buildAdminNavSections({

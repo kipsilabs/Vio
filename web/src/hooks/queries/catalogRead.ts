@@ -9,6 +9,7 @@ import type {
   ItemDetail,
   MangaSeriesFiles,
   Season,
+  SeasonDetailResponse,
   SeasonsResponse,
 } from "@/api/types";
 import {
@@ -63,6 +64,19 @@ export async function fetchCatalogItemVersions(
     signal: signalOf(options),
   });
   return versions.items.map(fileVersionFromV2);
+}
+
+export async function fetchCatalogItemEpisodes(
+  id: string,
+  libraryId?: number,
+  options?: ReadOptions,
+): Promise<EpisodesResponse> {
+  const episodes = await v2("GET /api/v2/catalog/items/{id}/episodes", {
+    path: { id },
+    query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
+    signal: signalOf(options),
+  });
+  return { episodes: episodes.items.map(episodeFromV2) };
 }
 
 export async function fetchCatalogItemUnavailableEpisodes(
@@ -151,20 +165,6 @@ export function useCatalogItemDetail(
       fileId != null
         ? fetchCatalogItemDetail(id!, libraryId, { signal }, undefined, fileId)
         : fetchCatalogItemDetail(id!, libraryId, { signal }),
-  episodeSeriesId?: string,
-) {
-  return useQuery<ItemDetail>({
-    queryKey: catalogKeys.itemDetail(id!, libraryId),
-    // A card can open an uncached episode. Only bridge from the same
-    // series and library, and never carry a failed read across navigation.
-    placeholderData: (previous, query) => {
-      if (!episodeSeriesId || !previous || query?.state.status !== "success") return;
-      if (query.queryHash !== hashKey(catalogKeys.itemDetail(previous.content_id, libraryId)))
-        return;
-      const seriesId = previous.type === "series" ? previous.content_id : previous.series_id;
-      return seriesId === episodeSeriesId ? previous : undefined;
-    },
-    queryFn: ({ signal }) => fetchCatalogItemDetail(id!, libraryId, { signal }),
     enabled: !!id,
     // Detail pages are remounted on navigation (e.g. detail -> player -> back).
     // A short freshness window reuses the cached payload instead of refetching
@@ -314,6 +314,14 @@ export function useCatalogItemUnavailableEpisodes(
   return list.data?.episodes ?? NO_UNAVAILABLE_EPISODES;
 }
 
+export function useCatalogItemEpisodes(id: string | undefined, libraryId?: number) {
+  return useQuery({
+    queryKey: catalogKeys.itemEpisodes(id!, libraryId),
+    queryFn: ({ signal }) => fetchCatalogItemEpisodes(id!, libraryId, { signal }),
+    enabled: !!id,
+  });
+}
+
 /**
  * Warms an item's detail query ahead of opening it. It keeps the app's retry
  * policy: an item page opened while this is still running joins this request.
@@ -364,6 +372,19 @@ export function useCatalogSeriesSeasons(
     queryKey: catalogKeys.seriesSeasons(seriesId!, libraryId),
     queryFn: ({ signal }) => fetchCatalogSeriesSeasons(seriesId!, libraryId, { signal }),
     enabled: enabled && !!seriesId,
+  });
+}
+
+export function useCatalogSeasonDetail(
+  seriesId: string | undefined,
+  seasonNum: number,
+  libraryId?: number,
+) {
+  return useQuery({
+    queryKey: catalogKeys.seasonDetail(seriesId!, seasonNum, libraryId),
+    queryFn: ({ signal }) => fetchCatalogSeasonDetail(seriesId!, seasonNum, libraryId, { signal }),
+    select: (data) => data.season,
+    enabled: !!seriesId && seasonNum >= 0,
   });
 }
 

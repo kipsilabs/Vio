@@ -15,7 +15,6 @@ export const WATCH_STATUS_GAP = 3;
 // past it they would cover a small poster. Smaller-than-default text never
 // shrinks them.
 export const WATCH_STATUS_MAX_TEXT_FACTOR = 1.35;
-const WATCH_STATUS_MAX_TEXT_FACTOR = 1.35;
 export const TEXT_SCALE_FACTOR_CSS = `clamp(1, var(--ui-root-text-ratio, 1), ${WATCH_STATUS_MAX_TEXT_FACTOR})`;
 
 // container: container query units; legacy: CSS variables a ResizeObserver
@@ -97,7 +96,6 @@ function clampRounded(value: number, min: number, max: number): number {
  * handheld WatchStatusMetrics and Android handheld WatchStatusMetrics.
  */
 export function watchStatusMetrics(
-function watchStatusMetrics(
   artworkWidth: number,
   artworkHeight: number,
   variant: CardOverlayVariant,

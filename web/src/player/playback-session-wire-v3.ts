@@ -46,9 +46,6 @@ const BASE_CLIENT_FEATURES_V3 = [FEATURE_PLAYBACK_PLAN_V3];
  * `default_audio_reconcile_response_v1`, which this surface also advertises
  * because it answers the withdrawal as a non-failure `track_change` and names
  * the reason on the replan.
- * server names, it leaves with its own notice when the server ends a session
- * paused too long (410 `playback_session_paused_timeout`), and it leaves out
- * the start position of a multipart item so the server opens the right part.
  */
 export const VIDEO_CLIENT_FEATURES_V3 = [
   FEATURE_PLAN_INVALIDATED_V3,
@@ -61,8 +58,6 @@ export const VIDEO_CLIENT_FEATURES_V3 = [
   // poll) replaces the provisional list. Without this token the server keeps
   // the synchronous path and never marks a plan pending.
   FEATURE_DEFERRED_TRACK_INVENTORY_V3,
-  "paused_timeout_v1",
-  "multipart_item_timeline_v1",
 ];
 
 /**

@@ -203,7 +203,6 @@ describe("app boot request budget", () => {
       // connection reading current for a playback start in the first seconds,
       // and the images capability read, which sizes artwork requests.
       total: 13,
-      total: 14,
     });
     // The shell's theme, date/time, customization and playback preference hooks
     // all resolve into one default-context batch, not one GET per hook.

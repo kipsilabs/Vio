@@ -97,26 +97,6 @@ export function PlaybackRouteBadges({
           }
         />
       )}
-      {showNetwork ? (
-        isSiloDirectSession(session) ? (
-          <SiloDirectBadge session={session} />
-        ) : provider ? (
-          <OverlayNetworkBadge provider={provider} />
-        ) : (
-          <NetworkBadge
-            name={
-              provider === ""
-                ? t("web.player.routeBadge.defaultNetwork")
-                : t("web.player.routeBadge.unknownNetwork")
-            }
-            title={
-              provider === ""
-                ? t("web.player.routeBadge.defaultNetworkTitle")
-                : t("web.player.routeBadge.unknownNetworkTitle")
-            }
-          />
-        )
-      ) : null}
       {getSessionRouteNodes(session).map((node) => {
         const serves = session.routing_egress === "api" ? "yes" : "no";
         const title =

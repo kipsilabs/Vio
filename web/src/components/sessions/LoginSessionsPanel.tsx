@@ -37,10 +37,6 @@ export function LoginSessionsPanel({
   const t = useT();
   const { query, sessions, currentSession, revoke, revokeAll } = useLoginSessions(adminUser?.id);
   const { clearLoginSession } = useAuth();
-  const { query, sessions, reducedIds, currentSession, revoke, revokeAll } = useLoginSessions(
-    adminUser?.id,
-  );
-  const { clearLoginSession, isImpersonating } = useAuth();
   const navigate = useNavigate();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [actionError, setActionError] = useState("");
@@ -117,13 +113,6 @@ export function LoginSessionsPanel({
     <ul className="mt-3 space-y-2">
       {rows.map((session) => (
         <LoginSessionRow key={session.id} session={session} onSignOut={signOut} />
-        <LoginSessionRow
-          key={session.id}
-          keyMark={keyMark}
-          session={session}
-          onSignOut={canSignOut ? signOut : undefined}
-          reduced={reducedIds.has(session.id)}
-        />
       ))}
     </ul>
   );

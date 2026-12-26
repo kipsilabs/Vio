@@ -1,7 +1,18 @@
-import { useMemo, useState } from "react";
-import { useLiveTitleActions, type PartyTitle } from "./hooks/useLiveTitleActions";
-import { useSeasonEpisodes } from "@/hooks/queries/episodes";
-import { episodeSubtitle } from "@/lib/episodeCardLabels";
+import {
+  captureSuggestionDraft,
+  createRoomSuggestion,
+} from "@/api/v2/watchTogetherSuggestionCreate";
+import { selectRoomItem } from "@/api/v2/watchTogetherSelection";
+import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
+import {
+  captureProfileRequestContext,
+  isCapturedProfileAuthorityActive,
+  StaleApiRequestContextError,
+} from "@/api/client";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
+import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
+import { useT } from "@/i18n";
 import type { ItemDetail, Season } from "@/api/types";
 import type { ActionBarWatchTogether } from "@/pages/ItemDetail/components/ActionBar";
 import { useLiveRoomPresence, type LiveRoomPresence } from "./hooks/useLiveRoomPresence";
@@ -29,8 +40,9 @@ export function useDetailWatchTogether(options: DetailWatchTogetherOptions) {
  * The series page's Watch Together wiring. The party's default episode is the
  * one the play button starts. The server resolves each season's target with
  * the same rule as the series target, so the season holding it is the one
- * whose own target matches. The episode list shares the series
- * page's cache. Read another season only when starting or suggesting a party.
+ * whose own target matches. A single-season show already reads that season's
+ * episodes for its grid; a multi-season show reads them only once Start Party
+ * opens or a live room could take a suggestion.
  */
 export function useSeriesDetailWatchTogether({
   item,
@@ -52,18 +64,12 @@ export function useSeriesDetailWatchTogether({
   const nextUpSeason = item.play_content_id
     ? seasons.find((season) => season.play_content_id === item.play_content_id)
     : undefined;
-  const readEpisodes = open || live !== null;
-  const episodes = useSeasonEpisodes(
-    readEpisodes ? item.content_id : undefined,
-    nextUpSeason?.season_number ?? -1,
-    libraryId,
-  );
+  const readEpisodes = seasons.length === 1 || open || live !== null;
+  const episodes = useItemEpisodes(readEpisodes ? nextUpSeason?.content_id : undefined, libraryId);
   // The list names the episode, or the multi-episode row that plays it when
   // the list folds it into one.
   const nextUpEpisode = episodes.data?.episodes.find(
-    (episode) =>
-      episode.content_id === item.play_content_id ||
-      episode.spanned_episodes?.some((part) => part.content_id === item.play_content_id),
+    (episode) => episode.content_id === item.play_content_id,
   );
   // Hold Create while a read that could still supply the target is
   // outstanding: the first season or episode read, or a refresh after the play
@@ -81,13 +87,7 @@ export function useSeriesDetailWatchTogether({
       ? {
           content_id: item.play_content_id ?? nextUpEpisode.content_id,
           title: nextUpEpisode.title,
-          subtitle: episodeSubtitle(
-            item.episode_labels,
-            nextUpEpisode.air_date,
-            nextUpEpisode.season_number,
-            nextUpEpisode.episode_number,
-            nextUpEpisode.episode_number_end,
-          ),
+          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
           poster_url: item.poster_url,
           poster_thumbhash: item.poster_thumbhash,
         }
@@ -99,6 +99,25 @@ export function useSeriesDetailWatchTogether({
     initialSeasonNumber: nextUpSeason?.season_number,
   });
 }
+
+function useWatchTogetherMenu({
+  item,
+  target,
+  targetLoading,
+  seriesId,
+  initialSeasonNumber,
+  live,
+  open,
+  setOpen,
+}: DetailWatchTogetherOptions & {
+  /** `target` is still loading, so the sheet holds Create until it arrives. */
+  targetLoading?: boolean;
+  live: LiveRoomPresence | null;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  const t = useT();
+  const navigate = useViewTransitionNavigate();
 
 function useWatchTogetherMenu({
   item,
@@ -137,20 +156,18 @@ function useWatchTogetherMenu({
             }
           : undefined,
     };
-  }, [choose, item.type, live, seriesId, setOpen, suggest, target]);
+  }, [live, playInLive, seriesId, setOpen, suggestToLive, target]);
+
   const sheet = (
-    <>
-      {confirmation}
-      <StartPartySheet
-        open={open}
-        onOpenChange={setOpen}
-        item={item}
-        defaultTarget={target}
-        targetLoading={targetLoading}
-        seriesId={seriesId}
-        initialSeasonNumber={initialSeasonNumber}
-      />
-    </>
+    <StartPartySheet
+      open={open}
+      onOpenChange={setOpen}
+      item={item}
+      defaultTarget={target}
+      targetLoading={targetLoading}
+      seriesId={seriesId}
+      initialSeasonNumber={initialSeasonNumber}
+    />
   );
 
   return { menu, sheet };

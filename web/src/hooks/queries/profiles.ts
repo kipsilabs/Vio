@@ -96,8 +96,6 @@ export function profileFromV2(profile: components["schemas"]["Profile"]): Profil
     max_content_rating: profile.max_content_rating,
     max_advisory_age: profile.max_advisory_age ?? null,
     require_advisory_age: profile.require_advisory_age ?? false,
-    requests_allowed: profile.requests_allowed ?? true,
-    excluded_tags: profile.excluded_tags ?? [],
     quality_preference: profile.quality_preference,
     language: profile.language,
     preferred_metadata_language: profile.preferred_metadata_language,
@@ -153,10 +151,6 @@ export async function listProfiles(): Promise<ProfileList> {
     // This server has no per-profile requests switch: requests follow the
     // account's access groups.
     requests_allowed_supported: false,
-    farm_avatars_supported: list.farm_avatars_supported === true,
-    // Absent on a server that predates the per-profile requests switch.
-    requests_allowed_supported: list.requests_allowed_supported === true,
-    excluded_tags_supported: list.excluded_tags_supported === true,
     // Absent on a server that predates reporting the profile limit.
     max_profiles: list.max_profiles ?? null,
   };

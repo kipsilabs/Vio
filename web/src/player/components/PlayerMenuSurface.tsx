@@ -1,8 +1,6 @@
 import { useEffect, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { useT } from "@/i18n";
-import { readingArrowKey } from "@/lib/direction";
-import { isRemoteBack } from "@/hooks/useRemoteBackKey";
 
 interface PlayerMenuSurfaceProps {
   children: ReactNode;

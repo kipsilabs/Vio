@@ -34,21 +34,6 @@ export { adminUserFromV2 } from "@/api/v2/adminUsers";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { adminKeys } from "../keys";
 import { settingWriteOptions, toastSettingWriteError } from "../settingWriteOffline";
-import {
-  ACCOUNT_DEVICES_QUERY,
-  ACCOUNT_SETTINGS_QUERY,
-  adminUsersKey,
-  invalidateAdminDeviceOverrideCounts,
-} from "./userKeys";
-import { useAdminUserDevices } from "./userActivity";
-import { refusedOffline, toastSettingWriteError } from "../settingWriteOffline";
-import {
-  adminDeviceSettingDeleteKey,
-  adminSettingWriteOptions,
-  deleteAdminSettingValue,
-  setAdminSettingValue,
-  type AdminDeviceSettingTarget,
-} from "./adminSettingWrites";
 import { useAdminUserProfiles } from "./history";
 import { toast } from "sonner";
 import { t } from "@/i18n";
@@ -194,8 +179,6 @@ export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUse
   return listAdminUsers(captureAdminUserAuthority(), signal);
 }
 export function useAdminUsers() {
-export { ACCOUNT_DEVICES_QUERY, adminUsersKey };
-export function useAdminUsers({ enabled = true }: { enabled?: boolean } = {}) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: adminUsersKey(adminUserScope(context)),

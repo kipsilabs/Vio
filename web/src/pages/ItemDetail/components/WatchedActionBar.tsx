@@ -4,8 +4,6 @@ import { useWatchedStateMutation } from "@/hooks/queries/items";
 import { useResetProgressAction } from "@/hooks/queries/progress";
 import { getWatchedActionLabel } from "../watchedState";
 import ActionBar, { type ActionBarProps } from "./ActionBar";
-import { useCatchUpAction } from "./useCatchUpAction";
-import { useDetailWatchedActions } from "./useDetailWatchedActions";
 
 type WatchedActionProps =
   | "isWatched"
@@ -38,11 +36,5 @@ export default function WatchedActionBar({ item, ...props }: WatchedActionBarPro
       isUpdatingWatched={isUpdatingWatched}
       onResetProgress={resetProgress}
     />
-  const catchUp = useCatchUpAction(item, props);
-  return (
-    <>
-      <ActionBar {...props} {...watchedActions} {...catchUp.actions} itemTitle={item.title} />
-      {catchUp.dialog}
-    </>
   );
 }

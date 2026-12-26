@@ -29,10 +29,6 @@ import { SaveBar } from "@/components/SaveBar";
 import { useT } from "@/i18n";
 import { FieldGroup } from "./FieldGroup";
 import { MarkerTasksCard } from "./MarkerTasksCard";
-import { MarkerSettingsGroup } from "./MarkerSettingsGroup";
-import { MinResumeField } from "./MinResumeField";
-import { NewProfileSubtitles } from "./NewProfileSubtitles";
-import { PausedPlaybackGroup } from "./PausedPlaybackGroup";
 import { TrickplayNodeCapacityField } from "./TrickplayNodeCapacityField";
 import { DEFAULT_FFMPEG_PATH, DEFAULT_TRANSCODE_DIR } from "./settingsPathDefaults";
 import {
@@ -273,10 +269,6 @@ export default function PlaybackSettings() {
           />
           <MinResumeField form={form} />
         </FieldGroup>
-
-        <NewProfileSubtitles form={form} />
-
-        <PausedPlaybackGroup form={form} />
 
         <FieldGroup
           label={t("web.admin.settings.playback.transcoding.group")}

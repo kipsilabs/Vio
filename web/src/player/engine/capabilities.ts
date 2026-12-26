@@ -262,17 +262,6 @@ function withLateAnswers(probed: EngineCapabilities): EngineCapabilities {
 }
 
 let probePromise: Promise<EngineCapabilities | null> | null = null;
-let cachedCapabilities: EngineCapabilities | null = null;
-let capabilitiesResolved = false;
-
-/** Synchronous snapshot of the prewarmed browser decode engine probe. */
-export function getCachedEngineCapabilities(): {
-  settled: boolean;
-  capabilities: EngineCapabilities | null;
-} {
-  if (!capabilitiesResolved) return { settled: false, capabilities: null };
-  return { settled: true, capabilities: cachedCapabilities && withLateAnswers(cachedCapabilities) };
-}
 
 /**
  * Probes once per page; the answers do not change while the page lives,
@@ -285,14 +274,6 @@ export function probeEngineCapabilities(): Promise<EngineCapabilities | null> {
     const hdr = hdrAnswer();
     return capabilities && capabilities.hdr !== hdr ? { ...capabilities, hdr } : capabilities;
   });
-  probePromise ??= probe()
-    .catch(() => null)
-    .then((result) => {
-      cachedCapabilities = result;
-      capabilitiesResolved = true;
-      return result;
-    });
-  return probePromise.then((capabilities) => capabilities && withLateAnswers(capabilities));
 }
 
 export function resetEngineCapabilitiesForTests(): void {

@@ -263,8 +263,6 @@ export default function MediaCarousel({
   windowing,
   onNearEnd,
   intrinsicHeight,
-  intrinsicHeight,
-  ...track
 }: MediaCarouselProps) {
   const t = useT();
   // "Explore all" keeps its one-line width beside a wrapping heading, up to half
@@ -424,20 +422,6 @@ export function MediaCarouselTrack({
               scrollNext();
             }
           }}
-  return (
-    <div className="relative">
-      {/* Start edge gradient */}
-      {canScrollPrev && (
-        <div className="from-background/80 pointer-events-none absolute start-0 top-0 bottom-0 z-[5] w-10 bg-gradient-to-r to-transparent rtl:bg-gradient-to-l" />
-      )}
-
-      {/* Previous arrow */}
-      {canScrollPrev && (
-        <button
-          type="button"
-          onClick={scrollPrev}
-          className="from-background/80 absolute start-0 top-0 bottom-0 z-10 flex h-11 w-11 items-center justify-center self-center bg-gradient-to-r to-transparent opacity-0 transition-opacity duration-(--duration-fast) group-hover/carousel:opacity-100 focus-visible:opacity-100 rtl:bg-gradient-to-l"
-          aria-label={t("web.catalog.carousel.scrollLeft")}
         >
           <ChevronLeft className="text-foreground h-6 w-6" />
         </button>

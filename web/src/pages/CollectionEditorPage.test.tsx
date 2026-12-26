@@ -4,7 +4,16 @@
  * a current token by reading the collection again after every title write.
  */
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  showToOtherProfilesHelp,
+  showToOtherProfilesLabel,
+  unshareWarning,
+} from "@/lib/collections/copy";
+import { chooseArtwork, uploadArtwork } from "@/test/collectionArtwork";
 import { adminCollection, adminCollectionList } from "@/test/fixtures/collectionAnswers";
 import { installV2Recorder, v2Recorder, type RecordedCall } from "@/test/v2Recorder";
 import getCollectionOk from "../../../contracts/api/v2/fixtures/get_collection_ok.json";
@@ -126,34 +135,170 @@ function patches() {
 }
 
 describe("titles save as you change them", () => {
-  it("waits for a title still being added before Save leaves, and stays when it fails", async () => {
-    let refuse: ((error: Error) => void) | undefined;
-    v2Recorder.answer(
-      "PUT /api/v2/collections/{id}/items/{item_id}",
-      () =>
-        new Promise((_, reject) => {
-          refuse = reject;
-        }),
-    );
-    const router = showEditorPage("/collections/c1/edit");
-    fireEvent.change(await nameField(), { target: { value: "Renamed" } });
+  it("sends the rename's PATCH with the token the title add left behind", async () => {
+    showEditorPage("/collections/c1/edit");
     await addTitle("alien", "Alien");
-    await waitFor(() => expect(refuse).toBeDefined());
+    await screen.findByText("Saved");
+    // The tick sits by the heading, so the panel and its list are still just "Titles".
+    expect(screen.getByRole("region", { name: "Titles" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Titles" })).toBeTruthy();
+    fireEvent.change(await nameField(), { target: { value: "Renamed" } });
     await save();
     await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]!.headers["If-Match"]).toBe('"/api/v2/collections/c1#2"');
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull(),
     );
-    expect(router.state.location.pathname).toBe("/collections/c1/edit");
-    act(() => refuse!(new Error("Not available")));
-    expect(await screen.findByText(/Couldn't add Alien/)).toBeTruthy();
-    expect(router.state.location.pathname).toBe("/collections/c1/edit");
+  });
+
+  it("puts a removed title back at its position with Undo", async () => {
+    members = [HEAT.content_id, ALIEN.content_id];
+    showEditorPage("/collections/c1/edit");
+    // The first title, so putting it back at the end would be a different position.
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Heat" }));
+    const toast = await screen.findByText("Removed Heat");
+    fireEvent.click(within(toast.closest("[role=status]")!).getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(writes().map((call) => [call.operation, call.body])).toEqual([
+        ["DELETE /api/v2/collections/{id}/items/{item_id}", undefined],
+        ["PUT /api/v2/collections/{id}/items/{item_id}", { position: 0 }],
+      ]),
+    );
+    expect(writes()[1]!.path).toBe("/api/v2/collections/c1/items/movie:heat-1995");
+  });
+
+  it("drags titles with the token read after the last title write, then saves the rename", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const row = this.closest("li[data-title-id]");
+      const index = row ? Array.from(row.parentElement!.children).indexOf(row) : 0;
+      const top = row ? index * 60 : 0;
+      const height = row ? 60 : 0;
+      return {
+        x: 0,
+        y: top,
+        top,
+        left: 0,
+        right: 800,
+        bottom: top + height,
+        width: 800,
+        height,
+        toJSON: () => ({}),
+      } as DOMRect;
+    });
+    showEditorPage("/collections/c1/edit");
+    fireEvent.change(await nameField(), { target: { value: "Renamed" } });
+    await addTitle("alien", "Alien");
+    const grip = await screen.findByRole("button", { name: "Move Alien" });
+    await waitFor(() =>
+      expect(v2Recorder.callsOf("GET /api/v2/collections/{id}/items/order").length).toBeGreaterThan(
+        1,
+      ),
+    );
+    grip.focus();
+    fireEvent.keyDown(grip, { code: "Space", key: " " });
+    await screen.findByText(/Picked up Alien/);
+    fireEvent.keyDown(grip, { code: "ArrowUp", key: "ArrowUp" });
+    await screen.findByText(/Alien is now at position 1 of 2/);
+    fireEvent.keyDown(grip, { code: "Space", key: " " });
+    await waitFor(() =>
+      expect(v2Recorder.callsOf("PUT /api/v2/collections/{id}/items/order")).toHaveLength(1),
+    );
+    const [reorder] = v2Recorder.callsOf("PUT /api/v2/collections/{id}/items/order");
+    // The add moved the order's token; the drag sends the one read after it.
+    expect(reorder!.headers["If-Match"]).toBe('"/api/v2/collections/c1/items/order#2"');
+    expect(reorder!.body).toEqual({ ordered_ids: [ALIEN.content_id, HEAT.content_id] });
+    await waitFor(() => expect(screen.getByText("Name not saved")).toBeTruthy());
+    await save();
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]!.body).toMatchObject({ name: "Renamed" });
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull(),
+    );
   });
 });
 
 describe("creating a Manual collection", () => {
   beforeEach(() => {
     members = [];
+  });
+
+  it("adds staged titles in order after the POST and stays on the page without asking", async () => {
+    const router = showEditorPage("/collections/new?type=manual");
+    await addTitle("heat", "Heat");
+    await addTitle("alien", "Alien");
+    // The name is what's still missing; once it's there, the bar counts the titles.
+    expect(within(saveBar()).getByRole("status")).toHaveTextContent("Name it, then create it.");
+    expect(writes()).toEqual([]);
+    const name = await nameField();
+    fireEvent.change(name, { target: { value: "Rainy days" } });
+    expect(within(saveBar()).getByRole("status")).toHaveTextContent("2 titles ready to add");
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/collections/c1/edit"));
+    expect(writes().map((call) => [call.operation, call.path, call.body])).toEqual([
+      [
+        "POST /api/v2/collections",
+        "/api/v2/collections",
+        expect.objectContaining({ name: "Rainy days", collection_type: "manual" }),
+      ],
+      [
+        "PUT /api/v2/collections/{id}/items/{item_id}",
+        "/api/v2/collections/c1/items/movie:heat-1995",
+        { position: 0 },
+      ],
+      [
+        "PUT /api/v2/collections/{id}/items/{item_id}",
+        "/api/v2/collections/c1/items/movie:alien-1979",
+        { position: 1 },
+      ],
+    ]);
+    // The same page carries on: no discard prompt, the same Name field, focus in the title search.
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(await nameField()).toBe(name);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("combobox", { name: /Add a title/ })),
+    );
+    expect(v2Recorder.callsOf("GET /api/v2/collections/{id}").length).toBeLessThanOrEqual(1);
+  });
+
+  it("starts a fresh editor when New collection is opened again after a create", async () => {
+    const router = showEditorPage("/collections/new?type=manual");
+    fireEvent.change(await nameField(), { target: { value: "Rainy days" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/collections/c1/edit"));
+    await act(() => router.navigate("/collections/new?type=manual"));
+    expect(await nameField()).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Create collection" })).toBeDisabled();
+    await act(() => router.navigate("/collections/c1/edit"));
+    expect(await nameField()).toHaveValue("Rainy days");
+    expect(screen.queryByRole("button", { name: "Create collection" })).toBeNull();
+  });
+
+  it("moves to the edit page when the new collection can't be read back, and reads it before the next save", async () => {
+    let unreadable = true;
+    v2Recorder.answer("GET /api/v2/collections/{id}", () => {
+      if (!unreadable) return getCollectionOk;
+      unreadable = false;
+      throw new Error("Network error");
+    });
+    const router = showEditorPage("/collections/new?type=manual");
+    await addTitle("heat", "Heat");
+    fireEvent.change(await nameField(), { target: { value: "Rainy days" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/collections/c1/edit"));
+    expect(screen.queryByRole("button", { name: "Create collection" })).toBeNull();
+    // Heat was added: nothing is left staged, and nothing waits for Save.
+    expect(screen.queryByText(/Created, but couldn't add/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+    fireEvent.change(await nameField(), { target: { value: "Renamed" } });
+    await save();
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]!.headers["If-Match"]).toBe('"/api/v2/collections/c1#2"');
+    expect(patches()[0]!.body).toMatchObject({ name: "Renamed" });
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull(),
+    );
   });
 
   it("keeps titles that couldn't be added marked, and tries them again", async () => {
@@ -166,16 +311,9 @@ describe("creating a Manual collection", () => {
     const router = showEditorPage("/collections/new?type=manual");
     await addTitle("heat", "Heat");
     await addTitle("alien", "Alien");
-    const name = await nameField();
-    fireEvent.change(name, { target: { value: "Rainy days" } });
+    fireEvent.change(await nameField(), { target: { value: "Rainy days" } });
     fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/collections/c1/edit"));
-    // The same page carries on: no discard prompt, the same Name field, focus in the title search.
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(await nameField()).toBe(name);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("combobox", { name: /Add a title/ })),
-    );
     const notice = await screen.findByText("Created, but couldn't add 1 title");
     expect(screen.getByText("Couldn't add")).toBeTruthy();
     refuse = false;
@@ -197,7 +335,7 @@ describe("saving when the collection changed elsewhere", () => {
   }
 
   it("asks about a field both sides changed: Keep mine saves mine", async () => {
-    const router = showEditorPage("/admin/collections/c1/edit?libraryId=1");
+    showEditorPage("/admin/collections/c1/edit?libraryId=1");
     fireEvent.change(await nameField(), { target: { value: "Mine" } });
     changedElsewhere({ title: "Theirs" });
     await save();
@@ -205,33 +343,224 @@ describe("saving when the collection changed elsewhere", () => {
     expect(banner).toHaveTextContent("This collection changed since you opened it.");
     expect(banner).toHaveTextContent("Name changed in both places.");
     expect(patches()).toHaveLength(1);
-    // The conflict keeps the editor open with its banner.
-    expect(router.state.location.pathname).toBe("/admin/collections/c1/edit");
     fireEvent.click(within(banner).getByRole("button", { name: "Keep mine" }));
     await save();
     await waitFor(() => expect(patches()).toHaveLength(2));
     expect(patches()[1]!.body).toMatchObject({ title: "Mine" });
     expect(patches()[1]!.headers["If-Match"]).toBe('"/api/v2/admin/collections/c1#2"');
-    await waitFor(() => expect(router.state.location.pathname).toBe("/admin/collections"));
+  });
+
+  it("asks about a field both sides changed: Use theirs drops mine", async () => {
+    showEditorPage("/admin/collections/c1/edit?libraryId=1");
+    fireEvent.change(await nameField(), { target: { value: "Mine" } });
+    changedElsewhere({ title: "Theirs" });
+    await save();
+    const banner = await screen.findByText("This collection changed since you opened it.");
+    fireEvent.click(
+      within(banner.closest("[role=alert]") as HTMLElement).getByRole("button", {
+        name: "Use theirs",
+      }),
+    );
+    expect(await nameField()).toHaveValue("Theirs");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+    expect(patches()).toHaveLength(1);
   });
 });
 
-/** The acting profile and the account's profiles, changeable mid-test. */
-const account = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  return {
-    state: {
-      profile: { id: "p-owner", name: "Sam" } as { id: string; name: string } | null,
-      loading: false,
-      profiles: [{ id: "p-owner", name: "Sam" }],
-    },
-    set(next: Partial<typeof account.state>) {
-      account.state = { ...account.state, ...next };
-      for (const listener of listeners) listener();
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
+describe("who can open the editor", () => {
+  it("sends someone who can't change the collection to its page with a notice", async () => {
+    v2Recorder.answer("GET /api/v2/collections/{id}", {
+      ...getCollectionOk,
+      creator_profile_id: "p-other",
+      is_shared: true,
+    });
+    const router = showEditorPage("/collections/c1/edit");
+    await screen.findByText("Collection page");
+    expect(router.state.location.pathname).toBe("/catalog");
+    const params = new URLSearchParams(router.state.location.search);
+    expect(params.get("notice")).toBe("read-only");
+    expect(params.get("collection_id")).toBe("c1");
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+  });
+
+  it("waits for the acting profile before deciding", async () => {
+    account.set({ profile: null, loading: true });
+    const router = showEditorPage("/collections/c1/edit");
+    await screen.findByText("Loading collection editor…");
+    await act(async () => {});
+    expect(router.state.location.pathname).toBe("/collections/c1/edit");
+    act(() => account.set({ profile: { id: "p-owner", name: "Sam" }, loading: false }));
+    expect(await nameField()).toHaveValue("Rainy days");
+  });
+});
+
+describe("the save bar and Where it shows", () => {
+  it("personal, several profiles: one sharing switch, and a warning before unsharing", async () => {
+    account.set({
+      profiles: [
+        { id: "p-owner", name: "Sam" },
+        { id: "p-maya", name: "Maya" },
+        { id: "p-leo", name: "Leo" },
+      ],
+    });
+    v2Recorder.answer("GET /api/v2/collections/{id}", { ...getCollectionOk, is_shared: true });
+    showEditorPage("/collections/c1/edit");
+    const sharing = await screen.findAllByRole("switch", { name: showToOtherProfilesLabel() });
+    expect(sharing).toHaveLength(1);
+    // The same switch, and words, as every other place a personal collection is shared.
+    expect(sharing[0]).toHaveAccessibleDescription(showToOtherProfilesHelp());
+    expect(showToOtherProfilesHelp()).toContain("Nobody else on the server can see it.");
+    fireEvent.click(sharing[0]!);
+    expect(await screen.findByText(unshareWarning(["Maya", "Leo"]))).toBeTruthy();
+    expect(within(saveBar()).getByRole("status")).toHaveTextContent(
+      `${showToOtherProfilesLabel()} not saved`,
+    );
+  });
+});
+
+describe("the Look card", () => {
+  const SERVER_EDIT = "/admin/collections/c1/edit?libraryId=1";
+  const look = () => screen.getByRole("region", { name: "Look" });
+
+  it("Paste a link… shows the link field; Use link stages it and Save sends it", async () => {
+    v2Recorder.answer("PUT /api/v2/admin/collections/{id}/poster", adminCollection);
+    showEditorPage(SERVER_EDIT);
+    await chooseArtwork("poster", "Paste a link…");
+    const field = await within(look()).findByRole("textbox", { name: "Poster image link" });
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(writes()).toEqual([]);
+    fireEvent.change(field, { target: { value: "  https://images.example/fox.jpg " } });
+    fireEvent.click(within(look()).getByRole("button", { name: "Use link" }));
+    expect(within(look()).queryByRole("textbox")).toBeNull();
+    expect(within(look()).getByRole("img", { name: "Poster preview" })).toHaveAttribute(
+      "src",
+      "https://images.example/fox.jpg",
+    );
+    expect(within(saveBar()).getByRole("status")).toHaveTextContent("Poster not saved");
+    expect(writes()).toEqual([]);
+    await save();
+    await waitFor(() =>
+      expect(writes().map((call) => call.operation)).toEqual([
+        "PATCH /api/v2/admin/collections/{id}",
+        "PUT /api/v2/admin/collections/{id}/poster",
+      ]),
+    );
+    expect(writes()[1]!.form).toEqual({ source_url: "https://images.example/fox.jpg" });
+  });
+
+  it("Use the collage drops a new poster that isn't saved yet, sending nothing", async () => {
+    showEditorPage(SERVER_EDIT);
+    await uploadArtwork("poster");
+    expect(within(saveBar()).getByRole("status")).toHaveTextContent("Poster not saved");
+    await chooseArtwork("poster", "Use the collage");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe("unticking a server collection's library", () => {
+  it("names only the titles no kept library shows, reading each library to its last page", async () => {
+    v2Recorder.answer("GET /api/v2/admin/collections/{id}", {
+      ...adminCollection,
+      library_ids: ["1", "2"],
+    });
+    members = [HEAT.content_id, ALIEN.content_id, TOTORO.content_id];
+    const page = (titles: Title[], next?: string) => ({
+      items: titles.map(catalogItem),
+      page: next ? { has_more: true, next_cursor: next } : { has_more: false },
+      effective_sort: { field: "position", order: "asc" },
+    });
+    // Movies shows Heat only on its second page; Kids shows Heat and Totoro.
+    v2Recorder.answer("POST /api/v2/catalog/query", (call: RecordedCall) => {
+      const body = call.body as { library_id?: string; cursor?: string };
+      if (body.library_id === "1") return body.cursor ? page([HEAT]) : page([ALIEN], "next");
+      if (body.library_id === "2") return page([HEAT, TOTORO]);
+      return catalogAnswer(call);
+    });
+    const user = userEvent.setup();
+    showEditorPage("/admin/collections/c1/edit?libraryId=1");
+    await user.click(await screen.findByRole("button", { name: /^Titles from:/ }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Kids" }));
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText(/only in Kids/)).toHaveTextContent(
+      "1 title is only in Kids: My Neighbor Totoro. They'll stop showing when you save.",
+    );
+  });
+});
+
+describe("title search", () => {
+  it("searches each of a server collection's libraries, at most four at once, merged by rank", async () => {
+    v2Recorder.answer("GET /api/v2/admin/collections/{id}", {
+      ...adminCollection,
+      library_ids: ["1", "2", "3", "4", "5"],
+    });
+    v2Recorder.answer(
+      "GET /api/v2/admin/collections",
+      adminCollectionList({ ...adminCollection, library_ids: ["1", "2", "3", "4", "5"] }),
+    );
+    members = [];
+    searchable = { "1": [HEAT, ALIEN], "2": [TOTORO], "3": [], "4": [], "5": [] };
+    let inFlight = 0;
+    let most = 0;
+    v2Recorder.answer("POST /api/v2/catalog/query", async (call: RecordedCall) => {
+      if ((call.body as { q?: string }).q !== "a") return catalogAnswer(call);
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      return catalogAnswer(call);
+    });
+    showEditorPage("/admin/collections/c1/edit?libraryId=1");
+    fireEvent.change(await search(), { target: { value: "a" } });
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringContaining("Heat"),
+      expect.stringContaining("My Neighbor Totoro"),
+      expect.stringContaining("Alien"),
+    ]);
+    const searches = v2Recorder
+      .callsOf("POST /api/v2/catalog/query")
+      .filter((call) => (call.body as { q?: string }).q === "a");
+    expect(
+      searches.map((call) => (call.body as { library_id?: string }).library_id).sort(),
+    ).toEqual(["1", "2", "3", "4", "5"]);
+    expect(most).toBeLessThanOrEqual(4);
+  });
+
+  it("offers only what the viewer's catalog answers, and reports an add the server refuses", async () => {
+    // The viewer-scoped search leaves out titles from hidden libraries and
+    // above the profile's rating ceiling; Totoro is one of them.
+    searchable = { all: [ALIEN] };
+    v2Recorder.answer("PUT /api/v2/collections/{id}/items/{item_id}", () => {
+      throw new Error("Item not found.");
+    });
+    showEditorPage("/collections/c1/edit");
+    fireEvent.change(await search(), { target: { value: "o" } });
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(screen.queryByRole("option", { name: /Totoro/ })).toBeNull();
+    const [query] = v2Recorder
+      .callsOf("POST /api/v2/catalog/query")
+      .filter((call) => (call.body as { q?: string }).q === "o");
+    expect(query!.body).not.toHaveProperty("library_id");
+    fireEvent.click(options[0]!);
+    expect(await screen.findByText(/Couldn't add Alien/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove Alien" })).toBeNull();
+  });
+
+  it("marks titles already in the collection and adds the highlighted one with Enter", async () => {
+    showEditorPage("/collections/c1/edit");
+    const box = await search();
+    fireEvent.change(box, { target: { value: "e" } });
+    const heat = await screen.findByRole("option", { name: /Heat.*In this collection/ });
+    expect(heat).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(box).toHaveAttribute("aria-activedescendant", expect.stringContaining("alien"));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(v2Recorder.callsOf("PUT /api/v2/collections/{id}/items/{item_id}")).toHaveLength(1),
+    );
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box).toHaveAttribute("aria-expanded", "false");
+  });
 });

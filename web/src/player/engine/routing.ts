@@ -68,22 +68,6 @@ export function engineTransferForPlan(plan: PlanV3): EngineTransfer | null {
       return "hlg";
     case "dolby_vision":
       return DV_BASE_LAYER_TRANSFERS.get(plan.source.dv_bl_compat_id ?? -1) ?? null;
-    case "dolby_vision": {
-      const source = plan.source;
-      if (!source.dv_base_layer_proven || lower(source.video_codec) !== "hevc") return null;
-      if (source.dolby_vision_profile === 7) return source.dv_bl_compat_id === 6 ? "pq" : null;
-      if (source.dolby_vision_profile !== 8 || source.dv_enhancement_layer !== "none") return null;
-      switch (source.dv_bl_compat_id) {
-        case 1:
-          return "pq";
-        case 4:
-          return "hlg";
-        case 2:
-          return "sdr";
-        default:
-          return null;
-      }
-    }
     default:
       return null;
   }

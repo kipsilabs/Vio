@@ -141,17 +141,6 @@ describe("profile-management", () => {
     expect(
       "requests_allowed" in
         buildProfileRequestFromDraft({ ...blocked, name: "Kid", requestsAllowed: true }, supported),
-    const hiding = createProfileDraft(makeProfile({ excluded_tags: ["Gore", "Scary"] }));
-    expect(hiding.excludedTagsEnabled).toBe(true);
-    expect(buildProfileUpdateFromDraft(hiding, supported).excluded_tags).toBeUndefined();
-    // Switched off, the update clears them.
-    const off = { ...hiding, excludedTagsEnabled: false };
-    expect(buildProfileUpdateFromDraft(off, supported).excluded_tags).toEqual([]);
-    expect(
-      buildProfileRequestFromDraft({ ...hiding, name: "Teen" }, supported).excluded_tags,
-    ).toEqual(["Gore", "Scary"]);
-    expect(
-      "excluded_tags" in buildProfileRequestFromDraft({ ...off, name: "Teen" }, supported),
     ).toBe(false);
     // Never sent to a server that does not accept it.
     expect("excluded_tags" in buildProfileUpdateFromDraft(hiding)).toBe(false);

@@ -2,9 +2,6 @@ import type { AdminSession } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { useT, type Translate } from "@/i18n";
 import { classifyActivityMethod } from "@/pages/adminActivityPresentation";
-import { useLivePlaybackPosition } from "@/hooks/admin/useLivePlaybackPosition";
-import { useT } from "@/i18n";
-import { classifyActivityMethod, getSessionClientLabel } from "@/pages/adminActivityPresentation";
 
 import { episodeCode, formatPlayMethod } from "../format";
 import { DetailCard, ListRow, ProgressBar } from "../ui";
@@ -76,9 +73,6 @@ export function WatchingNowCard({ sessions }: { sessions: AdminSession[] }) {
           />
         );
       })}
-      {sessions.map((session) => (
-        <WatchingNowRow key={session.session_id} session={session} />
-      ))}
     </DetailCard>
   );
 }

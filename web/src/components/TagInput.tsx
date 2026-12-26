@@ -8,9 +8,6 @@ import { isImeComposing } from "@/lib/imeComposition";
 const trim = (tag: string) => tag.trim();
 
 interface TagInputProps {
-  id?: string;
-  /** Names the field when no label does, and names its suggestion list. */
-  "aria-label"?: string;
   value: string[];
   onChange: (tags: string[]) => void;
   placeholder?: string;
@@ -22,23 +19,6 @@ interface TagInputProps {
 }
 
 export function TagInput({ value, onChange, placeholder, className }: TagInputProps) {
-/**
- * Tags as removable chips and a text box that adds one on Enter, comma or
- * blur. With suggestions it is a combobox whose list opens under the field;
- * the field keeps focus while the list is open. The list renders next to the
- * field rather than under document.body, so a dialog's scroll lock still lets
- * it scroll, and inside a dialog it flips and shrinks to stay within it.
- */
-export function TagInput({
-  id,
-  "aria-label": ariaLabel,
-  value,
-  onChange,
-  placeholder,
-  className,
-  normalize = trim,
-  suggestions,
-}: TagInputProps) {
   const t = useT();
   const [input, setInput] = useState("");
   const [open, setOpen] = useState(false);

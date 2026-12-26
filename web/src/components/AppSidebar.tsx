@@ -287,10 +287,6 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
   );
   const showRequestsNav =
     requestsEnabled && (!profileRequestsBlocked || (ownRequests.data?.length ?? 0) > 0);
-  const showIssuesNav = canReportIssues(useIssueStatus().data);
-  // Hidden until the capability says TV channels are on and this profile may
-  // use them, so the entry never shows and then goes.
-  const { available: showLiveTVNav } = useLiveTVAvailable({ enabled: Boolean(profile) });
   // Optimistic while loading (the setting defaults to on, so hiding until the
   // capability resolves would flash); hidden when the admin kill switch is off
   // or the server has no notifications API (worker modes → query errors).

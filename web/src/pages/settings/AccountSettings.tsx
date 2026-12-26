@@ -11,16 +11,6 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAccountPasswordCapability, useChangeAccountPassword } from "@/hooks/queries/account";
 import { useT } from "@/i18n";
-import { useOptionalAuth } from "@/hooks/useAuth";
-import { OpenInSiloSection } from "@/components/appKeys/OpenInSiloSection";
-import { SignsBackInNote } from "@/components/appKeys/SignsBackInNote";
-import { ownDevicesPath } from "@/components/appKeys/devicePaths";
-import {
-  newPasswordPolicyProblem,
-  newPasswordRuleHint,
-  passwordErrorMessage,
-  refusedPasswordMember,
-} from "@/lib/newPassword";
 import { AccountSignInSection } from "./AccountSignInSection";
 import { AddAccountPasswordForm } from "./AddAccountPasswordForm";
 
@@ -39,14 +29,6 @@ export default function AccountSettings() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [signOutOtherSessions, setSignOutOtherSessions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  // An account with no password may set one (addAccountPassword) where it
-  // can't change one.
-  const offersAdd = !capability.data?.allowed && capability.data?.add_password === true;
-  // The field a refusal before sending is about, until that field changes.
-  const [invalidField, setInvalidField] = useState<"new" | "confirm" | null>(null);
-  // The new password as typed now. The fields stay editable while a change is
-  // pending, so a refusal marks the field only if it still holds what was sent.
-  const typedNewPassword = useRef("");
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

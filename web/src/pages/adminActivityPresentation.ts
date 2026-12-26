@@ -2,9 +2,6 @@ import type { AdminSession } from "@/api/types";
 import { codeNumber, englishText, t, type TextValues } from "@/i18n";
 import type { MessageKey } from "@/locales/keys";
 import { formatCodecLabel } from "@/lib/mediaFormat";
-import { formatClientVersion } from "@/lib/appVersion";
-import { formatLanguage } from "@/lib/languageNames";
-import { formatCodecLabel, titleOnlyNamesAudioFormat } from "@/lib/mediaFormat";
 import { formatDecimal } from "@/lib/numberFormat";
 import { formatClock } from "@/pages/adminDownloadPreparationPresentation";
 

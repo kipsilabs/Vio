@@ -96,12 +96,6 @@ it("reports a failure after the code was redeemed as a failed sign-in", async ()
       title: "Internal error",
       status: 500,
     } as never);
-it("sends a refused code back to the login page, leaving another tab's sign-in alone", async () => {
-  request.mockImplementation(async () => {
-    // Another tab signs in while the code is redeemed, and this one follows it.
-    storage.set(storage.KEYS.REFRESH_TOKEN, "refresh-other-tab");
-    setAccessToken("access-other-tab");
-    throw v2Problem(400, "invalid_grant", "raw");
   });
   mount();
   await landedOn("/login?error=oauth_failed&reason=session_expired");

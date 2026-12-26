@@ -159,58 +159,6 @@ interface RefreshItemMetadataContext {
 
 const itemMetadataRefreshKey = ["items", "metadata-refresh"] as const;
 
-/**
- * The series' season numbers or TMDB ID changed, or are about to, so a cached
- * Request chip could ask for another season or title: offer none until a
- * fresh read answers.
- */
-export function resetSeasonRequests(queryClient: QueryClient, seriesId: string) {
-  return queryClient.resetQueries({ queryKey: requestKeys.seasonStateTitle(seriesId) });
-}
-
-/** Resets the season request state of the series an item belongs to, or is. */
-function resetSeriesSeasonRequests(
-  queryClient: QueryClient,
-  item: { content_id: string; type: string; series_id?: string | null },
-) {
-  const seriesId = item.type === "series" ? item.content_id : item.series_id;
-  if (seriesId) void resetSeasonRequests(queryClient, seriesId);
-}
-
-/**
- * A series' seasons and episodes changed: a refresh or a renumber reloads them.
- * Their numbers and the series' TMDB ID may have changed too, so cached season
- * request state is reset as well.
- */
-export function invalidateSeriesEpisodes(queryClient: QueryClient, seriesId: string) {
-  return Promise.all([
-    resetSeasonRequests(queryClient, seriesId),
-    queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(seriesId) }),
-    queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
-    reloadItemEpisodeLists(queryClient, seriesId),
-  ]);
-}
-
-/**
- * A season's playable and missing episodes carry the numbers a refresh or
- * renumber changed. The carousel uses the series and season number for the
- * playable list, but unavailable lists use season IDs that callers do not know.
- * A first read still running started before the change, and invalidation would
- * join it rather than read again, so it is cancelled first.
- */
-async function reloadItemEpisodeLists(queryClient: QueryClient, seriesId: string) {
-  const filters = {
-    queryKey: catalogKeys.all,
-    predicate: (query: { queryKey: readonly unknown[] }) =>
-      isItemEpisodeListKey(query.queryKey) ||
-      (query.queryKey[1] === "series" &&
-        query.queryKey[2] === seriesId &&
-        query.queryKey[3] === "seasons"),
-  };
-  await queryClient.cancelQueries(filters);
-  await queryClient.invalidateQueries(filters);
-}
-
 export function useRefreshItemMetadata() {
   const queryClient = useQueryClient();
   const { awaitAdminJob } = useRealtimeEventsActions();
@@ -460,45 +408,6 @@ export interface UpdateItemMetadataRequest {
 
 const itemMetadataWriteKey = (contentId: string) => ["items", "metadata-write", contentId] as const;
 const itemImageWriteKey = ["items", "image-write"] as const;
-
-// Merge only the metadata fields PATCH /api/v2/admin/items/{id}/metadata owns.
-// The admin PATCH runs without viewer context, so copying the whole response
-// would clear viewer-scoped fields (play_content_id, play_season_number,
-// user_data, effective playback choices) and unsized artwork URLs.
-function applySavedMetadata(current: ItemDetail, updated: ItemDetail): ItemDetail {
-  return {
-    ...current,
-    title: updated.title,
-    sort_title: updated.sort_title,
-    original_title: updated.original_title,
-    overview: updated.overview,
-    tagline: updated.tagline,
-    content_rating: updated.content_rating,
-    year: updated.year,
-    runtime: updated.runtime,
-    genres: updated.genres,
-    studios: updated.studios,
-    networks: updated.networks,
-    countries: updated.countries,
-    custom_tags: updated.custom_tags,
-    release_date: updated.release_date,
-    first_air_date: updated.first_air_date,
-    last_air_date: updated.last_air_date,
-    air_time: updated.air_time,
-    air_timezone: updated.air_timezone,
-    air_date: updated.air_date,
-    rating_imdb: updated.rating_imdb,
-    rating_tmdb: updated.rating_tmdb,
-    rating_rt_critic: updated.rating_rt_critic,
-    rating_rt_audience: updated.rating_rt_audience,
-    imdb_id: updated.imdb_id,
-    tmdb_id: updated.tmdb_id,
-    tvdb_id: updated.tvdb_id,
-    season_number: updated.season_number,
-    episode_number: updated.episode_number,
-    locked_fields: updated.locked_fields,
-  };
-}
 
 export function useUpdateItemMetadata(contentId: string) {
   const queryClient = useQueryClient();

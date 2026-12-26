@@ -17,9 +17,6 @@ import {
 import { useT } from "@/i18n";
 
 import ActionBar, { type ActionBarProps } from "./ActionBar";
-import { issueTargetOfItem } from "@/lib/issueText";
-import { useCatchUpAction } from "./useCatchUpAction";
-import { useDetailWatchedActions } from "./useDetailWatchedActions";
 
 type UserActionProps =
   | "isWatched"

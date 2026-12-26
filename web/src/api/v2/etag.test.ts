@@ -22,7 +22,6 @@ describe("requiredETag", () => {
     expect(requiredETag('W/"7"')).toBe('W/"7"');
   });
   it.each([undefined, null, "", "*"])("refuses %j", (etag) => {
-  it.each([undefined, "*"])("refuses %j", (etag) => {
     expect(() => requiredETag(etag)).toThrow("version is unavailable");
   });
 });

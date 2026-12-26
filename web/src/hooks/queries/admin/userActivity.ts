@@ -15,7 +15,6 @@ import {
   type AdminUserPlay,
 } from "@/api/v2/adminUserActivity";
 import { adminUsersKey } from "./users";
-import { ACCOUNT_DEVICES_QUERY, adminUsersKey } from "./userKeys";
 import { t } from "@/i18n";
 
 const ACTIVITY_STALE_TIME = 30_000;

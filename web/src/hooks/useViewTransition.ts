@@ -32,11 +32,6 @@ export function shouldUseRouteViewTransition(
   if (!isHomeItemBoundary(currentPathname, targetPathname)) return true;
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
   return !window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches;
-  // Navigating into the player should never wait on a full-page View Transition
-  // snapshot before mounting WatchRoute and starting playback.
-  if (targetPathname.startsWith("/watch/")) return false;
-  // The desktop sidebar already animates the Home/detail boundary.
-  return canUsePageTransitions() && !isHomeItemBoundary(currentPathname, targetPathname);
 }
 
 export interface ViewTransitionNavigateOptions extends NavigateOptions {

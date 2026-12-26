@@ -124,9 +124,6 @@ describe("pluginPresentation", () => {
     expect(externalGroup.matches("vio")).toBe(false);
   });
 
-import { pluginResourceLinks, safeExternalURL } from "./pluginPresentation";
-
-describe("pluginPresentation", () => {
   it("only allows http and https links", () => {
     expect(safeExternalURL("https://example.com/x")).toBe("https://example.com/x");
     expect(safeExternalURL("javascript:alert(1)")).toBeUndefined();

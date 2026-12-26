@@ -19,7 +19,6 @@ import { useT } from "@/i18n";
 import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { cn } from "@/lib/utils";
 import { adminSignInErrorText } from "@/lib/externalSignInAdmin";
-import { newPasswordProblem, passwordErrorMessage } from "@/lib/newPassword";
 import {
   newPasswordHint,
   newPasswordProblem,

@@ -50,8 +50,6 @@ import {
 // verify the file. Permanent refusals stop on the first response.
 const MAX_PREPARED_FILE_ATTEMPTS = 30;
 const PREPARED_FILE_RETRY_MS = 2000;
-import { DownloadLimitError, launchDirectDownload } from "@/api/v2/directDownloads";
-import { buildQualitySummary, sortByResolution } from "@/pages/ItemDetail/components/VersionFlyout";
 
 interface DownloadVersionPickerProps {
   open: boolean;
@@ -335,12 +333,6 @@ export default function DownloadVersionPicker({
         }
         toast.error(message);
       }
-      if (isCurrent() && !(error instanceof StaleApiRequestContextError))
-        toast.error(
-          error instanceof DownloadLimitError
-            ? error.message
-            : t("web.downloads.versionPicker.startFailed"),
-        );
     } finally {
       if (isCurrent()) {
         active.current = null;

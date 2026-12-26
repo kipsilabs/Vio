@@ -234,18 +234,6 @@ async function requestPlaybackStartV2(
       if (error instanceof PlayerFetchError && error.status === 500) serverFailures++;
       if (serverFailures >= START_MAX_SERVER_FAILURES) throw error;
       await pause(Math.min(5_000, 500 * 2 ** attempt, deadline - Date.now()), options.signal);
-      // The server said when to come back (storage that is away answers 503
-      // with `Retry-After`). Asking sooner cannot help, and when that moment
-      // is past this start's budget the caller decides what to do meanwhile.
-      const askedWaitMs =
-        error instanceof PlayerFetchError && error.retryAfterSeconds !== undefined
-          ? error.retryAfterSeconds * 1000
-          : 0;
-      if (askedWaitMs > deadline - Date.now()) throw error;
-      await pause(
-        Math.max(askedWaitMs, Math.min(5_000, 500 * 2 ** attempt, deadline - Date.now())),
-        options.signal,
-      );
       if (Date.now() >= deadline) throw error;
     }
   }

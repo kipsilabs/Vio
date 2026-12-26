@@ -258,8 +258,6 @@ export function RuleBuilder({
             : t("web.home.addRow.rules.whatRowShows")
         }
         className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[15px]"
-        aria-label={t(words.label)}
-        className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[0.9375rem]"
       >
         {t(
           summaryShowsAName

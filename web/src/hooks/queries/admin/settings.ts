@@ -27,18 +27,6 @@ import type {
   JellyfinCompatWebInstallRequest,
 } from "@/api/types";
 import { adminKeys, compatKeys, settingsKeys, themeKeys } from "../keys";
-import { serverText } from "@/i18n";
-import { resetCompanionCapabilityAfter } from "@/player/companion/useWatchCompanion";
-import {
-  adminKeys,
-  appKeyCapabilityKey,
-  catalogKeys,
-  compatKeys,
-  isItemUnavailableEpisodesKey,
-  requestKeys,
-  settingsKeys,
-  themeKeys,
-} from "../keys";
 import { invalidateAdminDefaultQueries } from "../settingValues";
 import { adminDefaultSettingFor } from "@/lib/settingsAdminDefaults";
 import { toast } from "sonner";

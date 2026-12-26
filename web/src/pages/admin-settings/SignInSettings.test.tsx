@@ -128,36 +128,25 @@ const ROOT = {
   break_glass: true,
 } as AdminUser;
 
-// Who loses sign-in when passwords go off, per group.
-let localOff: Record<string, { items: unknown[]; total: number }>;
-type LocalOffQuery = { group: string; email_auto_match: string; limit: number };
-
-/** One group's answer, with both groups' totals. */
-function localOffPage(query: LocalOffQuery) {
+function admin(overrides: Partial<AdminUser>): AdminUser {
   return {
-    items: localOff[query.group]!.items,
-    page: { has_more: false },
-    email_auto_match: query.email_auto_match === "true",
-    totals: {
-      email_match: localOff.email_match!.total,
-      admin_link: localOff.admin_link!.total,
-      ...(localOff.blocking ? { blocking: localOff.blocking.total } : {}),
-    },
-  };
+    id: 1,
+    username: "root",
+    role: "admin",
+    enabled: true,
+    password_login: true,
+    break_glass: false,
+    ...overrides,
+  } as AdminUser;
 }
 
-function account(id: number, reason: string) {
-  return {
-    id: String(id),
-    username: `person${id}`,
-    email: `person${id}@example.test`,
-    role: "user",
-    is_owner: false,
-    reason,
-  };
-}
-
-const passwordSwitch = () => screen.getByRole("switch", { name: "Allow password sign-in" });
+let capabilities: Record<string, unknown>;
+let failures: Record<string, unknown>;
+// Operations that answer only when the test resolves them.
+let held: Record<string, Promise<unknown>>;
+let testResult: unknown;
+// The server's restart registry, served to the page's useRestartKeys.
+let restartKeys: { keys: string[]; prefixes: string[] };
 const calls: Array<{ op: string; options?: { body?: unknown; path?: unknown } }> = [];
 
 beforeEach(() => {
@@ -178,12 +167,36 @@ beforeEach(() => {
   state.dirty = new Set();
   state.setValue.mockReset();
   state.save.mockReset().mockResolvedValue(undefined);
-  localOff = { email_match: { items: [], total: 0 }, admin_link: { items: [], total: 0 } };
+  state.discard.mockReset();
+  state.installations = [oidcInstallation(), ldapInstallation()];
+  state.installationsLoading = false;
+  state.installationsError = false;
+  state.users = [admin({ id: 1, username: "root", break_glass: true })];
+  state.copy.mockReset().mockResolvedValue(undefined);
+  capabilities = {
+    available: true,
+    identities: true,
+    admin_identities: true,
+    break_glass: true,
+    connection_test: true,
+    live_provider_changes: true,
+    provider_recheck: true,
+    revision: "r1",
+    state: "available",
+  };
+  failures = {};
+  held = {};
+  restartKeys = { keys: [], prefixes: [] };
+  testResult = {
+    ok: false,
+    callback_url: "https://silo.example.test/api/v2/auth/oauth/6/callback",
+    steps: [
+      { id: "discovery", label: "Discovery document reachable", ok: true, message: "Loaded" },
+      { id: "client", label: "Client credentials accepted", ok: false, message: "invalid_client" },
+    ],
+  };
   calls.length = 0;
-  vi.mocked(v2).mockImplementation(((
-    op: string,
-    options?: { body?: unknown; query?: LocalOffQuery },
-  ) => {
+  vi.mocked(v2).mockImplementation(((op: string, options?: { body?: unknown }) => {
     calls.push({ op, options });
     switch (op) {
       case "GET /api/v2/auth/external-sign-in/capabilities":
@@ -199,9 +212,7 @@ beforeEach(() => {
           state: "available",
         });
       case "GET /api/v2/admin/settings/restart-keys":
-        return Promise.resolve({ keys: [], prefixes: [] });
-      case "GET /api/v2/admin/sign-in/local-password-off/accounts":
-        return Promise.resolve(localOffPage(options!.query!));
+        return Promise.resolve(restartKeys);
       case "GET /api/v2/auth/providers":
         return Promise.resolve({
           items: [
@@ -236,6 +247,257 @@ function mount() {
 const opCalls = (op: string) => calls.filter((call) => call.op === op);
 const providerPanel = (name: string) => screen.getByRole("region", { name }) as HTMLElement;
 
+const providerChoice = (name: RegExp) => screen.getByRole("button", { name });
+
+async function pick(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
+  await user.click(providerChoice(name));
+}
+
+/** An OpenID Connect install whose manifest lays its fields out in sections. */
+function sectionedOidc(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return oidcInstallation({
+    global_config_schema: [
+      {
+        key: "connection",
+        title: "Provider connection",
+        description: "Where the provider is.",
+        json_schema: "{}",
+        required: true,
+        admin_form: {
+          fields: [
+            { key: "issuer_url", label: "Issuer URL", control: "TEXT", required: true },
+            { key: "client_secret", label: "Client secret", control: "PASSWORD", secret: true },
+            { key: "provider_logout", label: "Sign out at the provider", control: "SWITCH" },
+          ],
+          sections: [
+            {
+              key: "client",
+              title: "Connect to the provider",
+              collapsible: false,
+              collapsed_default: false,
+              field_keys: ["issuer_url", "client_secret"],
+            },
+            {
+              key: "logout",
+              title: "Sign-out",
+              collapsible: true,
+              collapsed_default: true,
+              field_keys: ["provider_logout"],
+            },
+          ],
+        },
+      },
+      {
+        key: "access",
+        title: "Choose who can sign in",
+        json_schema: "{}",
+        required: false,
+        admin_form: {
+          fields: [{ key: "admin_groups", label: "Admin groups", control: "TEXTAREA" }],
+        },
+      },
+      {
+        key: "display_name",
+        title: "Button label",
+        json_schema: "{}",
+        required: false,
+        admin_form: {
+          fields: [
+            { key: "value", label: "Button label", control: "TEXT", placeholder: "Single sign-on" },
+          ],
+        },
+      },
+    ] as never,
+    ...overrides,
+  });
+}
+
+describe("SignInSettings provider choice", () => {
+  it("offers to turn the provider off when None is picked", async () => {
+    const user = userEvent.setup();
+    mount();
+    await pick(user, /^None/);
+    await user.click(screen.getByRole("button", { name: "Turn off Single sign-on" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")[0]?.options?.body,
+      ).toMatchObject({ capability_id: "oidc", enabled: false }),
+    );
+  });
+});
+
+describe("SignInSettings turning a provider on and off", () => {
+  it("turns a provider on and moves focus to the result", async () => {
+    const user = userEvent.setup();
+    state.installations = [
+      oidcInstallation({
+        auth_bindings: [
+          {
+            capability_id: "oidc",
+            enabled: false,
+            display_order: 3,
+            auto_provision: false,
+            default_login: false,
+            callback_url: "https://silo.example.test/api/v2/auth/oauth/5/callback",
+            post_logout_redirect_url: "https://silo.example.test/login",
+            created_at: STAMP,
+            updated_at: STAMP,
+          },
+        ],
+      }),
+    ];
+    mount();
+    await user.click(screen.getByRole("button", { name: "Turn on" }));
+    await waitFor(() =>
+      expect(opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")).toHaveLength(1),
+    );
+    const call = opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")[0]!;
+    expect(call.options?.path).toEqual({ id: "5" });
+    expect(call.options?.body).toEqual({
+      capability_id: "oidc",
+      enabled: true,
+      display_order: 3,
+      auto_provision: false,
+      default_login: false,
+    });
+    const status = await screen.findByText(/Single sign-on is on/);
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+
+  it("explains a second provider being refused", async () => {
+    const user = userEvent.setup();
+    state.installations = [ldapInstallation()];
+    failures["PUT /api/v2/admin/plugins/installations/{id}/auth-binding"] = problem(
+      "provider_already_enabled",
+      409,
+    );
+    mount();
+    await user.click(screen.getByRole("button", { name: "Turn on" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Another sign-in provider is already on",
+    );
+  });
+
+  it("asks before turning the provider off", async () => {
+    const user = userEvent.setup();
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.click(within(oidc).getByRole("button", { name: "Turn off" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("can't sign in until it's back on");
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")[0]?.options?.body,
+      ).toMatchObject({ capability_id: "oidc", enabled: false, auto_provision: true }),
+    );
+    // Without a saved button label, the capability's name stands in for it.
+    expect(await screen.findByText(/Single sign-on is off/)).toBeInTheDocument();
+  });
+
+  it("says who can still sign in when the provider goes off with passwords off", async () => {
+    const user = userEvent.setup();
+    state.values["auth.local_password_login"] = "false";
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.click(within(oidc).getByRole("button", { name: "Turn off" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("only break-glass admins can sign in");
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    expect(
+      await screen.findByText(/Password sign-in is off too, so only break-glass admins/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Only Silo passwords sign in now/)).toBeNull();
+  });
+
+  it("keeps Turn on off until required fields are saved", async () => {
+    const user = userEvent.setup();
+    state.installations = [
+      sectionedOidc({
+        global_configs: [],
+        auth_bindings: [],
+      }),
+    ];
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    expect(within(oidc).getByTestId("sign-in-provider-state")).toHaveTextContent("Needs setup");
+    expect(within(oidc).getByText(/Needs setup: fill in Issuer URL and save/)).toBeTruthy();
+    expect(within(oidc).getByRole("button", { name: "Turn on" })).toBeDisabled();
+    await user.type(within(oidc).getByLabelText("Issuer URL"), "https://id.example.test");
+    expect(within(oidc).getByText("Save your changes to turn it on.")).toBeInTheDocument();
+  });
+});
+
+function tailscaleInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return {
+    ...oidcInstallation(),
+    id: 9,
+    plugin_id: "community.network-access.tailscale",
+    capabilities: [
+      { type: "network_access_provider.v1", id: "tailscale", display_name: "Tailscale" },
+      {
+        type: "auth_provider.v1",
+        id: "tailscale",
+        display_name: "Tailscale",
+        metadata: { display_name: "Tailscale" },
+        sign_in_mode: "network",
+      },
+    ],
+    presentation: { display_name: "Tailscale" },
+    global_config_schema: [],
+    global_configs: [],
+    auth_bindings: [],
+    ...overrides,
+  } as unknown as PluginInstallation;
+}
+
+describe("SignInSettings network sign-in", () => {
+  it("turns it on at once, keeping account creation on by default", async () => {
+    const user = userEvent.setup();
+    state.installations = [oidcInstallation(), tailscaleInstallation()];
+    mount();
+    expect(screen.getByText("Network sign-in")).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "Sign in with Tailscale" });
+    expect(toggle).not.toBeChecked();
+    expect(
+      within(screen.getByRole("group", { name: "Sign-in provider to show" })).queryByRole(
+        "button",
+        { name: /Tailscale/ },
+      ),
+    ).toBeNull();
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")).toHaveLength(1),
+    );
+    const call = opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")[0]!;
+    expect(call.options?.path).toEqual({ id: "9" });
+    expect(call.options?.body).toEqual({
+      capability_id: "tailscale",
+      enabled: true,
+      display_order: 1,
+      auto_provision: true,
+      default_login: false,
+    });
+  });
+});
+
+describe("SignInSettings guided setup", () => {
+  it("opens an Advanced section that holds a required field still missing", () => {
+    const installation = sectionedOidc({ global_configs: [] });
+    const connection = installation.global_config_schema[0]!;
+    connection.admin_form!.fields[2]!.required = true;
+    state.installations = [installation];
+    mount();
+    expect(
+      within(providerPanel("OpenID Connect")).getByRole("switch", {
+        name: "Sign out at the provider",
+      }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("SignInSettings saving provider changes", () => {
   it("clears a saved secret only when asked", async () => {
     const user = userEvent.setup();
@@ -254,188 +516,216 @@ describe("SignInSettings saving provider changes", () => {
       ).toMatchObject({ key: "connection", clear_secrets: ["client_secret"] }),
     );
   });
+
+  it("discards staged provider edits with the server settings", async () => {
+    const user = userEvent.setup();
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    const issuer = within(oidc).getByLabelText("Issuer URL");
+    await user.type(issuer, "/extra");
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(issuer).toHaveValue("https://id.example.test/realms/silo");
+    expect(state.discard).toHaveBeenCalled();
+    expect(screen.queryByText(/unsaved change/)).toBeNull();
+  });
+});
+
+describe("SignInSettings connection test", () => {
+  it("runs the connection test and lists every step", async () => {
+    const user = userEvent.setup();
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.click(await within(oidc).findByRole("button", { name: "Test connection" }));
+    const result = await within(oidc).findByTestId("sign-in-test-result");
+    expect(result).toHaveTextContent("1 of 2 checks failed.");
+    const steps = within(result).getAllByRole("listitem");
+    expect(steps[0]).toHaveTextContent("Discovery document reachable: passed");
+    expect(steps[1]).toHaveTextContent("Client credentials accepted: failed");
+    expect(steps[1]).toHaveTextContent("invalid_client");
+    const call = opCalls("POST /api/v2/admin/plugins/installations/{id}/auth-binding/test")[0]!;
+    expect(call.options?.body).toEqual({ capability_id: "oidc", config: [] });
+    await waitFor(() => expect(document.activeElement).toBe(within(result).getByRole("heading")));
+  });
+
+  it("tests staged configuration without saving it", async () => {
+    const user = userEvent.setup();
+    testResult = { ok: true, callback_url: "", steps: [] };
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    const issuer = within(oidc).getByLabelText("Issuer URL");
+    await user.clear(issuer);
+    await user.type(issuer, "https://id.example.test/new");
+    expect(within(oidc).getByText(/Tests your unsaved changes/)).toBeInTheDocument();
+    await user.click(await within(oidc).findByRole("button", { name: "Test connection" }));
+    expect(await within(oidc).findByText("Every check passed.")).toBeInTheDocument();
+    const call = opCalls("POST /api/v2/admin/plugins/installations/{id}/auth-binding/test")[0]!;
+    expect(call.options?.body).toMatchObject({
+      capability_id: "oidc",
+      config: [
+        {
+          key: "connection",
+          value: expect.objectContaining({ issuer_url: "https://id.example.test/new" }),
+          clear_secrets: [],
+        },
+      ],
+    });
+    expect(opCalls("PUT /api/v2/admin/plugins/installations/{id}/config")).toHaveLength(0);
+  });
+
+  it("asks for the test's look-up user in the test and never saves it", async () => {
+    const user = userEvent.setup();
+    testResult = { ok: true, callback_url: "", steps: [] };
+    state.installations = [
+      ldapInstallation({
+        capabilities: [
+          {
+            type: "auth_provider.v1",
+            id: "ldap",
+            display_name: "LDAP",
+            metadata: {
+              connection_test: true,
+              connection_test_username_field: "users.test_username",
+            },
+            sign_in_mode: "credentials",
+          },
+        ] as never,
+        global_config_schema: [
+          {
+            key: "users",
+            title: "Find people",
+            json_schema: "{}",
+            required: false,
+            admin_form: {
+              fields: [
+                { key: "base_dn", label: "User search base DN", control: "TEXT" },
+                { key: "test_username", label: "Test username", control: "TEXT" },
+              ],
+            },
+          },
+        ] as never,
+        global_configs: [{ key: "users", value: { base_dn: "ou=people,dc=example,dc=test" } }],
+      }),
+    ];
+    mount();
+    const ldap = providerPanel("LDAP");
+    expect(within(ldap).queryByLabelText("Test username")).toBeNull();
+    await user.type(await within(ldap).findByLabelText("Look up a user (optional)"), "nora");
+    expect(screen.queryByText(/unsaved change/)).toBeNull();
+    await user.click(within(ldap).getByRole("button", { name: "Test connection" }));
+    await within(ldap).findByText("Every check passed.");
+    const call = opCalls("POST /api/v2/admin/plugins/installations/{id}/auth-binding/test")[0]!;
+    expect(call.options?.body).toMatchObject({
+      capability_id: "ldap",
+      config: [
+        {
+          key: "users",
+          value: { base_dn: "ou=people,dc=example,dc=test", test_username: "nora" },
+        },
+      ],
+    });
+  });
+
+  it("shows why a connection test could not run", async () => {
+    const user = userEvent.setup();
+    failures["POST /api/v2/admin/plugins/installations/{id}/auth-binding/test"] = problem(
+      "conflict",
+      409,
+      "Enable the plugin before testing its connection.",
+    );
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.click(await within(oidc).findByRole("button", { name: "Test connection" }));
+    const alert = await within(oidc).findByRole("alert");
+    expect(alert).toHaveTextContent("Enable the plugin before testing its connection.");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+  });
+
+  it("hides the test when the server or the plugin does not offer it", async () => {
+    capabilities = { ...capabilities, connection_test: false };
+    mount();
+    await waitFor(() =>
+      expect(opCalls("GET /api/v2/auth/external-sign-in/capabilities")).toHaveLength(1),
+    );
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+  });
 });
 
 describe("SignInSettings password sign-in", () => {
-  it("names who loses sign-in and stages the change only on confirm", async () => {
+  it("refuses to turn password sign-in off without a break-glass admin", async () => {
     const user = userEvent.setup();
-    state.values["auth.email_auto_match"] = "true";
-    localOff = {
-      email_match: {
-        items: [
-          {
-            id: "12",
-            username: "alice",
-            email: "alice@example.test",
-            role: "user",
-            is_owner: false,
-            reason: "email_match",
-          },
-        ],
-        total: 7,
-      },
-      admin_link: {
-        items: [
-          {
-            id: "2",
-            username: "carol",
-            email: "carol@example.test",
-            role: "admin",
-            is_owner: false,
-            reason: "administrator",
-          },
-          {
-            id: "9",
-            username: "dave",
-            email: "",
-            role: "user",
-            is_owner: false,
-            reason: "no_email",
-          },
-        ],
-        total: 2,
-      },
-    };
+    state.users = [admin({ break_glass: false })];
+    mount();
+    expect(screen.getByText(/No break-glass admin yet/)).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
+    expect(state.setValue).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Password sign-in can't be turned off yet");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+  });
+
+  it("refuses to turn password sign-in off while no provider is on", async () => {
+    const user = userEvent.setup();
+    state.installations = [ldapInstallation()];
     mount();
     await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
-    const dialog = await screen.findByRole("alertdialog");
-    const matched = await within(dialog).findByRole("region", {
-      name: "7 accounts connect by email",
-    });
-    expect(matched).toHaveTextContent("alice");
-    const unmatched = within(dialog).getByRole("region", {
-      name: "2 accounts can't sign in until an admin links them",
-    });
-    expect(unmatched).toHaveTextContent("carol");
-    expect(unmatched).toHaveTextContent("Admin");
-    expect(unmatched).toHaveTextContent("No email");
-    // The provider creates accounts, so the second group is warned.
-    expect(unmatched).toHaveTextContent("a new, separate account");
-    expect(dialog).toHaveTextContent("This doesn't sign anyone out");
-    expect(dialog).toHaveTextContent("they can still approve new devices");
-    for (const link of within(dialog).getAllByRole("link", { name: /Users/ })) {
-      expect(link).toHaveAttribute("href", "/admin/users");
-    }
-    // The staged email matching value decides the grouping.
-    expect(
-      opCalls("GET /api/v2/admin/sign-in/local-password-off/accounts").map(
-        (call) => (call.options as { query?: unknown }).query,
-      ),
-    ).toContainEqual({ group: "email_match", email_auto_match: "true", limit: 5 });
     expect(state.setValue).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Turn on a sign-in provider first");
+  });
 
-    await user.click(within(dialog).getByRole("button", { name: "Turn off password sign-in" }));
+  it("does not count a network sign-in as the provider that is on", async () => {
+    const user = userEvent.setup();
+    state.installations = [
+      ldapInstallation(),
+      tailscaleInstallation({
+        auth_bindings: [
+          {
+            capability_id: "tailscale",
+            enabled: true,
+            display_order: 1,
+            auto_provision: true,
+            default_login: false,
+            created_at: STAMP,
+            updated_at: STAMP,
+          },
+        ],
+      }),
+    ];
+    mount();
+    await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
+    expect(state.setValue).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Turn on a sign-in provider first");
+  });
+
+  it("stages turning password sign-in off when a break-glass admin exists", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
     expect(state.setValue).toHaveBeenCalledWith("auth.local_password_login", "false");
   });
 
-  it("lists the accounts that block turning password sign-in off and won't confirm", async () => {
+  it("explains the server refusing the save for want of a break-glass admin", async () => {
     const user = userEvent.setup();
-    localOff = {
-      email_match: { items: [], total: 0 },
-      admin_link: { items: [], total: 0 },
-      blocking: { items: [account(5, "keys_only"), account(6, "no_way_in")], total: 2 },
-    };
+    state.values["auth.local_password_login"] = "false";
+    state.dirty = new Set(["auth.local_password_login"]);
+    state.save.mockRejectedValue(problem("break_glass_required", 409));
     mount();
-    await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(
-      await within(dialog).findByText(
-        "2 accounts would be left with only Silo app keys, or no way in",
-      ),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText("Only app keys would sign it in")).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/You can still set a password for other accounts/),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText("Couldn't sign in at all")).toBeInTheDocument();
-    // One way out for each: that person's page in Users, to link a provider
-    // account. No password or sign-in link here: neither keeps them in.
-    for (const id of [5, 6]) {
-      expect(
-        within(dialog).getByRole("link", { name: `Link a provider account for person${id}` }),
-      ).toHaveAttribute("href", `/admin/users/${id}?tab=sign-in`);
-    }
-    expect(
-      within(dialog).getByText(
-        "Only break-glass administrators will be able to sign in with a password while password sign-in is off.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole("button", { name: /sign-in link|set a password/i }),
-    ).toBeNull();
-    expect(
-      within(dialog).queryByText("Every account can still sign in after this."),
-    ).not.toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("button", { name: "Turn off password sign-in" }),
-    ).toBeDisabled();
-    expect(
-      opCalls("GET /api/v2/admin/sign-in/local-password-off/accounts").map(
-        (call) => (call.options as { query: LocalOffQuery }).query.group,
-      ),
-    ).toContain("blocking");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(breakGlassRequiredText());
   });
 });
 
-/** Confirms the open "Turn off password sign-in?" dialog. */
-async function confirmOff(user: ReturnType<typeof userEvent.setup>) {
-  const dialog = await screen.findByRole("alertdialog");
-  const confirm = within(dialog).getByRole("button", { name: "Turn off password sign-in" });
-  await waitFor(() => expect(confirm).toBeEnabled());
-  await user.click(confirm);
-}
-
-describe("SignInSettings confirming with what will be saved", () => {
-  // The form mock keeps what the page stages, as the real form does.
-  beforeEach(() => {
-    state.setValue.mockImplementation((key: string, value: string) => {
-      state.values[key] = value;
-      state.dirty.add(key);
-    });
-  });
-
-  async function confirmThenSave(
-    user: ReturnType<typeof userEvent.setup>,
-    change: () => Promise<void> | void,
-  ) {
-    const view = mount();
-    await user.click(passwordSwitch());
-    await confirmOff(user);
-    await change();
-    view.rerender(<SignInSettings />);
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    // The confirmation was made with other values, so it asks again first.
-    expect(state.save).not.toHaveBeenCalled();
-    await confirmOff(user);
-    await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
-  }
-
-  it("asks again when email matching changed", async () => {
-    const user = userEvent.setup();
-    await confirmThenSave(user, () => {
-      state.values["auth.email_auto_match"] = "true";
-      state.dirty.add("auth.email_auto_match");
-    });
-    // The second confirmation was answered with the staged value.
-    expect(
-      opCalls("GET /api/v2/admin/sign-in/local-password-off/accounts").map(
-        (call) => (call.options as { query?: LocalOffQuery }).query?.email_auto_match,
-      ),
-    ).toContain("true");
-  });
-
-  it("asks before turning the provider off", async () => {
-    const user = userEvent.setup();
+describe("SignInSettings account matching", () => {
+  it("keeps matching that is on even with no plugin installed", () => {
+    state.installations = [];
+    state.values["auth.email_auto_match"] = "true";
     mount();
-    const writes = () => opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding");
-    const oidc = providerPanel("OpenID Connect");
-    await user.click(within(oidc).getByRole("button", { name: "Turn off" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("won’t be able to sign in until you turn it back on");
-    expect(writes()).toHaveLength(0);
-    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
-    await waitFor(() =>
-      expect(writes()[0]?.options?.body).toMatchObject({ capability_id: "oidc", enabled: false }),
-    );
+    expect(screen.getByRole("switch", { name: "Match existing accounts by email" })).toBeChecked();
+  });
+
+  it("keeps matching while the installations are unknown", () => {
+    state.installations = undefined;
+    state.installationsError = true;
+    mount();
+    expect(screen.getByRole("switch", { name: "Match existing accounts by email" })).toBeVisible();
   });
 });

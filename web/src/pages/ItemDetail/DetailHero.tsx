@@ -3,7 +3,6 @@ import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useShowTitleArt } from "@/hooks/useTitleArt";
-import { useTitleLogo } from "@/hooks/useTitleArt";
 import { HeroBackdropArtwork } from "@/components/HeroBackdropArtwork";
 import { useT } from "@/i18n";
 
@@ -50,9 +49,6 @@ interface DetailHeroProps {
   scoreRow?: ReactNode;
   crewLine?: ReactNode;
   variant?: "full" | "compact" | "episode" | "series" | "season";
-  /** Shown where the overview goes, such as the episodes a multi-episode video plays. */
-  parts?: ReactNode;
-  variant?: "full" | "compact" | "episode" | "series";
   /**
    * Shortens the full hero so the first row of the content below it starts
    * inside the viewport, for pages whose hero leads into a grid of titles.
@@ -109,10 +105,6 @@ export default function DetailHero({
   // A plain-text context is the title's type; it shares one eyebrow line with
   // the studio or network. Richer context (an episode breadcrumb) keeps its own row.
   const eyebrowType = typeof context === "string" ? context : undefined;
-  // A logo that failed to load; the title then falls back to text, as on the
-  // home hero.
-  const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
-  const { titleLogoUrl, holdTitle } = useTitleLogo(logoUrl !== failedLogoUrl ? logoUrl : undefined);
   const posterPlaceholder = posterThumbhash ? decodeThumbhash(posterThumbhash) : "";
   const isCompact = variant === "compact";
   const isViewportBounded = variant === "episode" || variant === "series";

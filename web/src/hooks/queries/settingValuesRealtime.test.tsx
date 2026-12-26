@@ -5,7 +5,6 @@ import { render, waitFor } from "@testing-library/react";
 
 import { SETTING_KEYS } from "@/lib/settingsContract";
 import { libraryKeys, mediaSurfaceKeys, sectionKeys } from "./keys";
-import { mediaSurfaceKeys, sectionKeys } from "./keys";
 import { storage } from "@/utils/storage";
 import { useSettingValuesRealtime } from "./settingValues";
 import type { EventChannelHandlers } from "@/components/realtimeEventsContext";

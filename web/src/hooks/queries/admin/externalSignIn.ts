@@ -34,10 +34,6 @@ export type AdminUserIdentityInput = V2Body<"POST /api/v2/admin/users/{id}/ident
 export type SignInBindingWrite =
   V2Body<"PUT /api/v2/admin/plugins/installations/{id}/auth-binding">;
 
-export type LocalPasswordOffGroup = "email_match" | "admin_link" | "blocking";
-export type LocalPasswordOffAccounts =
-  V2Result<"GET /api/v2/admin/sign-in/local-password-off/accounts">;
-
 export const externalSignInKeys = {
   capabilities: () => ["admin", "external-sign-in", "capabilities"] as const,
   // Under the admin users prefix, so every account write (a password turns

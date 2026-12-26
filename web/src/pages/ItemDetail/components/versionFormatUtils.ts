@@ -5,7 +5,7 @@ import type {
   VersionVideoTrack,
 } from "@/api/types";
 import { normalizeSortCriteria } from "@/components/streaming/scoringPresets";
-import { displayLanguageName, getLanguageName } from "@/lib/languageNames";
+import { englishLanguageName, getLanguageName } from "@/lib/languageNames";
 import type { ServerVersionRanking } from "@/lib/qualityRanking";
 import { videoRangeLabel, type VideoRangeTrack } from "@/lib/videoRange";
 import {
@@ -17,8 +17,6 @@ import {
   mapAudioLabel,
   stripReleaseSizeToken,
 } from "@/lib/mediaFormat";
-import { formatLocale, pinnedLocaleUnlessLocalized } from "@/lib/appLocale";
-import { t } from "@/i18n";
 
 /** Languages that carry no real identity and are skipped in summaries. */
 const LANGUAGE_PLACEHOLDERS = new Set(["und", "unknown", "unk", ""]);
@@ -419,12 +417,6 @@ export function buildVersionFallbackTitle(
  * scanner takes codec_audio from the first audio stream, so the first track's
  * profile and titles apply when its codec agrees.
  */
-
-/**
- * Atmos evidence for the audio stream a version's codec_audio describes. The
- * scanner takes codec_audio from the first audio stream, so the first track's
- * profile and titles apply when its codec agrees.
- */
 export function versionAudioAtmosEvidence(version: FileVersion): string | undefined {
   const first = version.audio_tracks?.[0];
   if (!first?.codec || !version.codec_audio) return undefined;
@@ -435,17 +427,14 @@ export function versionAudioAtmosEvidence(version: FileVersion): string | undefi
 
 export function formatPageCount(pages?: number): string {
   if (!pages || pages <= 0) return "";
-  return t("web.detail.ebook.pageCount", {
-    count: pages,
-    count_text: pages.toLocaleString(formatLocale()),
-  });
+  return `${pages.toLocaleString()} ${pages === 1 ? "page" : "pages"}`;
 }
 
 export function formatAddedAt(value?: string): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(pinnedLocaleUnlessLocalized("en-US"), {
+  return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
@@ -458,7 +447,7 @@ export function formatLanguageName(language?: string): string {
   const normalized = trimmed.toLowerCase();
   if (!normalized) return "";
 
-  const standardizedName = displayLanguageName(trimmed);
+  const standardizedName = englishLanguageName(trimmed);
   if (standardizedName) return standardizedName;
 
   if (normalized.length > 3) {
@@ -498,7 +487,7 @@ export function videoTitle(track: VersionVideoTrack): string {
     [track.width && track.height ? `${track.width}x${track.height}` : "", track.codec]
       .filter(Boolean)
       .join(" ") ||
-    t("web.detail.mediaInfo.video")
+    "Video"
   );
 }
 
@@ -507,17 +496,8 @@ export function audioTitle(track: VersionAudioTrack): string {
     track.title ||
     track.embedded_title ||
     [track.language, track.codec, formatChannels(track.channels)].filter(Boolean).join(" ") ||
-    t("web.detail.mediaInfo.audio")
+    "Audio"
   );
-}
-
-export function compactAudioMeta(track: VersionAudioTrack): string {
-  return metadataLine([
-    track.layout,
-    formatBitrate(track.bitrate),
-    formatSampleRate(track.sample_rate),
-    track.bit_depth ? t("web.detail.mediaInfo.bitDepth", { depth: track.bit_depth }) : "",
-  ]);
 }
 
 export function subtitleTitle(track: VersionSubtitleTrack): string {
@@ -545,6 +525,15 @@ export function compactVideoMeta(track: VersionVideoTrack): string {
     track.dolby_vision,
     track.color_space,
     track.interlaced ? "Interlaced" : "",
+  ]);
+}
+
+export function compactAudioMeta(track: VersionAudioTrack): string {
+  return metadataLine([
+    track.layout,
+    formatBitrate(track.bitrate),
+    formatSampleRate(track.sample_rate),
+    track.bit_depth ? `${track.bit_depth}-bit` : "",
   ]);
 }
 

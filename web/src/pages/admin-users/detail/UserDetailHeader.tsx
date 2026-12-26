@@ -132,13 +132,6 @@ export function UserDetailHeader({
   const showReset = user.password_login && canManagePassword;
   const showSetPassword = !user.password_login && canManagePassword;
   const hasMenu = transferable || canDisable || canEnable || canDelete;
-  // A link is refused for a disabled account and for one the server won't
-  // let sign in with a local password (local_password_allowed, the rule
-  // password sign-in uses); the server applies the rules for who may set the
-  // account's password and says why it refuses.
-  const canSignInLink =
-    manageable && user.enabled && user.local_password_allowed && onCreateSignInLink !== undefined;
-  const hasMenu = canSignInLink || transferable || canDisable || canEnable || canDelete;
   const viewAsReasonKey = available
     ? viewAsDisabledReason(user, ownAccount, viewAsDisabled)
     : undefined;

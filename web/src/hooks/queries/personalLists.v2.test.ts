@@ -168,16 +168,6 @@ describe("personal lists on the v2 contract", () => {
       const set = renderHook(() => useSetRating("movie:c"), { wrapper });
       const remove = renderHook(() => useDeleteRating("movie:c"), { wrapper });
 
-  it("keeps an item detail refetched during a rating write that fails", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    const wrapper = createWrapper(client);
-    const set = renderHook(() => useSetRating("movie:c"), { wrapper });
-    const remove = renderHook(() => useDeleteRating("movie:c"), { wrapper });
-    const detailKey = catalogKeys.itemDetail("movie:c");
-
-    try {
       for (const mutation of [
         () => set.result.current.mutateAsync(5),
         () => remove.result.current.mutateAsync(),
@@ -221,25 +211,5 @@ describe("personal lists on the v2 contract", () => {
       await rejected;
       expect(toast.error).toHaveBeenCalledWith("Failed to update favorites");
     });
-        client.setQueryData(detailKey, { content_id: "movie:c", title: "Old", user_rating: 3 });
-        stubFetch(() => {
-          // The open item page refetches after another device's metadata save.
-          client.setQueryData(detailKey, { content_id: "movie:c", title: "Saved", user_rating: 3 });
-          throw new TypeError("Failed to fetch");
-        });
-        await act(async () => {
-          await expect(mutation()).rejects.toThrow();
-        });
-        expect(client.getQueryData(detailKey)).toEqual({
-          content_id: "movie:c",
-          title: "Saved",
-          user_rating: 3,
-        });
-      }
-    } finally {
-      set.unmount();
-      remove.unmount();
-      client.clear();
-    }
   });
 });

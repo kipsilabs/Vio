@@ -11,8 +11,6 @@ import {
 } from "@/lib/mediaFormat";
 import { videoRangeLabel } from "@/lib/videoRange";
 import type { DeliveryV3, EffectiveRecipeV3, PlanV3, SourceDescriptorV3 } from "./protocol-v3";
-import type { BrowserEngineOutput } from "./engine";
-import type { DeliveryV3, PlanV3 } from "./protocol-v3";
 import {
   QUALITY_ORIGINAL_V3,
   normalizeQualityPreferenceV3,
@@ -80,34 +78,6 @@ export function buildPlaybackInfoSections({
         { label: "Protocol", value: formatProtocol(streamUrl) },
         { label: "Stream type", value: formatStreamType(plan) },
         ...(requestedSource ? [{ label: "Auto-switched from", value: requestedSource }] : []),
-        {
-          label: t("web.player.info.player"),
-          value: browserEngine
-            ? t("web.player.info.playerBrowserDecoder")
-            : t("web.player.info.playerHtmlVideo"),
-        },
-        ...(browserOutput
-          ? [
-              {
-                label: t("web.player.info.videoRangeType"),
-                value: browserOutput.dynamicRange.toUpperCase(),
-              },
-              ...(browserOutput.audioChannels
-                ? [
-                    {
-                      label: t("web.player.info.audioCodec"),
-                      value: `PCM ${browserOutput.audioChannels === 8 ? "7.1" : browserOutput.audioChannels === 6 ? "5.1" : "2.0"}`,
-                    },
-                  ]
-                : []),
-            ]
-          : []),
-        { label: t("web.player.info.playMethod"), value: formatDelivery(plan.delivery) },
-        { label: t("web.player.info.protocol"), value: formatProtocol(streamUrl) },
-        { label: t("web.player.info.streamType"), value: formatStreamType(plan) },
-        ...(requestedSource
-          ? [{ label: t("web.player.info.autoSwitchedFrom"), value: requestedSource }]
-          : []),
       ],
     },
     {

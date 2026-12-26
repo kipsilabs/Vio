@@ -163,8 +163,6 @@ describe("browser decode engine capabilities", () => {
         "client_managed_dv_bl_compat_6_v1",
         "client_managed_dv_bl_compat_4_v1",
         "client_managed_dv_bl_compat_2_v1",
-        "client_managed_dynamic_range_av1_v1",
-        "client_managed_dynamic_range_hevc_v1",
       ],
     });
     expect(deliveries.progressive?.audio_decode_codecs).toEqual(["aac", "opus"]);
@@ -200,9 +198,6 @@ describe("browser decode engine capabilities", () => {
       plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: absent };
       expect(engineTransferForPlan(plan)).toBeNull();
     }
-      buildDeliveriesV3({ ...high, graphicsHDR: false }, "test", gpu).original_http
-        ?.validated_claims,
-    ).toEqual(["client_selected_audio_track_v1"]);
   });
 });
 

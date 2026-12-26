@@ -461,7 +461,6 @@ function DeviceDetail({
             <Button
               variant="outline"
               className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:w-auto sm:px-3 sm:text-sm"
-              className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:w-auto sm:px-3 sm:text-sm"
               disabled={clearDevice.isPending || nextUp.saving}
               onClick={() => {
                 if (

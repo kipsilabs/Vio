@@ -44,7 +44,6 @@ export default function TrailersSection({ videos }: TrailersSectionProps) {
         )}
 
         <div ref={emblaRef} className="embla__viewport overflow-hidden">
-        <div ref={emblaRef} data-nav-group className="embla__viewport -mt-1 overflow-hidden pt-1">
           <ul role="list" className="embla__container flex cursor-grab list-none gap-3">
             {playable.map((video) => (
               <li key={`${video.site}-${video.site_key}`} className="embla__slide shrink-0">

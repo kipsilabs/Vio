@@ -1237,9 +1237,6 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     };
     let closedByEffect = false;
     let activeSocket: WebSocket | null = null;
-    let reconnectingAfterAccessChange = false;
-    // Reconnects since a socket last got its hello; the wait grows with it.
-    let reconnectFailures = 0;
 
     const clearReconnect = () => {
       if (reconnectTimerRef.current !== undefined) {
@@ -1249,9 +1246,6 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     };
 
     const scheduleReconnect = () => {
-    // retryAfterMs is a refused mint's Retry-After, when it sent one.
-    const scheduleReconnect = (retryAfterMs = 0) => {
-      if (reconnectFailures > 0) reconnectingAfterAccessChange = false;
       if (closedByEffect || reconnectTimerRef.current !== undefined) {
         return;
       }

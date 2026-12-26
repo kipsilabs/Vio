@@ -3,7 +3,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { languageOptions, preferredSubtitleSearchLanguage } from "@/player/utils/languageNames";
-import { preferredSubtitleSearchLanguage } from "@/player/utils/languageNames";
 import { resolveAppLocale, setAppLocale } from "./appLocale";
 import {
   canonicalLanguageTag,

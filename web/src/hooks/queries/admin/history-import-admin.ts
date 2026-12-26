@@ -253,16 +253,6 @@ export function useAdminHistoryImportRuns(sourceId?: number, enabled = true) {
       queryFn: skipToken,
     })),
   });
-  // Events update only the monitors. Writing to the infinite query would
-  // restart its poll timer and race with retained pages during pagination.
-  const rows = query.data?.pages.flatMap((page) => page.items);
-  const ids = [...new Set(rows?.filter(importRunActive).map((run) => run.id))];
-  const monitors = useQueries({
-    queries: ids.map((id) => ({
-      queryKey: [...adminKeys.historyImportAdminRun(id), scope],
-      queryFn: skipToken,
-    })),
-  });
   const live = new Map(ids.map((id, i) => [id, monitors[i]?.data as AdminImportRun | undefined]));
   return {
     data: rows?.map((row) => (row.terminal ? row : (live.get(row.id) ?? row))),

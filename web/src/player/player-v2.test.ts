@@ -136,35 +136,4 @@ it("sends an operation's own headers and exposes the response metadata", async (
     }),
   );
   expect(etag).toBe('"rev-4"');
-
-  // A reverse proxy answers with its own HTML page when the server is down or
-  // misrouted; that page must never become text the player shows.
-  const proxyPage = "<html><body><h1>502 Bad Gateway</h1><hr>nginx</body></html>";
-
-  it("keeps a proxy's HTML error page out of the error message", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(proxyPage, {
-            status: 502,
-            statusText: "Bad Gateway",
-            headers: { "Content-Type": "text/html" },
-          }),
-      ),
-    );
-
-    const failure = await playerV2(config, "PUT /api/v2/subtitle-prefs/{series_id}", {
-      path: { series_id: "series-1" },
-      body: { subtitle_track_index: 0 },
-    }).catch((err: unknown) => err);
-
-    expect(failure).toBeInstanceOf(PlayerFetchError);
-    expect(failure).toMatchObject({
-      status: 502,
-      code: undefined,
-      message: t("web.player.error.requestFailed"),
-      rawBody: proxyPage,
-    });
-  });
 });

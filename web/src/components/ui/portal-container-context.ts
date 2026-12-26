@@ -17,5 +17,4 @@ export const PortalContainerContext = React.createContext<HTMLElement | null>(nu
  * menu or dialog opened on the previous selection cannot hover over the next.
  * Unprovided (null) renders as usual.
  */
-/** Suspend modal portals during page recovery. Outside that boundary, render as usual. */
 export const DialogPortalsSuspended = React.createContext<boolean | null>(null);

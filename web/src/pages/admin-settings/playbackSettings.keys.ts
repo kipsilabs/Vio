@@ -119,8 +119,6 @@ export const MARKER_KEYS = [
 // loaded or saved here.
 export const KEYS = [
   ...WATCH_KEYS,
-  NEW_PROFILE_SUBTITLES_KEY,
-  ...PAUSED_PLAYBACK_KEYS,
   ...SPEED_TEST_KEYS,
   ...TRANSCODING_ESSENTIAL_KEYS,
   ...TRANSCODING_ADVANCED_KEYS,

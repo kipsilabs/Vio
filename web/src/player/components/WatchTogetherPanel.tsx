@@ -87,16 +87,6 @@ export function WatchTogetherPanel({
       {/* Policy */}
       {room ? (
         <div className="mt-1.5 text-[11px] leading-snug text-white/50">{policyLabel}</div>
-      {room && sendRoomMessage ? (
-        <div className="mt-2 border-t border-white/15 pt-2 text-xs">
-          <PartyOptions
-            room={room}
-            disabled={connectionState !== "connected"}
-            sendRoomMessage={sendRoomMessage}
-          />
-        </div>
-      ) : room ? (
-        <div className="mt-1.5 text-[0.6875rem] leading-snug text-white/50">{policyLabel}</div>
       ) : (
         <div className="mt-1.5 text-[11px] leading-snug text-white/50">
           {t("web.player.watchTogether.syncingRoom")}
@@ -160,21 +150,6 @@ export function WatchTogetherPanel({
               ? t("web.player.watchTogether.setHostOnly")
               : t("web.player.watchTogether.allowPause")}
           </button>
-          {!sendRoomMessage ? (
-            <button
-              type="button"
-              onClick={() =>
-                onToggleGuestControl(
-                  policy === "guest_play_pause" ? "host_only" : "guest_play_pause",
-                )
-              }
-              className="rounded-md bg-white/12 px-2.5 py-1 text-[0.6875rem] font-medium text-white/90 transition-colors hover:bg-white/20"
-            >
-              {policy === "guest_play_pause"
-                ? t("web.player.watchTogether.setHostOnly")
-                : t("web.player.watchTogether.allowPause")}
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={onStopPlayback}

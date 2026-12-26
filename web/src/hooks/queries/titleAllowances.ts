@@ -35,8 +35,6 @@ export type AllowedCollection =
 /** Whether the server keeps allowances for this account. */
 export function useTitleAllowancesAvailable(enabled = true): boolean {
   const { data } = useQuery({
-export function useTitleAllowanceCapabilityQuery(enabled = true) {
-  return useQuery({
     queryKey: titleAllowanceKeys.capability(),
     queryFn: async ({ signal }) => {
       const capability = await v2("GET /api/v2/capabilities/title-allowances", { signal });

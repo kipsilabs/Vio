@@ -36,7 +36,6 @@ export function useItemMarkerHistory(
 }
 
 /** Loads the markers of the file the item page is showing. */
-/** Loads the markers + provenance for one file (one version of an item). */
 export function useFileMarkers(
   itemId: string | undefined,
   fileId: number | undefined,
@@ -47,9 +46,6 @@ export function useFileMarkers(
     queryKey: itemKeys.fileMarkers(itemId ?? "", id),
     queryFn: ({ signal }) => getFileMarkers(id, signal),
     enabled: Boolean(itemId) && fileId != null && (options?.enabled ?? true),
-    queryKey: itemKeys.fileMarkers(itemId, id),
-    queryFn: ({ signal }) => getFileMarkers(id, signal),
-    enabled: fileId != null && (options?.enabled ?? true),
     staleTime: 30_000,
   });
 }
@@ -73,15 +69,6 @@ export function useSetFileMarkers(itemId: string | undefined) {
         void queryClient.invalidateQueries({ queryKey: itemKey, exact: true });
         invalidateItemMarkerViews(queryClient, itemId);
       }
-      queryClient.setQueryData(itemKeys.fileMarkers(itemId, data.file_id), data);
-      // A reopened form takes its initial values from the cache before the
-      // refetch can tell us whether the primary file changed.
-      const itemKey = itemKeys.markers(itemId);
-      queryClient.setQueryData<FileMarkersResponse>(itemKey, (current) =>
-        current?.file_id === data.file_id ? data : undefined,
-      );
-      void queryClient.invalidateQueries({ queryKey: itemKey, exact: true });
-      invalidateItemMarkerViews(queryClient, itemId);
     },
     onError: (error: unknown) => {
       toast.error(

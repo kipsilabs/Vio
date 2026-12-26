@@ -376,8 +376,6 @@ export interface PlayerPlaybackStateChange {
   playing: boolean;
   /** The end is no longer current after a replay or a seek back, even while paused. */
   ended?: boolean;
-  /** The file playing now, once the player has chosen one. */
-  fileId?: number;
 }
 
 export interface PlayerPlaybackTransport {
@@ -630,7 +628,6 @@ export interface WatchPageProps {
    */
   onRequestedVersionChange?: (fileId: number | null, explicit: boolean) => void;
   onExit: (state?: PlaybackExitState) => void | Promise<void>;
-  onExit: (state?: PlaybackExitState, roomAction?: "changeTitle") => void | Promise<void>;
   onMinimize?: (state?: PlaybackExitState) => void | Promise<void>;
   resumeHints?: ResumeHints;
   playbackRequestKey?: string;

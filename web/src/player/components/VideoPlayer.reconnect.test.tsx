@@ -45,10 +45,6 @@ vi.mock("../hooks/useWatchProgress", () => ({
     progressOptions.current = { onSessionLost: args[3] as (() => void) | undefined };
     return vi.fn().mockResolvedValue(undefined);
   },
-  useWatchProgress: () => ({
-    flushProgress: vi.fn().mockResolvedValue(undefined),
-    reportCurrentProgress: vi.fn(),
-  }),
 }));
 vi.mock("../hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: vi.fn() }));
 // No Watch Companion here: the server's capability is never asked for.

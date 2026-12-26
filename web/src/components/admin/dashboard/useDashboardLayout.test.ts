@@ -386,11 +386,6 @@ describe("useDashboardLayout server persistence", () => {
   });
 
   it("debounces mutations into a single save of the full layout", () => {
-// A tab close or navigation inside the debounce window would otherwise drop the
-// edit, and the next visit would adopt the older server copy over it.
-it.each(["the page is hidden", "the dashboard closes"])(
-  "sends a queued save at once when %s",
-  (leave) => {
     vi.useFakeTimers();
     const saved = { id: "egress-24h", span: 6, rows: 3, range: "day" };
     writeStored([saved]);

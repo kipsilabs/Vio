@@ -100,8 +100,6 @@ export interface ProfileHomeRows {
    * the one before it. Rows that came or went since then don't shift it.
    */
   move(activeId: string, orderedIds: readonly string[]): void;
-  /** settled is told whether the move was saved. */
-  move(activeId: string, orderedIds: readonly string[], settled?: (saved: boolean) => void): void;
   /**
    * Replaces the row with the same id, or adds it at the bottom. A page has
    * one hero banner, so saving a featured row makes the hero before it a

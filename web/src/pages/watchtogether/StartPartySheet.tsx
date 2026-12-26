@@ -1,7 +1,5 @@
 import { usePartyUpgrades } from "@/components/watchtogether/usePartyUpgrades";
 import { captureRoomCreationDraft } from "@/api/v2/watchTogetherCreate";
-import { getSeasonDisplayTitle, seasonDisplayName } from "@/lib/seasonLabels";
-import { episodeAirDateLabel, episodeSubtitle } from "@/lib/episodeCardLabels";
 import { updateRoomPolicy } from "@/api/v2/watchTogetherPolicy";
 import { stageRoomItem } from "@/api/v2/watchTogetherStage";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -202,10 +200,6 @@ export function StartPartySheet({
       // A create still in flight keeps Create locked until it settles; only a
       // fresh opening starts idle.
       if (opening) setBusy(false);
-      if (opening) {
-        setGuestChoice(null);
-        setBusy(false);
-      }
     }
   }
   const target = picked ?? defaultTarget;

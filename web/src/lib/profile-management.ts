@@ -209,12 +209,6 @@ export function buildProfileRequestFromDraft(
   if (maxPlaybackQuality === "1080p" || maxPlaybackQuality === "2160p") {
     body.max_playback_quality = maxPlaybackQuality;
   }
-  if (options.requestsAllowedSupported && !draft.requestsAllowed) {
-    body.requests_allowed = false;
-  }
-  if (options.excludedTagsSupported && draft.excludedTagsEnabled && draft.excludedTags.length > 0) {
-    body.excluded_tags = draft.excludedTags;
-  }
   if (!draft.clearPin && draft.pin.trim() !== "") {
     body.pin = draft.pin.trim();
   }
@@ -254,15 +248,6 @@ export function buildProfileUpdateFromDraft(
       // Cleared together with the limit, so removing the limit does not leave
       // a stored flag that silently comes back with the next limit.
       body.require_advisory_age = draft.maxAdvisoryAge !== null && draft.requireAdvisoryAge;
-    }
-  }
-  if (options.requestsAllowedSupported) {
-    body.requests_allowed = draft.requestsAllowed;
-  }
-  if (options.excludedTagsSupported) {
-    const tags = draft.excludedTagsEnabled ? draft.excludedTags : [];
-    if (JSON.stringify(tags) !== JSON.stringify(draft.initialExcludedTags)) {
-      body.excluded_tags = tags;
     }
   }
 

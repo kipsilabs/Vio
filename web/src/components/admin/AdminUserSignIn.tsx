@@ -572,7 +572,6 @@ export function AdminUserSignIn({
               <p className="text-muted-foreground text-xs">
                 {manageable && !canManagePassword
                   ? t("web.admin.common.adminUserSignIn.breakGlass.ownerOnly")
-                  ? t("web.admin.common.adminUserSignIn.password.ownerOnly")
                   : t("web.admin.common.adminUserSignIn.password.settingTurnsOn")}
               </p>
               {canManagePassword ? (

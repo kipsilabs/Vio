@@ -1,16 +1,19 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AIProvider } from "@/hooks/queries/admin/aiProviders";
 
 import { AIProvidersList } from "./AIProviders";
 
-const mocks = vi.hoisted(() => ({ v2: vi.fn() }));
-vi.mock("@/api/v2/request", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/api/v2/request")>()),
-  v2: mocks.v2,
+const mocks = vi.hoisted(() => ({ update: vi.fn() }));
+
+const mutation = (mutateAsync = vi.fn()) => ({ mutateAsync, isPending: false });
+vi.mock("@/hooks/queries/admin/aiProviders", () => ({
+  useCreateAIProvider: () => mutation(),
+  useUpdateAIProvider: () => mutation(mocks.update),
+  useDeleteAIProvider: () => mutation(),
+  useCheckAIProvider: () => mutation(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -47,16 +50,43 @@ it.each([
     </QueryClientProvider>,
   );
   await user.click(screen.getByRole("button", { name: "Manage" }));
-  const panel = screen.getByRole("group", { name: "OpenAI" });
-  await user.type(within(panel).getByLabelText("Name"), " work");
-  if (clear) await user.click(within(panel).getByRole("button", { name: "Clear saved value" }));
-  await user.click(within(panel).getByRole("button", { name: "Save" }));
+  return screen.getByRole("group", { name: "OpenAI" });
+}
 
-  const update = () =>
-    mocks.v2.mock.calls.find(
-      ([operation]) => operation === "PATCH /api/v2/admin/ai/providers/{id}",
-    );
-  await waitFor(() => expect(update()).toBeDefined());
-  expect(update()![1].body).toMatchObject({ name: "OpenAI work" });
-  expect(update()![1].body.api_key).toBe(wantKey);
+describe("AIProvidersList", () => {
+  beforeEach(() => mocks.update.mockReset().mockResolvedValue(provider));
+
+  // Omitting the key keeps the stored one; an empty string erases it. An edit
+  // that never touched the key must not send one.
+  it.each([
+    ["an edit that leaves the key alone", false, undefined],
+    ["a chosen clear", true, ""],
+  ])("sends the key only for %s", async (_name, clear, wantKey) => {
+    const user = userEvent.setup();
+    const panel = await openProvider(user);
+    await user.type(within(panel).getByLabelText("Name"), " work");
+    if (clear) await user.click(within(panel).getByRole("button", { name: "Clear saved value" }));
+    await user.click(within(panel).getByRole("button", { name: "Save" }));
+    const [{ id, draft }] = mocks.update.mock.lastCall!;
+    expect(id).toBe("openai-1");
+    expect(draft.name).toBe("OpenAI work");
+    expect(draft.api_key).toBe(wantKey);
+  });
+
+  // The server refuses to edit or delete a provider the deployment declares.
+  it("locks a provider the deployment declares", async () => {
+    const user = userEvent.setup();
+    const panel = await openProvider(user, {
+      ...provider,
+      used_by: [],
+      managed_by_env_var: "SILO_CONFIG_FILE",
+    });
+    expect(
+      within(panel).getByText("Set by SILO_CONFIG_FILE in the server’s environment."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByLabelText("Name")).toBeDisabled();
+    expect(within(panel).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Test" })).toBeEnabled();
+  });
 });

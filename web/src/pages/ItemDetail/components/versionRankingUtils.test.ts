@@ -8,9 +8,6 @@ import {
   selectDefaultVersion,
   selectItemVersion,
 } from "./versionRankingUtils";
-import type { PlaybackVariant } from "@/api/types";
-import { makeFileVersion as makeVersion } from "../itemDetail.test-support";
-import { selectDefaultPlaybackVariantVersion, selectDefaultVersion } from "./versionRankingUtils";
 
 function makeVersion(overrides: Partial<FileVersion> = {}): FileVersion {
   return {

@@ -90,15 +90,6 @@ export function MoreOptions({
               <Label htmlFor={`${id}-limit`}>{t("web.home.addRow.more.itemLimit")}</Label>
               <p className="text-muted-foreground mt-1 text-[13px]">
                 {t("web.home.addRow.more.itemLimitHint")}
-              <Label htmlFor={`${id}-limit`}>
-                {channels
-                  ? t("web.home.addRow.more.channelLimit")
-                  : t("web.home.addRow.more.itemLimit")}
-              </Label>
-              <p className="text-muted-foreground mt-1 text-[0.8125rem]">
-                {channels
-                  ? t("web.home.addRow.more.channelLimitHint", { most: numberText(most) })
-                  : t("web.home.addRow.more.itemLimitHint")}
               </p>
             </div>
             <Input

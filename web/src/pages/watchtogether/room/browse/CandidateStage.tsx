@@ -180,7 +180,6 @@ function CandidateBody({
           poster_url: pick.series.poster_url ?? "",
           library_id: pick.series.library_id,
         });
-        if (pick) confirmEpisode(pick);
       }}
       onUnpick={() => setPick(null)}
       onClose={onDismiss}

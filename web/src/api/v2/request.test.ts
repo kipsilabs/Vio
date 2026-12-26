@@ -25,7 +25,6 @@ import {
   v2,
   v2RetryDelayMs,
 } from "./request";
-import { V2ProblemError, V2TransportError, readableErrorText, v2 } from "./request";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const PROBLEM_HEADERS = { "Content-Type": "application/problem+json" };

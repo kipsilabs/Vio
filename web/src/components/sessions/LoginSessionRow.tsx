@@ -13,8 +13,6 @@ import { deviceAnchor } from "@/components/appKeys/devicePaths";
 export function LoginSessionRow({
   session,
   onSignOut,
-  keyMark = "hidden",
-  reduced = false,
 }: {
   session: LoginSession;
   /**
@@ -69,45 +67,6 @@ export function LoginSessionRow({
               ),
             })}
           </p>
-          {!reduced && (
-            <p className="text-muted-foreground mt-1 text-xs">
-              {t("web.settings.sessions.row.summary", {
-                last_seen: lastSeen,
-                signed_in: formatDateTime(session.created_at, { seconds: false }),
-                status: (chunks) => (
-                  <span
-                    className={
-                      sessionActive(session.last_seen_at)
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : undefined
-                    }
-                  >
-                    {chunks}
-                  </span>
-                ),
-              })}
-            </p>
-          )}
-          {session.device_key_id && keyMark !== "hidden" && (
-            // Signing this session out doesn't stop it: the link goes to the
-            // device in the Silo app devices list on the same page.
-            <p className="text-muted-foreground mt-1 text-xs">
-              {keyMark === "link" ? (
-                <Link
-                  to={{
-                    pathname: location.pathname,
-                    search: location.search,
-                    hash: deviceAnchor(session.device_key_id),
-                  }}
-                  className="text-muted-foreground hover:text-foreground underline underline-offset-4"
-                >
-                  {t("web.settings.sessions.row.signsBackIn")}
-                </Link>
-              ) : (
-                t("web.settings.sessions.row.signsBackIn")
-              )}
-            </p>
-          )}
         </div>
         <div className="ms-auto flex items-center gap-1">
           {onSignOut && (

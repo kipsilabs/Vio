@@ -15,30 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	RawMatchBacklogGeneric   RawMatchBacklogMode = "generic"
-	RawMatchBacklogNonSeries RawMatchBacklogMode = "non_series"
-	RawMatchBacklogMixed     RawMatchBacklogMode = "mixed"
-)
-
-// Pool returns the underlying connection pool (used by tests).
-
-const (
-	RawMatchBacklogGeneric   RawMatchBacklogMode = "generic"
-	RawMatchBacklogNonSeries RawMatchBacklogMode = "non_series"
-	RawMatchBacklogMixed     RawMatchBacklogMode = "mixed"
-)
-
-// Pool returns the underlying connection pool (used by tests).
-
-const (
-	RawMatchBacklogGeneric   RawMatchBacklogMode = "generic"
-	RawMatchBacklogNonSeries RawMatchBacklogMode = "non_series"
-	RawMatchBacklogMixed     RawMatchBacklogMode = "mixed"
-)
-
-// Pool returns the underlying connection pool (used by tests).
-
 func (r *FileRepository) SetVirtualCandidateStoreWindow(window func() time.Duration) *FileRepository {
 	if r == nil {
 		return r
@@ -89,6 +65,8 @@ func (c *fileUpsertCapture) QueryRow(_ context.Context, query string, args ...an
 	c.args = append([]any(nil), args...)
 	return c
 }
+
+func (c *fileUpsertCapture) Scan(...any) error { return nil }
 
 func virtualOwnerInstallationValue(mf models.MediaFile) any {
 	if mf.VirtualOwnerInstallationSet || mf.VirtualOwnerInstallationID > 0 {

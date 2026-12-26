@@ -167,17 +167,6 @@ describe("useIntroSkipPrompt", () => {
         },
         { initialProps: initialTime },
       );
-  it("does not skip the intro a jump's line is in, though playback runs into it", () => {
-    // The jump started at 8 s for a line at 10.5 s: playback enters the intro
-    // and stays in it.
-    const { result, rerender } = renderPrompt({ mode: "always", holdAutoSkipFor: 10.5 });
-    rerender({
-      mode: "always",
-      currentTime: 11,
-      playing: true,
-      enabled: true,
-      holdAutoSkipFor: 10.5,
-    });
 
     expect(onSeek).not.toHaveBeenCalled();
     expect(result.current.prompt).toBeNull();

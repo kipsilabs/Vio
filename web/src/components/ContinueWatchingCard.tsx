@@ -266,12 +266,6 @@ function ContinueWatchingCardView({ spoilerPrefs, ...props }: ContinueWatchingCa
     <div ref={cardRef} className={`media-card-longpress group/card ${containerWidth}`}>
       <div className="group/media relative">
         <ViewTransitionLink to={detailHref} className="block">
-        <ViewTransitionLink
-          to={detailHref}
-          prefetchOn="intent"
-          itemType={detailType}
-          className="block"
-        >
           <div className={`media-card-image relative ${imageAspect} overflow-hidden rounded-xl`}>
             {imageSrc ? (
               <img

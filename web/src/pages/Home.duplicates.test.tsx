@@ -17,7 +17,6 @@ import { completeHomeRow } from "@/hooks/queries/homeRowLimit";
 import { sectionKeys } from "@/hooks/queries/keys";
 import { removeItemFromHomeSectionCaches } from "@/hooks/queries/mediaSurfaceRefresh";
 import { bumpHomeRefreshSignal, CATALOG_SECTION_REFRESH_GAP_MS } from "./homeSurfaceRefresh";
-import { CATALOG_SECTION_REFRESH_GAP_MS } from "./homeSurfaceRefresh";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }

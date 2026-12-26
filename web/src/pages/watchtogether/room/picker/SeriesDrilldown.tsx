@@ -350,7 +350,6 @@ export function SeriesDrilldown({
                 </span>
                 {progress ? (
                   <span className={`text-[10px] ${active ? "text-background/70" : ""}`}>
-                  <span className="text-muted-foreground text-[0.625rem]">
                     {t("web.watchTogether.series.youProgress", { progress })}
                   </span>
                 ) : null}
@@ -390,14 +389,6 @@ export function SeriesDrilldown({
                   const unwatched = isEpisodeUnwatched(episode.user_data);
                   const pick = () =>
                     onPick({ episode, series, seasonNumber: season ?? episode.season_number });
-                    onPick(
-                      {
-                        episode,
-                        series: { ...series, episode_labels: episodeLabels },
-                        seasonNumber: season ?? episode.season_number,
-                      },
-                      episodes,
-                    );
                   return (
                     <li
                       key={episode.content_id}

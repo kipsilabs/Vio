@@ -6,27 +6,6 @@ import { v2Problem } from "@/api/v2/problems.test-support";
 import { SETTINGS_API_VERSION } from "@/lib/settingsContract";
 import { resolveSettingValues, type StoredSettingRow } from "@/lib/settingsResolve";
 import { storage } from "@/utils/storage";
-import { SETTING_DEFINITIONS, SETTINGS_API_VERSION, type SettingKey } from "@/lib/settingsContract";
-import { storage } from "@/utils/storage";
-
-/** One value stored for profile-1, or for its device-1. */
-export interface StoredSettingRow {
-  key: SettingKey;
-  scope: "profile" | "profile_device";
-  profileId: string;
-  deviceId?: string;
-  value: unknown;
-}
-
-/** The stored row the key's own resolution order puts first, or its default. */
-function effectiveValue(key: SettingKey, rows: readonly StoredSettingRow[]) {
-  const { defaultValue, resolutionOrder } = SETTING_DEFINITIONS[key];
-  for (const scope of resolutionOrder) {
-    const row = rows.find((stored) => stored.key === key && stored.scope === scope);
-    if (row) return { value: row.value, source: row.scope };
-  }
-  return { value: defaultValue, source: "default" };
-}
 
 export function createHarness() {
   // Effective reads wait for an active profile; the fake server answers as

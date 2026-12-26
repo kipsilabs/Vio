@@ -202,10 +202,7 @@ export async function createAdminImportMapping(input: CreateHistoryImportMapping
   const body = {
     ...input,
     source_id: String(input.source_id),
-    silo_user_id: String(input.silo_user_id),
-    silo_profile_id: String(input.silo_profile_id),
     vio_user_id: String(input.vio_user_id),
-    vio_profile_id: String(input.vio_profile_id),
   };
   const result = await v2("POST /api/v2/admin/history-imports/mappings", {
     body,
@@ -223,7 +220,6 @@ export async function updateAdminImportMapping(
   const body = {
     ...input,
     silo_user_id: input.silo_user_id == null ? undefined : String(input.silo_user_id),
-    silo_profile_id: input.silo_profile_id,
   };
   const result = await v2("PUT /api/v2/admin/history-imports/mappings/{id}", {
     path: { id: String(id) },

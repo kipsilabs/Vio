@@ -212,8 +212,6 @@ function isInProgressVideo(mediaType: MediaItemType, hasResumePosition: boolean)
 }
 
 export function buildMediaItemMenuModel({
-function buildMediaItemMenuModel({
-  live,
   mediaType,
   userState,
   hasPartialProgress = false,

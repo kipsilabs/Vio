@@ -63,9 +63,6 @@ const SETTINGS_COMPONENTS: Record<string, ComponentType> = {
   logging: LoggingSettings,
   email: EmailSettings,
 };
-const SETTINGS_COMPONENTS: Record<string, LazyExoticComponent<ComponentType>> = Object.fromEntries(
-  Object.entries(ADMIN_SETTINGS_IMPORTS).map(([id, load]) => [id, lazy(load)]),
-);
 
 function settingsComponent(id: string) {
   const component = SETTINGS_COMPONENTS[id];

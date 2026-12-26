@@ -24,16 +24,6 @@ export interface PickerCard {
   poster_url?: string;
   poster_thumbhash?: string;
   library_id?: number;
-  series_id?: string;
-  series_title?: string;
-  season_number?: number | null;
-  episode_number?: number | null;
-  air_date?: string | null;
-  position_seconds?: number;
-  duration_seconds?: number;
-  poster_is_episode_still?: boolean;
-  /** A series' episode labels: "air_date" labels its episodes by date. */
-  episode_labels?: string;
 }
 
 export function PosterTile({
@@ -148,11 +138,6 @@ export function PosterTile({
         <div className="truncate text-[13px] font-semibold">{card.title}</div>
         <div className="text-muted-foreground mt-0.5 truncate text-[11px]">
           {caption ??
-        <div dir="auto" className="bidi-text truncate text-[0.8125rem] font-semibold">
-          {title}
-        </div>
-        <div className="text-muted-foreground mt-0.5 truncate text-[0.6875rem]">
-          {description ??
             (card.year
               ? String(card.year)
               : card.type === "series"

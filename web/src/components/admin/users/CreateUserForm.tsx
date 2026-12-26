@@ -38,9 +38,6 @@ import {
 } from "@/hooks/queries/admin/users";
 import { useAuth } from "@/hooks/useAuth";
 import { useT } from "@/i18n";
-import { usePasswordPolicy } from "@/hooks/queries/account";
-import { newPasswordHint, newPasswordPolicyProblem, passwordErrorMessage } from "@/lib/newPassword";
-import { numberText, useT } from "@/i18n";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
 import {
   PERMISSION_MARKER_EDIT,

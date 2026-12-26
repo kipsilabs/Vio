@@ -253,12 +253,6 @@ export function useEffectiveSettings(options?: {
   // The server answers this read only for the profile the request acts as
   // (X-Profile-Id), so it also waits until one is chosen: right after sign-in
   // the sole-profile bootstrap or "Who's watching?" picks it a moment later.
-  // The server answers this read only for the profile the request acts as
-  // (X-Profile-Id), so it waits until one is chosen: right after sign-in the
-  // sole-profile bootstrap or "Who's watching?" picks it a moment later.
-  // Subscribing to the auth context re-renders every reader when that happens;
-  // the header itself comes from storage, so the gate reads the same source.
-  useOptionalAuth();
   const hasActiveProfile = activeProfileId() !== null;
 
   return useQuery({
@@ -272,11 +266,6 @@ export function useEffectiveSettings(options?: {
       return loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId });
     },
     enabled: (options?.enabled ?? true) && authReady && hasActiveProfile,
-    queryFn: () =>
-      keys?.length
-        ? loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId })
-        : fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId }),
-    enabled: hasActiveProfile && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   });
 }

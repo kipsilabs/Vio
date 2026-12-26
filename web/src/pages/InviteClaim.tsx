@@ -22,15 +22,6 @@ import { buildInviteDeepLink, detectMobilePlatform } from "@/lib/appDeepLink";
 import { Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
-import { useLinkToken } from "@/hooks/useLinkToken";
-import { usePasswordPolicy } from "@/hooks/queries/account";
-import {
-  newPasswordPolicyProblem,
-  newPasswordHint,
-  passwordErrorMessage,
-  refusedPasswordMember,
-} from "@/lib/newPassword";
-import { InviteAppJoin } from "@/components/appKeys/InviteAppJoin";
 import { useT } from "@/i18n";
 
 /** How the invitee claims the invitation: through the Silo app or a password. */
@@ -145,17 +136,6 @@ function ClaimForm({ token }: { token: string }) {
   }
 
   const invitation = lookup.data;
-  // The lookup says which paths this server offers; with local passwords off
-  // it offers neither, and the page says why.
-  const appJoin = invitation.app_join && invitation.acceptance_available;
-  const joinOff = !invitation.password_join && !invitation.app_join;
-  const path: JoinPath | "choose" = !appJoin
-    ? "password"
-    : !invitation.password_join
-      ? "app"
-      : (picked ?? "choose");
-  // Shown under the confirmation field while the two differ.
-  const mismatched = confirmPassword !== "" && password !== confirmPassword;
 
   // On Android, offer to continue in the native app — the app registers
   // silo://invite and has the full claim flow. A user-tapped custom-scheme

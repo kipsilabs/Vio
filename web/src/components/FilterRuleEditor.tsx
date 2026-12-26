@@ -222,19 +222,6 @@ const RULE_ROW_SIZES = {
     // own line rather than beside the condition, never wider than the row.
     dateRange: "min-w-[min(100%,18rem)] @xl/rule:min-w-40",
     remove: "order-first @xl/rule:order-none",
-  // button (1.75rem, or 2.75rem to touch) and one gap (0.5rem) leave the
-  // field the rest.
-  roomy: {
-    row: "@container/rule flex flex-wrap items-center gap-2",
-    control: "h-9 text-sm",
-    field:
-      "order-first w-[calc(100%-3.25rem)] lg:w-[calc(100%-2.25rem)] @xl/rule:order-none @xl/rule:w-48",
-    op: "w-36",
-    value: "min-w-40 max-w-md flex-1",
-    // Two date inputs need about 18rem, so a narrow row puts them on their
-    // own line rather than beside the condition, never wider than the row.
-    dateRange: "min-w-[min(100%,18rem)] @xl/rule:min-w-40",
-    remove: "order-first max-lg:w-11 @xl/rule:order-none",
   },
 };
 

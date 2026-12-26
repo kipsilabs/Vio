@@ -60,9 +60,6 @@ export default function OAuthComplete() {
           user,
         });
         navigate(next, { replace: true });
-        const asked = sanitizeAuthRedirect(completion.next);
-        completeLogin(sessionFromTokenPair(completion));
-        navigate(asked && asked !== "/" ? asked : "/profiles", { replace: true });
       } catch (err) {
         if (unmounted.current) return;
         // The completion code lives 60 seconds and works once; the server

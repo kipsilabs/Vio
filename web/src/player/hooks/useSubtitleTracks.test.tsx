@@ -693,7 +693,6 @@ describe("useSubtitleTracks", () => {
   });
 
   it("stops scheduling retries after the consecutive-failure ceiling", async () => {
-  it("backs off repeated failures, caps the delay, and resets after recovery", async () => {
     vi.useFakeTimers();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     fetchMock.mockRejectedValue(new Error("extractor unavailable"));

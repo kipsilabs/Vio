@@ -1,17 +1,4 @@
-import { usePartyPlaybackGuard } from "@/pages/watchtogether/hooks/usePartyPlaybackGuard";
-import {
-  LiveRoomContext,
-  useLiveRoomPresence,
-} from "@/pages/watchtogether/hooks/useLiveRoomPresence";
-import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
-import { indexOfEpisodeRow } from "@/lib/episodeRange";
-import { airDateWithTitle, episodeAirDateLabel } from "@/lib/episodeCardLabels";
-import {
-  consumeAutomaticStart,
-  expectAutomaticStart,
-  recordAutoAdvance,
-  resetStillWatchingStreak,
-} from "@/player/stillWatching";
+import { usePlaybackBarHeight } from "@/hooks/usePlaybackBarHeight";
 import { useSeekPreferences } from "@/hooks/queries/seekPreferences";
 import {
   Suspense,
@@ -31,6 +18,7 @@ import { Pause, PictureInPicture2, Play, SkipBack, SkipForward, Tv, X } from "lu
 import { useLocation } from "react-router";
 import type { WatchDetail } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
+
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -45,17 +33,18 @@ import {
 } from "@/hooks/queries/settingValues";
 import { SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { useWatchDetail } from "@/hooks/queries/items";
+import { useVersionLiveness } from "@/hooks/queries/versionLiveness";
+import { useStampedVersions } from "./useStampedVersions";
 import { catalogKeys } from "@/hooks/queries/keys";
 import { applyPlaybackProgressToCache } from "@/hooks/queries/playbackProgressCache";
-import {
-  invalidatePlaybackSurfaceQueries,
-  refreshPlaybackSurfaceQueries,
-} from "@/hooks/queries/playbackSurfaceRefresh";
+import { readRequestedVersion, rememberRequestedFileId } from "./requestedVersion";
+import { invalidatePlaybackSurfaceQueries } from "@/hooks/queries/playbackSurfaceRefresh";
 import { useAuth } from "@/hooks/useAuth";
 import { lastBufferingMode, rememberBufferingMode } from "@/player/buffering-mode-memory";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
-import { WatchIssueReport } from "./WatchIssueReport";
+import { AudioTrackMenu } from "@/player/components/AudioTrackMenu";
+
 import type { BufferingMode } from "@/player/buffering-quality";
 import type {
   EpisodeRef,
@@ -63,7 +52,6 @@ import type {
   PlaybackExitState,
   PlaybackStartTrigger,
   PlayerPictureInPictureChange,
-  PlayerPlaybackStateChange,
 } from "@/player/types";
 import { useSeriesEpisodes } from "@/player/hooks/useSeriesEpisodes";
 import { formatTime } from "@/player/utils/formatTime";
@@ -89,14 +77,12 @@ import {
 } from "@/pages/watchRouteHelpers";
 import { canEditMarkers as canEditMarkersForUser } from "@/lib/permissions";
 import { markPlaybackIntent } from "@/player/first-frame";
-import { mayPlayAPart, multipartItemPosition } from "@/player/utils/multipartTimeline";
-import { usePlaybackNetworkTier } from "@/hooks/queries/qualityPreference";
+import { onMeteredConnection } from "@/player/bandwidth-probe";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
 
-const importWatchPage = () => import("@/player/components/WatchPage");
-const WatchPage = lazyWithExtraMessages(() =>
-  importWatchPage().then((module) => ({ default: module.WatchPage })),
+const WatchPage = lazy(() =>
+  import("@/player/components/WatchPage").then((module) => ({ default: module.WatchPage })),
 );
 
 // The post-roll screen only appears at the end of an episode, so keep it out of
@@ -142,19 +128,10 @@ function buildPlaybackSubtitle(
     series_title?: string;
     season_number?: number;
     episode_number?: number;
-    episode_labels?: string;
-    air_date?: string | null;
   },
 ) {
   if (!item) {
     return undefined;
-  }
-
-  const airDateLabel = item.series_title
-    ? episodeAirDateLabel(item.episode_labels, item.air_date)
-    : null;
-  if (airDateLabel) {
-    return airDateWithTitle(airDateLabel, item.title);
   }
 
   if (item.series_title && item.season_number != null && item.episode_number != null) {
@@ -247,7 +224,8 @@ function buildWatchLocationState(request: WatchRouteRequest) {
     request.audioTrackIndex == null &&
     request.prePlaySubtitleMode == null &&
     request.prePlaySubtitleSelection == null &&
-    !request.versionPicked
+    !request.versionPicked &&
+    request.explicitFileSelection !== true
   ) {
     return undefined;
   }
@@ -258,28 +236,32 @@ function buildWatchLocationState(request: WatchRouteRequest) {
     prePlaySubtitleMode: request.prePlaySubtitleMode,
     prePlaySubtitleSelection: request.prePlaySubtitleSelection ?? null,
     versionPicked: request.versionPicked,
+    // The watch URL names a file, not why: without this the route rebuilds
+    // the request as an Auto start and the viewer's pick is downgraded to
+    // something the server may replace.
+    explicitFileSelection: request.explicitFileSelection === true,
   };
 }
 
 /**
- * `sameCover` is for a play that started from a line: the stages after this one
- * show the player's black cover with its spinner, so this one does too, and the
- * viewer sees one loading view, not three. It is drawn here, not with
- * PlayerLoadingCover, which would load the player's stylesheet on every page.
+ * How long the preparing gate may hold the screen. The watch read it waits on
+ * answers in a couple of seconds even on a cold catalog; twenty is the same
+ * order as the server's own selection-probe bound, and past it the viewer gets
+ * the unavailable screen with Try Again rather than an unbounded spinner.
  */
-function PlaybackPreparingScreen({ sameCover = false }: { sameCover?: boolean }) {
+export const PREPARING_DEADLINE_MS = 20_000;
+
+function PlaybackPreparingScreen({ onDeadline }: { onDeadline?: () => void }) {
   const t = useT();
-  if (sameCover) {
-    return (
-      <div
-        role="status"
-        aria-label={t("web.player.watch.preparing")}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black"
-      >
-        <div className="size-9 animate-spin rounded-full border-3 border-white/20 border-t-white" />
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (!onDeadline) return;
+    // No gate in front of the player may wait forever. Every waiting path this
+    // screen covers normally answers in seconds; a read that does not is a dead
+    // end, and its deadline hands the viewer the unavailable screen instead of
+    // a spinner.
+    const timer = setTimeout(onDeadline, PREPARING_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [onDeadline]);
   return (
     <div
       className="bg-background fixed inset-0 z-50 flex items-center justify-center px-6"
@@ -308,7 +290,29 @@ function playbackUnavailableMessage(t: Translate, error: Error): string {
   return error.message || t("web.player.watch.itemNotFound");
 }
 
-function PlaybackUnavailableScreen({ error, onBack }: { error: Error; onBack: () => void }) {
+/**
+ * A direct watch URL names no row of its own, so the session falls back to the
+ * plan's default when the device's stored pick has left the catalog. The item
+ * page already treats that as pick-again; send the viewer there instead of
+ * silently playing a version they did not choose.
+ */
+function RequestedVersionMissingRedirect({ href }: { href: string }) {
+  const navigate = useViewTransitionNavigate();
+  useEffect(() => {
+    navigate(href, { replace: true });
+  }, [href, navigate]);
+  return null;
+}
+
+function PlaybackUnavailableScreen({
+  error,
+  onBack,
+  onRetry,
+}: {
+  error: Error;
+  onBack: () => void;
+  onRetry?: () => void;
+}) {
   const t = useT();
   return (
     <div className="bg-background fixed inset-0 z-50 flex items-center justify-center px-6">
@@ -319,13 +323,24 @@ function PlaybackUnavailableScreen({ error, onBack }: { error: Error; onBack: ()
           </p>
           <div className="text-sm text-white/60">{playbackUnavailableMessage(t, error)}</div>
         </div>
-        <button
-          onClick={onBack}
-          type="button"
-          className="rounded-[0.95rem] bg-white/10 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/20"
-        >
-          {t("player.goBack")}
-        </button>
+        <div className="flex items-center gap-2">
+          {onRetry ? (
+            <button
+              onClick={onRetry}
+              type="button"
+              className="bg-primary text-primary-foreground rounded-[0.95rem] px-4 py-2 text-sm font-medium transition-opacity hover:opacity-90"
+            >
+              {t("web.player.watch.tryAgain")}
+            </button>
+          ) : null}
+          <button
+            onClick={onBack}
+            type="button"
+            className="rounded-[0.95rem] bg-white/10 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/20"
+          >
+            {t("player.goBack")}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -368,12 +383,6 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
   }, [profileId, state.request]);
 
   const syncRouteRequest = useCallback((request: WatchRouteRequest) => {
-    // A post-roll start adopts its request before the route syncs, so the
-    // automatic marker is consumed whether or not the request is new.
-    const automatic = consumeAutomaticStart(request.contentId);
-    if (!automatic && stateRef.current.request?.requestKey !== request.requestKey) {
-      resetStillWatchingStreak();
-    }
     dispatch({ type: "SYNC_ROUTE_REQUEST", request });
   }, []);
 
@@ -393,8 +402,6 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
   const startPlayback = useCallback(
     (input: WatchPlaybackStartInput | WatchRouteRequest, trigger: PlaybackStartTrigger) => {
       const request = normalizeWatchPlaybackRequest(input);
-      if (trigger === "viewer") resetStillWatchingStreak();
-      else expectAutomaticStart(request.contentId);
       // Press-play-to-first-frame starts here, before any navigation or
       // Picture-in-Picture exit the viewer also waits for. The route rebuilds
       // the same request key, so the player's session can claim the mark.
@@ -420,21 +427,12 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
             request,
             mode: "background-bar",
           });
-          // No route follows a background start, so nothing else would use
-          // up its automatic marker, and a later pick of this title from a
-          // link would keep the count.
-          consumeAutomaticStart(request.contentId);
           return;
         }
 
-        // Eagerly kick off WatchPage chunk loading and dispatch foreground
-        // playback state before routing so watch-detail and playback start do
-        // not wait for WatchRoute's lazy mount and passive effect cycle. A
-        // start for the request already loaded (a title in picture-in-picture
-        // brought back with the same parameters) is left to the route sync,
-        // which keeps its transport; a fresh state would drop it.
-        void importWatchPage();
-        if (current.mode === "post-roll" || currentRequestKey !== request.requestKey) {
+        // When transitioning from post-roll, explicitly set foreground state
+        // before navigating so the new route picks up the correct mode immediately.
+        if (current.mode === "post-roll") {
           dispatch({
             type: "START_PLAYBACK",
             request,
@@ -444,7 +442,6 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
 
         navigate(buildWatchHref(request), {
           state: buildWatchLocationState(request),
-          viewTransition: false,
         });
       };
 
@@ -657,18 +654,15 @@ function WatchPlaybackHostContent() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useViewTransitionNavigate();
+  const t = useT();
   const { profile: currentProfile } = useCurrentProfile();
   const playbackProfileId = currentProfile?.id ?? null;
-  const networkTier = usePlaybackNetworkTier();
   const canEditMarkers = canEditMarkersForUser(user, currentProfile);
   const settingsCapabilities = useSettingsCapabilities({ enabled: signedIn });
   // Three answers, not two: the connected server defines the enum, it provably
   // does not, or nobody knows yet. settingsCapabilitiesSupportKey collapses the
-  // last two into false, so whether any answer has arrived separates them. A
-  // failed background refetch keeps the last good answer as `data` under an
-  // error status; that answer still counts, or the settings read below would
-  // drop every revision-gated key mid-session.
-  const capabilitiesKnown = settingsCapabilities.data !== undefined;
+  // last two into false, so the query's own state is what separates them.
+  const capabilitiesKnown = settingsCapabilities.isSuccess;
   const supportsIntroSkipMode =
     capabilitiesKnown &&
     settingsCapabilitiesSupportKey(
@@ -723,6 +717,7 @@ function WatchPlaybackHostContent() {
         ? SETTING_KEYS.PLAYBACK_INTRO_SKIP_MODE
         : SETTING_KEYS.PLAYBACK_AUTO_SKIP_INTRO,
       SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP,
+      SETTING_KEYS.PLAYBACK_AUTO_PLAY_NEXT_PREVIEW,
       // How long before the end of the file Next Up opens, and whether it
       // opens at all.
       SETTING_KEYS.PLAYBACK_NEXT_UP_PROMPT_SECONDS,
@@ -763,7 +758,22 @@ function WatchPlaybackHostContent() {
     data: item,
     error,
     isFetching: isFetchingItem,
+    refetch: refetchItem,
   } = useWatchDetail(request?.contentId, request?.fileId, request?.libraryId);
+  // One deadline per request: a title that takes past it hands the viewer the
+  // unavailable screen with Try Again instead of an unbounded spinner, and the
+  // next request starts the gate over. Keying the verdict on the request key
+  // keeps a title that finally arrived from showing it.
+  const requestKeyForGate = request?.requestKey ?? null;
+  const [expiredRequestKey, setExpiredRequestKey] = useState<string | null>(null);
+  const preparingExpired = expiredRequestKey !== null && expiredRequestKey === requestKeyForGate;
+  const handlePreparingDeadline = useCallback(() => {
+    setExpiredRequestKey(requestKeyForGate);
+  }, [requestKeyForGate]);
+  const handlePreparingRetry = useCallback(() => {
+    setExpiredRequestKey(null);
+    void refetchItem();
+  }, [refetchItem]);
   const [renderedSession, setRenderedSession] = useState<{
     request: WatchRouteRequest;
     item: WatchDetail;
@@ -792,10 +802,18 @@ function WatchPlaybackHostContent() {
   const isForeground = activeRequest != null && state.mode === "foreground";
   const requestKey = activeRequest?.requestKey ?? null;
 
+  // The watch detail carries the versions but not their liveness, so probe the
+  // server's catalog check here and stamp the verdict onto the rows the player
+  // menu renders. The check is a one-shot query cached for VERSION_LIVENESS_STALE_MS
+  // (the same read the item page already makes), not a poll: the server still
+  // drives any automatic re-listing after a dead source.
+  const versionLiveness = useVersionLiveness(activeItem?.versions ?? [], !!activeItem);
+  const stampedVersions = useStampedVersions(activeItem?.versions, versionLiveness);
+
   // Leaving the player marks these surfaces stale at once (below), but the
   // stop is still in flight then. Read them again once it lands.
   const handleSessionStopped = useCallback(
-    () => void refreshPlaybackSurfaceQueries(queryClient),
+    () => void invalidatePlaybackSurfaceQueries(queryClient),
     [queryClient],
   );
 
@@ -871,10 +889,47 @@ function WatchPlaybackHostContent() {
     });
   }, [navigate, request, state.mode, state.shouldReturnToWatchPage]);
 
+  // The viewer's own pick is durable, independent of the row the server records
+  // as last played: progress and history name the row that served the bytes, so
+  // a substitution would otherwise become the selected version on the next
+  // load. Completion paths write this even when they do not persist progress.
+  const rememberRequestedVersion = useCallback(
+    (exitState?: PlaybackExitState) => {
+      const contentId = activeItem?.content_id ?? activeRequest?.contentId;
+      if (!contentId || !exitState) {
+        return;
+      }
+
+      // No standing here: this write only records which row played. An Auto
+      // session must not become a pin, and a pin must keep its standing.
+      rememberRequestedFileId(contentId, exitState.selectedFileId, currentProfile?.id ?? null);
+    },
+    [activeItem, activeRequest, currentProfile?.id],
+  );
+
+  // A version switch inside the player is committed as soon as the server's
+  // plan names the requested row. Persist that change here rather than only on
+  // an exit state: post-roll close and next-episode navigation never reach
+  // `handleEnded`.
+  const handleRequestedVersionChange = useCallback(
+    (fileId: number | null, explicit: boolean) => {
+      const contentId = activeItem?.content_id ?? activeRequest?.contentId;
+      if (!contentId || fileId == null) return;
+      rememberRequestedFileId(contentId, fileId, currentProfile?.id ?? null, { explicit });
+    },
+    [activeItem, activeRequest, currentProfile?.id],
+  );
+
   const applyExitStateToCache = useCallback(
     (exitState?: PlaybackExitState) => {
       const contentId = activeItem?.content_id ?? activeRequest?.contentId;
-      if (!contentId || !exitState || exitState.positionSeconds <= 0) {
+      if (!contentId || !exitState) {
+        return;
+      }
+
+      rememberRequestedVersion(exitState);
+
+      if (exitState.positionSeconds <= 0) {
         return;
       }
 
@@ -887,16 +942,18 @@ function WatchPlaybackHostContent() {
       if (!itemPosition) return;
       applyPlaybackProgressToCache(queryClient, {
         contentId,
-        positionSeconds: itemPosition.position,
-        durationSeconds: itemPosition.duration,
-        lastFileId: exitState.lastFileId,
+        positionSeconds: exitState.positionSeconds,
+        durationSeconds: exitState.durationSeconds,
+        // Persist the viewer's chosen row, not the server's substitution: the
+        // next mount must not present the substituted file as if they picked it.
+        lastFileId: exitState.selectedFileId ?? exitState.lastFileId,
         lastResolution: exitState.lastResolution,
         lastHDR: exitState.lastHDR,
         lastCodecVideo: exitState.lastCodecVideo,
         lastEditionKey: exitState.lastEditionKey,
       });
     },
-    [activeItem, activeRequest, queryClient],
+    [activeItem, activeRequest, queryClient, rememberRequestedVersion],
   );
 
   const handleExit = useCallback(
@@ -976,7 +1033,6 @@ function WatchPlaybackHostContent() {
         return;
       }
 
-      if (trigger === "automatic") recordAutoAdvance();
       controller.startPlayback(
         {
           contentId: nextContentId,
@@ -1027,10 +1083,10 @@ function WatchPlaybackHostContent() {
   // Find the next episode from the populated list.
   const nextEpisodeRef = useMemo<EpisodeRef | null>(() => {
     if (!activeItem || !episodeSeriesId || !seriesEpisodes.length) return null;
-    const idx = indexOfEpisodeRow(
-      seriesEpisodes,
-      activeItem.season_number ?? 0,
-      activeItem.episode_number ?? 0,
+    const idx = seriesEpisodes.findIndex(
+      (ep) =>
+        ep.seasonNumber === (activeItem.season_number ?? 0) &&
+        ep.episodeNumber === (activeItem.episode_number ?? 0),
     );
     if (idx < 0 || idx >= seriesEpisodes.length - 1) return null;
     return seriesEpisodes[idx + 1] ?? null;
@@ -1053,9 +1109,9 @@ function WatchPlaybackHostContent() {
   const choiceKnown =
     capabilitiesKnown &&
     (!supportsNextUpEnabled ||
-      effectivePlaybackSettings?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
+      playbackSettings.data?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
   const nextUp = resolveNextUp({
-    settings: choiceKnown ? effectivePlaybackSettings : undefined,
+    settings: choiceKnown ? playbackSettings.data : undefined,
     readFailed:
       playbackSettings.isError ||
       playbackSettings.isPaused ||
@@ -1084,15 +1140,14 @@ function WatchPlaybackHostContent() {
   // on the detail page.
   const hasPostRollRef = useRef(false);
   const shuffledRef = useRef(false);
-  // An item with a later part plays that part when this one ends, so its
-  // post-roll waits for the last part rather than offering to skip the rest.
-  const activeItemRef = useRef(activeItem);
-  const requestFileIdRef = useRef(activeRequest?.fileId);
+  // A shuffled item with a later part plays that part before the shuffle
+  // moves on, so its post-roll waits for the last part.
+  const awaitsLaterPartRef = useRef(false);
   useEffect(() => {
     hasPostRollRef.current = Boolean(episodeSeriesId || shuffleId);
     shuffledRef.current = Boolean(shuffleId);
-    activeItemRef.current = activeItem;
-    requestFileIdRef.current = activeRequest?.fileId;
+    awaitsLaterPartRef.current =
+      Boolean(shuffleId) && hasLaterPart(activeItem ?? undefined, activeRequest?.fileId);
   }, [activeItem, activeRequest?.fileId, episodeSeriesId, shuffleId]);
 
   // Reset post-roll tracking when the playback session changes.
@@ -1120,6 +1175,12 @@ function WatchPlaybackHostContent() {
   const handleEnded = useCallback(
     (exitState?: PlaybackExitState) => {
       if (!requestKeyValue) return;
+      // Record the requested row before any completion branch. Post-roll, a
+      // room exit, and automatic continuation do not all pass through the
+      // ordinary exit path, but a version switched during playback must survive
+      // the episode finishing. Progress persistence stays separate: some of
+      // these paths deliberately leave the completed position to history.
+      rememberRequestedVersion(exitState);
       if (activeRequest?.roomId && activeRequest.roomToken) {
         stopPlayback();
         const roomReturn = buildRoomReturnNavigation(activeRequest);
@@ -1187,6 +1248,9 @@ function WatchPlaybackHostContent() {
       // from a direct link.
       if (!episodeSeriesId && !activeRequest?.shuffleId) {
         if (activeRequest) {
+          // A finished watch still records the row the viewer requested, so a
+          // substitution does not become the selected version on the page.
+          applyExitStateToCache(exitState);
           stopPlayback();
           const ownerId = isExtra ? activeItem?.series_id : undefined;
           navigate(
@@ -1201,8 +1265,7 @@ function WatchPlaybackHostContent() {
         }
         return;
       }
-      // Enter post-roll on ended: with Show Next Up set to "At end", or when
-      // the early window was missed (a seek past it, a short file).
+      // Fallback: enter post-roll on ended if the early window was missed.
       // Applies whether or not a next episode exists; the screen renders an
       // end-of-series state when nextEpisodeRef is null.
       postRollEnteredRef.current = true;
@@ -1216,6 +1279,7 @@ function WatchPlaybackHostContent() {
       episodeSeriesId,
       isExtra,
       applyExitStateToCache,
+      rememberRequestedVersion,
       stopPlayback,
       navigate,
       controller,
@@ -1239,7 +1303,7 @@ function WatchPlaybackHostContent() {
   );
   const inRoom = Boolean(activeRequest?.roomId && activeRequest.roomToken);
   const handlePlaybackStateChange = useCallback(
-    (snapshot: PlayerPlaybackStateChange) => {
+    (snapshot: WatchPlaybackSnapshot) => {
       if (!requestKeyValue) return;
       updatePlaybackSnapshot(requestKeyValue, snapshot);
       if (snapshot.ended === false) pendingEndRef.current = null;
@@ -1252,7 +1316,8 @@ function WatchPlaybackHostContent() {
       }
 
       // Enter post-roll early when the episode reaches the viewer's Show Next
-      // Up window before the end of the file.
+      // Up window before the end of the file. "At end" and Off never open it
+      // early, and a later part of the same item keeps its own post-roll.
       // Fires regardless of whether a next episode exists so the end-of-
       // series case still gets a graceful overlay instead of an HLS tail loop.
       // A Watch Together room decides what follows for everyone: it returns to
@@ -1263,17 +1328,12 @@ function WatchPlaybackHostContent() {
         !postRollEnteredRef.current &&
         !inRoom &&
         hasPostRollRef.current &&
+        !awaitsLaterPartRef.current &&
         modeRef.current === "foreground" &&
         isInNextUpPromptWindow(
           snapshot.currentTime,
           snapshot.duration,
           nextUpPromptSecondsRef.current,
-        ) &&
-        // The player's file decides, since without one on the request the
-        // item may hold both single- and multi-part versions.
-        !hasLaterPart(
-          activeItemRef.current ?? undefined,
-          snapshot.fileId ?? requestFileIdRef.current,
         )
       ) {
         postRollEnteredRef.current = true;
@@ -1342,13 +1402,26 @@ function WatchPlaybackHostContent() {
 
     // The detail read failed for this request and is not being retried, so
     // waiting on it would hold the preparing screen forever. The query is
-    // keyed by the title, file, and library, so an error from an earlier
-    // title cannot land here; a refetch of the same title waits for its answer.
+    // keyed by the title and library, so an error from an earlier title cannot
+    // land here; a refetch of the same title waits for its answer.
     if (error && !isFetchingItem) {
       return <PlaybackUnavailableScreen error={error} onBack={() => navigate(-1)} />;
     }
 
-    return <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />;
+    // The read is still in flight past the gate's deadline. Hand the viewer the
+    // unavailable screen and a retry instead of a spinner that no answer will
+    // ever end.
+    if (preparingExpired) {
+      return (
+        <PlaybackUnavailableScreen
+          error={new Error(t("web.player.watch.startFailed"))}
+          onBack={() => navigate(-1)}
+          onRetry={handlePreparingRetry}
+        />
+      );
+    }
+
+    return <PlaybackPreparingScreen onDeadline={handlePreparingDeadline} />;
   }
 
   // The player has its title's detail from here on, and `error` may still be
@@ -1359,17 +1432,52 @@ function WatchPlaybackHostContent() {
 
   const { qualityPreference: canonicalQuality, maxBitrateKbps } = playbackQualitySettings(
     effectivePlaybackSettings,
-    networkTier,
+    onMeteredConnection() ? "metered" : "unmetered",
   );
+  // Stamp the server's liveness verdict on the rows before they become player
+  // props (memoized above so the identity only moves with the rows or the
+  // verdicts). The player's version menu reads a row's health from
+  // `available`; the watch detail does not carry it, so without this the menu
+  // shows no health. Versions is absent until the detail read resolves (the
+  // room-exit tests render without one), so fall back to an empty list rather
+  // than mapping over undefined.
+  const itemForPlayer: WatchDetail = {
+    ...activeItem,
+    versions: stampedVersions,
+  };
+  // The viewer's own pick for this title, from the device store. Progress
+  // persistence and history record the row that served the bytes, so the stored
+  // request is the only durable record of their choice. Read inline rather than
+  // memoized: this render path is not the time-tick lane, and the read must not
+  // add a hook after this component's conditional returns.
+  const requestedVersion = activeRequest
+    ? readRequestedVersion(activeRequest.contentId, currentProfile?.id ?? null)
+    : null;
+  const requestedFileId = requestedVersion?.fileId ?? null;
+  // The URL names no row, the viewer picked one on this device, and the
+  // catalog no longer carries it. `selectFileId` would fall through to the
+  // plan's default, so return to the item page's pick-again state instead.
+  // A Watch Together room or an explicit `fileId` owns its selection.
+  const requestedVersionMissing =
+    activeRequest.fileId == null &&
+    activeRequest.roomId == null &&
+    requestedFileId != null &&
+    (activeItem.versions?.length ?? 0) > 0 &&
+    !activeItem.versions.some((version) => version.file_id === requestedFileId);
+  if (requestedVersionMissing) {
+    return <RequestedVersionMissingRedirect href={buildWatchItemHref(activeRequest)} />;
+  }
   const watchPageProps = buildWatchPageProps({
     request: activeRequest,
-    item: activeItem,
+    item: itemForPlayer,
     currentProfile,
     seriesEpisodes,
-    // The session reads a legacy "original" as "auto". Undefined until the
-    // read resolves, which leaves the profile-column fallback in place rather
-    // than blocking playback on a settings fetch.
+    // The session keeps "original" as its own source-preserving choice.
+    // Undefined until the read resolves, which leaves the profile-column
+    // fallback in place rather than blocking playback on a settings fetch.
     qualityPreference: canonicalQuality,
+    requestedFileId,
+    requestedVersionExplicit: requestedVersion?.explicit === true,
   });
   // The resolved answer already folds in the profile layer, so the props built
   // from the profile record are only the pre-resolution fallback.
@@ -1416,6 +1524,10 @@ function WatchPlaybackHostContent() {
     SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP,
     watchPageProps.autoSkipRecap,
   );
+  const autoPlayNextPreview = resolvedBool(
+    SETTING_KEYS.PLAYBACK_AUTO_PLAY_NEXT_PREVIEW,
+    watchPageProps.autoPlayNextPreview,
+  );
   // Opt-in, and both default off: an untouched profile's prompt is unchanged.
   // A server that cannot answer either key leaves them false, which is the same
   // shape it would show if the viewer had turned them off.
@@ -1428,50 +1540,32 @@ function WatchPlaybackHostContent() {
   return (
     <PlaybackConfigProvider onSessionStopped={handleSessionStopped}>
       {(isForeground || isPostRoll) && <WatchPlaybackTitle title={activeItem.title} />}
-      <Suspense
-        fallback={
-          isForeground || isPostRoll ? (
-            <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />
-          ) : null
-        }
-      >
-        <WatchIssueReport
-          kind={watchPageProps.reportKind}
-          contentId={watchPageProps.contentId}
-          title={watchPageProps.title}
-          seriesContext={watchPageProps.seriesContext}
-        >
-          <WatchPage
-            {...watchPageProps}
-            maxBitrateKbps={maxBitrateKbps ?? null}
-            networkTier={networkTier}
-            introSkipMode={introSkipMode}
-            showMarkerConfidence={showMarkerConfidence}
-            showMarkerSource={showMarkerSource}
-            bufferingMode={bufferingMode}
-            autoSkipRecap={autoSkipRecap}
-            canEditMarkers={canEditMarkers}
-            playbackRequestKey={requestKeyValue}
-            returnTarget={
-              watchPageProps.returnTarget === droppedReturn
-                ? undefined
-                : watchPageProps.returnTarget
-            }
-            onDropReturnTarget={() => setDroppedReturn(activeRequest.returnTarget)}
-            onStartPlayback={handleStartFromPlayer}
-            onNavigateEpisode={handleNavigateEpisode}
-            onEnded={handleEnded}
-            onExit={handleExit}
-            onMinimize={handleMinimize}
-            displayMode={playerDisplayMode}
-            autoEnterPictureInPicture={state.autoEnterPictureInPicture}
-            onPictureInPictureChange={handlePictureInPictureChange}
-            onPlaybackStateChange={handlePlaybackStateChange}
-            onPlaybackTransportReady={handlePlaybackTransportReady}
-            seekIntervals={{ back: seekPreferences.skipBack, forward: seekPreferences.skipForward }}
-            onReturnFromPostRoll={isPostRoll ? handleReturnFromPostRoll : undefined}
-          />
-        </WatchIssueReport>
+      <Suspense fallback={isForeground || isPostRoll ? <PlaybackPreparingScreen /> : null}>
+        <WatchPage
+          {...watchPageProps}
+          versionLiveness={versionLiveness}
+          maxBitrateKbps={maxBitrateKbps ?? null}
+          introSkipMode={introSkipMode}
+          showMarkerConfidence={showMarkerConfidence}
+          showMarkerSource={showMarkerSource}
+          bufferingMode={bufferingMode}
+          autoSkipRecap={autoSkipRecap}
+          autoPlayNextPreview={autoPlayNextPreview}
+          canEditMarkers={canEditMarkers}
+          playbackRequestKey={requestKeyValue}
+          onNavigateEpisode={handleNavigateEpisode}
+          onEnded={handleEnded}
+          onRequestedVersionChange={handleRequestedVersionChange}
+          onExit={handleExit}
+          onMinimize={handleMinimize}
+          displayMode={playerDisplayMode}
+          autoEnterPictureInPicture={state.autoEnterPictureInPicture}
+          onPictureInPictureChange={handlePictureInPictureChange}
+          onPlaybackStateChange={handlePlaybackStateChange}
+          onPlaybackTransportReady={handlePlaybackTransportReady}
+          seekIntervals={{ back: seekPreferences.skipBack, forward: seekPreferences.skipForward }}
+          onReturnFromPostRoll={isPostRoll ? handleReturnFromPostRoll : undefined}
+        />
       </Suspense>
       {isPostRoll && nextUp.atEnd === "post-roll" && (
         <LocalErrorBoundary onError={handlePostRollUnavailable}>
@@ -1490,7 +1584,6 @@ function WatchPlaybackHostContent() {
               <PlayingNextScreen
                 seriesId={activeItem.series_id}
                 seriesTitle={activeItem.series_title}
-                episodeLabels={activeItem.episode_labels}
                 nextEpisode={nextEpisodeRef ?? undefined}
                 continueWatchingItems={continueWatchingItems}
                 videoEnded={postRollVideoEnded}
@@ -1512,7 +1605,7 @@ function WatchPlaybackHostContent() {
 
 export function WatchPlaybackBar() {
   const t = useT();
-  const barRef = useRootHeightProperty("--watch-bar-height", { includeBottomInset: true });
+  const barRef = usePlaybackBarHeight("watch");
   const controller = useContext(WatchPlaybackControllerContext);
   if (!controller) {
     throw new Error("Watch playback bar is unavailable outside WatchPlaybackProvider");
@@ -1522,6 +1615,7 @@ export function WatchPlaybackBar() {
   const request = state.request;
   const snapshot = useWatchPlaybackSnapshot(isBackgroundBarVisible ? request : null);
   const transport = state.transport;
+  const audio = transport?.audio;
   const { user } = useAuth();
   const seekPreferences = useSeekPreferences("video", { enabled: user !== null });
   const { data: item } = useWatchDetail(request?.contentId, request?.fileId, request?.libraryId);
@@ -1535,16 +1629,10 @@ export function WatchPlaybackBar() {
   const subtitle = buildPlaybackSubtitle(t, request, item);
   const displayedTime = scrubValue ?? snapshot?.currentTime ?? 0;
 
-  // Starts where the shell's sidebar ends (`--app-sidebar-offset` is 0 where
-  // none shows), so the bar centres on the content column, like the page's own
-  // floating bars, instead of covering the foot of the sidebar. The offset
-  // snaps when the sidebar collapses or expands; `follows-sidebar-collapse`
-  // (app.css) moves the bar with the sidebar's animation instead. Its centre
-  // moves half the sidebar's travel, hence the 98px.
   return (
     <div
       ref={barRef}
-      className="follows-sidebar-collapse pointer-events-none fixed start-[calc(var(--app-sidebar-offset,0px)+0.75rem)] end-3 bottom-3 z-40 flex justify-center [--sidebar-follow-shift:98px]"
+      className="pointer-events-none fixed inset-x-3 bottom-3 z-40 flex justify-center"
     >
       <div className="glass-dark border-border/70 pointer-events-auto w-full max-w-4xl rounded-2xl border px-4 py-3 shadow-[0_24px_80px_-32px_rgba(0,0,0,0.7)] backdrop-blur-xl">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -1555,9 +1643,7 @@ export function WatchPlaybackBar() {
                 <Play className="ml-0.5 h-4 w-4 fill-current" />
               </div>
               <div className="min-w-0">
-                <div dir="auto" className="bidi-text truncate text-sm font-semibold text-white">
-                  {title}
-                </div>
+                <div className="truncate text-sm font-semibold text-white">{title}</div>
                 <div className="text-xs text-white/60">
                   {subtitle ??
                     (snapshot
@@ -1566,7 +1652,7 @@ export function WatchPlaybackBar() {
                 </div>
               </div>
               {state.pictureInPictureActive && (
-                <div className="hidden shrink-0 items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[0.6875rem] font-medium text-white/75 sm:flex">
+                <div className="hidden shrink-0 items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[11px] font-medium text-white/75 sm:flex">
                   <PictureInPicture2 className="h-3.5 w-3.5" />
                   {t("web.player.bar.pip")}
                 </div>
@@ -1605,7 +1691,7 @@ export function WatchPlaybackBar() {
                   transport?.seekTo(nextValue);
                 }}
               />
-              <div className="flex items-center justify-between text-[0.6875rem] text-white/55 tabular-nums">
+              <div className="flex items-center justify-between text-[11px] text-white/55 tabular-nums">
                 <span>{formatTime(displayedTime)}</span>
                 <span>{formatTime(snapshot ? snapshot.duration : 0)}</span>
               </div>
@@ -1620,7 +1706,6 @@ export function WatchPlaybackBar() {
               onClick={() => transport?.skipBack()}
               disabled={!transport}
               title={t("web.player.bar.skipBackTitle", { count: seekPreferences.skipBack })}
-              aria-label={t("web.player.bar.skipBackTitle", { count: seekPreferences.skipBack })}
             >
               <SkipBack className="h-4 w-4" />
             </Button>
@@ -1643,12 +1728,26 @@ export function WatchPlaybackBar() {
               onClick={() => transport?.skipForward()}
               disabled={!transport}
               title={t("web.player.bar.skipForwardTitle", { count: seekPreferences.skipForward })}
-              aria-label={t("web.player.bar.skipForwardTitle", {
-                count: seekPreferences.skipForward,
-              })}
             >
               <SkipForward className="h-4 w-4" />
             </Button>
+            {audio && (
+              // The audio selector the player's own bar shows, offered while
+              // the player is minimised. It picks on the live session at the
+              // position this bar shows and never starts a new playback, so a
+              // language change here cannot jump the playhead to the stored
+              // resume position.
+              <AudioTrackMenu
+                tracks={audio.tracks}
+                activeIndex={audio.activeIndex}
+                onSelect={(index) => audio.select(index, displayedTime)}
+                currentPosition={displayedTime}
+                provisional={audio.provisional}
+                pending={audio.pending}
+                failed={audio.failed}
+                onRetryDiscovery={audio.retry}
+              />
+            )}
             <Button
               variant="glass"
               className="h-10 rounded-full px-4"
@@ -1664,7 +1763,6 @@ export function WatchPlaybackBar() {
               className="h-10 w-10 rounded-full"
               onClick={stopPlayback}
               title={t("web.player.bar.stopTitle")}
-              aria-label={t("web.player.bar.stopTitle")}
             >
               <X className="h-4 w-4" />
             </Button>
@@ -1679,5 +1777,3 @@ function WatchPlaybackTitle({ title }: { title: string }) {
   useDocumentTitle(title);
   return null;
 }
-
-export const PREPARING_DEADLINE_MS = 20_000;

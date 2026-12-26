@@ -24,13 +24,6 @@ import {
 } from "@/hooks/queries/admin/users";
 import type { AdminDeviceSummary } from "@/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { useMemo, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
-import { Search, X } from "lucide-react";
-import { useAdminUserDevices } from "@/hooks/queries/admin/userActivity";
-import { useAdminDeviceAccounts } from "@/hooks/queries/admin/deviceAccounts";
-import { useAdminDevices } from "@/hooks/queries/admin/users";
-import { LoadMoreOnScroll } from "@/components/LoadMoreOnScroll";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -252,29 +245,6 @@ function deviceKeyHints(device: AdminDeviceSummary): string {
 // ─────────────────────────────────────────────────────────────────────
 // page
 // ─────────────────────────────────────────────────────────────────────
-import { classifyPlatform, type PlatformKind } from "@/components/admin/deviceOverrides";
-import { SEARCH_SHORTCUT_LABEL } from "@/lib/keyboardShortcut";
-import { formatAppVersion } from "@/lib/appVersion";
-import { useT } from "@/i18n";
-import { DeviceScopeControl, FilterRail, FleetPulse } from "./adminDevices/DeviceFilters";
-import { AccountDeviceGroup, DeviceGroup } from "./adminDevices/DeviceGroup";
-import { DeviceDetailPanel } from "./adminDevices/DeviceDetailPanel";
-import {
-  accountDevices,
-  ageInDays,
-  bucketOverrideCount,
-  bucketRecency,
-  buildGroups,
-  detectAnomalies,
-  deviceKey,
-  fleetStats,
-  fleetStatsOfSummary,
-  isHdrHint,
-  type GroupBy,
-  type OverrideRange,
-  type RecencyBucket,
-  type SavedView,
-} from "./adminDevices/fleet";
 
 export default function AdminDevices() {
   const { userId: userIdParam, deviceId: deviceIdParam } = useParams<{

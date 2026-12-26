@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ArrowLeft, ArrowRight, Check, Heart, Loader2, Lock, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
@@ -11,11 +20,7 @@ import RefreshFailedNotice from "@/components/RefreshFailedNotice";
 import { numberText, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import {
-  captureProfileRequestContext,
-  isCapturedProfileAuthorityActive,
-  type ProfileRequestContextSnapshot,
-} from "@/api/client";
+import { captureProfileRequestContext, type ProfileRequestContextSnapshot } from "@/api/client";
 import type { SectionItem } from "@/api/types";
 import { readableErrorText } from "@/api/v2/request";
 import {
@@ -38,11 +43,20 @@ import {
 
 const MIN_PICKS = 3;
 
+function subscribeToProfileChanges(notify: () => void) {
+  window.addEventListener("storage", notify);
+  return () => window.removeEventListener("storage", notify);
+}
+
+function activePickerKey() {
+  return JSON.stringify(tasteSeedItemsKey(captureProfileRequestContext()));
+}
+
 export default function TasteSeed() {
   // A different profile may already have cached cards, so the query need
   // never become empty. Give each profile its own draft and pending reads.
-  const profile = captureProfileRequestContext();
-  return <TasteSeedDraft key={JSON.stringify(tasteSeedItemsKey(profile))} profile={profile} />;
+  const scope = useSyncExternalStore(subscribeToProfileChanges, activePickerKey);
+  return <TasteSeedDraft key={scope} profile={captureProfileRequestContext()} />;
 }
 
 function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | null }) {
@@ -283,7 +297,9 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
   );
 
   // The tour saves completion for this profile before opening the picker.
-  const handleSkip = () => navigate(exitPath, { replace: true });
+  const handleSkip = useCallback(() => {
+    navigate(exitPath, { replace: true });
+  }, [exitPath, navigate]);
 
   const handleSubmit = useCallback(async () => {
     if (selected.size < MIN_PICKS) {
@@ -307,7 +323,6 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
     try {
       setDraftCleared(false);
       const result = await submit.mutateAsync({ add, remove });
-      if (!profile || !isCapturedProfileAuthorityActive(profile)) return;
       if (result.added > 0 || result.removed === 0) {
         toast.success(t("web.home.tasteSeed.added", { count: result.added }));
       }
@@ -325,7 +340,7 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
         toast.error(readableErrorText(err, t("web.home.tasteSeed.saveFailed")));
       }
     }
-  }, [selected, browsed, userToggles, submit, navigate, donePath, profile, t, lockChoices]);
+  }, [selected, browsed, userToggles, submit, navigate, donePath, t, lockChoices]);
 
   const status = !selected.size
     ? t("web.home.tasteSeed.prompt", { count: MIN_PICKS })
@@ -357,10 +372,7 @@ function TasteSeedDraft({ profile }: { profile: ProfileRequestContextSnapshot | 
   );
 
   return (
-    <div
-      data-nav-scope
-      className="flex h-[calc(100dvh-var(--impersonation-banner-height))] flex-col"
-    >
+    <div className="flex h-[calc(100dvh-var(--impersonation-banner-height))] flex-col">
       <header className="border-border shrink-0 border-b">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-3 px-4 py-4 sm:px-6 md:gap-x-6 md:py-5">
           <div className="min-w-0 basis-full md:flex-1">

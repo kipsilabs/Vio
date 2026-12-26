@@ -338,7 +338,6 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
           >
             {methodMeta.label}
           </span>
-          <MethodPill method={method} />
           <JellyfinSessionPill session={session} />
           <TvOriginPill origin={session.origin} />
           {/* Ahead of the client, so a narrow card's one line keeps it; the
@@ -353,7 +352,6 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
                 {clientLabel}
               </span>
             </span>
-            <ClientPill title={session.client_user_agent || clientLabel} label={clientLabel} />
           ) : null}
           <PlaybackRouteBadges session={session} showNetwork={!isSiloDirectSession(session)} />
           {(session.profile_name || session.profile_id) && (
@@ -375,11 +373,6 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
           </span>
           <span className="text-muted-foreground ms-auto shrink-0 text-[10px] whitespace-nowrap">
             <span className="tabular-nums">{position}</span>
-          <StreamUser id={session.user_id} name={username} />
-          <span className="text-muted-foreground ms-auto shrink-0 text-[0.625rem] whitespace-nowrap">
-            <span className="tabular-nums">
-              <LivePosition session={session} />
-            </span>
             {/* eslint-disable-next-line formatjs/no-literal-string-in-jsx -- punctuation separating two already-formatted times */}
             <span> · {elapsed}</span>
           </span>

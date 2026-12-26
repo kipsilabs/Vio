@@ -1,12 +1,13 @@
 import { useThemeMusic } from "./useThemeMusic";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router";
-import { useCatalogItemDetail, useCatalogSeriesSeasons } from "@/hooks/queries/catalogRead";
+import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useAvailableUserLibraries, useUserLibraries } from "@/hooks/queries/libraries";
 import type { ItemDetail } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { Button } from "@/components/ui/button";
+import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 import { loadErrorDescription } from "@/components/loadErrorDescription";
 import PageBack from "@/components/PageBack";
 import PageUnavailable from "@/components/PageUnavailable";
@@ -18,6 +19,7 @@ import {
   useSidebarItemEnteredFromHome,
 } from "@/components/sidebarItemNavigationContext";
 import { parseOptionalLibraryId } from "@/components/sidebarItemNavigation";
+import type { SeriesNavigationState } from "./itemDetailLayout";
 import { useShowAdvisoryAge } from "@/hooks/useShowAdvisoryAge";
 import { markItemDetailShown } from "@/lib/itemNavigationTiming";
 import { useShowTitleArt } from "@/hooks/useTitleArt";
@@ -148,33 +150,40 @@ export default function ItemDetail() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const libraryId = parseOptionalLibraryId(searchParams.get("libraryId"));
-  const { state } = useLocation();
-  // A pill keeps its real season URL. While the series is open, resolve that
-  // URL from its scoped list so the existing series query stays mounted.
-  // Direct links and reloads without the list still resolve through the catalog.
-  const seriesId = typeof state?.seasonSeriesId === "string" ? state.seasonSeriesId : undefined;
-  const { data: knownSeasons } = useCatalogSeriesSeasons(seriesId, libraryId, { enabled: false });
-  const pickedSeason = knownSeasons?.seasons.find((season) => season.content_id === id);
+  // A link inside one series names that series, so the page can keep the
+  // artwork it already shows while the selected episode or season loads.
+  const navigationState = useLocation().state as SeriesNavigationState | null;
+  const episodeSeriesId = navigationState?.episodeSeriesId;
+  // The version the viewer explicitly picked on this page (or their remembered
+  // pick on another visit). The leaf content components report it up; it is
+  // sent with the detail read so the server applies the same selection and
+  // schedules that row's inventory probe on pick rather than on player open.
+  const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
+  // Navigating to another item reuses this component; the previous item's file
+  // id must not narrow the new item's read.
+  const [selectionContentID, setSelectionContentID] = useState(id);
+  if (selectionContentID !== id) {
+    setSelectionContentID(id);
+    setSelectedFileId(null);
+  }
   const {
     data: cachedItem,
-    isPlaceholderData: switchingEpisode,
+    isPlaceholderData: switchingSelection,
     isLoading: loading,
     isFetching,
     error: itemError,
     refetch,
-  } = useCatalogItemDetail(pickedSeason ? seriesId : id, libraryId, state?.episodeSeriesId);
+  } = useCatalogItemDetail(id, libraryId, selectedFileId ?? undefined, episodeSeriesId);
   const itemNotFound = isNotFoundProblem(itemError);
   // A 404 outranks cached detail. A refetch that finds the item gone, or out
   // of the viewer's reach, leaves the old item in the cache, and that page
   // must not stay up.
   const item = itemNotFound ? undefined : cachedItem;
-  // A season or episode URL is a selection within the same series screen.
-  // Resolve through the catalog so old bookmarks work without router state.
-  const child = item?.type === "episode" || item?.type === "season" ? item : undefined;
-  const parentId = child?.series_id && child.series_id !== id ? child.series_id : undefined;
-  const parent = useCatalogItemDetail(parentId, libraryId);
-  const series =
-    item?.type === "series" ? item : parentId && !parent.isError ? parent.data : undefined;
+  // The previous selection is still on screen under the URL's new id. It stays
+  // mounted and busy until the read lands, so no skeleton and no placeholder
+  // artwork ever replaces it. A placeholder for the same item is a version
+  // refetch: the page keeps working while the new variant lands.
+  const switchingItem = switchingSelection && item !== undefined && item.content_id !== id;
   const itemDetailsReady = useSidebarItemDetailsReady();
   // Resolved once here rather than in each content component: the badge is a
   // display choice, and a leaf component should not have to fetch to render.
@@ -220,23 +229,10 @@ export default function ItemDetail() {
     }
   }, [itemError, t]);
 
-  const loadingFallback = loadingBookKind ? (
-    <div
-      data-testid={enteredItemFromHome ? "home-item-transition-shell" : undefined}
-      className={enteredItemFromHome ? "bg-background relative min-h-screen" : "relative"}
-      aria-busy="true"
-    >
-      <span className="sr-only">{t("web.detail.page.loadingDetails")}</span>
-      <PageBack />
-      <Suspense fallback={<ItemDetailSkeleton />}>
-        <AudiobookDetailSkeleton solid={enteredItemFromHome} kind={loadingBookKind} />
-      </Suspense>
-    </div>
-  ) : enteredItemFromHome ? (
-    <HomeItemTransitionShell key={id} item={item} />
-  ) : (
-    <ItemDetailSkeleton />
-  );
+  const detailShown = !loading && itemDetailsReady && item !== undefined && !switchingItem;
+  useEffect(() => {
+    if (detailShown && id) markItemDetailShown(id);
+  }, [detailShown, id]);
 
   if (loading || parent.isLoading || !itemDetailsReady) {
     return loadingFallback;
@@ -258,113 +254,109 @@ export default function ItemDetail() {
     return <ItemUnavailable key={`${id}:${libraryId ?? ""}`} libraryId={libraryId} />;
   }
 
-  let content;
-  switch (item.type) {
-    case "movie":
-      content = (
-        <MovieContent
-          item={item as ItemDetail & { type: "movie" }}
-          libraryId={libraryId}
-          showAdvisoryAge={showAdvisoryAge}
-        />
-      );
-      break;
-    case "series":
-    case "season":
-    case "episode":
-      if (parent.isError && !isNotFoundProblem(parent.error)) {
+  // The page the URL now names is still loading, so the previous one stays
+  // mounted underneath. Only an episode target inside the shown page gets the
+  // pending highlight; every other target id matches no card.
+  const pendingEpisodeId = switchingItem ? id : undefined;
+  const renderContent = () => {
+    switch (item.type) {
+      case "movie":
         return (
-          <PageUnavailable
-            title={t("web.detail.page.itemLoadFailed")}
-            description={loadErrorDescription(parent.error, t("web.detail.page.loadFailedBody"))}
-            onRetry={() => void parent.refetch()}
-            retrying={parent.isFetching}
+          <MovieContent
+            item={item as ItemDetail & { type: "movie" }}
+            libraryId={libraryId}
+            showAdvisoryAge={showAdvisoryAge}
+            onStaleVersion={() => void refetch()}
+            onSelectedFileIdChange={setSelectedFileId}
           />
         );
-      }
-      if (series?.type !== "series" || isNotFoundProblem(parent.error)) {
-        return <ItemUnavailable key={`${id}:${libraryId ?? ""}`} libraryId={libraryId} />;
-      }
-      content = (
-        <SeriesContent
-          key={`${series.content_id}:${libraryId ?? ""}`}
-          item={series}
-          pendingEpisodeId={switchingEpisode ? id : undefined}
-          selection={
-            switchingEpisode && !child && typeof state?.episodeSeasonNumber === "number"
-              ? { type: "season", season_number: state.episodeSeasonNumber }
-              : pickedSeason
-                ? { type: "season", season_number: pickedSeason.season_number }
-                : child
-          }
-          libraryId={libraryId}
-          showAdvisoryAge={showAdvisoryAge}
-        />
-      );
-      break;
-    case "audiobook":
-      content = (
-        <AudiobookContent item={item as ItemDetail & { type: "audiobook" }} libraryId={libraryId} />
-      );
-      break;
-    case "ebook":
-      content = (
-        <EbookContent
-          item={item as ItemDetail & { type: "ebook" }}
-          libraryId={libraryId}
-          showAdvisoryAge={showAdvisoryAge}
-        />
-      );
-      break;
-    case "manga":
-      content = (
-        <MangaContent
-          item={item as ItemDetail & { type: "manga" }}
-          libraryId={libraryId}
-          showAdvisoryAge={showAdvisoryAge}
-        />
-      );
-      break;
-    case "podcast":
-      // Podcasts are listed in libraries, but no web page shows one yet.
-      content = (
-        <PageUnavailable
-          title={t("web.detail.page.podcastUnsupportedTitle")}
-          description={t("web.detail.page.podcastUnsupportedBody", { title: item.title })}
-        >
-          {libraryId !== undefined && (
-            <Button asChild variant="outline">
-              <ViewTransitionLink to={`/library/${libraryId}`}>
-                {t("web.detail.page.browseLibrary")}
-              </ViewTransitionLink>
-            </Button>
-          )}
-        </PageUnavailable>
-      );
-      break;
-    default:
-      content = (
-        <div className="page-shell text-muted-foreground py-8">
-          {t("web.detail.page.unsupportedType", { type: item.type })}
-        </div>
-      );
-  }
+      case "series":
+        return (
+          <SeriesContent
+            item={item as ItemDetail & { type: "series" }}
+            pendingEpisodeId={pendingEpisodeId}
+            libraryId={libraryId}
+            showAdvisoryAge={showAdvisoryAge}
+          />
+        );
+      case "season":
+        return (
+          <SeasonContent
+            item={item as ItemDetail & { type: "season" }}
+            pendingEpisodeId={pendingEpisodeId}
+            libraryId={libraryId}
+          />
+        );
+      case "episode":
+        return (
+          <EpisodeContent
+            item={item as ItemDetail & { type: "episode" }}
+            pendingEpisodeId={pendingEpisodeId}
+            libraryId={libraryId}
+            onStaleVersion={() => void refetch()}
+            onSelectedFileIdChange={setSelectedFileId}
+          />
+        );
+      case "audiobook":
+        return (
+          <AudiobookContent
+            item={item as ItemDetail & { type: "audiobook" }}
+            libraryId={libraryId}
+          />
+        );
+      case "ebook":
+        return (
+          <EbookContent
+            item={item as ItemDetail & { type: "ebook" }}
+            libraryId={libraryId}
+            showAdvisoryAge={showAdvisoryAge}
+          />
+        );
+      case "manga":
+        return (
+          <MangaContent
+            item={item as ItemDetail & { type: "manga" }}
+            libraryId={libraryId}
+            showAdvisoryAge={showAdvisoryAge}
+          />
+        );
+      case "podcast":
+        // Podcasts are listed in libraries, but no web page shows one yet.
+        return (
+          <PageUnavailable
+            title={t("web.detail.page.podcastUnsupportedTitle")}
+            description={t("web.detail.page.podcastUnsupportedBody", { title: item.title })}
+          >
+            {libraryId !== undefined && (
+              <Button asChild variant="outline">
+                <ViewTransitionLink to={`/library/${libraryId}`}>
+                  {t("web.detail.page.browseLibrary")}
+                </ViewTransitionLink>
+              </Button>
+            )}
+          </PageUnavailable>
+        );
+      default:
+        return (
+          <div className="page-shell text-muted-foreground py-8">
+            {t("web.detail.page.unsupportedType", { type: item.type })}
+          </div>
+        );
+    }
+  };
 
   return (
-    <Suspense fallback={loadingFallback}>
-      {content}
-      {id && !switchingEpisode && <DetailShown id={id} />}
-    </Suspense>
+    <>
+      <DialogPortalsSuspended.Provider value={switchingItem ? true : null}>
+        {/* The pending page cannot be operated (or open its portals), but it
+            stays on screen so its artwork never gives way to a skeleton. */}
+        <div inert={switchingItem || undefined} aria-busy={switchingItem || undefined}>
+          {renderContent()}
+        </div>
+      </DialogPortalsSuspended.Provider>
+      <span className="sr-only" role="status">
+        {switchingItem ? t("web.detail.page.loadingDetails") : null}
+      </span>
+    </>
   );
-}
-
-/**
- * Ends the item navigation's timing. It commits with the content beside it, so
- * the measure includes the content chunk's download on a first visit.
- */
-function DetailShown({ id }: { id: string }) {
-  useEffect(() => {
-    markItemDetailShown(id);
-  }, [id]);
-  return null;
 }

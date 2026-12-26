@@ -3007,49 +3007,6 @@ html[data-navigation-direction]::view-transition-new(main-content) {
     }
   }
 
-  /* Pages scroll the document, so moving between a short page and a long one
-     added or dropped the scrollbar and shifted the whole layout sideways.
-     Reserve its space while either shell is mounted. The full-screen players
-     cover the page, so they get the whole window. Radix's scroll lock measures
-     the scrollbar as the window width minus the document width, which the
-     reserved gutter now always is, and would add that much body margin when a
-     dialog or sheet opens; the gutter already holds the page in place, so drop
-     the margin. */
-  :root:is([data-admin-shell], [data-app-shell]):not(:has(.audiobook-player, .hud.fixed)) {
-    scrollbar-gutter: stable;
-  }
-  /* The audiobook player opens over a page that may still scroll, and the
-     page's scrollbar would show beside it. */
-  :root:has(.audiobook-player) {
-    overflow: hidden;
-  }
-  /* Nothing on the page can paint over that space, a dialog's dimmed backdrop
-     included; only the root's own colour shows there. Dim it along with the
-     page: the shared overlays are black at 50%, two of them stack to 75%, and
-     an overlay of its own strength says so in `data-page-dim`. */
-  :root:is([data-admin-shell], [data-app-shell]) {
-    background-color: color-mix(in srgb, var(--background), black var(--page-dim, 0%));
-    transition: background-color var(--duration-fast) var(--ease-default);
-  }
-  :root:has([data-slot$="-overlay"][data-state="open"]) {
-    --page-dim: 50%;
-  }
-  :root:has([data-page-dim="70"][data-state="open"]) {
-    --page-dim: 70%;
-  }
-  :root:has(
-    [data-slot$="-overlay"][data-state="open"] ~ [data-slot$="-overlay"][data-state="open"]
-  ) {
-    --page-dim: 75%;
-  }
-  /* Safari before 18.2 reserves no gutter, so there the margin has to stay. */
-  @supports (scrollbar-gutter: stable) {
-    :root:is([data-admin-shell], [data-app-shell]):not(:has(.audiobook-player, .hud.fixed))
-      body[data-scroll-locked] {
-      margin-right: 0 !important;
-    }
-  }
-
   .impersonation-banner {
     --impersonation-accent: oklch(0.82 0.14 78);
     --impersonation-accent-glow: oklch(0.82 0.14 78 / 0.55);

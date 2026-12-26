@@ -1,11 +1,5 @@
 import { useEffect, useState } from "react";
 import { probeEngineCapabilities, type EngineCapabilities } from "../engine/capabilities";
-import {
-  getCachedEngineCapabilities,
-  probeEngineCapabilities,
-  probeExtendedOutput,
-  type EngineCapabilities,
-} from "../engine/capabilities";
 import { isBrowserDecodingEnabled } from "../engine/settings";
 
 export interface BrowserEngineState {
@@ -26,15 +20,6 @@ export function useBrowserEngineCapabilities(): BrowserEngineState {
     capabilities: null,
   }));
 
-export function useBrowserEngineCapabilities(graphicsHDR = false): BrowserEngineState {
-  const [enabled] = useState(isBrowserDecodingEnabled);
-  const [state, setState] = useState(() => ({
-    ...getCachedEngineCapabilities(),
-    graphicsHDR: false,
-  }));
-  // Do not start or replan on a stale answer while moving between outputs.
-  const pending =
-    enabled && (!state.settled || (state.capabilities?.hdr && state.graphicsHDR !== graphicsHDR));
   useEffect(() => {
     if (!pending) return;
     let cancelled = false;

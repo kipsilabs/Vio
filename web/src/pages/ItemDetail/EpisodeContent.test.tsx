@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { setAccessToken, setProfileId } from "@/api/client";
-import { installPolicyStorageMocks } from "@/pages/admin-policy/policyTestUtils";
-import type { ItemDetail } from "@/api/types";
+import { installPolicyStorageMocks, jsonResponse } from "@/pages/admin-policy/policyTestUtils";
+import type { FileVersion, ItemDetail, Season } from "@/api/types";
+import { catalogKeys } from "@/hooks/queries/keys";
 import EpisodeContent from "./EpisodeContent";
 import { makeFileVersion, makeItemDetail } from "./itemDetail.test-support";
 
@@ -13,6 +15,7 @@ const actionBarProps = vi.hoisted(() => ({ value: null as unknown }));
 
 vi.mock("@/pages/watchtogether/DetailWatchTogether", () => ({
   useDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
+  useSeriesDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
 }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null }),
@@ -22,10 +25,7 @@ vi.mock("@/hooks/useAuth", () => ({
 vi.mock("@/hooks/queries/qualityPreference", () => ({
   // The resolution cap comes from the settings contract; these tests render
   // without a QueryClient, so the hook stands in for the resolved answer.
-  useQualityPreferenceState: (fallback?: string | null) => ({
-    preference: fallback ?? null,
-    settled: true,
-  }),
+  useQualityPreference: (fallback?: string | null) => fallback ?? null,
 }));
 
 vi.mock("@/hooks/useCurrentProfile", () => ({
@@ -60,6 +60,11 @@ vi.mock("@/hooks/queries/ratings", () => ({
   useRating: () => ({ data: { rating: 3, rated_at: "2026-03-22T00:00:00Z" } }),
   useSetRating: vi.fn(),
   useDeleteRating: vi.fn(),
+}));
+
+vi.mock("@/hooks/queries/subtitles", () => ({
+  useDeleteSubtitlePreference: () => ({ mutate: vi.fn() }),
+  useSetSubtitlePreference: () => ({ mutate: vi.fn() }),
 }));
 
 vi.mock("@/components/CastCarousel", () => ({
@@ -130,7 +135,254 @@ function makeEpisodeItem(overrides: Partial<ItemDetail> = {}) {
 }
 
 describe("EpisodeContent", () => {
-  describe("pre-play track choices", () => {
+  beforeEach(() => {
+    mocks.capturedActionBarProps.value = null;
+    mocks.capturedDetailHeroProps.value = null;
+    mocks.useAuth.mockReturnValue({ user: null });
+    mocks.useCurrentProfile.mockReturnValue({ profile: null });
+    mocks.useOnViewTranslation.mockReturnValue({ translating: false, onTranslate: undefined });
+    mocks.useRefreshItemMetadata.mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    });
+    mocks.useRedetectItemMarkers.mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    });
+    mocks.useRedetectEpisodeIntro.mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    });
+    mocks.useAdminMarkerCapabilities.mockReturnValue({ data: undefined });
+    mocks.useLibraryCapabilities.mockReturnValue({ data: undefined });
+    mocks.useWatchedStateMutation.mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    });
+    mocks.useSeasonEpisodes.mockReturnValue({
+      data: { episodes: [] },
+    });
+    mocks.useSeasonDetail.mockReturnValue({
+      data: makeSeason(),
+    });
+    mocks.useRating.mockReturnValue({ data: { rating: 3, rated_at: "2026-03-22T00:00:00Z" } });
+  });
+
+  it("links the season breadcrumb segment to the resolved season page", () => {
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/item/episode-1"]}>
+          <EpisodeContent item={makeEpisodeItem()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(countOccurrences(markup, 'href="/item/series-1"')).toBe(1);
+    expect(countOccurrences(markup, 'href="/item/season-1"')).toBe(1);
+    expect(markup).toContain(">Season 1<");
+  });
+
+  it("keeps the page's library on the season reads and breadcrumbs but not on Play", () => {
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/item/episode-1?libraryId=4"]}>
+          <EpisodeContent item={makeEpisodeItem()} libraryId={4} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(mocks.useSeasonDetail).toHaveBeenLastCalledWith("series-1", 1, 4);
+    expect(mocks.useSeasonEpisodes).toHaveBeenLastCalledWith("series-1", 1, 4);
+    expect(countOccurrences(markup, 'href="/item/series-1?libraryId=4"')).toBe(1);
+    expect(countOccurrences(markup, 'href="/item/season-1?libraryId=4"')).toBe(1);
+    // Playback always sees every version, so Play carries no library.
+    expect(mocks.capturedActionBarProps.value?.playHref).toBe(
+      `/watch/${makeEpisodeItem().content_id}`,
+    );
+  });
+
+  it("uses season navigation state before season detail finishes loading", () => {
+    mocks.useSeasonDetail.mockReturnValue({
+      data: undefined,
+    });
+
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: "/item/episode-1",
+              state: {
+                parentSeasonHref: "/item/season-99",
+                parentSeasonLabel: "Season 99",
+              },
+            },
+          ]}
+        >
+          <EpisodeContent item={makeEpisodeItem()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(countOccurrences(markup, 'href="/item/season-99"')).toBe(1);
+    expect(markup).toContain(">Season 99<");
+  });
+
+  it("hides an unwatched episode's overview until the viewer reveals it", () => {
+    spoilerPrefs.hideOverviews = true;
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter initialEntries={["/item/episode-1"]}>
+            <EpisodeContent item={makeEpisodeItem({ user_data: { played: false } })} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(mocks.capturedDetailHeroProps.value?.overviewHidden).toBe(true);
+
+      act(() => {
+        (mocks.capturedDetailHeroProps.value?.onRevealOverview as () => void)();
+      });
+      expect(mocks.capturedDetailHeroProps.value?.overviewHidden).toBe(false);
+    } finally {
+      spoilerPrefs.hideOverviews = false;
+    }
+  });
+
+  describe("overview", () => {
+    function renderWithSeries(
+      item: ReturnType<typeof makeEpisodeItem>,
+      series: Partial<ItemDetail>,
+      libraryId?: number,
+    ) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+      });
+      queryClient.setQueryData(
+        catalogKeys.itemDetail("series-1", libraryId),
+        makeItemDetail("series", { content_id: "series-1", ...series }),
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={["/item/episode-1"]}>
+            <EpisodeContent item={item} libraryId={libraryId} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      return mocks.capturedDetailHeroProps.value;
+    }
+
+    // The translate control follows whichever overview is on screen.
+    beforeEach(() => {
+      mocks.useOnViewTranslation.mockImplementation((target?: { content_id: string }) => ({
+        translating: false,
+        onTranslate: target ? `translate ${target.content_id}` : undefined,
+      }));
+    });
+
+    it.each([
+      {
+        name: "falls back to the series overview when the episode has none",
+        episodeOverview: "",
+        hideOverviews: false,
+        expected: {
+          overview: "Series overview",
+          overviewMachineTranslated: true,
+          onTranslateOverview: "translate series-1",
+        },
+      },
+      {
+        name: "keeps the episode's own overview",
+        episodeOverview: "Episode overview",
+        hideOverviews: false,
+        expected: {
+          overview: "Episode overview",
+          overviewMachineTranslated: false,
+          onTranslateOverview: "translate episode-1",
+        },
+      },
+      {
+        name: "does not hide the series overview behind episode spoiler protection",
+        episodeOverview: "",
+        hideOverviews: true,
+        expected: { overview: "Series overview", overviewHidden: false },
+      },
+      {
+        // A profile that inherits the library's metadata language gets the
+        // series in that language only when the request names the library.
+        name: "reads the series in the page's library",
+        episodeOverview: "",
+        hideOverviews: false,
+        libraryId: 7,
+        expected: { overview: "Series overview", onTranslateOverview: "translate series-1" },
+      },
+    ])("$name", ({ episodeOverview, hideOverviews, libraryId, expected }) => {
+      spoilerPrefs.hideOverviews = hideOverviews;
+      try {
+        const props = renderWithSeries(
+          makeEpisodeItem({
+            content_id: "episode-1",
+            overview: episodeOverview,
+            user_data: { played: false },
+          }),
+          { overview: "Series overview", machine_translated_fields: ["overview"] },
+          libraryId,
+        );
+        expect(props).toMatchObject(expected);
+      } finally {
+        spoilerPrefs.hideOverviews = false;
+      }
+    });
+  });
+
+  it("passes marker re-detection only for admins", () => {
+    const redetect = vi.fn();
+    mocks.useAuth.mockReturnValue({ user: { role: "admin" } });
+    mocks.useAdminMarkerCapabilities.mockReturnValue({ data: { redetect_markers: true } });
+    mocks.useRedetectItemMarkers.mockReturnValue({
+      mutate: redetect,
+      isPending: false,
+    });
+
+    renderEpisode();
+
+    expect(mocks.capturedActionBarProps.value).toMatchObject({
+      isAdmin: true,
+      isRedetectingMarkers: false,
+    });
+    expect(mocks.capturedActionBarProps.value?.redetectKind).toBeUndefined();
+    const onRedetectMarkers = mocks.capturedActionBarProps.value?.onRedetectMarkers;
+    expect(typeof onRedetectMarkers).toBe("function");
+    (onRedetectMarkers as (kind: string) => void)("intro");
+    expect(redetect).toHaveBeenCalledWith({ itemId: "episode-1", kind: "intro" });
+    expect(mocks.useRedetectItemMarkers).toHaveBeenCalledWith({ introFallback: true });
+
+    mocks.useAuth.mockReturnValue({ user: null });
+    renderEpisode();
+    expect(mocks.capturedActionBarProps.value?.onRedetectMarkers).toBeUndefined();
+  });
+
+  it.each([["a node without redetect_markers", { data: { movie_credits: true } }]])(
+    "keeps intro-only re-detection for %s",
+    (_label, capability) => {
+      const redetectIntro = vi.fn();
+      const redetectMarkers = vi.fn();
+      mocks.useAuth.mockReturnValue({ user: { role: "admin" } });
+      mocks.useAdminMarkerCapabilities.mockReturnValue(capability);
+      mocks.useRedetectEpisodeIntro.mockReturnValue({ mutate: redetectIntro, isPending: false });
+      mocks.useRedetectItemMarkers.mockReturnValue({ mutate: redetectMarkers, isPending: false });
+
+      renderEpisode();
+
+      expect(mocks.capturedActionBarProps.value).toMatchObject({ redetectKind: "intro" });
+      const onRedetectMarkers = mocks.capturedActionBarProps.value?.onRedetectMarkers;
+      (onRedetectMarkers as (kind: string) => void)("intro");
+      expect(redetectIntro).toHaveBeenCalledWith("episode-1");
+      expect(redetectMarkers).not.toHaveBeenCalled();
+    },
+  );
+
+  describe("pre-play audio choice", () => {
     const tracks = [
       {
         language: "en",
@@ -148,15 +400,23 @@ describe("EpisodeContent", () => {
       explicitAudioTrackIndex: number | null;
       onSelectAudioTrack: (index: number) => void;
       onResetAudioSelection: () => void;
+      onSelectVersion: (version: FileVersion) => void;
     };
     const actionBar = () => actionBarProps.value as unknown as AudioProps;
 
     function stubWrites(respond: (call: number) => Promise<Response>) {
       const requests: { method: string; path: string; body: unknown }[] = [];
       const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+        const path = new URL(String(url), "http://silo.test").pathname;
+        // The page also runs the version liveness check on mount. This test
+        // covers the order of the preference writes, so the liveness read
+        // answers empty and stays out of the recorded sequence.
+        if (!path.startsWith("/api/v2/audio-prefs/")) {
+          return jsonResponse({ results: [] });
+        }
         requests.push({
           method: init?.method ?? "GET",
-          path: new URL(String(url), "http://silo.test").pathname,
+          path,
           body: init?.body ? JSON.parse(String(init.body)) : undefined,
         });
         return respond(requests.length);
@@ -165,11 +425,11 @@ describe("EpisodeContent", () => {
       return requests;
     }
 
-    function renderWithTracks() {
-      const versions = [makeFileVersion({ audio_tracks: tracks })];
-      const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    function renderWithTracks(versions = [makeFileVersion({ audio_tracks: tracks })]) {
       render(
-        <QueryClientProvider client={client}>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}
+        >
           <MemoryRouter initialEntries={["/item/episode-1"]}>
             <EpisodeContent
               series={makeItemDetail("series")}
@@ -240,6 +500,161 @@ describe("EpisodeContent", () => {
         audioSelectionMode: "explicit",
         explicitAudioTrackIndex: 2,
       });
+    });
+
+    it("puts the selector back when a pick is not saved", async () => {
+      stubWrites(async () =>
+        jsonResponse({ type: "about:blank", title: "Bad Request", status: 400 }, 400),
+      );
+      renderWithTracks();
+
+      act(() => actionBar().onSelectAudioTrack(1));
+      expect(actionBar()).toMatchObject({
+        audioSelectionMode: "explicit",
+        explicitAudioTrackIndex: 1,
+      });
+      await waitFor(() =>
+        expect(actionBar()).toMatchObject({
+          audioSelectionMode: "auto",
+          explicitAudioTrackIndex: null,
+        }),
+      );
+    });
+
+    it("does not roll a failed pick back to another version's saved track", async () => {
+      stubWrites(async (call) =>
+        call === 1
+          ? new Response(null, { status: 204 })
+          : jsonResponse({ type: "about:blank", title: "Bad Request", status: 400 }, 400),
+      );
+      const first = makeFileVersion({ file_id: 1, audio_tracks: tracks });
+      const second = makeFileVersion({ file_id: 2, audio_tracks: tracks });
+      renderWithTracks([first, second]);
+
+      act(() => actionBar().onSelectAudioTrack(1));
+      await waitFor(() => expect(actionBar()).toMatchObject({ explicitAudioTrackIndex: 1 }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      act(() => actionBar().onSelectVersion(second));
+      act(() => actionBar().onSelectAudioTrack(0));
+      await waitFor(() =>
+        expect(actionBar()).toMatchObject({
+          audioSelectionMode: "auto",
+          explicitAudioTrackIndex: null,
+        }),
+      );
+    });
+
+    it("keeps a saved pick when a quicker later pick fails", async () => {
+      stubWrites(async (call) =>
+        call === 1
+          ? new Response(null, { status: 204 })
+          : jsonResponse({ type: "about:blank", title: "Bad Request", status: 400 }, 400),
+      );
+      renderWithTracks();
+
+      act(() => actionBar().onSelectAudioTrack(1));
+      act(() => actionBar().onSelectAudioTrack(0));
+      await waitFor(() =>
+        expect(actionBar()).toMatchObject({
+          audioSelectionMode: "explicit",
+          explicitAudioTrackIndex: 1,
+        }),
+      );
+    });
+
+    it("puts the selector back to the last saved choice when quick picks all fail", async () => {
+      stubWrites(async () =>
+        jsonResponse({ type: "about:blank", title: "Bad Request", status: 400 }, 400),
+      );
+      renderWithTracks();
+
+      act(() => actionBar().onSelectAudioTrack(1));
+      act(() => actionBar().onSelectAudioTrack(0));
+      await waitFor(() =>
+        expect(actionBar()).toMatchObject({
+          audioSelectionMode: "auto",
+          explicitAudioTrackIndex: null,
+        }),
+      );
+    });
+  });
+
+  describe("version liveness", () => {
+    beforeEach(() => {
+      installPolicyStorageMocks();
+      setAccessToken("account");
+      setProfileId("profile-1");
+    });
+    afterEach(() => {
+      cleanup();
+      vi.unstubAllGlobals();
+    });
+
+    it("checks the item page's versions through v2 and never the retired v1 route", async () => {
+      const requests: { path: string; method: string; body?: unknown }[] = [];
+      const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+        const path = new URL(String(url), "http://silo.test").pathname;
+        requests.push({
+          path,
+          method: init?.method ?? "GET",
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        return jsonResponse({ results: [] });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter initialEntries={["/item/episode-1"]}>
+            <EpisodeContent
+              item={makeEpisodeItem({
+                versions: [
+                  makeFileVersion({
+                    file_id: 11,
+                    container: "virtual",
+                    file_path: "virtual://movie/tt1?result=all",
+                  }),
+                ],
+              })}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(requests.some((request) => request.path === "/api/v2/catalog/versions/check")).toBe(
+          true,
+        ),
+      );
+
+      const checkRequests = requests.filter((request) =>
+        request.path.endsWith("/catalog/versions/check"),
+      );
+      // The liveness check names the row set; the detail page also runs the
+      // cheap playability pass, which carries the client block and skips the
+      // provider resolution.
+      const livenessRequest = checkRequests.find(
+        (request) =>
+          (request.body as { playability_only?: boolean } | undefined)?.playability_only !== true,
+      );
+      expect(livenessRequest).toMatchObject({
+        path: "/api/v2/catalog/versions/check",
+        method: "POST",
+        body: { file_ids: ["11"] },
+      });
+      // The playability pass waits for the capability probe to settle, so it
+      // may land after the liveness request.
+      await waitFor(() =>
+        expect(
+          requests.some(
+            (request) =>
+              request.path.endsWith("/catalog/versions/check") &&
+              (request.body as { playability_only?: boolean } | undefined)?.playability_only ===
+                true,
+          ),
+        ).toBe(true),
+      );
+      expect(requests.some((request) => request.path.startsWith("/api/v1/"))).toBe(false);
     });
   });
 });

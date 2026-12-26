@@ -690,7 +690,6 @@ export default function AISettings() {
       <div className="space-y-4">
         <SettingsPageHeader title={t("web.admin.settings.ai.page.title")} />
         <p role="alert">{t("web.common.ui.loadError.generic")}</p>
-        <p role="alert">{t("web.admin.settings.ai.page.loadError")}</p>
         <Button
           variant="outline"
           onClick={() => {

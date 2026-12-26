@@ -102,10 +102,5 @@ export function PlaybackInfoOverlay({
         ))}
       </div>
     </div>
-    <PlaybackInfoPanel
-      sections={sections}
-      onClose={onClose}
-      className="max-h-[max(10rem,calc(100%-14rem))] w-[min(20rem,calc(100vw-2rem))]"
-    />
   );
 }

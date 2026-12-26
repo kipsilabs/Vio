@@ -3,7 +3,6 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { itemKeys } from "./keys";
-import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   cancelItemDetailQueries: vi.fn(),
@@ -46,7 +45,6 @@ import {
   useWatchDetail,
   useWatchedStateMutation,
 } from "./items";
-import { useWatchedStateMutation } from "./items";
 
 type WatchedMutationOptions = {
   onMutate?: (nextPlayed: boolean) => Promise<unknown>;

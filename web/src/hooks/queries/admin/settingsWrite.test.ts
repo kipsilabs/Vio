@@ -255,10 +255,6 @@ it.each(["batch", "single"] as const)(
 it.each(["select", "complete"] as const)(
   "saves retained drafts after acknowledged %s reconciliation",
   async (operation) => {
-
-it.each(["ordinary-before", "secret-after", "model-draft", "authority"] as const)(
-  "retains conflict protection during activation: %s",
-  async (scenario) => {
     let stored: Record<string, string> = {
       "branding.server_name": "Silo",
       "server.log_level": "info",

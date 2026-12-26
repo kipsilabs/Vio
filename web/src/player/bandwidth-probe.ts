@@ -37,9 +37,6 @@ import {
   type NetworkInformationLike,
 } from "./network-information";
 import type { ProbeMode, ProbeResult } from "./probe-meter";
-import { planSummariesSettled } from "./route-events-v2";
-import { seedPlaybackCapabilitiesV2 } from "./start-v2";
-import { preconnectToStreamOrigin } from "./stream-url";
 
 /**
  * The connection speed test (docs/design/2026-10-17-buffering-quality.md,

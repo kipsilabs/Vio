@@ -228,8 +228,6 @@ function buildDeliveryCapability(
  * alone: the engine presents a source's compatible base layer, and a source
  * whose id is absent or unknown is not evidence that any base layer exists.
  */
-/** Original files may use the engine. A native-only HEVC decoder must
- * never acquire the engine's AV1 or VP9 color capabilities. */
 function engineOriginalOverrides(
   probe: WebCapabilityProbe,
   original: Partial<DeliveryCapabilityV3>,
@@ -251,15 +249,6 @@ function engineOriginalOverrides(
       CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
       ...(toneMapsHDR ? [CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3] : []),
       ...dvClaims,
-      ...(probe.h264High10 && !engine.hdrVideoCodecs.includes("h264")
-        ? ["native_only_h264_high10_v1"]
-        : []),
-      ...(probe.codecsVideo.includes("hevc") && !engine.videoCodecs.includes("hevc")
-        ? ["native_only_hevc_v1"]
-        : []),
-      ...(engine.hdr && (!probe.hdr || (probe.graphicsHDR && engine.hdrOutput))
-        ? engine.hdrVideoCodecs.map((codec) => `client_managed_dynamic_range_${codec}_v1`)
-        : []),
     ],
   };
 }

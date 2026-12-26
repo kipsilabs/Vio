@@ -71,8 +71,6 @@ function parseStored(raw: string | null | undefined): StoredEntry | undefined {
         typeof reading.maxAgeMs === "number" &&
         (reading.network === undefined || typeof reading.network === "string") &&
         (reading.observed === undefined || typeof reading.observed === "boolean"),
-        (reading.lowerBound === undefined || typeof reading.lowerBound === "boolean") &&
-        (reading.network === undefined || typeof reading.network === "string"),
     );
     return { readings, writtenAt: parsed.writtenAt };
   } catch {

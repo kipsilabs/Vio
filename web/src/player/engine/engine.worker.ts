@@ -22,34 +22,36 @@ import {
   type InputVideoTrack,
 } from "mediabunny";
 import {
-  createAudioDecoder,
-  createAudioMixer,
-  readAudioFacts,
-  matchVideoTrack,
-  serverVideoCodec,
-  toBytes,
-  type AudioDecoderAdapter,
-  type AudioFacts,
-  type DecodedAudio,
-} from "./decoderAdapters";
-import { isFFmpegAudioCodec } from "./codecs";
-import { avcLengthSize } from "./h264";
-import { type HevcPreparation, prepareHevcAccessUnit, prepareHevcTrack } from "./hevc";
-import { createMeteredFetch, createStockFetch } from "./mediaFetch";
+  continuousAudioStart,
+  defaultSpeakers,
+  LinearResampler,
+  mixMatrix,
+  mixToInterleaved,
+  SERVER_PCM_FORMATS,
+  speakersFromMask,
+  unpackPCM,
+  type PCMFormat,
+  type PreviousAudioFrame,
+} from "./audioMix";
+import { isFFmpegAudioCodec, type FFmpegAudioCodec } from "./codecs";
+import {
+  FFmpegAudioDecoder,
+  loadFFmpegAudioDecoders,
+  type DecodedAudioFrame,
+} from "./ffmpegAudioDecoder";
+import { hevcLengthSize, stripDolbyVisionNalUnits } from "./hevc";
 import { IMPORT_COLOR_TAG, pictureColorOf } from "./pictureColor";
 import {
   ENGINE_READ_FAILED,
   ENGINE_VIDEO_DECODE_FAILED,
+  type EnginePlaneFrame,
   type PageToWorkerMessage,
   type WorkerToPageMessage,
   type WorkerToWorkletMessage,
   type WorkletToWorkerMessage,
 } from "./protocol";
-import { RangeReader } from "./rangeReader";
-import { openReaderSource } from "./readerSource";
+import { createMeteredFetch } from "./mediaFetch";
 import { redactStreamUrls, type EngineSourceSpec } from "./source";
-import { copyPlanes, planePool, RAW_PLANE_FORMATS } from "./planeCopy";
-import { videoStarts, type VideoStart } from "./videoStart";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -66,7 +68,7 @@ const AUDIO_AHEAD_SECONDS = 1.5;
 const FFMPEG_PREROLL_SECONDS = 0.5;
 const URL_CACHE_BYTES = 96 * 1024 * 1024;
 /** Audio sent to the worklet before the page may report the position playable. */
-const AUDIO_BUFFERED_SECONDS = 0.08;
+const AUDIO_BUFFERED_SECONDS = 0.25;
 
 export const ENGINE_FAILURES = {
   open: "browser_engine_open_failed",
@@ -100,10 +102,6 @@ class Waker {
 }
 
 let source: EngineSourceSpec | null = null;
-/** The range reader, when the page named a stripe URL and the server serves ranges; else null. */
-let reader: RangeReader | null = null;
-/** The `start` messages seen; the first is the initial one, a later one a seek. */
-let startsSeen = 0;
 let input: Input | null = null;
 let videoTrack: InputVideoTrack | null = null;
 let audioTrack: InputAudioTrack | null = null;
@@ -118,10 +116,7 @@ let verifyVideoCrop = false;
  * before 0 (such as audio priming) as not for presentation.
  */
 let timelineOrigin = 0;
-/** How each HEVC access unit is prepared before decode, or null when it is passed as is. */
-let hevcPreparation: HevcPreparation | null = null;
-/** NAL length-field size of an H.264 track, or null for any other video. */
-let h264LengthSize: number | null = null;
+let nalLengthSize: number | null = null;
 let audioOutput: { port: MessagePort; channels: number; sampleRate: number } | null = null;
 
 let generation = -1;
@@ -129,7 +124,8 @@ let framesInFlight = 0;
 let audioPostedSeconds = 0;
 let audioConsumedSeconds = 0;
 const waker = new Waker();
-let closeWebCodecsVideo: (() => void) | null = null;
+const planePool: ArrayBuffer[] = [];
+let activeVideoDecoder: VideoDecoder | null = null;
 let activeAudioDecoder: AudioDecoderAdapter | null = null;
 
 function post(message: WorkerToPageMessage, transfer: Transferable[] = []): void {
@@ -157,40 +153,22 @@ function wrongVideoTrack(): EngineFailure {
 
 async function open(spec: EngineSourceSpec): Promise<void> {
   source = spec;
-  const options = {
-    // Mediabunny's cache or the range reader's store keeps what was read, and
-    // each play gets a new stream URL, so the HTTP cache cannot serve a later play.
-    requestInit: { headers: spec.headers, cache: "no-store" as const },
-    maxCacheSize: URL_CACHE_BYTES,
-    getRetryDelay: (attempts: number, _error?: unknown, _url?: unknown, quiet?: boolean) => {
-      // A failed read is the transport failing; the page treats it as an outage rather than a
-      // slow link, unless the range no longer serves the current position (only the reader says).
-      if (!quiet) post({ type: "read-failed" });
-      return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
-    },
-  };
-  reader = spec.parallelRangeUrl
-    ? new RangeReader({
-        url: spec.url,
-        stripeUrl: spec.parallelRangeUrl,
-        requestInit: options.requestInit,
-        storeBytes: URL_CACHE_BYTES,
-        getRetryDelay: options.getRetryDelay,
-        metered,
-      })
-    : null;
-  let videoTracks: InputVideoTrack[];
+  input = new Input({
+    formats: ALL_FORMATS,
+    source: new UrlSource(spec.url, {
+      requestInit: { headers: spec.headers },
+      maxCacheSize: URL_CACHE_BYTES,
+      fetchFn: metered.fetch,
+      getRetryDelay: (attempts: number) => {
+        // A failed read is the transport failing; the page treats it as an
+        // outage rather than a slow link.
+        post({ type: "read-failed" });
+        return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
+      },
+    }),
+  });
   try {
-    const ranged = reader && (await openReaderSource(reader));
-    // No stripe URL, or the reader disposed itself: the server ignores Range.
-    if (!ranged) reader = null;
-    input = new Input({
-      formats: ALL_FORMATS,
-      source: ranged ?? new UrlSource(spec.url, { ...options, fetchFn: createStockFetch(metered) }),
-    });
-    // The server plans from the first video stream in file order. The
-    // demuxer's preferred stream can be a different angle or Dolby Vision layer.
-    videoTracks = await input.getVideoTracks();
+    videoTrack = await input.getPrimaryVideoTrack();
   } catch (error) {
     throw new EngineFailure(ENGINE_FAILURES.open, `Could not read the file: ${String(error)}`);
   }
@@ -256,23 +234,6 @@ async function open(spec: EngineSourceSpec): Promise<void> {
       fullRange: config.colorSpace?.fullRange ?? false,
     };
   }
-  let description = config.description ? toBytes(config.description) : null;
-  hevcPreparation = null;
-  if (videoCodec === "hevc" && description) {
-    // HDR: Chromium tags HEVC frames with the SPS's colour description, not the config's.
-    const track = prepareHevcTrack(description, {
-      stripDolbyVision: spec.video.stripDolbyVision,
-      retagColor: transfer !== "sdr",
-    });
-    config.description = description = track.description;
-    hevcPreparation = track.units;
-  }
-  if (spec.video.stripDolbyVision && !hevcPreparation) {
-    throw new EngineFailure(
-      ENGINE_FAILURES.videoUnsupported,
-      "The Dolby Vision base layer cannot be isolated.",
-    );
-  }
   const support = await VideoDecoder.isConfigSupported(config);
   if (!support.supported) {
     throw new EngineFailure(
@@ -281,7 +242,10 @@ async function open(spec: EngineSourceSpec): Promise<void> {
     );
   }
   videoConfig = config;
-  h264LengthSize = videoCodec === "h264" ? avcLengthSize(description) : null;
+  nalLengthSize =
+    spec.video.stripDolbyVision && (await videoTrack.getCodec()) === "hevc"
+      ? hevcLengthSize(config.description ? toBytes(config.description) : null)
+      : null;
 
   let duration = spec.durationSeconds ?? 0;
   if (!(duration > 0)) duration = (await input.computeDuration()) - timelineOrigin;
@@ -319,28 +283,13 @@ function stopRun(): void {
   audio?.close();
 }
 
-/**
- * Starts run `run` at `position`, in the message handler, so a throw reaches the page as a worker
- * error. A seek on the range reader publishes the run first, so the old run's reads, which
- * `reader.seek()` makes fail, are dropped as stale; the pumps start once the reads Mediabunny
- * restarts from its queue have failed too, unless a newer run or `close` came.
- */
-function start(run: number, position: number, seek: boolean): void {
+function start(run: number, position: number): void {
   stopRun();
   generation = run;
   framesInFlight = 0;
   audioPostedSeconds = 0;
   audioConsumedSeconds = 0;
   waker.wake();
-  if (seek && reader) {
-    void reader.seek().then(() => run === generation && startPumps(run, position));
-    return;
-  }
-  startPumps(run, position);
-}
-
-/** Starts the decode pumps; each reports its own failure. */
-function startPumps(run: number, position: number): void {
   void runVideo(run, position).catch((error: unknown) =>
     fail(run, error, ENGINE_FAILURES.videoDecode),
   );
@@ -351,6 +300,57 @@ function startPumps(run: number, position: number): void {
   }
 }
 
+const RAW_PLANE_FORMATS = /^I4(20|22|44)P1[02]$/;
+
+function planeBuffer(size: number): ArrayBuffer {
+  const index = planePool.findIndex((buffer) => buffer.byteLength >= size);
+  if (index >= 0) return planePool.splice(index, 1)[0]!;
+  return new ArrayBuffer(size);
+}
+
+/**
+ * Copies a high-bit-depth software frame out as planes. GPU paths quantize an
+ * imported frame to 8 bits; HDR needs the 10-bit codes for clean gradients.
+ */
+async function copyPlanes(frame: VideoFrame): Promise<EnginePlaneFrame> {
+  const format = frame.format!;
+  const rect = frame.visibleRect!;
+  const bitDepth = format.endsWith("P12") ? 12 : 10;
+  const chromaWidth = format.startsWith("I444") ? rect.width : Math.ceil(rect.width / 2);
+  const chromaHeight = format.startsWith("I420") ? Math.ceil(rect.height / 2) : rect.height;
+  const lumaBytes = rect.width * rect.height * 2;
+  const chromaBytes = chromaWidth * chromaHeight * 2;
+  const buffer = planeBuffer(lumaBytes + chromaBytes * 2);
+  const offsets: [number, number, number] = [0, lumaBytes, lumaBytes + chromaBytes];
+  const strides: [number, number, number] = [rect.width * 2, chromaWidth * 2, chromaWidth * 2];
+  try {
+    await frame.copyTo(buffer, {
+      rect,
+      layout: [
+        { offset: offsets[0], stride: strides[0] },
+        { offset: offsets[1], stride: strides[1] },
+        { offset: offsets[2], stride: strides[2] },
+      ],
+    });
+  } catch (error) {
+    // The caller falls back to handing the frame over; keep the buffer for the next copy.
+    planePool.push(buffer);
+    throw error;
+  }
+  return {
+    timestamp: frame.timestamp / 1e6,
+    duration: (frame.duration ?? 0) / 1e6,
+    bitDepth,
+    width: rect.width,
+    height: rect.height,
+    chromaWidth,
+    chromaHeight,
+    buffer,
+    offsets,
+    strides,
+  };
+}
+
 function readFailure(kind: "video" | "audio", error: unknown): EngineFailure {
   return new EngineFailure(ENGINE_FAILURES.read, `Reading ${kind} failed: ${String(error)}`);
 }
@@ -359,10 +359,10 @@ function readFailure(kind: "video" | "audio", error: unknown): EngineFailure {
  * Finds where a run starts. The lookup reads the file, so its failure is a
  * read failure like any other, not a decoder one.
  */
-async function findStartPacket<T>(
+async function findStartPacket(
   kind: "video" | "audio",
-  lookup: () => Promise<T | null>,
-): Promise<T | null> {
+  lookup: () => Promise<EncodedPacket | null>,
+): Promise<EncodedPacket | null> {
   try {
     return await lookup();
   } catch (error) {
@@ -399,48 +399,20 @@ async function* readPackets(
 }
 
 async function runVideo(run: number, position: number): Promise<void> {
-  const sink = new EncodedPacketSink(videoTrack!);
-  const starts = videoStarts(
-    sink,
-    position + timelineOrigin,
-    h264LengthSize,
-    () => run !== generation,
-  );
-  for (;;) {
-    const next = (await findStartPacket("video", () => starts.next()))!;
-    if (run !== generation) return;
-    if (next.done) {
-      if (next.value === "no-keys") post({ type: "video-ended", generation: run });
-      else {
-        const message = "The browser cannot start decoding this video near the position.";
-        fail(run, new EngineFailure(ENGINE_FAILURES.videoUnsupported, message), "");
-      }
-      return;
-    }
-    if ((await decodeVideo(run, position, sink, next.value)) === "done") return;
-  }
-}
-
-/**
- * Decodes video from `start` until the end of the run. Resolves "rejected"
- * when the decoder failed on the stream from a recovery point before it
- * decoded any picture, so the caller can start earlier instead of failing.
- */
-async function decodeVideo(
-  run: number,
-  position: number,
-  sink: EncodedPacketSink,
-  start: VideoStart,
-): Promise<"done" | "rejected"> {
+  const track = videoTrack!;
   const config = videoConfig!;
-  const startPacket = start.packet;
-  // Leading pictures follow a recovery point in decode order and show before
-  // it. They reference the GOP before, which was not decoded, and show
-  // before the position, so none is decoded.
-  const skipBefore = start.recoveryPoint ? startPacket.timestamp : -Infinity;
-  let decodedPicture = false;
-  let rejected = false;
-  let cropMismatch = false;
+  const sink = new EncodedPacketSink(track);
+  const startPacket = await findStartPacket(
+    "video",
+    async () =>
+      (await sink.getKeyPacket(position + timelineOrigin, { verifyKeyPackets: true })) ??
+      (await sink.getFirstKeyPacket({ verifyKeyPackets: true })),
+  );
+  if (run !== generation) return;
+  if (!startPacket) {
+    post({ type: "video-ended", generation: run });
+    return;
+  }
 
   // Frames are handed over strictly in output order; copying planes is async.
   let delivery = Promise.resolve();
@@ -504,14 +476,7 @@ async function decodeVideo(
       }
       deliver(frame);
     },
-    error: (error) => {
-      if (start.recoveryPoint && !decodedPicture && run === generation) {
-        rejected = true;
-        waker.wake();
-        return;
-      }
-      fail(run, error, ENGINE_FAILURES.videoDecode);
-    },
+    error: (error) => fail(run, error, ENGINE_FAILURES.videoDecode),
   });
   closeWebCodecsVideo = () => {
     preroll?.close();
@@ -523,47 +488,25 @@ async function decodeVideo(
   for await (const packet of readPackets("video", sink, startPacket)) {
     while (
       run === generation &&
-      decoder.state !== "closed" &&
       (framesInFlight >= MAX_FRAMES_IN_FLIGHT || decoder.decodeQueueSize >= MAX_VIDEO_DECODE_QUEUE)
     ) {
       await waker.wait();
     }
-    if (run !== generation) return "done";
-    if (decoder.state === "closed") return rejected ? "rejected" : "done";
-    if (packet.timestamp < skipBefore) continue;
-    const data = hevcPreparation
-      ? prepareHevcAccessUnit(packet.data, hevcPreparation.lengthSize, hevcPreparation.options)
-      : packet.data;
-    const chunk = new EncodedVideoChunk({
-      type: packet.type,
-      timestamp: Math.round(playerTime(packet) * 1e6),
-      duration: Math.round(packet.duration * 1e6),
-      data,
-    });
-    try {
-      decoder.decode(chunk);
-    } catch (error) {
-      // A browser that does not take a recovery point as a key rejects the
-      // first chunk here, with a DataError, instead of through `error`.
-      const dataError = error instanceof Error && error.name === "DataError";
-      if (!start.recoveryPoint || decodedPicture || !dataError) throw error;
-      decoder.close();
-      return "rejected";
-    }
+    if (run !== generation || decoder.state === "closed") return;
+    const data = nalLengthSize ? stripDolbyVisionNalUnits(packet.data, nalLengthSize) : packet.data;
+    decoder.decode(
+      new EncodedVideoChunk({
+        type: packet.type,
+        timestamp: Math.round(playerTime(packet) * 1e6),
+        duration: Math.round(packet.duration * 1e6),
+        data,
+      }),
+    );
   }
-  if (run !== generation) return "done";
-  if (decoder.state === "closed") return rejected ? "rejected" : "done";
-  try {
-    await decoder.flush();
-  } catch (error) {
-    if (cropMismatch) return "done"; // Closing on the first output aborts an in-flight flush.
-    if (rejected) return "rejected";
-    throw error;
-  }
-  if (run === generation && preroll) deliver(preroll);
+  if (run !== generation || decoder.state === "closed") return;
+  await decoder.flush();
   await delivery;
   if (run === generation) post({ type: "video-ended", generation: run });
-  return "done";
 }
 
 async function runAudio(run: number, position: number): Promise<void> {
@@ -649,8 +592,7 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       };
       return;
     case "start":
-      // The first start follows the open; a later one is a seek.
-      start(message.generation, message.position, startsSeen++ > 0);
+      start(message.generation, message.position);
       return;
     case "frame-released":
       if (message.generation === generation && framesInFlight > 0) {
@@ -665,10 +607,8 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       generation += 1;
       stopRun();
       waker.wake();
-      // Disposing the Input disposes the reader it reads; this covers a reader no Input owns yet.
       input?.dispose();
       input = null;
-      reader?.dispose();
       scope.close();
       return;
   }
