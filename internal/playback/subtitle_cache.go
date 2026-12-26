@@ -2086,7 +2086,6 @@ func (c *SubtitleCache) serveWindowedSUP(w http.ResponseWriter, r *http.Request,
 		return err
 	}
 	start := time.Now()
-	opts = windowFromDecoderReset(r.Context(), opts, embeddedsub.PGSLeadInWait)
 	// Compute the last-good window key before the committed-entry fast path
 	// rewrites InputPath to the cached .sup (and may re-anchor the seek). The
 	// key must stay on the original source identity and requested range so a
@@ -2166,6 +2165,7 @@ func (c *SubtitleCache) serveWindowedSUP(w http.ResponseWriter, r *http.Request,
 			"input", opts.InputPath, "track", opts.TrackIndex, "cache_entry", cachedPath)
 		opts.InputPath = cachedPath
 		opts.InputIsExtractedSup = true
+		opts = windowFromDecoderReset(r.Context(), opts, embeddedsub.PGSLeadInWait)
 		if firstCue, err := readSupFirstCue(cachedPath); err == nil {
 			opts = windowFromCachedSup(opts, firstCue)
 		}
