@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest"
-	"github.com/jackc/pgx/v5"
 )
 
 // countingPreviewStore counts the requests a comparison makes. identity names its
@@ -60,6 +61,8 @@ func (q *countingQueryer) QueryRow(ctx context.Context, sql string, args ...any)
 // files up in the bucket's listing, and finds the same files missing as
 // checking each one does, also when the listing fails, hangs, or leaves objects
 // out.
+//
+//nolint:funlen // upstream contract test runs the full preview comparison in one flow.
 func TestPreviewComparesManyImagesDB(t *testing.T) {
 	pool, _ := testDB(t)
 	ctx := t.Context()
