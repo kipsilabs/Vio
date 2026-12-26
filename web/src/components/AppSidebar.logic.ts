@@ -109,3 +109,6 @@ export function groupAppNavLinks(links: AppNavLink[]): AppNavGroup[] | null {
     })
     .map(([category, groupLinks]) => ({ category, links: groupLinks }));
 }
+
+/** Visible width of the collapsed rail, in px. */
+export const SIDEBAR_RAIL_WIDTH = 64;

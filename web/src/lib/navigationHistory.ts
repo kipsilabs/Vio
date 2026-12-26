@@ -104,3 +104,8 @@ export function hasEarlierEntry(): boolean {
   const idx = readHistoryIndex();
   return idx !== null && idx > 0;
 }
+
+/** Test seam: module state outlives a render, so tests have to reset it. */
+export function resetNavigationHistory(): void {
+  trackedIndex = null;
+}

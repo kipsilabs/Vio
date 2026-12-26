@@ -289,3 +289,17 @@ export function resolveAutoSubtitleSelection(options: {
 
   return matchIndex != null ? (candidates[matchIndex] ?? null) : null;
 }
+
+export function toSubtitleTrackSignature(
+  selection: PrePlaySubtitleSelection | null | undefined,
+): PlayerSubtitleTrackSignature | null {
+  if (!selection) return null;
+  return {
+    source: selection.source,
+    language: selection.language,
+    codec: selection.codec,
+    label: selection.label,
+    forced: selection.forced,
+    hearing_impaired: selection.hearing_impaired,
+  };
+}

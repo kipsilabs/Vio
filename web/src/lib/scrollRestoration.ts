@@ -215,3 +215,8 @@ export function resetScrollRestoration() {
   landed = false;
   version = 0;
 }
+
+/** The first item of the top row saved for an entry, if a grid recorded one. */
+export function savedGridIndex(id: string): number | undefined {
+  return store().get(id)?.grid?.index;
+}

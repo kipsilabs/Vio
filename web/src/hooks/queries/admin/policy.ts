@@ -201,3 +201,12 @@ export function usePolicyDecisions(filters: PolicyDecisionFilters, enabled = tru
     enabled,
   });
 }
+
+export function isPolicyCompileIssue(value: unknown): value is PolicyCompileIssue {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "message" in value &&
+    typeof value.message === "string"
+  );
+}

@@ -140,3 +140,23 @@ export function useAdminUserProfiles(userId?: number) {
     staleTime: ADMIN_HISTORY_STALE_TIME,
   });
 }
+
+/**
+ * The first page of finalized playback attempts matching the filters, read
+ * under the authority captured when the query was created. Polled while
+ * mounted, as before; the cache key carries the authority generation so a
+ * profile or account switch never serves another authority's page.
+ */
+export function useAdminPlaybackHistory(params: AdminPlaybackHistoryParams) {
+  const scope = adminPlaybackHistoryScope();
+  const query = buildAdminPlaybackHistoryQuery(params);
+  return useQuery({
+    queryKey: [...adminKeys.playbackHistory(params), scope],
+    queryFn: ({ signal }): Promise<AdminPlaybackHistoryItem[]> =>
+      listAdminPlaybackHistory(query, scope, signal).then((page) => page.items),
+    retry: false,
+    staleTime: ADMIN_HISTORY_STALE_TIME,
+    refetchInterval: ADMIN_HISTORY_STALE_TIME,
+    refetchIntervalInBackground: true,
+  });
+}

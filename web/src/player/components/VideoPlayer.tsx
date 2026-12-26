@@ -6784,3 +6784,10 @@ export function VideoPlayer({
     </div>
   );
 }
+
+// How long a progressive remux replacement started for a seek may stay silent
+// before the seek is reported as failed. The server bounds a remux's first media
+// byte itself, so a start that produces nothing by this point has already
+// exhausted that window; waiting longer only freezes the playhead at the target
+// while the old frame stays on screen. The viewer gets a retry instead.
+export const PROGRESSIVE_REMUX_SEEK_NO_BYTES_MS = 15_000;

@@ -982,3 +982,31 @@ export function useMetadataTranslationJobs(contentId: string, enabled: boolean) 
     },
   });
 }
+
+/**
+ * Deletes a catalog item. The operation has no /api/v2 route yet, so it keeps
+ * calling the fork's carve-out on its old path (see
+ * docs/architecture/fork-divergence.md, v1 carve-out).
+ */
+export function useDeleteMediaItem() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (contentId: string) =>
+      apiV1<{ success: boolean; content_id: string; message: string }>(
+        `/admin/items/${encodeURIComponent(contentId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (result) => {
+      toast.success(result.message || "Item deleted");
+      void queryClient.invalidateQueries({ queryKey: sectionKeys.all });
+      void queryClient.invalidateQueries({
+        queryKey: catalogKeys.all,
+        predicate: (query) => !isTerminalItemDetailNotFound(query),
+      });
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "Failed to delete item");
+    },
+  });
+}

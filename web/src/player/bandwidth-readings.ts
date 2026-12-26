@@ -209,3 +209,22 @@ export function replaceOutgrownSettledProbe(
 export function keptReadingCurrent(now = Date.now()): boolean {
   return bestKeptKbps(readStored()?.readings ?? [], now) !== undefined;
 }
+
+/**
+ * Records that playback could not sustain `kbps`. The kept limit only ever
+ * moves down this way, so later starts and replans plan for the slower link
+ * instead of the optimistic probe.
+ */
+export function recordObservedBandwidthLimitKbps(kbps: number, now = Date.now()): void {
+  if (!withinProbeBounds(kbps)) return;
+  const readings = readStored()?.readings ?? [];
+  const previous = bestKeptKbps(
+    readings.filter((reading) => reading.observed),
+    now,
+  );
+  const limit = previous === undefined ? kbps : Math.min(kbps, previous);
+  writeStored([
+    ...readings.filter((reading) => !reading.observed),
+    { kbps: limit, measuredAt: now, maxAgeMs: OBSERVED_LIMIT_MAX_AGE_MS, observed: true },
+  ]);
+}

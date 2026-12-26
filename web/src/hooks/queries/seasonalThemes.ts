@@ -13,3 +13,5 @@ export function useSeasonalThemes() {
     staleTime: Infinity,
   });
 }
+
+export type SeasonalThemeCatalog = components["schemas"]["SeasonalThemeCatalog"];

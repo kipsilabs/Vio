@@ -797,3 +797,9 @@ export function useAdminSettingValue(key: string) {
     },
   });
 }
+
+export type StorageTransitionCapabilities =
+  V2Result<"GET /api/v2/admin/storage-transitions/capabilities">;
+
+export type StorageTransitionSourceHealth =
+  V2Result<"GET /api/v2/admin/storage-transitions/source-health">;

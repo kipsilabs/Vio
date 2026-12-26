@@ -223,3 +223,14 @@ export function useCreateHistoryImportRun() {
     },
   });
 }
+
+export function useCreatePlexPin() {
+  return useMutation({
+    mutationFn: (): Promise<PlexPinResponse> => v2("POST /api/v2/history-imports/plex/auth/pin"),
+    onError: (err) => {
+      toast.error(
+        err instanceof Error ? err.message : t("web.common.toast.historyImport.plexSignInFailed"),
+      );
+    },
+  });
+}

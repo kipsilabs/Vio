@@ -230,3 +230,8 @@ export class ThemeMusic {
     }
   }
 }
+
+/** Test seam: forget the probed formats. */
+export function resetThemeAudioFormats() {
+  cachedFormats = undefined;
+}

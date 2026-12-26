@@ -466,3 +466,14 @@ export function describePlaybackTransportError(
 
   return null;
 }
+
+/**
+ * What the viewer is told when a stream that was already playing lost its
+ * connection to the server and the player could not get it back.
+ */
+export function connectionLostError(): PlaybackPolicyErrorDescription {
+  return {
+    title: t("web.player.connection.lostTitle"),
+    message: t("web.player.error.connectionLost.message"),
+  };
+}

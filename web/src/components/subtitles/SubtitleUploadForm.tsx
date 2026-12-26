@@ -420,3 +420,11 @@ export function SubtitleUploadForm({
     </div>
   );
 }
+
+export interface SubtitleUploadInput {
+  mediaFileId: number;
+  file: File;
+  language?: string;
+  languageOverride?: boolean;
+  hearingImpaired: boolean;
+}

@@ -498,3 +498,8 @@ function syncAvailableIn(seconds: number) {
       })
     : t("web.common.toast.watchProviders.syncAvailableHours", values);
 }
+
+export interface WatchProviderManualSyncResponse {
+  run: WatchProviderSyncRun;
+  retry_after_seconds: number;
+}

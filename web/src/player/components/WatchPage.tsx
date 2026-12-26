@@ -707,3 +707,89 @@ function WatchPagePlayer({
     />
   );
 }
+
+/**
+ * Live inventory refresh. A session that started before the server finished
+ * probing a virtual file carries the synthesized inventory the plan had then.
+ * These bound how often the client re-reads the catalog to fill the menus in.
+ * The poll only ever updates menu data; it never restarts the stream.
+ */
+export const INVENTORY_REFRESH_INTERVAL_MS = 20_000;
+
+export const INVENTORY_REFRESH_MAX_ATTEMPTS = 5;
+
+// Wall-clock backstop: failed requests do not count toward the attempt cap, so
+// a persistent error loop also needs an absolute deadline to stop at.
+export const INVENTORY_REFRESH_DEADLINE_MS = 5 * 60_000;
+
+// Early cadence for the first attempts. A virtual file's probe typically
+// persists its inventory within seconds of the optimistic start, so the first
+// reads must not wait a full 20 s interval to see it.
+export const INVENTORY_REFRESH_EARLY_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000];
+
+/**
+ * Delay before the next inventory poll. `attempt` is the number of polls
+ * already scheduled, so 0 yields the first early delay. Once the inventory is
+ * found the poll is complete and the delay is 0 (no further poll).
+ */
+export function inventoryPollDelayMs(attempt: number, found: boolean): number {
+  if (found) return 0;
+  return INVENTORY_REFRESH_EARLY_DELAYS_MS[attempt] ?? INVENTORY_REFRESH_INTERVAL_MS;
+}
+
+/**
+ * Re-keys the resolved row for the live session file into the version list.
+ *
+ * A start or an in-player switch can leave the session playing a file the
+ * item's version list does not name: the server substituted another version,
+ * or the plan resolved a virtual candidate the list carries under a different
+ * row. Lookups keyed on `session.mediaFileId` then miss, so `activeVersion`
+ * falls through to another release's first row and `isVirtualActiveFile`,
+ * `selectedDuration` and `activeChapters` lose the live file's data. Resolve
+ * the row for the live file by the plan's published effective source first,
+ * otherwise by id, and re-key it under the session's file id, appending when
+ * the list carries none.
+ *
+ * When the list already carries the live file id, the resolved row must be that
+ * same file to replace it: a serve-layer rotation can move the effective source
+ * without changing the collapsed file id, leaving a row whose URI is stale.
+ * A path match that lands on a different catalog row (a virtual collapsed row
+ * resolved to a concrete candidate) keeps the live row for provenance — the
+ * substitution notice reads its identity — and appends the candidate under its
+ * own id when the refreshed list omitted it. The list is returned unchanged when
+ * the live row cannot be resolved.
+ */
+export function mergeResolvedLiveVersion(
+  versions: PlayerFileVersion[],
+  liveFileId: number | null,
+  identity: EffectiveVersionIdentity,
+  candidates: readonly PlayerFileVersion[],
+): PlayerFileVersion[] {
+  if (liveFileId == null) return versions;
+  const liveIdentity = { ...identity, mediaFileId: liveFileId };
+  // Match the committed source by its published URI across both lists before
+  // falling back to the collapsed id: within a single list the id fallback
+  // would otherwise re-select the stale live row and hide the rotation.
+  const committedUri = identity.effectiveVirtualUri;
+  const resolved =
+    (committedUri
+      ? (versions.find((version) => version.file_path === committedUri) ??
+        candidates.find((version) => version.file_path === committedUri))
+      : undefined) ??
+    resolveEffectiveVersion(versions, liveIdentity) ??
+    resolveEffectiveVersion(candidates, liveIdentity);
+  if (!resolved) return versions;
+  const index = versions.findIndex((version) => version.file_id === liveFileId);
+  if (index === -1) return [...versions, { ...resolved, file_id: liveFileId }];
+  if (resolved.file_id !== liveFileId) {
+    // The committed source is a different catalog row (a virtual collapsed row
+    // resolved to a concrete candidate). Keep the live row for provenance, and
+    // append the candidate under its own id when the refreshed list omitted it.
+    if (versions.some((version) => version.file_id === resolved.file_id)) return versions;
+    return [...versions, resolved];
+  }
+  if (versions[index] === resolved) return versions;
+  const next = versions.slice();
+  next[index] = { ...resolved, file_id: liveFileId };
+  return next;
+}

@@ -1012,3 +1012,9 @@ function isAutoscanAlreadyRunning(error: unknown): boolean {
     error instanceof V2ProblemError && error.status === 409 && error.problemType === "conflict"
   );
 }
+
+/** A single page of history rows plus the total matching count for pagination. */
+export interface AutoscanPage<T> {
+  rows: T[];
+  total: number;
+}

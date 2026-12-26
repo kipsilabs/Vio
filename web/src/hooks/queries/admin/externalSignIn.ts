@@ -279,3 +279,5 @@ export function useUpdateAdminUserSignIn() {
     onSettled: () => invalidateAccount(queryClient),
   });
 }
+
+export type ExternalSignInCapabilities = V2Result<"GET /api/v2/auth/external-sign-in/capabilities">;

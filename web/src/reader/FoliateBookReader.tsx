@@ -964,3 +964,7 @@ const FoliateBookReader = forwardRef<FoliateBookReaderHandle, FoliateBookReaderP
 );
 
 export default FoliateBookReader;
+
+export type ReaderReadyState = {
+  toc: TOCItem[];
+};

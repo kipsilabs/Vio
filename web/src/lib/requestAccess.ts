@@ -317,3 +317,92 @@ export function clearLegacyRequestBlock(layer: RequestLimitLayer): RequestLimitB
     window_days: custom ? (layer.window_days ?? null) : null,
   };
 }
+
+export type EffectiveRequestPolicy =
+  | { kind: "blocked"; reason: "server-off" | "legacy" }
+  | { kind: "blocked"; reason: "switch"; source: RequestPolicySource }
+  | ({ kind: "allowed" } & ResolvedRequestTerms);
+
+export interface RequestAccessInput {
+  role: string;
+  /** The account's resolved requests switch (`effective_policy.requests_allowed`). */
+  requestsAllowed: boolean;
+  /** The account's own requests switch; null follows its group. */
+  requestsAllowedOverride: boolean | null;
+  /** The account's access group, or null when it has none. */
+  group: RequestAccessGroup | null;
+  account: RequestLimitLayer;
+  server: RequestServerDefaults;
+}
+
+/**
+ * What applies to an account now. Undefined while the account's group limits
+ * are still loading and the answer depends on them.
+ */
+export function effectiveRequestPolicy(
+  input: RequestAccessInput,
+): EffectiveRequestPolicy | undefined {
+  const group = requestGroupFor(input.role, input.group);
+  if (!input.server.requests_enabled) return { kind: "blocked", reason: "server-off" };
+  if (!input.requestsAllowed) {
+    const source: RequestPolicySource =
+      input.requestsAllowedOverride !== null
+        ? ACCOUNT
+        : group
+          ? { kind: "group", name: group.name }
+          : SERVER;
+    return { kind: "blocked", reason: "switch", source };
+  }
+  if (isLegacyRequestBlock(input.account)) return { kind: "blocked", reason: "legacy" };
+  const layers: Array<[RequestPolicySource, RequestLimitLayer]> = [[ACCOUNT, input.account]];
+  if (group) {
+    if (!group.limit) return undefined;
+    layers.push([{ kind: "group", name: group.name }, group.limit]);
+  }
+  return { kind: "allowed", ...resolveRequestTerms(layers, input.server) };
+}
+
+export function formatRequestSource(source: RequestPolicySource): string {
+  switch (source.kind) {
+    case "account":
+      return t("web.admin.common.requestAccess.sourceAccount");
+    case "group":
+      return t("web.admin.common.requestAccess.sourceGroup", {
+        group: requestGroupLabel(source.name),
+      });
+    case "server":
+      return t("web.admin.common.requestAccess.sourceServer");
+  }
+}
+
+/**
+ * One line on what applies and where it comes from, to follow "Now: ", e.g.
+ * "5 requests per 7 days, an admin approves (from Kids group)".
+ */
+export function describeRequestPolicy(policy: EffectiveRequestPolicy): string {
+  if (policy.kind === "blocked") {
+    switch (policy.reason) {
+      case "server-off":
+        return t("web.admin.common.requestAccess.blockedServerOff");
+      case "legacy":
+        return t("web.admin.common.requestAccess.blockedLegacy");
+      case "switch":
+        return policy.source.kind === "group"
+          ? t("web.admin.common.requestAccess.blockedGroup", {
+              group: requestGroupLabel(policy.source.name),
+            })
+          : t("web.admin.common.requestAccess.blockedAccount");
+    }
+  }
+  const approval = formatRequestApproval(policy.autoApprove);
+  // The quota carries its own source only when the approval's differs.
+  const quota =
+    sourceKey(policy.quotaSource) === sourceKey(policy.approvalSource)
+      ? formatQuotaFrom(policy.quota)
+      : formatQuotaFrom(policy.quota, formatRequestSource(policy.quotaSource));
+  return t("web.admin.common.requestAccess.policy", {
+    quota,
+    approval,
+    source: formatRequestSource(policy.approvalSource),
+  });
+}

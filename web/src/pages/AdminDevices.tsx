@@ -414,3 +414,35 @@ function EmptyDetail() {
     </div>
   );
 }
+
+/**
+ * Flag devices whose override pattern looks unusual relative to their
+ * platform peers. We're conservative here — only data we have at the
+ * list level (counts, last-update timestamps) — but two real signals:
+ *   1. override_count is significantly higher than the platform median
+ *   2. device hasn't been touched in 30+ days but still has overrides
+ * Deeper per-key divergence detection requires the detail endpoint and
+ * is left for a follow-up.
+ */
+/**
+ * Reason a device was flagged anomalous. Carries the actual numbers so the
+ * detail pane can show *why* — "6 overrides · 2× iOS median (3)" beats a
+ * vague "diverges from platform peers" every time.
+ */
+export interface DeviceAnomalyReason {
+  /** Which signals triggered the flag — both can be true. */
+  outlier: boolean;
+  stale: boolean;
+  /** Override count on this device. */
+  overrideCount: number;
+  /** Median override count across same-platform peers. */
+  platformMedian: number;
+  /** Platform classification used for the comparison. */
+  platform: PlatformKind;
+  /** Days since `last_updated`, rounded down. Null if unknown. */
+  staleDays: number | null;
+  /** One-line summary suitable for a 2-line readout cell. */
+  summary: string;
+  /** Longer human explanation, used for tooltips and inline reason text. */
+  detail: string;
+}

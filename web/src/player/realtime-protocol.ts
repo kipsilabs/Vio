@@ -760,3 +760,90 @@ function isMarkerThumbnailReadyPayload(
     (value.thumbnail_thumbhash === undefined || typeof value.thumbnail_thumbhash === "string")
   );
 }
+
+export type PlaybackRealtimeMessageType = "command" | "event" | "hello" | "ack" | "result";
+
+export type PlaybackRealtimeEventName =
+  | "chapter_thumbnail_ready"
+  | "marker_thumbnail_ready"
+  | "markers_updated"
+  | "subtitle_ready"
+  | "subtitle_timing_changed"
+  | "subtitle_sync_updated"
+  | "subtitle_translation_started"
+  | "subtitle_translation_cues"
+  | "subtitle_translation_completed"
+  | "subtitle_translation_failed"
+  | "inventory_updated";
+
+/**
+ * The `plan_invalidated` reason that withdraws a cold-start plan because a late
+ * probe moved the server-resolved default audio selection to a different
+ * stream. The route is healthy and nothing failed — the committed recipe just
+ * plays the wrong audio — so this is the one reason a client replans as an
+ * audio correction rather than a failure recovery, which would exclude the
+ * working route from its own replacement.
+ *
+ * Must stay byte-equal to the Go constant
+ * `playback.PlanInvalidatedDefaultAudioReconciliation` in
+ * `internal/playback/realtime.go`; the two halves of the wire are checked
+ * against each other by `defaultAudioReconciliationReason.test.ts` and the Go
+ * side of that check in `internal/playback/realtime_invalidation_reason_test.go`.
+ * Documented in `docs/architecture/playback-protocol-v3.md` §6.1.1.
+ */
+export const PLAN_INVALIDATED_DEFAULT_AUDIO_RECONCILIATION = "default_audio_reconciliation";
+
+/**
+ * The effective version a transport committed to (fresh start or rotation) and
+ * its declared audio inventory, pushed before the background probe lands.
+ *
+ * `effective_virtual_uri` is the identity the version menu keys on, so a client
+ * re-keys to the streamed release immediately rather than waiting for a replan.
+ * `audio_tracks` is declared metadata; the inventory poll upgrades it.
+ */
+export interface PlaybackSourceCommittedPayload {
+  session_id: string;
+  effective_media_file_id?: number;
+  effective_virtual_uri?: string;
+  virtual_source_revision?: string;
+  inventory_status?: string;
+  audio_tracks?: AudioTrackV3[];
+}
+
+/**
+ * A live inventory revision for the session's effective source: the probed (or
+ * repaired) audio and subtitle lists, plus the identity they belong to.
+ *
+ * This mirrors the `PlaybackInventoryV3` body of
+ * `GET /api/v2/playback/{session_id}/inventory`, pushed over the realtime
+ * socket so a player replaces its declared menus without a poll or a replan.
+ * `inventory_status` says whether the list is "declared" (provider metadata) or
+ * "verified" (probed bytes); `inventory_revision` is the opaque revision the
+ * client would echo as an ETag when reading the endpoint directly. Every field
+ * beyond `session_id` is optional so an older or partial server still yields a
+ * usable event.
+ */
+export interface PlaybackInventoryUpdatedPayload {
+  session_id: string;
+  inventory_revision?: string;
+  inventory_status?: string;
+  /** See {@link PlaybackSourceCommittedPayload.audio_tracks}. */
+  audio_tracks?: AudioTrackV3[];
+  /** The complete, gap-free combined-ordinal subtitle list for the source. */
+  subtitle_inventory?: SubtitleInventoryItemV3[];
+  /** The catalog row the transport is committed to. See {@link PlaybackSourceCommittedPayload}. */
+  effective_media_file_id?: number;
+  /** The provider-neutral candidate URI the session is bound to. */
+  effective_virtual_uri?: string;
+  virtual_source_revision?: string;
+  /**
+   * A concrete candidate under the same row that the session is *not* bound
+   * to, set when the pinned candidate vanished from the provider listing and
+   * the transport keeps playing it. `audio_tracks` and `subtitle_inventory`
+   * then describe that offered candidate so the menus show what the row offers
+   * now. The payload names only the bound row in `effective_media_file_id` and
+   * leaves `effective_virtual_uri` empty, so folding it never re-keys the
+   * transport or replans. Display-only; absent on an ordinary revision.
+   */
+  offered_virtual_uri?: string;
+}

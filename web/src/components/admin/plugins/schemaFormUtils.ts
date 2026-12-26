@@ -418,3 +418,23 @@ export function buildSchemaValues(
   }
   return out;
 }
+
+/**
+ * The form with every secret that holds a saved value marked as saved. Left
+ * blank, such a field keeps its value, so it no longer counts as required.
+ */
+export function withSavedSecrets(
+  form: PluginAdminForm,
+  savedSecrets: readonly string[],
+  placeholder: string,
+): PluginAdminForm {
+  const saved = new Set(savedSecrets);
+  return {
+    ...form,
+    fields: form.fields.map((field) =>
+      saved.has(field.key) && isSecretField(field)
+        ? { ...field, placeholder, required: false }
+        : field,
+    ),
+  };
+}

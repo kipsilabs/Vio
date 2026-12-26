@@ -21,6 +21,7 @@ const (
 )
 
 const (
+	audiobookGroupSortName     = "name"
 	audiobookGroupSortCount    = "count"
 	audiobookGroupSortDuration = "duration"
 )
@@ -98,6 +99,10 @@ type audiobookGroupsSQLPlan struct {
 // audiobookGroupsPageCap bounds externally-requested pages.
 const audiobookGroupsPageCap = 500
 
+// audiobookGroupsFullCap preserves the full-list path used by the legacy
+// short-lived cache; the endpoint now uses true paged queries instead.
+const audiobookGroupsFullCap = 50000
+
 // ListAudiobookGroups returns grouped browse rows for an audiobook library.
 // Groups are aggregated per person name (authors/narrators) or per series
 // name, matching the case-insensitive semantics of the corresponding catalog
@@ -106,6 +111,21 @@ const audiobookGroupsPageCap = 500
 // filter.UserID / filter.ProfileID.
 func ListAudiobookGroups(ctx context.Context, pool *pgxpool.Pool, q AudiobookGroupsQuery, filter AccessFilter) (AudiobookGroupsResult, error) {
 	return listAudiobookGroupsWithLimit(ctx, pool, q, filter, audiobookGroupsPageCap)
+}
+
+// listAllAudiobookGroups fetches a complete grouped list for the older cache
+// helper. New callers should prefer ListAudiobookGroups so each page can avoid
+// recomputing exact totals and poster stacks for groups outside the page.
+func listAllAudiobookGroups(ctx context.Context, pool *pgxpool.Pool, q AudiobookGroupsQuery, filter AccessFilter) ([]AudiobookGroup, int, error) {
+	full := q
+	full.Limit = audiobookGroupsFullCap
+	full.Offset = 0
+	full.IncludeTotal = true
+	result, err := listAudiobookGroupsWithLimit(ctx, pool, full, filter, audiobookGroupsFullCap)
+	if err != nil {
+		return nil, 0, err
+	}
+	return result.Groups, result.Total, nil
 }
 
 func listAudiobookGroupsWithLimit(ctx context.Context, pool *pgxpool.Pool, q AudiobookGroupsQuery, filter AccessFilter, maxLimit int) (AudiobookGroupsResult, error) {
@@ -230,6 +250,10 @@ func runAudiobookGroupsPlan(ctx context.Context, pool *pgxpool.Pool, q Audiobook
 	}, nil
 }
 
+func buildAudiobookGroupsSQL(q AudiobookGroupsQuery, filter AccessFilter) (audiobookGroupsSQLPlan, error) {
+	return buildAudiobookGroupsSQLWithLimit(q, filter, audiobookGroupsPageCap)
+}
+
 func buildAudiobookGroupsSQLWithLimit(q AudiobookGroupsQuery, filter AccessFilter, maxLimit int) (audiobookGroupsSQLPlan, error) {
 	if q.LibraryID <= 0 {
 		return audiobookGroupsSQLPlan{}, fmt.Errorf("audiobook groups: library id is required")
@@ -287,7 +311,7 @@ func buildAudiobookGroupsSQLWithLimit(q AudiobookGroupsQuery, filter AccessFilte
 
 	var orderClause string
 	switch strings.ToLower(strings.TrimSpace(q.Sort)) {
-	case "", "name":
+	case "", audiobookGroupSortName:
 		orderClause = "LOWER(name)"
 	case audiobookGroupSortCount:
 		orderClause = "item_count DESC, LOWER(name)"

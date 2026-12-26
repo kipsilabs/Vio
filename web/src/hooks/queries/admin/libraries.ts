@@ -1068,3 +1068,7 @@ export function fetchFilesystemBrowse(path: string): Promise<FilesystemBrowseRes
     entries: page.items,
   }));
 }
+
+export function useLibraryDeleteJobs(kind = "delete_library") {
+  return useAdminTaskJobs(kind, 20);
+}

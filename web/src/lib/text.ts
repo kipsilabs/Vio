@@ -67,3 +67,28 @@ export function getInitials(name: string): string {
   }
   return leadingInitials(name, 2);
 }
+
+/**
+ * Where each character of `text` starts, as a reader sees them, in UTF-16 code
+ * units: a cut at one of these offsets never splits an emoji, a flag, or a
+ * letter from its accents. Without Intl.Segmenter it gives code point starts,
+ * leaving out the one between a flag's two letters and the ones at a skin tone
+ * or a tag character; a mark or a joiner still gets one, so callers that cut
+ * must check for those.
+ */
+export function graphemeStarts(text: string): Set<number> {
+  const starts = new Set<number>();
+  if (graphemes) {
+    for (const { index } of graphemes.segment(text)) starts.add(index);
+    return starts;
+  }
+  let at = 0;
+  let pairing = false;
+  for (const char of text) {
+    const regional = REGIONAL_INDICATOR.test(char);
+    if (!(regional && pairing) && !ATTACHES_TO_EMOJI.test(char)) starts.add(at);
+    pairing = regional && !pairing;
+    at += char.length;
+  }
+  return starts;
+}

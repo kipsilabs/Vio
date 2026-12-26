@@ -485,3 +485,179 @@ function base64ToBytes(value: string): Uint8Array {
   }
   return bytes;
 }
+
+/**
+ * Returns the font to use as JASSUB's `defaultFont` for a subtitle track in the
+ * given language, or null to keep JASSUB's built-in Latin default.
+ */
+export function fallbackFontForLanguage(language: string | undefined): SubtitleFallbackFont | null {
+  if (!language) return null;
+  return FALLBACK_BY_LANGUAGE[language.toLowerCase()] ?? null;
+}
+
+/**
+ * The outcome of one font-bundle fetch. `pending` is true when the server
+ * answered with an empty bundle while its extraction was still in flight (the
+ * response carries the cache-busting pending marker); a definitive font-less
+ * file answers empty without it. A pending result must never be retained as a
+ * final "this track has no fonts" state — the client re-fetches it.
+ */
+export interface SubtitleFontBundleResult {
+  fonts: Uint8Array[];
+  pending: boolean;
+}
+
+/**
+ * The response header the server sets on an in-flight font bundle. A definitive
+ * font-less file stays cacheable and does not carry it. Pending bundles are also
+ * served with `Cache-Control: no-store`; either signal marks the response.
+ */
+export const FONT_BUNDLE_PENDING_HEADER = "X-Vio-Font-Bundle-Pending";
+
+/**
+ * Normalizes a font bundle URL for cache keying. The N embedded ASS tracks of
+ * one file share one font payload, but the server URLs differ only by
+ * `embedded_stream_index`; without stripping that parameter each track would
+ * get its own cache entry for identical bytes (and the prefetch of one track
+ * would not warm the selection of another). The fetch URL itself is unchanged.
+ */
+export function fontBundleCacheKey(url: string): string {
+  // Parse with a base so relative URLs (the common case for API calls)
+  // work; fall back to the raw URL for truly unparseable inputs.
+  let parsed: URL;
+  try {
+    parsed = new URL(url, "http://silo.local");
+  } catch {
+    return url;
+  }
+  // Attached fonts belong to the media file. The endpoint takes a track in
+  // its path, but every ASS track of one file resolves to the same bundle;
+  // keying by file_id lets the prefetch and the active track share one
+  // multi-megabyte download instead of fetching it once per track.
+  const fileID = parsed.searchParams.get("file_id")?.trim();
+  if (fileID) {
+    return `file:${fileID}`;
+  }
+  parsed.searchParams.delete("embedded_stream_index");
+  const qs = parsed.searchParams.toString();
+  return qs ? `${parsed.pathname}?${qs}` : parsed.pathname;
+}
+
+/**
+ * Fetches a font bundle and reports whether the server was still producing it.
+ * A pending (in-flight) bundle is never cached: the next window, the prefetch,
+ * or the bounded font refresh must be able to fetch the completed bytes. A
+ * definitive bundle (fonts, or a cacheable empty one for a genuinely font-less
+ * file) is cached as before.
+ */
+export function loadSubtitleFontBundleResult(
+  url: string,
+  signal?: AbortSignal,
+  onSourceChanged?: () => void,
+): Promise<SubtitleFontBundleResult> {
+  const cacheKey = fontBundleCacheKey(url);
+  const cached = fontBundleCache.get(cacheKey);
+  if (cached) {
+    fontBundleCache.delete(cacheKey);
+    fontBundleCache.set(cacheKey, cached);
+    return cached.promise;
+  }
+
+  const entry: FontBundleCacheEntry = {
+    promise: Promise.resolve({ fonts: [], pending: false }),
+    bytes: 0,
+  };
+  const promise = fetch(url, { signal })
+    .then(async (response): Promise<SubtitleFontBundleResult> => {
+      if (!response.ok) {
+        if (response.status === 409) {
+          // Virtual release rotation made the font URL stale; signal the
+          // player to refresh the subtitle inventory. The text fetcher
+          // usually fires first, but the font prefetch at plan adoption
+          // can hit this before any text fetch. Mark it pending so the empty
+          // result is never cached.
+          onSourceChanged?.();
+          return { fonts: [], pending: true };
+        }
+        // Any other non-OK status is definitive for this URL: re-requesting
+        // the same bytes cannot succeed on its own, so a 5xx is the server's
+        // answer, not a budget miss. Marking it pending drove a bounded but
+        // repeated refresh per window on top of the prefetch, which flooded
+        // the fonts endpoint with identical failing requests. Return a
+        // cacheable empty bundle instead; a new plan or session mints new
+        // URLs (the session id is in the path) and gets a fresh attempt.
+        return { fonts: [], pending: false };
+      }
+      const pending = isPendingFontBundleResponse(response);
+      const items = decodeFontBundleItems(await response.json());
+      return { fonts: items.map((item) => base64ToBytes(item.data)), pending };
+    })
+    .then((result) => {
+      if (result.pending) {
+        fontBundleCache.delete(cacheKey);
+      } else {
+        entry.bytes = totalByteLength(result.fonts);
+        if (entry.bytes > MAX_FONT_BUNDLE_CACHE_BYTES) {
+          fontBundleCache.delete(cacheKey);
+        } else {
+          evictFontBundleCache();
+        }
+      }
+      return result;
+    });
+
+  // Do not poison the cache with transient network errors or aborted requests.
+  const cachedPromise = promise.catch((err) => {
+    fontBundleCache.delete(cacheKey);
+    throw err;
+  });
+  entry.promise = cachedPromise;
+  fontBundleCache.set(cacheKey, entry);
+  evictFontBundleCache();
+  return cachedPromise;
+}
+
+/**
+ * Forces ASS style font names and inline \fn overrides to the selected fallback
+ * family. Without this, libass repeatedly asks for unavailable style fonts such
+ * as Trebuchet MS before falling back, which both logs noisily and can leave
+ * non-Latin glyphs boxed if fallback fonts are not loaded yet.
+ */
+export function forceASSFontFamily(content: string, family: string): string {
+  const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let inStyleSection = false;
+  let fontNameIndex = -1;
+
+  return normalized
+    .split("\n")
+    .map((line) => {
+      const section = line.match(/^\s*\[([^\]]+)]\s*$/);
+      if (section) {
+        const sectionName = section[1]!.trim().toLowerCase();
+        inStyleSection = sectionName === "v4+ styles" || sectionName === "v4 styles";
+        fontNameIndex = -1;
+        return line;
+      }
+
+      if (inStyleSection) {
+        const format = line.match(/^(\s*Format\s*:\s*)(.*)$/i);
+        if (format) {
+          const fields = format[2]!.split(",").map((field) => field.trim().toLowerCase());
+          fontNameIndex = fields.indexOf("fontname");
+          return line;
+        }
+
+        const style = line.match(/^(\s*Style\s*:\s*)(.*)$/i);
+        if (style && fontNameIndex >= 0) {
+          const fields = style[2]!.split(",");
+          if (fontNameIndex < fields.length) {
+            fields[fontNameIndex] = family;
+          }
+          return `${style[1]}${fields.join(",")}`;
+        }
+      }
+
+      return line.replace(/\\fn[^\\}]*/g, `\\fn${family}`);
+    })
+    .join("\n");
+}

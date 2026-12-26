@@ -35,3 +35,25 @@ export function keepSavedRedisUrl(draft: RedisDraft) {
     draft.resetValue("redis.db");
   }
 }
+
+/**
+ * The Database number a URL edit staged, or null. Each form keeps one (a
+ * ref) for as long as it lives, so taking back the URL can tell that number
+ * from one the admin typed after the settings snapshot has moved.
+ */
+export interface StagedRedisDb {
+  current: string | null;
+}
+
+/**
+ * Stages the admin's edit of the Database number. The number is theirs from
+ * then on: taking back a URL edit no longer withdraws it.
+ */
+export function stageRedisDb(
+  draft: Pick<RedisDraft, "setValue">,
+  value: string,
+  staged: StagedRedisDb,
+) {
+  draft.setValue("redis.db", value);
+  staged.current = null;
+}

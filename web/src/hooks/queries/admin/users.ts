@@ -793,3 +793,9 @@ export function useResetAdminDeviceLearnedLimit() {
     onError: () => toast.error(t("web.admin.common.users.clearLearnedLimitFailed")),
   });
 }
+
+export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users(), scope];
+
+export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
+  return listAdminUsers(captureAdminUserAuthority(), signal);
+}

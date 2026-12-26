@@ -55,3 +55,8 @@ export function hasParamFields(
   }
   return Boolean(FIELD_KEYS[sectionType]?.[slot]);
 }
+
+export function paramFieldKeys(sectionType: string): string[] {
+  const keys = FIELD_KEYS[sectionType];
+  return [...(keys?.primary ?? []), ...(keys?.more ?? [])];
+}

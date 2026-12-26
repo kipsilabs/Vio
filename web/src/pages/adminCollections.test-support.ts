@@ -68,3 +68,12 @@ export function answerAdminCollections(items: () => AdminCollection[]) {
     items_matched: 3,
   });
 }
+
+export const ADMIN_COLLECTION_CAPABILITIES = {
+  groups: true,
+  imports: true,
+  import_sources: [],
+  artwork: true,
+  item_reorder: true,
+  section_references: true,
+};

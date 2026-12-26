@@ -96,3 +96,9 @@ export function useUpdateRateLimitConfig() {
     },
   });
 }
+
+export type RateLimitIntent = {
+  config: RateLimitConfig;
+  etag: string;
+  profileContext: ProfileRequestContextSnapshot;
+};

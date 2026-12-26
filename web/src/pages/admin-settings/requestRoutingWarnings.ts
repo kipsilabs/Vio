@@ -280,3 +280,14 @@ export function fixLabel(fix: RoutingWarningFix): string {
       return t("web.admin.settings.requests.warnings.fixChoose4KServer");
   }
 }
+
+/**
+ * Whether `above` leaves nothing for `below` to do: both on, `above` catches
+ * every request `below` would, and decides every copy `below` decides.
+ */
+export function ruleShadows(above: RequestRoute, below: RequestRoute): boolean {
+  if (!above.enabled || !below.enabled) return false;
+  if (!conditionsCover(above.conditions, below.conditions)) return false;
+  const decided = TIERS.filter((tier) => decidesTier(below, tier));
+  return decided.length > 0 && decided.every((tier) => decidesTier(above, tier));
+}

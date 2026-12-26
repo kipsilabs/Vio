@@ -119,3 +119,10 @@ export function useCheckAIProvider() {
     retry: false,
   });
 }
+
+export type AIProviderCheck = components["schemas"]["AdminAIProviderCheck"];
+
+/** Whether a provider create is still waiting for the server. */
+export function useAIProviderCreatePending() {
+  return useIsMutating({ mutationKey: createProviderKey }) > 0;
+}

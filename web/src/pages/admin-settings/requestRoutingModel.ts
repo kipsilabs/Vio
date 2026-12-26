@@ -1218,3 +1218,34 @@ export function traceLine(
     misses: misses.join("; "),
   });
 }
+
+export function ruleDraft(route: RequestRoute | null): RouteRuleDraft {
+  return {
+    name: route?.name ?? "",
+    enabled: route?.enabled ?? true,
+    conditions: { ...(route?.conditions ?? {}) },
+    hd: destinationDraft(route?.hd),
+    uhd: destinationDraft(route?.uhd),
+    skipUhd: route?.skip_uhd ?? false,
+  };
+}
+
+/**
+ * The plugin fields a route can override on this server: the server's own
+ * form minus the keys routing sets and the service kind, and minus fields the
+ * form would not show for this server (Radarr's minimum availability on a
+ * Sonarr server).
+ */
+export function overrideFields(
+  descriptor: PluginAdminForm | undefined,
+  serverConfig: Record<string, unknown>,
+): PluginAdminFormField[] {
+  if (!descriptor) return [];
+  return descriptor.fields.filter(
+    (field) =>
+      OVERRIDABLE_CONTROLS.has(field.control) &&
+      field.key !== SERVICE_KIND_KEY &&
+      !ROUTING_OWNED_CONFIG_KEYS.includes(field.key) &&
+      evaluateShowWhen(field.show_when, serverConfig, descriptor.fields),
+  );
+}

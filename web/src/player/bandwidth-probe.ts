@@ -700,3 +700,98 @@ export function resetBandwidthProbesForTests(): void {
   resetPlayingHoldForTests();
   notBefore = 0;
 }
+
+export type PlaybackNetworkTier = "unmetered" | "metered" | "low_data";
+
+/**
+ * The network tier playback uses for quality selection:
+ * - `low_data` when the browser reports Data Saver (`saveData: true`);
+ * - `metered` on a cellular link without Data Saver;
+ * - `unmetered` otherwise (including browsers that expose no link type).
+ */
+export function playbackNetworkTier(): PlaybackNetworkTier {
+  const connection = networkInformation();
+  if (connection?.saveData === true) return "low_data";
+  if (connection?.type === "cellular") return "metered";
+  return "unmetered";
+}
+
+/**
+ * Whether the viewer pays for this link by the byte: Data Saver is on or the
+ * browser reports cellular. Such a link is not tested, and a reading taken on
+ * another link does not describe it. A browser that cannot report its link
+ * type counts as unmetered.
+ */
+export function onMeteredConnection(): boolean {
+  return playbackNetworkTier() !== "unmetered";
+}
+
+/**
+ * A playback start ended without media to load: it failed, the viewer left
+ * before it loaded, or its player went away. The quiet period and the
+ * start's hold end with it.
+ */
+export function playbackStartEnded(): void {
+  if (lastPlaybackStartAt === undefined && !releaseStartHold) return;
+  lastPlaybackStartAt = undefined;
+  releaseStartHold?.();
+  try {
+    playbackChannel?.postMessage("end");
+  } catch {
+    // Cross-tab notice is optional.
+  }
+}
+
+/**
+ * A player reset or removed its media element. A removed element's media
+ * events no longer reach the document, so the hold is synced here, and a
+ * removed one also ends the playback start it was loading.
+ */
+export function mediaElementReleased(element: HTMLMediaElement): void {
+  if (!element.isConnected) playbackStartEnded();
+  syncPlayingHold();
+}
+
+/**
+ * Called when playback starts and when a player loads a new source: stops a
+ * running test so it does not compete with playback, and holds tests off
+ * while the media loads. The next look tries again. The returned function
+ * ends the hold for a start that loads nothing, unless a later start or
+ * source load has taken it over.
+ */
+export function cancelBandwidthProbe(): () => void {
+  cancelEpoch++;
+  const generation = ++startGeneration;
+  lastPlaybackStartAt = Date.now();
+  stopProbe("playback");
+  // Tell other tabs: a test running there stops now, and the lock keeps new
+  // ones off until the playing hold takes over, the player goes away or the
+  // start settles. This is best effort: a browser that refuses cross-tab APIs
+  // (some privacy modes throw SecurityError) must never keep playback from
+  // starting.
+  try {
+    installMediaTracking();
+    playbackChannel?.postMessage("start");
+    holdPlaybackStart();
+  } catch {
+    // Local cancellation above already happened.
+  }
+  return () => {
+    if (generation === startGeneration) playbackStartEnded();
+  };
+}
+
+/**
+ * Called when a player loads a new source: holds tests off as
+ * cancelBandwidthProbe does, and returns the function to call once the
+ * source has loaded and stays paused. That ends the hold, so Test speed may
+ * run here and in other tabs, but neither the quiet period that holds
+ * automatic tests nor the hold of a later start or source load.
+ */
+export function sourceLoadStarted(): () => void {
+  cancelBandwidthProbe();
+  const generation = startGeneration;
+  return () => {
+    if (generation === startGeneration) releaseStartHold?.();
+  };
+}

@@ -164,3 +164,22 @@ export function stackedRatingScale(
   const scale = inner / widestLineWidth;
   return scale < TOP_BADGE_MIN_RATING_SCALE ? null : scale;
 }
+
+export const TOP_BADGE_MIN_CONDENSE_SCALE = 0.8;
+
+export const TOP_BADGE_MIN_RATING_SCALE = 0.5;
+
+export interface TopBadgeFitInput {
+  availableWidth: number;
+  borderX: number;
+  normalPadX: number;
+  compactPadX: number;
+  mediaWidth: number;
+  textWidth: number;
+  normalGapX: number;
+  compactGapX: number;
+  hasWordmark: boolean;
+  hasSourceChip: boolean;
+  canSplitFormat: boolean;
+  canStackRating: boolean;
+}

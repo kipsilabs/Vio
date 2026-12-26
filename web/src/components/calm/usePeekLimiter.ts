@@ -106,3 +106,5 @@ export function usePeekLimiter(request: PeekRequest) {
   });
   return { observe, items: query.data ?? NOTHING_YET };
 }
+
+export const PEEK_STALE_MS = 5 * 60 * 1000;

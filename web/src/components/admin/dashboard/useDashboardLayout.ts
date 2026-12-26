@@ -756,3 +756,13 @@ export function useDashboardLayout(): DashboardLayout {
     serverSaveBlocked,
   };
 }
+
+/**
+ * The unscoped key this cache used before layouts were scoped per account.
+ *
+ * Two admins sharing a browser shared one cached layout under it, and the
+ * "no server layout yet" migration would have uploaded whichever admin cached
+ * last to the account that logged in next. It is only ever deleted: its value
+ * cannot be attributed to an account, so it is never adopted.
+ */
+export const LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY = "silo.admin-dashboard-layout.v1";

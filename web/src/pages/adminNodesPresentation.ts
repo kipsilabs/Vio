@@ -1776,3 +1776,59 @@ export function restoreEnvManagedFields(
   if (node.source_access) restate("source_access", node.source_access);
   return out;
 }
+
+/**
+ * How long a stored capability report may go unconfirmed before it is called
+ * out. The health sweep only refetches when a node advertises a changed hash,
+ * so an unchanged node legitimately keeps a report from hours ago — its age
+ * says nothing. What does tick is the sweep itself: every check that finds the
+ * advertised hash unchanged re-confirms the stored report. So the report is
+ * only doubtful once the checks stop, which at a 30s cadence this allows twenty
+ * of before saying so.
+ */
+export const CAPABILITY_STALE_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * Fill percentage at which a mount is called out. A transcode scratch volume
+ * that fills stops transcodes with no other warning, and the last few percent
+ * of a volume disappear fast under a segment writer, so the threshold sits far
+ * enough below full to leave an operator time to act.
+ */
+export const DISK_FILL_WARNING_PCT = 85;
+
+/** Derive the four host readings from one system sample. */
+export function describeSystemStats(
+  system: HostSystemStats,
+  attribution?: ResourceAttribution | null,
+): {
+  kind: "reported";
+  cpu: ResourceMetric;
+  memory: ResourceMetric;
+  disk: ResourceMetric;
+  network: ResourceMetric;
+  processMemory: ResourceMetric | null;
+} {
+  return {
+    kind: "reported",
+    processMemory: attribution ? describeProcessMemory(attribution, false) : null,
+    cpu:
+      attribution?.cpu?.available === false
+        ? mutedMetric(t("web.admin.nodes.metric.cpu"), t("web.admin.nodes.system.cpuUnavailable"))
+        : withResourceScope(describeCPU(system), attribution?.cpu?.scope),
+    memory:
+      attribution?.memory?.available === false
+        ? mutedMetric(
+            t("web.admin.nodes.metric.memory"),
+            t("web.admin.nodes.system.memoryUnavailable"),
+          )
+        : withResourceScope(describeMemory(system), attribution?.memory?.scope),
+    disk: describeWorstDisk(system.disks ?? []),
+    network:
+      attribution?.network?.available === false
+        ? mutedMetric(
+            t("web.admin.nodes.metric.network"),
+            t("web.admin.nodes.system.networkUnavailable"),
+          )
+        : describeNetwork(system),
+  };
+}

@@ -26,3 +26,12 @@ export function getLibraryRefreshLibraryID(job: Pick<AdminJob, "request_payload"
   }
   return null;
 }
+
+export function isActiveAdminJob(job: Pick<AdminJob, "status">) {
+  return job.status === "queued" || job.status === "running";
+}
+
+export function getLibraryRefreshLibraryName(job: Pick<AdminJob, "request_payload">) {
+  const value = (job.request_payload as { library_name?: unknown }).library_name;
+  return typeof value === "string" && value.trim() ? value : null;
+}

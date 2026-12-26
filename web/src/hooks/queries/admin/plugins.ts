@@ -1126,3 +1126,54 @@ export function usePluginInstallationConfigOptions() {
       ),
   });
 }
+
+export async function fetchPluginCatalog(
+  profileContext: ProfileRequestContextSnapshot | null = captureProfileRequestContext(),
+): Promise<PluginCatalogEntry[]> {
+  const rows = await drainPluginPages(
+    profileContext,
+    (context, cursor) =>
+      v2("GET /api/v2/admin/plugins/catalog", {
+        query: { limit: PLUGIN_PAGE_LIMIT, cursor },
+        profileContext: context,
+      }),
+    "plugin catalog",
+  );
+  const seen = new Set<string>();
+  return rows.map((row) => {
+    const identity = `${row.plugin_id}@${row.version}`;
+    if (seen.has(identity)) throw new Error("Duplicate plugin catalog entry in response.");
+    seen.add(identity);
+    if (!PLUGIN_SOURCE_KINDS.has(row.source_kind))
+      throw new Error("Unrecognized plugin source kind.");
+    return {
+      ...row,
+      repository_id: positiveIntegerOf(row.repository_id, "plugin repository"),
+    } as PluginCatalogEntry;
+  });
+}
+
+export async function fetchPluginCatalogSettings(): Promise<PluginCatalogSettingsView> {
+  const profileContext = captureProfileRequestContext();
+  if (!profileContext) throw new StaleApiRequestContextError();
+  let etag = "";
+  const [settings, status] = await Promise.all([
+    v2("GET /api/v2/admin/plugins/catalog-settings", {
+      profileContext,
+      onResponse: (response) => {
+        etag = response.headers.get("ETag") ?? "";
+      },
+    }),
+    v2("GET /api/v2/admin/plugins/catalog-status", { profileContext }),
+  ]);
+  if (!isCapturedProfileAuthorityActive(profileContext)) throw new StaleApiRequestContextError();
+  if (!etag || etag === "*" || etag.startsWith("W/"))
+    throw new Error(t("web.admin.errors.catalogRevisionMissing"));
+  return {
+    ...status,
+    ...settings,
+    etag,
+    community_updates_paused:
+      !settings.include_approved_community_plugins && status.installed_community_plugin_count > 0,
+  };
+}

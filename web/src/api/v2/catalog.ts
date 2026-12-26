@@ -438,3 +438,10 @@ export function catalogFiltersFromV2(filters: CatalogFiltersV2): CatalogFiltersR
     subtitle_languages: technical?.subtitle_languages,
   };
 }
+
+export function userCollectionFromV2(collection: UserCollectionV2): ServerVisibleUserCollection {
+  return {
+    ...collection,
+    collection_type: collection.collection_type as ServerVisibleUserCollection["collection_type"],
+  };
+}

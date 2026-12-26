@@ -245,3 +245,8 @@ export function resolveOriginalPlaybackRoute(input: {
     },
   };
 }
+
+/** The ids in {@link DV_BASE_LAYER_TRANSFERS}; safe to publish as claims. */
+export const ENGINE_DV_BL_COMPAT_IDS: readonly number[] = Array.from(
+  DV_BASE_LAYER_TRANSFERS.keys(),
+);

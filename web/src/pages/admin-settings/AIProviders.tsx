@@ -788,3 +788,42 @@ export function EmbeddingProviderField({
     </>
   );
 }
+
+/**
+ * Connects a provider in two steps: what kind it is, then where it is and its
+ * key. `types` is never empty while the dialog is open. `capability` is what a
+ * new custom endpoint is assumed to serve until the administrator says
+ * otherwise.
+ */
+export function AddAIProviderDialog({
+  open,
+  onOpenChange,
+  types,
+  capability = "chat",
+  onCreated,
+  onChooseChatGPT,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  types: AIProviderType[];
+  capability?: AICapability;
+  onCreated?: (provider: AIProvider) => void;
+  onChooseChatGPT?: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        {/* Remounting on every open starts the wizard at step one. */}
+        {open ? (
+          <AddAIProviderSteps
+            types={types}
+            capability={capability}
+            onCreated={onCreated}
+            onChooseChatGPT={onChooseChatGPT}
+            onDone={() => onOpenChange(false)}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}

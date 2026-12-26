@@ -59,3 +59,18 @@ export function videoRangeLabel(source: VideoRangeSource): string {
   if (source.hdr) return "HDR";
   return "";
 }
+
+/** Best (most specific) dynamic-range label across a set of versions. */
+export function bestVideoRangeLabel(sources: VideoRangeSource[]): string {
+  let best = "";
+  let bestRank = 0;
+  for (const source of sources) {
+    const label = videoRangeLabel(source);
+    const rank = LABEL_RANK[label] ?? 0;
+    if (rank > bestRank) {
+      best = label;
+      bestRank = rank;
+    }
+  }
+  return best;
+}

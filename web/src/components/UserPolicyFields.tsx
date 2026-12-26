@@ -761,3 +761,9 @@ export function PolicyLimitFields({
     </>
   );
 }
+
+// Where a field that is not overridden gets its value. Only a grouped account
+// inherits; an admin gets the server's admin defaults (full access) and an
+// account outside every group the no-group defaults, so their fields name that
+// source instead of a group.
+export type PolicyDefaultSource = "group" | "admin" | "server";

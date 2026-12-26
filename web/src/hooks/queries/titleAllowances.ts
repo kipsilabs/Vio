@@ -341,3 +341,6 @@ export function useAllowCollectionTitles() {
     },
   });
 }
+
+export type AllowedCollection =
+  V2Result<"GET /api/v2/profiles/{id}/allowed-collections">["items"][number];

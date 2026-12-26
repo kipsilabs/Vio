@@ -450,3 +450,5 @@ export function useIntroSkipPrompt({
 
   return { prompt, select, dismiss };
 }
+
+export const INTRO_PROMPT_SECONDS = 5;

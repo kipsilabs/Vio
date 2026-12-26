@@ -181,3 +181,10 @@ export function measureProbe(
   }
   return end === undefined ? meter.finish(meter.limits.maxMs) : meter.finish(end, true);
 }
+
+export const PROBE_WINDOW_MS = 500;
+
+export const PROBE_MODES: Record<ProbeMode, ModeLimits> = {
+  quick: { bytes: 100_000_000, maxMs: 3_000, settleWindows: 2 },
+  accurate: { bytes: 1_000_000_000, maxMs: 10_000, settleWindows: 6 },
+};

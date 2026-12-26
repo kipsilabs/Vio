@@ -209,3 +209,31 @@ export function StreamLimitFields({
     </div>
   );
 }
+
+export function LimitField({ id, label, hint, value, onChange }: LimitFieldProps) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between">
+        <Label htmlFor={id}>{label}</Label>
+        <span className="text-muted-foreground text-xs">{hint}</span>
+      </div>
+      <Input
+        id={id}
+        type="number"
+        min={0}
+        value={value}
+        onChange={(event) => {
+          const raw = event.target.value;
+          if (raw === "") {
+            if (event.target.validity.badInput) return;
+            onChange(0);
+            return;
+          }
+          if (!/^\d+$/.test(raw)) return;
+          const next = Number(raw);
+          if (Number.isSafeInteger(next)) onChange(next);
+        }}
+      />
+    </div>
+  );
+}

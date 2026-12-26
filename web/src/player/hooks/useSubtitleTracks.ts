@@ -475,3 +475,13 @@ export function useSubtitleTracks(
 
   return activeCueTexts;
 }
+
+/** A cue on screen, with the placement its source cue declared. */
+export interface ActiveSubtitleCue {
+  text: string;
+  align?: SubtitleCueAlign;
+  line?: SubtitleCueLine;
+  position?: number;
+  size?: number;
+  vertical?: "rl" | "lr";
+}

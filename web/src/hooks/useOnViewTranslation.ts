@@ -264,3 +264,9 @@ function withoutKey(current: ReadonlySet<string>, key: string): ReadonlySet<stri
   next.delete(key);
   return next;
 }
+
+/** What the hook needs from a page: a detail document, or a season's episode list. */
+export type OnViewTranslationTarget = Pick<
+  ItemDetail,
+  "content_id" | "pending_translation_language" | "series_id" | "season_number"
+>;

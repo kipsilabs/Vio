@@ -1033,3 +1033,141 @@ export default function ActivityPanel() {
     </div>
   );
 }
+
+export function PollEventTable({
+  events,
+  lookups,
+  librariesByID,
+}: {
+  events: AutoscanEvent[];
+  lookups: SourceLabelLookups;
+  librariesByID: Map<number, Library>;
+}) {
+  const t = useT();
+  const [inspected, setInspected] = useState<{ id: number; snapshot: AutoscanEvent } | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+
+  // Prefer the live event from the current page and keep the fallback snapshot
+  // up to date so scan statuses and results do not revert if pagination or a
+  // later refresh moves the inspected poll off-page.
+  const liveEvent = inspected ? events.find((event) => event.id === inspected.id) : undefined;
+  if (inspected && liveEvent && liveEvent !== inspected.snapshot) {
+    setInspected({ id: inspected.id, snapshot: liveEvent });
+  }
+  const selectedEvent = inspected ? (liveEvent ?? inspected.snapshot) : null;
+
+  function openInspector(event: AutoscanEvent, trigger?: HTMLElement | null) {
+    returnFocusRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setInspected({ id: event.id, snapshot: event });
+  }
+
+  function handleRowClick(mouseEvent: MouseEvent<HTMLTableRowElement>, event: AutoscanEvent) {
+    if (window.getSelection()?.toString()) return;
+    if ((mouseEvent.target as HTMLElement).closest("button, a, input, select, textarea")) return;
+    const trigger = mouseEvent.currentTarget.querySelector<HTMLElement>(
+      "[data-poll-details-trigger]",
+    );
+    openInspector(event, trigger);
+  }
+
+  return (
+    <>
+      <div className="space-y-3 lg:hidden">
+        {events.map((event) => (
+          <PollEventCard
+            key={event.id}
+            event={event}
+            lookups={lookups}
+            selected={selectedEvent?.id === event.id}
+            onInspect={openInspector}
+          />
+        ))}
+      </div>
+      <DataTable
+        head={
+          <>
+            <TableHead>{t("web.admin.autoscan.activity.column.status")}</TableHead>
+            <TableHead>{t("web.admin.autoscan.activity.column.source")}</TableHead>
+            <TableHead>{t("web.admin.autoscan.activity.column.counts")}</TableHead>
+            <TableHead>{t("web.admin.autoscan.activity.column.details")}</TableHead>
+            <TableHead>{t("web.admin.autoscan.activity.column.duration")}</TableHead>
+            <TableHead>{t("web.admin.autoscan.activity.column.time")}</TableHead>
+          </>
+        }
+      >
+        {events.map((event) => {
+          const isSelected = selectedEvent?.id === event.id;
+          const hasActivity = event.changes_returned > 0 || event.scan_runs.length > 0;
+          return (
+            <TableRow
+              key={event.id}
+              data-state={isSelected ? "selected" : undefined}
+              onClick={(mouseEvent) => handleRowClick(mouseEvent, event)}
+              className="group hover:bg-surface-hover cursor-pointer"
+            >
+              <TableCell>
+                <PollStatusBadge status={event.status} />
+              </TableCell>
+              <TableCell className="font-medium">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {pollSourceName(t, event, lookups)}
+                  <DeliveryBadge event={event} />
+                </div>
+              </TableCell>
+              <TableCell>
+                <PollMetricStrip event={event} />
+                {event.error_message ? (
+                  <div className="text-destructive mt-1 max-w-md truncate text-xs">
+                    {event.error_message}
+                  </div>
+                ) : null}
+              </TableCell>
+              <TableCell>
+                <button
+                  type="button"
+                  data-poll-details-trigger
+                  onClick={(mouseEvent) => openInspector(event, mouseEvent.currentTarget)}
+                  aria-haspopup="dialog"
+                  className={cn(
+                    "focus-visible:ring-ring -ms-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs whitespace-nowrap tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-none",
+                    hasActivity
+                      ? "text-foreground font-medium"
+                      : "text-muted-foreground group-hover:text-foreground",
+                  )}
+                >
+                  <span>{eventDetailsSummary(t, event)}</span>
+                  <ChevronRight
+                    className="text-muted-foreground/70 group-hover:text-foreground h-3.5 w-3.5 shrink-0 transition-colors rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                </button>
+              </TableCell>
+              <TableCell className="whitespace-nowrap tabular-nums">
+                {pollEventDuration(t, event)}
+              </TableCell>
+              <TableCell className="text-muted-foreground whitespace-nowrap tabular-nums">
+                {pollEventTimestamp(event)}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </DataTable>
+
+      <PollEventInspectorSheet
+        event={selectedEvent}
+        lookups={lookups}
+        librariesByID={librariesByID}
+        onClose={() => setInspected(null)}
+        onCloseAutoFocus={(closeEvent) => {
+          const target = returnFocusRef.current;
+          returnFocusRef.current = null;
+          if (target?.isConnected) {
+            closeEvent.preventDefault();
+            target.focus();
+          }
+        }}
+      />
+    </>
+  );
+}

@@ -539,3 +539,63 @@ export interface EpisodeRef {
   /** A shuffle can play a movie next; spoiler protection covers episodes only. */
   isMovie?: boolean;
 }
+
+export interface PlayerVersionSubtitleTrack {
+  index?: number;
+  language?: string;
+  codec?: string;
+  title?: string;
+  embedded_title?: string;
+  forced?: boolean;
+  hearing_impaired?: boolean;
+  external?: boolean;
+  file_name?: string;
+  /** Opaque stable hash of an external sidecar's full path; distinguishes two same-basename sidecars. */
+  path_key?: string;
+}
+
+/**
+ * The ranking the server applied to a virtual item's version order. The watch
+ * detail carries it; the version menu scans the version list for it, so the
+ * player forwards the detail-level block rather than storing it per file.
+ */
+export interface PlayerVirtualRanking {
+  profile_label?: string;
+  source?: "profile" | "default";
+  criteria?: { attribute: string; direction: "asc" | "desc" }[];
+}
+
+/**
+ * A release that exists on the indexers but is not downloaded on the provider.
+ * Carried additively on the watch detail below the playable versions; the
+ * in-player version menu renders these as "needs a fetch" rows.
+ */
+export interface PlayerIndexerRelease {
+  release_id: string;
+  title: string;
+  resolution?: string;
+  codec_video?: string;
+  codec_audio?: string;
+  hdr?: boolean;
+  size_bytes?: number;
+  indexer?: string;
+  published_at?: string;
+  format_score?: number;
+  protocol?: string;
+  download_state: "not_downloaded" | "queued" | "failed";
+}
+
+/**
+ * The audio picker the minimised bar renders. `select` applies the pick to the
+ * playing session at the position the bar shows, exactly as the in-player menu
+ * does; it never starts a new playback.
+ */
+export interface PlayerAudioTransport {
+  tracks: PlayerAudioTrack[];
+  activeIndex: number | null;
+  provisional: boolean;
+  pending: boolean;
+  failed: boolean;
+  select: (index: number, currentPosition: number) => void;
+  retry: () => void;
+}

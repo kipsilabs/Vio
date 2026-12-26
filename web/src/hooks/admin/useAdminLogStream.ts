@@ -230,3 +230,8 @@ function parseAdminLogStreamMessage(value: unknown): AdminLogStreamMessage | nul
     return null;
   }
 }
+
+export function applyAdminLogAppend<T extends { id: number }>(rows: T[], entry: T, limit: number) {
+  const next = [entry, ...rows.filter((row) => row.id !== entry.id)];
+  return next.slice(0, limit);
+}
