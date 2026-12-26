@@ -13,7 +13,6 @@ import {
   useAppearanceCacheOwner,
 } from "@/hooks/themePreferences";
 import type { TextScale, TextWeight } from "@/hooks/themePreferences";
-import { useReducer } from "react";
 import { TEXT_SCALE_FACTOR } from "@/hooks/themePreferences";
 
 /**

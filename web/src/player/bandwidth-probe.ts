@@ -41,8 +41,6 @@ import { planSummariesSettled } from "./route-events-v2";
 import { seedPlaybackCapabilitiesV2 } from "./start-v2";
 import { preconnectToStreamOrigin } from "./stream-url";
 import { detachedMediaPlaying } from "@/lib/detachedMedia";
-import { onDetachedMediaChange } from "@/lib/detachedMedia";
-import { detectFormFactor } from "./form-factor";
 
 /**
  * The connection speed test (docs/design/2026-10-17-buffering-quality.md,
@@ -829,8 +827,6 @@ let releasePlayingHold: (() => void) | undefined;
 
 let releaseStartHold: (() => void) | undefined;
 
-let mediaTrackingInstalled = false;
-
 /**
  * Holds the media lock while any media in this tab is playing. Media that
  * starts playing also stops a running test, and takes over from the hold of
@@ -871,15 +867,4 @@ function holdPlaybackStart(): void {
   releaseStartHold = release;
 }
 
-const PLAYBACK_CHANNEL_NAME = "silo-playback-start";
-
 let playbackChannel: BroadcastChannel | undefined;
-
-function onOtherTabPlayback(event: MessageEvent): void {
-  if (event.data === "end") {
-    otherTabPlaybackStartAt = undefined;
-    return;
-  }
-  otherTabPlaybackStartAt = Date.now();
-  stopProbe("playback");
-}

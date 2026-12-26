@@ -13,8 +13,6 @@ import { WidgetHeader } from "../WidgetHeader";
 import { WidgetRangePicker } from "../WidgetRangePicker";
 import { formatLocale } from "@/lib/appLocale";
 import { useT } from "@/i18n";
-import { useDashboardInsightsPeople } from "@/hooks/queries/admin/insights";
-import { widgetRangeToInsightsRange } from "@/pages/admin-insights/insightsHelpers";
 
 const ROW_LIMIT = 8;
 

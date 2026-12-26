@@ -38,9 +38,6 @@ import { prefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { SIDEBAR_DETAILS_REVEAL_DEADLINE_MS } from "@/components/sidebarItemNavigation";
 import { markCriticalContentLoaded } from "@/lib/startupPriority";
 import { homeBannerHint, storage } from "@/utils/storage";
-import { HomeOnNowPlace } from "@/components/tv/HomeOnNowPlace";
-import { useHomeOnNowRows } from "@/hooks/useHomeOnNowRows";
-import { withOnNowRows } from "@/lib/homeRows/onNowRows";
 
 const MAX_CONCURRENT_SECTION_REQUESTS = 5;
 const EAGER_HOME_ROW_COUNT = 2;

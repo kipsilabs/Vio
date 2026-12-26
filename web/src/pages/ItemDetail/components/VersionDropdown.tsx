@@ -40,8 +40,6 @@ import {
   useVersionVisibility,
   versionPlayabilityBadge,
 } from "./versionAvailability";
-import { useT } from "@/i18n";
-import { Translate } from "@/i18n";
 
 interface VersionDropdownProps {
   versions: FileVersion[];

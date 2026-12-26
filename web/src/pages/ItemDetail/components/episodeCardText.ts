@@ -3,10 +3,6 @@ import { formatEpisodeCode } from "@/lib/episodeCardLabels";
 import { formatDate } from "@/lib/datetime";
 import { formatRuntimeMinutes } from "@/lib/mediaFormat";
 import { t } from "@/i18n";
-import { formatEpisodeLabel } from "@/lib/episodeCardLabels";
-import { labelsEpisodesByAirDate } from "@/lib/episodeCardLabels";
-import { episodeRangeEnd } from "@/lib/episodeRange";
-import { formatEpisodeRangeCode } from "@/lib/episodeRange";
 
 type EpisodeIdentity = Pick<EpisodeListItem, "season_number" | "episode_number" | "title">;
 

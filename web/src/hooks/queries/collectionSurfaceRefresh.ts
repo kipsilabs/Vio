@@ -1,7 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { catalogKeys, collectionKeys, libraryCollectionKeys } from "./keys";
 import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
-import { libraryCollectionTitleKeys } from "./keys";
 import { sectionKeys } from "./keys";
 
 export async function invalidateUserCollectionQueries(
@@ -36,13 +35,4 @@ export async function invalidateAdminCollectionQueries(queryClient: QueryClient)
     queryClient.invalidateQueries({ queryKey: ["admin", "collections"] }),
     queryClient.invalidateQueries({ queryKey: ["admin", "collectionGroups"] }),
   ]);
-}
-
-/**
- * A row of collections shows each collection's name, poster and count, so a
- * collection change marks the cached Home and library rows stale. They read
- * again when next shown rather than all at once now.
- */
-function markRowsStale(queryClient: QueryClient) {
-  return queryClient.invalidateQueries({ queryKey: sectionKeys.all, refetchType: "none" });
 }

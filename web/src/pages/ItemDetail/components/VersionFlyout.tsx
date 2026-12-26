@@ -5,11 +5,9 @@ import { Play } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { formatFileSize } from "@/lib/mediaFormat";
 import { mapAudioLabel } from "@/lib/mediaFormat";
 import { videoRangeLabel } from "@/lib/videoRange";
 import { useT } from "@/i18n";
-import { extractSourceHint } from "./versionFormatUtils";
 import { versionAudioAtmosEvidence } from "./versionFormatUtils";
 
 export { buildQualitySummary };

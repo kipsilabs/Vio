@@ -31,9 +31,6 @@ import { detectFormFactor } from "./form-factor";
 import { isSafariBrowserV3, selectHLSEngineV3 } from "./utils/hlsEngine";
 import { isChromiumUserAgent } from "./utils/browser";
 import type { EngineCapabilities } from "./engine/capabilities";
-import { CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 } from "./protocol-v3";
-import { claimClientManagedDVBaseLayerV3 } from "./protocol-v3";
-import { ENGINE_DV_BL_COMPAT_IDS } from "./engine/routing";
 
 /** App version reported to the server for diagnostics. */
 const WEB_APP_VERSION = "web";

@@ -27,7 +27,6 @@ import { numberText, useT, type MessageKey } from "@/i18n";
 import { requestGroupLimitSummary } from "@/lib/requestAccess";
 import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { cn } from "@/lib/utils";
-import { ClampedText } from "@/components/ClampedText";
 
 export default function AdminAccessGroups() {
   useAuth();

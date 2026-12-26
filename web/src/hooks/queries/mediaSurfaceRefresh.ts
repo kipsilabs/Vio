@@ -33,7 +33,6 @@ import {
 } from "@/lib/queryInvalidation";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
-import { sectionShowsWholeList } from "./homeRowLimit";
 import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
 
 interface InvalidateMediaSurfaceOptions {
@@ -697,31 +696,6 @@ export function scheduleMediaSurfaceInvalidation(
 
 const owedDetailRefreshes = new WeakMap<QueryClient, Set<string>>();
 
-// A read made while a write is pending can miss it and replace the write's
-// patch, and the toggles' own refreshes skip the item's detail. So an owed
-// detail is invalidated once no personal-state write is pending: overlapping
-// writes share one refetch after the last of them, and a patch with no write
-// behind it, such as a realtime event's, refetches at once.
-function refetchDetailWhenWritesSettle(queryClient: QueryClient, itemId: string) {
-  const waiting = owedDetailRefreshes.get(queryClient);
-  if (waiting) {
-    waiting.add(itemId);
-    return;
-  }
-  const owed = new Set([itemId]);
-  owedDetailRefreshes.set(queryClient, owed);
-  const refetchOnceSettled = () => {
-    if (queryClient.isMutating({ mutationKey: PERSONAL_STATE_WRITE_KEY }) > 0) return;
-    unsubscribe();
-    owedDetailRefreshes.delete(queryClient);
-    void queryClient.invalidateQueries({
-      predicate: (query) => [...owed].some((id) => isItemDetailQueryKey(query.queryKey, id)),
-    });
-  };
-  const unsubscribe = queryClient.getMutationCache().subscribe(refetchOnceSettled);
-  refetchOnceSettled();
-}
-
 const CATALOG_LIST_KEY = [...catalogKeys.all, "list"] as const;
 
 const CATALOG_LIST_READ_HOLD_MS = API_READ_TIMEOUT_MS;
@@ -738,66 +712,4 @@ function firstCatalogListReads(queryClient: QueryClient, matches: (query: Query)
     fetchStatus: "fetching",
     predicate: (query) => query.state.data === undefined && matches(query),
   });
-}
-
-// A catalog page on its first read has nothing to show until it lands. A
-// sweep refetches page 0, and page 0 coming back under a new snapshot re-keys
-// every later page: the first read loses its last observer, which aborts it,
-// and the page starts over under the new key with no earlier page to stand in
-// for it. A jump deep into a large title-ordered library takes longer than a
-// scan's sweep window to seek, so during a scan it never landed. While a list
-// page of the sweep is on its first read, the sweep leaves the catalog lists
-// alone and sweeps them once no first read remains that started within the
-// last CATALOG_LIST_READ_HOLD_MS; a read that runs past that fails on the
-// client anyway. Sweeps arriving meanwhile join the held one. A page already
-// shown still reloads under the new snapshot, showing what it held until
-// then. Returns whether the sweep must leave the lists alone.
-function holdCatalogListsForFirstReads(
-  queryClient: QueryClient,
-  matches: (query: Query) => boolean,
-): boolean {
-  const held = heldCatalogListSweeps.get(queryClient);
-  if (held) {
-    held.push(matches);
-    return true;
-  }
-  if (firstCatalogListReads(queryClient, matches).length === 0) return false;
-  const sweeps = [matches];
-  heldCatalogListSweeps.set(queryClient, sweeps);
-  const anySweep = (query: Query) => sweeps.some((match) => match(query));
-  void (async () => {
-    // When the hold first saw each first read; each gets its own deadline.
-    const seenAt = new Map<Query, number>();
-    const pendingReads = () => {
-      const now = Date.now();
-      return firstCatalogListReads(queryClient, anySweep).filter((query) => {
-        const seen = seenAt.get(query) ?? now;
-        seenAt.set(query, seen);
-        return now - seen < CATALOG_LIST_READ_HOLD_MS;
-      });
-    };
-    try {
-      let reads = pendingReads();
-      while (reads.length > 0) {
-        const nextDeadline = Math.min(
-          ...reads.map((query) => (seenAt.get(query) ?? 0) + CATALOG_LIST_READ_HOLD_MS),
-        );
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          Promise.allSettled(reads.map((query) => query.promise)),
-          new Promise((resolve) => (timer = setTimeout(resolve, nextDeadline - Date.now()))),
-        ]);
-        clearTimeout(timer);
-        reads = pendingReads();
-      }
-    } finally {
-      // Always release the hold, or every later sweep would join one that
-      // never ends and the lists would stop refreshing.
-      heldCatalogListSweeps.delete(queryClient);
-    }
-    await queryClient.invalidateQueries({
-      predicate: (query) => isCatalogListQuery(query) && anySweep(query),
-    });
-  })();
-  return true;
 }

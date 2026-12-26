@@ -70,9 +70,7 @@ import {
   type TMDBChart,
 } from "./tmdbSources";
 import { collectionKindOf, syncedSourceOf, type CollectionKind, type SyncedSource } from "./types";
-import { mdblistOrderOf } from "./synced";
 import { withMDBListOrder } from "./synced";
-import { MDBListFeedOrder } from "./synced";
 
 export type ScopeKind = "server" | "personal";
 export type ArtworkSlot = "poster" | "backdrop";
@@ -983,15 +981,3 @@ export const PERSONAL_SCOPE: CollectionScope<Collection> = {
 
   errorMessage: personalMutationMessage,
 };
-
-/**
- * The MDBList link a saved list sends: the stored link while neither its link
- * nor its order changed; otherwise the link, cleaned when newly typed, with the
- * chosen order put on it and its other query parameters kept.
- */
-function sentMDBListLink(list: ListDraft, base: ListDraft | undefined): string {
-  const linkChanged = base?.link !== list.link;
-  if (!linkChanged && base?.mdblistOrder === list.mdblistOrder) return list.storedLink;
-  const link = linkChanged ? cleanMDBListLink(list.link) : list.link.trim();
-  return withMDBListOrder(link, list.mdblistOrder);
-}

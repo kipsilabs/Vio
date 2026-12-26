@@ -34,8 +34,6 @@ import { AI_CAPABILITY_LABELS, hostLabel, providerOptions } from "@/lib/aiProvid
 import { cn } from "@/lib/utils";
 
 import { SettingField, SettingFieldRow, SettingFieldStatus } from "./SettingField";
-import { readableErrorText } from "@/api/v2/request";
-import { useAIProviderCreatePending } from "@/hooks/queries/admin/aiProviders";
 
 // ---------------------------------------------------------------------------
 // Shared labels

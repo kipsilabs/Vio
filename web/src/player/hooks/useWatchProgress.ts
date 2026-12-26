@@ -11,8 +11,6 @@ import {
   type PlaybackSessionEndReason,
 } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
-import { isPlaybackSessionGoneError } from "../playback-errors";
-import { isPlaybackSessionEndedError } from "../player-fetch";
 
 /** A progress report the server accepted. */
 export interface AcceptedProgressReport {

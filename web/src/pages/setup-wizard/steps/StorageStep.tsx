@@ -23,9 +23,6 @@ import {
 
 import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSubmit, useStepSummary } from "../useStep";
-import { useRef } from "react";
-import { stageRedisDb } from "@/pages/admin-settings/redisDraft";
-import { StagedRedisDb } from "@/pages/admin-settings/redisDraft";
 
 const PUBLIC_S3_KEYS = [
   "s3.public_endpoint",

@@ -17,9 +17,6 @@ import ActionBar, { type ActionBarProps } from "./ActionBar";
 import { issueTargetOfItem } from "@/lib/issueText";
 import { useCatchUpAction } from "./useCatchUpAction";
 import { useDetailWatchedActions } from "./useDetailWatchedActions";
-import { useWatchedStateMutation } from "@/hooks/queries/items";
-import { useResetProgressAction } from "@/hooks/queries/progress";
-import { getWatchedActionLabel } from "../watchedState";
 
 type UserActionProps =
   | "isWatched"

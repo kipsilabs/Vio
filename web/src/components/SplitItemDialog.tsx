@@ -26,7 +26,6 @@ import { useItemFiles, useSearchItemMatchCandidates, useSplitItem } from "@/hook
 import { codeNumber, useT, type MessageKey } from "@/i18n";
 import { libraryIdsOfFiles } from "@/lib/itemLibraries";
 import { cn } from "@/lib/utils";
-import { itemTypeLabel } from "@/lib/itemTypeLabels";
 
 interface SplittableItem {
   content_id: string;

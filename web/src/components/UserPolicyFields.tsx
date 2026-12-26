@@ -38,8 +38,6 @@ import {
 } from "@/lib/playback-quality";
 import { formatStreamBitrateLimit } from "@/lib/streamBitrateLimit";
 import { useT } from "@/i18n";
-import { MessageKey } from "@/i18n";
-import { Translate } from "@/i18n";
 
 // Per-user policy overrides. null = no override, so the field takes its
 // default (see PolicyDefaultSource); a concrete value is an explicit override

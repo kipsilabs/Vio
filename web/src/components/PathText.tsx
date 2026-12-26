@@ -76,5 +76,3 @@ export function PathCode({ children, className }: { children: ReactNode[]; class
     </code>
   );
 }
-
-const HTTP_URL = /^https?:\/\//i;

@@ -97,8 +97,6 @@ export function useWideTableLayout(): boolean {
   return useMediaQuery(useTextScaledMinWidth(WIDE_TABLE_REM), true);
 }
 
-const DESKTOP_REM = 64;
-
 const WIDE_TABLE_REM = 80;
 
 /**

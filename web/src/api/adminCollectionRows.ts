@@ -7,12 +7,7 @@ import type { components } from "@/api/v2/schema";
 import { v2, V2ProblemError } from "@/api/v2/request";
 import type { CollectionRow } from "@/lib/collections/rows";
 import type { PageRef } from "@/lib/homeRows/types";
-import { updateAdminSection } from "@/api/adminSections";
-import { collectionRefsOf } from "@/lib/homeRows/collectionList";
-import { libraryCollectionIdsOf } from "@/lib/homeRows/collectionList";
-import { withoutLibraryCollection } from "@/lib/homeRows/collectionList";
 import { fetchAdminCollectionSnapshot } from "@/api/adminCollections";
-import { holdsCollections } from "@/lib/sectionTypes";
 import { stableJson } from "@/lib/homeRows/stableJson";
 
 type AdminCollectionSection = components["schemas"]["AdminCollectionSection"];
@@ -103,18 +98,4 @@ export async function deleteAdminCollectionRows(
   return { remaining: [] };
 }
 
-/** The collection changed after the delete was confirmed; no row was written. */
-class CollectionChangedError extends Error {}
-
 type CollectionSnapshot = Awaited<ReturnType<typeof fetchAdminCollectionSnapshot>>;
-
-/**
- * Whether two reads of a collection show the same collection. Its image URLs
- * are signed per read, so they are left out; the thumbhashes stand for the
- * images.
- */
-function sameCollection(a: CollectionSnapshot, b: CollectionSnapshot) {
-  const comparable = ({ collection }: CollectionSnapshot) =>
-    stableJson({ ...collection, poster_url: undefined, backdrop_url: undefined });
-  return comparable(a) === comparable(b);
-}

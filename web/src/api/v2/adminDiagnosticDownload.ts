@@ -7,7 +7,6 @@ import {
 } from "../client";
 import { V2_CLIENT_HEADERS, V2ProblemError, problemId, type Problem } from "./request";
 import { t } from "@/i18n";
-import { v2Operations } from "./operations";
 
 /** Raw gzip download through the same captured session boundary as v2 JSON. */
 export async function fetchAdminDiagnosticReportBundle(id: string): Promise<Blob> {

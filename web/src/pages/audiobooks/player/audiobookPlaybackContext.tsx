@@ -17,7 +17,6 @@ import { lazyWithExtraMessages, useT } from "@/i18n";
 import type { AudiobookFile } from "@/lib/audiobooks/types";
 import { PlaybackConfigProvider } from "@/playback/PlaybackConfigProvider";
 import type { AudiobookPlayerControls, AudiobookPlayerStatus } from "./AudiobookPlayer";
-import { lazy } from "react";
 
 const AudiobookPlayer = lazyWithExtraMessages(() => import("./AudiobookPlayer"));
 

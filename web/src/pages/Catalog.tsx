@@ -58,8 +58,6 @@ import {
   parseCatalogSearchParams,
 } from "./catalogSearchParams";
 import type { CatalogSearchState } from "./catalogSearchParams";
-import { cn } from "@/lib/utils";
-import { numberText } from "@/i18n";
 
 function defaultCatalogTitle(t: Translate, source: string, searchQuery?: string) {
   if (source === "favorites") return t("web.catalog.page.favorites");
@@ -552,13 +550,4 @@ function CatalogResults({
       />
     </div>
   );
-}
-
-function defaultCatalogSubtitle(t: Translate, source: string): string | null {
-  // A Home row's page can't be filtered, so it gets no invitation to filter.
-  if (source === "section") return null;
-  if (source === "favorites") return t("web.catalog.page.favoritesSubtitle");
-  if (source === "watchlist") return t("web.catalog.page.watchlistSubtitle");
-  if (source === "history") return t("web.catalog.page.historySubtitle");
-  return t("web.catalog.page.catalogSubtitle");
 }

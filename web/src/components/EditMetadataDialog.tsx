@@ -39,7 +39,6 @@ import {
   SECTIONS,
   type Section,
 } from "./EditMetadataDialog.form";
-import { FIELD_IMAGES } from "./EditMetadataDialog.form";
 
 // A season or episode row locks only what it stores and a refresh writes. Its
 // artwork lock lives on the parent series, and its numbers can't lock.

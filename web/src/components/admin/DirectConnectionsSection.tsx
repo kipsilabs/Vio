@@ -19,12 +19,6 @@ import { formatDateTime } from "@/lib/datetime";
 import { formatFileSize } from "@/lib/mediaFormat";
 import { FieldGroup } from "@/pages/admin-settings/FieldGroup";
 import { SettingField } from "@/pages/admin-settings/SettingField";
-import { AddressListField } from "@/pages/admin-settings/AddressListField";
-import { ConnectedDevices } from "./direct-connections/ConnectedDevices";
-import { DirectConnectionsSummary } from "./direct-connections/DirectConnectionsSummary";
-import { EndpointCandidateGroups } from "./direct-connections/EndpointCandidateGroups";
-import { FeatureGroup } from "./direct-connections/HostDiagnostics";
-import { TuningAndListeners } from "./direct-connections/HostDiagnostics";
 
 /** The IP address of a `host:port` entry, with no port and no brackets. */
 function ipOnly(entry: string) {
@@ -541,64 +535,4 @@ export function DirectConnectionsSection() {
   );
 }
 
-const ANNOUNCED_ENDPOINTS = "direct_connections.announced_endpoints";
-
 const SEPARATOR = " · ";
-
-const STUN_PLACEHOLDER = "stun.example.com:3478";
-
-const ANNOUNCED_PLACEHOLDER = "home.example.net:51820";
-
-/** The sentence that says what Run check does, the button, and when the host last checked. */
-function RunCheck({
-  host,
-  error,
-}: {
-  host: DirectConnectionsHostStatus | undefined;
-  error: Error | null;
-}) {
-  const t = useT();
-  const refresh = useRefreshDirectConnections();
-
-  return (
-    <div className="space-y-3 py-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-muted-foreground text-sm">
-          {t("web.admin.settings.network.direct.readinessNote")}
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={refresh.isPending}
-          onClick={() => refresh.mutate()}
-        >
-          {refresh.isPending ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          ) : null}
-          {t("web.admin.settings.network.direct.runCheck")}
-        </Button>
-      </div>
-      {refresh.isError ? (
-        <p className="text-destructive text-sm" role="alert">
-          {refresh.error.message}
-        </p>
-      ) : null}
-      {error ? (
-        <p className="text-destructive text-sm" role="alert">
-          {error.message}
-        </p>
-      ) : null}
-      {host ? (
-        <p className="text-muted-foreground text-xs">
-          {[
-            t("web.admin.settings.network.host.apiServer"),
-            t("web.admin.settings.network.direct.lastChecked", {
-              time: formatDateTime(host.checked_at, { seconds: false }),
-            }),
-          ].join(SEPARATOR)}
-        </p>
-      ) : null}
-    </div>
-  );
-}

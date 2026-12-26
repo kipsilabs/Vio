@@ -18,7 +18,6 @@ import {
 import type { PluginCapability } from "@/api/types";
 import { englishText, t, type MessageKey } from "@/i18n";
 import { appLanguage } from "@/lib/appLocale";
-import { joinList } from "@/lib/appLocale";
 
 export interface CapabilityKind {
   /** Stable key for the catalog's job filter (`catalog_job`). */

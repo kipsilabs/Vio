@@ -37,7 +37,6 @@ import {
   useChatGPTModels,
 } from "@/hooks/queries/admin/chatgpt";
 import { ChatGPTConnection } from "./ChatGPTConnection";
-import { useWatchCompanionCapability } from "@/player/companion/useWatchCompanion";
 
 // ---------------------------------------------------------------------------
 // Setting keys

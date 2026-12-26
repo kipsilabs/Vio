@@ -22,7 +22,6 @@ import type { WatchTogetherRoomMember } from "@/lib/watchTogether";
 import { DotsLegend, EpisodeStateDots } from "./EpisodeStateDots";
 import { memberKey, memberTints } from "../members";
 import type { PickerCard } from "./PickerRow";
-import { codeNumber } from "@/i18n";
 
 export interface EpisodePick {
   episode: EpisodeListItem;
@@ -553,10 +552,4 @@ export function SeriesDrilldown({
       ) : null}
     </div>
   );
-}
-
-function seasonName(season: Season, t: Translate) {
-  return season.is_specials
-    ? t("web.watchTogether.common.specials")
-    : t("web.watchTogether.common.season", { number: season.season_number });
 }

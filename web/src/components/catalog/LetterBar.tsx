@@ -5,7 +5,6 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { LETTER_BAR_LETTERS } from "./letterIndex";
-import { LetterBarColumns } from "./letterBarLayout";
 
 export interface LetterBarProps {
   /**

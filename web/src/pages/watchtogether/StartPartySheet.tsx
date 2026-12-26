@@ -29,7 +29,6 @@ import { decodeThumbhash } from "@/lib/thumbhash";
 import { SETTING_KEYS } from "@/lib/settingsContract";
 import type { EpisodeListItem, ItemDetail } from "@/api/types";
 import { rememberRecentRoom } from "./hooks/useRecentRooms";
-import { codeNumber } from "@/i18n";
 
 /** What the sheet will stage: a movie or one episode. */
 export interface StartPartyTarget {

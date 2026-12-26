@@ -26,7 +26,6 @@ import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
 import { formatDecimal } from "@/lib/numberFormat";
 import { formatPercentLabel } from "../format";
-import { WidgetHeader } from "../WidgetHeader";
 
 const ROW_LIMIT = 8;
 const SEPARATOR = " · ";

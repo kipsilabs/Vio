@@ -112,5 +112,3 @@ export function useViewTransitionNavigate() {
     [navigate],
   );
 }
-
-const DESKTOP_SIDEBAR_QUERY = "(min-width: 64rem)";

@@ -1,6 +1,5 @@
 import { useWizardContext } from "./WizardContext";
 import { SKIPPABLE_STEPS, type SkippableStep } from "./setupStorage";
-import { MessageKey } from "@/i18n";
 
 export type WizardStepId = "account" | SkippableStep | "done";
 

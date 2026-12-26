@@ -18,7 +18,6 @@ import type { paths } from "@/api/v2/schema";
 import { t } from "@/i18n";
 import type { PlayerConfig } from "./context/PlayerConfigContext";
 import { playerFetchResponse, PlayerFetchError } from "./player-fetch";
-import { isProblem } from "@/api/v2/request";
 
 type SplitKey<K extends string> = K extends `${infer M} ${infer P}` ? [Lowercase<M>, P] : never;
 

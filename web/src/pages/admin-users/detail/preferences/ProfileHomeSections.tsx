@@ -24,7 +24,6 @@ import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { fetchRecipeCatalog } from "@/lib/recipes";
 
 import { DetailCard } from "../ui";
-import { readableErrorText } from "@/api/v2/request";
 
 // A refused save names its reason in the problem's first error (a 400 from
 // recipe validation) or in its detail.
@@ -170,5 +169,3 @@ export function ProfileHomeSections({
     </>
   );
 }
-
-const SCOPED_SAVE_REFUSALS = new Set(["duplicate", "out_of_range", "required"]);

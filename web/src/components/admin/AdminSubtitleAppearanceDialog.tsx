@@ -3,7 +3,6 @@ import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
 import { parseSubtitleAppearance, type SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { SubtitleAppearancePanelView } from "@/components/settings/SubtitleAppearancePanelView";
 import type { AdminDeviceSetting } from "@/hooks/queries/admin/users";
-import { adminAuthorityScope } from "@/api/v2/adminAuthority";
 
 interface AdminSubtitleAppearanceDialogProps {
   /**

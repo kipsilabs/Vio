@@ -24,8 +24,6 @@ import {
 } from "./prePlaySelection";
 import { useProvisionalInventoryExpiry } from "@/player/hooks/useProvisionalInventoryExpiry";
 import DetailPopover from "./DetailPopover";
-import { useT } from "@/i18n";
-import { Translate } from "@/i18n";
 
 interface SubtitlesPopoverProps {
   version: FileVersion | null;

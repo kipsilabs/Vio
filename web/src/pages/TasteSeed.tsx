@@ -35,7 +35,6 @@ import {
   tasteRound,
   type TasteRound,
 } from "./tasteSeedRound";
-import { useSyncExternalStore } from "react";
 
 const MIN_PICKS = 3;
 
@@ -728,13 +727,4 @@ function TasteSeedGridSkeleton() {
       ))}
     </div>
   );
-}
-
-function subscribeToProfileChanges(notify: () => void) {
-  window.addEventListener("storage", notify);
-  return () => window.removeEventListener("storage", notify);
-}
-
-function activePickerKey() {
-  return JSON.stringify(tasteSeedItemsKey(captureProfileRequestContext()));
 }

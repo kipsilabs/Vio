@@ -25,10 +25,6 @@ import {
 // leave libass with no usable default font (queryFonts is disabled) and
 // silently render nothing.
 import liberationSansUrl from "../assets/liberation-sans.woff2?url";
-import { isSubtitleSourceChanged } from "../utils/subtitleSourceChanged";
-import { subtitleRetryDelayMs } from "../utils/subtitleWindows";
-import { subtitleRetryAfterMs } from "../utils/subtitleWindows";
-import { forceASSFontFamily } from "../utils/subtitleFonts";
 import { loadSubtitleFontBundleResult } from "../utils/subtitleFonts";
 import { SubtitleFontBundleResult } from "../utils/subtitleFonts";
 

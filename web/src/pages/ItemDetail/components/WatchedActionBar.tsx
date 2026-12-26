@@ -2,10 +2,6 @@ import type { ItemDetail } from "@/api/types";
 import ActionBar, { type ActionBarProps } from "./ActionBar";
 import { useCatchUpAction } from "./useCatchUpAction";
 import { useDetailWatchedActions } from "./useDetailWatchedActions";
-import { useCallback } from "react";
-import { useWatchedStateMutation } from "@/hooks/queries/items";
-import { useResetProgressAction } from "@/hooks/queries/progress";
-import { getWatchedActionLabel } from "../watchedState";
 
 type WatchedActionProps =
   | "isWatched"

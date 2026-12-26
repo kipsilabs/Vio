@@ -64,12 +64,6 @@ import {
   type ValidationErrors,
 } from "./ProfileEditorDialog.model";
 import { getInitial } from "@/lib/text";
-import { RefreshCw } from "lucide-react";
-import { buildProfileAvatarPresetBatch } from "@/lib/profile-avatars";
-import { parseDiceBearPresetId } from "@/lib/profile-avatars";
-import { PROFILE_AVATAR_STYLES } from "@/lib/profile-avatars";
-import { resolveProfileAvatarImage } from "@/lib/profile-avatars";
-import { resolveProfileAvatarPreset } from "@/lib/profile-avatars";
 
 export type { ProfileEditorSave } from "./ProfileEditorDialog.model";
 

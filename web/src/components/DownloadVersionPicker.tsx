@@ -14,36 +14,9 @@ import { formatFileSize } from "@/lib/mediaFormat";
 import { StaleApiRequestContextError } from "@/api/client";
 import { DownloadLimitError, launchDirectDownload } from "@/api/v2/directDownloads";
 import { buildQualitySummary, sortByResolution } from "@/pages/ItemDetail/components/VersionFlyout";
-import { useEffect } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
-import { TooltipContent } from "@/components/ui/tooltip";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { TooltipTrigger } from "@/components/ui/tooltip";
 import { DirectDownloadError } from "@/api/v2/directDownloads";
-import { isStaleFileError } from "@/api/v2/directDownloads";
-import { prepareDirectDownload } from "@/api/v2/directDownloads";
 import { PreparedDirectDownload } from "@/api/v2/directDownloads";
-import { BUFFERED_SAVE_TOO_LARGE_MESSAGE } from "@/api/v2/downloadPreparation";
-import { canSavePreparedDownload } from "@/api/v2/downloadPreparation";
-import { createPreparedDownload } from "@/api/v2/downloadPreparation";
-import { DownloadPreparationError } from "@/api/v2/downloadPreparation";
-import { downloadPreparationErrorMessage } from "@/api/v2/downloadPreparation";
-import { getPreparedDownload } from "@/api/v2/downloadPreparation";
-import { getPreparedDownloadFile } from "@/api/v2/downloadPreparation";
-import { isDownloadPreparing } from "@/api/v2/downloadPreparation";
-import { isDownloadRefused } from "@/api/v2/downloadPreparation";
-import { savePreparedDownload } from "@/api/v2/downloadPreparation";
-import { SaveCancelledError } from "@/api/v2/downloadPreparation";
-import { PreparedDownloadEntry } from "@/api/v2/downloadPreparation";
-import { PreparedDownloadQuality } from "@/api/v2/downloadPreparation";
-import { deleteDownloadEntry } from "@/api/v2/downloadRegistry";
-import { useDownloadCapability } from "@/hooks/queries/downloads";
 import { DownloadQualityOption } from "@/hooks/queries/downloads";
-import { isVersionUnavailable } from "@/pages/ItemDetail/components/versionAvailability";
-import { isVirtualFileVersion } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { buildDetailLine } from "@/pages/ItemDetail/components/VersionFlyout";
 
 interface DownloadVersionPickerProps {
   open: boolean;
@@ -149,54 +122,4 @@ export default function DownloadVersionPicker({
       </DialogContent>
     </Dialog>
   );
-}
-
-const MAX_PREPARED_FILE_ATTEMPTS = 30;
-
-const PREPARED_FILE_RETRY_MS = 2000;
-
-interface PreparedSelection {
-  version: FileVersion;
-  download: PreparedDirectDownload;
-}
-
-interface PendingVirtualDownload {
-  id: string;
-  status: string;
-}
-
-/** Why the server refuses downloads for this account, or null when it permits them. */
-function capabilityDenialReason(
-  capability: { enabled: boolean; allowed: boolean } | undefined,
-): string | null {
-  if (!capability) return null;
-  if (!capability.enabled) return "Downloads are turned off on this server.";
-  if (!capability.allowed) return "Downloads are not allowed for this account.";
-  return null;
-}
-
-/** A concrete, user-actionable reason for a failed direct download attempt. */
-function downloadFailureMessage(error: unknown): string {
-  if (error instanceof DirectDownloadError) return error.message;
-  return "Download could not be started. Check your connection and try again.";
-}
-
-/** The ordered quality choices a virtual download may request. */
-function qualityOptions(
-  capability: { quality_options?: DownloadQualityOption[] } | undefined,
-): DownloadQualityOption[] {
-  const options = capability?.quality_options?.filter((option) => option.preset);
-  if (!options || options.length === 0) return [{ preset: "original" }];
-  return options;
-}
-
-/** A plain-language label for one quality preset: "Original quality" or "10 Mbps · up to 1080p". */
-function qualityLabel(option: DownloadQualityOption): string {
-  if (option.preset === "original") return "Original quality";
-  const rate = option.bitrate_kbps
-    ? `${option.bitrate_kbps >= 1000 ? option.bitrate_kbps / 1000 : option.bitrate_kbps} ${
-        option.bitrate_kbps >= 1000 ? "Mbps" : "Kbps"
-      }`
-    : option.preset;
-  return option.max_height ? `${rate} · up to ${option.max_height}p` : rate;
 }

@@ -34,9 +34,6 @@ import { cn } from "@/lib/utils";
 import { DeliveryLabel } from "./InvitationDisplay";
 import { STATUS_BADGES, isLinkInvitation } from "./invitationRules";
 import { MENU_ITEM_CLASS } from "./touchClasses";
-import { ReactNode } from "react";
-import { LineName } from "@/components/MetaLine";
-import { MetaLine } from "@/components/MetaLine";
 
 /** What the invitations list needs from the tab, shared by every row. */
 export interface InvitationListProps {

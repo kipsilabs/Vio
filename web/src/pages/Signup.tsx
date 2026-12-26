@@ -19,9 +19,6 @@ import { newPasswordLengthProblem } from "@/lib/newPassword";
 import { toast } from "sonner";
 import { useT } from "@/i18n";
 import { hasArabicScript } from "@/lib/direction";
-import { newPasswordPolicyProblem } from "@/lib/newPassword";
-import { newPasswordHint } from "@/lib/newPassword";
-import { usePasswordPolicy } from "@/hooks/queries/account";
 
 const FIELDS = ["username", "email", "password", "confirmPassword", "inviteCode"] as const;
 type Field = (typeof FIELDS)[number];

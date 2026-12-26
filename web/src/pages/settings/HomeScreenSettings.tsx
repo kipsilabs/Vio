@@ -40,7 +40,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canBeHero } from "@/lib/sectionTypes";
-import { holdsCollections } from "@/lib/sectionTypes";
 
 const PROFILE_SCOPE: SettingIdentity = { scope: "profile" };
 const HOME_PREFERENCE_KEYS = [

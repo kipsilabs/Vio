@@ -14,8 +14,6 @@ import { SettingField } from "@/pages/admin-settings/SettingField";
 
 import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSubmit, useStepSummary } from "../useStep";
-import { markerSources } from "@/pages/admin-settings/useMarkerSourceDraft";
-import { useMarkerSourceDraft } from "@/pages/admin-settings/useMarkerSourceDraft";
 
 const APPLE_PUSH_KEY = "notifications.apple_push_delivery_enabled";
 const ANDROID_PUSH_KEY = "notifications.android_push_delivery_enabled";
@@ -268,7 +266,3 @@ export function FeaturesStep() {
     </StepFrame>
   );
 }
-
-const SERVER_BANDWIDTH_KEY = "download.server_bandwidth_mbps";
-
-const USER_BANDWIDTH_KEY = "download.user_bandwidth_mbps";

@@ -474,16 +474,3 @@ export function useLibraryForm({
 }
 
 export type LibraryFormController = ReturnType<typeof useLibraryForm>;
-
-/**
- * The episode order provider a chain follows when the library sets none: its
- * first enabled TVDB or TMDB entry, as the server resolves it.
- */
-function episodeChainProvider(chain: LevelChainItem[]): "tvdb" | "tmdb" | "" {
-  for (const item of chain) {
-    if (!item.enabled) continue;
-    const slug = item.provider_slug.toLowerCase();
-    if (slug === "tvdb" || slug === "tmdb") return slug;
-  }
-  return "";
-}

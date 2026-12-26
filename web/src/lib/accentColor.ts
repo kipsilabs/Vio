@@ -176,20 +176,3 @@ export function accentDeclarations(accent: string): Record<string, string> | nul
   declarations["primary-hover"] = hoverFill(hex, label);
   return declarations;
 }
-
-const MIN_MARK_CONTRAST = 3;
-
-/**
- * The accent on Cinema Dark at `minimum` contrast: unchanged when it already
- * reaches it on `surface`, the lightest surface it sits on, and on the
- * accent's own strongest tint over it; otherwise lightened just enough.
- * Darker surfaces then read at least as well.
- */
-function accentReading(hex: string, surface: string, minimum: number): string {
-  const tint = mixToward(surface, hex, STRONGEST_TINT);
-  return lightenUntil(
-    hex,
-    (candidate) =>
-      contrastRatio(candidate, surface) >= minimum && contrastRatio(candidate, tint) >= minimum,
-  );
-}

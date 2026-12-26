@@ -32,16 +32,12 @@ import { HistoryTableRow } from "./admin-history/HistoryTableRow";
 import { SessionDetailSheet } from "./admin-history/SessionDetailSheet";
 import { InsightKpiCard } from "./admin-insights/insightsShared";
 import { getAdaptationReasonByCode } from "./adminActivityReasons";
-import { useAdminPlaybackHistory } from "@/hooks/queries/admin/history";
-import { Badge } from "@/components/ui/badge";
-import { TableCell } from "@/components/ui/table";
 import { formatRelativeTime } from "@/lib/date";
 import { formatDateTime as formatPreferredDateTime } from "@/lib/datetime";
 import { AdminPlaybackHistoryItem } from "@/api/types";
 import { Translate } from "@/i18n";
 import { MessageKey } from "@/locales/keys";
 import { episodeCode } from "./admin-users/detail/format";
-import { formatDecisionLabel } from "./adminActivityPresentation";
 
 const ALL_VALUE = "all";
 const PAGE_SIZE_OPTIONS = ["25", "50", "100"] as const;
@@ -780,51 +776,11 @@ function delay(ms: number) {
   });
 }
 
-const ALL_USERS = "all";
-
-const ALL_PROFILES = "all";
-
-const ALL_COMPLETION = "all";
-
 const MEDIA_TYPE_LABELS: Record<string, MessageKey> = {
   movie: "web.admin.history.mediaType.movie",
   episode: "web.admin.history.mediaType.episode",
   series: "web.admin.history.mediaType.series",
 };
-
-/**
- * An episode leads with its series title, with "S02E04 · Episode title" as the
- * detail line. A row without a series title keeps its own title.
- */
-function historyRowTitle(
-  row: AdminPlaybackHistoryItem,
-  t: Translate,
-): { title: string; detail: string } {
-  if (row.series_title) {
-    // A pilot named after its show would otherwise repeat the series title.
-    const episodeTitle = row.media_title === row.series_title ? "" : row.media_title;
-    const detail = [episodeCode(row.season_number, row.episode_number), episodeTitle]
-      .filter(Boolean)
-      .join(" · ");
-    return { title: row.series_title, detail };
-  }
-  return {
-    title:
-      row.media_title ||
-      row.media_item_id ||
-      t("web.common.activity.title.file", { id: row.media_file_id }),
-    detail: "",
-  };
-}
-
-function InfoCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="surface-panel rounded-2xl border-0 p-4">
-      <div className="text-muted-foreground text-[11px] font-medium">{label}</div>
-      <div className="mt-1 text-2xl font-extrabold tracking-tight">{value}</div>
-    </div>
-  );
-}
 
 // Measured watch time, or for a play recorded before it was measured the
 // server's estimate: the end position capped at the session's length.
@@ -835,42 +791,4 @@ function watchTime(row: AdminPlaybackHistoryItem) {
     ? Math.min(row.watched_seconds, Math.max(elapsed, 0))
     : row.watched_seconds;
   return { seconds: Math.max(capped, 0), estimated: true };
-}
-
-function mediaTypeLabel(mediaType: string, t: Translate): string {
-  if (!mediaType) return t("web.admin.history.mediaType.unknown");
-  const key = MEDIA_TYPE_LABELS[mediaType];
-  return key ? t(key) : mediaType;
-}
-
-function formatDuration(seconds: number | null, t: Translate) {
-  if (!seconds || Number.isNaN(seconds)) return t("web.admin.history.duration.none");
-  const rounded = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(rounded / 3600);
-  const minutes = Math.floor((rounded % 3600) / 60);
-  const secs = rounded % 60;
-
-  if (hours > 0) {
-    return t("web.admin.history.duration.hoursMinutes", {
-      hours: hours,
-      minutes: minutes,
-    });
-  }
-  if (minutes > 0) {
-    return t("web.admin.history.duration.minutesSeconds", {
-      minutes: minutes,
-      seconds: secs,
-    });
-  }
-  return t("web.admin.history.duration.seconds", { seconds: secs });
-}
-
-function formatDateTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return formatPreferredDateTime(date);
-}
-
-function formatRelative(value: string) {
-  return formatRelativeTime(value, { rounding: "floor" }) ?? value;
 }

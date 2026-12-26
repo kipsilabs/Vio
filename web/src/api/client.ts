@@ -13,7 +13,6 @@ import {
 import { detectDeviceName, detectDevicePlatform } from "./deviceIdentity";
 import { API_READ_TIMEOUT_MS, startRequestDeadline } from "./requestDeadline";
 import { areDifferentAccounts, isSameLoginSession } from "./sessionToken";
-import { problemId } from "./v2/problemId";
 
 type ProfileUnverifiedListener = () => void;
 let profileUnverifiedListener: ProfileUnverifiedListener | null = null;
