@@ -425,3 +425,30 @@ func TestEpisodeOnlyBrowseSpansEverySeries(t *testing.T) {
 		}
 	}
 }
+
+func TestItemsQueryRepeatedFiltersMatchJoined(t *testing.T) {
+	codec := NewResourceIDCodec()
+	parse := func(params string) itemsQuery {
+		return parseItemsQuery(httptest.NewRequest("GET", "/Items?"+params, nil), codec)
+	}
+	repeated := parse("Filters=IsPlayed&Filters=IsFavorite&Filters=IsResumable")
+	joined := parse("Filters=IsPlayed,IsFavorite,IsResumable")
+	for _, tc := range []struct {
+		name string
+		q    itemsQuery
+	}{
+		{"repeated", repeated},
+		{"joined", joined},
+	} {
+		if !tc.q.isFavorite || tc.q.isResumable || tc.q.isPlayed == nil || !*tc.q.isPlayed {
+			t.Fatalf("%s filters lost: %+v", tc.name, tc.q)
+		}
+		params := buildBrowseParams(tc.q)
+		if params.Get("is_favorite") != "true" || params.Get("is_played") != "true" {
+			t.Fatalf("%s browse filters = %v", tc.name, params)
+		}
+	}
+	if asksToExcludeFavorites(httptest.NewRequest("GET", "/Items?IsFavorite=false&Filters=IsFavorite", nil)) {
+		t.Fatal("repeated IsFavorite must not be mistaken for excluding favorites")
+	}
+}
