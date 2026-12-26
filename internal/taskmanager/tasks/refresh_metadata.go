@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/taskmanager"
 	"github.com/Silo-Server/silo-server/internal/worker"
 )
@@ -222,7 +223,7 @@ func (t *RefreshMetadataTask) refreshBatch(
 					startErrored,
 				))
 
-				itemCtx, cancel := context.WithTimeout(itemParent, 2*time.Minute)
+				itemCtx, cancel := metadata.WithRefreshTimeLimit(itemParent, 2*time.Minute)
 				refreshID := job.candidate.ContentID
 				if sidecarChecker != nil {
 					currentID, checkErr := sidecarChecker.CheckLocalSidecarTarget(itemCtx, job.candidate.TargetType, job.candidate.ContentID)

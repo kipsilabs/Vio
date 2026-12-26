@@ -2038,5 +2038,8 @@
 # still clears the skipped row of a tagged root.
 ./internal/catalog TestClearScanWarningWritesOnlyChangesDB
 ./internal/metadata TestScanClearsSkippedRowOfTaggedRootDB
+
 ./internal/metadata TestRebindDeletesSourceMatchedMeanwhileDB
 ./internal/metadata TestRebindRetriesDeadlockWithEpisodeWriteDB
+./internal/historyimport TestReimportWritesOnlyPlaysSiloLacks
+./internal/backup TestPreviewComparesManyImagesDB
