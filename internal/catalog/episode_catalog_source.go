@@ -209,13 +209,13 @@ func episodeCatalogBaseRelationForLibraries(
 	allowedLibraryIDs []int,
 	disabledLibraryIDs []int,
 	argIdx int,
-	sortJoined bool,
+	sortJoined ...bool,
 ) (string, []any, bool) {
 	if len(allowedLibraryIDs) == 0 && len(disabledLibraryIDs) == 0 {
 		return episodeCatalogBaseRelation, nil, false
 	}
-
-	episode, series, args := episodeCatalogLibraryChecks(allowedLibraryIDs, disabledLibraryIDs, argIdx, "e.series_id", sortJoined)
+	joined := len(sortJoined) > 0 && sortJoined[0]
+	episode, series, args := episodeCatalogLibraryChecks(allowedLibraryIDs, disabledLibraryIDs, argIdx, "e.series_id", joined)
 	relation := fmt.Sprintf(
 		episodeCatalogSelectBody,
 		strings.Join(append(episode, series...), "\n\tAND "),

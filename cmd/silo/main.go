@@ -4613,7 +4613,6 @@ func main() {
 			EventBus:             eventBus,
 			JWTSecret:            cfg.Auth.JWTSecret,
 			StreamTokens:         deps.StreamTokens,
-			NodeKeys:             deps.NodeKeys,
 			SourceGrants:         deps.SourceGrants,
 			RecWorker:            recWorker,
 			FrontendFS:           deps.FrontendFS,

@@ -234,7 +234,22 @@ type Dependencies struct {
 	// it, when it was never synced; nil leaves that to a request.
 	SubtitlePlaySync subtitles.PlaySyncer
 	// Trickplay serves seek-bar preview sheets; nil answers 404.
-	Trickplay TrickplaySheets
+	Trickplay                      TrickplaySheets
+	ImageCache                     *ImageCache
+	PosterPresigner                LibraryPosterPresigner
+	PresignTTL                     time.Duration
+	VirtualMediaResolver           VirtualMediaResolver
+	VirtualMediaRefreshResolver    VirtualMediaRefreshResolver
+	VirtualMediaDetailedResolver   VirtualMediaDetailedResolver
+	VirtualPlaybackStreamLister    VirtualPlaybackStreamLister
+	VirtualSourceProber            VirtualSourceProber
+	VirtualSourceProberWithHeaders VirtualSourceProberWithHeaders
+	VirtualFileSaver               VirtualFileSaver
+	VirtualFileMetadataSaver       VirtualFileMetadataSaver
+	VirtualCandidateFileLookup     VirtualCandidateFileLookup
+	RemoteStreamRelay              RemoteStreamRelay
+	AllowInsecureVirtual           func(installationID int) bool
+	AllowPrivateStreams            func(installationID int) bool
 }
 
 // CurrentConfig returns the live config when hot reload is wired, falling
