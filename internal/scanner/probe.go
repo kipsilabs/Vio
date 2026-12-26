@@ -20,6 +20,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/lang"
+	"github.com/Silo-Server/silo-server/internal/mediacontainer"
 	"github.com/Silo-Server/silo-server/internal/mediaprobe"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/processmetrics"
@@ -103,6 +104,14 @@ type probeLimits struct {
 	// inputOptions are extra ffprobe options for the stream probe, such as a
 	// longer analysis window (see deepProbeLimits).
 	inputOptions []string
+	// unsettledTailFails fails the probe when the read of the file's end
+	// settles nothing, instead of treating the file as whole.
+	unsettledTailFails bool
+}
+
+func markedProbeLimits(limits probeLimits) probeLimits {
+	limits.unsettledTailFails = true
+	return limits
 }
 
 var defaultProbeLimits = probeLimits{
@@ -132,9 +141,11 @@ func probeTimedOut(ctx, runCtx context.Context) bool {
 	return ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded)
 }
 
-// ProbeFile runs ffprobe on the given file and returns parsed ProbeData.
-// ffprobePath is the path to the ffprobe binary. filePath is the media file to probe.
-// A PQ primary video also has its first frame read for HDR10+ metadata.
+// ProbeFile reads technical metadata and verifies the tail of indexed media.
+// ffprobePath selects the FFprobe binary for files the container reader cannot settle.
+// A PQ primary video also has its first frame read for HDR10+ metadata, and
+// an MP4 or Matroska file has its last second read to check that its data
+// reaches the end its header gives (checkMediaReachesEnd).
 // A run that does not finish within its deadline is killed and fails with a
 // timeout, which IsProbeRejection does not count against the file.
 func ProbeFile(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
@@ -161,11 +172,40 @@ func probeFileWithin(ctx context.Context, ffprobePath string, filePath string, l
 }
 
 func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, limits probeLimits, readFrameSideData, forceAudioDetails bool) (*ProbeData, error) {
+	if ffprobePath == "" {
+		ffprobePath = "ffprobe"
+	}
+	var preverified preverifiedTail
+	if !forceAudioDetails && canReadContainer(ffprobePath, filePath, limits) {
+		probe, tail, err := tryContainerProbeWithTail(ctx, ffprobePath, filePath, limits, readFrameSideData)
+		if !errors.Is(err, errContainerProbe) {
+			return probe, err
+		}
+		preverified = tail
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
 	defer cancel()
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
-	output, err := runFFprobeBounded(probeCtx, ctx, ffprobePath, filePath, buildProbeArgs(filePath, limits.inputOptions...), limits)
+	args := slices.Concat(limits.inputOptions, []string{
+		"-v", "error",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		"-show_chapters",
+	})
+	if !fspath.IsRelayed(filePath) {
+		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
+	}
+	args = append(args, filePath)
+	cmd := fspath.CommandContext(probeCtx, ffprobePath, args...)
+	cmd.WaitDelay = limits.waitDelay
+
+	if preverified.whole && !preverified.sameFile(probeCtx, filePath) {
+		preverified = preverifiedTail{}
+	}
+	output, err := cmd.Output()
+	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, err, probeCtx.Err())
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +224,9 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 		if err := confirmContainer(ctx, ffprobePath, filePath, demuxer, raw.Format, limits); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, &raw, limits, preverified); err != nil {
+		return nil, err
 	}
 	if readFrameSideData {
 		if err := applyPrimaryVideoFrameSideData(ctx, ffprobePath, filePath, raw.Streams); err != nil {
