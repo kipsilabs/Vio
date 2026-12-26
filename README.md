@@ -275,7 +275,24 @@ Bugs and install problems: [kipsilabs/Vio issues](https://github.com/kipsilabs/V
 Upstream Silo: [Silo-Server/silo-server](https://github.com/Silo-Server/silo-server)
 and its [Discord](https://discord.gg/siloserver).
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Native clients are developed in
+[`silo-apple`](https://github.com/Silo-Server/silo-apple) and
+[`silo-android`](https://github.com/Silo-Server/silo-android). Client-visible
+API, authentication, playback, or metadata changes should consider both.
+
+We accept pull requests from maintainers and eligible contributors. Contributors
+need a previous pull request merged in a Silo repository or a maintainer’s
+invitation.
+
+Bug fixes do not require a new issue. Describe the problem and how you verified
+the fix in the pull request. Link an existing issue if one covers the bug.
+
+Feature ideas go in
+[Discussions → Ideas](https://github.com/Silo-Server/silo-server/discussions/categories/ideas),
+not issues.
+
+For feature submissions, see [contributor eligibility](CONTRIBUTING.md#contributor-eligibility).
+If you want to report a bug, see [how to write a useful issue](CONTRIBUTING.md#write-a-useful-issue).
 
 ## Supporting Silo
 
