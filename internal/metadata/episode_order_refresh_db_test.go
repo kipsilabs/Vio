@@ -931,7 +931,7 @@ func TestEpisodeRefreshQueuesSeasonForNewEpisodesDB(t *testing.T) {
 	}
 	refresh := func(targetType, contentID string) {
 		t.Helper()
-		if err := f.service.RefreshScheduledTargetForLibrary(ctx, targetType, contentID, 0, ""); err != nil {
+		if err := f.service.RefreshScheduledTarget(ctx, targetType, contentID); err != nil {
 			t.Fatalf("%s refresh: %v", targetType, err)
 		}
 	}
@@ -975,7 +975,7 @@ func TestEpisodeRefreshQueuesSeasonForNewEpisodesDB(t *testing.T) {
 		t.Fatalf("manual season refresh during an outage = %v, want no error and the season still queued", err)
 	}
 	tvdb.failIn = "en"
-	if err := f.service.RefreshScheduledTargetForLibrary(ctx, RefreshTargetSeason, season.ContentID, 0, ""); err == nil || !queued() {
+	if err := f.service.RefreshScheduledTarget(ctx, RefreshTargetSeason, season.ContentID); err == nil || !queued() {
 		t.Fatalf("season refresh during an outage = %v, want an error and the season still queued", err)
 	}
 	tvdb.failIn = ""
@@ -1024,13 +1024,14 @@ func TestScheduledSeasonRefreshOfReorderedSeriesSettlesDB(t *testing.T) {
 		INSERT INTO series_episode_orders (series_id, provider, order_id, layout) VALUES ($1, 'tvdb', 'dvd', 'seasons')`, series); err != nil {
 		t.Fatal(err)
 	}
-	f.service.staticProviders = []Provider{&languageTextProvider{slug: "tvdb", types: []string{"series"},
+	tvdb := &languageTextProvider{slug: "tvdb", types: []string{"series"},
 		items:   map[string]*MetadataResult{"en": {Title: "Reordered show", ProviderIDs: map[string]string{"tvdb": tvdbID}}},
 		seasons: map[string][]SeasonResult{"en": {{SeasonNumber: 1, Title: "Season 1"}}},
 		episodes: map[string][]EpisodeResult{"en": {
 			{SeasonNumber: 1, EpisodeNumber: 1, Title: "A", AirDate: "2020-01-01", ProviderIDs: map[string]string{"tvdb": "a" + tvdbID}},
 		}},
-	}}
+	}
+	cacheSeriesChains(t, pool, f, series, tvdb)
 	season, err := f.seasons.GetBySeriesAndNumber(ctx, series, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -1039,7 +1040,7 @@ func TestScheduledSeasonRefreshOfReorderedSeriesSettlesDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	batchCtx, flush := f.service.BeginScheduledRefreshBatch(ctx)
-	if err := f.service.RefreshScheduledTargetForLibrary(batchCtx, RefreshTargetSeason, season.ContentID, 0, ""); err != nil {
+	if err := f.service.RefreshScheduledTarget(batchCtx, RefreshTargetSeason, season.ContentID); err != nil {
 		t.Fatal(err)
 	}
 	flush(ctx)
