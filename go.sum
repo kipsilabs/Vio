@@ -627,12 +627,6 @@ github.com/zalando/go-keyring v0.2.6 h1:r7Yc3+H+Ux0+M72zacZoItR3UDxeWfKTcabvkI8u
 github.com/zalando/go-keyring v0.2.6/go.mod h1:2TCrxYrbUNYfNS/Kgy/LSrkSQzZ5UPVH85RwfczwvcI=
 github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=
 github.com/zeebo/xxh3 v1.1.0/go.mod h1:IisAie1LELR4xhVinxWS5+zf1lA4p0MW4T+w+W07F5s=
-github.com/zishang520/engine.io-go-parser v1.3.2 h1:aEVrhQVhfk99Ct6htNffgHydUBC4dGclO/OXPz5CSy0=
-github.com/zishang520/engine.io-go-parser v1.3.2/go.mod h1:fg/R4V7aytYwUTu4lGcPdjenDSXFWLlkDAGewWVOo3o=
-github.com/zishang520/engine.io/v2 v2.5.0 h1:0ayZCt51c8lntxG5AWoM2mX40ryZlvRodAULXB1XK/s=
-github.com/zishang520/engine.io/v2 v2.5.0/go.mod h1:ohfMsnzOCA9NEklEGiQ5Y9j6cWvzLNeVFaB+Bkn1KcQ=
-github.com/zishang520/socket.io-go-parser/v2 v2.5.0 h1:uGKTwcH2qrrs9uwzfCo3ems+qUJZo9beZLK8ZXOwKYo=
-github.com/zishang520/socket.io-go-parser/v2 v2.5.0/go.mod h1:GK9GIIs/KQbBKfnxgZJMBYSlsFemB2rL7EFUn0kmTfM=
 github.com/zishang520/socket.io/parsers/engine/v3 v3.0.6 h1:5eUev0LKIozAARFdC52qeaW3hl90UJbclRQgXQirI9E=
 github.com/zishang520/socket.io/parsers/engine/v3 v3.0.6/go.mod h1:0pICnn4Xc49WW4B4hOG5vQZOqy61DH7hCehyQSGBac0=
 github.com/zishang520/socket.io/parsers/socket/v3 v3.0.6 h1:16R9VdT4Bw8C3MAJji4VI6RiVsjKoHG/iJZxVEieXzU=
@@ -641,8 +635,6 @@ github.com/zishang520/socket.io/servers/engine/v3 v3.0.6 h1:uqRH4WXIWD+7JVsTKlVQ
 github.com/zishang520/socket.io/servers/engine/v3 v3.0.6/go.mod h1:2iS8jcBSN/XETHTvW2i0mUOG9cfq9AHyrwtNxvv4QwU=
 github.com/zishang520/socket.io/servers/socket/v3 v3.0.6 h1:UyTQLH337I1rApCt18U8ZVn4aPb0xW6uNKKqGuWSrdI=
 github.com/zishang520/socket.io/servers/socket/v3 v3.0.6/go.mod h1:FPkhS1sOBp/zpkpuhjHttNppkPX18Zs5oFNn3xgG91s=
-github.com/zishang520/socket.io/v2 v2.5.0 h1:+KdZLbl4wWVzyI84RG+h21t8OY4ifz/Oo6qwgt9zHl8=
-github.com/zishang520/socket.io/v2 v2.5.0/go.mod h1:+GyoPyakXDS6KsW81RAQpDA9+mJBXbcYcQ+Itx2D+rU=
 github.com/zishang520/socket.io/v3 v3.0.6 h1:6A29QbhJUq3242XYMxcNjfUqwYsR0TFDn/QA0WtCvvI=
 github.com/zishang520/socket.io/v3 v3.0.6/go.mod h1:+27oiBigEQQU9Ox6h0wod716LhB+E3yEmznaaJ6/zL0=
 go.n16f.net/thumbhash v1.1.0 h1:aBEvuAd4yiwzeQ7Sm4BZoHJYbrQ1ewjrmrRlCE79snk=
