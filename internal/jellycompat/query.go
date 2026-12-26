@@ -37,15 +37,13 @@ type itemsQuery struct {
 	totalOverride          *int
 	isFavorite             bool
 	isResumable            bool
-	isNotFolder            bool   // Filters=IsNotFolder or IsFolder=false: leaf items only
-	includesOnlyLeafTypes  bool   // IncludeItemTypes names Episode and no Series or Season
-	includesEpisode        bool   // IncludeItemTypes names Episode
-	hasItemTypeFilter      bool   // true when IncludeItemTypes or ExcludeItemTypes was present in the request
-	wantsBoxSets           bool   // true when IncludeItemTypes contains BoxSet
-	wantsViews             bool   // true when IncludeItemTypes contains CollectionFolder
-	sortExplicit           bool   // true when SortBy was present in the request
-	sortByKey              string // the SortBy key parseSort selects, lowercased; "" when no key maps
-	needsDetailFields      bool   // true when requested Fields include detail-level data (e.g. MediaSources)
+	isNotFolder            bool // Filters=IsNotFolder or IsFolder=false: leaf items only
+	includesOnlyLeafTypes  bool // IncludeItemTypes names Episode and no Series or Season
+	hasItemTypeFilter      bool // true when IncludeItemTypes or ExcludeItemTypes was present in the request
+	wantsBoxSets           bool // true when IncludeItemTypes contains BoxSet
+	wantsViews             bool // true when IncludeItemTypes contains CollectionFolder
+	sortExplicit           bool // true when SortBy was present in the request
+	needsDetailFields      bool // true when requested Fields include detail-level data (e.g. MediaSources)
 	itemType               string
 	sort                   string
 	order                  string
@@ -73,18 +71,12 @@ type itemsQuery struct {
 	studios                 []string // decoded studio names from StudioIds
 	officialRatings         []string
 	minCommunityRating      float64
-	minCriticRating         float64 // minimum rt_critic score; set only while that source is shown
-	minPremiereDate         string  // YYYY-MM-DD
-	maxPremiereDate         string  // YYYY-MM-DD
-	countOnly               bool    // Limit=0 was sent: only TotalRecordCount is wanted
-	limitDefaulted          bool    // Limit was absent, so limit holds the default page size
-	hasIgnoredFilter        bool    // a filter the browse cannot apply was sent; see ignoredFilterParams
+	minPremiereDate         string // YYYY-MM-DD
+	maxPremiereDate         string // YYYY-MM-DD
+	countOnly               bool   // Limit=0 was sent: only TotalRecordCount is wanted
+	limitDefaulted          bool   // Limit was absent, so limit holds the default page size
 }
 
-// parseItemsQuery parses a request with the Rotten Tomatoes critic score
-// hidden: CriticRating sorts as an unknown key and MinCriticRating is ignored.
-// Handlers that serve items use ItemsHandler.parseItemsQuery, which adds them
-// back while the administrator shows that score.
 func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 	q := newCaseInsensitiveQuery(r.URL.Query())
 	result := itemsQuery{
@@ -99,12 +91,11 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		disableImages:   !parseBool(q.Get("EnableImages"), true),
 		disableUserData: !parseBool(q.Get("EnableUserData"), true),
 	}
-	result.sort, result.order = parseSort(q.Get("SortBy"), q.Get("SortOrder"), false)
+	result.sort, result.order = parseSort(q.Get("SortBy"), q.Get("SortOrder"))
 
-	// Genre names can contain commas, so Jellyfin joins them with "|".
-	result.genres = splitNonemptyGenres(strings.Join(q.Values("Genres"), "|"))
-	for _, year := range splitCommaValues(q.Values("Years")) {
-		if n, err := strconv.Atoi(year); err == nil && n > 0 {
+	result.genres = splitNonemptyGenres(q.Get("Genres"))
+	for year := range strings.SplitSeq(q.Get("Years"), ",") {
+		if n, err := strconv.Atoi(strings.TrimSpace(year)); err == nil && n > 0 {
 			result.years = append(result.years, n)
 		}
 	}
@@ -137,7 +128,7 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 	}
 
 	// Every repeated Ids value counts, as in idsRequestCollectionsView.
-	if ids := splitCommaValues(q.Values("Ids")); len(ids) > 0 {
+	if ids := splitCommaValues(q.Values("Ids")); len(ids) > 0 { //nolint:nestif // upstream parseItemsQuery in query.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
 		keepsRouting := false
 		for _, raw := range ids {
 			if decoded, err := decodeItemID(codec, raw); err == nil && decoded != "" {
@@ -160,14 +151,10 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.specificCollectionIDs = normalizeContentIDs(result.specificCollectionIDs)
 		result.unmatchedItemIDs = len(result.specificIDs) == 0 && len(result.specificCollectionIDs) == 0 && !keepsRouting
 	}
-	genreIDs := splitCommaValues(q.Values("GenreIds"))
-	if len(genreIDs) == 0 {
-		genreIDs = splitCommaValues(q.Values("GenreItems"))
-	}
-	if len(genreIDs) > 0 {
+	if genreIDs := strings.TrimSpace(firstNonEmpty(q.Get("GenreIds"), q.Get("GenreItems"))); genreIDs != "" {
 		matched := false
-		for _, raw := range genreIDs {
-			decoded, err := codec.DecodeStringID(EncodedIDGenre, raw)
+		for part := range strings.SplitSeq(genreIDs, ",") {
+			decoded, err := codec.DecodeStringID(EncodedIDGenre, strings.TrimSpace(part))
 			if err == nil && decoded != "" {
 				result.genres = append(result.genres, decoded)
 				matched = true
@@ -176,9 +163,13 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.unmatchedIDFilter = !matched
 	}
 
-	if personIDs := splitCommaValues(q.Values("PersonIds")); len(personIDs) > 0 {
-		for _, raw := range personIDs {
-			if decoded, err := codec.DecodeIntID(EncodedIDPerson, raw); err == nil && decoded > 0 {
+	if personIDs := strings.TrimSpace(q.Get("PersonIds")); personIDs != "" {
+		for part := range strings.SplitSeq(personIDs, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if decoded, err := codec.DecodeIntID(EncodedIDPerson, trimmed); err == nil && decoded > 0 {
 				result.personID = decoded
 				break
 			}
@@ -221,11 +212,9 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 	result.wantsBoxSets = includeItemTypesContain(rawItemTypes, "boxset")
 	result.wantsViews = includeItemTypesContain(rawItemTypes, "collectionfolder")
 	includedTypes := mapIncludeItemTypes(rawItemTypes)
-	result.includesEpisode = itemTypesContain(includedTypes, "episode")
-	result.includesOnlyLeafTypes = result.includesEpisode &&
+	result.includesOnlyLeafTypes = itemTypesContain(includedTypes, "episode") &&
 		!itemTypesContain(includedTypes, "series") && !itemTypesContain(includedTypes, "season")
 	result.sortExplicit = strings.TrimSpace(q.Get("SortBy")) != ""
-	result.sortByKey = selectedSortKey(q.Get("SortBy"), false)
 	if result.sort == "latest_episode_added" && !itemTypesOnlySeries(result.itemTypes) {
 		result.sort = "created_at"
 	}
@@ -239,7 +228,8 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.subtitleLanguages = splitCommaValues(q.Values("SubtitleLanguages"))
 	}
 	result.hasRootFilter = hasAnyNonEmptyParam(q, jellyfinRootFilterParams)
-	result.hasIgnoredFilter = hasAnyNonEmptyParam(q, ignoredFilterParams)
+	// Jellyfin Web repeats Filters once per ticked filter; other clients join
+	// them into one comma-separated value. Both forms must mean the same.
 	filters := strings.Join(q.Values("Filters"), ",")
 	result.isFavorite = hasFilter(filters, "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
 	result.isResumable = hasFilter(filters, "IsResumable")
@@ -405,9 +395,6 @@ func buildBrowseParams(query itemsQuery) url.Values {
 	if query.minCommunityRating > 0 {
 		params.Set("min_community_rating", strconv.FormatFloat(query.minCommunityRating, 'f', -1, 64))
 	}
-	if query.minCriticRating > 0 {
-		params.Set("min_critic_rating", strconv.FormatFloat(query.minCriticRating, 'f', -1, 64))
-	}
 	if query.minPremiereDate != "" {
 		params.Set("min_premiere_date", query.minPremiereDate)
 	}
@@ -480,31 +467,6 @@ var jellyfinRootFilterParams = []string{
 	"MaxWidth", "MaxHeight", "MinPremiereDate", "MaxPremiereDate", "MinDateLastSaved",
 	"MinDateLastSavedForUser", "AdjacentTo", "NameStartsWith", "NameStartsWithOrGreater",
 	"NameLessThan", "SearchTerm",
-}
-
-// ignoredFilterParams are the GET /Items filters the catalog browse does not
-// apply. Ids is one only when it reaches the browse: IDs that name items are
-// looked up instead. IsMissing, IsUnaired, and LocationTypes are left out: Silo
-// has no missing items, and Kodi sends IsMissing=false on its full listings.
-//
-//nolint:goconst // Jellyfin GET /Items parameter names, listed verbatim.
-var ignoredFilterParams = []string{
-	"Ids", "VideoTypes", "Tags", "Studios", "Artists", "ArtistIds", "AlbumArtistIds",
-	"ContributingArtistIds", "ExcludeArtistIds", "Albums", "AlbumIds", "Person",
-	"SeriesStatus", "Is3D", "IsHd", "Is4K", "IsLocked", "IsPlaceHolder", "IsMovie",
-	"IsSports", "IsKids", "IsNews", "IsSeries", "HasImdbId", "HasTmdbId", "HasTvdbId",
-	"HasOverview", "HasOfficialRating", "HasParentalRating", "HasThemeSong",
-	"HasThemeVideo", "HasSubtitles", "HasSpecialFeature", "HasTrailer",
-	"MinOfficialRating", "IndexNumber", "ParentIndexNumber", "MinWidth", "MinHeight",
-	"MaxWidth", "MaxHeight", "MinDateLastSaved", "MinDateLastSavedForUser", "AdjacentTo",
-}
-
-// listsEveryMatch reports whether a browse returns every match, as Jellyfin
-// does when Limit is absent. Jellyfin caps a search at 100. A request with a
-// filter Silo ignores matches too much, so it keeps the default page: Kodi asks
-// for HasThemeSong and then fetches the themes of every item it gets.
-func (q itemsQuery) listsEveryMatch() bool {
-	return q.limitDefaulted && q.searchTerm == "" && !q.hasIgnoredFilter
 }
 
 func hasAnyNonEmptyParam(q caseInsensitiveQuery, keys []string) bool {
@@ -704,15 +666,14 @@ func parseMediaTypes(rawValues []string) []string {
 // and order. The catalog sorts by one key, so the first key Silo maps wins and
 // takes the SortOrder entry at the same position. Jellyfin sorts ascending
 // when that entry is absent; without SortBy, Silo keeps its newest-first rail
-// default. Unmapped keys alone fall back to created_at. CriticRating maps only
-// while criticShown.
-func parseSort(sortBy, sortOrder string, criticShown bool) (sort, order string) {
+// default. Unmapped keys alone fall back to created_at.
+func parseSort(sortBy, sortOrder string) (sort, order string) {
 	keys := strings.Split(sortBy, ",")
 	orders := strings.Split(sortOrder, ",")
 	position := 0
 	sort = catalog.BrowseSortCreatedAt
 	for i, key := range keys {
-		if mapped, ok := requestSortKey(key, criticShown); ok {
+		if mapped, ok := sortKey(key); ok {
 			sort, position = mapped, i
 			break
 		}
@@ -722,6 +683,23 @@ func parseSort(sortBy, sortOrder string, criticShown bool) (sort, order string) 
 		orderRaw = orders[position]
 	}
 	return sort, mapSortOrder(orderRaw, strings.TrimSpace(sortBy) != "")
+}
+
+// mapSortBy returns the browse sort parseSort selects for a SortBy list.
+func mapSortBy(raw string) string {
+	sort, _ := parseSort(raw, "")
+	return sort
+}
+
+// sortsBySortName reports whether the SortBy key parseSort selects is SortName
+// rather than Name; both map to the title sort.
+func sortsBySortName(sortBy string) bool {
+	for _, key := range strings.Split(sortBy, ",") {
+		if _, ok := sortKey(key); ok {
+			return strings.EqualFold(strings.TrimSpace(key), "SortName")
+		}
+	}
+	return false
 }
 
 // sortKey maps one Jellyfin SortBy key. Episode-order keys map to "" — the
@@ -739,8 +717,6 @@ func sortKey(raw string) (string, bool) {
 		return catalog.BrowseSortYear, true
 	case "communityrating":
 		return catalog.BrowseSortRatingIMDB, true
-	case sortKeyCriticRating:
-		return catalog.BrowseSortRatingRTCritic, true
 	case "random":
 		return "random", true
 	case "dateplayed":
@@ -763,11 +739,11 @@ func sortKey(raw string) (string, bool) {
 func mapSortOrder(raw string, explicitSort bool) string {
 	switch raw = strings.TrimSpace(raw); {
 	case strings.EqualFold(raw, "Ascending"):
-		return "asc"
+		return "asc" //nolint:goconst // Sort direction stays inline with its Descending branch.
 	case strings.EqualFold(raw, "Descending"):
 		return catalog.BrowseOrderDescending
 	case explicitSort:
-		return "asc"
+		return "asc" //nolint:goconst // Sort direction stays inline with its Descending branch.
 	default:
 		return catalog.BrowseOrderDescending
 	}
@@ -939,7 +915,8 @@ func (q caseInsensitiveQuery) Values(key string) []string {
 // path applies.
 func (q itemsQuery) hasCompatBrowseFilters() bool {
 	return q.nameLessThan != "" || q.nameStartsWithOrGreater != "" || len(q.excludeIDs) > 0 || q.excludesFavorites || len(q.studios) > 0 ||
-		len(q.officialRatings) > 0 || q.minCommunityRating > 0 || q.minCriticRating > 0 || q.minPremiereDate != "" || q.maxPremiereDate != ""
+
+		len(q.officialRatings) > 0 || q.minCommunityRating > 0 || q.minPremiereDate != "" || q.maxPremiereDate != ""
 }
 
 // parsePremiereDateBound converts a Jellyfin Min/MaxPremiereDate instant to
