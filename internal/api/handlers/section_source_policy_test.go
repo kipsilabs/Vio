@@ -28,7 +28,7 @@ func (s *sourcePolicyStore) ListSectionOverrides(context.Context, string, string
 	return append([]userstore.SectionOverride(nil), s.overrides...), nil
 }
 
-func (s *sourcePolicyStore) SaveSectionOverrides(_ context.Context, _, _, _ string, overrides []userstore.SectionOverride) error {
+func (s *sourcePolicyStore) SaveSectionOverrides(_ context.Context, _, _, _ string, _ []string, overrides []userstore.SectionOverride) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.overrides = append([]userstore.SectionOverride(nil), overrides...)

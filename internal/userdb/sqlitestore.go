@@ -426,16 +426,16 @@ func (s *SQLiteUserStore) DeleteHomeDismissal(_ context.Context, profileID, surf
 
 // --- Not interested ---
 
-func (s *SQLiteUserStore) MarkNotInterested(_ context.Context, profileID, mediaItemID string) (bool, error) {
-	return MarkNotInterested(s.db, profileID, mediaItemID)
+func (s *SQLiteUserStore) MarkNotInterested(ctx context.Context, profileID, mediaItemID string) (bool, error) {
+	return MarkNotInterested(ctx, s.db, profileID, mediaItemID)
 }
 
-func (s *SQLiteUserStore) UnmarkNotInterested(_ context.Context, profileID, mediaItemID string) (bool, error) {
-	return UnmarkNotInterested(s.db, profileID, mediaItemID)
+func (s *SQLiteUserStore) UnmarkNotInterested(ctx context.Context, profileID, mediaItemID string) (bool, error) {
+	return UnmarkNotInterested(ctx, s.db, profileID, mediaItemID)
 }
 
-func (s *SQLiteUserStore) GetNotInterested(_ context.Context, profileID, mediaItemID string) (*userstore.NotInterestedEntry, error) {
-	return GetNotInterested(s.db, profileID, mediaItemID)
+func (s *SQLiteUserStore) GetNotInterested(ctx context.Context, profileID, mediaItemID string) (*userstore.NotInterestedEntry, error) {
+	return GetNotInterested(ctx, s.db, profileID, mediaItemID)
 }
 
 func (s *SQLiteUserStore) ListNotInterestedPage(_ context.Context, profileID string, after *userstore.ListKey, limit int) ([]userstore.NotInterestedEntry, error) {
