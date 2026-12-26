@@ -447,9 +447,3 @@ export function usePGSSubtitles({
 
   return { isActive: activeUrl !== null };
 }
-
-const PAGE_SECONDS = BITMAP_SUBTITLE_PAGE_SECONDS;
-
-const PREFETCH_LEAD_SECONDS = 30;
-
-const STALL_TIMEOUT_MS = 60_000;

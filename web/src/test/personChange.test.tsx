@@ -249,18 +249,3 @@ describe("the page left behind when someone else takes over", () => {
     expect(page()).toBe("Home for Kim: /");
   });
 });
-
-/** An administrator is viewing as the account. */
-let viewedByAdmin = false;
-
-async function createAccount(account: AccountName) {
-  signedInAs = account;
-  fill({
-    Username: account,
-    Email: `${account}@example.test`,
-    Password: "example-password",
-    "Confirm password": "example-password",
-    "Invite code": "example",
-  });
-  await press("Create account");
-}

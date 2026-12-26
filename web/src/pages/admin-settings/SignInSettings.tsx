@@ -354,8 +354,3 @@ const PASSWORD_MIN_LENGTH_KEY = "auth.password_min_length";
 const PASSWORD_UPPERCASE_KEY = "auth.password_require_uppercase";
 
 const PASSWORD_SPECIAL_KEY = "auth.password_require_special";
-
-const PASSWORD_RULE_KEYS = [PASSWORD_MIN_LENGTH_KEY, PASSWORD_UPPERCASE_KEY, PASSWORD_SPECIAL_KEY];
-
-/** What turning passwords off was confirmed with, and for which provider. */
-type ConfirmedOff = LocalPasswordOffContext & { providerId: number | null };

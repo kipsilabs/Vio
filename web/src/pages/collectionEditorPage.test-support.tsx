@@ -11,6 +11,9 @@ import { vi } from "vitest";
 import { adminCapabilities, personalCapabilities } from "@/test/fixtures/collectionAnswers";
 import { v2Recorder } from "@/test/v2Recorder";
 import CollectionEditorPage from "./CollectionEditorPage";
+import { fireEvent } from "@testing-library/react";
+import { within } from "@testing-library/react";
+import { expect } from "vitest";
 
 /**
  * Stubs what Radix menus and selects and the artwork picker need under jsdom,
@@ -72,12 +75,6 @@ export function showEditorPage(entry: Entry) {
 
 export const nameField = () => screen.findByRole("textbox", { name: "Name" });
 export const saveBar = () => screen.getByRole("region", { name: "Unsaved changes" });
-
-/** Shows the current address, for tests that follow the editor off the page. */
-function Where() {
-  const location = useLocation();
-  return <output aria-label="Location">{`${location.pathname}${location.search}`}</output>;
-}
 
 export const location = () => screen.getByRole("status", { name: "Location" }).textContent ?? "";
 

@@ -82,5 +82,3 @@ it("sends a refused code back to the login page, leaving another tab's sign-in a
   expect(getAccessToken()).toBe("access-other-tab");
   expect(storage.get(storage.KEYS.REFRESH_TOKEN)).toBe("refresh-other-tab");
 });
-
-const tokens = vi.hoisted(() => ({ access: vi.fn(), refresh: vi.fn() }));

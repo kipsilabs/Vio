@@ -10,6 +10,7 @@ import type { AdminUser, PluginInstallation } from "@/api/types";
 import { v2 } from "@/api/v2/request";
 
 import { AdminUserSignIn } from "./AdminUserSignIn";
+import { V2ProblemError } from "@/api/v2/request";
 
 const state = vi.hoisted(() => ({
   installations: [] as unknown[],
@@ -233,12 +234,3 @@ describe("AdminUserSignIn linking by subject", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
-
-function problem(type: string, status: number, detail = `raw ${type}`) {
-  return new V2ProblemError("op", {
-    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
-    title: type,
-    status,
-    detail,
-  } as never);
-}

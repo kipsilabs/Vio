@@ -36,12 +36,3 @@ export async function invalidateAdminCollectionQueries(queryClient: QueryClient)
     queryClient.invalidateQueries({ queryKey: ["admin", "collectionGroups"] }),
   ]);
 }
-
-/**
- * A row of collections shows each collection's name, poster and count, so a
- * collection change marks the cached Home and library rows stale. They read
- * again when next shown rather than all at once now.
- */
-function markRowsStale(queryClient: QueryClient) {
-  return queryClient.invalidateQueries({ queryKey: sectionKeys.all, refetchType: "none" });
-}

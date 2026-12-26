@@ -494,89 +494,7 @@ export interface ActiveSubtitleCue {
 
 const WINDOW_DURATION = 120;
 
-const PREFETCH_LEAD = 30;
-
-const WINDOW_OVERLAP = 5;
-
-const FETCH_STALL_TIMEOUT_MS = 60_000;
-
-const FETCH_MAX_CONSECUTIVE_FAILURES = 4;
-
-const FETCH_MAX_RETRYABLE_FAILURES = 12;
-
-const RETRYABLE_STALL_REPORT_FAILURES = 2;
-
-const WHOLE_TRACK_SENTINEL = Number.MAX_SAFE_INTEGER;
-
 type CuePlacement = Pick<ParsedCue, "align" | "line" | "position" | "size" | "vertical">;
-
-/** True for statuses the server marks retry-after-backoff rather than failed. */
-function isRetryableSubtitleStatus(status: number): boolean {
-  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
-}
-
-/** Copy the cue's placement onto the VTT cue when the implementation has it. */
-function applyCuePlacement(cue: VTTCue, placement: CuePlacement): void {
-  if (placement.align) {
-    try {
-      cue.align = placement.align;
-    } catch {
-      // Implementations without the cue-setting setters keep the placement in
-      // the display object instead.
-    }
-  }
-  if (placement.line) {
-    try {
-      // A VTT line is a line count while snapToLines is on and a percentage
-      // otherwise. Top cues snap to the first line; middle/bottom cues use a
-      // percentage of the viewport.
-      cue.snapToLines = placement.line === "top";
-      cue.line = placement.line === "top" ? 0 : placement.line === "middle" ? 50 : 100;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.position !== undefined) {
-    try {
-      cue.position = placement.position;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.size !== undefined) {
-    try {
-      cue.size = placement.size;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.vertical) {
-    try {
-      cue.vertical = placement.vertical;
-    } catch {
-      // See above.
-    }
-  }
-}
-
-/** Project a VTT cue onto the display object the overlay renders. */
-function toActiveSubtitleCue(
-  cue: VTTCue,
-  placements: WeakMap<VTTCue, CuePlacement>,
-): ActiveSubtitleCue {
-  // Parsed VTT text is already decoded. Live cues are normalized once when
-  // they enter the track, so do not strip again here: that would delete
-  // literal text that came from `&lt;i&gt;`.
-  const display: ActiveSubtitleCue = { text: cue.text };
-  const placement = placements.get(cue);
-  if (!placement) return display;
-  if (placement.align) display.align = placement.align;
-  if (placement.line) display.line = placement.line;
-  if (placement.position !== undefined) display.position = placement.position;
-  if (placement.size !== undefined) display.size = placement.size;
-  if (placement.vertical) display.vertical = placement.vertical;
-  return display;
-}
 
 /**
  * Round a source position down to whole seconds, matching the ASS fetcher.
@@ -585,21 +503,4 @@ function toActiveSubtitleCue(
  */
 function wholeSecondPosition(position: number): number {
   return Math.max(0, Math.floor(position));
-}
-
-/**
- * Snap a fetch anchor to the window grid (see subtitleWindowStartForPlayhead).
- * The request starts up to one grid cell behind the playhead, so the current
- * cue stays covered while every position in that cell shares one server
- * window. The math is shared with the bitmap page fetcher so the two grids
- * cannot drift apart.
- */
-function alignWindowStart(position: number): number {
-  return subtitleWindowStartForPlayhead(position);
-}
-
-/** Request the same bounded interval used by the coverage tracker. */
-function appendPosition(url: string, position: number): string {
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}position=${wholeSecondPosition(position)}&duration=${WINDOW_DURATION}`;
 }

@@ -21,6 +21,7 @@ import {
   querySortScopeForMediaScope,
   type QuerySortRelevanceScope,
 } from "@/lib/querySortOptions";
+import { Ref } from "react";
 
 interface CatalogFilterBarProps {
   state: GuidedFormState;

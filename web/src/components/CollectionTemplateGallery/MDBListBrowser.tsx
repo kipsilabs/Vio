@@ -293,24 +293,3 @@ export function MDBListBrowser({
     </div>
   );
 }
-
-/** What the list box shows: the key account's own lists, or popular picks and MDBList search. */
-type View = "own" | "browse";
-
-function accountListMeta(t: Translate, list: MDBListAccountList) {
-  const [only] = list.media_types;
-  return (
-    <MetaLine
-      parts={[
-        list.owned ? null : t("web.collections.templateGallery.listLiked"),
-        list.media_types.length === 1 && only
-          ? t("web.collections.templateGallery.listKind", { kind: only })
-          : null,
-        t("web.collections.metaLine.titleCount", {
-          count: list.items,
-          shown: list.items.toLocaleString(formatLocale()),
-        }),
-      ]}
-    />
-  );
-}

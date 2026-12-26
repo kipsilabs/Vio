@@ -83,10 +83,3 @@ describe("plugin launch", () => {
 });
 
 type Call = { url: string; init: RequestInit & { headers: Record<string, string> } };
-
-function calls(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): Call[] {
-  return fetchMock.mock.calls.map(([input, init]) => ({
-    url: String(input),
-    init: init as Call["init"],
-  }));
-}

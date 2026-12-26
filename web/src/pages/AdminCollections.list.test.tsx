@@ -13,6 +13,7 @@ import {
 } from "./adminCollections.test-support";
 
 import AdminCollections from "./AdminCollections";
+import { act } from "@testing-library/react";
 
 vi.mock("@/api/v2/request", async () => (await import("@/test/v2Recorder")).mockV2Request());
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
@@ -196,33 +197,3 @@ describe("AdminCollections List: rows that show a collection", () => {
     expect(v2Recorder.callsOf("DELETE /api/v2/admin/collections/{id}")).toHaveLength(0);
   });
 });
-
-function reveal(...titles: string[]) {
-  act(() => {
-    for (const title of titles) {
-      const row = rowOf(title);
-      for (const observer of observers) {
-        const target = [...observer.targets].find((node) => row.contains(node));
-        if (!target) continue;
-        observer.callback(
-          [{ isIntersecting: true, target } as IntersectionObserverEntry],
-          {} as IntersectionObserver,
-        );
-      }
-    }
-  });
-}
-
-const location = () => screen.getByRole("status", { name: "Location" }).textContent;
-
-function problem(status: number, type: string) {
-  return async () => {
-    const { V2ProblemError } =
-      await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request");
-    throw new V2ProblemError("op", {
-      type: `https://siloserver.org/docs/api/v2/problems/${type}`,
-      title: type,
-      status,
-    } as never);
-  };
-}

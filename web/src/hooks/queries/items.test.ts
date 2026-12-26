@@ -135,17 +135,3 @@ type RefreshMetadataVariables = {
 };
 
 type RefreshMetadataContext = { toastID: string | number; startURL: string };
-
-type RefreshMetadataMutationOptions = {
-  onMutate?: (variables: RefreshMetadataVariables) => RefreshMetadataContext;
-  onSuccess?: (
-    data: { job: { result_payload?: Record<string, unknown> } },
-    variables: RefreshMetadataVariables,
-    context?: RefreshMetadataContext,
-  ) => Promise<void>;
-  onError?: (
-    err: unknown,
-    variables: RefreshMetadataVariables,
-    context?: RefreshMetadataContext,
-  ) => void;
-};

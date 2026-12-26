@@ -3,6 +3,8 @@ import type { RequestRouteConditions } from "@/api/v2/adminRequests";
 
 import { conditionRows, rowsToConditions } from "./requestRoutingModel";
 import { conditionsCover } from "./requestRoutingWarnings";
+import { RequestIntegration } from "@/api/types";
+import { RequestRoute } from "@/api/v2/adminRequests";
 
 describe("condition rows", () => {
   it("round-trips includes, exclusions, years and a rating", () => {
@@ -86,8 +88,6 @@ const sonarrAnime = server("s2", "Sonarr Anime", "sonarr", {
   plugin_config: { service_kind: "sonarr", series_type: "standard" },
 });
 
-const servers = [radarr, radarr4k, sonarr, sonarrAnime];
-
 function route(extra: Partial<RequestRoute>): RequestRoute {
   return {
     id: "r",
@@ -104,14 +104,3 @@ function route(extra: Partial<RequestRoute>): RequestRoute {
     ...extra,
   };
 }
-
-const fallback = (hd?: string, uhd?: string, mediaType: "movie" | "series" = "movie") =>
-  route({
-    id: `fallback-${mediaType}`,
-    media_type: mediaType,
-    name: "Everything else",
-    is_fallback: true,
-    position: 1000,
-    hd: hd ? { integration_id: hd } : {},
-    uhd: uhd ? { integration_id: uhd } : {},
-  });

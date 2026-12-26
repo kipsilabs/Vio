@@ -8,6 +8,7 @@ import {
 // The real GET /api/v2/sections/recipes body. The Go test
 // TestRecipeCatalogMatchesWebFixture keeps it in step with the recipe registry.
 import body from "./__fixtures__/recipeCatalog.v2.json";
+import { GalleryPreset } from "@/lib/recipes";
 
 export const recipeCatalogFixture: RecipeCatalogResponse = recipeCatalogFromV2(
   body as components["schemas"]["RecipeCatalog"],

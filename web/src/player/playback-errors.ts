@@ -480,14 +480,3 @@ export function connectionLostError(): PlaybackPolicyErrorDescription {
     message: t("web.player.error.connectionLost.message"),
   };
 }
-
-/**
- * The server's own sentence for a terminal reason this table names, shown as
- * sent in English. A translated interface shows the client's sentence for the
- * reason when its catalog has one, as v2 problems show `error.<type>` before
- * the server's detail.
- */
-function terminalMessage(terminal: TerminalV3, id: MessageKey): string {
-  const english = terminal.message?.trim();
-  return english ? serverText(id, undefined, english) : t(id);
-}

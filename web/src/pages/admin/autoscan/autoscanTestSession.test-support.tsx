@@ -2,6 +2,15 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 
 import { setAccessToken, setProfileId, setProfileToken, setRefreshToken } from "@/api/client";
+import { ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import { render } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
+import { expect } from "vitest";
+import { act } from "@testing-library/react";
+import { fireEvent } from "@testing-library/react";
+import { InlineConnectionPicker } from "./InlineConnectionPicker";
 
 const BROWSER_METHODS = [
   "hasPointerCapture",

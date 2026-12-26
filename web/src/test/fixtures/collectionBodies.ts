@@ -54,27 +54,7 @@ export const goldens = {
   ] satisfies Writes,
 };
 
-type ByLimit = Record<"no limit" | "the server's no-limit sentinel" | "a limit of 250", Writes>;
-
-const personalPosterDelete: RecordedCall = {
-  operation: "DELETE /api/v2/collections/{id}/image",
-  path: "/api/v2/collections/c1/image",
-  headers: {},
-  query: {
-    type: "poster",
-  },
-};
-
 const starterPackHeroes = {
   home: { library_id: "1", template_id: "tmdb_trending_movies_week" },
   libraries: { "1": "tmdb_trending_movies_week", "2": "tmdb_trending_tv_week" },
 };
-
-function starterPackDryRun(featured?: typeof starterPackHeroes): RecordedCall {
-  return {
-    operation: "POST /api/v2/admin/collections/template-bundles/{bundle_id}/apply",
-    path: "/api/v2/admin/collections/template-bundles/core_defaults/apply",
-    headers: {},
-    body: { library_ids: ["1", "2"], dry_run: true, delete_existing: false, featured },
-  };
-}

@@ -537,12 +537,3 @@ describe("engine worker", () => {
     expect(file.keyLookups.length - lookups).toBe(1);
   });
 });
-
-const packets = Array.from({ length: 12 }, (_, second) => ({
-  timestamp: FIRST_TIMESTAMP + second,
-  duration: 1,
-  type: "key" as const,
-  data: new Uint8Array(1),
-}));
-
-const keyLookups = vi.hoisted(() => [] as number[]);

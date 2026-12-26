@@ -169,15 +169,3 @@ type Status = {
   login_result: string;
   attempt_id: string;
 };
-
-let status: Status;
-
-let statusVersion = 0;
-
-let statusFetching = false;
-
-let completePending = false;
-
-let loginExpiresAt: string;
-
-let modelError = false;

@@ -235,8 +235,3 @@ const account = vi.hoisted(() => {
     },
   };
 });
-
-const TOTORO = { content_id: "movie:totoro-1988", title: "My Neighbor Totoro", year: 1988 };
-
-/** What the viewer-scoped title search answers, per library ("all" without one). */
-let searchable: Record<string, Title[]>;

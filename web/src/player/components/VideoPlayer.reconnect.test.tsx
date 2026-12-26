@@ -11,6 +11,7 @@ import { resetCodecDetectionForTests } from "../hooks/useCodecDetection";
 import { usePlaybackSession, type UsePlaybackSessionResult } from "../hooks/usePlaybackSession";
 import { resetSessionMutations } from "../session-mutations";
 import { VideoPlayer } from "./VideoPlayer";
+import { PlayerFileVersion } from "../types";
 
 // The player and the session hook together, wired the way WatchPage wires
 // them, so the sequences reviewers reported run through both: transport
@@ -414,63 +415,3 @@ describe("VideoPlayer with the playback session: reconnect", () => {
     ]);
   });
 });
-
-// Captures the progress sampler's gone-session callback so a test can drive a
-// mid-stream eviction the way the real sampler reports one.
-const progressOptions = vi.hoisted(() => ({
-  current: null as null | { onSessionLost?: () => void },
-}));
-
-function remuxPlan(overrides: Partial<PlanV3> = {}): PlanV3 {
-  return fixturePlanV3({
-    delivery: "server_remux_progressive",
-    stream: {
-      url: "/stream/session-1",
-      protocol: "http_progressive",
-      mime_type: "video/mp4",
-      headers: {},
-      header_refresh: "none",
-    },
-    timeline: {
-      source_start_seconds: 10,
-      stream_origin_seconds: 8,
-      player_start_seconds: 2,
-      timeline_offset_seconds: 8,
-      can_seek_anywhere: false,
-      seek_restoration: "source_position",
-    },
-    selected_tracks: {
-      audio: { id: "file:7:audio:0", index: 0 },
-      subtitle: { id: "file:7:subtitle:0", index: 0 },
-    },
-    audio_tracks: [
-      {
-        index: 0,
-        language: "en",
-        codec: "aac",
-        default: true,
-        track_id: "file:7:audio:0",
-        selection_index: 0,
-      },
-      {
-        index: 1,
-        language: "de",
-        codec: "aac",
-        default: false,
-        track_id: "file:7:audio:1",
-        selection_index: 1,
-      },
-    ],
-    ...overrides,
-  });
-}
-
-const NO_VERSIONS: PlayerFileVersion[] = [];
-
-/** Makes the element report a seekable window, as a produced playlist does. */
-function seekableWindow(video: HTMLVideoElement, end: number) {
-  Object.defineProperty(video, "seekable", {
-    configurable: true,
-    value: { length: 1, start: () => 0, end: () => end },
-  });
-}

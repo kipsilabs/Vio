@@ -82,5 +82,3 @@ describe("person refresh and cached item credits", () => {
     },
   );
 });
-
-const newPhoto = "https://images.example.test/new.jpg";

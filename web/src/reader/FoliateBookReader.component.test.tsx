@@ -358,7 +358,3 @@ describe("FoliateBookReader open flow", () => {
   // Each search parks until its gate opens, then yields `count` results. It
   // ignores the abort signal so the handle itself must drop a superseded run.
 });
-
-// Each created view shifts one behavior off this queue for its open() call;
-// when the queue is empty open() resolves immediately.
-const viewOpenBehaviors: Array<() => Promise<void>> = [];

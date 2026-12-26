@@ -169,5 +169,3 @@ export function ProfileHomeSections({
     </>
   );
 }
-
-const SCOPED_SAVE_REFUSALS = new Set(["duplicate", "out_of_range", "required"]);

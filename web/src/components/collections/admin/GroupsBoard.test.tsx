@@ -297,8 +297,3 @@ describe("GroupsBoard", () => {
     expect(screen.getByRole("dialog", { name: "Rename shelf" })).toBeInTheDocument();
   });
 });
-
-const cardTitles = (shelf: HTMLElement) =>
-  within(shelf)
-    .getAllByRole("listitem")
-    .map((card) => within(card).getAllByRole("paragraph")[0]!.textContent);

@@ -24,5 +24,3 @@ describe("canChangeAccessPolicy", () => {
     expect(canChangeAccessPolicy(owner, owner.id, true)).toBe(true);
   });
 });
-
-const user = account({ id: 3 });

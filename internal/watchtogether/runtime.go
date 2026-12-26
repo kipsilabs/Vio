@@ -662,6 +662,11 @@ func (s *Service) selectItemOnce(ctx context.Context, roomID string, user int, p
 	})
 }
 
+// SelectItem sets what the room plays at the host's direct request.
+func (s *Service) SelectItem(ctx context.Context, roomID string, userID int, profileID string, input SelectItemInput) (Snapshot, error) {
+	return s.selectItem(ctx, roomID, userID, profileID, input, false)
+}
+
 func (s *Service) selectItem(ctx context.Context, roomID string, user int, profile string, input SelectItemInput, viaVote bool) (Snapshot, error) {
 	resolved, err := s.resolveSelection(ctx, user, profile, input)
 	if err != nil {

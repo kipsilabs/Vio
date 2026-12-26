@@ -82,26 +82,3 @@ it("walks every download page and refuses a repeated cursor", async () => {
     "Invalid download page. Reload the page.",
   );
 });
-
-const done = { has_more: false };
-
-const play = {
-  session_id: "s1",
-  user_id: "7",
-  username: "taylor",
-  profile_id: "p1",
-  profile_name: "Main",
-  media_item_id: "ep-1",
-  media_file_id: "3",
-  media_title: "Hello",
-  media_type: "episode",
-  series_title: "Severance",
-  season_number: 2,
-  episode_number: 4,
-  play_method: "direct",
-  started_at: "2026-09-28T10:00:00.000Z",
-  ended_at: "2026-09-28T11:00:00.000Z",
-  end_position_seconds: 3000,
-  duration_seconds: null,
-  completed: false,
-};

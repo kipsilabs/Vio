@@ -8,6 +8,7 @@ import InviteClaim from "./InviteClaim";
 import { expectNoLinkCarrying } from "@/components/appKeys/codeLinkGuard.test-support";
 import accepted from "../../../contracts/api/v2/fixtures/invitation_accepted.json";
 import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
+import { problemResponse } from "./authPage.test-support";
 const auth = vi.hoisted(() => ({ completeLogin: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, loading: false, completeLogin: auth.completeLogin }),
@@ -179,6 +180,3 @@ it("joins a link invitation through the Silo app without creating anything first
   expect(posts()).toHaveLength(0);
   expect(auth.completeLogin).not.toHaveBeenCalled();
 });
-
-const emailProblem = (type: string, status: number, errors?: unknown[]) =>
-  problemResponse(status, type, { errors });

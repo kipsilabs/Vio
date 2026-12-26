@@ -14,6 +14,8 @@ import {
   type SubtitleAppearance,
 } from "@/lib/subtitleAppearance";
 import { isImeComposing } from "@/lib/imeComposition";
+import { SubtitleBrightness } from "@/lib/subtitleBrightness";
+import { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 
 export interface SubtitleAppearancePanelViewProps {
   /** Whether the panel is open. */

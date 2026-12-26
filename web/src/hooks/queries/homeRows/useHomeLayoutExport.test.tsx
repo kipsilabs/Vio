@@ -161,17 +161,3 @@ describe("useHomeLayoutExport", () => {
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("which libraries"));
   });
 });
-
-async function exportedFile() {
-  expect(toast.error).not.toHaveBeenCalled();
-  expect(blobs).toHaveLength(1);
-  return JSON.parse(await blobs[0]!.text()) as {
-    libraries: Array<{ id: number }>;
-    pages: Array<{
-      scope: string;
-      library_id?: number;
-      overrides: unknown[];
-      server_section_tokens?: string[];
-    }>;
-  };
-}

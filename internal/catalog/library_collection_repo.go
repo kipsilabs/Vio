@@ -48,6 +48,7 @@ type CreateLibraryCollectionInput struct {
 	ManagementSource    string
 	ManagementKey       string
 	SyncSchedule        *string
+	HideWatched         bool
 }
 
 type UpdateLibraryCollectionInput struct {
@@ -62,6 +63,7 @@ type UpdateLibraryCollectionInput struct {
 	SortOrder           *int
 	SetGroupID          **string
 	Featured            *bool
+	HideWatched         *bool
 	PosterURL           *string
 	BackdropURL         *string
 	PosterThumbhash     *string

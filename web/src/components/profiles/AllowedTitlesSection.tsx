@@ -355,13 +355,3 @@ function AddAllowedTitle({
     </div>
   );
 }
-
-function parseAllowedAt(value: string): number {
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? 0 : ms;
-}
-
-function compareCodePointsDesc(a: string, b: string): number {
-  if (a === b) return 0;
-  return b > a ? 1 : -1;
-}

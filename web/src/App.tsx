@@ -1240,7 +1240,3 @@ export default function App() {
 
   return <RouterProvider router={router} />;
 }
-
-const AdminActivity = lazy(() => import("@/pages/AdminActivity"));
-
-const AdminVirtualLibrary = lazy(() => import("@/pages/AdminVirtualLibrary"));

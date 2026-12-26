@@ -74,15 +74,3 @@ export function buildPlayerStreamUrl(
   const separator = base.includes("?") ? "&" : "?";
   return `${base}${separator}${query}`;
 }
-
-function appendAccessToken(url: string, token: string | null): string {
-  if (!token) {
-    return url;
-  }
-  const query = new URLSearchParams({ token }).toString();
-  // The backend stream URL may already carry its own query string (e.g. the
-  // `?st=<streamtoken>` reconstruct token for integrated-mode direct/remux).
-  // Join with `&` in that case so we don't clobber it into `st=X?token=Y`.
-  const separator = url.includes("?") ? "&" : "?";
-  return `${url}${separator}${query}`;
-}

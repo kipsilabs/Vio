@@ -125,9 +125,3 @@ describe("SecurityAccessSettings", () => {
     );
   });
 });
-
-const REDIS_HINT = /Set up Redis on the General page first/;
-
-async function openBackendSelect() {
-  await userEvent.click(screen.getByRole("combobox", { name: /Where counters are kept/i }));
-}

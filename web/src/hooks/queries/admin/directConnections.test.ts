@@ -211,5 +211,3 @@ describe("the peers list", () => {
     });
   });
 });
-
-const status: components["schemas"]["DirectConnectionsStatus"] = { enabled: true, hosts: [] };

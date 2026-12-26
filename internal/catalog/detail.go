@@ -580,6 +580,7 @@ type PersonCredit struct {
 
 // FileVersion represents a single file version available for playback.
 type FileVersion struct {
+	providerOrder            *int
 	FileID                   int                    `json:"file_id"`
 	FileName                 string                 `json:"file_name,omitempty"`
 	FilePath                 string                 `json:"file_path,omitempty"`
@@ -591,6 +592,16 @@ type FileVersion struct {
 	FileSize                 int64                  `json:"file_size"`
 	Duration                 int                    `json:"duration"`
 	Bitrate                  int                    `json:"bitrate"`
+	ReleaseName              string                 `json:"release_name,omitempty"`
+	ReleaseGroup             string                 `json:"release_group,omitempty"`
+	DisplayName              string                 `json:"display_name,omitempty"`
+	Failed                   bool                   `json:"failed,omitempty"`
+	FailedAt                 *time.Time             `json:"-"`
+	Available                *bool                  `json:"available,omitempty"`
+	FormatScore              *int                   `json:"format_score,omitempty"`
+	MatchedFormats           []string               `json:"matched_formats,omitempty"`
+	ProbedAt                 *time.Time             `json:"-"`
+	SourceMismatch           *VersionSourceMismatch `json:"-"`
 	AddedAt                  time.Time              `json:"added_at"`
 	EditionRaw               string                 `json:"edition_raw,omitempty"`
 	EditionKey               string                 `json:"edition_key,omitempty"`
@@ -624,6 +635,15 @@ type FileVersion struct {
 	// LibraryID is the library the file is in. No view carries it.
 	LibraryID int `json:"-"`
 }
+
+type VersionSourceMismatch struct {
+	ServedBytes   int64 `json:"served_bytes"`
+	DeclaredBytes int64 `json:"declared_bytes"`
+}
+
+// FailedVerdictMaxAge is the backstop age after which a media_files.failed_at
+// verdict stops excluding a candidate.
+const FailedVerdictMaxAge = 24 * time.Hour
 
 // SetMarkers refreshes the marker projection without rebuilding file metadata.
 func (v *FileVersion) SetMarkers(file *models.MediaFile) {

@@ -657,8 +657,6 @@ export function forceASSFontFamily(content: string, family: string): string {
     .join("\n");
 }
 
-const fontDataCache = new Map<string, Promise<Uint8Array[]>>();
-
 /**
  * Decodes a font-bundle payload. The v2 fonts endpoint answers with the shared
  * collection envelope (`{"items": [...]}`), while the bridge API's font route

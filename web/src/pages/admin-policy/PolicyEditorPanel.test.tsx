@@ -208,5 +208,3 @@ describe("policy lifecycle revision ownership", () => {
     expect(screen.getByRole("button", { name: "Validate draft" })).toBeInTheDocument();
   });
 });
-
-const LIVE_V2_SOURCE = "package silo_custom.scope\n\nbad if {\n  x\n}\n";

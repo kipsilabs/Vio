@@ -132,9 +132,3 @@ export function formatDayLabel(time: number): string {
     return formatDate(date, "medium");
   }
 }
-
-const TITLE_MARK = "\ue000";
-
-function nonBreaking(text: string): string {
-  return text.replaceAll(" ", "\u00a0");
-}

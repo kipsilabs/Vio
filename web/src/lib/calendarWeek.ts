@@ -116,18 +116,3 @@ export function formatMonthYear(dateStr: string): string {
 const COMPACT_SHORT_NAME_MAX_LENGTH = 4;
 
 const compactFormats = new Map<string | undefined, Intl.DateTimeFormat>();
-
-function compactWeekdayFormat(): Intl.DateTimeFormat {
-  const locale = formatLocale();
-  let format = compactFormats.get(locale);
-  if (!format) {
-    const short = new Intl.DateTimeFormat(locale, { weekday: "short" });
-    // 4 January 2026 is a Sunday: the seven days from it are one of each weekday.
-    const fits = Array.from({ length: 7 }, (_, day) =>
-      short.format(new Date(2026, 0, 4 + day)),
-    ).every((name) => [...name].length <= COMPACT_SHORT_NAME_MAX_LENGTH);
-    format = fits ? short : new Intl.DateTimeFormat(locale, { weekday: "narrow" });
-    compactFormats.set(locale, format);
-  }
-  return format;
-}

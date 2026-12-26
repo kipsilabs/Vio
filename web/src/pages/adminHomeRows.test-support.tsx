@@ -3,6 +3,8 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
 import AdminHomeRows from "./AdminHomeRows";
+import { waitFor } from "@testing-library/react";
+import { expect } from "vitest";
 
 /** A stored admin row as the fake `v2` answers it. */
 export type Row = {

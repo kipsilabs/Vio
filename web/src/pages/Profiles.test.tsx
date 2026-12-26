@@ -54,6 +54,7 @@ vi.mock("@/components/profiles/ProfilePinDialog", () => ({
 }));
 
 import Profiles from "./Profiles";
+import { UserLibrary } from "@/api/types";
 
 function makeProfile(overrides: Partial<Profile> = {}): Profile {
   return {
@@ -191,8 +192,3 @@ describe("Profiles", () => {
 });
 
 const libraries: UserLibrary[] = [{ id: 1, name: "Movies", type: "movies", sort_order: 0 }];
-
-const primaryLibraries: UserLibrary[] = [
-  ...libraries,
-  { id: 2, name: "Shows", type: "tvshows", sort_order: 1 },
-];

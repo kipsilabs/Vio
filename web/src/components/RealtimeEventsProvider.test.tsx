@@ -852,11 +852,3 @@ describe("RealtimeEventsProvider", () => {
     });
   });
 });
-
-function invalidationCounter(queryClient: QueryClient) {
-  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-  return (key: readonly unknown[]) =>
-    invalidate.mock.calls.filter(
-      ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(key),
-    ).length;
-}

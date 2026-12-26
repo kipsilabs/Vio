@@ -205,26 +205,3 @@ it("sends only the chosen scopes and never an empty scoped key", async () => {
     body: { label: "Monitor", scopes: ["admin:monitor:read"] },
   });
 });
-
-const state = vi.hoisted(() => ({
-  profile: "owner",
-  viewer: 2,
-  users: [{ id: 2, username: "Admin", is_owner: false }],
-  usersPending: false,
-  usersFailed: false,
-  copyTextToClipboard: vi.fn(),
-  toastSuccess: vi.fn(),
-}));
-
-async function createKey() {
-  vi.mocked(v2).mockImplementation((op, options) =>
-    op === "POST /api/v2/admin/api-keys"
-      ? reply(options, { ...row, key: CREATED_KEY }, { Location: "/api/v2/admin/api-keys/7" })
-      : baseline(op, options),
-  );
-  mount();
-  await userEvent.click(await screen.findByRole("button", { name: /Create Key/ }));
-  await userEvent.type(screen.getByLabelText("Label"), "Deploy bot");
-  await userEvent.click(screen.getByRole("button", { name: "Create" }));
-  await screen.findByText(CREATED_KEY);
-}

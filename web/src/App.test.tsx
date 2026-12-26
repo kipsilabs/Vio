@@ -68,5 +68,3 @@ describe("QueryCacheManager", () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 });
-
-const probe = vi.hoisted(() => ({ schedule: vi.fn(), stop: vi.fn() }));

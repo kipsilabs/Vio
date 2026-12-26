@@ -266,7 +266,3 @@ export function FeaturesStep() {
     </StepFrame>
   );
 }
-
-const SERVER_BANDWIDTH_KEY = "download.server_bandwidth_mbps";
-
-const USER_BANDWIDTH_KEY = "download.user_bandwidth_mbps";

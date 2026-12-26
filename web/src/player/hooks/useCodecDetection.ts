@@ -591,26 +591,3 @@ export function useCodecDetection(): SettledWebCapabilityProbe {
 
   return capabilities;
 }
-
-const VIDEO_BIT_DEPTH_PROBES: Record<string, Record<number, string>> = {
-  h264: { 8: "avc1.640028", 10: "avc1.6e0028" },
-};
-
-const MAX_DECODE_RESOLUTION_WAIT_MS = 2_000;
-
-/**
- * True when the browser's MSE accepts any of the listed types, false when it
- * rejects them all. `undefined` means there is no MSE to ask: a browser without
- * it can only offer progressive playback, so the media-element answer is all
- * we have.
- */
-function mediaSourceAccepts(mimeTypes: readonly string[]): boolean | undefined {
-  if (typeof MediaSource === "undefined") return undefined;
-  return mimeTypes.some((mime) => {
-    try {
-      return MediaSource.isTypeSupported(mime);
-    } catch {
-      return false;
-    }
-  });
-}

@@ -1423,18 +1423,3 @@ export default function StorageSettings() {
     </div>
   );
 }
-
-const LOCAL_PATH_EXAMPLE = "/var/lib/silo/artwork";
-
-function recoveryStateTitle(t: Translate, state: string | undefined): string {
-  switch (state) {
-    case "running":
-      return t("web.admin.settings.storage.recovery.titleRunning");
-    case "waiting_retry":
-      return t("web.admin.settings.storage.recovery.titleWaitingRetry");
-    case "blocked":
-      return t("web.admin.settings.storage.recovery.titleBlocked");
-    default:
-      return t("web.admin.settings.storage.recovery.titlePending");
-  }
-}

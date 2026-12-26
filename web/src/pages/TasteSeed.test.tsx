@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import { setAccessToken, setProfileId } from "@/api/client";
 import TasteSeed from "./TasteSeed";
+import { SectionItem } from "@/api/types";
+import { act } from "@testing-library/react";
 
 function openPicker() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -59,41 +61,3 @@ it("rejects a draft if another tab switched the profile just before Done", async
     error.mockRestore();
   }
 });
-
-function card(id: string, genres: string[], language = "en"): SectionItem {
-  return {
-    content_id: id,
-    title: id,
-    genres,
-    original_language: language,
-    type: "movie",
-    year: 2020,
-    status: "matched",
-    rating_imdb: null,
-    overview: "",
-    poster_url: "",
-    poster_thumbhash: "",
-    backdrop_url: "",
-    backdrop_thumbhash: "",
-    logo_url: "",
-  };
-}
-
-function membershipPath(input: RequestInfo | URL) {
-  return new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
-}
-
-function stubScrolling() {
-  let intersect: () => void;
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-        intersect = () => callback([{ isIntersecting: true }]);
-      }
-      observe() {}
-      disconnect() {}
-    },
-  );
-  return () => act(() => intersect());
-}

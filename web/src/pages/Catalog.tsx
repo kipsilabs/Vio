@@ -551,12 +551,3 @@ function CatalogResults({
     </div>
   );
 }
-
-function defaultCatalogSubtitle(t: Translate, source: string): string | null {
-  // A Home row's page can't be filtered, so it gets no invitation to filter.
-  if (source === "section") return null;
-  if (source === "favorites") return t("web.catalog.page.favoritesSubtitle");
-  if (source === "watchlist") return t("web.catalog.page.watchlistSubtitle");
-  if (source === "history") return t("web.catalog.page.historySubtitle");
-  return t("web.catalog.page.catalogSubtitle");
-}

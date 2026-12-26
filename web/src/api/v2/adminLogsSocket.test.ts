@@ -34,14 +34,3 @@ it("serializes only defined filters and never puts a credential in the URL", () 
   );
   expect(adminLogsSocketProtocols("abc")).toEqual(["silo.admin-logs.v2", "silo.ticket.abc"]);
 });
-
-const ticketResponse = (protocol = "silo.admin-logs.v2") =>
-  new Response(
-    JSON.stringify({
-      ticket: "c".repeat(43),
-      expires_in: 30,
-      max_connection_seconds: 300,
-      protocol,
-    }),
-    { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
-  );

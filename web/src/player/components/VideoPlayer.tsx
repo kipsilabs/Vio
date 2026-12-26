@@ -192,6 +192,10 @@ import { networkInformation, type NetworkInformationLike } from "../network-info
 import { isRightToLeft } from "@/lib/direction";
 import { ActiveSubtitleCue } from "../hooks/useSubtitleTracks";
 import { SubtitleAppearance } from "@/lib/subtitleAppearance";
+import { PlayerIndexerRelease } from "../types";
+import { PlayerVirtualRanking } from "../types";
+import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
+import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
 
 function pillKey(
   event: KeyboardEvent,
@@ -6840,29 +6844,6 @@ export function VideoPlayer({
 
 export const PROGRESSIVE_REMUX_SEEK_NO_BYTES_MS = 15_000;
 
-const MARKER_SKIP_LABELS: Record<MarkerKind, string> = {
-  intro: "Skip Intro",
-  recap: "Skip Recap",
-  credits: "Skip Credits",
-  preview: "Skip Preview",
-};
-
-const MEDIA_ERR_DECODE = 3;
-
-const FENCE_RECOVERY_STALL_MS = 4_000;
-
-const AUTOPLAY_BLOCKED_LABEL = "Tap to play";
-
-const DOUBLE_CLICK_WINDOW_MS = 250;
-
-const START_HOLE_SECONDS = 0.25;
-
-const REPLACEMENT_START_TOLERANCE_SECONDS = 0.05;
-
-const LOWER_QUALITY_ACTION_LABEL = "Lower quality";
-
-const ROOM_RECONNECTING_MESSAGE = "Reconnecting to room. Controls are temporarily unavailable.";
-
 /**
  * Whether this page has ever seen a user gesture. Undefined where the API is
  * missing, so callers act only on an explicit `false`.
@@ -6873,80 +6854,10 @@ function hasHadUserActivation(): boolean | undefined {
   return typeof activation?.hasBeenActive === "boolean" ? activation.hasBeenActive : undefined;
 }
 
-/**
- * A browser that has never seen a gesture will not start an unmuted element,
- * and waiting for readiness does not change that: `play()` is refused, or never
- * called at all when the readiness event the player waits for has already
- * passed. An element paused with media buffered and no gesture in its history
- * is that dead end — the loading cover stays up over a player that would start
- * on a tap.
- */
-function isAutoplayBlockedByPolicy(media: HTMLMediaElement): boolean {
-  if (hasHadUserActivation() !== false) return false;
-  if (!media.paused || media.ended) return false;
-  if (media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return false;
-  return bufferedEndSeconds(media) > 0;
-}
-
-/**
- * The fragment an hls.js load failure belongs to, or null when it names no
- * fragment (the playlist or manifest itself failed). The media sequence number
- * identifies the segment across recoveries, including a `loadSource` reload
- * that restarts the playlist from its first segment.
- */
-function failedFragmentKey(data: {
-  frag?: { sn?: number | string; url?: string } | null;
-  url?: string;
-}): string | null {
-  const frag = data.frag;
-  // hls.js types `sn` as a number for media fragments and the literal
-  // "initSegment" for a fragment's initialization section.
-  if (frag?.sn !== undefined && frag.sn !== null) return `frag:${frag.sn}`;
-  if (frag?.url) return `frag:${frag.url}`;
-  return null;
-}
-
 // ─── Text cue placement ─────────────────────────────────────────────────────
 
 type SubtitleCueGroup = "top" | "middle" | "bottom";
 
-const SUBTITLE_CUE_GROUPS: readonly SubtitleCueGroup[] = ["top", "middle", "bottom"];
-
-const SUBTITLE_ALIGN_CLASS: Record<NonNullable<ActiveSubtitleCue["align"]>, string> = {
-  left: "self-start text-left",
-  center: "self-center text-center",
-  right: "self-end text-right",
-};
-
 function clampSubtitlePercent(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-/**
- * The vertical group a text cue renders in. The cue's own `line` setting wins;
- * a cue without one follows the viewer's subtitle position, where "top" is the
- * top and the two bottom-anchored settings are both the bottom.
- */
-function subtitleCueGroup(
-  cue: ActiveSubtitleCue,
-  position: SubtitleAppearance["position"],
-): SubtitleCueGroup {
-  return cue.line ?? (position === "top" ? "top" : "bottom");
-}
-
-/**
- * How far a cue's box shifts toward its declared `position`, as a percentage
- * of the player width. WebVTT anchors the box at `position` and `align` picks
- * which box edge sits there; the shift is capped at the room the cue's `size`
- * leaves, so the box never crosses a player edge. A cue without `position`
- * stays on its alignment edge, and VTT's default `size` of 100% leaves no room
- * to shift.
- */
-function subtitleCueShiftPercent(cue: ActiveSubtitleCue): number {
-  if (cue.position === undefined) return 0;
-  const position = clampSubtitlePercent(cue.position, 0, 100);
-  const room = 100 - clampSubtitlePercent(cue.size ?? 100, 1, 100);
-  if (cue.align === "left") return clampSubtitlePercent(position, 0, room);
-  if (cue.align === "right") return -clampSubtitlePercent(100 - position, 0, room);
-  return clampSubtitlePercent(position - 50, -room / 2, room / 2);
 }

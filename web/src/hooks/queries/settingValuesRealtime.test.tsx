@@ -8,6 +8,8 @@ import { mediaSurfaceKeys, sectionKeys } from "./keys";
 import { storage } from "@/utils/storage";
 import { useSettingValuesRealtime } from "./settingValues";
 import type { EventChannelHandlers } from "@/components/realtimeEventsContext";
+import { effectiveSettingsQueryKey } from "./settingValues";
+import { EffectiveSettingsMap } from "./settingValues";
 
 const v2Mock = vi.hoisted(() => vi.fn());
 vi.mock("@/api/v2/request", async () => {
@@ -96,12 +98,3 @@ describe("useSettingValuesRealtime", () => {
     },
   );
 });
-
-/** Seeds a resolved value the way a mounted screen's read would have. */
-function seedEffective(queryClient: QueryClient, value: string) {
-  const key = effectiveSettingsQueryKey({ keys: [SETTING_KEYS.UI_THEME] });
-  queryClient.setQueryData<EffectiveSettingsMap>(key, {
-    [SETTING_KEYS.UI_THEME]: { key: SETTING_KEYS.UI_THEME, value, source: "profile" },
-  });
-  return key;
-}

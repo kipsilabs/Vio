@@ -108,8 +108,6 @@ describe("direct download navigation", () => {
 
 const LINK_PATH = "/api/v2/direct-download/links";
 
-let createObjectURL: ReturnType<typeof vi.spyOn>;
-
 /** The minted link the server hands back for the preflight. */
 function mintResponse(): Response {
   return new Response(
@@ -120,16 +118,4 @@ function mintResponse(): Response {
     }),
     { status: 200, headers: { "Content-Type": "application/json" } },
   );
-}
-
-/**
- * Stubs fetch for the two-step preparation: the link mint answers first, and
- * every other request is the caller's probe.
- */
-function stubFetch(probe: (init?: RequestInit) => Response | Promise<Response>) {
-  const fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).includes(LINK_PATH) ? Promise.resolve(mintResponse()) : probe(init),
-  );
-  vi.stubGlobal("fetch", fetch);
-  return fetch;
 }

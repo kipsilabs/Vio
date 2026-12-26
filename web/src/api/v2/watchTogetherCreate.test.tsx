@@ -59,5 +59,3 @@ it("retains fallback UUID and mode across an uncertain explicit retry", async ()
   expect(fetch.mock.calls[0]![1].body).toBe(fetch.mock.calls[1]![1].body);
   expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual(draft.body);
 });
-
-const state = vi.hoisted(() => ({ token: "", navigate: vi.fn() }));

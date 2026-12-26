@@ -327,16 +327,3 @@ describe("AuthProvider", () => {
     expect(wasSignedOut()).toBe(true);
   });
 });
-
-function AccountRefreshProbe() {
-  const { user, completeLogin, refreshAccount } = useAuth();
-  return (
-    <div>
-      <div data-testid="account-access">
-        {user ? `${user.download_allowed}:${user.permissions.join(",")}` : "none"}
-      </div>
-      <button onClick={() => completeLogin(makeSession(1, "laura"))}>Sign in as laura</button>
-      <button onClick={() => void refreshAccount().catch(() => {})}>Refresh account</button>
-    </div>
-  );
-}

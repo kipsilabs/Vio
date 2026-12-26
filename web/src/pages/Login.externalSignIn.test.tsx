@@ -159,19 +159,3 @@ it("does not go back to the provider after signing out in this tab", async () =>
   expect(leave).not.toHaveBeenCalled();
   expect(screen.getByRole("link", { name: "Sign in with Company SSO" })).toBeTruthy();
 });
-
-const LDAP = {
-  id: "plugin:6:ldap",
-  installation_id: "6",
-  mode: "credentials",
-  display_name: "Directory",
-  default: false,
-};
-
-const PROVIDER_START = "/api/v2/auth/oauth/5/start?next=%2Fitem%2F9";
-
-const throws = () => {
-  throw new DOMException("The operation is insecure.", "SecurityError");
-};
-
-const ignores = () => undefined;

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { PlaybackVariant } from "@/api/types";
 import { makeFileVersion as makeVersion } from "../itemDetail.test-support";
 import { selectDefaultPlaybackVariantVersion, selectDefaultVersion } from "./versionRankingUtils";
+import { FileVersion } from "@/api/types";
 
 function variant(
   editionKey: string,
@@ -58,23 +59,3 @@ describe("selectDefaultPlaybackVariantVersion follows server authority", () => {
     expect(selectDefaultVersion([largerRemote, preferredLocal], "720p")).toBe(preferredLocal);
   });
 });
-
-function makeVersion(overrides: Partial<FileVersion> = {}): FileVersion {
-  return {
-    file_id: overrides.file_id ?? 1,
-    resolution: overrides.resolution ?? "1080p",
-    codec_video: overrides.codec_video ?? "h264",
-    codec_audio: overrides.codec_audio ?? "aac",
-    hdr: overrides.hdr ?? false,
-    container: overrides.container ?? "mkv",
-    file_size: overrides.file_size ?? 0,
-    duration: overrides.duration ?? 0,
-    bitrate: overrides.bitrate ?? 0,
-    audio_tracks: overrides.audio_tracks,
-    video_tracks: overrides.video_tracks,
-    subtitle_tracks: overrides.subtitle_tracks,
-    available: overrides.available,
-    failed: overrides.failed,
-    playability: overrides.playability,
-  };
-}

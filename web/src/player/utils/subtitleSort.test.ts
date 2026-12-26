@@ -8,6 +8,9 @@ import {
   matchSubtitleTrackAcrossVersions,
   sortSubtitlesBySource,
 } from "./subtitleSort";
+import { PlayerSubtitleTrackSignature } from "../types";
+import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 
 function makeSub(overrides: Partial<PlayerSubtitleInfo>): PlayerSubtitleInfo {
   return {
@@ -585,5 +588,3 @@ interface ConformanceCase {
 }
 
 const fixturePath = resolve(__dirname, "./subtitleSelectionConformance.json");
-
-const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as { cases: ConformanceCase[] };

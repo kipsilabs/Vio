@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { v2 } from "@/api/v2/request";
 import { AccountSignInSection } from "./AccountSignInSection";
+import { V2ProblemError } from "@/api/v2/request";
 
 const leave = vi.hoisted(() => vi.fn());
 
@@ -103,8 +104,6 @@ const auth = vi.hoisted(() => ({
   isImpersonating: false,
 }));
 
-const toastSuccess = vi.hoisted(() => vi.fn());
-
 const LDAP = {
   id: "plugin:6:ldap",
   installation_id: "6",
@@ -134,45 +133,3 @@ const IDENTITY = {
   last_sign_in_at: new Date(Date.now() - 3 * 3_600_000).toISOString() as string | null,
   last_checked_at: new Date(Date.now() - 3_600_000).toISOString() as string | null,
 };
-
-let identities: Array<typeof IDENTITY>;
-
-let passwordAllowed: boolean;
-
-let failures: Record<string, unknown>;
-
-function problem(type: string, status: number, location?: string) {
-  return new V2ProblemError("op", {
-    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
-    title: type,
-    status,
-    detail: `raw ${type}`,
-    ...(location ? { errors: [{ location, code: "invalid", detail: "x" }] } : {}),
-  } as never);
-}
-
-function Where() {
-  const location = useLocation();
-  return <p data-testid="where">{location.pathname + location.search}</p>;
-}
-
-async function submitDirectoryConnect() {
-  auth.providers = [LOCAL, LDAP];
-  mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect Directory" }));
-  fireEvent.change(screen.getByLabelText("Silo password"), { target: { value: "local pw" } });
-  fireEvent.change(screen.getByLabelText("Directory username"), { target: { value: "alice" } });
-  fireEvent.change(screen.getByLabelText("Directory password"), { target: { value: "dir pw" } });
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-}
-
-async function submitNetworkConnect() {
-  auth.providers = [LOCAL, TAILSCALE];
-  mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect Tailscale" }));
-  expect(
-    screen.getByText(/Confirm your Silo password to connect Alice Example's Tailscale account/),
-  ).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Silo password"), { target: { value: "local pw" } });
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-}

@@ -4,7 +4,6 @@ import { X } from "lucide-react";
 import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
 import { useT } from "@/i18n";
 import { getInitial } from "@/lib/text";
-import { nameFloor } from "@/lib/direction";
 
 /**
  * A message part split into its edge spaces and the words between them. A

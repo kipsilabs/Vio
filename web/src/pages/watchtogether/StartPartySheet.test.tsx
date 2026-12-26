@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeItemDetail } from "@/pages/ItemDetail/itemDetail.test-support";
 import { useDetailWatchTogether } from "./DetailWatchTogether";
 import { StartPartySheet } from "./StartPartySheet";
+import { Season } from "@/api/types";
+import { EpisodeListItem } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
   createRoom: vi.fn(async () => ({
@@ -138,39 +140,8 @@ const season = (number: number, playContentId: string) =>
     episode_count: 3,
   }) as Season;
 
-const seasons = [season(1, "episode-s1e1"), season(2, "episode-s2e3")];
-
-const nextUpEpisode = {
-  content_id: "episode-s2e3",
-  season_number: 2,
-  episode_number: 3,
-  title: "Episode 3",
-  air_date: null,
-} as EpisodeListItem;
-
 interface SeriesPageProps {
   seasons: Season[];
   seasonsPending: boolean;
   seasonsFetching?: boolean;
-}
-
-function SeriesPage({
-  seasons,
-  seasonsPending,
-  seasonsFetching = seasonsPending,
-}: SeriesPageProps) {
-  const { menu, sheet } = useSeriesDetailWatchTogether({
-    item: series,
-    seasons,
-    seasonsPending,
-    seasonsFetching,
-  });
-  return (
-    <>
-      <button type="button" onClick={menu?.onStartParty}>
-        Open sheet
-      </button>
-      {sheet}
-    </>
-  );
 }

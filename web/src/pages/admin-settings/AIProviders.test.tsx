@@ -60,11 +60,3 @@ it.each([
   expect(update()![1].body).toMatchObject({ name: "OpenAI work" });
   expect(update()![1].body.api_key).toBe(wantKey);
 });
-
-const mutation = (mutateAsync = vi.fn()) => ({ mutateAsync, isPending: false });
-
-async function openProvider(user: ReturnType<typeof userEvent.setup>, shown = provider) {
-  render(<AIProvidersList providers={[shown]} types={types} />);
-  await user.click(screen.getByRole("button", { name: "Manage" }));
-  return screen.getByRole("group", { name: "OpenAI" });
-}

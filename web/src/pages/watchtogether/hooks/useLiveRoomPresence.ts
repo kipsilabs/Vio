@@ -79,5 +79,3 @@ export function useLiveRoomPresence(enabled = true): LiveRoomPresence | null {
   });
   return candidate ? (query.data ?? null) : null;
 }
-
-const RECENT_WINDOW_MS = 30 * 60 * 1000;

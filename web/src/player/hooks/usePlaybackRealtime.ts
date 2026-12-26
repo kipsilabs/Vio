@@ -22,6 +22,7 @@ import {
   type PlaybackRealtimeCommandEnvelope,
   type PlaybackRealtimeEventEnvelope,
 } from "../realtime-protocol";
+import { PlaybackSessionEndReason } from "../player-fetch";
 
 type ConnectionState = "disconnected" | "connecting" | "connected";
 
@@ -322,5 +323,3 @@ export function usePlaybackRealtime({
 
   return { connectionState };
 }
-
-const maxRetryAfter = 60_000;
