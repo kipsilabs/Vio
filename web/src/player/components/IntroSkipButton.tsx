@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { markerProvenanceLabel } from "@/lib/markerProvenance";
 import type { PlayerMarkerProvenance } from "../types";
+import { SkipForward } from "lucide-react";
 
 interface IntroSkipButtonProps {
   onSkip: () => void;

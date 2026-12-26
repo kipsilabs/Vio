@@ -176,3 +176,32 @@ export function watchDetailFromV2(detail: WatchDetailV2): WatchDetail {
     backdrop_thumbhash: detail.backdrop_thumbhash || undefined,
   };
 }
+
+function fileVersionFromV2(version: WatchFileVersionV2): FileVersion {
+  const {
+    file_id,
+    duration_seconds,
+    intro,
+    credits,
+    recap,
+    preview,
+    video_tracks,
+    audio_tracks,
+    subtitle_tracks,
+    chapters,
+    ...rest
+  } = version;
+  return {
+    ...rest,
+    file_id: numericId(file_id) ?? 0,
+    duration: duration_seconds,
+    intro: optionalMarkerFromV2(intro),
+    credits: optionalMarkerFromV2(credits),
+    recap: optionalMarkerFromV2(recap),
+    preview: optionalMarkerFromV2(preview),
+    video_tracks,
+    audio_tracks,
+    subtitle_tracks,
+    chapters,
+  };
+}

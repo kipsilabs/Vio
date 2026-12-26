@@ -1,3 +1,4 @@
+import { PlayerFileVersion } from "../types";
 export function toMediaTime(playerTimeSeconds: number, timelineOffsetSeconds = 0): number {
   return Math.max(0, playerTimeSeconds + timelineOffsetSeconds);
 }
@@ -159,4 +160,17 @@ export function resumeVersionForPlan(
     Math.abs(requested.duration - active.duration) <= 5
     ? requested
     : undefined;
+}
+
+const BUFFER_HOLE_SECONDS = 0.1;
+
+function isStandaloneVersion(version: PlayerFileVersion): boolean {
+  return (
+    !version.presentation_kind &&
+    !version.presentation_group_key &&
+    !version.presentation_part_index &&
+    !version.presentation_part_total &&
+    !version.multi_episode_start &&
+    !version.multi_episode_end
+  );
 }

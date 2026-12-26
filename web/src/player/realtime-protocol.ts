@@ -1,5 +1,6 @@
 import type { SubtitleInventoryItemV3 } from "./protocol-v3";
 import type { PlayerMarkerSegment } from "./types";
+import { AudioTrackV3 } from "./protocol-v3";
 
 export type PlaybackCommandName =
   | "pause"
@@ -831,4 +832,44 @@ export interface PlaybackInventoryUpdatedPayload {
    * transport or replans. Display-only; absent on an ordinary revision.
    */
   offered_virtual_uri?: string;
+}
+
+function isOptionalNumber(value: unknown): value is number | undefined {
+  return value === undefined || typeof value === "number";
+}
+
+function isSourceCommittedPayload(value: unknown): value is PlaybackSourceCommittedPayload {
+  return (
+    isRecord(value) &&
+    typeof value.session_id === "string" &&
+    isOptionalNumber(value.effective_media_file_id) &&
+    isOptionalString(value.effective_virtual_uri) &&
+    isOptionalString(value.virtual_source_revision) &&
+    isOptionalString(value.inventory_status) &&
+    (value.audio_tracks === undefined || Array.isArray(value.audio_tracks))
+  );
+}
+
+/**
+ * Validates a live inventory push.
+ *
+ * Only `session_id` is required: the inventory lists are validated when
+ * present, and a malformed list is dropped at parse time so the client falls
+ * back to the inventory poll rather than rendering a partial menu.
+ */
+function isInventoryUpdatedPayload(value: unknown): value is PlaybackInventoryUpdatedPayload {
+  return (
+    isRecord(value) &&
+    typeof value.session_id === "string" &&
+    isOptionalString(value.inventory_revision) &&
+    isOptionalString(value.inventory_status) &&
+    isOptionalString(value.effective_virtual_uri) &&
+    isOptionalString(value.virtual_source_revision) &&
+    isOptionalString(value.offered_virtual_uri) &&
+    isOptionalNumber(value.effective_media_file_id) &&
+    (value.audio_tracks === undefined || Array.isArray(value.audio_tracks)) &&
+    (value.subtitle_inventory === undefined ||
+      (Array.isArray(value.subtitle_inventory) &&
+        value.subtitle_inventory.every(isSubtitleInventoryItem)))
+  );
 }

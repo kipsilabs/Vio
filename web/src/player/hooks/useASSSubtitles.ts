@@ -25,6 +25,12 @@ import {
 // leave libass with no usable default font (queryFonts is disabled) and
 // silently render nothing.
 import liberationSansUrl from "../assets/liberation-sans.woff2?url";
+import { isSubtitleSourceChanged } from "../utils/subtitleSourceChanged";
+import { subtitleRetryDelayMs } from "../utils/subtitleWindows";
+import { subtitleRetryAfterMs } from "../utils/subtitleWindows";
+import { forceASSFontFamily } from "../utils/subtitleFonts";
+import { loadSubtitleFontBundleResult } from "../utils/subtitleFonts";
+import { SubtitleFontBundleResult } from "../utils/subtitleFonts";
 
 // Window drags and fullscreen transitions resize the player many times in a
 // row; reload the track once the crop settles rather than on every frame.
@@ -531,4 +537,139 @@ export function useASSSubtitles(
   }, []);
 
   return { isActive: isASS && !isDetached };
+}
+
+const FONT_BUNDLE_BUDGET_MS = 3000;
+
+const ASS_WINDOW_DURATION_SECONDS = 120;
+
+const ASS_WINDOW_LEAD_SECONDS = 20;
+
+const ASS_WINDOW_PREFETCH_LEAD_SECONDS = 60;
+
+const ASS_WINDOW_MAX_PREFETCH_LEAD_SECONDS = 90;
+
+const ASS_WINDOW_REANCHOR_HYSTERESIS_SECONDS = 2;
+
+const ASS_STALL_TIMEOUT_MS = 60_000;
+
+const ASS_WINDOW_MAX_ATTEMPTS = 3;
+
+const ASS_TEXT_MAX_FAILURES = 4;
+
+const ASS_RETRYABLE_TEXT_MAX_FAILURES = 12;
+
+const ASS_RETRYABLE_TEXT_STALL_REPORT_FAILURES = 2;
+
+const ASS_FALLBACK_WINDOW_SECONDS = 600;
+
+const ASS_UPGRADE_PROBE_FIRST_DELAY_MS = 30_000;
+
+const ASS_UPGRADE_PROBE_INTERVAL_MS = 60_000;
+
+const ASS_UPGRADE_PROBE_MAX_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * Whether an ASS response holds the complete track. Every bounded window
+ * carries `X-Subtitle-Windowed: true`; a whole-track body (local or small
+ * source, committed full-track artifact, or a codec that cannot be sliced)
+ * omits it. The server exposes both markers cross-origin for this check.
+ */
+function isWholeTrackResponse(response: Response): boolean {
+  return !response.headers.get("X-Subtitle-Windowed");
+}
+
+/**
+ * Source-time range advertised by `X-Subtitle-Coverage` (`<start>-<end>`, or
+ * `<start>-*` for an open end), or null when the header is absent or
+ * unparseable. An open end has no finite end, so it is not a range a caller can
+ * treat as a loaded window.
+ */
+function subtitleCoverageRange(response: Response): { start: number; end: number } | null {
+  const coverage = response.headers.get("X-Subtitle-Coverage");
+  if (!coverage) return null;
+  const [startText, endText] = coverage.split("-");
+  const start = Number.parseFloat(startText ?? "");
+  const end = Number.parseFloat(endText ?? "");
+  if (!Number.isFinite(start) || start < 0) return null;
+  if (!Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+
+/** True for statuses the server marks retry-after-backoff rather than failed. */
+function isRetryableSubtitleStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+/** A non-OK subtitle response, carrying the status so the retry policy can
+ * distinguish a definitive 4xx from a possibly-transient failure. */
+class SubtitleFetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    /** `Retry-After` the response carried, in milliseconds (0 when absent). */
+    readonly retryAfterMs = 0,
+  ) {
+    super(message);
+    this.name = "SubtitleFetchError";
+  }
+}
+
+/** True when a status cannot be satisfied by retrying the same URL. */
+function isDefinitiveSubtitleStatus(status: number): boolean {
+  // 409 is resolved by a replan, not a retry, and is handled before this.
+  return status >= 400 && status < 500 && status !== 409;
+}
+
+const ASS_FONT_REFRESH_MAX_ATTEMPTS = 12;
+
+const ASS_FONT_REFRESH_BACKOFF_MS = 5_000;
+
+const ASS_FONT_REFRESH_BACKOFF_FACTOR = 3;
+
+const ASS_FONT_REFRESH_MAX_BACKOFF_MS = 30_000;
+
+const ASS_FONT_REFRESH_MAX_WINDOW_REARMS = 1;
+
+/** `url` with the bounded window query the VTT path also uses. */
+function appendSubtitleWindow(url: string, position: number): string {
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}position=${Math.max(0, Math.floor(position))}&duration=${ASS_WINDOW_DURATION_SECONDS}`;
+}
+
+/**
+ * Fetches an ASS font bundle but abandons it at a time budget. On a budget miss
+ * the in-flight fetch continues in the background (warming the shared cache)
+ * and this resolves with no attached fonts so subtitle appearance is never
+ * delayed. Errors degrade to [] exactly like the old parallel Promise.all.
+ */
+async function loadSubtitleFontBundleWithinBudget(
+  url: string,
+  signal: AbortSignal,
+  onSourceChanged?: () => void,
+): Promise<SubtitleFontBundleResult> {
+  const fontPromise = loadSubtitleFontBundleResult(url, signal, onSourceChanged);
+  let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+  const budgetMiss = new Promise<SubtitleFontBundleResult>((resolve) => {
+    // A budget miss means the bytes have not arrived yet, not that the track
+    // has none: mark it pending so a bounded background refresh adopts them
+    // into the live renderer when the extraction completes.
+    budgetTimer = setTimeout(() => resolve({ fonts: [], pending: true }), FONT_BUNDLE_BUDGET_MS);
+  });
+  try {
+    const result = await Promise.race([fontPromise, budgetMiss]);
+    // The race is settled on the font result; never leave the budget timer
+    // dangling to fire into a settled pipeline.
+    if (budgetTimer !== null) clearTimeout(budgetTimer);
+    return result;
+  } catch (err) {
+    if (budgetTimer !== null) clearTimeout(budgetTimer);
+    if ((err as Error).name === "AbortError") {
+      return { fonts: [], pending: false };
+    }
+    console.error(`[useASSSubtitles] Failed to load subtitle font bundle ${url}:`, err);
+    // A transient failure is retryable, independently of whether the server
+    // marked the bundle pending.
+    return { fonts: [], pending: true };
+  }
 }

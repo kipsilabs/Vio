@@ -6,6 +6,7 @@ import WatchProgressBar from "@/components/WatchProgressBar";
 import { useUICustomization } from "@/hooks/useUICustomization";
 import { buildItemHref } from "@/lib/mediaNavigation";
 import { carouselCardWidthClasses, squareCarouselCardWidthClasses } from "@/lib/uiCustomization";
+import { ClampedText } from "@/components/ClampedText";
 
 interface RelatedRailItem {
   content_id: string;

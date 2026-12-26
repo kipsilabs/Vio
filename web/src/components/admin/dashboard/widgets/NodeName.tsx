@@ -1,4 +1,5 @@
 import { startsRightToLeft } from "@/lib/direction";
+import { graphemeStarts } from "@/lib/text";
 
 /** Enough to keep a worker's number and role, as in "-4 Transcode". */
 const TAIL_LENGTH = 12;

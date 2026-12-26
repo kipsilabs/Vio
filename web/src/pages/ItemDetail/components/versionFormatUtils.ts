@@ -17,6 +17,10 @@ import {
   mapAudioLabel,
   stripReleaseSizeToken,
 } from "@/lib/mediaFormat";
+import { displayLanguageName } from "@/lib/languageNames";
+import { formatLocale } from "@/lib/appLocale";
+import { pinnedLocaleUnlessLocalized } from "@/lib/appLocale";
+import { t } from "@/i18n";
 
 /** Languages that carry no real identity and are skipped in summaries. */
 const LANGUAGE_PLACEHOLDERS = new Set(["und", "unknown", "unk", ""]);

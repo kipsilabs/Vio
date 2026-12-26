@@ -25,6 +25,8 @@ import { useLiveTvAttention } from "@/hooks/admin/useLiveTvAttention";
 import { useSettingsAttentionDismissals } from "@/hooks/admin/useSettingsAttentionDismissals";
 import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
+import { markAdminInsightsRefresh } from "@/hooks/queries/admin/insights";
+import { QueryClient } from "@tanstack/react-query";
 
 // Query prefixes the dashboard's stats/sessions/libraries/users refetch does
 // not already cover. Widgets fetch these themselves, so Refresh only has to
@@ -375,4 +377,15 @@ function delay(ms: number) {
   return new Promise<void>((resolve) => {
     window.setTimeout(resolve, ms);
   });
+}
+
+const dashboardRefreshOrders = new WeakMap<QueryClient, { started: number; applied: number }>();
+
+function dashboardRefreshOrder(queryClient: QueryClient) {
+  let order = dashboardRefreshOrders.get(queryClient);
+  if (!order) {
+    order = { started: 0, applied: 0 };
+    dashboardRefreshOrders.set(queryClient, order);
+  }
+  return order;
 }

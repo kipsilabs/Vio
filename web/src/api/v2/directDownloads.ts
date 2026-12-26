@@ -5,6 +5,9 @@ import {
   StaleApiRequestContextError,
 } from "@/api/client";
 import { v2, V2ProblemError } from "./request";
+import { captureSessionIdentity } from "@/api/client";
+import { isSessionIdentityCurrent } from "@/api/client";
+import { problemId } from "./problemId";
 
 /** The account has as many downloads as it may; the message says so to the user. */
 export class DownloadLimitError extends Error {}
@@ -213,4 +216,37 @@ export async function prepareDirectDownload(
     url,
     filename: filenameFromDisposition(probeRes.headers.get("Content-Disposition"), filenameHint),
   };
+}
+
+/** Reads the problem identifier out of a refusal body, or "" when it is absent. */
+async function probeProblemCode(res: Response): Promise<string> {
+  try {
+    const parsed = JSON.parse(await res.text()) as { type?: unknown };
+    if (typeof parsed?.type === "string") return problemId({ type: parsed.type });
+  } catch {
+    // A non-JSON body (a proxy error page, an empty body) carries no code.
+  }
+  return "";
+}
+
+function decodeFilenamePart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** A filesystem-safe filename from Content-Disposition, falling back to the caller's hint. */
+function filenameFromDisposition(header: string | null, hint?: string): string {
+  const match = header?.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+  const candidate = (match ? decodeFilenamePart(match[1]?.trim() ?? "") : (hint ?? ""))
+    .replace(/[\p{Cc}\\/]+/gu, "_")
+    .trim();
+  return candidate.length > 0 ? candidate : "download";
+}
+
+/** Whether a probe status authorizes the file (200 full body or 206 partial). */
+function probeAccepted(status: number): boolean {
+  return status === 200 || status === 206;
 }

@@ -406,3 +406,9 @@ export function describeRequestPolicy(policy: EffectiveRequestPolicy): string {
     source: formatRequestSource(policy.approvalSource),
   });
 }
+
+const ACCOUNT: RequestPolicySource = { kind: "account" };
+
+function sourceKey(source: RequestPolicySource) {
+  return source.kind === "group" ? `group:${source.name}` : source.kind;
+}

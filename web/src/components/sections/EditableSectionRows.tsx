@@ -10,6 +10,10 @@ import { CSS } from "@dnd-kit/utilities";
 import { useMotionSafeSortable } from "@/hooks/useSortableList";
 import { useT, type MessageKey } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { Star } from "lucide-react";
+import { TableCell } from "@/components/ui/table";
+import { TableRow } from "@/components/ui/table";
+import { BulkSelectionCheckbox } from "@/components/BulkSelectionCheckbox";
 
 export interface EditableSectionViewModel {
   id: string;

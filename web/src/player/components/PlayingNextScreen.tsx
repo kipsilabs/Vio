@@ -26,6 +26,7 @@ import { useDateTimeFormat } from "@/hooks/useDateTimeFormat";
 import MachineTranslatedLabel from "@/pages/ItemDetail/components/MachineTranslatedLabel";
 import { hasMachineTranslation } from "@/pages/ItemDetail/components/machineTranslation";
 import { isRemoteBack } from "@/hooks/useRemoteBackKey";
+import { motion } from "framer-motion";
 
 /** Decorative separator between values; not text, so not translated. */
 const SEPARATOR = "\u00b7";
@@ -618,3 +619,7 @@ function OnDeckCarousel({
     </div>
   );
 }
+
+const EM_DASH = "\u2014";
+
+const BULLET = "\u2022";

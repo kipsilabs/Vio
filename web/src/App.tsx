@@ -99,6 +99,7 @@ import { loadImageCapabilities } from "@/lib/artworkWidths";
 import { useCriticalContentLoaded } from "@/lib/startupPriority";
 import { importCatalog } from "@/pages/catalogRoute";
 import { ITEM_CONTENT_IMPORTS, importItemDetail } from "@/pages/itemDetailRoute";
+import { requestAdminMessages } from "@/i18n";
 
 // Hot routes keep their import factory in a named binding so the idle warm-up
 // below can pull the chunks before the user navigates. See HOT_ROUTE_CHUNKS.
@@ -1240,3 +1241,7 @@ export default function App() {
 
   return <RouterProvider router={router} />;
 }
+
+const AdminActivity = lazy(() => import("@/pages/AdminActivity"));
+
+const AdminVirtualLibrary = lazy(() => import("@/pages/AdminVirtualLibrary"));

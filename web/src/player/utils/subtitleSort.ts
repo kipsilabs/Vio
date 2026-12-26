@@ -335,3 +335,17 @@ export function matchSubtitleTrackAcrossVersions<T extends SubtitleTrackCandidat
 
   return bestMatch;
 }
+
+const ORIGINAL_LANGUAGE_SENTINEL = "original";
+
+const ORIGINAL_LANGUAGE_TAG = "x-silo-original";
+
+/**
+ * The fork's profile-language fallback, for the unknown-audio branch only.
+ * An unset profile language fell back to English in the fork; "original" and
+ * `und` resolve to no fallback, exactly as they did there.
+ */
+function profileSubtitleFallback(profileLanguage: string | null | undefined): string | null {
+  if (normalize(profileLanguage) === "") return "en";
+  return normalizeConcreteLanguage(profileLanguage);
+}

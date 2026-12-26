@@ -96,6 +96,7 @@ import {
   enableWebPush,
   webPushSupport,
 } from "@/lib/webPush";
+import { PluginDestinationsSection } from "./PluginDestinationsSection";
 
 /** Example URL in the create dialog's URL field; a URL, so not translated. */
 const DISCORD_WEBHOOK_URL_EXAMPLE = "https://discord.com/api/webhooks/…";

@@ -60,6 +60,7 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { numberText, useT, type Translate } from "@/i18n";
 import { itemTypeLabel } from "@/lib/itemTypeLabels";
 import { cn } from "@/lib/utils";
+import { useWideTableLayout } from "@/components/admin/libraries/diagnosticsListState";
 
 // Not translated: a sample year.
 const YEAR_PLACEHOLDER = "2024";

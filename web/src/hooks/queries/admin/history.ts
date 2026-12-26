@@ -15,6 +15,7 @@ import {
   type AdminPlaybackHistoryQuery,
 } from "@/api/v2/adminPlaybackHistory";
 import { adminKeys } from "../keys";
+import { AdminPlaybackHistoryItem } from "@/api/types";
 
 const ADMIN_HISTORY_STALE_TIME = 15_000;
 

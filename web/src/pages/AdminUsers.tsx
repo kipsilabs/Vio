@@ -79,6 +79,9 @@ import { CreateUserDialogContent } from "@/components/admin/users/CreateUserForm
 import { useAdminUserRows } from "@/components/admin/users/useAdminUserRows";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useWideTableLayout } from "@/components/admin/libraries/diagnosticsListState";
+import { BreakableEmail } from "@/components/admin/users/AdminUserRowParts";
+import { emailDir } from "@/lib/direction";
 
 const PAGE_SIZE_OPTIONS = ["25", "50", "100"] as const;
 

@@ -16,6 +16,8 @@ import { mayPlayAPart } from "@/player/utils/multipartTimeline";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
 import { selectedStartVersion } from "./ItemDetail/components/versionRankingUtils";
+import { PlayerPlaybackVariant } from "@/player/types";
+import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
 
 export interface WatchRouteRequest {
   contentId: string;
@@ -548,3 +550,5 @@ export function buildWatchPageProps({
     watchTogetherRoomToken: request.roomToken ?? null,
   };
 }
+
+const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];

@@ -33,6 +33,7 @@ import { RatingEntry } from "@/components/ratings/RatingEntry";
 import MachineTranslatedLabel from "@/pages/ItemDetail/components/MachineTranslatedLabel";
 import { formatHeroMetadata } from "./heroMetadata";
 import { numberText, useAppLanguage, useT, type Translate } from "@/i18n";
+import { useTitleLogo } from "@/hooks/useTitleArt";
 
 // On-view translation for the visible slide loads after the hero itself, so
 // it stays out of the launch bundle; the plain overview shows meanwhile.

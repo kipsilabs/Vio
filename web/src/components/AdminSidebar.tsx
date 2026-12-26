@@ -34,6 +34,7 @@ import { usePrefetchAdminServerSettings } from "@/hooks/queries/admin/settings";
 import { preloadAdminSettingsPage } from "@/pages/admin-settings/adminSettingsRoutes";
 import { cn } from "@/lib/utils";
 import { numberText, useT } from "@/i18n";
+import { useAdminSessions } from "@/hooks/queries/admin/stats";
 
 interface AdminSidebarProps {
   onNavigate?: () => void;
@@ -336,4 +337,13 @@ export default function AdminSidebar({
       </div>
     </aside>
   );
+}
+
+function preloadSettingsPages() {
+  void import("@/pages/admin-settings/AdminSettingsLayout");
+}
+
+function useSessionCount() {
+  const { data: sessions = [] } = useAdminSessions();
+  return sessions.length;
 }

@@ -7,6 +7,7 @@ import {
   refreshAuthentication,
 } from "@/api/client";
 import { PlayerConfigProvider, type PlayerConfig } from "@/player/context/PlayerConfigContext";
+import { getOrCreateDeviceId } from "@/api/client";
 
 /** Credentials for the profile active now, which keep naming it after a switch. */
 function bindActiveProfile(): Required<Pick<PlayerConfig, "getProfileId" | "getProfileToken">> {

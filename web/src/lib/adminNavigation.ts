@@ -59,6 +59,7 @@ import {
   searchEntry,
 } from "@/lib/adminSettingsSearch";
 import { pluginRouteHref } from "@/lib/pluginRouteHref";
+import { Radio } from "lucide-react";
 
 export interface AdminNavItem extends SettingsSearchItem {
   label: string;

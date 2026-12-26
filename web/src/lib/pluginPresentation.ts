@@ -1,6 +1,9 @@
 import type { MessageKey } from "@/locales/keys";
 import type { PluginCapability, PluginInstallation, PluginPresentation } from "@/api/types";
 import { capabilityKind } from "@/lib/pluginCapabilities";
+import { englishText } from "@/i18n";
+import { t } from "@/i18n";
+import { capabilityEnglishLabel } from "@/lib/pluginCapabilities";
 
 export type PluginSourceKind = PluginInstallation["source_kind"];
 
@@ -219,4 +222,17 @@ export function pluginMatchesSearch({
     .toLocaleLowerCase();
 
   return searchableText.includes(normalizedQuery);
+}
+
+function sourceLabelKey(tier: string): MessageKey {
+  switch (tier) {
+    case "silo":
+      return "web.admin.plugins.source.silo";
+    case "approved_community":
+      return "web.admin.plugins.source.approvedCommunity";
+    case "unverified":
+      return "web.admin.plugins.source.unverified";
+    default:
+      return "web.admin.plugins.source.external";
+  }
 }

@@ -26,6 +26,7 @@ import type {
 } from "@/api/types";
 import type { components } from "@/api/v2/schema";
 import { sectionTitleKey } from "@/lib/sectionTitle";
+import { ServerVisibleUserCollection } from "@/api/types";
 
 /**
  * Catalog item cards as the app still models them. v2 emits one shared
@@ -445,3 +446,5 @@ export function userCollectionFromV2(collection: UserCollectionV2): ServerVisibl
     collection_type: collection.collection_type as ServerVisibleUserCollection["collection_type"],
   };
 }
+
+type UserCollectionV2 = components["schemas"]["UserCollection"];

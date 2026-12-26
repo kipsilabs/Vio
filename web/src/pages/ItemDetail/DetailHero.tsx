@@ -10,6 +10,8 @@ import "./detailLayout.css";
 import DetailOverview from "./components/DetailOverview";
 import DetailTitle from "./DetailTitle";
 import MachineTranslatedLabel from "./components/MachineTranslatedLabel";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useShowTitleArt } from "@/hooks/useTitleArt";
 
 interface DetailHeroProps {
   title: string;

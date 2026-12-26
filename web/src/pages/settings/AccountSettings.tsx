@@ -257,3 +257,7 @@ export default function AccountSettings() {
     </div>
   );
 }
+
+function passwordByteLength(value: string) {
+  return new TextEncoder().encode(value).length;
+}

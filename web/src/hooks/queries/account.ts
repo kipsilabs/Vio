@@ -10,6 +10,8 @@ import {
 import { v2, type V2Body, type V2Result } from "@/api/v2/request";
 
 import { compatKeys } from "./keys";
+import { DEFAULT_PASSWORD_POLICY } from "@/lib/newPassword";
+import { PasswordPolicy } from "@/lib/newPassword";
 
 /** Whether and within which limits the caller may replace the account password. */
 export type AccountPasswordCapability = V2Result<"GET /api/v2/account/password/capability">;

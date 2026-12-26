@@ -2,6 +2,12 @@ import { useState, type ReactNode } from "react";
 import type { Collection } from "@/api/types";
 import AllowCollectionDialog from "@/components/profiles/AllowCollectionDialog";
 import { useCanManageTitleAllowances } from "@/hooks/queries/titleAllowances";
+import { ShieldCheck } from "lucide-react";
+import { ActionMenu } from "@/components/calm/ActionMenu";
+import { POSTER_CHIP_SIZE } from "@/components/collections/posterChip";
+import { useCanManageServerCollectionAllowances } from "@/hooks/queries/titleAllowances";
+import { useCurrentProfile } from "@/hooks/useCurrentProfile";
+import { useT } from "@/i18n";
 
 /**
  * The "Allow for…" action for the profile's own collections: `openFor` is

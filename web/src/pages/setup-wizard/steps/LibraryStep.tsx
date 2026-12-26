@@ -15,6 +15,8 @@ import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSummary } from "../useStep";
 import { useWizardContext } from "../WizardContext";
 import { MetadataProvidersSection } from "./MetadataProvidersSection";
+import { Fragment } from "react";
+import { useT } from "@/i18n";
 
 /**
  * Name, type, and folders for one library. Creating and editing share the
@@ -208,4 +210,24 @@ export function LibraryStep() {
       />
     </StepFrame>
   );
+}
+
+const PATH_SEPARATOR = ", ";
+
+const NAME_SEPARATOR = "/";
+
+/**
+ * One folder path for a left-to-right line. Each folder name is its own
+ * left-to-right isolate, so the slashes read left to right even between two
+ * Arabic names (`/وسائط/أفلام`), a leading dot stays beside its slash, and a
+ * copied path has no added characters. Only `/` separates: server paths are
+ * POSIX, where a backslash is part of a name.
+ */
+function FolderPath({ path }: { path: string }) {
+  return path.split(NAME_SEPARATOR).map((name, position) => (
+    <Fragment key={position}>
+      {position > 0 ? NAME_SEPARATOR : null}
+      {name === "" ? null : <span dir="ltr">{name}</span>}
+    </Fragment>
+  ));
 }

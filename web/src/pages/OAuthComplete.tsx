@@ -5,6 +5,9 @@ import { v2, V2ProblemError } from "@/api/v2/request";
 import { useAuth } from "@/hooks/useAuth";
 import { sanitizeAuthRedirect } from "@/lib/authRedirect";
 import { useT } from "@/i18n";
+import { setAccessToken } from "@/api/client";
+import { setRefreshToken } from "@/api/client";
+import { userFromAccount } from "@/api/v2/account";
 
 /**
  * A failed completion goes back to the login page with a reason= code the

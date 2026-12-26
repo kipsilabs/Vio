@@ -1437,3 +1437,5 @@ export class HDRPresenter implements FrameRenderer {
     this.canvasLayer = null;
   }
 }
+
+let spare: PresenterDevice | null = null;

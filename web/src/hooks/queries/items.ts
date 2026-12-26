@@ -55,6 +55,8 @@ import {
 } from "./mediaSurfaceRefresh";
 import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
+import { apiV1 } from "@/api/client";
+import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
 
 /** Device pixels across the screen, capped at 1080p width, for the loading backdrop. */
 function loadingBackdropWidth(): number | undefined {

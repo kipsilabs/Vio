@@ -74,3 +74,14 @@ export function bestVideoRangeLabel(sources: VideoRangeSource[]): string {
   }
   return best;
 }
+
+const LABEL_RANK: Record<string, number> = {
+  "DV HDR10+": 8,
+  "DV HDR10": 7,
+  "DV HLG": 6,
+  DV: 5,
+  "HDR10+": 4,
+  HDR10: 3,
+  HLG: 2,
+  HDR: 1,
+};

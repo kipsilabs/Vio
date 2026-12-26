@@ -251,3 +251,8 @@ export function getProfileDefaultForcedSubtitlesHint(value: boolean | undefined)
 export function getSubtitleLanguageLabel(value: string) {
   return value === "" || value === NONE_VALUE ? noSubtitleLanguageLabel() : getLanguageLabel(value);
 }
+
+/** "No preference": the contract's label for an unset audio language. */
+function noAudioLanguageLabel() {
+  return settingUnsetLabel(SETTING_DEFINITIONS[SETTING_KEYS.PLAYBACK_AUDIO_LANGUAGE]);
+}

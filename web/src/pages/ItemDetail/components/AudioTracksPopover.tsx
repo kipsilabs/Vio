@@ -14,6 +14,10 @@ import { compactAudioMeta } from "./versionFormatUtils";
 import { formatAudioTrackSummary, resolveAudioTrackSelection } from "./prePlaySelection";
 import { useProvisionalInventoryExpiry } from "@/player/hooks/useProvisionalInventoryExpiry";
 import DetailPopover from "./DetailPopover";
+import { useT } from "@/i18n";
+import { getLanguageName } from "@/player/utils/languageNames";
+import { titleOnlyNamesAudioFormat } from "@/lib/mediaFormat";
+import { audioTitle } from "./versionFormatUtils";
 
 interface AudioTracksPopoverProps {
   version: FileVersion | null;

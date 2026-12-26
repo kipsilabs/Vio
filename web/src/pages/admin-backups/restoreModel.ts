@@ -14,6 +14,7 @@ import type {
   RestoreSelection,
   RestoreSet,
 } from "@/api/v2/adminBackupRestore";
+import { RestoreSetting } from "@/api/v2/adminBackupRestore";
 
 /**
  * A plain sentence for every reason the server gives for leaving an item out
@@ -790,4 +791,8 @@ export function restoreCaveats(set: RestoreSet, selection: SelectionKeys): Cavea
     }
   }
   return caveats;
+}
+
+function libraryAccessDropped(count: number): string {
+  return counted("web.admin.backups.restore.caveat.librariesDropped", count);
 }

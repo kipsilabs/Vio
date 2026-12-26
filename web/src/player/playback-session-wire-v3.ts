@@ -14,6 +14,10 @@ import {
   type StartRequestV3,
   type TrackIdentityV3,
 } from "./protocol-v3";
+import { FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 } from "./protocol-v3";
+import { FEATURE_DEFERRED_TRACK_INVENTORY_V3 } from "./protocol-v3";
+import { FEATURE_INVENTORY_UPDATED_V3 } from "./protocol-v3";
+import { FEATURE_SOURCE_COMMITTED_V3 } from "./protocol-v3";
 
 /** Contract bound on `position_seconds` and `start_position`. */
 const MAX_POSITION_SECONDS = 31_536_000;

@@ -542,3 +542,11 @@ export function selectedDownloadVersions(
     return file ? [file] : [];
   });
 }
+
+/** The parts of the presentation that holds `file`, in part order. */
+function presentationParts(file: FileVersion, variants?: PlaybackVariant[]) {
+  const variant = variants?.find((v) =>
+    v.parts.some((p) => p.versions.some((candidate) => candidate.file_id === file.file_id)),
+  );
+  return variant ? [...variant.parts].sort((a, b) => a.part_index - b.part_index) : [];
+}

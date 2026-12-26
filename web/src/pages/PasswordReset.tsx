@@ -22,6 +22,13 @@ import { AuthCard, SignInHint } from "@/components/auth/AuthCard";
 import { useT } from "@/i18n";
 import { SignsBackInNote } from "@/components/appKeys/SignsBackInNote";
 import { ownDevicesPath } from "@/components/appKeys/devicePaths";
+import { Navigate } from "react-router";
+import { useLinkToken } from "@/hooks/useLinkToken";
+import { newPasswordFieldProblem } from "@/lib/newPassword";
+import { newPasswordHint } from "@/lib/newPassword";
+import { refusedPasswordMember } from "@/lib/newPassword";
+import { NewPasswordField } from "@/lib/newPassword";
+import { usePasswordPolicy } from "@/hooks/queries/account";
 
 export default function PasswordReset() {
   const { token = "" } = useParams();

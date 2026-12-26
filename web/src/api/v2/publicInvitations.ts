@@ -1,5 +1,6 @@
 import { v2, V2TransportError } from "./request";
 import type { components } from "./schema";
+import { t } from "@/i18n";
 
 export type InvitationLookup = components["schemas"]["InvitationLookup"];
 export type InvitationAcceptance = components["schemas"]["InvitationAcceptance"];

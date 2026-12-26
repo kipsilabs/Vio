@@ -1,4 +1,8 @@
 import type { AutoscanSource } from "@/api/types";
+import { vi } from "vitest";
+import { AutoscanAvailableSource } from "@/api/types";
+import { AutoscanConnection } from "@/api/types";
+import { AutoscanScanSourceDescriptor } from "@/api/types";
 
 /** A stored polling source, for autoscan form tests. */
 export function pollSource(overrides: Partial<AutoscanSource> = {}): AutoscanSource {

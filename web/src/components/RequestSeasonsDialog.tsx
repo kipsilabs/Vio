@@ -26,6 +26,9 @@ import {
 } from "@/lib/mediaRequests";
 import { cn } from "@/lib/utils";
 import { useT, type Translate } from "@/i18n";
+import { ReactNode } from "react";
+import { LineTitle } from "@/components/TitleLine";
+import { TitleLineParts } from "@/components/TitleLine";
 
 type SeasonSource = "tvdb" | "tmdb";
 
@@ -330,4 +333,17 @@ export function SeasonStatus({
       {label}
     </span>
   );
+}
+
+/** "Season 2", or "Season 2: Name" with the name in a `LineTitle`. */
+function seasonName(t: Translate, season: RequestMediaSeason): ReactNode {
+  const numberText = String(season.season_number);
+  const number = t("web.requests.seasons.season", { number: season.season_number });
+  // TMDB's generic name is English ("Season 2"); compare with that, not the translation.
+  return season.name && season.name !== `Season ${numberText}` && season.name !== number
+    ? t("web.requests.seasons.seasonNamed", {
+        number: season.season_number,
+        name: <LineTitle>{season.name}</LineTitle>,
+      })
+    : number;
 }

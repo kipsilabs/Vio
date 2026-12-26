@@ -32,6 +32,11 @@ import { SettingField, SettingFieldStatus } from "./SettingField";
 import { NetworkSignInSection } from "./NetworkSignInSection";
 import { SignInProviderSlot } from "./SignInProviderSlot";
 import { useSignInProviderDrafts } from "./useSignInProviderDrafts";
+import { authCapabilityOf } from "@/lib/externalSignInAdmin";
+import { authProviderLabel } from "@/lib/externalSignInAdmin";
+import { LocalPasswordOffDialog } from "./LocalPasswordOffDialog";
+import { LocalPasswordOffContext } from "./LocalPasswordOffDialog";
+import { ProviderGroupMappingSection } from "./ProviderGroupMappingSection";
 
 export const LOCAL_LOGIN_KEY = "auth.local_password_login";
 export const EMAIL_MATCH_KEY = "auth.email_auto_match";
@@ -347,3 +352,14 @@ export default function SignInSettings() {
     </div>
   );
 }
+
+const PASSWORD_MIN_LENGTH_KEY = "auth.password_min_length";
+
+const PASSWORD_UPPERCASE_KEY = "auth.password_require_uppercase";
+
+const PASSWORD_SPECIAL_KEY = "auth.password_require_special";
+
+const PASSWORD_RULE_KEYS = [PASSWORD_MIN_LENGTH_KEY, PASSWORD_UPPERCASE_KEY, PASSWORD_SPECIAL_KEY];
+
+/** What turning passwords off was confirmed with, and for which provider. */
+type ConfirmedOff = LocalPasswordOffContext & { providerId: number | null };

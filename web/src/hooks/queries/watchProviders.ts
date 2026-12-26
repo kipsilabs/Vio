@@ -9,6 +9,8 @@ import { toast } from "sonner";
 import { t, type MessageKey } from "@/i18n";
 import { storage } from "@/utils/storage";
 import type { PluginConfigSchema } from "@/api/types";
+import { collectionKeys } from "./keys";
+import { PERSONAL_SCOPE } from "@/lib/collections/scope";
 
 /** A settings change attempted before the connection's settings were read. */
 class ReloadBeforeSavingError extends Error {}
@@ -502,4 +504,14 @@ function syncAvailableIn(seconds: number) {
 export interface WatchProviderManualSyncResponse {
   run: WatchProviderSyncRun;
   retry_after_seconds: number;
+}
+
+/**
+ * A connection change can turn the personal collection editor's own MDBList
+ * lists on or off (`mdblist_account_lists`), and the capabilities never go
+ * stale on their own, so they are read again.
+ */
+function invalidateCollectionAccountLists(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: PERSONAL_SCOPE.keys.capabilities });
+  void queryClient.invalidateQueries({ queryKey: collectionKeys.mdblistAccountLists("personal") });
 }

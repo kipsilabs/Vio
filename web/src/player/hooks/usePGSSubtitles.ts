@@ -17,6 +17,7 @@ import {
   subtitlePlayheadSeconds,
   subtitleWindowUrl,
 } from "../utils/subtitleWindows";
+import { BITMAP_SUBTITLE_PAGE_SECONDS } from "../utils/subtitleWindows";
 
 // A PGS composition stays on screen until the next one replaces it. The server
 // starts a window early enough to draw its first screen, but only when it can,
@@ -429,3 +430,9 @@ export function usePGSSubtitles({
 
   return { isActive: activeUrl !== null };
 }
+
+const PAGE_SECONDS = BITMAP_SUBTITLE_PAGE_SECONDS;
+
+const PREFETCH_LEAD_SECONDS = 30;
+
+const STALL_TIMEOUT_MS = 60_000;

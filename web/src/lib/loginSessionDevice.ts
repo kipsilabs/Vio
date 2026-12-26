@@ -138,3 +138,15 @@ export function isReducedLoginSession(
     session.last_seen_at === null
   );
 }
+
+type SessionShape = {
+  id: string;
+  device_name: string;
+  ip_address: string;
+  created_at: string;
+  expires_at: string;
+  device_id?: string;
+  device_platform?: string;
+  last_seen_at: string | null;
+  current: boolean;
+};

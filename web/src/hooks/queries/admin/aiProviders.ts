@@ -3,6 +3,7 @@ import { v2 } from "@/api/v2/request";
 import type { components } from "@/api/v2/schema";
 import { WATCH_COMPANION_CAPABILITY_KEY } from "@/player/companion/useWatchCompanion";
 import { adminKeys } from "../keys";
+import { useIsMutating } from "@tanstack/react-query";
 
 export type AIProvider = components["schemas"]["AdminAIProvider"];
 export type AIProviderType = components["schemas"]["AdminAIProviderType"];
@@ -126,3 +127,7 @@ export type AIProviderCheck = components["schemas"]["AdminAIProviderCheck"];
 export function useAIProviderCreatePending() {
   return useIsMutating({ mutationKey: createProviderKey }) > 0;
 }
+
+const createProviderKey = [...providersKey, "create"] as const;
+
+const PROVIDER_CREATE_TIMEOUT_MS = 30_000;

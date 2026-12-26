@@ -7,6 +7,9 @@ import { useUICustomization } from "@/hooks/useUICustomization";
 import { carouselCardWidthClasses } from "@/lib/uiCustomization";
 import CardPlayOverlay from "@/components/CardPlayOverlay";
 import { useT } from "@/i18n";
+import { useCallback } from "react";
+import { useEffect } from "react";
+import { isTerminalNotFoundError } from "@/hooks/queries/mediaSurfaceRefresh";
 
 const MAX_MORE_LIKE_THIS_ITEMS = 12;
 
@@ -109,4 +112,13 @@ export default function RecommendationGrid({ items, maxItems = 12 }: Recommendat
       renderItem={(item) => <RecommendationItemCard itemId={item.content_id} />}
     />
   );
+}
+
+interface RecommendationItemCardProps {
+  itemId: string;
+  showCaption: boolean;
+  // Sized by the row's wrapper in the default grid; direct card users pass
+  // their own width classes.
+  className?: string;
+  onTerminalError: (itemId: string) => void;
 }

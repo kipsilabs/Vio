@@ -51,6 +51,11 @@ import { useEpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
 import { isEpisodeUnwatched, isEpisodeStill } from "@/lib/episodeSpoilers";
 import CrewList from "@/components/CrewList";
 import MediaLocations from "@/components/MediaLocations";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
+import { SeasonCarouselSkeleton } from "./components/SectionSkeletons";
+import { getSeasonDisplayTitle } from "./itemDetailLayout";
+import { buildItemHref } from "@/lib/mediaNavigation";
+import { cn } from "@/lib/utils";
 
 const MediaInfoDialog = lazy(() => import("./components/MediaInfoDialog"));
 const EpisodeOrderDialog = lazy(() => import("@/components/EpisodeOrderDialog"));

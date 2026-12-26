@@ -9,6 +9,8 @@ import { librarySummary } from "../librarySummary";
 import { WIZARD_STEP_LABELS } from "../useWizardSteps";
 import { useWizardContext } from "../WizardContext";
 import { SKIPPABLE_STEPS } from "../setupStorage";
+import { useT } from "@/i18n";
+import { MessageKey } from "@/i18n";
 
 const AFTER_SETUP_LINKS = [
   { to: "/admin/libraries", label: "Scan and manage libraries" },

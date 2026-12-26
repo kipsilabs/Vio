@@ -3,6 +3,9 @@ import { libraryTypeLabel } from "@/components/admin/libraries/libraryTypes";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import { ProfileSwitchCard } from "./ProfileSwitchCard";
+import { useId } from "react";
+import { Label } from "@/components/ui/label";
+import { SWITCH_ROW_TEXT } from "./ProfileEditorDialog.model";
 
 /**
  * The profile editor's library access: a library limit for any profile but

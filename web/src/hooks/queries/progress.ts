@@ -5,6 +5,13 @@ import { StaleApiRequestContextError, type ProfileRequestContextSnapshot } from 
 import { v2, type V2Result } from "@/api/v2/request";
 import { catalogKeys, progressKeys } from "./keys";
 import { fetchCatalogItemDetail } from "./catalogRead";
+import { toast } from "sonner";
+import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
+import { cancelItemDetailQueries } from "./mediaSurfaceRefresh";
+import { dropInactiveWatchDetail } from "./mediaSurfaceRefresh";
+import { invalidateMediaSurfaceQueries } from "./mediaSurfaceRefresh";
+import { removeItemFromHomeSectionCaches } from "./mediaSurfaceRefresh";
+import { updateCatalogItemDetail } from "./mediaSurfaceRefresh";
 
 interface ContinueWatchingOptions {
   enabled?: boolean;
@@ -193,4 +200,8 @@ export function useResetProgressAction(
     userData && "position_seconds" in userData ? (userData.position_seconds ?? 0) : 0;
   const hasResumePosition = (item.type === "movie" || item.type === "episode") && position > 0;
   return hasResumePosition ? reset : undefined;
+}
+
+interface ClearResumePositionVars {
+  contentId: string;
 }

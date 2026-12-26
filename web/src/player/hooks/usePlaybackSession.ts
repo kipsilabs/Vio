@@ -65,6 +65,39 @@ import type {
   PlayerSubtitleInfo,
   ResumeHints,
 } from "../types";
+import { inventoryPublicationTargets } from "../playbackInventoryMirror";
+import { publishPlaybackInventory } from "../playbackInventoryMirror";
+import { CONNECTION_LOST_ERROR } from "../playback-errors";
+import { isAdaptationUnavailableReason } from "../playback-errors";
+import { isDeadPlaybackSessionError } from "../playback-errors";
+import { PLAYBACK_SESSION_GONE_ERROR } from "../playback-errors";
+import { SEEK_RETRY_TARGET_UNAVAILABLE } from "../playback-errors";
+import { PlaybackPolicyErrorDescription } from "../playback-errors";
+import { isPlaybackSessionEndedError } from "../player-fetch";
+import { playerFetchResponse } from "../player-fetch";
+import { playerV2Origin } from "../player-v2";
+import { matchSubtitleTrackAcrossVersions } from "../utils/subtitleSort";
+import { resolveAppliedAudioIndex } from "../utils/audioTrackMatch";
+import { resolveAudioPickIdentity } from "../utils/audioTrackMatch";
+import { resolvePlanAudioIdentity } from "../utils/audioTrackMatch";
+import { buildPublishedSubtitleTracks } from "../utils/subtitleInventory";
+import { subtitleLanguageBase } from "../utils/subtitleInventory";
+import { isBitmapCodec } from "../utils/subtitleCodecs";
+import { subtitleDeliveryClass } from "../utils/subtitleCodecs";
+import { isInventoryProvisional } from "../utils/inventoryProvenance";
+import { isPlanSubtitleInventoryProvisional } from "../utils/inventoryProvenance";
+import { isConcretePlayableVersion } from "../utils/neutralVirtualVersion";
+import { normalizeSubtitleMode } from "../utils/subtitleMode";
+import { QUALITY_ORIGINAL_V3 } from "../protocol-v3";
+import { SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 } from "../protocol-v3";
+import { SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 } from "../protocol-v3";
+import { AudioTrackV3 } from "../protocol-v3";
+import { StartRequestV3 } from "../protocol-v3";
+import { TrackIdentityV3 } from "../protocol-v3";
+import { PLAN_INVALIDATED_DEFAULT_AUDIO_RECONCILIATION } from "../realtime-protocol";
+import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
+import { PlayerAudioTrack } from "../types";
+import { SubtitleMode } from "../types";
 
 interface PlaybackSessionState {
   /**
@@ -2948,3 +2981,842 @@ function selectDefaultVariantFile(
 }
 
 export const REPLAN_DEADLINE_MS = 45_000;
+
+const BITMAP_SUBTITLE_REFUSAL_REASONS = new Set([
+  "subtitle_burn_in_source_unsupported",
+  "subtitle_codec_unsupported",
+  "subtitle_conversion_unsupported",
+  "subtitle_track_invalid",
+  "subtitle_track_unavailable",
+  "subtitle_unavailable_in_version",
+  "subtitle_artifact_unavailable",
+  // HDR conversion refusal can be raised only because the selected bitmap
+  // subtitle forced a burn-in; dropping that subtitle is the intended retry.
+  "hdr_transcode_unsupported",
+]);
+
+function isBitmapSubtitleRefusal(decision: DecisionResponseV3): boolean {
+  const reason = decision.terminal?.reason?.trim() ?? "";
+  return reason !== "" && BITMAP_SUBTITLE_REFUSAL_REASONS.has(reason);
+}
+
+/** The live effective identity of a source: its file and, when virtual, its candidate. */
+interface SourceIdentity {
+  fileId: number | null;
+  uri: string | null;
+}
+
+/**
+ * A realtime push held back while a start, switch, or replan owns the session.
+ *
+ * Arrival order is preserved so a flush never replays a newer source commit
+ * before an older inventory revision. Each entry carries the adoption it
+ * arrived under — the plan, the live outgoing identity, the generation, and the
+ * session — so the flush decides against the adoption that actually won rather
+ * than the rendered state, which still describes the outgoing source at a
+ * settle path.
+ */
+interface DeferredPushBase {
+  /** Local, monotonically increasing arrival order. */
+  seq: number;
+  /**
+   * The source-identity transition clock at arrival. A later external transition
+   * (a poll fold, or an adopted plan) raises the clock above this; a value still
+   * at or below it is the state the entry already saw at capture and is already
+   * represented by its `outgoing` baseline.
+   */
+  arrivalTransitionClock: number;
+  /**
+   * Whether the wire shape named any source at all. An identity-less push
+   * cannot be tied to an adoption, so it may not cross a session change the
+   * way an identity-carrying one is allowed to.
+   */
+  hasIdentity: boolean;
+  identity: SourceIdentity;
+  /** The plan in force at arrival, or null before any plan. */
+  plan: PlanV3 | null;
+  /** The live source identity in force at arrival (rotations included). */
+  outgoing: SourceIdentity;
+  /**
+   * True when `outgoing` was itself produced by an earlier deferred source
+   * commit rather than by the settled plan or an external poll. Such a baseline
+   * is just the transport's previous move captured from the same queue, so it is
+   * not authority a newer source commit must answer to.
+   */
+  outgoingFromDeferredSource: boolean;
+  /** The adoption generation (`loadSequence`) that owned the session. */
+  generation: number;
+  /** The session id at arrival. */
+  sessionId: string | null;
+}
+
+type DeferredPush =
+  | (DeferredPushBase & {
+      kind: "source";
+      source: {
+        effectiveMediaFileId?: number | null;
+        effectiveVirtualUri?: string | null;
+        inventoryStatus?: string | null;
+      };
+      audioTracks: PlayerAudioTrack[];
+    })
+  | (DeferredPushBase & { kind: "inventory"; payload: PlaybackInventoryUpdatedPayload });
+
+type DeferredPushInput =
+  | {
+      kind: "source";
+      identity: SourceIdentity;
+      source: {
+        effectiveMediaFileId?: number | null;
+        effectiveVirtualUri?: string | null;
+        inventoryStatus?: string | null;
+      };
+      audioTracks: PlayerAudioTrack[];
+    }
+  | {
+      kind: "inventory";
+      identity: SourceIdentity;
+      payload: PlaybackInventoryUpdatedPayload;
+    };
+
+/** Whether an identity names a concrete source at all. */
+function identityNamesSource(identity: SourceIdentity): boolean {
+  return identity.uri != null || identity.fileId != null;
+}
+
+/**
+ * Whether the settled plan explicitly names the push's exact identity.
+ *
+ * This is ownership evidence: when it holds, the winning plan itself vouches
+ * for the source, so the push is retained even if it also names the candidate
+ * the session was leaving — a replacement can retain the same effective
+ * candidate, and the winner's own identity takes precedence.
+ */
+function identityMatchesPlan(identity: SourceIdentity, plan: PlanV3): boolean {
+  if (identity.uri != null) {
+    if (plan.effective_virtual_uri == null) return false;
+    if (identity.uri !== plan.effective_virtual_uri) return false;
+    // The concrete candidate is the release identity. A catalog row id can
+    // move under it (duplicate rows, the owner row materializing, a serve-layer
+    // association); that is not a different source for the menu, so the plan's
+    // row id must not veto the payload. The fold adopts the payload's row.
+    return true;
+  }
+  // A file-only push cannot be tied to a candidate when the plan names one.
+  // When the plan names none, the file is the only key: an unknown candidate
+  // means the same source. See the companion baseline rule in
+  // `deferredIdentityIsAdmissible`.
+  return (
+    plan.effective_virtual_uri == null &&
+    identity.fileId != null &&
+    identity.fileId === plan.effective_media_file_id
+  );
+}
+
+/**
+ * Whether the settled plan is a different adoption than the one the push
+ * arrived under.
+ *
+ * A plan that was replaced is the winning adoption and its file identity is
+ * authoritative; a plan that is byte-for-byte the arrival plan is the same
+ * (possibly refused) adoption, so it knows no more about the live source than
+ * the arrival plan already did.
+ */
+function planWasReplaced(arrivalPlan: PlanV3 | null, plan: PlanV3): boolean {
+  if (arrivalPlan == null) return true;
+  return (
+    arrivalPlan.plan_id !== plan.plan_id || arrivalPlan.plan_attempt_key !== plan.plan_attempt_key
+  );
+}
+
+/**
+ * Whether an identity names the live outgoing source.
+ *
+ * A URI is the discriminator whenever both sides carry one: a different URI is
+ * a different candidate even on the same file. When either side is URI-less,
+ * the file is the only key, and a shared file is treated as the outgoing source
+ * because two candidates can share a file and the plan cannot tell them apart.
+ */
+function identityNamesSameSource(a: SourceIdentity, b: SourceIdentity): boolean {
+  if (a.uri != null || b.uri != null) return a.uri === b.uri;
+  return a.fileId != null && a.fileId === b.fileId;
+}
+
+/**
+ * Whether two identities name one concrete candidate even when their catalog
+ * row ids differ.
+ *
+ * The provider-neutral candidate URI (including the `?result=` pick) is the
+ * release identity. One release can have several catalog rows: an owner row
+ * that materializes later, duplicate rows imported for the same path, or the
+ * row a serve-layer association moves the session onto. A push that keeps the
+ * candidate and only moves the row is the same source for the menus, so the
+ * stale-delivery guards must compare the URI first and adopt the payload's row
+ * instead of dropping the revision.
+ */
+function identityNamesSameCandidate(a: SourceIdentity, b: SourceIdentity): boolean {
+  return a.uri != null && b.uri != null && a.uri === b.uri;
+}
+
+/**
+ * Whether a held-back push may be folded under the settled plan.
+ *
+ * The plan is the adoption that won; the rendered state is not consulted.
+ * Whether it was replaced at all is decided first, because a refused plan is
+ * still the pre-rotation plan and its URI would otherwise veto a legitimate
+ * rotation. Against a replaced plan that names a candidate URI, that URI is the
+ * only candidate it vouches for, and an exact match is retained even when the
+ * live outgoing source names a different candidate (a replacement can retain
+ * the effective candidate) — so a replaced URI-ful winner is decided by exact
+ * identity *before* any ambiguity guard, or an outgoing candidate the session
+ * was leaving would veto the plan the server just selected.
+ *
+ * When the replaced plan is URI-less (the v2 wire omits the candidate) file
+ * equality is still the only key the wire offers, so a candidate-bearing push
+ * naming the plan's own file is admitted — the payload routinely carries the
+ * candidate the plan omits, and refusing it would leave the track menus stale
+ * for the whole session. A URI-only push (no file id) cannot be tied to the
+ * settled file by itself; it is admitted only when the arrival-time live source
+ * was already on the winner's file, which corroborates that the candidate
+ * belongs to the adoption the flush kept. Otherwise the push may be inventory
+ * for the file the session was leaving, and folding it would inherit an
+ * unrelated replacement file.
+ *
+ * A same-file source the plan cannot resolve stays refused whenever a concrete
+ * candidate is already current on that file: a file-only push under any
+ * concrete candidate, and a concrete push whose URI disagrees with one. That is
+ * checked against two baselines — `outgoing`, the live source captured when the
+ * push arrived, and `applied`, the identity the menus carry when the flush runs
+ * — because a poll bypasses the adoption barrier and can fold a concrete
+ * candidate after the push was queued, including when the plan is later refused
+ * rather than replaced.
+ *
+ * A URI-bearing source commit is the transport's own move, so arrival order
+ * decides among the queue's own commits: when such a commit supersedes a
+ * previous deferred source commit, `outgoingSuperseded` drops that queue-produced
+ * `outgoing` baseline. It does not license the commit to overwrite external
+ * state: a candidate a poll applied after the entry was queued is newer than the
+ * commit and stays authoritative. `appliedPollNewer` carries that candidate — the
+ * menus may have moved on since — and is checked as an extra baseline. A
+ * candidate the menus carried before the entry was queued is either the arrival
+ * state already captured by `outgoing`, or a sibling the arrival collision
+ * already rejects, so it is not re-checked.
+ *
+ * When the plan was refused rather than replaced, the live source is the
+ * authority and `allowRotation` decides whether a cross-file source commit may
+ * move it: a push that still names the live source is kept — the source never
+ * moved — while a source commit naming another file is a rotation the transport
+ * already made and is kept too.
+ */
+function deferredIdentityIsAdmissible(
+  identity: SourceIdentity,
+  plan: PlanV3,
+  arrivalPlan: PlanV3 | null,
+  outgoing: SourceIdentity,
+  applied: SourceIdentity,
+  allowRotation: boolean,
+  /**
+   * The concrete candidate a poll applied *after* this entry was queued, or null
+   * when none did. A URI-bearing source commit is judged by arrival order against
+   * its own queue, but this state is newer than the commit and still vetoes it.
+   */
+  appliedPollNewer: SourceIdentity | null,
+  outgoingSuperseded = false,
+  verifiedInventoryPush = false,
+): boolean {
+  if (!identityNamesSource(identity)) return false;
+
+  // Whether the settled plan is a different adoption or the byte-for-byte
+  // arrival plan. A refused plan still names the pre-rotation source, so its
+  // URI must not veto a rotation the transport already committed to.
+  const replaced = planWasReplaced(arrivalPlan, plan);
+
+  // The winner was replaced and names a concrete candidate: its URI is the only
+  // candidate it vouches for, and an exact match wins outright. This must be
+  // decided before the verified-inventory shortcut and every collision guard
+  // below, which would otherwise let the outgoing candidate the session was
+  // leaving admit a superseded inventory under the winning plan. A URI-less
+  // replacement (the v2 wire) leaves a URI-only push as the only identity the
+  // client has; the applied-source vetoes below still judge it.
+  if (replaced && plan.effective_virtual_uri != null) {
+    return identityMatchesPlan(identity, plan);
+  }
+
+  // A verified inventory revision is the server's own inventory for the live
+  // session. When it names the exact candidate the live source carries — at
+  // arrival or once the flush runs — the payload is not another source even
+  // when its catalog row differs from the plan's, so it folds in place. This is
+  // the same admission the direct path makes; without it, a verified push held
+  // behind a reconciliation replan would be refused at the flush and the menus
+  // a cold, empty plan never had would stay empty.
+  //
+  // It still yields to source state newer than the queued entry: once a poll or
+  // an applied replacement has moved the live source to another candidate, an
+  // inventory naming the outgoing candidate is stale even though that URI was
+  // live at arrival.
+  if (verifiedInventoryPush && identity.uri != null) {
+    if (applied.uri != null && applied.uri !== outgoing.uri && identity.uri !== applied.uri) {
+      return false;
+    }
+    if (appliedPollNewer?.uri != null && identity.uri !== appliedPollNewer.uri) {
+      return false;
+    }
+    if (identity.uri === outgoing.uri || identity.uri === applied.uri) {
+      return true;
+    }
+  }
+
+  // A concrete candidate already current on the push's file is authority the
+  // push cannot outweigh: a file-only push carries no candidate, and a push
+  // naming a different candidate is a sibling collision. A cross-file baseline
+  // is a different source and does not apply.
+  //
+  // A URI-bearing source commit is the transport's own move, so arrival order
+  // decides among the queue's own commits: `outgoingSuperseded` drops the
+  // queue-produced `outgoing` baseline of an earlier deferred source commit. The
+  // live `outgoing` baseline is still consulted — it is the source the transport
+  // was on at arrival, and a differing concrete candidate on the same file is a
+  // real collision. What arrival order does *not* license is overwriting a
+  // candidate a poll folded *after* the entry was queued: that `appliedPollNewer`
+  // state is newer than the commit, so it is added as a veto even for a commit.
+  // An older applied candidate predates the entry and is either the arrival state
+  // already captured by `outgoing` or a sibling the arrival collision already
+  // rejects, so it is not re-checked.
+  const judgedByArrival = allowRotation && identity.uri != null;
+  const baselines: SourceIdentity[] = [outgoing];
+  if (!judgedByArrival) baselines.push(applied);
+  else if (appliedPollNewer != null) baselines.push(appliedPollNewer);
+  for (const baseline of baselines) {
+    if (outgoingSuperseded && baseline === outgoing) continue;
+    if (baseline.uri == null) continue;
+    // An unknown file on either side is treated as the same file: neither can
+    // prove a different source, so a differing concrete URI is a collision.
+    // Companion to the file-only branch in `identityMatchesPlan`: both read an
+    // absent key as the same source, never as proof of a different one.
+    const sameFile =
+      baseline.fileId == null || identity.fileId == null || baseline.fileId === identity.fileId;
+    if (!sameFile) continue;
+    if (identity.uri == null || identity.uri !== baseline.uri) return false;
+  }
+
+  // The plan was refused, not replaced. `allowRotation` applies to this branch
+  // only; the replaced-plan branches decide from the winner.
+  if (!replaced) {
+    // The live source is authoritative: a push that names it exactly is a
+    // same-source update, and a source commit may also prove the transport
+    // rotated to another file. The refused plan's own URI describes the source
+    // before that rotation, so it is not applied as authority here.
+    if (identityNamesSameSource(identity, outgoing)) return true;
+    return (
+      allowRotation &&
+      identity.fileId != null &&
+      (outgoing.fileId == null || identity.fileId !== outgoing.fileId)
+    );
+  }
+
+  // The winner is URI-less. The baseline loop above already refused a same-file
+  // collision, so a push naming the plan's own file is admitted; a push naming
+  // another file is a rotation the URI-less plan cannot vouch for.
+  if (identity.fileId != null) {
+    return identity.fileId === plan.effective_media_file_id;
+  }
+  // A URI-only push offers no file key. Admit it only when the arrival-time live
+  // source was on the winner's file, which ties the candidate to the settled
+  // adoption; otherwise it may belong to the file being replaced and must wait
+  // for a current-source refresh instead of inheriting the replacement's id.
+  return outgoing.fileId != null && outgoing.fileId === plan.effective_media_file_id;
+}
+
+/** A start body plus the optional force-relink flag the retry path adds. */
+type StartRequestWithForceRelinkV3 = StartRequestV3 & { force_relink?: boolean };
+
+/**
+ * Whether a rotated plan's subtitle selection still names the track the viewer
+ * was watching on the inventory the 409 was earned against.
+ *
+ * `index` is that plan's selected ordinal. A plan whose selection moved is the
+ * server's own carry, which is authoritative. A plan that kept the ordinal is
+ * only usable when the inventory entry at it is still the same track: after a
+ * release rotation the same ordinal commonly names another language, and a
+ * missing entry names nothing at all.
+ */
+function planSubtitleSelectionSurvivedRotation(
+  plan: PlanV3,
+  index: number,
+  watched: SubtitleInventoryItemV3,
+): boolean {
+  const selected = plan.selected_tracks.subtitle;
+  if (selected?.index != null && selected.index !== index) return true;
+  const candidate = plan.subtitle.inventory.find((item) => item.combined_index === index);
+  if (!candidate) return false;
+  return (
+    (candidate.language ?? "").trim().toLowerCase() ===
+      (watched.language ?? "").trim().toLowerCase() &&
+    subtitleDeliveryClass(candidate.codec) === subtitleDeliveryClass(watched.codec) &&
+    Boolean(candidate.forced) === Boolean(watched.forced) &&
+    Boolean(candidate.hearing_impaired) === Boolean(watched.hearing_impaired)
+  );
+}
+
+/**
+ * The track to re-select on a rotated inventory: the same track by identity
+ * (language, flags and codec) first, then any track the release offers in the
+ * same delivery class. Null means the class itself is gone, which is the one
+ * case the player reports as a failure instead of re-selecting.
+ */
+function subtitleReplacementAfterRotation(
+  inventory: SubtitleInventoryItemV3[],
+  watched: SubtitleInventoryItemV3,
+): SubtitleInventoryItemV3 | null {
+  const deliveryClass = subtitleDeliveryClass(watched.codec);
+  // The class is the URL family the server promised to produce. The identity
+  // matcher breaks ties inside a class but does not require one, so an English
+  // SRT would otherwise stand in for an English PGS and the server would refuse
+  // the muxer change.
+  if (deliveryClass === null) return null;
+  const sameClass = inventory.filter((item) => subtitleDeliveryClass(item.codec) === deliveryClass);
+  if (sameClass.length === 0) return null;
+  return matchSubtitleTrackAcrossVersions(sameClass, watched) ?? sameClass[0] ?? null;
+}
+
+/**
+ * Projects a plan onto the session state consumers render from.
+ *
+ * `durationSeconds` comes from `plan.source.duration_seconds` and nowhere else:
+ * the spec forbids substituting the playback engine's reported duration, which
+ * on an HLS copy remux is only the length produced so far.
+ */
+function resolveCarriedSubtitleIndexAcrossVersions(
+  outgoingPlan: PlanV3 | null,
+  targetFileId: number,
+  versions: PlayerFileVersion[],
+): number | null {
+  if (!outgoingPlan) {
+    return null;
+  }
+  const outgoingIndex = outgoingPlan.selected_tracks.subtitle?.index;
+  if (outgoingIndex == null || outgoingIndex < 0) {
+    return null;
+  }
+  const outgoingTrack = outgoingPlan.subtitle.inventory.find(
+    (item) => item.combined_index === outgoingIndex,
+  );
+  if (!outgoingTrack) {
+    return null;
+  }
+  const targetVersion = versions.find((v) => v.file_id === targetFileId);
+  if (!targetVersion?.subtitle_tracks || targetVersion.subtitle_tracks.length === 0) {
+    return null;
+  }
+  // Shared ordinal derivation so the carried index names the same track the
+  // server publishes in the target version's inventory; see subtitleInventory.ts.
+  const candidates = buildPublishedSubtitleTracks(targetVersion.subtitle_tracks);
+  const match = matchSubtitleTrackAcrossVersions(candidates, outgoingTrack);
+  return match?.index ?? null;
+}
+
+/**
+ * Resolves the audio identity to send for a menu pick, or null when the pick
+ * does not name a track in the current plan.
+ *
+ * The menu can be one inventory behind the plan: `applyAudioInventory` may
+ * replace it with a probed catalog list, a rotation may re-key the source, and
+ * a replacement plan may not carry the same tracks at all. The plan's stable
+ * `track_id` is reconciled first (the audio resolver also falls back to
+ * signature and language), and an ordinal that names no plan track is dropped
+ * instead of sent: the server has no such selection to resolve, and answering
+ * it only earns an `adaptation_unavailable` terminal.
+ *
+ * A plan that publishes no audio inventory is left alone, and an inventory
+ * with no `track_id`s at all (a legacy synthesized list) keeps its ordinal
+ * while it is a valid plan position: the server resolves it against the durable
+ * request and the effective file, and that is the only selection channel those
+ * plans have.
+ */
+function resolveAudioTrackChange(
+  planTracks: readonly AudioTrackV3[],
+  displayed: readonly PlayerAudioTrack[],
+  index: number,
+): TrackIdentityV3 | null {
+  if (!Number.isInteger(index) || index < 0) return null;
+  if (planTracks.length === 0) return { id: "", index };
+  if (index >= displayed.length) return null;
+
+  const identity = resolvePlanAudioIdentity(planTracks, displayed, index);
+  if (identity.id !== "" && planTracks.some((track) => track.track_id === identity.id)) {
+    // Keep the menu ordinal as the fallback exactly as the audio resolver
+    // always has: the id is the authority the server resolves.
+    return identity;
+  }
+
+  // The pick reconciled to nothing. A plan with stable identities has no
+  // counterpart for it, so sending an ordinal would select an unrelated
+  // language: report it instead of dropping it silently.
+  const hasStableIdentities = planTracks.some((track) => (track.track_id ?? "").trim() !== "");
+  if (hasStableIdentities) return null;
+
+  // A legacy synthesized inventory publishes no identities, so the ordinal is
+  // the only selection channel. Keep it while it is a valid plan position.
+  const planIndex = identity.index ?? index;
+  return planIndex < planTracks.length ? { id: "", index: planIndex } : null;
+}
+
+/**
+ * Describes the plan inventory a queued pick was captured against. A subtitle
+ * `track_id` is generated from the file id and published ordinal, so an equal
+ * id only names the same asset while the inventory it was read from is still
+ * the current one.
+ */
+function subtitleInventoryIdentity(inventory: readonly SubtitleInventoryItemV3[]): string {
+  return JSON.stringify(
+    inventory.map((item) => [
+      item.combined_index,
+      item.track_id,
+      item.source,
+      item.codec ?? null,
+      item.language ?? null,
+      item.label ?? null,
+      item.forced,
+      item.hearing_impaired,
+      item.sync_key ?? null,
+    ]),
+  );
+}
+
+/**
+ * A descriptor that names the same subtitle asset after the inventory re-keys.
+ * Language, flags, codec, source, and label are the evidence the menus show the
+ * viewer; unlike the ordinal-derived `track_id` they survive a slot move.
+ */
+function subtitleDescriptorKey(track: {
+  language?: string | null;
+  codec?: string | null;
+  label?: string | null;
+  source?: string | null;
+  forced?: boolean | null;
+  hearing_impaired?: boolean | null;
+}): string {
+  const source = (track.source ?? "").trim().toLowerCase();
+  const knownSource =
+    source === "external" || source === "embedded" || source === "downloaded" ? source : "";
+  return [
+    subtitleLanguageBase(track.language),
+    track.forced ? "forced" : "full",
+    track.hearing_impaired ? "hi" : "plain",
+    (track.codec ?? "").trim().toLowerCase(),
+    knownSource,
+    // The player maps a missing label from the language, so compare the same
+    // fallback instead of an empty label against that synthesized one.
+    (track.label ?? track.language ?? "").trim().toLowerCase(),
+  ].join("|");
+}
+
+/** The captured sidecar row survives a re-key through its stable sync key. */
+function matchSubtitleByAsset(
+  inventory: readonly SubtitleInventoryItemV3[],
+  picked: PlayerSubtitleInfo,
+): SubtitleInventoryItemV3 | null {
+  const syncKey = (picked.sync_key ?? "").trim();
+  if (!syncKey) return null;
+  const matches = inventory.filter((item) => (item.sync_key ?? "").trim() === syncKey);
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
+function matchSubtitleByDescriptor(
+  inventory: readonly SubtitleInventoryItemV3[],
+  picked: PlayerSubtitleInfo,
+): SubtitleInventoryItemV3 | null {
+  const key = subtitleDescriptorKey(picked);
+  const matches = inventory.filter((item) => subtitleDescriptorKey(item) === key);
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
+/**
+ * Whether a plan row carrying the clicked row's `track_id` can stand in for it.
+ *
+ * The id embeds the plan's ordinal, so it only names the clicked asset while
+ * the plan publishes the order the menu was read from. Adoption can preserve
+ * verified rows under a provisional plan that publishes another order, which
+ * re-mints every id: the equal id then names a different language. Language,
+ * flags, codec, source, and label are the evidence the menus show, so a row
+ * that disagrees on any of them is a different asset. A label the player
+ * synthesized (from the language, or a slot default) must not veto an
+ * otherwise identical row.
+ */
+function subtitleIdNamesPickedAsset(
+  planRow: SubtitleInventoryItemV3,
+  picked: PlayerSubtitleInfo,
+): boolean {
+  if (subtitleLanguageBase(planRow.language) !== subtitleLanguageBase(picked.language))
+    return false;
+  if ((planRow.codec ?? "").trim().toLowerCase() !== (picked.codec ?? "").trim().toLowerCase()) {
+    return false;
+  }
+  if (Boolean(planRow.forced) !== Boolean(picked.forced)) return false;
+  if (Boolean(planRow.hearing_impaired) !== Boolean(picked.hearing_impaired)) return false;
+  const planSource = (planRow.source ?? "").trim().toLowerCase();
+  const pickedSource = (picked.source ?? "").trim().toLowerCase();
+  if (planSource && pickedSource && planSource !== pickedSource) return false;
+  const planLabel = (planRow.label ?? "").trim().toLowerCase();
+  const pickedLabel = (picked.label ?? "").trim().toLowerCase();
+  if (planLabel && pickedLabel && planLabel !== pickedLabel) return false;
+  return true;
+}
+
+/**
+ * Resolves the subtitle identity to send for a menu pick, or null when the pick
+ * cannot be reconciled to the current plan's inventory.
+ *
+ * The menu slot the viewer clicked is what identifies the pick, so the
+ * displayed track's stable `track_id` is reconciled first, then its
+ * language/signature (the same matcher version switches use). The ordinal is
+ * deliberately not the primary key: after a replacement or a source rotation
+ * the menu can still show the outgoing inventory, and the plan can publish a
+ * *different* track at that same ordinal. Trusting the ordinal there would
+ * switch to a language the viewer never asked for.
+ *
+ * `trustPickedTrackId` is false for a queued pick whose captured inventory has
+ * since been replaced. The server derives subtitle ids from the file id and
+ * ordinal, so an equal id in the new inventory can name another language. The
+ * captured row is then matched by its stable sync key or an unambiguous
+ * descriptor instead; when neither names exactly one track the pick is
+ * dropped rather than replayed against the old slot. An immediate pick trusts
+ * its id only while the plan row that carries it still agrees with the clicked
+ * row's descriptor: adoption preserves verified rows under a plan that can
+ * publish another order, and the re-minted ids would otherwise name the track
+ * that inherited the slot.
+ *
+ * A pick with a stable identity and no counterpart in the plan is dropped
+ * rather than sent. The plan's exact ordinal is used only when there is no
+ * stable picked identity to reconcile (the menu publishes no `track_id`s, or
+ * names no slot) or when the plan publishes no inventory at all.
+ *
+ * A plan with no published inventory (deferred or legacy) keeps the ordinal:
+ * there is no list to validate against, and the server remaps or degrades the
+ * provisional pick. Confirmed server-side: `applySelectedTracksToStartV3`
+ * copies the bare positive ordinal onto the start request, then
+ * `ResolveSubtitlePolicyV3` resolves it against the effective file's own
+ * external, embedded, and downloaded inventory. On a live session, an ordinal
+ * that inventory does not carry (the deferred probe has not landed) degrades
+ * to subtitles-off, never track 0 and never a 400. Audio behaves the same way through
+ * `resolveV3AudioIndex`: a bare `{id: "", index}` is resolved against the
+ * effective file's tracks, and an out-of-range index degrades to its default
+ * track. See docs/playback-api.md#deferred-track-inventory.
+ */
+function resolveSubtitleTrackChange(
+  plan: PlanV3,
+  displayed: readonly PlayerSubtitleInfo[],
+  combinedIndex: number,
+  pickedTrack?: PlayerSubtitleInfo | null,
+  trustPickedTrackId = true,
+): TrackIdentityV3 | null {
+  if (!Number.isInteger(combinedIndex) || combinedIndex < 0) return null;
+
+  const inventory = plan.subtitle.inventory;
+  const picked =
+    pickedTrack !== undefined
+      ? pickedTrack
+      : displayed.find((item) => item.index === combinedIndex);
+  if (inventory.length === 0) {
+    // The plan publishes no inventory, so its ordinal space is unknown. The
+    // menu rows a pick came from can belong to the catalog (this file before a
+    // probe, or another release), and echoing their ordinal addresses a slot
+    // this file may not have. While the server says the inventory is still
+    // unestablished, hold the pick until a verified list lands instead of
+    // sending a bare ordinal; a plan with no such signal keeps the historical
+    // bare ordinal for menus that have no identity to reconcile against.
+    if (picked && planSubtitleInventoryUnavailable(plan)) return null;
+    return { id: "", index: combinedIndex };
+  }
+
+  if (picked) {
+    // An equal `track_id` is only evidence while the plan publishes the same
+    // order the menu was read from. When the row it names has another
+    // language/flags, the click came from an inventory the plan reordered
+    // (adoption preserves verified rows under a provisional plan), so the id
+    // must not be replayed against the slot that inherited it.
+    let idNamesAnotherAsset = false;
+    if (trustPickedTrackId && picked.track_id) {
+      const byId = inventory.find((item) => item.track_id === picked.track_id);
+      if (byId) {
+        if (subtitleIdNamesPickedAsset(byId, picked)) {
+          return { id: byId.track_id, index: byId.combined_index };
+        }
+        idNamesAnotherAsset = true;
+      }
+    }
+    if (!trustPickedTrackId || idNamesAnotherAsset) {
+      const byAsset = matchSubtitleByAsset(inventory, picked);
+      if (byAsset) return { id: byAsset.track_id, index: byAsset.combined_index };
+      const byDescriptor = matchSubtitleByDescriptor(inventory, picked);
+      if (byDescriptor) {
+        return { id: byDescriptor.track_id, index: byDescriptor.combined_index };
+      }
+      // The inventory moved and the clicked row has no unambiguous
+      // counterpart. Its old slot now names whichever track moved into it.
+      return null;
+    }
+    const candidates = inventory.map((item) => ({ ...item, index: item.combined_index }));
+    const byLanguage = matchSubtitleTrackAcrossVersions(candidates, picked);
+    if (byLanguage) return { id: byLanguage.track_id, index: byLanguage.combined_index };
+    // A displayed slot with a stable identity the plan cannot name has no safe
+    // counterpart: its ordinal belongs to the stale menu, and in the current
+    // plan it may well point at another language.
+    if (picked.track_id) return null;
+  }
+
+  // No stable picked identity to reconcile from: the ordinal is the only
+  // channel the menu offers, so keep it while the plan publishes that slot.
+  // That reasoning only holds for the inventory the pick was captured against;
+  // once it was replaced, the same slot names whichever track moved into it.
+  if (!trustPickedTrackId) return null;
+  const exact = inventory.find((item) => item.combined_index === combinedIndex);
+  return exact ? { id: exact.track_id, index: exact.combined_index } : null;
+}
+
+/**
+ * A viewer's track pick captured when it was made, not when it can finally be
+ * sent. A seek reanchor or version switch can adopt a different plan before the
+ * replan lane is free, and the plan-bound identity resolved at click time is
+ * then stale. Carrying the row the viewer actually clicked lets the pick be
+ * re-resolved against the plan that won instead of being dropped.
+ */
+type PendingTrackPick =
+  | {
+      kind: "audio";
+      index: number;
+      positionSeconds: number;
+      track: PlayerAudioTrack | undefined;
+      refreshAttempted: boolean;
+    }
+  | {
+      kind: "subtitle";
+      index: number | null;
+      positionSeconds: number;
+      track: PlayerSubtitleInfo | undefined;
+      /** The inventory the picked row was read from, captured with the pick. */
+      inventoryIdentity: string;
+      refreshAttempted: boolean;
+    };
+
+const MAX_SUBTITLE_PICK_REJECTIONS_V3 = 1;
+
+/**
+ * Key for the subtitle-pick rejection ledger: the effective file, the inventory
+ * revision the pick was placed against, and the stable track identity. A new
+ * click on another track, or a verified inventory that advances the revision,
+ * is a different key and gets its own attempt.
+ */
+function subtitlePickRejectionKey(plan: PlanV3, identity: TrackIdentityV3): string | null {
+  const id = identity.id?.trim();
+  const index = identity.index;
+  const asset = id && id.length > 0 ? id : index != null && index >= 0 ? `index:${index}` : "";
+  if (asset === "") return null;
+  const inventoryRevision = plan.inventory_revision ?? "";
+  return `${plan.effective_media_file_id}|${inventoryRevision}|${asset}`;
+}
+
+/** Whether the plan answers the client's pick with the stable rejection reason. */
+function planRejectsSubtitleSelection(plan: PlanV3): boolean {
+  return plan.claims?.subtitles?.reason === SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3;
+}
+
+/**
+ * Whether the plan says its (empty) subtitle inventory was never established.
+ * The menu must stay in its discovery state and a pick has no ordinal space to
+ * address yet.
+ */
+function planSubtitleInventoryUnavailable(plan: PlanV3): boolean {
+  return (
+    plan.claims?.subtitles?.reason === SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 ||
+    plan.tracks_pending === true ||
+    isInventoryProvisional(plan.inventory_status, plan.inventory_provenance, plan.tracks_pending)
+  );
+}
+
+function trackPickOptions(plan: PlanV3, pick: PendingTrackPick): ReplanOptions | null {
+  if (pick.kind === "audio") {
+    const audio = resolveAudioPickIdentity(plan.audio_tracks ?? [], pick.track, pick.index);
+    if (!audio) return null;
+    return {
+      operation: "track_change",
+      positionSeconds: pick.positionSeconds,
+      audio,
+    };
+  }
+  if (pick.index === null) {
+    return { operation: "track_change", positionSeconds: pick.positionSeconds, subtitle: null };
+  }
+  const subtitle = resolveSubtitleTrackChange(
+    plan,
+    [],
+    pick.index,
+    pick.track,
+    pick.inventoryIdentity === subtitleInventoryIdentity(plan.subtitle.inventory),
+  );
+  if (!subtitle) return null;
+  return {
+    operation: "track_change",
+    positionSeconds: pick.positionSeconds,
+    subtitle,
+  };
+}
+
+// Temporary client-side heuristic for A/V transport equivalence.
+// TODO: replace with a server-authoritative transport_generation on PlanV3
+// that bumps only when the A/V bytes change, so sidecar-only replans never
+// guess. Until then, compare the fields that determine the produced bytes.
+function isSameAVTransport(prev: PlanV3 | null, next: PlanV3): boolean {
+  if (!prev) return false;
+  if (prev.delivery !== next.delivery) return false;
+  if (prev.stream.url !== next.stream.url) return false;
+  if (prev.stream.protocol !== next.stream.protocol) return false;
+  if (prev.stream.container !== next.stream.container) return false;
+  if (prev.stream.mime_type !== next.stream.mime_type) return false;
+  if (prev.effective_media_file_id !== next.effective_media_file_id) return false;
+  // A start naming a different requested file is a version switch even when the
+  // server resolves both rows to the same effective file and reuses the same
+  // transport URL: collapsed `virtual://…` rows share one concrete candidate, so
+  // `effective_media_file_id` and `stream.url` can be identical across the two
+  // plans. Reusing the mounted element there leaves the old session's picture on
+  // screen, so the requested identity is part of the transport identity. Replans
+  // carry no file id and keep the durable requested row, so this never fires on
+  // an ordinary track/quality replan.
+  if (prev.requested_media_file_id !== next.requested_media_file_id) return false;
+  if (prev.selected_tracks.audio?.index !== next.selected_tracks.audio?.index) return false;
+  if (prev.timeline.stream_origin_seconds !== next.timeline.stream_origin_seconds) return false;
+  if (prev.timeline.can_seek_anywhere !== next.timeline.can_seek_anywhere) return false;
+  // A text-sidecar selection (or a `track_change` that re-mints the same
+  // sidecar URLs) does not change the produced A/V bytes, so it must not bump
+  // the transport revision. Only a burn-in route changes the picture, and only
+  // it makes the selected subtitle track part of the transport identity. The
+  // server reuses the active transport for a sidecar-only replan, so the URL
+  // compared above stays identical; if it did not, that URL change is a real
+  // transport change and must reload the element.
+  if (prev.subtitle.mode === "burn_in" || next.subtitle.mode === "burn_in") {
+    if (prev.subtitle.mode !== next.subtitle.mode) return false;
+    if (prev.subtitle.track_id !== next.subtitle.track_id) return false;
+  }
+  return true;
+}
+
+const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
+
+/**
+ * Whether two candidates belong to the same edition and part of one item.
+ *
+ * A version search that wants a different attribute (subtitles, a codec) may
+ * substitute a candidate, but never another cut or another part of a multi-part
+ * presentation: that would play a different thing. Empty group keys compare
+ * equal, which is the ordinary single-file case.
+ */
+function isSamePresentation(a: PlayerFileVersion, b: PlayerFileVersion): boolean {
+  if ((a.edition_key ?? "") !== (b.edition_key ?? "")) return false;
+  if ((a.presentation_group_key ?? "") !== (b.presentation_group_key ?? "")) return false;
+  return (a.presentation_part_index ?? 0) === (b.presentation_part_index ?? 0);
+}
+
+/** Whether a version publishes any subtitle track in its declared inventory. */
+function hasSubtitleTracks(version: PlayerFileVersion): boolean {
+  return (version.subtitle_tracks?.length ?? 0) > 0;
+}

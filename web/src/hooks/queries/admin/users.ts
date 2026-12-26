@@ -55,6 +55,8 @@ import {
 } from "./mirroredSettings";
 import { toast } from "sonner";
 import { t } from "@/i18n";
+import { AdminUser } from "@/api/types";
+import { settingWriteOptions } from "../settingWriteOffline";
 
 const ADMIN_STALE_TIME = 30_000;
 

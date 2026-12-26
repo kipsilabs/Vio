@@ -29,6 +29,10 @@ import type { DashboardLayout } from "./useDashboardLayout";
 import { WidgetChromeProvider } from "./widgetChrome";
 import { isRightToLeft, readingArrowKey } from "@/lib/direction";
 import { Direction } from "radix-ui";
+import { useLayoutEffect } from "react";
+import { FOCUSED_HANDLE_BADGE } from "./gridMetrics";
+import { FOCUSED_HANDLE_OUTLINE } from "./gridMetrics";
+import { containWheel } from "./wheelContainment";
 
 /**
  * Drag payload type for adding a widget from the Add-widget sheet, distinct
@@ -752,4 +756,12 @@ export function DashboardGrid({
       </Sheet>
     </>
   );
+}
+
+/**
+ * The widget order and sizes, which together place every widget on the grid.
+ * A range or view change leaves it alone.
+ */
+function layoutGeometry(entries: DashboardLayout["entries"]): string {
+  return entries.map((entry) => `${entry.id}:${entry.span}:${entry.rows}`).join(",");
 }

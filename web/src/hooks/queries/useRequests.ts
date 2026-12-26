@@ -43,6 +43,21 @@ import type {
 import { tmdbPageCount } from "@/lib/mediaRequests";
 import { useUnavailableEpisodesAvailable } from "./catalogRead";
 import { adminKeys, requestKeys, watchlistKeys } from "./keys";
+import { getAdminRequestSettingsV2 } from "@/api/v2/adminRequests";
+import { putAdminRequestSettingsV2 } from "@/api/v2/adminRequests";
+import { getAdminRequestUserLimitV2 } from "@/api/v2/adminRequests";
+import { putAdminRequestUserLimitV2 } from "@/api/v2/adminRequests";
+import { listAdminRequestIntegrationsV2 } from "@/api/v2/adminRequests";
+import { saveAdminRequestIntegrationV2 } from "@/api/v2/adminRequests";
+import { deleteAdminRequestIntegrationV2 } from "@/api/v2/adminRequests";
+import { listAdminMediaRequestsV2 } from "@/api/v2/adminRequests";
+import { approveAdminRequestV2 } from "@/api/v2/adminRequests";
+import { declineAdminRequestV2 } from "@/api/v2/adminRequests";
+import { retryAdminRequestV2 } from "@/api/v2/adminRequests";
+import { loadAdminRequestIntegrationOptionsV2 } from "@/api/v2/adminRequests";
+import { LoadRequestIntegrationOptionsRequest } from "@/api/types";
+import { RequestIntegration } from "@/api/types";
+import { RequestUserLimit } from "@/api/types";
 
 export const REQUESTS_STALE_TIME = 30_000;
 const DISCOVER_BRAND_STALE_TIME = 24 * 60 * 60 * 1000;

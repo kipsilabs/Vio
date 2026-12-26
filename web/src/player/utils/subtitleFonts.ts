@@ -656,3 +656,29 @@ export function forceASSFontFamily(content: string, family: string): string {
     })
     .join("\n");
 }
+
+const fontDataCache = new Map<string, Promise<Uint8Array[]>>();
+
+/**
+ * Decodes a font-bundle payload. The v2 fonts endpoint answers with the shared
+ * collection envelope (`{"items": [...]}`), while the bridge API's font route
+ * serves the historical bare array; both shapes carry the same items.
+ */
+function decodeFontBundleItems(payload: unknown): SubtitleFontBundleItem[] {
+  if (Array.isArray(payload)) return payload as SubtitleFontBundleItem[];
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    Array.isArray((payload as { items?: unknown }).items)
+  ) {
+    return (payload as { items: SubtitleFontBundleItem[] }).items;
+  }
+  throw new TypeError("font bundle payload is not a recognized collection shape");
+}
+
+function isPendingFontBundleResponse(response: Response): boolean {
+  const marker = response.headers?.get?.(FONT_BUNDLE_PENDING_HEADER);
+  if (marker === "true" || marker === "1") return true;
+  const cacheControl = response.headers?.get?.("Cache-Control") ?? "";
+  return cacheControl.toLowerCase().includes("no-store");
+}

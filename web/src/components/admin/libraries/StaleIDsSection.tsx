@@ -34,6 +34,7 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { numberText, useT } from "@/i18n";
 import { formatDateTime } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
+import { useWideDiagnosticsTableLayout } from "@/components/admin/libraries/diagnosticsListState";
 
 export function StaleIDsSection({
   embedded = false,

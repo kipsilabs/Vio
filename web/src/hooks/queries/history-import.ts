@@ -27,6 +27,7 @@ import {
   historyImportSourceFromV2,
 } from "@/api/v2/historyImportTypes";
 import type { PersonalImportRun } from "@/api/v2/historyImportTypes";
+import { PlexPinResponse } from "@/api/types";
 function importContext() {
   const context = captureProfileRequestContext();
   if (!context) throw new StaleApiRequestContextError();

@@ -1,6 +1,9 @@
 import { isPlaybackSessionEndedError, PlayerFetchError } from "./player-fetch";
 import { V2ProblemError } from "@/api/v2/request";
 import type { TerminalV3 } from "./protocol-v3";
+import { serverText } from "@/i18n";
+import { t } from "@/i18n";
+import { MessageKey } from "@/i18n";
 
 export interface PlaybackPolicyErrorDescription {
   title: string;
@@ -476,4 +479,15 @@ export function connectionLostError(): PlaybackPolicyErrorDescription {
     title: t("web.player.connection.lostTitle"),
     message: t("web.player.error.connectionLost.message"),
   };
+}
+
+/**
+ * The server's own sentence for a terminal reason this table names, shown as
+ * sent in English. A translated interface shows the client's sentence for the
+ * reason when its catalog has one, as v2 problems show `error.<type>` before
+ * the server's detail.
+ */
+function terminalMessage(terminal: TerminalV3, id: MessageKey): string {
+  const english = terminal.message?.trim();
+  return english ? serverText(id, undefined, english) : t(id);
 }

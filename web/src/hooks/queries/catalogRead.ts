@@ -20,6 +20,8 @@ import {
 import { v2 } from "@/api/v2/request";
 import { artworkQuery, type ArtworkSurface } from "@/lib/artworkWidths";
 import { catalogKeys } from "./keys";
+import { api } from "@/api/client";
+import { SeasonDetailResponse } from "@/api/types";
 
 type ReadOptions = Pick<RequestInit, "signal"> | undefined;
 

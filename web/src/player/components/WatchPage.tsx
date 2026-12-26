@@ -29,6 +29,29 @@ import { useWatchTogetherRoomConnection } from "../hooks/useWatchTogetherRoomCon
 import { useTrackChoicePersistence } from "../hooks/useTrackChoicePersistence";
 import { toast } from "sonner";
 import { useT } from "@/i18n";
+import { PlayerFileVersion } from "../types";
+import { PlayerIndexerRelease } from "../types";
+import { PlayerPlaybackVariant } from "../types";
+import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
+import { SubtitleInventoryItemV3 } from "../protocol-v3";
+import { isAdaptationUnavailableReason } from "../playback-errors";
+import { hasSelectableSessionSubtitles } from "../utils/playableSubtitles";
+import { resolveSubtitleMenuTracks } from "../utils/playableSubtitles";
+import { isOverlayInventoryProvisional } from "../utils/inventoryProvenance";
+import { resolveVersionSubtitleTracks } from "../utils/subtitleInventory";
+import { buildSubtitleChoiceRequests } from "../utils/subtitleChoicePersistence";
+import { sendSubtitleChoiceRequest } from "../utils/subtitleChoicePersistence";
+import { resolveEffectiveVersion } from "../utils/resolveEffectiveVersion";
+import { EffectiveVersionIdentity } from "../utils/resolveEffectiveVersion";
+import { resolveVersionSubstitution } from "../utils/versionSubstitution";
+import { applyVersionAvailability } from "@/hooks/queries/versionLiveness";
+import { VersionLivenessVerdict } from "@/hooks/queries/versionLiveness";
+import { awaitVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { cancelVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { transientTrickplayError } from "@/hooks/queries/trickplay";
+import { useWatchTrickplay } from "@/hooks/queries/trickplay";
+import { useRealtimeEvents } from "@/components/realtimeEventsContext";
+import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
 
 /**
  * WatchPage is the top-level player component.
@@ -782,3 +805,57 @@ export function mergeResolvedLiveVersion(
   next[index] = { ...resolved, file_id: liveFileId };
   return next;
 }
+
+const WATCH_DETAIL_STALE_TIME_MS = 30_000;
+
+/**
+ * Short human label for the catalogue row the plan landed on, used to name the
+ * substituted source in the version-swap notice. Returns null when the row
+ * carries nothing recognizable, so the notice can fall back to generic copy.
+ */
+function buildEffectiveVersionLabel(version: PlayerFileVersion): string | null {
+  const video = version.codec_video ? version.codec_video.toUpperCase() : "";
+  const parts = [version.resolution, video].filter((part) => part.trim().length > 0);
+  if (parts.length === 0) {
+    return null;
+  }
+  return `${parts.join(" ")}${version.hdr ? " HDR" : ""}`;
+}
+
+/**
+ * The release a row names, when it names one. `release_name` is the provider's
+ * release name; a virtual candidate's display label (`edition_raw`) is the
+ * wire's fallback for rows that carry no name. Blank values name nothing.
+ */
+function versionReleaseName(version: PlayerFileVersion): string | null {
+  const name = version.release_name?.trim() || version.edition_raw?.trim();
+  return name ? name : null;
+}
+
+/**
+ * Turns the server's additive `substitution_reason` into the clause the notice
+ * leads with. An unknown or absent reason yields null so the caller falls back
+ * to the generic substitution copy rather than inventing a cause.
+ */
+function substitutionReasonPhrase(reason: string | undefined): string | null {
+  switch (reason) {
+    case "dead_release":
+      return "The selected version is no longer available";
+    case "listing_failed":
+      return "The provider couldn't list the selected version";
+    case "transport_failed":
+      return "The selected version wouldn't start";
+    case "decode_rejected":
+      return "This device can't decode the selected version";
+    case "version_not_playable":
+      return "The chosen version could not be played";
+    default:
+      return null;
+  }
+}
+
+const EMPTY_INDEXER_RELEASES: PlayerIndexerRelease[] = [];
+
+const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
+
+const EMPTY_VERSION_LIVENESS = new Map<number, VersionLivenessVerdict>();

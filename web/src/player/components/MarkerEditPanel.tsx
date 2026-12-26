@@ -5,6 +5,7 @@ import type { MarkerEditor } from "../hooks/useMarkerEditor";
 import { MARKER_KINDS, MARKER_LABEL_KEYS } from "../hooks/useMarkerEditor";
 import type { MarkerKind } from "../types";
 import { formatTime } from "../utils/formatTime";
+import { MARKER_DOT_COLORS } from "../hooks/useMarkerEditor";
 
 interface MarkerEditPanelProps {
   editor: MarkerEditor;

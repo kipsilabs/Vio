@@ -249,3 +249,10 @@ export function resolveOriginalPlaybackRoute(input: {
 export const ENGINE_DV_BL_COMPAT_IDS: readonly number[] = Array.from(
   DV_BASE_LAYER_TRANSFERS.keys(),
 );
+
+const DV_BASE_LAYER_TRANSFERS: ReadonlyMap<number, EngineTransfer> = new Map([
+  [1, "pq"],
+  [6, "pq"],
+  [4, "hlg"],
+  [2, "sdr"],
+]);

@@ -467,3 +467,9 @@ export function useIssueNodeKey() {
     },
   };
 }
+
+type IssueNodeKeyIntent = {
+  node: Pick<StreamNode, "id" | "name">;
+  authority: ProfileRequestContextSnapshot;
+  reveal: (key: string) => void;
+};

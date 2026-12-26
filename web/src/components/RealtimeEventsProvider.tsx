@@ -87,6 +87,8 @@ import {
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
+import { isTerminalItemDetailNotFound } from "@/hooks/queries/mediaSurfaceRefresh";
+import { scheduleVersionLivenessRefresh } from "@/hooks/queries/versionLiveness";
 
 interface JobWaiter {
   timeoutId: number;
@@ -1598,4 +1600,16 @@ function isDashboardQueryKey(queryKey: unknown) {
       queryKey[1] === "libraries" ||
       queryKey[1] === "users")
   );
+}
+
+/**
+ * A row was stamped failed (or a refresh rewrote the item's versions). Its
+ * liveness verdict is cached for minutes, so the version menus hold the dead
+ * row until the check runs again.
+ */
+function isVersionsUpdatedEvent(message: EventsEventMessage) {
+  if (message.event !== "catalog.item.changed") return false;
+  const data = message.data;
+  if (!data || typeof data !== "object" || !("change" in data)) return false;
+  return (data as { change?: unknown }).change === "versions_updated";
 }

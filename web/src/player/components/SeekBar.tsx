@@ -653,3 +653,10 @@ function MarkerHandle({
     </div>
   );
 }
+
+const REGION_DOT_COLORS: Record<MarkerKind, string> = {
+  intro: "bg-sky-300",
+  recap: "bg-violet-300",
+  credits: "bg-amber-300",
+  preview: "bg-emerald-300",
+};

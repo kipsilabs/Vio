@@ -1,3 +1,5 @@
+import { createMeteredFetch } from "./mediaFetch";
+import { MediaRun } from "./mediaFetch";
 /** Helpers for one range request of `ParallelRangeSource`. */
 
 /**
@@ -292,4 +294,91 @@ export async function probeStripeUrl(
   } finally {
     request.dispose();
   }
+}
+
+const STRIPE_INACTIVITY_MS = 8_000;
+
+const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/;
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * Counts one transport failure of a range and waits out its retry delay.
+ * Rethrows `error` when the retry delay is null or the read was aborted.
+ * A failure on the stripe URL (`onStripe`) is no retry: it switches the
+ * reader to the plan's URL and returns `failures` as it was. A range that no longer serves the
+ * current position retries on the same delays, quietly.
+ */
+async function failed(
+  transport: RangeTransport,
+  range: TransportRange,
+  failures: number,
+  error: unknown,
+  url: string,
+  signal: AbortSignal,
+  onStripe: boolean,
+): Promise<number> {
+  if (signal.aborted) throw error;
+  if (onStripe) {
+    transport.stripeFailed = true;
+    return failures;
+  }
+  const count = failures + 1;
+  const delay = transport.getRetryDelay(count, error, url, !range.serving());
+  if (delay === null) throw error;
+  if (!Number.isFinite(delay) || delay < 0) {
+    throw new TypeError("Retry delay must be a non-negative finite number.");
+  }
+  if (delay > 0) await wait(1000 * delay, signal);
+  if (signal.aborted) throw error;
+  return count;
+}
+
+/**
+ * Checks that `response` is the `206` for `[start, end)` of the same file the
+ * first response described, and returns its last byte, inclusive. The
+ * server ends a range that reaches past the file at the file's last byte.
+ * Throws without retry on any mismatch: a replaced or re-served file must
+ * not be stitched together. Sets the identity on the first response.
+ */
+function checkResponse(
+  transport: RangeTransport,
+  response: Response,
+  start: number,
+  end: number,
+): number {
+  if (response.status !== 206) {
+    throw new Error(
+      `Error fetching the stream: expected 206 Partial Content, got ${response.status}`,
+    );
+  }
+  const match = CONTENT_RANGE.exec(response.headers.get("Content-Range") ?? "");
+  if (!match) throw new Error("Error fetching the stream: no usable Content-Range");
+  const [first, last, total] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (first !== start || last !== Math.min(end - 1, total - 1)) {
+    throw new Error(
+      `Error fetching the stream: asked for bytes ${start}-${end - 1}, got ${first}-${last} of ${total}`,
+    );
+  }
+  const modified = response.headers.get("Last-Modified");
+  const identity = transport.identity;
+  if (identity === null) {
+    transport.identity = { total, modified };
+  } else if (total !== identity.total) {
+    throw new Error(`The file's size changed from ${identity.total} to ${total} bytes`);
+  } else if (identity.modified !== null && modified !== identity.modified) {
+    throw new Error("The file changed while it was being read");
+  }
+  return last;
 }

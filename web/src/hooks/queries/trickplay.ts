@@ -4,6 +4,8 @@ import { V2ProblemError, V2TimeoutError, V2TransportError, v2 } from "@/api/v2/r
 import { trickplayFromV2 } from "@/api/v2/trickplay";
 import type { PlayerTrickplay } from "@/player/trickplay";
 import { itemKeys } from "./keys";
+import { isTransientV2Error } from "@/api/v2/request";
+import { v2RetryDelayMs } from "@/api/v2/request";
 
 /** Sheet URLs are refetched this long before they expire. */
 const TRICKPLAY_REFRESH_MARGIN_MS = 5 * 60 * 1000;

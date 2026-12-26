@@ -63,6 +63,9 @@ import {
   TRICKPLAY_INTERVAL_KEY,
   WATCH_KEYS,
 } from "./playbackSettings.keys";
+import { useAdminMarkerCapabilities } from "@/hooks/queries/admin/markers";
+import { MarkerTasksCard } from "./MarkerTasksCard";
+import { MARKER_KEYS } from "./playbackSettings.keys";
 
 export default function PlaybackSettings() {
   const t = useT();

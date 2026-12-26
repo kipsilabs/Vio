@@ -92,3 +92,7 @@ export function graphemeStarts(text: string): Set<number> {
   }
   return starts;
 }
+
+const ATTACHES_TO_EMOJI = /^[\p{Emoji_Modifier}\u{e0020}-\u{e007f}]$/u;
+
+const REGIONAL_INDICATOR = /^\p{Regional_Indicator}$/u;

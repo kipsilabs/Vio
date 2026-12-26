@@ -32,6 +32,12 @@ import {
   syncProgressPercent,
   syncStatusLabel,
 } from "../utils/subtitleSync";
+import { createPortal } from "react-dom";
+import { dedupeSubtitleTracks } from "../utils/trackDedupe";
+import { ProvisionalTrackBadge } from "./ProvisionalTrackBadge";
+import { DiscoveryRetryButton } from "./DiscoveryRetryButton";
+import { TrackBadge } from "./TrackBadge";
+import { useProvisionalInventoryExpiry } from "../hooks/useProvisionalInventoryExpiry";
 
 interface SubtitleMenuProps {
   tracks: PlayerSubtitleInfo[];

@@ -43,6 +43,8 @@ import {
 import { useDebounce } from "@/hooks/useDebounce";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { Translate } from "@/i18n";
+import { itemTypeLabel } from "@/lib/itemTypeLabels";
 
 // IGNORABLE_UNMATCHED_TYPES are the content types an admin can mark as
 // intentionally unmatched.
@@ -364,4 +366,21 @@ export function UnmatchedItemsSection({ embedded = false }: { embedded?: boolean
       {body}
     </CollapsibleDiagnosticsSection>
   );
+}
+
+/**
+ * The label for an item's match status, which the API sends as English
+ * data. A status the server doesn't send shows as sent.
+ */
+function statusLabel(t: Translate, status: string): string {
+  switch (status) {
+    case "unmatched":
+      return t("web.admin.libraries.unmatched.status.unmatched");
+    case "pending":
+      return t("web.admin.libraries.unmatched.status.pending");
+    case "ambiguous":
+      return t("web.admin.libraries.unmatched.status.ambiguous");
+    default:
+      return status;
+  }
 }

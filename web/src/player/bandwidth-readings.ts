@@ -228,3 +228,5 @@ export function recordObservedBandwidthLimitKbps(kbps: number, now = Date.now())
     { kbps: limit, measuredAt: now, maxAgeMs: OBSERVED_LIMIT_MAX_AGE_MS, observed: true },
   ]);
 }
+
+const OBSERVED_LIMIT_MAX_AGE_MS = 30 * 60 * 1000;

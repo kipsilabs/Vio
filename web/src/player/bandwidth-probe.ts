@@ -40,6 +40,9 @@ import type { ProbeMode, ProbeResult } from "./probe-meter";
 import { planSummariesSettled } from "./route-events-v2";
 import { seedPlaybackCapabilitiesV2 } from "./start-v2";
 import { preconnectToStreamOrigin } from "./stream-url";
+import { detachedMediaPlaying } from "@/lib/detachedMedia";
+import { onDetachedMediaChange } from "@/lib/detachedMedia";
+import { detectFormFactor } from "./form-factor";
 
 /**
  * The connection speed test (docs/design/2026-10-17-buffering-quality.md,
@@ -794,4 +797,89 @@ export function sourceLoadStarted(): () => void {
   return () => {
     if (generation === startGeneration) releaseStartHold?.();
   };
+}
+
+let lastPlaybackStartAt: number | undefined;
+
+let otherTabPlaybackStartAt: number | undefined;
+
+let startGeneration = 0;
+
+const PLAYBACK_START_QUIET_MS = 60_000;
+
+/** Whether media in this page plays, or has been asked to play and is loading. */
+function mediaPlaying(): boolean {
+  if (detachedMediaPlaying()) return true;
+  if (typeof document === "undefined") return false;
+  return Array.from(document.querySelectorAll("video, audio")).some(
+    (media) => !(media as HTMLMediaElement).paused && !(media as HTMLMediaElement).ended,
+  );
+}
+
+const MEDIA_LOCK_NAME = "silo-media-active";
+
+/** Holds the media lock until `until` settles. */
+function holdMediaLock(until: Promise<void>): void {
+  void lockManager()
+    ?.request(MEDIA_LOCK_NAME, { mode: "shared" }, () => until)
+    .catch(() => undefined);
+}
+
+let releasePlayingHold: (() => void) | undefined;
+
+let releaseStartHold: (() => void) | undefined;
+
+let mediaTrackingInstalled = false;
+
+/**
+ * Holds the media lock while any media in this tab is playing. Media that
+ * starts playing also stops a running test, and takes over from the hold of
+ * the playback start that loaded it.
+ */
+function syncPlayingHold(): void {
+  if (mediaPlaying()) {
+    stopProbe("playback");
+    if (!releasePlayingHold) {
+      holdMediaLock(
+        new Promise<void>((resolve) => {
+          releasePlayingHold = resolve;
+        }),
+      );
+    }
+    releaseStartHold?.();
+    return;
+  }
+  releasePlayingHold?.();
+  releasePlayingHold = undefined;
+}
+
+/** Holds the media lock while a playback start loads, for at most the quiet period. */
+function holdPlaybackStart(): void {
+  releaseStartHold?.();
+  let resolveHold: () => void = () => undefined;
+  holdMediaLock(
+    new Promise<void>((resolve) => {
+      resolveHold = resolve;
+    }),
+  );
+  const timer = setTimeout(() => release(), PLAYBACK_START_QUIET_MS);
+  const release = () => {
+    clearTimeout(timer);
+    if (releaseStartHold === release) releaseStartHold = undefined;
+    resolveHold();
+  };
+  releaseStartHold = release;
+}
+
+const PLAYBACK_CHANNEL_NAME = "silo-playback-start";
+
+let playbackChannel: BroadcastChannel | undefined;
+
+function onOtherTabPlayback(event: MessageEvent): void {
+  if (event.data === "end") {
+    otherTabPlaybackStartAt = undefined;
+    return;
+  }
+  otherTabPlaybackStartAt = Date.now();
+  stopProbe("playback");
 }

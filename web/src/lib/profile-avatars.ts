@@ -1,5 +1,6 @@
 import type { components } from "@/api/v2/schema";
 import { t } from "@/i18n";
+import { Profile } from "@/api/types";
 
 // The original 40 presets are safe on servers that support farm avatars
 // but predate catalog discovery.
@@ -249,4 +250,156 @@ export function resolveProfileAvatarPreset(
 
 export function resolveProfileAvatarImage(profile: Pick<Profile, "avatar_url"> | null | undefined) {
   return profile?.avatar_url ?? "";
+}
+
+const LEGACY_PROFILE_AVATAR_PRESETS: ProfileAvatarPreset[] = [
+  {
+    id: "avatar-1",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.skyFox");
+    },
+    previewUrl: "/profile-avatars/avatar-1.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-2",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.cometCat");
+    },
+    previewUrl: "/profile-avatars/avatar-2.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-3",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.starBear");
+    },
+    previewUrl: "/profile-avatars/avatar-3.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-4",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.neonPup");
+    },
+    previewUrl: "/profile-avatars/avatar-4.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-5",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.orbitBunny");
+    },
+    previewUrl: "/profile-avatars/avatar-5.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-6",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.solarOwl");
+    },
+    previewUrl: "/profile-avatars/avatar-6.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-7",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.novaGecko");
+    },
+    previewUrl: "/profile-avatars/avatar-7.svg",
+    styleId: "legacy",
+  },
+  {
+    id: "avatar-8",
+    get label() {
+      return t("web.profiles.helpers.avatar.legacy.pixelPenguin");
+    },
+    previewUrl: "/profile-avatars/avatar-8.svg",
+    styleId: "legacy",
+  },
+];
+
+const PROFILE_AVATAR_SEED_ADJECTIVES = [
+  "cosmic",
+  "jelly",
+  "starlight",
+  "mango",
+  "bubble",
+  "neon",
+  "marble",
+  "comet",
+  "snappy",
+  "pepper",
+  "glimmer",
+  "ripple",
+  "pocket",
+  "candy",
+  "ember",
+  "mochi",
+  "sprout",
+  "twinkle",
+  "whiz",
+  "plasma",
+  "mint",
+  "velvet",
+  "crunchy",
+  "sunbeam",
+  "toffee",
+  "splash",
+  "boomer",
+  "lunar",
+  "fizzy",
+  "biscuit",
+  "rocket",
+  "cobalt",
+];
+
+const PROFILE_AVATAR_SEED_NOUNS = [
+  "otter",
+  "rocket",
+  "fox",
+  "cookie",
+  "gecko",
+  "bunny",
+  "penguin",
+  "puffin",
+  "tiger",
+  "panda",
+  "saturn",
+  "wizard",
+  "skater",
+  "nebula",
+  "robot",
+  "pirate",
+  "meteor",
+  "sprite",
+  "pebble",
+  "nova",
+  "dragon",
+  "donut",
+  "parrot",
+  "panther",
+  "goblin",
+  "muffin",
+  "laser",
+  "pickle",
+  "falcon",
+  "sunset",
+  "toaster",
+  "bandit",
+];
+
+const PROFILE_AVATAR_OPTION_COUNT = 18;
+
+function titleCase(value: string) {
+  return value.replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function createDiceBearPreset(styleId: string, seed: string): ProfileAvatarPreset {
+  return {
+    id: diceBearPresetId(styleId, seed),
+    label: titleCase(seed.replace(/-/g, " ")),
+    previewUrl: buildDiceBearAvatarUrl(styleId, seed),
+    styleId,
+  };
 }

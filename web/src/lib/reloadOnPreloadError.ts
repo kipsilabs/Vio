@@ -115,3 +115,9 @@ export function installPreloadErrorReload(deps?: Partial<PreloadErrorReloadDeps>
     window.removeEventListener("error", onAssetError, true);
   };
 }
+
+function failedStylesheet(event: Event): string | null {
+  const message = (event as Event & { payload?: { message?: unknown } }).payload?.message;
+  if (typeof message !== "string") return null;
+  return FAILED_STYLESHEET.exec(message)?.[1] ?? null;
+}

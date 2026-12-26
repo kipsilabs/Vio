@@ -7,6 +7,8 @@ import { classifyActivityMethod, getSessionClientLabel } from "@/pages/adminActi
 import { formatPlayMethod } from "../format";
 import { DetailCard, ListRow, ProgressBar } from "../ui";
 import { playRowTitle } from "./playRowTitle";
+import { Translate } from "@/i18n";
+import { episodeCode } from "../format";
 
 function minutes(seconds: number | null | undefined) {
   return Math.max(0, Math.floor((seconds ?? 0) / 60));
@@ -71,4 +73,12 @@ function WatchingNowRow({ session }: { session: AdminSession }) {
       }
     />
   );
+}
+
+function sessionTitle(t: Translate, session: AdminSession): string {
+  if (session.series_title) {
+    const code = episodeCode(session.season_number, session.episode_number);
+    return code ? `${session.series_title} · ${code}` : session.series_title;
+  }
+  return session.media_title || t("web.admin.users.detail.common.unknownTitle");
 }

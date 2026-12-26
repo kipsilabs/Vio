@@ -348,3 +348,15 @@ export function formatSessionSubtitle(subtitle: {
     .filter(Boolean)
     .join(" · ");
 }
+
+const FORMAT_WORDS = new Set([
+  ..."atsc a/52 a/52a a/52b dca dts dts-hd ma coherent acoustics truehd atmos".split(" "),
+  ..."ac3 ac-3 eac3 e-ac3 eac-3 e-ac-3 aac advanced audio coding codec interactive".split(" "),
+  ..."flac free lossless alac apple opus vorbis mp2 mp3 mpeg layer pcm signed unsigned".split(" "),
+  ..."floating point little-endian big-endian dolby digital plus surround stereo mono".split(" "),
+  ..."1.0 2.0 2.1 5.0 5.1 7.0 7.1".split(" "),
+]);
+
+const FORMAT_NUMBER = /^\d{1,3}(?:-bit)?$/;
+
+const TITLE_SEPARATORS = /[\s()·,]+/;

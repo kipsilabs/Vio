@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { v2, type V2Query } from "@/api/v2/request";
 import { fetchPolicySnapshot, policyDomain, type PolicySimulateRequest } from "@/api/adminPolicy";
 import { adminKeys } from "@/hooks/queries/keys";
+import { PolicyCompileIssue } from "@/api/adminPolicy";
 
 export type PolicyDecisionFilters = V2Query<"GET /api/v2/admin/policy/decisions">;
 export interface CreatePolicyDocumentInput {

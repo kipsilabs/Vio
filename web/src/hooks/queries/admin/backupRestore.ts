@@ -13,6 +13,8 @@ import {
 } from "@/api/v2/adminBackupRestore";
 import { backupsRootKey } from "@/hooks/queries/admin/backups";
 import { adminKeys } from "@/hooks/queries/keys";
+import { useEffect } from "react";
+import { RestoreJob } from "@/api/v2/adminBackupRestore";
 
 /** How often a running restore is read again. */
 const RESTORE_POLL_MS = 2_000;
@@ -116,4 +118,12 @@ export function useCancelRestore() {
     retry: false,
     onSettled: () => queryClient.invalidateQueries({ queryKey: restoreRootKey() }),
   });
+}
+
+function restoreJobsKey() {
+  return [...restoreRootKey(), "jobs"] as const;
+}
+
+function restoreJobKey(jobId: string | null) {
+  return [...restoreRootKey(), "job", jobId] as const;
 }

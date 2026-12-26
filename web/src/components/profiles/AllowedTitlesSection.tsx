@@ -16,6 +16,9 @@ import {
 import { useDebounce } from "@/hooks/useDebounce";
 import { numberText, useT, type MessageKey } from "@/i18n";
 import { formatLocale } from "@/lib/appLocale";
+import { useAllowedServerCollections } from "@/hooks/queries/titleAllowances";
+import { useSetServerCollectionAllowance } from "@/hooks/queries/titleAllowances";
+import { useTitleAllowanceCapabilityQuery } from "@/hooks/queries/titleAllowances";
 
 const SEARCH_LIMIT = 10;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -354,4 +357,14 @@ function AddAllowedTitle({
       ) : null}
     </div>
   );
+}
+
+function parseAllowedAt(value: string): number {
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function compareCodePointsDesc(a: string, b: string): number {
+  if (a === b) return 0;
+  return b > a ? 1 : -1;
 }

@@ -4,6 +4,7 @@ import { joinCommaList } from "@/lib/pluginCapabilities";
 import { missingRequiredConfig } from "@/lib/pluginConfigReady";
 import { pendingUpdateVersion, pluginDisplayName } from "@/lib/pluginPresentation";
 import { pluginStatusIndicator } from "@/lib/pluginStatusIndicator";
+import { joinList } from "@/lib/appLocale";
 
 export interface PluginStatus {
   label: string;
