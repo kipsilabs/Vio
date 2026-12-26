@@ -36,6 +36,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
+const (
+	compatItemTypeGenre = "Genre"
+	compatQueryTrue     = "true"
+)
+
 // ItemsHandler serves Jellyfin browse/search/item endpoints.
 type ItemsHandler struct {
 	storeProvider    userstore.UserStoreProvider
@@ -417,6 +422,15 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if genre, err := h.codec.DecodeStringID(EncodedIDGenre, rawID); err == nil {
+		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: compatItemTypeGenre, Name: genre}, "genres")
+		return
+	}
+	if studio, err := h.codec.DecodeStringID(EncodedIDStudio, rawID); err == nil {
+		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: "Studio", Name: studio}, "studios")
+		return
+	}
+
 	contentID, err := decodeContentID(h.codec, rawID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
@@ -527,6 +541,32 @@ func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upst
 	if appendedAny {
 		dto.HasSubtitles = true
 	}
+}
+
+// handleNameItem answers a genre or studio ID. Jellyfin Web's genre and studio
+// pages request it before listing the titles. A name on no title the viewer can
+// see reads as unknown, as a person does. This counts titles because the genre
+// and studio lists are capped, so a name missing from them can still be visible.
+// Browse filters split names on "|", so a name containing one can't be checked,
+// or listed by its own page, and also reads as unknown.
+func (h *ItemsHandler) handleNameItem(w http.ResponseWriter, r *http.Request, session *Session, item baseItemDTO, browseParam string) {
+	if strings.Contains(item.Name, "|") {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return
+	}
+	titles, err := h.content.BrowseItems(r.Context(), session, url.Values{
+		browseParam: {item.Name}, "limit": {"1"}, "count_only": {compatQueryTrue},
+	})
+	if err != nil {
+		writeCompatUpstreamError(w, err)
+		return
+	}
+	if titles.Total == 0 {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return
+	}
+	item.ServerID = h.mapper.serverID
+	writeJSON(w, http.StatusOK, item)
 }
 
 // handlePersonItem serves GET /Items/{id} when the ID decodes as a person.
@@ -1212,10 +1252,10 @@ func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) 
 		params := url.Values{}
 		params.Set("type", itemType)
 		params.Set("limit", "1")
-		params.Set("count_only", "true")
+		params.Set("count_only", compatQueryTrue)
 		if isFavorite {
-			params.Set("compose_state", "true")
-			params.Set("is_favorite", "true")
+			params.Set("compose_state", compatQueryTrue)
+			params.Set("is_favorite", compatQueryTrue)
 		}
 		params.Set("exclude_content_ids", strings.Join(excluded, ","))
 		result, err := h.content.BrowseItems(r.Context(), session, params)
@@ -1899,7 +1939,7 @@ func (h *ItemsHandler) HandleGenres(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, baseItemDTO{
 			ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-			Type:     "Genre",
+			Type:     compatItemTypeGenre,
 			Name:     genre,
 			ServerID: h.mapper.serverID,
 		})
@@ -1950,7 +1990,7 @@ func (h *ItemsHandler) HandleGenreByName(w http.ResponseWriter, r *http.Request)
 		if strings.EqualFold(strings.TrimSpace(genre), name) {
 			writeJSON(w, http.StatusOK, baseItemDTO{
 				ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-				Type:     "Genre",
+				Type:     compatItemTypeGenre,
 				Name:     genre,
 				ServerID: h.mapper.serverID,
 			})
@@ -2606,7 +2646,7 @@ func (h *ItemsHandler) HandleNextUp(w http.ResponseWriter, r *http.Request) {
 
 	// Parse date cutoff
 	if rawCutoff := qp.Get("nextUpDateCutoff"); rawCutoff != "" {
-		if t, err := time.Parse(time.RFC3339, rawCutoff); err == nil {
+		if t, err := parseJellyfinDate(rawCutoff); err == nil {
 			q.DateCutoff = &t
 		}
 	}
