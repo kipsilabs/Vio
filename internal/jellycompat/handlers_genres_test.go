@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/Silo-Server/silo-server/internal/config"
 )
 
 // genresContentService serves a catalog with one visible title for each genre
