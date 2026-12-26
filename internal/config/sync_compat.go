@@ -11,15 +11,10 @@ import (
 // Shared upstream server-setting keys and helpers adopted by the sync branch.
 const (
 	PlaybackTranscodePresetSettingKey = "playback.transcode_preset"
-	DefaultPlaybackTranscodePreset    = playback.TranscodePresetBalanced
 	MetadataSavedLanguagesSettingKey  = "metadata.saved_languages"
 	MetadataSavedLanguagesAll         = "all"
 	StreamSigningKeysSettingKey       = "auth.stream_signing_keys"
 )
-
-func PlaybackTranscodePreset(raw string) string {
-	return playback.NormalizeTranscodePreset(raw)
-}
 
 func parseSettingBool(key, value string) (bool, error) {
 	parsed, err := strconv.ParseBool(strings.ToLower(value))
