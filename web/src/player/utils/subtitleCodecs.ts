@@ -37,27 +37,19 @@ export function isBitmapCodec(codec: string | undefined): boolean {
   return BITMAP_CODECS.has(codec.toLowerCase());
 }
 
-/** Text subtitle codecs deliverable by the server (mirrors SubtitleFormatDeliverableV3). */
-const TEXT_SUBTITLE_CODECS = new Set([
-  "srt",
-  "subrip",
-  "vtt",
-  "webvtt",
-  "ass",
-  "ssa",
-  "mov_text",
-  "tx3g",
-  "eia_608",
-  "eia608",
-  "cea_608",
-  "cea608",
-]);
-
-/** Returns true when the server can deliver this subtitle codec (text or bitmap). */
-export function isDeliverableSubtitleCodec(codec: string | undefined): boolean {
-  if (!codec || !codec.trim()) return true;
-  const normalized = codec.trim().toLowerCase();
-  return TEXT_SUBTITLE_CODECS.has(normalized) || BITMAP_CODECS.has(normalized);
+/**
+ * The delivery class of a subtitle track: the sidecar family the server mints
+ * its URL for. It mirrors the server's own class preservation, which refuses to
+ * remap a track onto a different muxer (`.sup` cannot become `.vtt` without
+ * losing the picture, and an ASS script needs its styles). A re-selection after
+ * a source rotation may only land on a track of the same class.
+ */
+export function subtitleDeliveryClass(codec: string | undefined): "sup" | "ass" | "vtt" | null {
+  if (!codec) return null;
+  if (isPGSCodec(codec)) return "sup";
+  if (isASSCodec(codec)) return "ass";
+  if (isBitmapCodec(codec)) return null;
+  return "vtt";
 }
 
 /**
@@ -128,19 +120,4 @@ export function isSubtitleFormatLabel(
     normalizedLabel === normalizeFormatName(codec) ||
     (formatLabel !== null && normalizedLabel === normalizeFormatName(formatLabel))
   );
-}
-
-/**
- * The delivery class of a subtitle track: the sidecar family the server mints
- * its URL for. It mirrors the server's own class preservation, which refuses to
- * remap a track onto a different muxer (`.sup` cannot become `.vtt` without
- * losing the picture, and an ASS script needs its styles). A re-selection after
- * a source rotation may only land on a track of the same class.
- */
-export function subtitleDeliveryClass(codec: string | undefined): "sup" | "ass" | "vtt" | null {
-  if (!codec) return null;
-  if (isPGSCodec(codec)) return "sup";
-  if (isASSCodec(codec)) return "ass";
-  if (isBitmapCodec(codec)) return null;
-  return "vtt";
 }

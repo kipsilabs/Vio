@@ -106,9 +106,3 @@ function parseDate(dateStr: string): Date {
   const parts = dateStr.split("-").map(Number);
   return new Date(parts[0]!, parts[1]! - 1, parts[2]!);
 }
-
-/** Returns the month + year label like "April 2026". */
-export function formatMonthYear(dateStr: string): string {
-  const d = parseDate(dateStr);
-  return d.toLocaleDateString(formatLocale(), { month: "long", year: "numeric" });
-}

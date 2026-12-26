@@ -10,13 +10,6 @@ interface Machine<T> {
   /** Edits made while a save was in flight, merged, with the save to send them. */
   queued: Partial<T> | null;
   queuedSave: Save<T> | null;
-
-  /** Shares this machine with a later editor for the same value while it saves. */
-  key: string | undefined;
-  /** Shows the machine's state in the editor mounted on it, if any. */
-  publish: ((m: Machine<T>) => void) | null;
-  /** A clear of the stored value waiting for the request in flight (clear). */
-  queuedClear: (() => Promise<void>) | null;
 }
 
 /** Send one patch; when it settles, send whatever queued up meanwhile. */

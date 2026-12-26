@@ -754,28 +754,3 @@ export class BufferingQualityController {
     this.emit({ type: "replan", body }, now);
   }
 }
-
-export const BUFFERING_QUALITY_CONSTANTS = {
-  STARTUP_GRACE_MS,
-  STALL_MIN_MS,
-  RENDERER_WAIT_BUFFER_MS,
-  STALLS_BEFORE_TRIGGER,
-  STALL_WINDOW_MS,
-  LONG_STALL_MS,
-  PROMPT_SECONDS: BUFFERING_PILL_MS / 1000,
-  REOFFER_MIN_MS,
-  NO_LOWER_COOLDOWN_MS,
-  REARM_AFTER_UNADOPTED_MS,
-  STEP_DOWN_RATIO: 0.7,
-  MIN_ESTIMATE_KBPS,
-} as const;
-
-export const BUFFERING_QUALITY_COPY = {
-  prompt_title: "Playback keeps buffering",
-  prompt_lower: "Lower quality",
-  prompt_keep: "Keep quality",
-  undo_caption: "Quality lowered to stop buffering",
-  undo_action: "Restore quality",
-  lowered: "Quality lowered to stop buffering",
-  cant_lower: "Can't lower quality for this video",
-} as const;

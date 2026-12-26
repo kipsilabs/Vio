@@ -16,6 +16,7 @@ import {
 import {
   DEFAULT_SOURCE_TEXT,
   defaultHint,
+  type PolicyDefaultSource,
 } from "@/components/policyDefaultText";
 import { StreamBitrateLimitInput } from "@/components/StreamBitrateLimitInput";
 import { Input } from "@/components/ui/input";
@@ -760,9 +761,3 @@ export function PolicyLimitFields({
     </>
   );
 }
-
-// Where a field that is not overridden gets its value. Only a grouped account
-// inherits; an admin gets the server's admin defaults (full access) and an
-// account outside every group the no-group defaults, so their fields name that
-// source instead of a group.
-export type PolicyDefaultSource = "group" | "admin" | "server";

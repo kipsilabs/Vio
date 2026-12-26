@@ -147,7 +147,3 @@ export class FFmpegAudioDecoder {
     return frames;
   }
 }
-
-export function resetFFmpegAudioDecodersForTests(): void {
-  modulePromise = null;
-}

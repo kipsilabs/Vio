@@ -247,7 +247,3 @@ export function getProfileDefaultForcedSubtitlesHint(value: boolean | undefined)
     value: getForcedSubtitlesLabel((value ?? DEFAULT_SHOW_FORCED_SUBTITLES) ? "on" : "off"),
   });
 }
-
-export function getSubtitleLanguageLabel(value: string) {
-  return value === "" || value === NONE_VALUE ? noSubtitleLanguageLabel() : getLanguageLabel(value);
-}

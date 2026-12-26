@@ -2,13 +2,10 @@ import { useCallback } from "react";
 import { useSubtitleAppearanceSetting } from "@/hooks/queries/subtitleAppearance";
 import type { SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { SubtitleAppearancePanelView } from "@/components/settings/SubtitleAppearancePanelView";
-import { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 
 interface SubtitleAppearancePanelProps {
   open: boolean;
   onClose: () => void;
-
-  activeDynamicRange?: SubtitleDynamicRange;
 }
 
 /**

@@ -46,28 +46,3 @@ export function renderPage(initialPath = "/admin/access-groups") {
   );
   return router;
 }
-
-export async function pickOption(
-  user: ReturnType<typeof userEvent.setup>,
-  combobox: string,
-  option: string,
-) {
-  await user.click(screen.getByRole("combobox", { name: combobox }));
-  await user.click(await screen.findByRole("option", { name: option }));
-}
-
-export const REQUEST_SETTINGS = {
-  requests_enabled: true,
-  global_max_requests: 12,
-  global_window_days: 14,
-  global_auto_approval_enabled: true,
-  force_dual_quality: false,
-};
-
-export const INHERIT_LIMIT = {
-  group_id: "1",
-  limit_mode: "inherit",
-  max_requests: null,
-  window_days: null,
-  approval_mode: "inherit",
-};

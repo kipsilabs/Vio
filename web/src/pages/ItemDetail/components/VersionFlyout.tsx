@@ -1,11 +1,6 @@
 import type { FileVersion } from "@/api/types";
 import { buildQualitySummary, buildVersionDetailLine } from "./versionFormatUtils";
 import { audioScore, resolutionScore } from "./versionRankingUtils";
-import { Play } from "lucide-react";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
-import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { useT } from "@/i18n";
 
 export { buildQualitySummary };
 
@@ -30,55 +25,4 @@ export function sortByResolution(versions: FileVersion[]): FileVersion[] {
       audioScore(b.codec_audio) - audioScore(a.codec_audio) ||
       (b.file_size ?? 0) - (a.file_size ?? 0),
   );
-}
-
-// ---------------------------------------------------------------------------
-// Exported helper functions (also used by tests)
-// ---------------------------------------------------------------------------
-
-export default function VersionFlyoutItems({ versions, onPlayVersion }: VersionFlyoutItemsProps) {
-  const t = useT();
-  const sorted = sortByResolution(versions);
-
-  return (
-    <>
-      <DropdownMenuLabel>{t("web.detail.versions.playVersion")}</DropdownMenuLabel>
-      <DropdownMenuSeparator />
-
-      {sorted.map((version) => {
-        const qualitySummary = buildQualitySummary(version);
-        const detailLine = buildDetailLine(version);
-
-        return (
-          <DropdownMenuItem
-            key={version.file_id}
-            className="flex items-center gap-3 rounded-lg py-2.5"
-            onSelect={() => onPlayVersion(version.file_id)}
-          >
-            <span className="bg-accent/70 flex size-7 shrink-0 items-center justify-center rounded-full">
-              <Play className="text-foreground size-3.5 fill-current" />
-            </span>
-
-            <span className="min-w-0 flex-1">
-              <span className="text-foreground block truncate text-sm font-medium">
-                {qualitySummary}
-              </span>
-              {detailLine && (
-                <span className="text-muted-foreground block text-xs">{detailLine}</span>
-              )}
-            </span>
-          </DropdownMenuItem>
-        );
-      })}
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// VersionFlyoutItems (default export)
-// ---------------------------------------------------------------------------
-
-interface VersionFlyoutItemsProps {
-  versions: FileVersion[];
-  onPlayVersion: (fileId: number) => void;
 }

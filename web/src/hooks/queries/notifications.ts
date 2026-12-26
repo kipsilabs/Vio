@@ -752,20 +752,3 @@ export function formatEpisodeCode(
     episode: codeNumber(notification.episode_number),
   });
 }
-
-export function useMarkNotificationRead() {
-  const queryClient = useQueryClient();
-  const context = captureNotificationAuthority();
-  return useMutation({
-    mutationFn: (id: string) => markNotificationRead(id, context),
-    retry: false,
-    onMutate: (id: string) => {
-      requireNotificationAuthority(context);
-      applyNotificationRead(queryClient, { profile_id: context.profileId, id });
-    },
-    onError: () => {
-      toast.error(t("web.notifications.queries.markReadFailed"));
-      invalidateInbox(queryClient, notificationScope(context));
-    },
-  });
-}

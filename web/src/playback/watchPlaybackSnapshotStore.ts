@@ -5,7 +5,6 @@ export interface WatchPlaybackSnapshot {
   currentTime: number;
   duration: number;
   playing: boolean;
-
   /** The file's end was reached and has not been left since. */
   ended?: boolean;
 }

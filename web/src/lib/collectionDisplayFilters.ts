@@ -123,17 +123,3 @@ export function queryDefinitionToDisplayFilters(def: DisplayQueryDefinition | un
   }
   return { watch, media };
 }
-
-export function collectionWatchFilterLabel(value: UserCollectionWatchFilter): string {
-  return (
-    COLLECTION_WATCH_FILTER_OPTIONS.find((option) => option.value === value)?.label ??
-    t("web.collections.displayFilters.watch.all")
-  );
-}
-
-export function collectionMediaFilterLabel(value: UserCollectionMediaFilter): string {
-  return (
-    COLLECTION_MEDIA_FILTER_OPTIONS.find((option) => option.value === value)?.label ??
-    t("web.collections.displayFilters.media.all")
-  );
-}

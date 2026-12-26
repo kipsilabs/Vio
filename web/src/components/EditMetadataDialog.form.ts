@@ -121,22 +121,3 @@ export function initFormState(item: ItemDetail) {
     episode_number: item.episode_number ?? undefined,
   };
 }
-
-export const FIELD_POSTER = 14;
-
-export const FIELD_BACKDROP = 15;
-
-export const FIELD_LOGO = 16;
-
-export const FIELD_STILL = 17;
-
-export function toggleLockedField(
-  fields: number[] | undefined,
-  field: number,
-  on: boolean,
-): number[] {
-  const set = new Set(fields ?? []);
-  if (on) set.add(field);
-  else set.delete(field);
-  return [...set].sort((a, b) => a - b);
-}

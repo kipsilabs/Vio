@@ -238,10 +238,3 @@ export function useMarkerEditor({
     save,
   };
 }
-
-export const MARKER_DOT_COLORS: Record<MarkerKind, string> = {
-  intro: "bg-blue-400",
-  recap: "bg-orange-400",
-  credits: "bg-purple-400",
-  preview: "bg-cyan-400",
-};

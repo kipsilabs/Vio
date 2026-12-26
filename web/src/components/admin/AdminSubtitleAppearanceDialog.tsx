@@ -28,13 +28,6 @@ interface AdminSubtitleAppearanceDialogProps {
   onSave: (setting: AdminDeviceSetting, value: string) => Promise<unknown>;
   /** Remove the override on the device. Only invoked when `isOverride`. */
   onReset: (setting: AdminDeviceSetting) => void;
-
-  /**
-   * The stored value the device resolves to without its override (the
-   * profile's own, else the app default). Edits made after a reset build on
-   * it; without it they build on the app default.
-   */
-  inherited?: string;
 }
 
 /**

@@ -1,5 +1,4 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { V2ProblemError } from "@/api/v2/request";
 import { useDebounce } from "@/hooks/useDebounce";
 import { pageParam } from "@/lib/homeRows/pages";
 import type { PreviewItem } from "@/components/calm/usePeekLimiter";
@@ -16,8 +15,6 @@ export type PreviewState =
   | { status: "off" }
   | { status: "loading" }
   | { status: "error" }
-  /** The server refused the draft as invalid and says why. */
-  | { status: "rejected"; reason: string }
   | {
       status: "ready";
       items: PreviewItem[];
@@ -25,22 +22,6 @@ export type PreviewState =
       /** The titles are for an earlier draft; the current one's are on the way. */
       refreshing: boolean;
     };
-
-/**
- * A 422 `validation_failed` is the server saying why it cannot preview this
- * draft. Any other failure says nothing about the row itself.
- */
-function previewFailure(error: unknown): PreviewState {
-  if (
-    error instanceof V2ProblemError &&
-    error.status === 422 &&
-    error.problemType === "validation_failed"
-  ) {
-    const reason = error.message.trim();
-    if (reason) return { status: "rejected", reason };
-  }
-  return { status: "error" };
-}
 
 /**
  * A live preview of a draft row, from the admin preview route. The draft is
@@ -77,6 +58,6 @@ export function useRowPreview(
       ...query.data,
       refreshing: settled !== current || query.isFetching,
     };
-  if (query.isError) return previewFailure(query.error);
+  if (query.isError) return { status: "error" };
   return { status: "loading" };
 }

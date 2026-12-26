@@ -17,7 +17,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioCardItem, RadioGroup } from "@/components/ui/radio-group";
-import { PathText } from "@/components/PathText";
 import { useAdminNodes, useUpdateNode } from "@/hooks/queries/admin/nodes";
 import { useT } from "@/i18n";
 import { countValues, formatStorageBytes, preparedBytes } from "./downloadStoragePresentation";
@@ -85,9 +84,7 @@ function ServerLocationInfo({
             {t("web.admin.downloads.location.directory")}
           </dt>
           <dd className="font-mono text-xs break-all">
-            <span dir="ltr">
-              <PathText path={location.dir ?? ""} />
-            </span>
+            <span dir="ltr">{location.dir}</span>
           </dd>
         </div>
         <div>

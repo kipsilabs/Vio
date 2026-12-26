@@ -19,7 +19,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 import {
@@ -116,7 +115,7 @@ export function SignInConfigField({
     );
   } else if (rendersMultiline(field)) {
     control = (
-      <Textarea
+      <textarea
         id={id}
         dir={textDirection(pageDir, text, field.placeholder, false)}
         disabled={managed}
@@ -127,8 +126,8 @@ export function SignInConfigField({
         aria-describedby={describedBy}
         className={cn(
           SETTINGS_CONTROL_WIDTH,
-          // Managed values stay scrollable and resizable to read past the visible rows.
-          "min-h-20 font-mono text-xs disabled:pointer-events-auto md:text-xs",
+          "border-border bg-background placeholder:text-muted-foreground min-h-20 rounded-md border px-3 py-2 font-mono text-xs shadow-xs outline-none",
+          "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]",
         )}
       />
     );

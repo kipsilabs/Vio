@@ -54,11 +54,3 @@ export function parseItemNavigationHref(
     return null;
   }
 }
-
-export const SIDEBAR_COLLAPSE_DURATION_MS = 300;
-
-export const SIDEBAR_TRANSITION_FALLBACK_MS = 150;
-
-export function sidebarDetailsRevealDelay(reduceMotion: boolean): number {
-  return reduceMotion ? 0 : SIDEBAR_TRANSITION_FALLBACK_MS;
-}

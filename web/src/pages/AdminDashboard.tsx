@@ -25,7 +25,6 @@ import { useLiveTvAttention } from "@/hooks/admin/useLiveTvAttention";
 import { useSettingsAttentionDismissals } from "@/hooks/admin/useSettingsAttentionDismissals";
 import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
-import { QueryClient } from "@tanstack/react-query";
 
 // Query prefixes the dashboard's stats/sessions/libraries/users refetch does
 // not already cover. Widgets fetch these themselves, so Refresh only has to

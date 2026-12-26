@@ -6,12 +6,10 @@ import { computeCoverCrop, NO_COVER_CROP, type CoverCrop } from "../utils/assFil
 
 export interface SubtitleLayout {
   positionStyle: CSSProperties;
-  /** Multiplier for cue font size so text scales with the player window. */
+  /** Multiplier for cue font size so text scales with the rendered video. */
   fontScale: number;
   /** Portion of the video hidden past each edge by Fill; zero in Fit. */
   coverCrop: CoverCrop;
-  /** The video's intrinsic width / height, 0 until its metadata loads. */
-  videoAspect: number;
 }
 
 /**
@@ -68,12 +66,11 @@ export function useSubtitleLayout(
         videoAspect,
         videoFit,
       ),
-      fontScale: computeSubtitleFontScale(playerSize.w, playerSize.h, videoFit),
+      fontScale: computeSubtitleFontScale(playerSize.w, playerSize.h, videoAspect, videoFit),
       coverCrop:
         videoFit === "cover"
           ? computeCoverCrop(playerSize.w, playerSize.h, videoAspect)
           : NO_COVER_CROP,
-      videoAspect,
     }),
     [position, playerSize.w, playerSize.h, videoAspect, videoFit],
   );

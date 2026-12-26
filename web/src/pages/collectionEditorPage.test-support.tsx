@@ -11,9 +11,6 @@ import { vi } from "vitest";
 import { adminCapabilities, personalCapabilities } from "@/test/fixtures/collectionAnswers";
 import { v2Recorder } from "@/test/v2Recorder";
 import CollectionEditorPage from "./CollectionEditorPage";
-import { fireEvent } from "@testing-library/react";
-import { within } from "@testing-library/react";
-import { expect } from "vitest";
 
 /**
  * Stubs what Radix menus and selects and the artwork picker need under jsdom,
@@ -75,31 +72,3 @@ export function showEditorPage(entry: Entry) {
 
 export const nameField = () => screen.findByRole("textbox", { name: "Name" });
 export const saveBar = () => screen.getByRole("region", { name: "Unsaved changes" });
-
-export const location = () => screen.getByRole("status", { name: "Location" }).textContent ?? "";
-
-export const locationParams = () => new URL(location(), "https://silo.test").searchParams;
-
-/** Opens a Radix select and picks an option. */
-export function choose(combobox: HTMLElement, option: string) {
-  fireEvent.pointerDown(combobox, { button: 0, ctrlKey: false, pointerType: "mouse" });
-  fireEvent.click(screen.getByRole("option", { name: option }));
-}
-
-/** Adds a Genre rule set to `genre`: a Smart collection needs one before it previews or creates. */
-export async function addGenreRule(genre = "Comedy") {
-  v2Recorder.answer("GET /api/v2/catalog/filters/search", {
-    matches: [genre],
-    values: [{ value: genre, count: 1 }],
-    has_more: false,
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Add rule" }));
-  const rule = await screen.findByRole("group", { name: "Rule 1" });
-  fireEvent.click(within(rule).getByRole("combobox", { name: "Value" }));
-  const search = await screen.findByRole("combobox", { name: "Search genres" });
-  fireEvent.change(search, { target: { value: genre } });
-  fireEvent.keyDown(search, { key: "Enter" });
-  await vi.waitFor(() =>
-    expect(within(rule).getByRole("combobox", { name: "Value" })).toHaveTextContent(genre),
-  );
-}

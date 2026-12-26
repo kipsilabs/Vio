@@ -176,5 +176,3 @@ export async function revokeAdminDownloads(
   requireAdminAuthority(context);
   return total;
 }
-
-export type AdminDownloadStorageUsage = NonNullable<AdminDownloadStorageLocation["usage"]>;

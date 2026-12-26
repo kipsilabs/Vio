@@ -32,7 +32,6 @@ import {
   isLibraryLayoutQueryKey,
 } from "@/lib/queryInvalidation";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
-import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
 
 interface InvalidateMediaSurfaceOptions {
   itemId?: string;
@@ -64,13 +63,6 @@ interface InvalidateMediaSurfaceOptions {
   // episode count) changes with them.
   refreshItemKeyedLists?: boolean;
   listOwnerIds?: ReadonlySet<string>;
-
-  /**
-   * Refresh catalog lists now, even while a list page is on its first read,
-   * for a change the viewer must not keep seeing, such as losing access to a
-   * library. See holdCatalogListsForFirstReads.
-   */
-  skipFirstReadHold?: boolean;
 }
 
 const MEDIA_SURFACE_REFRESH_DELAY_MS = 600;
@@ -285,11 +277,7 @@ function listedChildIds(data: unknown): string[] {
 // cached seasons are related even when nothing cached links the item to them;
 // the series' other episodes are not, since one episode's change doesn't move
 // them.
-export function relatedItemIds(
-  queryClient: QueryClient,
-  itemId: string,
-  seriesId?: string,
-): Set<string> {
+function relatedItemIds(queryClient: QueryClient, itemId: string, seriesId?: string): Set<string> {
   // Index season identities before the links, then walk them, so a
   // series with many cached seasons and episodes costs two cache scans,
   // not one per item.
@@ -703,5 +691,3 @@ export function scheduleMediaSurfaceInvalidation(
 
   clientInvalidations.set(key, { timer, deadline, options: mergedOptions });
 }
-
-const CATALOG_LIST_KEY = [...catalogKeys.all, "list"] as const;

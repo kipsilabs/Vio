@@ -28,7 +28,7 @@ import { t } from "@/i18n";
 
 const ADMIN_STALE_TIME = 30_000;
 
-export async function fetchAdminNodes(
+async function fetchAdminNodes(
   profileContext = captureProfileRequestContext(),
 ): Promise<StreamNode[]> {
   if (!profileContext) throw new StaleApiRequestContextError();
@@ -410,66 +410,3 @@ export function useToggleNode() {
       }),
   };
 }
-
-/**
- * What node administration this API build supports. During a rolling deploy
- * the web bundle can be newer than the server answering, so newer node actions
- * are gated on it, and a failed read counts as "not supported".
- */
-export function useAdminNodeCapabilities() {
-  return useQuery({
-    queryKey: adminKeys.nodeCapabilities(),
-    queryFn: ({ signal }) => v2("GET /api/v2/admin/nodes/capabilities", { signal }),
-    staleTime: ADMIN_STALE_TIME,
-    retry: false,
-  });
-}
-
-/**
- * Issues a transcode node's key, or rotates it when one exists; the previous
- * key stops working at once. The key is in this one response only: it goes to
- * `reveal` and the mutation resolves with nothing, so neither the query cache
- * nor the mutation cache ever holds it. Never retried, because every call
- * rotates. Failures stay on `error` for the caller to show; nothing is toasted.
- */
-export function useIssueNodeKey() {
-  const queryClient = useQueryClient();
-  const renderedAuthority = captureProfileRequestContext();
-  const mutation = useMutation({
-    retry: false,
-    mutationFn: async ({ node, authority, reveal }: IssueNodeKeyIntent): Promise<void> => {
-      if (!isCapturedProfileAuthorityActive(authority)) throw new StaleApiRequestContextError();
-      const result = await v2("POST /api/v2/admin/nodes/{id}/key", {
-        path: { id: String(node.id) },
-        profileContext: authority,
-        retryAuthentication: false,
-      });
-      if (!isCapturedProfileAuthorityActive(authority)) throw new StaleApiRequestContextError();
-      reveal(result.node_key);
-    },
-    onSettled: (_result, _error, intent) => {
-      // key_issued changes on the row.
-      if (isCapturedProfileAuthorityActive(intent.authority))
-        queryClient.invalidateQueries({ queryKey: adminKeys.nodes() });
-    },
-  });
-  return {
-    isPending: mutation.isPending,
-    error: mutation.error,
-    reset: mutation.reset,
-    mutate: (node: Pick<StreamNode, "id" | "name">, reveal: (key: string) => void) => {
-      if (!renderedAuthority || !isCapturedProfileAuthorityActive(renderedAuthority)) return;
-      mutation.mutate({
-        node: { id: node.id, name: node.name },
-        authority: renderedAuthority,
-        reveal,
-      });
-    },
-  };
-}
-
-type IssueNodeKeyIntent = {
-  node: Pick<StreamNode, "id" | "name">;
-  authority: ProfileRequestContextSnapshot;
-  reveal: (key: string) => void;
-};

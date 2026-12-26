@@ -511,9 +511,6 @@ export interface DeviceProfileTabsProps {
   onChangeSetting: (setting: AdminDeviceSetting, value: string) => void;
   updatePending: boolean;
   resetPending?: boolean;
-
-  manifestRevision: number | undefined;
-  isEditPending: (setting: AdminDeviceSetting) => boolean;
 }
 
 interface RenderedRow {

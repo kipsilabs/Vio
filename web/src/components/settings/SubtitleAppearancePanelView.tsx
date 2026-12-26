@@ -14,8 +14,6 @@ import {
   type SubtitleAppearance,
 } from "@/lib/subtitleAppearance";
 import { isImeComposing } from "@/lib/imeComposition";
-import { SubtitleBrightness } from "@/lib/subtitleBrightness";
-import { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 
 export interface SubtitleAppearancePanelViewProps {
   /** Whether the panel is open. */
@@ -43,14 +41,6 @@ export interface SubtitleAppearancePanelViewProps {
   eyebrow?: string;
   /** Footer status message on the right. Defaults to auto-save copy. */
   status?: string;
-
-  brightnessSupported?: boolean;
-  brightness?: SubtitleBrightness;
-  brightnessDisabled?: boolean;
-  activeDynamicRange?: SubtitleDynamicRange;
-  onBrightnessChange?: (patch: Partial<SubtitleBrightness>) => void;
-  resetDisabled?: boolean;
-  loadFeedback?: ReactNode;
 }
 
 /**

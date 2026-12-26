@@ -8,8 +8,6 @@ import {
   matchSubtitleTrackAcrossVersions,
   sortSubtitlesBySource,
 } from "./subtitleSort";
-import { PlayerSubtitleTrackSignature } from "../types";
-import { resolve } from "node:path";
 
 function makeSub(overrides: Partial<PlayerSubtitleInfo>): PlayerSubtitleInfo {
   return {
@@ -562,15 +560,3 @@ describe("resolveSubtitleAutoSelect untagged signatures", () => {
     expect(got).toBe(1);
   });
 });
-
-interface ConformanceTrack {
-  index: number;
-  language?: string;
-  codec?: string;
-  source?: "embedded" | "external" | "downloaded";
-  title?: string;
-  forced?: boolean;
-  hearing_impaired?: boolean;
-  burn_in?: boolean;
-  unplayable?: boolean;
-}

@@ -1678,5 +1678,3 @@ function EmptyPanel({ title, detail }: { title: string; detail: string }) {
     </div>
   );
 }
-
-export const REQUEST_SETTINGS_HREF = "/admin/settings/requests";

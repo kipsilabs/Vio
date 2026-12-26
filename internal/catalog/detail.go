@@ -946,6 +946,8 @@ type DetailService struct {
 	virtualRankingSource  VirtualRankingSource
 	virtualScoreSource    VirtualCandidateScoreSource
 	versionSourceMismatch VersionSourceMismatchSource
+	virtualScoreSem       chan struct{}
+	virtualScoreSemOnce   sync.Once
 	itemRepo              *ItemRepository
 	episodeRepo           *EpisodeRepository
 	seasonRepo            *SeasonRepository

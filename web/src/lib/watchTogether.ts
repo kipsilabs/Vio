@@ -294,7 +294,3 @@ export function buildWatchTogetherInviteUrl(invitePath?: string | null) {
   }
   return new URL(invitePath, window.location.origin).toString();
 }
-
-export interface WatchTogetherSuggestionsResponse {
-  suggestions: WatchTogetherSuggestion[];
-}

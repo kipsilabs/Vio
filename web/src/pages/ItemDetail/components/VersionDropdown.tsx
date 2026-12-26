@@ -71,9 +71,6 @@ interface VersionDropdownProps {
    * surface cannot cancel.
    */
   onCancelRefresh?: () => Promise<void> | void;
-
-  onSelectEdition?: (key: string) => void;
-  versionPicked?: boolean;
 }
 
 interface EditionOption {

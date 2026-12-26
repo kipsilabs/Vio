@@ -22,7 +22,6 @@ import {
   type PlaybackRealtimeCommandEnvelope,
   type PlaybackRealtimeEventEnvelope,
 } from "../realtime-protocol";
-import { PlaybackSessionEndReason } from "../player-fetch";
 
 type ConnectionState = "disconnected" | "connecting" | "connected";
 
@@ -42,15 +41,6 @@ interface UsePlaybackRealtimeOptions {
    * up after its mint kept answering that the session was gone.
    */
   recoveryRevision?: number;
-
-  /**
-   * Runs when a ticket mint learns the server ended the session because it
-   * stayed paused too long (410 `playback_session_paused_timeout`). A 410
-   * `playback_session_ended` is not reported: the server answers it for every
-   * stopped attempt, an expiry included, so it does not mean the player must
-   * leave.
-   */
-  onSessionEnded?: (reason: PlaybackSessionEndReason) => void;
 }
 
 interface UsePlaybackRealtimeResult {

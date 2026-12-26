@@ -76,10 +76,3 @@ export function personalSyncedCollection(
 export function adminCollectionList(...items: unknown[]) {
   return { items, groups: [], page: { has_more: false } };
 }
-
-export const emptyPreview = { items: [], page: { has_more: false }, total: 0 };
-
-/** The personal collection fixture, as a smart collection of `queryDefinition`. */
-export function personalSmartCollection(queryDefinition: Record<string, unknown>) {
-  return { ...getCollectionOk, collection_type: "smart", query_definition: queryDefinition };
-}

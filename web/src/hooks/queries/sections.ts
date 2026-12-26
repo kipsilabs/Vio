@@ -55,14 +55,6 @@ export interface SaveOverridesRequest {
   overrides: SectionOverride[];
   /** The profile to write as, when it must not follow a later profile switch. */
   profileContext?: ProfileRequestContextSnapshot;
-
-  /**
-   * The id of every row the editor showed plus every profile-built row it
-   * deleted. With it the server replaces only the saved overrides of these rows
-   * and of the rows `overrides` names, and keeps every other one. Absent, the
-   * save replaces the whole page.
-   */
-  listed_ids?: string[];
 }
 
 /**

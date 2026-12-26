@@ -10,15 +10,12 @@ import {
 import { v2, type V2Body, type V2Result } from "@/api/v2/request";
 
 import { compatKeys } from "./keys";
-import { DEFAULT_PASSWORD_POLICY } from "@/lib/newPassword";
-import { PasswordPolicy } from "@/lib/newPassword";
 
 /** Whether and within which limits the caller may replace the account password. */
 export type AccountPasswordCapability = V2Result<"GET /api/v2/account/password/capability">;
 
 export const accountKeys = {
   passwordCapability: () => ["account", "password-capability"] as const,
-  passwordPolicy: () => ["auth", "password-policy"] as const,
 };
 
 export function useAccountPasswordCapability() {
@@ -198,17 +195,4 @@ export class LinkStartError extends Error {
     this.name = "LinkStartError";
     this.original = original;
   }
-}
-
-/** The server's rules for a new password; the default policy until it loads.
- * Public, so the signup, setup and reset pages read it before sign-in. */
-export function usePasswordPolicy(enabled = true): PasswordPolicy {
-  const query = useQuery({
-    queryKey: accountKeys.passwordPolicy(),
-    enabled,
-    queryFn: () => v2("GET /api/v2/auth/password-policy"),
-    // An admin may have just tightened it.
-    refetchOnMount: "always",
-  });
-  return query.data ?? DEFAULT_PASSWORD_POLICY;
 }

@@ -37,5 +37,3 @@ export async function skipShuffleItem(shuffleId: string, nextContentId: string):
 export async function deleteShuffle(shuffleId: string): Promise<void> {
   await v2("DELETE /api/v2/shuffles/{shuffle_id}", { path: { shuffle_id: shuffleId } });
 }
-
-export type ShuffleScopeKind = ShuffleScopeRequest["kind"];

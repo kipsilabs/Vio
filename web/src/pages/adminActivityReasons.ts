@@ -102,21 +102,3 @@ export function getAdaptationReasons(session: AdminSession): AdaptationReason[] 
     return text ? [{ code, label: t(text.label), description: t(text.description) }] : [];
   });
 }
-
-/** Resolve a single canonical adaptation reason code to localized copy, or null if unknown. */
-export function getAdaptationReasonByCode(code: string): AdaptationReason | null {
-  const text = Object.hasOwn(ADAPTATION_REASON_TEXT, code)
-    ? ADAPTATION_REASON_TEXT[code]
-    : undefined;
-  return text ? { code, label: t(text.label), description: t(text.description) } : null;
-}
-
-/** Resolve an ordered list of canonical adaptation reason codes to localized entries. */
-export function getAdaptationReasonsFromCodes(
-  codes?: readonly string[] | null,
-): AdaptationReason[] {
-  return (codes ?? []).flatMap((code) => {
-    const resolved = getAdaptationReasonByCode(code);
-    return resolved ? [resolved] : [];
-  });
-}

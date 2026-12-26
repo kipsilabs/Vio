@@ -27,7 +27,6 @@ import {
   historyImportSourceFromV2,
 } from "@/api/v2/historyImportTypes";
 import type { PersonalImportRun } from "@/api/v2/historyImportTypes";
-import { PlexPinResponse } from "@/api/types";
 function importContext() {
   const context = captureProfileRequestContext();
   if (!context) throw new StaleApiRequestContextError();
@@ -220,17 +219,6 @@ export function useCreateHistoryImportRun() {
       queryClient.invalidateQueries({ queryKey: historyImportKeys.runs() });
       toast.error(
         err instanceof Error ? err.message : t("web.common.toast.historyImport.startFailed"),
-      );
-    },
-  });
-}
-
-export function useCreatePlexPin() {
-  return useMutation({
-    mutationFn: (): Promise<PlexPinResponse> => v2("POST /api/v2/history-imports/plex/auth/pin"),
-    onError: (err) => {
-      toast.error(
-        err instanceof Error ? err.message : t("web.common.toast.historyImport.plexSignInFailed"),
       );
     },
   });

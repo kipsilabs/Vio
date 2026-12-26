@@ -36,5 +36,3 @@ export async function navigateToPluginRoute(basePath: string): Promise<void> {
     }
   }
 }
-
-export const PLUGIN_LAUNCH_PATH = "/api/v2/auth/plugin-launch";

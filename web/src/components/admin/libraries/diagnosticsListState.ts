@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useTextScaleFactor } from "@/hooks/useTheme";
 
 /** Rows per page of a diagnostics list. */
 export const PAGE_SIZE = 10;
@@ -86,24 +85,4 @@ export function useSort<K extends string>(defaultField: K, defaultDir: SortDir =
   );
 
   return { sortField, sortDir, toggle, setSortField, setSortDir };
-}
-
-/**
- * Whether an admin page with a wide table shows it, from `xl` up (later at a
- * larger text size), or shows cards. Tests have no matchMedia and get the
- * tables.
- */
-export function useWideTableLayout(): boolean {
-  return useMediaQuery(useTextScaledMinWidth(WIDE_TABLE_REM), true);
-}
-
-const WIDE_TABLE_REM = 80;
-
-/**
- * A min-width query for a breakpoint measured in the app's rem. The tables
- * grow with the app's text size, but a media query's rem is the browser's
- * default size, so the breakpoint grows by the same factor.
- */
-function useTextScaledMinWidth(rem: number): string {
-  return `(min-width: ${rem * useTextScaleFactor()}rem)`;
 }

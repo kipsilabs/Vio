@@ -70,5 +70,3 @@ export function withUnknownFilterOption(options: readonly string[], current: str
   }
   return [...options, current].sort((a, b) => a.localeCompare(b));
 }
-
-export type LogComponentFilterOption = (typeof LOG_COMPONENT_FILTER_OPTIONS)[number];

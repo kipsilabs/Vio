@@ -7,7 +7,6 @@ import type { components } from "@/api/v2/schema";
 import { v2, V2ProblemError } from "@/api/v2/request";
 import type { CollectionRow } from "@/lib/collections/rows";
 import type { PageRef } from "@/lib/homeRows/types";
-import { fetchAdminCollectionSnapshot } from "@/api/adminCollections";
 
 type AdminCollectionSection = components["schemas"]["AdminCollectionSection"];
 

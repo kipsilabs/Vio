@@ -35,9 +35,6 @@ export interface RequestLimitFieldsProps {
   disabled?: boolean;
   /** One field under the other, for a narrow panel; side by side from `sm` otherwise. */
   stacked?: boolean;
-
-  /** False hides the limit, for an admin account, which no request limit caps. */
-  showLimit?: boolean;
 }
 
 /** Space-separated ids for aria-describedby, or undefined when there are none. */

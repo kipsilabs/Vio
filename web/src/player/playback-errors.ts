@@ -1,7 +1,6 @@
 import { isPlaybackSessionEndedError, PlayerFetchError } from "./player-fetch";
 import { V2ProblemError } from "@/api/v2/request";
 import type { TerminalV3 } from "./protocol-v3";
-import { t } from "@/i18n";
 
 export interface PlaybackPolicyErrorDescription {
   title: string;
@@ -466,15 +465,4 @@ export function describePlaybackTransportError(
   }
 
   return null;
-}
-
-/**
- * What the viewer is told when a stream that was already playing lost its
- * connection to the server and the player could not get it back.
- */
-export function connectionLostError(): PlaybackPolicyErrorDescription {
-  return {
-    title: t("web.player.connection.lostTitle"),
-    message: t("web.player.error.connectionLost.message"),
-  };
 }

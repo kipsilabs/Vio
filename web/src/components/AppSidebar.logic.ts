@@ -109,5 +109,3 @@ export function groupAppNavLinks(links: AppNavLink[]): AppNavGroup[] | null {
     })
     .map(([category, groupLinks]) => ({ category, links: groupLinks }));
 }
-
-export const SIDEBAR_RAIL_WIDTH = 64;

@@ -27,9 +27,6 @@ interface IntroSkipButtonProps {
   provenance?: PlayerMarkerProvenance | null;
   showConfidence?: boolean;
   showSource?: boolean;
-
-  /** Height of the control dock; with controls up the pill sits just above it. */
-  dockHeight?: number;
 }
 
 /**

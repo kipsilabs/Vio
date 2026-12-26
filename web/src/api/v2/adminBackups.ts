@@ -106,5 +106,3 @@ export function acknowledgeAdminBackupKey(
     }),
   );
 }
-
-export type AdminBackupCapabilities = V2Result<"GET /api/v2/admin/backups/capabilities">;

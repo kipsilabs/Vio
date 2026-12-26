@@ -145,23 +145,16 @@ export default function MediaLocations({
                   <span dir="ltr">
                     {location.folderName ? (
                       <span
-                        className="text-muted-foreground me-1"
+                        className="text-muted-foreground"
                         title={location.folderPath}
                         aria-label={t("web.item.locations.parentFolder", {
                           path: location.folderPath,
                         })}
                       >
-                        {t("web.item.locations.folderName", {
-                          folder: <bdi>{location.folderName}</bdi>,
-                        })}
+                        {t("web.item.locations.folderName", { folder: location.folderName })}
                       </span>
                     ) : null}
-                    {/* The folder and file names are isolated, so each reads in its
-                      own direction and an Arabic pair can't trade places. The gap is
-                      the folder's end margin: it ends in a plain slash and keeps the
-                      path's direction, while an isolated name's own margin follows
-                      that name's direction. */}
-                    <bdi className="text-foreground break-all">{location.fileName}</bdi>
+                    <span className="text-foreground ms-1 break-all">{location.fileName}</span>
                   </span>
                 </div>
               </div>

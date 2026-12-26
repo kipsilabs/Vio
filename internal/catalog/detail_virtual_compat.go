@@ -84,3 +84,64 @@ func (s *DetailService) versionSourceMismatchFor(file *models.MediaFile) *Versio
 	}
 	return s.versionSourceMismatch(file)
 }
+
+type VirtualCandidateScore struct {
+	ProviderOrder  *int
+	Score          int
+	MatchedFormats []string
+}
+
+var virtualScoreTimeout = 1500 * time.Millisecond
+
+const virtualScoreConcurrency = 8
+
+func (s *DetailService) attachVirtualCandidateScores(ctx context.Context, contentID string, versions []FileVersion, files []*models.MediaFile) {
+	if s.virtualScoreSource == nil || len(versions) == 0 {
+		return
+	}
+	applyVirtualCandidateScores(versions, s.scoreVirtualCandidates(ctx, contentID, files))
+}
+
+func applyVirtualCandidateScores(versions []FileVersion, scores map[int]VirtualCandidateScore) {
+	for i := range versions {
+		score, ok := scores[versions[i].FileID]
+		if !ok {
+			continue
+		}
+		if score.Score != 0 {
+			v := score.Score
+			versions[i].FormatScore = &v
+		}
+		versions[i].MatchedFormats = score.MatchedFormats
+		versions[i].providerOrder = score.ProviderOrder
+	}
+}
+
+func (s *DetailService) scoreVirtualCandidates(ctx context.Context, contentID string, files []*models.MediaFile) map[int]VirtualCandidateScore {
+	scoreCtx, cancel := context.WithTimeout(ctx, virtualScoreTimeout)
+	defer cancel()
+	s.virtualScoreSemOnce.Do(func() {
+		s.virtualScoreSem = make(chan struct{}, virtualScoreConcurrency)
+	})
+	select {
+	case s.virtualScoreSem <- struct{}{}:
+	case <-scoreCtx.Done():
+		return nil
+	}
+	done := make(chan map[int]VirtualCandidateScore, 1)
+	go func() {
+		defer func() { <-s.virtualScoreSem }()
+		defer func() {
+			if recover() != nil {
+				done <- nil
+			}
+		}()
+		done <- s.virtualScoreSource(scoreCtx, contentID, files)
+	}()
+	select {
+	case scores := <-done:
+		return scores
+	case <-scoreCtx.Done():
+		return nil
+	}
+}

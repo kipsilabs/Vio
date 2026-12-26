@@ -42,5 +42,3 @@ export function importProfile(
     }),
   );
 }
-
-export type ProfileExportCapability = components["schemas"]["ProfileExportCapability"];
