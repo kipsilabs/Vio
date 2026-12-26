@@ -72,6 +72,7 @@
 ./internal/scanner TestHDR10PlusBackfillRecordsFrameStatusDB
 ./internal/scanner TestHDR10PlusBackfillLeavesARowRewrittenDuringTheReadDB
 ./internal/scanner TestHDR10PlusBackfillStopsWhenStorageStallsDB
+./internal/scanner TestHDR10PlusBackfillSettlesFilesBesideAHungShareDB
 ./internal/scanner TestRescanKeepsHDR10PlusWhenTheFrameReadFailsDB
 ./internal/scanner TestHDR10PlusBackfillWaitsADayAfterANoFrameReadDB
 ./internal/scanner TestPlaybackProbeRepairPreservesConcurrentBackfillDB
@@ -2010,6 +2011,15 @@
 ./internal/metadata TestExplicitRereadStartsFreshCopyDB
 ./internal/worker TestHeartbeatWritesBuildRevisionDB
 
+
+
+# Four frequent tasks run only when these checks find work, so each check is
+# true for every row its task takes. TestMatchQueuesSkipIgnoredItemsDB covers the
+# match queues.
+./internal/autoscan TestHasDueWebhookDeliveriesDB
+./internal/downloads TestHasQueuedWorkDB
+./internal/metadata TestImageCacheHasDrainWorkDB
+./internal/scanner TestHasUnmatchedMixedDB
 # A scan writes a scan snapshot row only when it changed, deletes only the unseen
 # rows of its own scope (siblings, wildcard characters, "/" and an empty scope
 # included), and a scan that skips an equal row cannot lose it to a prune that
