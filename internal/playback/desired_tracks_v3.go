@@ -68,7 +68,7 @@ func (d DesiredAudioTrackV3) ResolveOn(file *models.MediaFile) int {
 		return 0
 	}
 	if file.ID == d.FileID && d.Index >= 0 && d.Index < len(file.AudioTracks) &&
-		file.AudioTracks[d.Index] == d.Track {
+		reflect.DeepEqual(file.AudioTracks[d.Index], d.Track) {
 		return d.Index
 	}
 	return MatchAudioTrack(file.AudioTracks, d.Track, d.Index)

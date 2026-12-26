@@ -53,25 +53,6 @@ const (
 	pluginSettingsFieldClearSecrets = "clear_secrets"
 )
 
-// userPluginSettings loads an installation's settings surface and the
-// account's stored values, sharing the installation checks of the session
-// and admin reads.
-func (h *PluginHandler) userPluginSettings(ctx context.Context, userID, installationID int) (PluginUserSettingsDetailView, *pluginv1.PluginManifest, error) {
-	installation, manifest, err := h.loadUserConfigInstallation(ctx, installationID)
-	if err != nil {
-		return PluginUserSettingsDetailView{}, nil, err
-	}
-	values, err := h.userConfig.Get(ctx, userID, installationID)
-	if err != nil {
-		slog.ErrorContext(ctx, "loading plugin user config", "component", "api", "installation_id", installationID, "error", err)
-		return PluginUserSettingsDetailView{}, nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load plugin settings")
-	}
-	return PluginUserSettingsDetailView{
-		Installation: toUserPluginSettingsSummary(installation, manifest),
-		Values:       values,
-	}, manifest, nil
-}
-
 // GetAdminUserPluginSettings is GetUserPluginSettings for an administrator
 // reading another account, showing only declared, non-secret values and
 // which secret settings are configured.

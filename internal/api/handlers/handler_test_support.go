@@ -23,7 +23,3 @@ func catalogTransferPool(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 	return pool
 }
-
-func attemptEndedByAdmin(record *playback.AttemptRecordV3) bool {
-	return record != nil && record.StoppedAt != nil
-}
