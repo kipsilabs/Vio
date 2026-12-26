@@ -894,6 +894,8 @@ func TestDefaultOrderListingNeedsTheProvidersSeasonsDB(t *testing.T) {
 // air reach the calendar before their files do. The file of an episode stored
 // that way queues the season too. Another provider's numbers, an outage and a
 // Reset to Provider queue nothing.
+//
+//nolint:funlen // One end-to-end refresh scenario covers queueing, outage, reset, file arrival, and settle.
 func TestEpisodeRefreshQueuesSeasonForNewEpisodesDB(t *testing.T) {
 	pool := chainBuiltinTestPool(t)
 	f := newIdentifyLockFixture(pool)
