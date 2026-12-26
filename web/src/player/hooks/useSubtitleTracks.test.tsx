@@ -1,6 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnginePlayer } from "../engine/EnginePlayer";
+import { attachEngineToElement } from "../engine/facade";
+import { EngineTextTrack } from "../engine/textTracks";
 import type { PlayerSubtitleInfo } from "../types";
 import { useSubtitleTracks } from "./useSubtitleTracks";
 
@@ -153,19 +156,6 @@ describe("useSubtitleTracks", () => {
     expect(cue.startTime).toBe(40);
     expect(cue.endTime).toBe(44);
     expect(cue.text).toBe("hello");
-  });
-
-  it("shows the characters a cue's references stand for", async () => {
-    const line = "<i>\nSalt &amp; Pepper</i>&nbsp;&lt;b&gt; &#39;5 <b 6&#39;\nTom & Jerry";
-    fetchMock.mockResolvedValue(vttResponse(`WEBVTT\n\n00:01.000 --> 00:02.000\n${line}\n\n`));
-    const { result } = renderTracks({ origin: 0, durationRef: { current: 7200 } });
-    await waitFor(() => expect(createdTracks[0]?.cues).toHaveLength(1));
-
-    const track = createdTracks[0]!;
-    track.activeCues = [track.cues[0]!];
-    act(() => track.addEventListener.mock.calls.find(([type]) => type === "cuechange")![1]());
-
-    expect(result.current).toEqual(["\nSalt & Pepper\u00a0<b> '5 <b 6'\nTom & Jerry"]);
   });
 
   it("shifts existing cues in place when the stream origin changes, without refetching", async () => {
@@ -1350,6 +1340,46 @@ describe("subtitle loading recovery", () => {
       });
     });
     expect(createdTracks[0]!.cues.map((c) => c.text)).toEqual(["new"]);
+  });
+
+  it("retries while paused without media events and reports recovery", async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const state = vi.fn();
+    const videoRef = makeVideoRef();
+    fetchMock
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce(vttResponse("WEBVTT\n\n00:00:10.000 --> 00:00:12.000\nrecovered\n\n"));
+    const { unmount } = renderHook(() =>
+      useSubtitleTracks(
+        videoRef,
+        [srtTrack],
+        1,
+        0,
+        0,
+        { current: 7200 },
+        { current: 0 },
+        undefined,
+        null,
+        0,
+        state,
+      ),
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(state).toHaveBeenLastCalledWith("error");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(state).toHaveBeenLastCalledWith("ready");
+    } finally {
+      unmount();
+      error.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

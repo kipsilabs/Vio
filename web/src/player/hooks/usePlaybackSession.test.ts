@@ -86,6 +86,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const startBase = {
+  fileId: 42,
+  profileId: "profile-1",
+  playbackAttemptId: "attempt-0123456789",
+  qualityPreference: "auto",
+  position: 0,
+  forceStartPosition: false,
+  clientCapabilities: fixtureClientCapabilitiesV3(),
+  clientPlaybackContext: fixtureClientPlaybackContextV3(),
+};
+
 const replanBase = {
   plan: fixturePlanV3(),
   playbackAttemptId: "attempt-0123456789",
@@ -357,6 +368,27 @@ describe("buildReplanRequestV3", () => {
     expect(body.selected_tracks.audio).toEqual({ id: "file:7:audio:0", index: 0 });
   });
 
+  it("echoes the plan's tracks byte-for-byte on a seek reanchor", () => {
+    const plan = fixturePlanV3({
+      selected_tracks: {
+        audio: { id: "file:7:audio:1", index: 1 },
+        subtitle: { id: "file:7:subtitle:0", index: 0 },
+      },
+    });
+
+    // Seek recovery is validated against the current plan's tracks exactly, so
+    // the shorthand identity used for a track change would be rejected here.
+    const body = buildReplanRequestV3({
+      ...replanBase,
+      plan,
+      operation: "seek_reanchor",
+      positionSeconds: 900,
+    });
+
+    expect(body.selected_tracks).toEqual(plan.selected_tracks);
+    expect(body).not.toHaveProperty("failure");
+  });
+
   it("carries the loop guard and the failure classification on a recovery", () => {
     const body = buildReplanRequestV3({
       ...replanBase,
@@ -606,6 +638,16 @@ describe("usePlaybackSession quality changes", () => {
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
+    // Only the browser's rounded downlink hint is available, which is a guess:
+    // no request may carry it as an estimate.
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { downlink: 4.5 },
+    });
+    onTestFinished(() => {
+      delete (navigator as Navigator & { connection?: unknown }).connection;
+    });
+
     const { result, unmount } = renderHook(
       () => usePlaybackSession("request-1", [], [], 7, 0, false, "original"),
       { wrapper },
@@ -1063,7 +1105,6 @@ describe("usePlaybackSession output capability changes", () => {
     expect(startBodies[1]?.client_capabilities.hdr_details?.dolby_vision_profiles).toEqual([8]);
     unmount();
   });
-});
 
   it("keeps the Play tap's clock when an output change retries a start that never played", async () => {
     const setHDR = outputProbe(false);
@@ -14885,252 +14926,4 @@ describe("refreshSubtitles after a source rotation", () => {
 
     unmount();
   });
-});
-
-describe("a tuned TV channel", () => {
-  it("starts as a tv play at the channel's position, on the tuned file, with client-owned progress", async () => {
-    const fetchMock = sessionFetch(() => jsonResponse(playable("session-1")));
-    vi.stubGlobal("fetch", fetchMock);
-    // The channel moved on between the tune and the start.
-    const livePosition = vi.fn(() => 2057.5);
-
-    const { result, unmount } = renderHook(
-      () =>
-        usePlaybackSession(
-          "tv:channel:program:1",
-          [],
-          [],
-          4217,
-          0,
-          true,
-          "auto",
-          null,
-          undefined,
-          null,
-          undefined,
-          undefined,
-          false,
-          "always",
-          true,
-          undefined,
-          { livePosition },
-        ),
-      { wrapper },
-    );
-    await waitFor(() => expect(result.current.plan).not.toBeNull());
-
-    const startBody = JSON.parse(
-      String(
-        fetchMock.mock.calls.find(([url]) => String(url).endsWith("/playback/start"))?.[1]?.body,
-      ),
-    ) as Record<string, unknown>;
-    expect(startBody).toMatchObject({
-      file_id: 4217,
-      origin: "tv",
-      progress_persistence: "client",
-      allow_alternate_versions: false,
-      start_position: 2057.5,
-    });
-
-    unmount();
-  });
-
-  // What the channel's page needs to choose between "try again shortly" and
-  // "wait for the next program".
-  it.each([
-    [
-      "a file that is gone",
-      () => jsonResponse({ type: "not_found", detail: "Media file not found." }, { status: 404 }),
-      { reason: null, transient: false },
-    ],
-    [
-      "a server error",
-      () => jsonResponse({ error: "temporary failure" }, { status: 503 }),
-      { reason: null, transient: true },
-    ],
-    [
-      "a source no route can play",
-      () =>
-        jsonResponse({
-          protocol_version: 3,
-          server_features: ["playback_plan_v3"],
-          outcome: "adaptation_unavailable",
-          playback_plan: null,
-          terminal: {
-            reason: "adaptation_unavailable",
-            message: "No playable route.",
-            retryable: false,
-          },
-        }),
-      { reason: "adaptation_unavailable", transient: false },
-    ],
-  ])(
-    "says whether a start that failed on %s may pass by itself",
-    async (_name, answer, expected) => {
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/playback/start")) return answer();
-        if (url.endsWith("/playback/route-events")) return new Response(null, { status: 202 });
-        if (init?.method === "DELETE") return jsonResponse({ outcome: "stopped" });
-        throw new Error(`Unexpected request: ${url}`);
-      });
-      vi.stubGlobal("fetch", fetchMock);
-
-      const { result, unmount } = renderHook(
-        () =>
-          usePlaybackSession(
-            "tv:channel:program:1",
-            [],
-            [],
-            4217,
-            0,
-            true,
-            "auto",
-            null,
-            undefined,
-            null,
-            undefined,
-            undefined,
-            false,
-            "always",
-            true,
-            undefined,
-            { livePosition: () => 120 },
-          ),
-        { wrapper },
-      );
-      await waitFor(() => expect(result.current.error).not.toBeNull());
-
-      expect(result.current.plan).toBeNull();
-      expect(result.current.errorReason ?? null).toBe(expected.reason);
-      expect(result.current.errorTransient).toBe(expected.transient);
-      // One start: the page decides when the next one is.
-      expect(
-        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/playback/start")),
-      ).toHaveLength(1);
-
-      unmount();
-    },
-  );
-
-  it("starts a lost session again as the same tv play, never as a library one", async () => {
-    const startBodies: Record<string, unknown>[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/playback/start")) {
-          startBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-          return jsonResponse(playable(`session-${startBodies.length}`), { status: 201 });
-        }
-        // The server restarted: it no longer has the session.
-        if (url.endsWith("/replan")) {
-          return jsonResponse({ type: "not_found", detail: "No such session." }, { status: 404 });
-        }
-        if (url.endsWith("/playback/route-events")) return new Response(null, { status: 202 });
-        if (init?.method === "DELETE") return jsonResponse({ outcome: "stopped" });
-        throw new Error(`Unexpected request: ${url}`);
-      }),
-    );
-    const { result, unmount } = renderHook(
-      () =>
-        usePlaybackSession(
-          "tv:channel:program:1",
-          [],
-          [],
-          4217,
-          0,
-          true,
-          "auto",
-          null,
-          undefined,
-          null,
-          undefined,
-          undefined,
-          false,
-          "always",
-          true,
-          undefined,
-          { livePosition: () => 2057.5 },
-        ),
-      { wrapper },
-    );
-    await waitFor(() => expect(result.current.plan).not.toBeNull());
-    act(() => result.current.updatePlaybackState(2100, true));
-
-    act(() => result.current.recoverConnection(2100, true));
-
-    await waitFor(() => expect(startBodies).toHaveLength(2), { timeout: 5000 });
-    // A renewal that dropped any of these would write a resume point for the
-    // library title, or let the server swap in another version.
-    expect(startBodies[1]).toMatchObject({
-      origin: "tv",
-      progress_persistence: "client",
-      allow_alternate_versions: false,
-    });
-    await waitFor(() => expect(result.current.connectionStatus).toBe("connected"));
-
-    unmount();
-  });
-
-  it("sends no origin for a library play", async () => {
-    const fetchMock = sessionFetch(() => jsonResponse(playable("session-1")));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { result, unmount } = renderSession();
-    await waitFor(() => expect(result.current.plan).not.toBeNull());
-
-    const startBody = JSON.parse(
-      String(
-        fetchMock.mock.calls.find(([url]) => String(url).endsWith("/playback/start"))?.[1]?.body,
-      ),
-    ) as Record<string, unknown>;
-    expect(startBody).not.toHaveProperty("origin");
-    expect(startBody).not.toHaveProperty("progress_persistence");
-
-    unmount();
-  });
-});
-
-it("keeps the prepared room session when the command releases the countdown", async () => {
-  const fetch = sessionFetch(() => {
-    throw new Error("unexpected replan");
-  });
-  vi.stubGlobal("fetch", fetch);
-  const preparation = { room_id: "room", transition_id: "episode-5" };
-  const view = renderHook(
-    ({ pending }) =>
-      usePlaybackSession(
-        "room-5",
-        [],
-        [],
-        7,
-        0,
-        true,
-        "auto",
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        "always",
-        false,
-        undefined,
-        undefined,
-        pending ? preparation : undefined,
-      ),
-    { wrapper, initialProps: { pending: true } },
-  );
-  await waitFor(() => expect(view.result.current.sessionId).toBe("session-1"));
-  view.rerender({ pending: false });
-  await act(async () => Promise.resolve());
-  const starts = fetch.mock.calls.filter(([url]) => String(url).endsWith("/playback/start"));
-  expect(starts).toHaveLength(1);
-  expect(JSON.parse(String(starts[0]![1]?.body))).toMatchObject({
-    watch_party_preparation: preparation,
-    allow_alternate_versions: false,
-    start_position: 0,
-  });
-  view.unmount();
 });

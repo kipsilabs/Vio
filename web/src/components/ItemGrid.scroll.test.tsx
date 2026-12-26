@@ -1,3 +1,4 @@
+import { createRef, useLayoutEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseItem } from "@/api/types";
@@ -6,9 +7,11 @@ import {
   enterHistoryEntry,
   isRestorePending,
   recordGridAnchor,
+  recordScroll,
   resetScrollRestoration,
+  savedGridIndex,
 } from "@/lib/scrollRestoration";
-import ItemGrid from "./ItemGrid";
+import ItemGrid, { type ItemGridHandle } from "./ItemGrid";
 
 // Keep the real window virtualizer: taller cards must be discovered only
 // when they enter its rendered range, rather than all being measured at mount.
@@ -177,6 +180,55 @@ describe("ItemGrid scroll anchoring", () => {
     expect(isRestorePending()).toBe(false);
   });
 
+  it.each([
+    // The viewport sits in the page content after the grid's 200 rows, which
+    // grow to the 340px pitch of the taller cards near the end.
+    { name: "keeps no row anchor below the grid", y: 200 * 340 + 500, expected: undefined },
+    { name: "anchors the row at the top of the viewport", y: 40 * 300 + 7, expected: 80 },
+  ])("$name", ({ y, expected }) => {
+    enterHistoryEntry("list", false);
+    render(<ItemGrid items={items} />);
+    // What the app's scroll manager records on every scroll.
+    const onScroll = () => recordScroll(window.scrollY);
+    window.addEventListener("scroll", onScroll);
+    act(() => scrollTo(y));
+    window.removeEventListener("scroll", onScroll);
+
+    expect(savedGridIndex("list")).toBe(expected);
+  });
+
+  it("stays at the top a new page scrolled to before the grid mounted", () => {
+    // The previous page was scrolled; the route's scroll-to-top runs in a
+    // layout effect after the grid has rendered but before it attaches.
+    act(() => scrollTo(355));
+    function ScrollToTop() {
+      useLayoutEffect(() => window.scrollTo(0, 0), []);
+      return null;
+    }
+
+    render(
+      <>
+        <ScrollToTop />
+        <ItemGrid items={items} />
+      </>,
+    );
+
+    expect(window.scrollY).toBe(0);
+  });
+
+  it("anchors a replacement entry while the grid stays put", () => {
+    // A same-URL link replaces the entry without a scroll or a remount.
+    enterHistoryEntry("list", false);
+    render(<ItemGrid items={items} />);
+    act(() => scrollTo(40 * 300 + 7));
+
+    act(() => {
+      enterHistoryEntry("replaced", false);
+    });
+
+    expect(savedGridIndex("replaced")).toBe(80);
+  });
+
   describe("restoring a row past the list's current extent", () => {
     // Row 150, 19px in; the list's total first covers rows 0-99.
     function returnToRow150() {
@@ -209,6 +261,60 @@ describe("ItemGrid scroll anchoring", () => {
 
       expect(awaitingGridRestore()).toBe(false);
       expect(window.scrollY).toBe(150 * 340 + 19);
+    });
+
+    it("lands once the row's page loads when the total is exact", () => {
+      returnToRow150();
+      const props = { pageSize: 100, onVisibleRangeChange: vi.fn(), totalItems: 400 };
+      const { rerender } = render(<ItemGrid {...props} pages={firstPage} />);
+
+      expect(awaitingGridRestore()).toBe(true);
+
+      rerender(<ItemGrid {...props} pages={new Map([...firstPage, [3, items.slice(300, 400)]])} />);
+
+      expect(awaitingGridRestore()).toBe(false);
+      expect(window.scrollY).toBe(150 * 340 + 19);
+    });
+
+    it("restores nothing against a previous query's pages", () => {
+      returnToRow150();
+      const props = {
+        pageSize: 100,
+        onVisibleRangeChange: vi.fn(),
+        totalItems: 400,
+        pages: new Map([...firstPage, [3, items.slice(300, 400)]]),
+      };
+      const { rerender } = render(<ItemGrid {...props} stale />);
+
+      expect(awaitingGridRestore()).toBe(true);
+
+      rerender(<ItemGrid {...props} />);
+
+      expect(awaitingGridRestore()).toBe(false);
+      expect(window.scrollY).toBe(150 * 340 + 19);
+    });
+
+    it.each([
+      {
+        name: "the row's page came back empty",
+        knownItems: 100,
+        pages: new Map([...firstPage, [3, []]]),
+      },
+      { name: "the exact total ends before it", knownItems: undefined, pages: firstPage },
+    ])("stops at the end once $name", ({ knownItems, pages }) => {
+      returnToRow150();
+      render(
+        <ItemGrid
+          pageSize={100}
+          onVisibleRangeChange={vi.fn()}
+          totalItems={200}
+          knownItems={knownItems}
+          pages={pages}
+        />,
+      );
+
+      expect(awaitingGridRestore()).toBe(false);
+      expect(window.scrollY).toBe(99 * 300);
     });
   });
 });

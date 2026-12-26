@@ -1,11 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { createElement, useEffect, type MutableRefObject, type ReactNode } from "react";
 import { PlayerConfigProvider, type PlayerConfig } from "@/player";
 import { useAudiobookPlayback, type AudiobookPlayback } from "./useAudiobookPlayback";
 import type { AudiobookFile } from "@/lib/audiobooks/types";
+import type { PlaybackRealtimeCommandEnvelope } from "@/player/realtime-protocol";
 import { resetCodecDetectionForTests } from "@/player/hooks/useCodecDetection";
 import { resetSessionMutations } from "@/player/session-mutations";
+import { forgetBandwidthEstimate } from "@/player/bandwidth-readings";
+
+const realtimeOptions = vi.hoisted(() => ({
+  current: null as null | {
+    sessionId: string | null;
+    onCommand: (command: PlaybackRealtimeCommandEnvelope) => Promise<void> | void;
+  },
+}));
 
 const reportBookProgress = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/queries/progress", () => ({
@@ -42,8 +51,22 @@ vi.mock("@/player/lifecycle-v2", () => ({
     });
   },
 }));
+const releasedMedia = vi.hoisted(() => vi.fn());
+vi.mock("@/player/bandwidth-probe", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/player/bandwidth-probe")>();
+  return {
+    ...actual,
+    mediaElementReleased: (element: HTMLMediaElement) => {
+      releasedMedia(element);
+      actual.mediaElementReleased(element);
+    },
+  };
+});
 vi.mock("@/player/hooks/usePlaybackRealtime", () => ({
-  usePlaybackRealtime: () => ({ connectionState: "connected" }),
+  usePlaybackRealtime: vi.fn((options) => {
+    realtimeOptions.current = options;
+    return { connectionState: "connected" };
+  }),
 }));
 
 const files: AudiobookFile[] = [
@@ -55,6 +78,21 @@ const files: AudiobookFile[] = [
       { index: 0, title: "One", source: "embedded", start_seconds: 0, end_seconds: 300 },
       { index: 1, title: "Two", source: "embedded", start_seconds: 300, end_seconds: 600 },
     ],
+  },
+];
+
+const multiFile: AudiobookFile[] = [
+  {
+    id: 1,
+    path: "a.mp3",
+    duration_seconds: 300,
+    chapters: [{ index: 0, title: "One", source: "embedded", start_seconds: 0, end_seconds: 300 }],
+  },
+  {
+    id: 2,
+    path: "b.mp3",
+    duration_seconds: 300,
+    chapters: [{ index: 0, title: "Two", source: "embedded", start_seconds: 0, end_seconds: 300 }],
   },
 ];
 
@@ -170,6 +208,19 @@ function stopReceipt() {
   return jsonResponse({ outcome: "stopped" });
 }
 
+function realtimeCommand(
+  name: PlaybackRealtimeCommandEnvelope["name"],
+  payload?: Record<string, unknown>,
+): PlaybackRealtimeCommandEnvelope {
+  return {
+    type: "command",
+    command_id: `cmd-${name}`,
+    session_id: realtimeOptions.current?.sessionId ?? "session-1",
+    name,
+    payload,
+  };
+}
+
 async function flushAsyncWork() {
   await act(async () => {
     await Promise.resolve();
@@ -205,6 +256,21 @@ function stubPlaybackFetch(
       return jsonResponse({});
     }),
   );
+}
+
+/**
+ * The sequencing suite's replies: a stop settles through `onStop`, progress is
+ * applied, and everything else is accepted.
+ */
+function sequencedRoute(onStop: () => Promise<void> | void = () => {}) {
+  return async (url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      await onStop();
+      return stopReceipt();
+    }
+    if (url.includes("/progress")) return jsonResponse({ outcome: "applied" });
+    return new Response(null, { status: 202 });
+  };
 }
 
 function startCalls() {
@@ -255,6 +321,7 @@ describe("useAudiobookPlayback", () => {
     stubPlaybackFetch((body, count) =>
       audioOnlyDecision(`session-${count}`, body.start_position ?? 0),
     );
+    realtimeOptions.current = null;
   });
 
   afterEach(() => {
@@ -322,19 +389,197 @@ describe("useAudiobookPlayback", () => {
     });
   });
 
-  it("starts from the part containing the initial absolute position", async () => {
-    const part = (id: number): AudiobookFile => ({
-      id,
-      path: `${id}.mp3`,
-      duration_seconds: 300,
-      chapters: [],
+  // H7: a removed element's media events never reach the document, where the
+  // speed test watches for media.
+  it("releases its element's media hold when the player goes away", async () => {
+    function Harness() {
+      const playback = useAudiobookPlayback({ contentId: "c", files, initialPositionSeconds: 0 });
+      return createElement("audio", { ref: playback.audioRef });
+    }
+    const { container, unmount } = render(createElement(Harness), { wrapper });
+    await flushAsyncWork();
+    const audio = container.querySelector("audio");
+    unmount();
+    expect(releasedMedia).toHaveBeenCalledWith(audio);
+  });
+
+  it("starts a playback session and builds a tokenized stream URL", async () => {
+    const { result } = renderAudiobookPlayback();
+
+    await flushAsyncWork();
+
+    expect(result.current.streamUrl).toBe("/api/v2/stream/session-1?token=token");
+
+    const startCall = startCalls()[0];
+    expect(startCall).toBeTruthy();
+    expect(JSON.parse(String(startCall?.[1]?.body))).toMatchObject({
+      protocol_version: 3,
+      file_id: 1,
+      profile_id: "profile-1",
+      // Zero is sent explicitly: the book-absolute position is already resolved
+      // to this part's local clock, so an omitted value would hand resume policy
+      // back to the server for a timeline it does not own.
+      start_position: 0,
+      progress_persistence: "client",
+      quality_preference: "original",
     });
-    const { result } = renderAudiobookPlayback({
-      files: [part(1), part(2)],
-      initialPositionSeconds: 450,
+  });
+
+  it("waits for the capability probe before starting playback", async () => {
+    let resolveProbe!: (value: MediaCapabilitiesDecodingInfo) => void;
+    const probeResult = new Promise<MediaCapabilitiesDecodingInfo>((resolve) => {
+      resolveProbe = resolve;
+    });
+    vi.stubGlobal("navigator", {
+      userAgent: "test-browser",
+      mediaCapabilities: { decodingInfo: vi.fn(() => probeResult) },
+    });
+
+    const { result } = renderAudiobookPlayback();
+    await act(async () => Promise.resolve());
+    expect(startCalls()).toHaveLength(0);
+
+    await act(async () => {
+      resolveProbe({
+        supported: false,
+        smooth: false,
+        powerEfficient: false,
+        keySystemAccess: null,
+      });
+      await probeResult;
     });
     await flushAsyncWork();
+    expect(result.current.streamUrl).toBe("/api/v2/stream/session-1?token=token");
+    expect(startCalls()).toHaveLength(1);
+  });
+
+  it("advertises the delivery classes the audio-only planner routes to", async () => {
+    renderAudiobookPlayback();
+
+    await flushAsyncWork();
+
+    const body = JSON.parse(String(startCalls()[0]?.[1]?.body)) as {
+      client_capabilities: { codecs_audio: string[]; containers: string[] };
+      client_playback_context: { deliveries: Record<string, unknown> };
+    };
+    expect(body.client_capabilities.codecs_audio).toEqual(
+      expect.arrayContaining(["mp3", "flac", "opus", "vorbis"]),
+    );
+    expect(body.client_capabilities.containers).toEqual(
+      expect.arrayContaining(["mp4", "mp3", "flac", "ogg"]),
+    );
+    expect(Object.keys(body.client_playback_context.deliveries).sort()).toEqual([
+      "hls",
+      "original_http",
+      "progressive",
+    ]);
+  });
+
+  it("replans a failed media-element route without starting a new attempt", async () => {
+    // A speed reading this device keeps: the start sends it, a replan never does.
+    onTestFinished(forgetBandwidthEstimate);
+    localStorage.setItem(
+      "silo-bandwidth-estimate",
+      JSON.stringify({
+        readings: [
+          { kbps: 48_000, measuredAt: Date.now(), maxAgeMs: 86_400_000, network: "unknown" },
+        ],
+        writtenAt: Date.now(),
+      }),
+    );
+    const observed: {
+      startBody?: Record<string, unknown>;
+      replanBody?: Record<string, unknown>;
+    } = {};
+    const replacement = audioOnlyDecision("session-1", 0);
+    replacement.playback_plan.plan_id = "plan:replacement";
+    replacement.playback_plan.plan_attempt_key = "v3:0000000000000002";
+    replacement.playback_plan.stream.url = "/stream/replacement";
+
+    stubPlaybackFetch(
+      (body) => {
+        observed.startBody = body as Record<string, unknown>;
+        return audioOnlyDecision("session-1", 0);
+      },
+      (url, init) => {
+        if (!url.endsWith("/playback/session-1/replan")) return undefined;
+        observed.replanBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse(replacement);
+      },
+    );
+
+    const { audio, onPlayback } = await renderAudioHarness();
+    expect(onPlayback.mock.lastCall?.[0].streamUrl).toContain("/stream/session-1");
+
+    Object.defineProperty(audio, "error", {
+      configurable: true,
+      value: { code: 3, message: "decoder rejected original container" },
+    });
+    fireEvent.error(audio);
+
+    await flushAsyncWork();
+    expect(onPlayback.mock.lastCall?.[0].streamUrl).toContain("/stream/replacement");
+    expect(observed.replanBody).toMatchObject({
+      operation: "failure_recovery",
+      playback_attempt_id: observed.startBody?.playback_attempt_id,
+      failed_plan_id: "plan:session-1",
+      plan_attempt_key: "v3:0000000000000001",
+      attempted_plan_keys: ["v3:0000000000000001"],
+      attempt_count: 1,
+      quality_preference: "original",
+      failure: {
+        classification: "decoder_error",
+        message: "decoder rejected original container",
+      },
+    });
+    expect(typeof observed.replanBody?.plan_attempt_id).toBe("string");
+    expect(startCalls()).toHaveLength(1);
+    expect(observed.startBody).toMatchObject({
+      bandwidth_estimate_kbps: 48_000,
+      bandwidth_estimate_source: "probe",
+    });
+    expect(observed.replanBody).not.toHaveProperty("bandwidth_estimate_kbps");
+  });
+
+  it("allows another recovery attempt after a transient recovery request failure", async () => {
+    let replanCount = 0;
+    stubPlaybackFetch(
+      () => audioOnlyDecision("session-1", 0),
+      (url) => {
+        if (!url.endsWith("/playback/session-1/replan")) return undefined;
+        replanCount += 1;
+        return jsonResponse({ message: "temporary failure" }, { status: 503 });
+      },
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { audio } = await renderAudioHarness();
+    Object.defineProperty(audio, "error", {
+      configurable: true,
+      value: { code: 3, message: "decoder rejected original container" },
+    });
+
+    fireEvent.error(audio);
+    await flushAsyncWork();
+    expect(replanCount).toBe(1);
+
+    fireEvent.error(audio);
+    await flushAsyncWork();
+    expect(replanCount).toBe(2);
+  });
+
+  it("starts from the part containing the initial absolute position", async () => {
+    const { result } = renderAudiobookPlayback({
+      files: multiFile,
+      initialPositionSeconds: 450,
+    });
+
+    await flushAsyncWork();
+
+    expect(result.current.streamUrl).toBe("/api/v2/stream/session-1?token=token");
     expect(result.current.currentTime).toBe(450);
+    expect(result.current.duration).toBe(600);
+
     expect(JSON.parse(String(startCalls()[0]?.[1]?.body))).toMatchObject({
       file_id: 2,
       start_position: 150,

@@ -4,6 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LoginSessionsPanel } from "./LoginSessionsPanel";
+import {
+  sessionEndReason,
+  markSessionEnded,
+  clearSignedOut,
+  wasSignedOut,
+} from "@/lib/externalSignIn";
 
 const listedSession = {
   id: "one",
@@ -19,20 +25,8 @@ const mocks = vi.hoisted(() => ({
   all: vi.fn(),
   clear: vi.fn(),
   sessions: [] as unknown[],
-  impersonating: false,
-  pending: false,
-  capability: "available" as string | undefined,
 }));
-vi.mock("@/hooks/useAuth", () => ({
-  useAuth: () => ({ clearLoginSession: mocks.clear, isImpersonating: mocks.impersonating }),
-}));
-vi.mock("@/hooks/queries/appKeySession", () => ({
-  useAppKeyCapability: () => ({
-    data: mocks.capability ? { state: mocks.capability } : undefined,
-  }),
-}));
-// The Silo app sentence asks the server whether app keys are on.
-vi.mock("@/components/appKeys/SignsBackInNote", () => ({ SignsBackInNote: () => null }));
+vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ clearLoginSession: mocks.clear }) }));
 vi.mock("@/hooks/queries/loginSessions", () => ({
   useLoginSessions: () => ({
     query: {
@@ -44,7 +38,7 @@ vi.mock("@/hooks/queries/loginSessions", () => ({
     },
     sessions: mocks.sessions,
     currentSession: null,
-    revoke: { isPending: mocks.pending, mutateAsync: mocks.revoke },
+    revoke: { isPending: false, mutateAsync: mocks.revoke },
     revokeAll: { isPending: false, mutateAsync: mocks.all },
   }),
 }));
@@ -53,9 +47,6 @@ beforeEach(() => {
   mocks.all.mockReset();
   mocks.clear.mockReset();
   mocks.sessions = [listedSession];
-  mocks.impersonating = false;
-  mocks.pending = false;
-  mocks.capability = "available";
   sessionStorage.clear();
 });
 afterEach(cleanup);
@@ -92,6 +83,7 @@ it("names the selected account before revoking every session", async () => {
   await user.click(screen.getByRole("button", { name: "Sign out everywhere" }));
   const dialog = screen.getByRole("alertdialog");
   expect(dialog).toHaveTextContent("Sign admin2 out everywhere?");
+  expect(dialog).toHaveTextContent("other accounts stay signed in");
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(mocks.all).not.toHaveBeenCalled();
 });

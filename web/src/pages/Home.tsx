@@ -11,6 +11,7 @@ import SectionRow from "@/components/SectionRow";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { HomeSectionItemsResponse, ResolvedSection, ResolvedSectionLayout } from "@/api/types";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { useHomeOnNowRows } from "@/hooks/useHomeOnNowRows";
 import { HERO_BANNER_SIZE } from "@/lib/design-system";
 import { sectionKeys } from "@/hooks/queries/keys";
 import {

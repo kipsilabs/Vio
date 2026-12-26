@@ -109,6 +109,7 @@ describe("useShowThenSave after an online failure", () => {
 
   // These may have saved; the effective-settings re-read decides what shows.
   it.each([
+    ["500", problem(500)],
     ["408", problem(408)],
     ["network", new TypeError("Failed to fetch")],
   ])("keeps the change after an ambiguous %s failure", async (_label, error) => {

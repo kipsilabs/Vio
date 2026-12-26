@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   decodePGSObject,
   mergePGSCompositions,
+  pgsCompositionAt,
   pgsCompositionIndexAt,
   pgsPaletteEntryToRGBA,
+  prunePGSTimeline,
   PGSStreamParser,
   type PGSComposition,
 } from "./pgs";
@@ -188,6 +190,16 @@ describe("PGSStreamParser", () => {
       ]),
     );
     expect(compositions).toEqual([]);
+  });
+
+  it("keeps at most 20,000 screens from one window", () => {
+    const parser = new PGSStreamParser();
+    const clears: number[] = [];
+    for (let n = 0; n < 20_001; n++) clears.push(...pcs(n / 100, { state: 0 }), ...end(n / 100));
+    expect(parser.push(new Uint8Array(clears))).toHaveLength(20_000);
+    // The next window starts its own count.
+    parser.resetBuffer();
+    expect(parser.push(new Uint8Array([...pcs(300, { state: 0 }), ...end(300)]))).toHaveLength(1);
   });
 
   it("drops objects past 16 MiB of object data in one epoch", () => {
@@ -531,6 +543,26 @@ describe("PGS timeline helpers", () => {
     expect(pgsCompositionIndexAt(timeline, 1)).toBe(0);
     expect(pgsCompositionIndexAt(timeline, 4.9)).toBe(1);
     expect(pgsCompositionIndexAt(timeline, 9)).toBe(2);
+  });
+
+  it("keeps the copy an earlier window resolved when a window repeats a screen", () => {
+    const earlier = at(1);
+    const merged = mergePGSCompositions([earlier], [at(1, 2), at(3)]);
+    expect(merged[0]).toBe(earlier);
+    expect(merged.map((c) => c.start)).toEqual([1, 3]);
+  });
+
+  it("shows nothing past the loaded part of the timeline", () => {
+    const timeline = [at(1), at(5)];
+    expect(pgsCompositionAt(timeline, 9, 10)).toBe(timeline[1]);
+    expect(pgsCompositionAt(timeline, 12, 10)).toBeNull();
+    expect(pgsCompositionAt(timeline, 0.5, 10)).toBeNull();
+  });
+
+  it("prunes screens behind a point but keeps the one showing there", () => {
+    const timeline = [at(1), at(2, 0), at(5), at(9)];
+    expect(prunePGSTimeline(timeline, 6).map((c) => c.start)).toEqual([5, 9]);
+    expect(prunePGSTimeline(timeline, 0.5)).toBe(timeline);
   });
 
   it("merges overlapping windows without letting an unresolved copy erase a screen", () => {

@@ -129,7 +129,7 @@ export function createSegmentFenceLedger(): SegmentFenceLedger {
 /** A loader error names the fence either directly or on its network details. */
 function isRefusedFragmentResponse(
   error: { code?: number } | null | undefined,
-  networkDetails: unknown,
+  networkDetails,
 ): boolean {
   if (error?.code === STALE_GENERATION_STATUS) return true;
   const status = (networkDetails as { status?: unknown } | null | undefined)?.status;
@@ -227,7 +227,7 @@ export function createFencedFragmentLoader(
           response: LoaderResponse,
           stats: LoaderStats,
           loadedContext: LoaderContext,
-          networkDetails: unknown,
+          networkDetails,
         ) => {
           this.release(active);
           this.currentContext = null;
@@ -241,7 +241,7 @@ export function createFencedFragmentLoader(
         onError: (
           error: { code: number; text: string },
           errorContext: LoaderContext,
-          networkDetails: unknown,
+          networkDetails,
           stats: LoaderStats,
         ) => {
           // Release this load before refusing the URL: the fence aborts every
@@ -251,7 +251,7 @@ export function createFencedFragmentLoader(
           this.currentContext = null;
           callbacks.onError(error, errorContext as FragmentLoaderContext, networkDetails, stats);
         },
-        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails: unknown) => {
+        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails) => {
           this.release(active);
           this.currentContext = null;
           callbacks.onTimeout(stats, timeoutContext as FragmentLoaderContext, networkDetails);
@@ -261,7 +261,7 @@ export function createFencedFragmentLoader(
               onAbort: (
                 stats: LoaderStats,
                 abortContext: LoaderContext,
-                networkDetails: unknown,
+                networkDetails,
               ) => {
                 this.release(active);
                 this.currentContext = null;
@@ -275,7 +275,7 @@ export function createFencedFragmentLoader(
                 stats: LoaderStats,
                 progressContext: LoaderContext,
                 data: string | ArrayBuffer,
-                networkDetails: unknown,
+                networkDetails,
               ) => {
                 callbacks.onProgress?.(
                   stats,

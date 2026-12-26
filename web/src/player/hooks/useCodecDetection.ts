@@ -231,7 +231,18 @@ export async function probeHDR10PlaybackSupport(): Promise<boolean> {
   }
 }
 
-let initialHDR10Probe: Promise<boolean> | null = null;
+// A window can move between prewarming in the shell and opening the player.
+// Track both planes, including the case where only one of them changes.
+function currentOutput(): string {
+  if (typeof matchMedia === "undefined") return "";
+  return [
+    matchMedia("(dynamic-range: high)").matches,
+    matchMedia("(video-dynamic-range: high)").matches,
+  ].join("/");
+}
+let hdr10Output: string | undefined;
+let initialHDR10Probe: Promise<number> | null = null;
+let initialHDR10Answer: number | null = null;
 let maxDecodeResolutionProbe: Promise<string> | null = null;
 let maxDecodeResolutionAnswer: string | null = null;
 
@@ -285,7 +296,7 @@ function maxDecodeResolutionWithDeadline(): Promise<string> {
  * app. The shell calls this before playback is requested so opening a video
  * does not have to wait several seconds for the browser's first decoder probe.
  */
-export function prewarmCodecDetection(): Promise<boolean> {
+export function prewarmCodecDetection(): Promise<number> {
   void startMaxDecodeResolutionProbe();
   return initialHDR10Probe && hdr10Output === currentOutput()
     ? initialHDR10Probe

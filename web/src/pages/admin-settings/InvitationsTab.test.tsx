@@ -1,12 +1,21 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import InvitationsTab from "./InvitationsTab";
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   resend: vi.fn(),
+  revoke: vi.fn(),
   reset: vi.fn(),
+  restart: vi.fn(),
+  next: vi.fn(),
+  profile: true,
+  emailDelivery: true,
+  listError: false,
+  rows: true,
+  linkRow: false,
+  publicURL: "https://media.example.test" as string | undefined,
 }));
 // The claim link box renders its URL folder by folder, so match its whole text.
 function claimLinkText(url: string) {
@@ -16,6 +25,16 @@ function claimLinkText(url: string) {
 function claimLink(url: string) {
   return screen.getByText(claimLinkText(url));
 }
+const linkRow = {
+  id: "8",
+  email: "",
+  delivery: "link",
+  note: "For Sam",
+  role: "user",
+  status: "pending",
+  created_at: "2026-01-02T00:00:00Z",
+  expires_at: "2099-01-01T00:00:00Z",
+};
 const row = {
   id: "7",
   email: "invitee@example.invalid",
@@ -31,25 +50,25 @@ vi.mock("@/hooks/queries/admin/invitations", () => ({
   useInvitationCapabilities: () => ({
     data: {
       state: "available",
-      default_profile: true,
-      email_delivery: true,
+      default_profile: mocks.profile,
+      email_delivery: mocks.emailDelivery,
     },
   }),
   useAdminInvitations: () => ({
-    data: { pages: [{ items: [row] }] },
-    isError: false,
-    error: null,
-    restart: vi.fn(),
+    data: { pages: [{ items: mocks.rows ? (mocks.linkRow ? [linkRow, row] : [row]) : [] }] },
+    isError: mocks.listError,
+    error: new Error("Cursor expired"),
+    restart: mocks.restart,
     hasNextPage: true,
-    fetchNextPage: vi.fn(),
+    fetchNextPage: mocks.next,
   }),
   useCreateInvitation: () => ({ mutateAsync: mocks.create, reset: mocks.reset }),
   useResendInvitation: () => ({ mutateAsync: mocks.resend, reset: mocks.reset }),
-  useRevokeInvitation: () => ({ mutateAsync: vi.fn(), reset: mocks.reset }),
+  useRevokeInvitation: () => ({ mutateAsync: mocks.revoke, reset: mocks.reset }),
 }));
 vi.mock("@/hooks/queries/admin/settings", () => ({
   useAdminServerSettings: () => ({
-    data: { "server.public_url": "https://media.example.test" },
+    data: mocks.publicURL === undefined ? undefined : { "server.public_url": mocks.publicURL },
   }),
 }));
 vi.mock("@/hooks/queries/admin/accessGroups", () => ({ useAccessGroups: () => ({ data: [] }) }));
@@ -66,6 +85,13 @@ beforeEach(() => {
     },
   );
   vi.clearAllMocks();
+  mocks.profile = true;
+  mocks.emailDelivery = true;
+  mocks.listError = false;
+  mocks.rows = true;
+  mocks.linkRow = false;
+  mocks.publicURL = "https://media.example.test";
+  mocks.restart.mockResolvedValue(undefined);
   localStorage.clear();
   sessionStorage.clear();
   setAccessToken("account");

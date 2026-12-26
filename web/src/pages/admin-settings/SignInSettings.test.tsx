@@ -7,31 +7,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import type { AdminUser, PluginInstallation } from "@/api/types";
-import { v2 } from "@/api/v2/request";
+import { v2, V2ProblemError } from "@/api/v2/request";
+import { breakGlassRequiredText } from "@/lib/externalSignInAdmin";
 
 import SignInSettings from "./SignInSettings";
 
 const state = vi.hoisted(() => ({
+  keys: [] as string[],
   values: {} as Record<string, string>,
   dirty: new Set<string>(),
   setValue: vi.fn(),
   save: vi.fn(),
+  discard: vi.fn(),
+  installations: undefined as unknown,
+  installationsLoading: false,
+  installationsError: false,
+  users: undefined as unknown,
+  copy: vi.fn(),
 }));
 
 vi.mock("@/hooks/useSettingsForm", () => ({
-  useSettingsForm: () => {
+  useSettingsForm: (options: { keys: string[] }) => {
+    state.keys = options.keys;
     return {
       isLoading: false,
-      loadError: false,
-      loaded: true,
-      retryLoad: vi.fn(),
       getValue: (key: string) => state.values[key] ?? "",
       getPersistedValue: (key: string) => state.values[key] ?? "",
       setValue: state.setValue,
       isDirty: (key: string) => state.dirty.has(key),
       dirtyCount: state.dirty.size,
       save: state.save,
-      discard: vi.fn(),
+      discard: state.discard,
       isSaving: false,
       envVar: () => undefined,
     };
@@ -39,14 +45,15 @@ vi.mock("@/hooks/useSettingsForm", () => ({
 }));
 vi.mock("@/hooks/queries/admin/plugins", () => ({
   useAdminPluginInstallations: () => ({
-    data: [oidcInstallation()],
-    isLoading: false,
-    isError: false,
+    data: state.installations,
+    isLoading: state.installationsLoading,
+    isError: state.installationsError,
   }),
 }));
 vi.mock("@/hooks/queries/admin/users", () => ({
-  useAdminUsers: () => ({ data: [ROOT] }),
+  useAdminUsers: () => ({ data: state.users }),
 }));
+vi.mock("@/lib/clipboard", () => ({ copyTextToClipboard: state.copy }));
 vi.mock("@/api/v2/request", async (original) => ({
   ...(await original<typeof import("@/api/v2/request")>()),
   v2: vi.fn(),
@@ -54,7 +61,7 @@ vi.mock("@/api/v2/request", async (original) => ({
 
 const STAMP = "2026-09-01T00:00:00.000Z";
 
-function oidcInstallation(): PluginInstallation {
+function oidcInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
   return {
     id: 5,
     plugin_id: "silo.auth.oidc",
@@ -116,17 +123,51 @@ function oidcInstallation(): PluginInstallation {
     update_policy: "manual",
     source_kind: "silo",
     updates_paused: false,
+    ...overrides,
   } as unknown as PluginInstallation;
 }
 
-const ROOT = {
-  id: 1,
-  username: "root",
-  role: "admin",
-  enabled: true,
-  password_login: true,
-  break_glass: true,
-} as AdminUser;
+function ldapInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return {
+    ...oidcInstallation(),
+    id: 6,
+    plugin_id: "silo.auth.ldap",
+    capabilities: [
+      {
+        type: "auth_provider.v1",
+        id: "ldap",
+        display_name: "LDAP",
+        metadata: { connection_test: true },
+        sign_in_mode: "credentials",
+      },
+    ],
+    presentation: { display_name: "LDAP Sign-in" },
+    global_config_schema: [
+      {
+        key: "directory",
+        title: "Directory",
+        json_schema: "{}",
+        required: false,
+        admin_form: { fields: [{ key: "url", label: "Directory URL", control: "TEXT" }] },
+      },
+    ],
+    global_configs: [],
+    auth_bindings: [
+      {
+        capability_id: "ldap",
+        enabled: false,
+        display_order: 1,
+        auto_provision: false,
+        default_login: false,
+        callback_url: "",
+        post_logout_redirect_url: "",
+        created_at: STAMP,
+        updated_at: STAMP,
+      },
+    ],
+    ...overrides,
+  } as unknown as PluginInstallation;
+}
 
 function admin(overrides: Partial<AdminUser>): AdminUser {
   return {
@@ -148,6 +189,15 @@ let testResult: unknown;
 // The server's restart registry, served to the page's useRestartKeys.
 let restartKeys: { keys: string[]; prefixes: string[] };
 const calls: Array<{ op: string; options?: { body?: unknown; path?: unknown } }> = [];
+
+function problem(type: string, status: number, detail = `raw ${type}`) {
+  return new V2ProblemError("op", {
+    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+    title: type,
+    status,
+    detail,
+  } as never);
+}
 
 beforeEach(() => {
   setAccessToken("account");
@@ -198,19 +248,11 @@ beforeEach(() => {
   calls.length = 0;
   vi.mocked(v2).mockImplementation(((op: string, options?: { body?: unknown }) => {
     calls.push({ op, options });
+    if (failures[op]) return Promise.reject(failures[op]);
+    if (held[op]) return held[op];
     switch (op) {
       case "GET /api/v2/auth/external-sign-in/capabilities":
-        return Promise.resolve({
-          available: true,
-          identities: true,
-          admin_identities: true,
-          break_glass: true,
-          connection_test: true,
-          live_provider_changes: true,
-          provider_recheck: true,
-          revision: "r1",
-          state: "available",
-        });
+        return Promise.resolve(capabilities);
       case "GET /api/v2/admin/settings/restart-keys":
         return Promise.resolve(restartKeys);
       case "GET /api/v2/auth/providers":
@@ -223,6 +265,8 @@ beforeEach(() => {
       case "PUT /api/v2/admin/plugins/installations/{id}/auth-binding":
       case "PUT /api/v2/admin/plugins/installations/{id}/config":
         return Promise.resolve(undefined);
+      case "POST /api/v2/admin/plugins/installations/{id}/auth-binding/test":
+        return Promise.resolve(testResult);
     }
     return Promise.reject(new Error(`unexpected ${op}`));
   }) as never);
@@ -499,6 +543,227 @@ describe("SignInSettings guided setup", () => {
 });
 
 describe("SignInSettings saving provider changes", () => {
+  it("stages account creation on first sign-in until the page is saved", async () => {
+    const user = userEvent.setup();
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    const toggle = within(oidc).getByRole("switch", { name: "Create accounts on first sign-in" });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    expect(opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")).toHaveLength(0);
+    expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/auth-binding")[0]?.options?.body,
+      ).toMatchObject({ enabled: true, auto_provision: false }),
+    );
+    // Only the provider changed, so the server settings are not saved.
+    expect(state.save).not.toHaveBeenCalled();
+  });
+
+  it("shows an enabled OAuth binding waiting for its callback URL as pending", () => {
+    const installation = oidcInstallation();
+    installation.auth_bindings[0]!.callback_pending = true;
+    installation.auth_bindings[0]!.callback_url = "";
+    state.installations = [installation];
+
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    expect(within(oidc).getByTestId("sign-in-provider-state")).toHaveTextContent("Pending");
+    expect(
+      within(oidc).queryByDisplayValue("https://silo.example.test/api/v2/auth/oauth/5/callback"),
+    ).toBeNull();
+  });
+
+  it("preserves a managed provider binding and managed config while saving another field", async () => {
+    const user = userEvent.setup();
+    const installation = oidcInstallation();
+    installation.capabilities[0]!.env_managed = ["enabled"];
+    installation.env_managed = {
+      config_fields: { connection: ["issuer_url", "client_secret"] },
+      binding_fields: { oidc: ["enabled"] },
+    };
+    state.installations = [installation];
+
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    expect(within(oidc).getByRole("button", { name: "Turn off" })).toBeDisabled();
+    expect(within(oidc).getByLabelText("Issuer URL")).toBeDisabled();
+    const secret = within(oidc).getByLabelText("Client secret");
+    expect(secret).toBeDisabled();
+    expect(secret).toHaveValue("");
+
+    const providerLogout = within(oidc).getByRole("switch", { name: "Sign out at the provider" });
+    await user.click(providerLogout);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/config")[0]?.options?.body,
+      ).toEqual({
+        key: "connection",
+        value: { provider_logout: true },
+        clear_secrets: [],
+      }),
+    );
+  });
+
+  it("drops superseded edits and secret clears when the deployment takes and releases fields", async () => {
+    const user = userEvent.setup();
+    const installation = oidcInstallation();
+    state.installations = [installation];
+    const view = mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.type(within(oidc).getByLabelText("Issuer URL"), "/obsolete");
+    await user.click(within(oidc).getByRole("button", { name: "Clear" }));
+    await user.click(within(oidc).getByRole("switch", { name: "Sign out at the provider" }));
+
+    const update = structuredClone(installation);
+    update.global_configs[0]!.value = {
+      ...update.global_configs[0]!.value,
+      issuer_url: "https://new.example.test",
+    };
+    state.installations = [
+      {
+        ...update,
+        env_managed: {
+          binding_fields: {},
+          config_fields: { connection: ["issuer_url", "client_secret"] },
+        },
+      },
+    ];
+    view.rerender(<SignInSettings />);
+    state.installations = [update];
+    view.rerender(<SignInSettings />);
+    expect(within(oidc).getByLabelText("Issuer URL")).toHaveValue("https://new.example.test");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/config")[0]?.options?.body,
+      ).toMatchObject({
+        value: { issuer_url: "https://new.example.test", provider_logout: true },
+        clear_secrets: [],
+      }),
+    );
+  });
+
+  it("saves fields made visible by a deployment update during an edit", async () => {
+    const user = userEvent.setup();
+    const installation = oidcInstallation();
+    installation.global_config_schema[0]!.admin_form!.fields[0]!.show_when = [
+      { field: "provider_logout", equals: ["true"] },
+    ];
+    installation.env_managed = {
+      binding_fields: {},
+      config_fields: { connection: ["provider_logout"] },
+    };
+    state.installations = [installation];
+    const view = mount();
+    const oidc = providerPanel("OpenID Connect");
+    expect(within(oidc).queryByLabelText("Issuer URL")).toBeNull();
+    await user.type(within(oidc).getByLabelText("Client secret"), "new-secret");
+
+    const updated = structuredClone(installation);
+    updated.global_configs[0]!.value = {
+      ...updated.global_configs[0]!.value,
+      provider_logout: true,
+    };
+    state.installations = [updated];
+    view.rerender(<SignInSettings />);
+    const issuer = within(oidc).getByLabelText("Issuer URL");
+    await user.clear(issuer);
+    await user.type(issuer, "https://updated.example.test");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        opCalls("PUT /api/v2/admin/plugins/installations/{id}/config")[0]?.options?.body,
+      ).toMatchObject({
+        value: { issuer_url: "https://updated.example.test", client_secret: "new-secret" },
+      }),
+    );
+  });
+
+  it("saves edited configuration from the save bar, then the server settings", async () => {
+    const user = userEvent.setup();
+    state.dirty = new Set(["auth.email_auto_match"]);
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    const issuer = within(oidc).getByLabelText("Issuer URL");
+    await user.clear(issuer);
+    await user.type(issuer, "https://id.example.test/new");
+    expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(state.save).toHaveBeenCalledTimes(1));
+    const saves = opCalls("PUT /api/v2/admin/plugins/installations/{id}/config");
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.options?.body).toMatchObject({
+      key: "connection",
+      value: expect.objectContaining({ issuer_url: "https://id.example.test/new" }),
+      clear_secrets: [],
+    });
+  });
+
+  it("stops at a provider save that fails and says which provider", async () => {
+    const user = userEvent.setup();
+    state.dirty = new Set(["auth.email_auto_match"]);
+    failures["PUT /api/v2/admin/plugins/installations/{id}/config"] = problem(
+      "validation_failed",
+      422,
+      "issuer_url must use https",
+    );
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.type(within(oidc).getByLabelText("Issuer URL"), "x");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "OpenID Connect Sign-in: issuer_url must use https",
+    );
+    expect(state.save).not.toHaveBeenCalled();
+    expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+  });
+
+  it("keeps an edit made while its entry was saving", async () => {
+    const user = userEvent.setup();
+    let finish: (value?: unknown) => void = () => {};
+    held["PUT /api/v2/admin/plugins/installations/{id}/config"] = new Promise((resolve) => {
+      finish = resolve;
+    });
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    const issuer = within(oidc).getByLabelText("Issuer URL");
+    await user.type(issuer, "/a");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(opCalls("PUT /api/v2/admin/plugins/installations/{id}/config")).toHaveLength(1),
+    );
+    expect(within(oidc).getByRole("button", { name: "Turn off" })).toBeDisabled();
+    await user.type(issuer, "b");
+    finish();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(within(oidc).getByRole("button", { name: "Turn off" })).toBeEnabled();
+    expect(issuer).toHaveValue("https://id.example.test/realms/silo/ab");
+    expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
+  });
+
+  it("holds the save while a provider is being turned off", async () => {
+    const user = userEvent.setup();
+    let finish: (value?: unknown) => void = () => {};
+    held["PUT /api/v2/admin/plugins/installations/{id}/auth-binding"] = new Promise((resolve) => {
+      finish = resolve;
+    });
+    mount();
+    const oidc = providerPanel("OpenID Connect");
+    await user.click(
+      within(oidc).getByRole("switch", { name: "Create accounts on first sign-in" }),
+    );
+    await user.click(within(oidc).getByRole("button", { name: "Turn off" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
+    finish();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  });
+
   it("clears a saved secret only when asked", async () => {
     const user = userEvent.setup();
     mount();

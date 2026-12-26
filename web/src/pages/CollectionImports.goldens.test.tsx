@@ -15,6 +15,7 @@ import {
   adminSyncedCollection,
   personalSyncedCollection,
 } from "@/test/fixtures/collectionAnswers";
+import { artworkTile, chooseArtwork } from "@/test/collectionArtwork";
 import { goldens } from "@/test/fixtures/collectionBodies";
 import { installV2Recorder, v2Recorder } from "@/test/v2Recorder";
 import { prepareEditorPage, saveBar, showEditorPage } from "./collectionEditorPage.test-support";
@@ -44,7 +45,50 @@ installV2Recorder();
 beforeEach(() => {
   prepareEditorPage();
   v2Recorder.answer("GET /api/v2/admin/collections", adminCollectionList(adminCollection));
+  v2Recorder.answer("GET /api/v2/admin/collections/templates", templateCatalog);
+  v2Recorder.answer("GET /api/v2/collections/templates", templateCatalog);
+  v2Recorder.answer("GET /api/v2/admin/collections/template-bundles", { bundles: [] });
 });
+
+const templateCatalog = {
+  categories: [
+    {
+      category: "trending",
+      label: "Trending",
+      templates: [
+        {
+          id: "tmdb_trending_movies_week",
+          title: "Trending Movies This Week",
+          description: "Top trending movies on TMDB.",
+          icon: "🎬",
+          category: "trending",
+          source: "tmdb",
+          media_kind: "movie",
+          default_limit: 50,
+          default_sync_schedule: "0 4 * * *",
+          poster_path: "https://images.example/templates/trending-movies.jpg",
+          tmdb: { preset: "trending", media_type: "movie", time_window: "week" },
+        },
+      ],
+    },
+    {
+      category: "custom",
+      label: "Custom",
+      templates: [
+        {
+          id: "mdblist_custom",
+          title: "Custom MDBList",
+          description: "Any public MDBList list.",
+          icon: "📋",
+          category: "custom",
+          source: "mdblist",
+          media_kind: "mixed",
+          mdblist: { url: "" },
+        },
+      ],
+    },
+  ],
+};
 
 async function type(label: string, value: string) {
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });

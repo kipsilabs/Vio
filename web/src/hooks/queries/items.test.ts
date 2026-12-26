@@ -5,8 +5,16 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { itemKeys } from "./keys";
 
 const mocks = vi.hoisted(() => ({
+  api: vi.fn(),
+  v2: vi.fn(),
   cancelItemDetailQueries: vi.fn(),
+  dropInactiveWatchDetail: vi.fn(),
+  invalidateMediaSurfaceQueries: vi.fn(),
+  scheduleMediaSurfaceInvalidation: vi.fn(),
   toastError: vi.fn(),
+  toastLoading: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
   updateCatalogItemDetail: vi.fn(),
   useMutation: vi.fn(),
   useQueryClient: vi.fn(),
@@ -23,16 +31,52 @@ vi.mock("@tanstack/react-query", async () => {
   };
 });
 
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/client")>()),
+  api: mocks.api,
+}));
+
+vi.mock("@/api/v2/request", async () => {
+  const actual = await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request");
+  return { ...actual, v2: (...args: unknown[]) => mocks.v2(...args) };
+});
+
+vi.mock("@/components/realtimeEventsContext", () => ({
+  useRealtimeEventsActions: () => ({ awaitAdminJob: vi.fn() }),
+}));
+
+vi.mock("@/pages/ItemDetail/watchedState", async () => {
+  const actual = await vi.importActual<typeof import("@/pages/ItemDetail/watchedState")>(
+    "@/pages/ItemDetail/watchedState",
+  );
+
+  return {
+    ...actual,
+    getCachedWatchedInvalidationKeys: vi.fn(() => []),
+  };
+});
+
 vi.mock("./mediaSurfaceRefresh", () => ({
   cancelItemDetailQueries: (...args: unknown[]) => mocks.cancelItemDetailQueries(...args),
-  dropInactiveWatchDetail: vi.fn(),
-  invalidateMediaSurfaceQueries: vi.fn(),
-  scheduleMediaSurfaceInvalidation: vi.fn(),
+  dropInactiveWatchDetail: (...args: unknown[]) => mocks.dropInactiveWatchDetail(...args),
+  invalidateMediaSurfaceQueries: (...args: unknown[]) =>
+    mocks.invalidateMediaSurfaceQueries(...args),
+  scheduleMediaSurfaceInvalidation: (...args: unknown[]) =>
+    mocks.scheduleMediaSurfaceInvalidation(...args),
   updateCatalogItemDetail: (...args: unknown[]) => mocks.updateCatalogItemDetail(...args),
 }));
 
+vi.mock("@/pages/homeSurfaceRefresh", () => ({
+  bumpHomeRefreshSignal: vi.fn(),
+}));
+
 vi.mock("sonner", () => ({
-  toast: { error: (...args: unknown[]) => mocks.toastError(...args) },
+  toast: {
+    error: (...args: unknown[]) => mocks.toastError(...args),
+    loading: (...args: unknown[]) => mocks.toastLoading(...args),
+    success: (...args: unknown[]) => mocks.toastSuccess(...args),
+    warning: (...args: unknown[]) => mocks.toastWarning(...args),
+  },
 }));
 
 import { V2ProblemError } from "@/api/v2/request";
@@ -47,15 +91,61 @@ import {
 } from "./items";
 
 type WatchedMutationOptions = {
+  mutationFn: (nextPlayed: boolean) => Promise<unknown>;
   onMutate?: (nextPlayed: boolean) => Promise<unknown>;
   onError?: (error: unknown, nextPlayed: boolean, context?: unknown) => void;
+  onSuccess?: (data: unknown, nextPlayed: boolean) => void;
+  onSettled?: (data?: unknown, error?: unknown) => Promise<unknown>;
 };
+
+type RefreshMetadataVariables = {
+  item: { content_id: string; type: string };
+  mode: "quick" | "complete";
+  onReplaced?: (contentID: string) => void;
+};
+
+type RefreshMetadataContext = { toastID: string | number; startURL: string };
+
+type RefreshMetadataMutationOptions = {
+  onMutate?: (variables: RefreshMetadataVariables) => RefreshMetadataContext;
+  onSuccess?: (
+    data: { job: { result_payload?: Record<string, unknown> } },
+    variables: RefreshMetadataVariables,
+    context?: RefreshMetadataContext,
+  ) => Promise<void>;
+  onError?: (
+    err: unknown,
+    variables: RefreshMetadataVariables,
+    context?: RefreshMetadataContext,
+  ) => void;
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+});
 
 describe("item query helpers", () => {
   beforeEach(() => {
+    mocks.api.mockReset();
+    mocks.api.mockResolvedValue({});
+    mocks.v2.mockReset();
+    mocks.v2.mockResolvedValue({
+      content_id: "ebook 1/isbn:978",
+      type: "ebook",
+      title: "Book",
+      versions: [],
+      subtitles: [],
+    });
     mocks.cancelItemDetailQueries.mockReset();
     mocks.cancelItemDetailQueries.mockResolvedValue(undefined);
+    mocks.invalidateMediaSurfaceQueries.mockReset();
+    mocks.scheduleMediaSurfaceInvalidation.mockReset();
     mocks.toastError.mockReset();
+    mocks.toastLoading.mockReset();
+    mocks.toastLoading.mockReturnValue("refresh-toast");
+    mocks.toastSuccess.mockReset();
+    mocks.toastWarning.mockReset();
     mocks.updateCatalogItemDetail.mockReset();
     mocks.useMutation.mockReset();
     mocks.useMutation.mockImplementation((options: unknown) => ({
@@ -263,6 +353,49 @@ describe("item query helpers", () => {
     expect(
       revert({ user_data: { played: true }, user_state: { played: true, is_favorite: false } }),
     ).toMatchObject({ user_data: { played: true }, user_state: { played: true } });
+  });
+
+  it("drops a closed player's cached position once a mark lands", () => {
+    const queryClient = {};
+    mocks.useQueryClient.mockReturnValue(queryClient);
+    const related = new Set(["series-1"]);
+    mocks.dropInactiveWatchDetail.mockReturnValueOnce(related);
+    useWatchedStateMutation({ content_id: "episode-1", type: "episode" });
+    const options = mocks.useMutation.mock.calls.at(-1)?.[0] as WatchedMutationOptions;
+
+    options.onSettled?.(undefined, null);
+    expect(mocks.dropInactiveWatchDetail).toHaveBeenCalledWith(queryClient, "episode-1");
+    expect(mocks.scheduleMediaSurfaceInvalidation).toHaveBeenLastCalledWith(
+      queryClient,
+      expect.objectContaining({ itemId: "episode-1", knownRelatedIds: related }),
+    );
+
+    // A failed mark left the position alone.
+    mocks.dropInactiveWatchDetail.mockClear();
+    options.onSettled?.(undefined, new Error("boom"));
+    expect(mocks.dropInactiveWatchDetail).not.toHaveBeenCalled();
+  });
+
+  it("uses read toast copy and refreshes surfaces for ebook watched toggles", async () => {
+    useWatchedStateMutation({ content_id: "ebook-1", type: "ebook" });
+    const options = mocks.useMutation.mock.calls[
+      mocks.useMutation.mock.calls.length - 1
+    ]?.[0] as WatchedMutationOptions;
+
+    options.onSuccess?.(undefined, true);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("Marked as read");
+
+    options.onSuccess?.(undefined, false);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("Marked as unread");
+
+    options.onSettled?.();
+    // The item's own detail is deliberately not skipped: the server also zeroes
+    // the resume position, which the optimistic patch cannot reconstruct.
+    expect(mocks.scheduleMediaSurfaceInvalidation).toHaveBeenCalledWith(expect.anything(), {
+      itemId: "ebook-1",
+      watchedKeys: [],
+      skipSimilarItems: true,
+    });
   });
 });
 

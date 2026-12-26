@@ -1,8 +1,81 @@
 import { describe, expect, it } from "vitest";
-import type { RequestRouteConditions } from "@/api/v2/adminRequests";
+import type { PluginAdminForm, PluginAdminFormField, RequestIntegration } from "@/api/types";
+import type { RequestRoute, RequestRouteConditions } from "@/api/v2/adminRequests";
 
-import { conditionRows, rowsToConditions } from "./requestRoutingModel";
-import { conditionsCover } from "./requestRoutingWarnings";
+import {
+  cleanConditions,
+  conditionRows,
+  overrideFields,
+  ratingAge,
+  ROUTING_RATINGS,
+  ruleBody,
+  ruleDraft,
+  rowsToConditions,
+  splitOverrideFields,
+} from "./requestRoutingModel";
+import { adminLanguage, presetsInUse } from "./requestRoutingPresets";
+import {
+  conditionsCover,
+  routingWarnings,
+  ruleShadows,
+  type RoutingWarningInput,
+} from "./requestRoutingWarnings";
+import {
+  serverDeleteBlockers,
+  serverNeedsAPIKey,
+  serverNeedsBaseURL,
+  serverReady,
+  serverRouteUsage,
+  serverServesMediaType,
+  type RequestRouterInstallation,
+} from "./requestServerModel";
+
+function server(id: string, name: string, kind: "radarr" | "sonarr", extra = {}) {
+  return {
+    id,
+    name,
+    enabled: true,
+    base_url: "",
+    has_api_key: true,
+    installation_id: 1,
+    plugin_config: { service_kind: kind },
+    ...extra,
+  } as RequestIntegration;
+}
+const radarr = server("r1", "Radarr", "radarr");
+const radarr4k = server("r4", "Radarr 4K", "radarr");
+const sonarr = server("s1", "Sonarr", "sonarr");
+const sonarrAnime = server("s2", "Sonarr Anime", "sonarr", {
+  plugin_config: { service_kind: "sonarr", series_type: "standard" },
+});
+const servers = [radarr, radarr4k, sonarr, sonarrAnime];
+
+function route(extra: Partial<RequestRoute>): RequestRoute {
+  return {
+    id: "r",
+    media_type: "movie",
+    position: 0,
+    name: "Rule",
+    enabled: true,
+    is_fallback: false,
+    conditions: {},
+    hd: {},
+    uhd: {},
+    skip_uhd: false,
+    etag: '"r"',
+    ...extra,
+  };
+}
+const fallback = (hd?: string, uhd?: string, mediaType: "movie" | "series" = "movie") =>
+  route({
+    id: `fallback-${mediaType}`,
+    media_type: mediaType,
+    name: "Everything else",
+    is_fallback: true,
+    position: 1000,
+    hd: hd ? { integration_id: hd } : {},
+    uhd: uhd ? { integration_id: uhd } : {},
+  });
 
 describe("condition rows", () => {
   it("round-trips includes, exclusions, years and a rating", () => {
@@ -29,6 +102,40 @@ describe("condition rows", () => {
     ]);
     expect(rows[2]).toEqual({ kind: "genre", mode: "none", values: ["27"] });
     expect(rowsToConditions(rows)).toEqual(conditions);
+  });
+
+  it("drops empty lines and merges two lines on the same field", () => {
+    expect(
+      rowsToConditions([
+        { kind: "genre", mode: "any", values: [] },
+        { kind: "year" },
+        { kind: "language", mode: "none", values: ["en"] },
+        { kind: "language", mode: "none", values: ["en", "fr"] },
+        { kind: "network", mode: "any", values: ["49"] },
+      ]),
+    ).toEqual({ exclude_original_languages: ["en", "fr"], network_ids: [49] });
+  });
+});
+
+describe("rule presets", () => {
+  it("picks the admin's language from the browser, or English", () => {
+    expect(adminLanguage("fr-CA")).toBe("fr");
+    expect(adminLanguage("ja")).toBe("ja");
+    expect(adminLanguage("xx-YY")).toBe("en");
+    expect(adminLanguage(undefined)).toBe("en");
+  });
+
+  it("knows which presets a media type's rules already hold", () => {
+    const used = presetsInUse(
+      [
+        route({ conditions: { anime: true } }),
+        route({ conditions: { genre_ids: [10762, 10751], max_content_rating: "PG" } }),
+        route({ conditions: { exclude_original_languages: ["en"], anime: false } }),
+      ],
+      "series",
+      "en",
+    );
+    expect([...used].sort()).toEqual(["anime", "kids"]);
   });
 });
 

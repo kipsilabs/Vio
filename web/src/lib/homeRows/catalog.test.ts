@@ -63,10 +63,14 @@ describe("picker groups", () => {
     expect(types).not.toContain("next_up");
   });
 
-  it("is offered once the editor adds the kind, under its own name", () => {
-    expect(kinds(recipeCatalogFixture)).not.toContain("tv_on_now");
-    const offered = kinds(withOnNowKind(withOnNowKind(recipeCatalogFixture)));
-    expect(offered.filter((type) => type === "tv_on_now")).toHaveLength(1);
-    expect(rowKindLabel("tv_on_now")).toBe("On Now");
+  it("never offers a kind the server marks admin-only", () => {
+    const offered = pickerGroups(recipeCatalogFixture).flatMap((group) =>
+      group.cards.map((card) => card.type),
+    );
+    const adminOnly = everyRecipe()
+      .filter((def) => def.admin_only)
+      .map((def) => def.type);
+    expect(adminOnly.length).toBeGreaterThan(0);
+    expect(offered.some((type) => adminOnly.includes(type))).toBe(false);
   });
 });

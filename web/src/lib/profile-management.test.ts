@@ -5,10 +5,14 @@ import { describe, expect, it } from "vitest";
 import type { Profile } from "@/api/types";
 import { avatarPresetRef } from "@/lib/profile-avatars";
 import {
+  ADVISORY_AGE_OPTIONS,
   applyKidsPreset,
   buildProfileAccessSummary,
   buildProfileRequestFromDraft,
   buildProfileUpdateFromDraft,
+  canAddProfile,
+  canSwitchProfile,
+  clearKidsPreset,
   createProfileDraft,
 } from "./profile-management";
 
@@ -38,6 +42,20 @@ function makeProfile(overrides: Partial<Profile> = {}): Profile {
 }
 
 describe("profile-management", () => {
+  it("seeds kids defaults from an unrestricted draft", () => {
+    expect(
+      applyKidsPreset(createProfileDraft(), {
+        contentRatingTouched: false,
+        libraryAccessTouched: false,
+      }),
+    ).toMatchObject({
+      isChild: true,
+      maxContentRating: "PG",
+      libraryRestrictionsEnabled: true,
+      allowedLibraryIDs: [],
+    });
+  });
+
   it("does not overwrite manual access changes when reapplying the kids preset", () => {
     const draft = createProfileDraft(
       makeProfile({
@@ -60,10 +78,34 @@ describe("profile-management", () => {
     });
   });
 
+  it("clears access restrictions when the kids preset is turned off", () => {
+    expect(
+      clearKidsPreset(
+        createProfileDraft(
+          makeProfile({
+            avatar: avatarPresetRef("dicebear:identicon:swift-fox"),
+            is_child: true,
+            max_content_rating: "PG",
+            library_restrictions_enabled: true,
+            allowed_library_ids: [2, 5],
+            max_playback_quality: "1080p",
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      avatarPreset: "dicebear:identicon:swift-fox",
+      isChild: false,
+      maxContentRating: "",
+      maxPlaybackQuality: "any",
+      libraryRestrictionsEnabled: false,
+      allowedLibraryIDs: [],
+    });
+  });
+
   it("builds a PATCH body that clears with null and omits an unchanged PIN", () => {
     const draft = createProfileDraft(
       makeProfile({
-        avatar: avatarPresetRef("farm-sheepdog"),
+        avatar: avatarPresetRef("fox"),
         max_content_rating: "PG",
         max_playback_quality: "1080p",
         library_restrictions_enabled: true,
@@ -92,8 +134,8 @@ describe("profile-management", () => {
 
     expect(buildProfileUpdateFromDraft({ ...draft, clearPin: true }).pin).toBeNull();
     expect(buildProfileUpdateFromDraft({ ...draft, pin: " 1234 " }).pin).toBe("1234");
-    expect(buildProfileUpdateFromDraft({ ...draft, avatarPreset: "farm-sheepdog" })).toMatchObject({
-      avatar: avatarPresetRef("farm-sheepdog"),
+    expect(buildProfileUpdateFromDraft({ ...draft, avatarPreset: "fox" })).toMatchObject({
+      avatar: avatarPresetRef("fox"),
       max_content_rating: "PG",
       max_playback_quality: "1080p",
       allowed_library_ids: ["1", "3"],
@@ -131,9 +173,59 @@ describe("profile-management", () => {
     expect(createProfileDraft(makeProfile()).maxAdvisoryAge).toBeNull();
   });
 
-  it("carries excluded tags through drafts, requests and the summary", () => {
-    const supported = { excludedTagsSupported: true };
-    expect(createProfileDraft(makeProfile()).excludedTagsEnabled).toBe(false);
+  it("carries the require-advisory-age option only alongside a limit", () => {
+    const supported = { advisoryAgeSupported: true, requireAdvisoryAgeSupported: true };
+    const draft = createProfileDraft(
+      makeProfile({ max_advisory_age: 10, require_advisory_age: true }),
+    );
+    expect(draft.requireAdvisoryAge).toBe(true);
+    expect(buildProfileUpdateFromDraft(draft, supported).require_advisory_age).toBe(true);
+    expect(
+      buildProfileRequestFromDraft({ ...draft, name: "Kid" }, supported).require_advisory_age,
+    ).toBe(true);
+
+    // Clearing the limit clears the option with it, so a later limit does not
+    // silently come back strict.
+    expect(
+      buildProfileUpdateFromDraft({ ...draft, maxAdvisoryAge: null }, supported)
+        .require_advisory_age,
+    ).toBe(false);
+    expect(
+      "require_advisory_age" in
+        buildProfileRequestFromDraft({ ...draft, maxAdvisoryAge: null }, supported),
+    ).toBe(false);
+
+    // Never sent to a server that does not report it, even one that has the
+    // limit: it rejects unknown members.
+    const limitOnly = { advisoryAgeSupported: true };
+    expect("require_advisory_age" in buildProfileUpdateFromDraft(draft, limitOnly)).toBe(false);
+    expect("require_advisory_age" in buildProfileRequestFromDraft(draft, limitOnly)).toBe(false);
+
+    expect(
+      buildProfileAccessSummary(
+        makeProfile({ max_content_rating: "PG", max_advisory_age: 10, require_advisory_age: true }),
+      ).text,
+    ).toBe("PG max · Advisory age 10 max, rated titles only · All libraries · Any quality");
+    expect(clearKidsPreset(draft).requireAdvisoryAge).toBe(false);
+  });
+
+  it("clears the advisory-age limit with the other kids restrictions", () => {
+    const draft = createProfileDraft(makeProfile({ is_child: true, max_advisory_age: 8 }));
+    expect(clearKidsPreset(draft).maxAdvisoryAge).toBeNull();
+    // Turning the kids preset on leaves the limit to the manager.
+    expect(
+      applyKidsPreset(createProfileDraft(), {
+        contentRatingTouched: false,
+        libraryAccessTouched: false,
+      }).maxAdvisoryAge,
+    ).toBeNull();
+  });
+
+  it("carries the requests switch through drafts, requests and the summary", () => {
+    const supported = { requestsAllowedSupported: true };
+    // A profile from a server that predates the switch counts as allowed.
+    expect(createProfileDraft(makeProfile()).requestsAllowed).toBe(true);
+    expect(createProfileDraft().requestsAllowed).toBe(true);
 
     const blocked = createProfileDraft(makeProfile({ requests_allowed: false }));
     expect(blocked.requestsAllowed).toBe(false);
@@ -143,10 +235,13 @@ describe("profile-management", () => {
         buildProfileRequestFromDraft({ ...blocked, name: "Kid", requestsAllowed: true }, supported),
     ).toBe(false);
     // Never sent to a server that does not accept it.
-    expect("excluded_tags" in buildProfileUpdateFromDraft(hiding)).toBe(false);
+    expect("requests_allowed" in buildProfileUpdateFromDraft(blocked)).toBe(false);
+    expect("requests_allowed" in buildProfileRequestFromDraft({ ...blocked, name: "Kid" })).toBe(
+      false,
+    );
 
-    expect(buildProfileAccessSummary(makeProfile({ excluded_tags: ["Gore", "Scary"] })).text).toBe(
-      "Any content · All libraries · Any quality · Hides 2 tags",
+    expect(buildProfileAccessSummary(makeProfile({ requests_allowed: false })).text).toBe(
+      "Any content · All libraries · Any quality · No requests",
     );
   });
 

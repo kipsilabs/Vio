@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { MessageFormatElement } from "react-intl";
 
 import { ENGLISH_APP_LOCALE, setAppLocale } from "@/lib/appLocale";
 import { formatDate } from "@/lib/datetime";
+import { formatEpisodeCode } from "@/lib/episodeCardLabels";
 
 import { createAppIntl, formatWith, serverTextWith, setAppIntl } from "./format";
 
@@ -72,8 +73,23 @@ describe("serverTextWith", () => {
       args: undefined,
       expected: "Continue Watching",
     },
+    {
+      name: "no key falls back",
+      intl: spanish,
+      key: undefined,
+      args: undefined,
+      expected: "Continue Watching",
+    },
   ])("$name", ({ intl, key, args, expected }) => {
     expect(serverTextWith(intl, key, args, "Continue Watching")).toBe(expected);
+  });
+
+  it("isolates printed arguments in a right-to-left language", () => {
+    // The right-to-left pseudo-locale is always generated; `ar` is listed only once it ships.
+    const arabic = createAppIntl("ar-XB", translated);
+    expect(serverTextWith(arabic, "home.section.recentlyAddedIn", { library: "Movies" }, "x")).toBe(
+      `Añadido en ${FSI}Movies${PDI}`,
+    );
   });
 });
 
@@ -235,54 +251,26 @@ describe("Arabic digits follow the format locale", () => {
     );
     expect(formatWith(intl, "web.item.dialog.yearInParens", { year: 1999 })).toBe(year);
   });
-});
 
-describe("ensureExtraMessages", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.resetModules();
+  it("keeps Latin digits in an English fallback, whose plural # is Latin", () => {
+    const intl = createAppIntl("ar", {}, "ar-EG");
+    expect(formatWith(intl, "web.home.rows.addToOtherLibraries.confirm", { count: 3 })).toBe(
+      "Add to 3 pages",
+    );
+    expect(formatWith(intl, "web.item.dialog.yearInParens", { year: 1999 })).toBe("(1999)");
   });
 
-  // Fresh catalog and formatter modules, in German, with a LocaleProvider
-  // stand-in that answers each extra request with `answer`.
-  async function germanWithProvider(answer: (version: number) => "load" | "fail" | "own-fails") {
-    vi.resetModules();
-    const appLocale = await import("@/lib/appLocale");
-    const catalog = await import("./catalog");
-    const format = await import("./format");
-    appLocale.setAppLocale({
-      ...appLocale.ENGLISH_APP_LOCALE,
-      language: "de",
-      catalog: "de",
-      formatLocale: "de-DE",
-    });
-    format.setAppIntl(format.createAppIntl("de", {}));
-    const versions: number[] = [];
-    const unregister = catalog.registerLocaleProvider();
-    const unsubscribe = catalog.subscribeExtraRequest(() => {
-      const version = catalog.extraMessagesRequestVersion();
-      if (versions.includes(version)) return;
-      versions.push(version);
-      const outcome = answer(version);
-      void catalog.loadExtraTranslations("de").then(({ messages }) => {
-        format.setAppIntl(format.createAppIntl("de", messages), { extra: outcome !== "fail" });
-        catalog.settleExtraLoad(outcome === "load" ? undefined : new Error("chunk 503"));
-      });
-    });
-    return { catalog, format, versions, cleanup: () => (unsubscribe(), unregister()) };
-  }
-
-  it("rejects when the load fails, and a later open retries it", async () => {
-    const { format, versions, cleanup } = await germanWithProvider((version) =>
-      version === 1 ? "fail" : "load",
+  it("keeps an episode code Latin beside a year in Arabic-Indic digits", () => {
+    const intl = createAppIntl(
+      "ar",
+      {
+        ...arabic,
+        "web.detail.episodeCode": [text("م"), arg("season"), text("ح"), arg("episode")],
+      },
+      "ar-EG",
     );
-    try {
-      await expect(format.ensureExtraMessages()).rejects.toThrow("chunk 503");
-      await format.ensureExtraMessages();
-      expect(versions).toEqual([1, 2]);
-      expect(format.extraMessagesReady()).toBe(true);
-    } finally {
-      cleanup();
-    }
+    setAppIntl(intl);
+    expect(formatEpisodeCode(1, 5)).toBe("م01ح05");
+    expect(formatWith(intl, "web.item.dialog.yearInParens", { year: 1999 })).toBe("(١٩٩٩)");
   });
 });

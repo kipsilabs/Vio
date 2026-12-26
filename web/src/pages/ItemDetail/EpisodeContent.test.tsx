@@ -11,15 +11,43 @@ import { catalogKeys } from "@/hooks/queries/keys";
 import EpisodeContent from "./EpisodeContent";
 import { makeFileVersion, makeItemDetail } from "./itemDetail.test-support";
 
-const actionBarProps = vi.hoisted(() => ({ value: null as unknown }));
+const mocks = vi.hoisted(() => {
+  type Props = Record<string, unknown> | null;
+  return {
+    capturedActionBarProps: { value: null as Props },
+    capturedDetailHeroProps: { value: null as Props },
+    useSeasonDetail: vi.fn(),
+    useSeasonEpisodes: vi.fn(),
+    useAuth: vi.fn(),
+    useCurrentProfile: vi.fn(),
+    useRedetectItemMarkers: vi.fn(),
+    useRedetectEpisodeIntro: vi.fn(),
+    useAdminMarkerCapabilities: vi.fn(),
+    useLibraryCapabilities: vi.fn(),
+    useRefreshItemMetadata: vi.fn(),
+    useWatchedStateMutation: vi.fn(),
+    useRating: vi.fn(),
+    useSetRating: vi.fn(),
+    useDeleteRating: vi.fn(),
+    useOnViewTranslation: vi.fn(),
+    setRatingMutate: vi.fn(),
+    deleteRatingMutate: vi.fn(),
+    startPlayback: vi.fn(),
+  };
+});
 
 vi.mock("@/pages/watchtogether/DetailWatchTogether", () => ({
   useDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
   useSeriesDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
 }));
+vi.mock("@/hooks/queries/episodes", () => ({
+  useSeasonDetail: mocks.useSeasonDetail,
+  useSeasonEpisodes: mocks.useSeasonEpisodes,
+}));
+
 vi.mock("@/hooks/useAuth", () => ({
-  useAuth: () => ({ user: null }),
-  useOptionalAuth: () => ({ user: null }),
+  useAuth: mocks.useAuth,
+  useOptionalAuth: mocks.useAuth,
 }));
 
 vi.mock("@/hooks/queries/qualityPreference", () => ({
@@ -29,37 +57,39 @@ vi.mock("@/hooks/queries/qualityPreference", () => ({
 }));
 
 vi.mock("@/hooks/useCurrentProfile", () => ({
-  useCurrentProfile: () => ({ profile: null }),
+  useCurrentProfile: mocks.useCurrentProfile,
 }));
 
 vi.mock("@/hooks/useOnViewTranslation", () => ({
-  useOnViewTranslation: () => ({ translating: false, onTranslate: undefined }),
+  useOnViewTranslation: mocks.useOnViewTranslation,
 }));
 
 vi.mock("@/playback/watchPlaybackContext", () => ({
-  useWatchPlaybackController: () => ({ startPlayback: vi.fn() }),
+  useWatchPlaybackController: () => ({
+    startPlayback: mocks.startPlayback,
+  }),
 }));
 
 vi.mock("@/hooks/queries/admin/markers", () => ({
-  useAdminMarkerCapabilities: () => ({ data: undefined }),
+  useAdminMarkerCapabilities: mocks.useAdminMarkerCapabilities,
   useMarkerDetectionKinds: () => undefined,
 }));
 
 vi.mock("@/hooks/queries/admin/libraries", () => ({
-  useLibraryCapabilities: () => ({ data: undefined }),
+  useLibraryCapabilities: mocks.useLibraryCapabilities,
 }));
 
 vi.mock("@/hooks/queries/items", () => ({
-  useRedetectItemMarkers: () => ({ mutate: vi.fn(), isPending: false }),
-  useRedetectEpisodeIntro: () => ({ mutate: vi.fn(), isPending: false }),
-  useRefreshItemMetadata: () => ({ mutate: vi.fn(), isPending: false }),
-  useWatchedStateMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useRedetectItemMarkers: mocks.useRedetectItemMarkers,
+  useRedetectEpisodeIntro: mocks.useRedetectEpisodeIntro,
+  useRefreshItemMetadata: mocks.useRefreshItemMetadata,
+  useWatchedStateMutation: mocks.useWatchedStateMutation,
 }));
 
 vi.mock("@/hooks/queries/ratings", () => ({
-  useRating: () => ({ data: { rating: 3, rated_at: "2026-03-22T00:00:00Z" } }),
-  useSetRating: vi.fn(),
-  useDeleteRating: vi.fn(),
+  useRating: mocks.useRating,
+  useSetRating: mocks.useSetRating,
+  useDeleteRating: mocks.useDeleteRating,
 }));
 
 vi.mock("@/hooks/queries/subtitles", () => ({
@@ -79,12 +109,28 @@ vi.mock("@/components/DownloadVersionPicker", () => ({
   default: () => <div />,
 }));
 
+const spoilerPrefs = vi.hoisted(() => ({ hideImages: false, hideOverviews: false }));
+
 vi.mock("@/hooks/useEpisodeSpoilerPrefs", () => ({
-  useEpisodeSpoilerPrefs: () => ({ hideImages: false, hideOverviews: false }),
+  useEpisodeSpoilerPrefs: () => spoilerPrefs,
 }));
 
 vi.mock("./DetailHero", () => ({
-  default: ({ actions }: { actions?: ReactNode }) => <div>{actions}</div>,
+  default: (
+    props: { context?: ReactNode; actions?: ReactNode; metadata?: ReactNode } & Record<
+      string,
+      unknown
+    >,
+  ) => {
+    mocks.capturedDetailHeroProps.value = props;
+    return (
+      <div>
+        {props.context}
+        {props.metadata}
+        {props.actions}
+      </div>
+    );
+  },
 }));
 
 vi.mock("./components/MetadataBadges", () => ({
@@ -107,15 +153,33 @@ vi.mock("./components/HeroCrewLine", () => ({
   default: () => <div />,
 }));
 
-vi.mock("./components/useCatchUpAction", () => ({
-  useCatchUpAction: () => ({ actions: {}, dialog: null }),
-}));
-
 vi.mock("./components/ActionBar", () => ({
   default: (props: Record<string, unknown>) => {
-    actionBarProps.value = props;
+    mocks.capturedActionBarProps.value = props;
     return <div />;
   },
+}));
+
+vi.mock("./components/EpisodeCarousel", () => ({
+  default: ({
+    episodes,
+    currentEpisodeNumber,
+  }: {
+    episodes: { content_id: string; episode_number: number; title: string }[];
+    currentEpisodeNumber: number;
+  }) => (
+    <div data-testid="episode-carousel">
+      {episodes.map((ep) => (
+        <div
+          key={ep.content_id}
+          data-episode={ep.episode_number}
+          data-current={ep.episode_number === currentEpisodeNumber ? "true" : undefined}
+        >
+          {ep.title}
+        </div>
+      ))}
+    </div>
+  ),
 }));
 
 function makeEpisodeItem(overrides: Partial<ItemDetail> = {}) {
@@ -132,6 +196,35 @@ function makeEpisodeItem(overrides: Partial<ItemDetail> = {}) {
     versions: [makeFileVersion({ duration: 2520 })],
     ...overrides,
   });
+}
+
+function renderEpisode() {
+  renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/item/episode-1"]}>
+        <EpisodeContent item={makeEpisodeItem()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function makeSeason(overrides: Partial<Season> = {}): Season {
+  return {
+    content_id: "season-1",
+    season_number: 1,
+    is_specials: false,
+    title: "Season 1",
+    overview: "",
+    air_date: null,
+    episode_count: 8,
+    poster_url: "",
+    poster_thumbhash: "",
+    ...overrides,
+  };
+}
+
+function countOccurrences(markup: string, fragment: string): number {
+  return markup.split(fragment).length - 1;
 }
 
 describe("EpisodeContent", () => {
@@ -402,7 +495,7 @@ describe("EpisodeContent", () => {
       onResetAudioSelection: () => void;
       onSelectVersion: (version: FileVersion) => void;
     };
-    const actionBar = () => actionBarProps.value as unknown as AudioProps;
+    const actionBar = () => mocks.capturedActionBarProps.value as unknown as AudioProps;
 
     function stubWrites(respond: (call: number) => Promise<Response>) {
       const requests: { method: string; path: string; body: unknown }[] = [];
@@ -431,10 +524,7 @@ describe("EpisodeContent", () => {
           client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}
         >
           <MemoryRouter initialEntries={["/item/episode-1"]}>
-            <EpisodeContent
-              series={makeItemDetail("series")}
-              item={makeEpisodeItem({ versions })}
-            />
+            <EpisodeContent item={makeEpisodeItem({ versions })} />
           </MemoryRouter>
         </QueryClientProvider>,
       );

@@ -1,4 +1,6 @@
 import {
+  Antenna,
+  BarChart3,
   Blocks,
   Bot,
   CalendarClock,
@@ -7,6 +9,7 @@ import {
   DatabaseBackup,
   Download,
   FileWarning,
+  Flag,
   HardDriveDownload,
   History,
   KeyRound,

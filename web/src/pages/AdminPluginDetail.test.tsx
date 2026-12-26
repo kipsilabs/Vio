@@ -3,18 +3,29 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PluginInstallation } from "@/api/types";
+import type { PluginCatalogEntry, PluginInstallation } from "@/api/types";
+import type { PluginProvisionStatus } from "@/hooks/queries/admin/plugins";
 
 import AdminPluginDetail from "./AdminPluginDetail";
 
-function query<T>(data: T) {
+type QueryState<T> = {
+  data?: T;
+  isLoading: boolean;
+  isSuccess: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: () => void;
+};
+
+function query<T>(data: T | undefined, overrides: Partial<QueryState<T>> = {}): QueryState<T> {
   return {
     data,
     isLoading: false,
-    isSuccess: true,
+    isSuccess: data !== undefined,
     isError: false,
     isFetching: false,
     refetch: vi.fn(),
+    ...overrides,
   };
 }
 
@@ -207,11 +218,12 @@ function LocationProbe() {
   return <p data-testid="location">{`${location.pathname}${location.search}`}</p>;
 }
 
-function renderPage() {
+function renderPage(pluginID = "silo.mdblist", search = "") {
   return render(
-    <MemoryRouter initialEntries={["/admin/plugins/silo.mdblist"]}>
+    <MemoryRouter initialEntries={[`/admin/plugins/${encodeURIComponent(pluginID)}${search}`]}>
       <Routes>
         <Route path="/admin/plugins/:pluginId" element={<AdminPluginDetail />} />
+        <Route path="/admin/plugins" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
   );

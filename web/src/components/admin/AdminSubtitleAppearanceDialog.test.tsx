@@ -48,6 +48,22 @@ const radio = (name: string) => screen.getByRole("radio", { name: new RegExp(`^$
 const savedValue = (onSave: ReturnType<typeof vi.fn>, call: number) =>
   JSON.parse(String(onSave.mock.calls[call]?.[1])) as Record<string, unknown>;
 
+it("drops a rejected change so the next save doesn't store it", async () => {
+  const failed = deferred();
+  const onSave = vi.fn().mockReturnValueOnce(failed.promise).mockResolvedValue(undefined);
+  renderDialog(onSave);
+
+  fireEvent.click(radio("Large"));
+  expect(radio("Large")).toHaveAttribute("aria-checked", "true");
+  await act(async () => failed.reject(new Error("offline")));
+
+  expect(radio("Medium")).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("Changes saved automatically")).toBeInTheDocument();
+
+  fireEvent.click(radio("Monospace"));
+  expect(savedValue(onSave, 1)).toMatchObject({ fontSize: "medium", fontFamily: "monospace" });
+});
+
 it("keeps a newer change when an earlier save fails", async () => {
   const first = deferred();
   const onSave = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);

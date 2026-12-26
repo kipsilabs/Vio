@@ -119,39 +119,69 @@ function useWatchTogetherMenu({
   const t = useT();
   const navigate = useViewTransitionNavigate();
 
-function useWatchTogetherMenu({
-  item,
-  target,
-  targetLoading,
-  seriesId,
-  initialSeasonNumber,
-  live,
-  open,
-  setOpen,
-}: DetailWatchTogetherOptions & {
-  /** `target` is still loading, so the sheet holds Create until it arrives. */
-  targetLoading?: boolean;
-  live: LiveRoomPresence | null;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-}) {
-  const { choose, suggest, confirmation } = useLiveTitleActions(live);
+  const suggestToLive = useCallback(async () => {
+    if (!live || !target) return;
+    const draft = captureSuggestionDraft(live.room_id, live.token, {
+      content_id: target.content_id,
+      content_type: item.type === "movie" ? "movie" : "episode",
+      title: target.title,
+      subtitle: target.subtitle ?? "",
+      poster_url: target.poster_url ?? "",
+    });
+    try {
+      await createRoomSuggestion(draft);
+      if (draft.authority && isCapturedProfileAuthorityActive(draft.authority)) {
+        toast.success(t("web.watchTogether.detail.suggestedTo", { code: live.code }), {
+          action: {
+            label: t("web.watchTogether.detail.openRoom"),
+            onClick: () =>
+              navigate(`/rooms/${live.room_id}?room_token=${encodeURIComponent(live.token)}`),
+          },
+        });
+      }
+    } catch (error) {
+      if (error instanceof StaleApiRequestContextError) return;
+      toast.error(
+        error instanceof Error ? error.message : t("web.watchTogether.common.suggestFailed"),
+      );
+    }
+  }, [item.type, live, navigate, t, target]);
+
+  const playInLive = useCallback(async () => {
+    if (!live || !target) return;
+    const authority = captureProfileRequestContext();
+    try {
+      await selectRoomItem(
+        live.room_id,
+        { content_id: target.content_id, library_id: target.library_id },
+        authority,
+      );
+      if (authority && isCapturedProfileAuthorityActive(authority)) {
+        navigate(`/rooms/${live.room_id}?room_token=${encodeURIComponent(live.token)}`);
+      }
+    } catch (error) {
+      if (error instanceof StaleApiRequestContextError) return;
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t("web.watchTogether.detail.playFailed", { code: live.code }),
+      );
+    }
+  }, [live, navigate, t, target]);
+
   const menu = useMemo<ActionBarWatchTogether | undefined>(() => {
     if (!target && !seriesId) return undefined;
-    const pick: PartyTitle | null = target
-      ? { ...target, content_type: item.type === "movie" ? "movie" : "episode" }
-      : null;
     return {
       onStartParty: () => setOpen(true),
       liveRoom:
-        live && pick
+        live && target
           ? {
               code: live.code,
-              stage: live.phase === "lobby",
-              onSuggest: () => void suggest(pick),
+              onSuggest: () => void suggestToLive(),
+              // Direct selection is the host's move in a host-pick room.
               onPlay:
                 live.role === "host" && live.selection_mode === "host_pick"
-                  ? () => choose(pick)
+                  ? () => void playInLive()
                   : undefined,
             }
           : undefined,

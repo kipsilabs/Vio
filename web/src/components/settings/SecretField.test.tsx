@@ -9,10 +9,16 @@ function Harness({
   configured,
   onChange,
   onKeep,
+  onClear,
+  cleared,
+  disabled,
 }: {
   configured: boolean;
   onChange?: (value: string) => void;
   onKeep?: () => void;
+  onClear?: () => void;
+  cleared?: boolean;
+  disabled?: boolean;
 }) {
   const [value, setValue] = useState("");
   return (
@@ -25,11 +31,55 @@ function Harness({
         onChange?.(next);
       }}
       onKeep={onKeep}
+      onClear={onClear}
+      cleared={cleared}
+      disabled={disabled}
     />
   );
 }
 
+/**
+ * Models a settings-form parent: `null` is an untouched field, `""` is the
+ * dirty empty value that a staged clear writes on save.
+ */
+function FormHarness() {
+  const [staged, setStaged] = useState<string | null>(null);
+  return (
+    <SecretField
+      label="Secret key"
+      value={staged ?? ""}
+      configured
+      onChange={setStaged}
+      onKeep={() => setStaged(null)}
+      onClear={() => setStaged("")}
+      cleared={staged === ""}
+    />
+  );
+}
+
+const CLEAR = { name: "Clear saved value" };
+const KEEP = { name: "Keep saved value" };
+
 describe("SecretField", () => {
+  it("shows a saved secret as a masked, editable input", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Harness configured onChange={onChange} />);
+
+    // No Replace step: the input is live and the mask stands in for the value.
+    const input = screen.getByLabelText("Secret key");
+    expect(input).toHaveAttribute("type", "password");
+    expect(input).toHaveAttribute("placeholder", "••••••••••••");
+    expect(
+      screen.getByText("Type to replace the saved value; leave blank to keep it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", CLEAR)).not.toBeInTheDocument();
+
+    await user.type(input, "new-secret");
+    expect(onChange).toHaveBeenLastCalledWith("new-secret");
+  });
+
   it("delegates emptying the input to onKeep so the parent's draft stays authoritative", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

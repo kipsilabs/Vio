@@ -262,6 +262,18 @@ it.each(["stop", "terminate", "server_restarting"])(
     expect(onCommand).toHaveBeenCalledTimes(1);
   },
 );
+it("mints without an installation for a bridge-started session", async () => {
+  mocks.installation.mockReturnValue(undefined);
+  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });
+  await waitFor(() => expect(Socket.instances).toHaveLength(1));
+  expect(mocks.mint).toHaveBeenCalledWith("session", undefined, authority);
+});
+it("does not mint without profile authority", () => {
+  mocks.capture.mockReturnValue(null);
+  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });
+  expect(mocks.mint).not.toHaveBeenCalled();
+  expect(Socket.instances).toHaveLength(0);
+});
 it("does not reconnect an old session under a replacement account", async () => {
   vi.useFakeTimers();
   renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });

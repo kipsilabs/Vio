@@ -8,6 +8,8 @@ import type { components } from "@/api/v2/schema";
 
 import { useAdminDirectConnectionsStatus, useRefreshDirectConnections } from "./directConnections";
 
+const status: components["schemas"]["DirectConnectionsStatus"] = { enabled: true, hosts: [] };
+
 function fixture() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return {
@@ -29,6 +31,44 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("hides cached diagnostics after a profile authority transition", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(status))
+    .mockImplementation(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchMock);
+  const { wrapper } = fixture();
+  const { result, rerender } = renderHook(useAdminDirectConnectionsStatus, { wrapper });
+  await waitFor(() => expect(result.current.data).toEqual(status));
+
+  act(() => setProfileToken("pin-b"));
+  rerender();
+
+  expect(result.current.data).toBeUndefined();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+});
+
+it("refuses a refresh result after its initiating authority changes", async () => {
+  let finish!: (response: Response) => void;
+  const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (finish = resolve)));
+  vi.stubGlobal("fetch", fetchMock);
+  const { client, wrapper } = fixture();
+  const { result } = renderHook(useRefreshDirectConnections, { wrapper });
+
+  act(() => result.current.mutate());
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  act(() => setProfileToken("pin-b"));
+  await act(async () => finish(Response.json(status)));
+
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(
+    client
+      .getQueryCache()
+      .getAll()
+      .some((query) => query.state.data !== undefined),
+  ).toBe(false);
 });
 
 function statusAt(checkedAt: string): components["schemas"]["DirectConnectionsStatus"] {

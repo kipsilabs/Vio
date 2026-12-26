@@ -1318,6 +1318,7 @@ export default function AdminNodes() {
     ? (editingNode.type as NodeType)
     : (addingNodeType ?? "proxy");
   // Adding a transcode node offers a Mac as well, against a server that can pair one.
+  const canPairMac = false;
   const offerMac = canPairMac && editingNode === null && resolvedNodeType === "transcode";
   const showMac = offerMac && transcodeKind === "mac";
   // The choice stays put while either form is saving, so switching never drops

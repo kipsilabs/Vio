@@ -2,6 +2,7 @@ import { usePlaybackBarHeight } from "@/hooks/usePlaybackBarHeight";
 import { useSeekPreferences } from "@/hooks/queries/seekPreferences";
 import {
   Suspense,
+  lazy,
   useCallback,
   useContext,
   useEffect,

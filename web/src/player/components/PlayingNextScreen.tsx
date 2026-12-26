@@ -15,7 +15,6 @@ import { formatRuntimeMinutes } from "@/lib/mediaFormat";
 import { useDateTimeFormat } from "@/hooks/useDateTimeFormat";
 import MachineTranslatedLabel from "@/pages/ItemDetail/components/MachineTranslatedLabel";
 import { hasMachineTranslation } from "@/pages/ItemDetail/components/machineTranslation";
-import { isRemoteBack } from "@/hooks/useRemoteBackKey";
 
 /** Decorative separators between values; not text, so not translated. */
 const EM_DASH = "\u2014";
@@ -115,9 +114,7 @@ export function PlayingNextScreen({
   // -- Keyboard shortcuts --
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Every key a remote sends as Back, so Backspace closes the screen
-      // instead of the page-level Back key leaving it.
-      if (isRemoteBack(e)) {
+      if (e.key === "Escape") {
         e.preventDefault();
         onClose();
       } else if (e.key === "Enter" && onPlayNow) {
@@ -183,7 +180,10 @@ export function PlayingNextScreen({
       </div>
 
       {/* Close button */}
-      <button
+      <motion.button
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ delay: 0.3 }}
         onClick={onClose}
         type="button"
         className="absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 backdrop-blur-sm transition-colors hover:bg-white/20 sm:end-5 sm:top-5 sm:h-10 sm:w-10"
@@ -421,7 +421,7 @@ export function PlayingNextScreen({
 
       {/* Bottom spacer */}
       <div className="h-3 shrink-0 sm:h-4" />
-    </div>
+    </motion.div>
   );
 }
 
@@ -558,6 +558,6 @@ function OnDeckCarousel({
           })}
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }

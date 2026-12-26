@@ -4,7 +4,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { IntroSkipMode } from "../types";
-import { useIntroSkipPrompt } from "./useIntroSkipPrompt";
+import { markerOccurrenceAtTime, resolveMarkerRegions } from "../utils/watchPageMarkers";
+import { INTRO_PROMPT_SECONDS, useIntroSkipPrompt } from "./useIntroSkipPrompt";
 
 type SeekHandler = (seconds: number) => boolean | Promise<boolean>;
 
@@ -14,7 +15,6 @@ interface Props {
   playing: boolean;
   enabled: boolean;
   controlsVisible?: boolean;
-  holdAutoSkipFor?: number;
 }
 
 describe("useIntroSkipPrompt", () => {
@@ -45,11 +45,9 @@ describe("useIntroSkipPrompt", () => {
         useIntroSkipPrompt({
           ...current,
           controlsVisible: current.controlsVisible ?? false,
-          holdAutoSkipFor: current.holdAutoSkipFor,
           intro,
           introKey: "session:file:intro",
           onSeek,
-          onAutoSkip: onSeek,
         }),
       { initialProps: props },
     );
@@ -168,22 +166,14 @@ describe("useIntroSkipPrompt", () => {
         { initialProps: initialTime },
       );
 
-    expect(onSeek).not.toHaveBeenCalled();
-    expect(result.current.prompt).toBeNull();
-  });
+      expect(onSeek).toHaveBeenCalledWith(50);
+      rerender(50);
 
-  it("still skips an intro that a jump's line is not in", () => {
-    const { rerender } = renderPrompt({ mode: "always", holdAutoSkipFor: 40 });
-    rerender({
-      mode: "always",
-      currentTime: 12,
-      playing: true,
-      enabled: true,
-      holdAutoSkipFor: 40,
-    });
-
-    expect(onSeek).toHaveBeenCalledExactlyOnceWith(20);
-  });
+      expect(result.current.prompt?.label).toBe("Watch Intro");
+      act(() => expect(result.current.select()).toBe(true));
+      expect(onSeek).toHaveBeenLastCalledWith(10);
+    },
+  );
 
   it("resolves an automatic skip when its undo times out", () => {
     const { result, rerender } = renderPrompt({ mode: "always" });
@@ -223,6 +213,22 @@ describe("useIntroSkipPrompt", () => {
 
     expect(onSeek).toHaveBeenCalledTimes(1);
     expect(result.current.prompt).toBeNull();
+  });
+
+  it("retries the automatic skip when the reanchor replan is refused", async () => {
+    onSeek.mockImplementation(() => Promise.resolve(false));
+    const { result, rerender } = renderPrompt({ mode: "always" });
+    rerender({ mode: "always", currentTime: 12, playing: true, enabled: true });
+    expect(onSeek).toHaveBeenCalledTimes(1);
+
+    // The reload disables the prompt; the refusal then lands before it
+    // re-enables, leaving playback inside the intro with nothing skipped.
+    rerender({ mode: "always", currentTime: 12, playing: false, enabled: false });
+    await act(async () => Promise.resolve());
+    expect(result.current.prompt).toBeNull();
+
+    rerender({ mode: "always", currentTime: 12, playing: true, enabled: true });
+    expect(onSeek).toHaveBeenCalledTimes(2);
   });
 
   // A prompt with less left than the grace window used to expire mid-pause,

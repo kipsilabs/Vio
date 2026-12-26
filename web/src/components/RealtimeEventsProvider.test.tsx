@@ -23,7 +23,7 @@ import {
 } from "./realtimeEventsContext";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   adminKeys,
   catalogKeys,
@@ -34,8 +34,9 @@ import {
   mediaSurfaceKeys,
   requestKeys,
   sectionKeys,
-  watchCompanionKeys,
 } from "@/hooks/queries/keys";
+import type { ItemDetail, TaskInfo } from "@/api/types";
+import { invalidateCatalogState } from "./realtimeCatalogInvalidation";
 import {
   ADMIN_STATS_REFRESH_GAP_MS,
   buildEventsUrl,
@@ -144,6 +145,103 @@ function Observe({
   return null;
 }
 
+function invalidationCounter(queryClient: QueryClient) {
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  return (key: readonly unknown[]) =>
+    invalidate.mock.calls.filter(
+      ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(key),
+    ).length;
+}
+
+describe("buildEventsUrl", () => {
+  it("uses the websocket scheme without URL credentials", () => {
+    expect(
+      buildEventsUrl({
+        protocol: "https:",
+        host: "example.com",
+      }),
+    ).toBe("wss://example.com/api/v2/events/ws");
+  });
+});
+
+describe("invalidateCatalogState", () => {
+  it("invalidates library lists for a scoped library change", async () => {
+    const queryClient = new QueryClient();
+    const otherCatalogKey = catalogKeys.list({
+      source: "section",
+      scope: "library",
+      section_id: "all",
+      library_id: 1,
+      limit: 60,
+      offset: 0,
+    });
+    const changedCatalogKey = catalogKeys.list({
+      source: "section",
+      scope: "library",
+      section_id: "all",
+      library_id: 3,
+      limit: 60,
+      offset: 0,
+    });
+    const otherSectionKey = sectionKeys.libraryItems(1, "recently-added");
+    const changedSectionKey = sectionKeys.libraryItems(3, "recently-added");
+    const userLibrariesKey = libraryKeys.user("profile-1");
+
+    queryClient.setQueryData(adminKeys.libraries(), []);
+    queryClient.setQueryData(adminKeys.libraryMatchQueueStatuses(), []);
+    queryClient.setQueryData(userLibrariesKey, []);
+    queryClient.setQueryData(otherCatalogKey, { items: [] });
+    queryClient.setQueryData(changedCatalogKey, { items: [] });
+    queryClient.setQueryData(otherSectionKey, { section: { id: "recently-added", items: [] } });
+    queryClient.setQueryData(changedSectionKey, { section: { id: "recently-added", items: [] } });
+
+    invalidateCatalogState(queryClient, { libraryId: 3, allowDashboardRefetch: false });
+    await Promise.resolve();
+
+    expect(queryClient.getQueryState(adminKeys.libraries())?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(adminKeys.libraryMatchQueueStatuses())?.isInvalidated).toBe(
+      true,
+    );
+    expect(queryClient.getQueryState(userLibrariesKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherCatalogKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(changedCatalogKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherSectionKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(changedSectionKey)?.isInvalidated).toBe(true);
+  });
+
+  it("can skip library lists for item-scoped catalog changes", async () => {
+    const queryClient = new QueryClient();
+    const changedCatalogKey = catalogKeys.list({
+      source: "section",
+      scope: "library",
+      section_id: "all",
+      library_id: 3,
+      limit: 60,
+      offset: 0,
+    });
+
+    queryClient.setQueryData(adminKeys.libraries(), []);
+    queryClient.setQueryData(adminKeys.libraryMatchQueueStatuses(), []);
+    queryClient.setQueryData(libraryKeys.all, []);
+    queryClient.setQueryData(changedCatalogKey, { items: [] });
+
+    invalidateCatalogState(queryClient, {
+      itemId: "item-1",
+      libraryId: 3,
+      allowDashboardRefetch: false,
+      includeLibraryLists: false,
+    });
+    await Promise.resolve();
+
+    expect(queryClient.getQueryState(adminKeys.libraries())?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(adminKeys.libraryMatchQueueStatuses())?.isInvalidated).toBe(
+      false,
+    );
+    expect(queryClient.getQueryState(libraryKeys.all)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(changedCatalogKey)?.isInvalidated).toBe(true);
+  });
+});
+
 describe("RealtimeEventsProvider", () => {
   beforeEach(() => {
     setAccessToken("session-access");
@@ -183,6 +281,26 @@ describe("RealtimeEventsProvider", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("skips paginated job query state when looking for a cached terminal event", async () => {
+    const client = new QueryClient();
+    client.setQueryData([...adminKeys.jobs("__all"), "pages", 20], {
+      pages: [{ items: [] }],
+      pageParams: [undefined],
+    });
+    client.setQueryData(adminKeys.jobs("__all"), [{ id: "done", status: "completed" }]);
+    const { result } = renderHook(() => useRealtimeEvents(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>
+          <RealtimeEventsProvider>{children}</RealtimeEventsProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await expect(result.current.awaitAdminJob("done")).resolves.toMatchObject({
+      id: "done",
+      status: "completed",
+    });
   });
 
   describe("waiting on an admin job", () => {
@@ -260,6 +378,31 @@ describe("RealtimeEventsProvider", () => {
       });
       expect(reads()).toBe(2);
     });
+
+    it("keeps waiting on a job when the events socket rebinds", async () => {
+      setProfileId("profile-1");
+      mockState.profile = { id: "profile-1", has_pin: false, is_primary: true } as never;
+      serveJob("job-2", ["succeeded"]);
+      const { result, rerender } = await renderJobWaiter();
+      const socket = FakeWebSocket.instances[0]!;
+      await act(async () => {
+        socket.readyState = FakeWebSocket.OPEN;
+        socket.onopen?.();
+      });
+      expect(result.current.connectionState).toBe("live");
+
+      const settled = settle(result.current.awaitAdminJob("job-2"));
+      // A replacement PIN proof rebinds the socket while the job is running.
+      await act(async () => {
+        setProfileToken("replacement-pin-proof");
+        rerender();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+      await expect(settled).resolves.toMatchObject({ job: { id: "job-2", status: "completed" } });
+    });
   });
 
   it("reconnects on same-profile PIN replacement and rejects old socket frames", async () => {
@@ -317,9 +460,65 @@ describe("RealtimeEventsProvider", () => {
     setProfileToken(null);
   });
 
-  // Reading the stats recounts the whole library, which takes seconds on a
-  // large one, and both events repeat for as long as something plays.
-  it("does not re-read the admin stats on playback events, only on a sessions snapshot", async () => {
+  it.each(["snapshot", "event"])(
+    "keeps the complete 205-row cache while a capped 200-row %s triggers scoped refetch",
+    async (type) => {
+      setProfileId("primary");
+      mockState.profile = { id: "primary", has_pin: false };
+      const authority = captureProfileRequestContext()!;
+      const currentKey = adminSessionsKey(authority);
+      const otherKey = adminSessionsKey({ ...authority, profileId: "other" });
+      const queryClient = new QueryClient();
+      const complete = Array.from({ length: 205 }, (_, i) => ({ id: String(i) }));
+      for (const key of [currentKey, otherKey, adminKeys.sessions()]) {
+        queryClient.setQueryData(key, complete);
+      }
+      let finish!: (rows: typeof complete) => void;
+      const load = vi.fn(
+        () =>
+          new Promise<typeof complete>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const publishedLengths: number[] = [];
+      const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+        publishedLengths.push(queryClient.getQueryData<typeof complete>(currentKey)!.length);
+      });
+      await renderProvider(queryClient, <Observe queryKey={currentKey} queryFn={load} />);
+      expect(load).not.toHaveBeenCalled();
+      const socket = FakeWebSocket.instances[0]!;
+      await act(async () => {
+        socket.emitMessage({
+          type,
+          channel: "sessions",
+          event: "sessions.replaced",
+          data: complete.slice(0, 200),
+        });
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(currentKey)).toEqual(complete);
+      expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
+      expect(queryClient.getQueryState(adminKeys.sessions())?.isInvalidated).toBe(false);
+      const refreshed = complete.map((row) => ({ id: `fresh-${row.id}` }));
+      await act(async () => {
+        finish(refreshed);
+      });
+      expect(queryClient.getQueryData(currentKey)).toEqual(refreshed);
+      expect(queryClient.getQueryData(otherKey)).toEqual(complete);
+      expect(queryClient.getQueryData(adminKeys.sessions())).toEqual(complete);
+      expect(publishedLengths.every((length) => length === 205)).toBe(true);
+      setProfileToken("replacement-proof");
+      await act(async () => {
+        socket.emitMessage({ type, channel: "sessions", event: "sessions.replaced", data: [] });
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryState(currentKey)?.isInvalidated).toBe(false);
+      expect(queryClient.getQueryData(currentKey)).toEqual(refreshed);
+      unsubscribe();
+    },
+  );
+
+  it("defers session refresh only for the captured scoped query on an inactive dashboard", async () => {
     setProfileId("primary");
     mockState.profile = { id: "primary", has_pin: false };
     mockState.pathname = "/admin";
@@ -496,60 +695,232 @@ describe("RealtimeEventsProvider", () => {
     mockState.profile = { id: "primary", has_pin: false };
     mockState.pathname = "/admin/activity";
     const queryClient = new QueryClient();
-    const authority = captureProfileRequestContext()!;
-    const sessionsKey = adminSessionsKey(authority);
-    const statsKey = adminStatsKey(authority);
-    const loadSessions = vi.fn(async () => []);
-    const loadStats = vi.fn(async () => ({ total_files: 2 }));
-    queryClient.setQueryData(sessionsKey, []);
-    queryClient.setQueryData(statsKey, { total_files: 1 });
-    await renderProvider(
-      queryClient,
-      <>
-        <Observe queryKey={sessionsKey} queryFn={loadSessions} />
-        <Observe queryKey={statsKey} queryFn={loadStats} />
-      </>,
-    );
+    const key = adminDownloadPreparationsKey(captureProfileRequestContext());
+    const initial = makePreparationList([makePreparation()]);
+    const load = vi.fn(async () => initial);
+    queryClient.setQueryData(key, initial);
+    await renderProvider(queryClient, <Observe queryKey={key} queryFn={load} />);
     const socket = FakeWebSocket.instances[0]!;
+    const progress = {
+      encoded_seconds: 3000,
+      duration_seconds: 6000,
+      speed: 3,
+      updated_at: "2026-01-01T12:20:00.000Z",
+    };
 
     await act(async () => {
       socket.emitMessage({
         type: "event",
-        channel: "sessions",
-        event: "sessions.replaced",
-        data: null,
+        channel: "download_preparations",
+        event: "download_preparation.progress",
+        data: { id: "art-1", progress },
       });
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<typeof initial>(key)?.items[0]?.progress).toEqual(progress);
+
+    // A job the list does not show yet, and a state change, both re-read it.
+    await act(async () => {
+      socket.emitMessage({
+        type: "event",
+        channel: "download_preparations",
+        event: "download_preparation.progress",
+        data: { id: "art-new", progress },
+      });
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
     });
     await act(async () => {
       socket.emitMessage({
         type: "event",
-        channel: "user_state",
-        event: "user_state.changed",
-        data: { profile_id: "primary", content_id: "movie-1", change: "progress" },
+        channel: "download_preparations",
+        event: "download_preparation.changed",
+        data: { id: "art-1" },
       });
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(loadSessions).toHaveBeenCalledTimes(1);
-    expect(loadStats).not.toHaveBeenCalled();
-
-    // A (re)subscription may follow missed catalog events.
-    await act(async () => {
-      socket.emitMessage({ type: "snapshot", channel: "sessions", data: null });
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(loadSessions).toHaveBeenCalledTimes(2);
-    expect(loadStats).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // A (re)subscription snapshot carries no body and also re-reads.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await act(async () => {
+      socket.emitMessage({ type: "snapshot", channel: "download_preparations", data: null });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
-  // A scan or metadata refresh sends catalog events for as long as it runs. A
-  // read per sweep would start recounts faster than a large library answers.
-  it("spaces the admin stats reads of a catalog event stream, but not a library deletion's", async () => {
-    setProfileId("primary");
-    mockState.profile = { id: "primary", has_pin: false };
+  it.each(["cancelling"])("keeps HTTP task state when a remote node reports %s", async (state) => {
+    const task = {
+      key: "refresh_metadata",
+      state: "idle",
+      progress: 0,
+      execution_scope: "process",
+    };
+    const client = new QueryClient();
+    const load = vi.fn(async () => [task]);
+    client.setQueryData(adminKeys.tasks(), [task]);
+    await renderProvider(client, <Observe queryKey={adminKeys.tasks()} queryFn={load} />);
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitMessage({
+        type: "event",
+        channel: "tasks",
+        event: "task.updated",
+        data: { key: task.key, state, progress: 40, triggers: [] },
+      });
+    });
+    expect(client.getQueryData(adminKeys.tasks())).toEqual([task]);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces task reads and refreshes history only on completion or reconnect", async () => {
+    const task: TaskInfo = {
+      key: "refresh_metadata",
+      name: "Refresh metadata",
+      description: "",
+      category: "metadata",
+      state: "idle",
+      progress: 0,
+      manual_only: false,
+      triggers: [],
+      execution_scope: "process",
+    };
+    let serverTask = task;
+    const client = new QueryClient();
+    const list = vi.fn(async () => [serverTask]);
+    const detail = vi.fn(async () => serverTask);
+    const history = vi.fn(async () => []);
+    const metrics = vi.fn(async () => ({}));
+    const other = vi.fn(async () => ({ ...task, key: "other" }));
+    const queries = [
+      { queryKey: adminKeys.tasks(), queryFn: list, data: [task] },
+      { queryKey: adminKeys.task(task.key), queryFn: detail, data: task },
+      { queryKey: [...adminKeys.taskHistory(task.key), "pages"], queryFn: history, data: [] },
+      { queryKey: adminKeys.taskMetrics(task.key), queryFn: metrics, data: {} },
+      { queryKey: adminKeys.task("other"), queryFn: other, data: { ...task, key: "other" } },
+    ];
+    for (const query of queries) client.setQueryData(query.queryKey, query.data);
+    await renderProvider(
+      client,
+      queries.map(({ queryKey, queryFn }, index) => (
+        <Observe key={index} queryKey={queryKey} queryFn={queryFn} />
+      )),
+    );
+    const emit = (state: string) =>
+      FakeWebSocket.instances[0]!.emitMessage({
+        type: "event",
+        channel: "tasks",
+        event: "task.updated",
+        data: { key: task.key, state, progress: 99, triggers: [] },
+      });
+    for (let i = 0; i < 3; i++)
+      await act(async () => {
+        emit("running");
+      });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(detail).toHaveBeenCalledTimes(1);
+    expect(history).not.toHaveBeenCalled();
+    expect(metrics).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+    expect(client.getQueryData(adminKeys.tasks())).toEqual([task]);
+    serverTask = {
+      ...task,
+      state: "running",
+      progress: 20,
+      triggers: [{ type: "interval", interval_ms: 60_000 }],
+      next_run_at: "2026-01-02T03:04:05Z",
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(detail).toHaveBeenCalledTimes(2);
+    expect(client.getQueryData(adminKeys.tasks())).toEqual([serverTask]);
+    expect(client.getQueryData(adminKeys.task(task.key))).toEqual(serverTask);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    serverTask = task;
+    await act(async () => {
+      emit("idle");
+    });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(detail).toHaveBeenCalledTimes(3);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(metrics).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitMessage({ type: "snapshot", channel: "tasks", data: [] });
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(detail).toHaveBeenCalledTimes(4);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(metrics).toHaveBeenCalledTimes(2);
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    "catches up a slow task read after reconnect (cached: %s)",
+    async (cached) => {
+      const client = new QueryClient();
+      const oldTask = { key: "refresh_metadata", state: "running", progress: 10 };
+      const finishedTask = { ...oldTask, state: "idle", progress: 0 };
+      if (cached) client.setQueryData(adminKeys.tasks(), [oldTask]);
+      let finishOld!: (rows: (typeof oldTask)[]) => void;
+      const load = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishOld = resolve;
+            }),
+        )
+        .mockResolvedValue([finishedTask]);
+      await renderProvider(
+        client,
+        <Observe queryKey={adminKeys.tasks()} queryFn={load} staleTime={0} />,
+      );
+      expect(load).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitMessage({
+          type: "snapshot",
+          channel: "tasks",
+          data: [finishedTask],
+        });
+        for (let i = 0; i < 3; i++)
+          FakeWebSocket.instances[0]!.emitMessage({
+            type: "event",
+            channel: "tasks",
+            event: "task.updated",
+            data: oldTask,
+          });
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        finishOld([oldTask]);
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(client.getQueryData(adminKeys.tasks())).toEqual([finishedTask]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("refreshes task completion while the visible dashboard is unfocused", async () => {
     mockState.pathname = "/admin";
     mockState.pageActivity.isFocused = false;
     mockState.pageActivity.canPollDashboard = false;
@@ -693,44 +1064,32 @@ describe("RealtimeEventsProvider", () => {
 
   it("preserves cached watched state when a favorite-only event arrives", async () => {
     const queryClient = new QueryClient();
-    const statsKey = adminStatsKey(captureProfileRequestContext()!);
-    const reads: number[] = [];
-    const loadStats = async () => {
-      reads.push(Date.now());
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
-      return { total_files: reads.length };
-    };
-    queryClient.setQueryData(statsKey, { total_files: 0 });
-    await renderProvider(queryClient, <Observe queryKey={statsKey} queryFn={loadStats} />);
-    const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
-    const emit = (channel: string, event: string, data: unknown) =>
-      act(async () =>
-        FakeWebSocket.instances[0]!.emitMessage({ type: "event", channel, event, data }),
-      );
-    const catalogEvent = () =>
-      emit("catalog", "catalog.item.changed", { library_id: 3, content_id: "movie-1" });
+    const detailKey = catalogKeys.itemDetail("movie-1");
+    queryClient.setQueryData<ItemDetail>(detailKey, {
+      content_id: "movie-1",
+      type: "movie",
+      user_data: { played: true },
+    } as ItemDetail);
 
-    let lastEventAt = 0;
-    for (let sent = 0; sent < 20; sent += 1) {
-      lastEventAt = Date.now();
-      await catalogEvent();
-      await advance(2_000);
-    }
-    await advance(40_000);
-    // At once, once more while the events continue, and after the last one.
-    expect(reads).toHaveLength(3);
-    expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(ADMIN_STATS_REFRESH_GAP_MS);
-    expect(reads[2]!).toBeGreaterThan(lastEventAt);
-
-    await catalogEvent();
-    expect(reads).toHaveLength(3);
-    await emit("jobs", "job.completed", {
-      id: "delete-1",
-      job_type: "delete_library",
-      status: "completed",
-      requested_at: "2026-01-01T00:00:00Z",
+    await renderProvider(queryClient);
+    await act(async () => {
+      FakeWebSocket.instances[0]?.emitMessage({
+        type: "event",
+        channel: "user_state",
+        event: "favorite.updated",
+        data: {
+          profile_id: "profile-1",
+          content_id: "movie-1",
+          change: "favorite",
+          is_favorite: true,
+        },
+      });
     });
-    expect(reads).toHaveLength(4);
+
+    expect(queryClient.getQueryData<ItemDetail>(detailKey)).toMatchObject({
+      user_data: { played: true },
+      user_state: { played: true, is_favorite: true },
+    });
   });
 
   it("drops a closed player's cached watch detail when progress changes elsewhere", async () => {
@@ -759,6 +1118,67 @@ describe("RealtimeEventsProvider", () => {
     // Dropped at once: a play started now would use its resume position.
     expect(queryClient.getQueryData(watchKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherKey)).toBeDefined();
+  });
+
+  it("refreshes the series a progress event names for an uncached episode", async () => {
+    setProfileId("profile-1");
+    mockState.profile = { id: "profile-1", has_pin: false };
+    const queryClient = new QueryClient();
+    const homeRow = sectionKeys.homeItems("next-up");
+    queryClient.setQueryData(homeRow, { items: [] });
+    let rowSignal: AbortSignal | undefined;
+    const preEventRead = queryClient
+      .fetchQuery({
+        queryKey: homeRow,
+        queryFn: ({ signal }) => {
+          rowSignal = signal;
+          return new Promise(() => {});
+        },
+      })
+      .catch(() => {});
+    const seriesKey = catalogKeys.itemDetail("series-1");
+    const otherSeriesKey = catalogKeys.itemDetail("series-9");
+    queryClient.setQueryData(seriesKey, { content_id: "series-1", type: "series" });
+    queryClient.setQueryData(otherSeriesKey, { content_id: "series-9", type: "series" });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RealtimeEventsProvider>
+          <div />
+        </RealtimeEventsProvider>
+      </QueryClientProvider>,
+    );
+
+    await act(async () => {});
+    await act(async () => {
+      FakeWebSocket.instances[0]?.emitMessage({
+        type: "event",
+        channel: "user_state",
+        event: "user_state.changed",
+        data: {
+          profile_id: "profile-1",
+          content_id: "episode-elsewhere",
+          series_id: "series-1",
+          change: "progress",
+          playback_stopped: true,
+        },
+      });
+    });
+    // Surface refreshes coalesce for 600ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+    });
+
+    expect(rowSignal?.aborted).toBe(true);
+    await preEventRead;
+    expect(queryClient.getQueryState(homeRow)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(seriesKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherSeriesKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryData(mediaSurfaceKeys.refreshSignal())).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(queryClient.getQueryData(mediaSurfaceKeys.refreshSignal())).toBe(1);
   });
 
   it("coalesces ordinary progress events for several titles into one Home refresh", async () => {
@@ -1184,103 +1604,206 @@ describe("RealtimeEventsProvider", () => {
     });
   });
 
-  it("applies import progress only to the current authority's known run", async () => {
-    setProfileId("primary");
-    mockState.profile = { id: "primary", has_pin: false };
-    const client = new QueryClient();
-    const key = historyImportKeys.run("run");
-    const current = [...key, adminImportScope()];
-    const other = [...key, "another-session"];
-    const run = {
-      id: "run",
-      user_id: 1,
-      profile_id: "primary",
-      status: "running",
-      fetched: 25,
-      terminal: false,
-      cancelable: false,
-      retryAfterMs: 2000,
-      location: "/api/v2/history-imports/runs/run",
-    };
-    client.setQueryData(current, run);
-    const history = [...historyImportKeys.runs(), adminImportScope()];
-    client.setQueryData(history, [run]);
-    client.setQueryData(other, run);
-    await renderProvider(client);
-    await act(async () => {
-      FakeWebSocket.instances[0]!.emitMessage({
-        type: "event",
-        channel: "history_import",
-        event: "history_import.completed",
-        data: {
-          id: "run",
-          user_id: 1,
-          profile_id: "primary",
-          status: "completed",
-          fetched: 50,
-          warnings: null,
-          unmatched_samples: null,
-        },
-      });
-    });
-    expect(client.getQueryData(current)).toEqual({
-      ...run,
-      status: "completed",
-      fetched: 50,
-      terminal: true,
-      warnings: [],
-      unmatched_samples: [],
-    });
-    expect(client.getQueryData(other)).toEqual(run);
-    expect(client.getQueryData(history)).toEqual([client.getQueryData(current)]);
-    expect(client.getQueryData(key)).toBeUndefined();
-    expect(
-      client.getQueryData([...adminKeys.historyImportAdminRun("run"), adminImportScope()]),
-    ).toBeUndefined();
-  });
+  // A bulk import sends an event per run change. The admin page's runs list
+  // reads each active run, so a burst costs one read now and one catch-up.
+  // A list already polling its active runs is left to that poll, and the
+  // mappings list, which holds no run state, isn't read again (#5261).
+  it("coalesces history import run events and leaves polling and mappings lists alone", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const runs = vi.fn(async () => ({ pages: [], pageParams: [] }));
+    const userRuns = vi.fn(async () => []);
+    const pollingRuns = vi.fn(async () => ({
+      pages: [{ items: [{ id: "run-9", terminal: false }] }],
+      pageParams: [undefined],
+    }));
+    const mappings = vi.fn(async () => []);
+    mockState.profile = { id: "profile-1", has_pin: false };
 
-  it("does not roll back import progress, cancellation or a terminal result on late events", async () => {
-    setProfileId("primary");
-    mockState.profile = { id: "primary", has_pin: false };
-    const client = new QueryClient();
-    const key = [...historyImportKeys.run("run"), adminImportScope()];
-    const run = {
-      id: "run",
-      user_id: 1,
-      profile_id: "primary",
-      status: "running",
-      fetched: 25,
-      terminal: false,
-      cancelable: false,
-    };
-    client.setQueryData(key, run);
-    await renderProvider(client);
-    const emit = async (status: string, fetched: number) =>
-      act(async () => {
-        FakeWebSocket.instances[0]!.emitMessage({
+    await renderProvider(
+      queryClient,
+      <>
+        <Observe
+          queryKey={[...adminKeys.historyImportAdminRuns({ source_id: 1 }), "scope"]}
+          queryFn={runs}
+        />
+        <Observe
+          queryKey={[...adminKeys.historyImportAdminRuns({ source_id: 2 }), "scope"]}
+          queryFn={pollingRuns}
+        />
+        <Observe queryKey={[...historyImportKeys.runs(), "scope"]} queryFn={userRuns} />
+        <Observe queryKey={[...adminKeys.historyImportMappings(1), "scope"]} queryFn={mappings} />
+      </>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(runs).toHaveBeenCalledTimes(1);
+    expect(userRuns).toHaveBeenCalledTimes(1);
+    expect(pollingRuns).toHaveBeenCalledTimes(1);
+    expect(mappings).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      for (let index = 0; index < 50; index++) {
+        FakeWebSocket.instances[0]?.emitMessage({
           type: "event",
           channel: "history_import",
           event: "history_import.updated",
-          data: { ...run, status, fetched },
+          data: { id: `run-${index % 5}`, status: "running" },
         });
+      }
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+
+    // The first load, one read for the burst and one catch-up.
+    expect(runs).toHaveBeenCalledTimes(3);
+    expect(userRuns).toHaveBeenCalledTimes(3);
+    expect(pollingRuns).toHaveBeenCalledTimes(1);
+    expect(mappings).toHaveBeenCalledTimes(1);
+  });
+
+  // An event that lands while a polling runs list is mid-read is caught up
+  // after that read, so a run that finished still shows if the read fails
+  // and the list stops polling.
+  it("catches up a polling history import runs list whose read fails during an event", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pollingKey = [...adminKeys.historyImportAdminRuns({ source_id: 2 }), "scope"];
+    let failRead: (error: Error) => void = () => {};
+    const pollingRuns = vi
+      .fn()
+      .mockResolvedValueOnce({
+        pages: [{ items: [{ id: "run-9", terminal: false }] }],
+        pageParams: [undefined],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failRead = reject;
+          }),
+      )
+      .mockResolvedValue({
+        pages: [{ items: [{ id: "run-9", terminal: true }] }],
+        pageParams: [undefined],
       });
-    await emit("running", 50);
-    await emit("running", 25);
-    expect(client.getQueryData(key)).toMatchObject({ status: "running", fetched: 50 });
-    client.setQueryData(key, { ...run, status: "canceling" });
-    await emit("running", 50);
-    expect(client.getQueryData(key)).toMatchObject({
-      status: "canceling",
-      fetched: 50,
-      cancelable: false,
+    mockState.profile = { id: "profile-1", has_pin: false };
+
+    await renderProvider(queryClient, <Observe queryKey={pollingKey} queryFn={pollingRuns} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
     });
-    await emit("completed", 75);
-    await emit("running", 75);
-    expect(client.getQueryData(key)).toMatchObject({
-      status: "completed",
-      terminal: true,
-      fetched: 75,
+    expect(pollingRuns).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: pollingKey });
+      await vi.advanceTimersByTimeAsync(0);
+      FakeWebSocket.instances[0]?.emitMessage({
+        type: "event",
+        channel: "history_import",
+        event: "history_import.completed",
+        data: { id: "run-9", status: "completed" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
     });
+    expect(pollingRuns).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      failRead(new Error("refused"));
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(pollingRuns).toHaveBeenCalledTimes(3);
+  });
+
+  it("refetches request state once per burst of request notifications, for any profile", async () => {
+    const queryClient = new QueryClient();
+    const refreshed = [
+      requestKeys.mine({ status: "all", outcome: "all", limit: 100, offset: 0 }),
+      requestKeys.detail("movie", 1),
+      requestKeys.discovery(),
+      requestKeys.discoverySection("trending_movies"),
+      requestKeys.discoverBrowse("genre", "drama", "movie", "popularity"),
+      requestKeys.search("all", "dune", 1, "profile-1"),
+    ];
+    const untouched = [requestKeys.status(), requestKeys.discoverStudios()];
+    for (const key of [...refreshed, ...untouched]) queryClient.setQueryData(key, {});
+    const invalidations = invalidationCounter(queryClient);
+    mockState.profile = { id: "profile-1", has_pin: false };
+
+    await renderProvider(queryClient);
+    const emit = (type: string, profileID: string, index = 0) =>
+      FakeWebSocket.instances[0]?.emitMessage({
+        type: "event",
+        channel: "notifications",
+        event: "notification.created",
+        data: { id: `${type}-${index}`, type, profile_id: profileID, created_at: "" },
+      });
+
+    await act(async () => {
+      emit("episode.available", "profile-1");
+    });
+    for (const key of refreshed) expect(invalidations(key)).toBe(0);
+
+    // A burst includes approved and fulfilled requests for both profiles.
+    await act(async () => {
+      for (let index = 0; index < 4; index++) {
+        emit(
+          index % 3 === 0 ? "request.approved" : "request.fulfilled",
+          index % 2 ? "profile-2" : "profile-1",
+          index,
+        );
+      }
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+
+    // One refetch right away and one catch-up for the rest of the burst.
+    for (const key of refreshed) {
+      expect(invalidations(key)).toBeGreaterThanOrEqual(1);
+      expect(invalidations(key)).toBeLessThanOrEqual(2);
+    }
+    for (const key of untouched) expect(invalidations(key)).toBe(0);
+    expect(invalidations(requestKeys.all)).toBe(0);
+  });
+
+  it("refetches request state when a reconnect snapshot holds request notifications", async () => {
+    const queryClient = new QueryClient();
+    const mine = requestKeys.mine({ status: "all", outcome: "all", limit: 100, offset: 0 });
+    const search = requestKeys.search("all", "dune", 1, "profile-1");
+    for (const key of [mine, search]) queryClient.setQueryData(key, {});
+    const invalidations = invalidationCounter(queryClient);
+    mockState.profile = { id: "profile-1", has_pin: false };
+
+    await renderProvider(queryClient);
+    const snapshot = (types: string[]) =>
+      FakeWebSocket.instances[0]?.emitMessage({
+        type: "snapshot",
+        channel: "notifications",
+        data: types.map((type, index) => ({
+          id: `${type}-${index}`,
+          type,
+          profile_id: "profile-1",
+          created_at: "",
+        })),
+      });
+
+    await act(async () => {
+      snapshot(["episode.available"]);
+    });
+    expect(invalidations(mine)).toBe(0);
+    expect(invalidations(search)).toBe(0);
+
+    await act(async () => {
+      snapshot(["episode.available", "request.approved"]);
+    });
+    expect(invalidations(mine)).toBe(1);
+    expect(invalidations(search)).toBe(1);
   });
 
   describe("hidden page", () => {
@@ -1308,6 +1831,55 @@ describe("RealtimeEventsProvider", () => {
       return { refetchQueries, rerender, show };
     }
 
+    function ticketMints() {
+      return vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith("/api/v2/events/ws-ticket")).length;
+    }
+
+    it("keeps the socket and skips the catch-up across a short tab switch", async () => {
+      const { refetchQueries, show } = await mount();
+      const socket = FakeWebSocket.instances[0]!;
+
+      await show(false);
+      await act(async () => {
+        vi.advanceTimersByTime(HIDDEN_EVENTS_SOCKET_GRACE_MS - 1);
+      });
+      expect(socket.readyState).not.toBe(FakeWebSocket.CLOSED);
+
+      await show(true);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(ticketMints()).toBe(1);
+      expect(refetchQueries).not.toHaveBeenCalled();
+      expect(mockState.refreshAccount).not.toHaveBeenCalled();
+    });
+
+    it("applies frames and subscribes while the tab is briefly hidden", async () => {
+      const queryClient = new QueryClient();
+      const detailKey = catalogKeys.itemDetail("movie-1");
+      queryClient.setQueryData(detailKey, { content_id: "movie-1", type: "movie" });
+      const { show } = await mount(queryClient);
+      const socket = FakeWebSocket.instances[0]!;
+      socket.readyState = FakeWebSocket.OPEN;
+      const send = vi.spyOn(socket, "send");
+
+      await show(false);
+      await act(async () => {
+        socket.emitMessage({ type: "hello" });
+        socket.emitMessage({
+          type: "event",
+          channel: "user_state",
+          event: "favorite.updated",
+          data: { content_id: "movie-1", change: "favorite", is_favorite: true },
+        });
+      });
+
+      expect(send).toHaveBeenCalledWith(expect.stringContaining('"type":"subscribe"'));
+      expect(queryClient.getQueryData(detailKey)).toMatchObject({
+        user_state: { is_favorite: true },
+      });
+    });
+
     it("closes the socket after the grace period and catches up once on return", async () => {
       const { refetchQueries, show } = await mount();
       const socket = FakeWebSocket.instances[0]!;
@@ -1320,6 +1892,37 @@ describe("RealtimeEventsProvider", () => {
       expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
       // Leave the clock behind so only the closed socket can ask for the catch-up.
       vi.setSystemTime(hiddenAt);
+
+      await show(true);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      expect(refetchQueries).toHaveBeenCalledTimes(1);
+      expect(refetchQueries).toHaveBeenCalledWith(catchUp);
+      expect(mockState.refreshAccount).toHaveBeenCalledTimes(1);
+    });
+
+    it("catches up after a long suspension even when the grace timer never ran", async () => {
+      const { refetchQueries, show } = await mount();
+
+      await show(false);
+      // A suspended page's clock moves on while its timers do not.
+      vi.setSystemTime(Date.now() + 2 * HIDDEN_EVENTS_SOCKET_GRACE_MS);
+      await show(true);
+
+      // The old socket may have died without a close event, so it is replaced.
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      expect(FakeWebSocket.instances[0]!.readyState).toBe(FakeWebSocket.CLOSED);
+      expect(ticketMints()).toBe(2);
+      expect(refetchQueries).toHaveBeenCalledTimes(1);
+      expect(refetchQueries).toHaveBeenCalledWith(catchUp);
+      expect(mockState.refreshAccount).toHaveBeenCalledTimes(1);
+    });
+
+    it("closes the socket at once when the page is frozen and catches up on resume", async () => {
+      const { refetchQueries, show } = await mount();
+      const socket = FakeWebSocket.instances[0]!;
+
+      await show(false, true);
+      expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
 
       await show(true);
       expect(FakeWebSocket.instances).toHaveLength(2);
@@ -1344,6 +1947,106 @@ describe("RealtimeEventsProvider", () => {
       expect(refetchQueries).toHaveBeenCalledTimes(1);
       expect(refetchQueries).toHaveBeenCalledWith(catchUp);
       expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("catches up at once when a socket that lived through a hide drops later", async () => {
+      const { refetchQueries, show } = await mount();
+
+      await show(false);
+      await show(true);
+      expect(refetchQueries).not.toHaveBeenCalled();
+
+      // A resumed phone browser can learn only now that its socket died.
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitClose();
+      });
+      expect(refetchQueries).toHaveBeenCalledTimes(1);
+      expect(refetchQueries).toHaveBeenCalledWith(catchUp);
+      expect(mockState.refreshAccount).toHaveBeenCalledTimes(1);
+    });
+
+    it("catches up on the next return after the socket dropped while visible", async () => {
+      const { refetchQueries, rerender, show } = await mount();
+
+      // A visible page reconnects without a catch-up, as before.
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitClose();
+      });
+      expect(refetchQueries).not.toHaveBeenCalled();
+
+      // A quick switch before the reconnect lands catches up what it lost.
+      await show(false);
+      await show(true);
+      expect(refetchQueries).toHaveBeenCalledTimes(1);
+      expect(refetchQueries).toHaveBeenCalledWith(catchUp);
+
+      // Once caught up, the next quick switch costs nothing.
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+        setPage({ visible: false });
+        rerender();
+      });
+      await show(true);
+      expect(refetchQueries).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes cached Home rows once after resubscribing while visible", async () => {
+      setProfileId("profile-1");
+      mockState.profile = { id: "profile-1", has_pin: false };
+      const client = new QueryClient();
+      const row = sectionKeys.homeItems("continue-watching");
+      client.setQueryData(row, { items: [] });
+      const { refetchQueries, show } = await mount(client);
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitClose();
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const reconnect = FakeWebSocket.instances[1]!;
+      await act(async () => {
+        reconnect.emitMessage({ type: "subscribed", channels: ["catalog"] });
+      });
+      expect(client.getQueryState(row)?.isInvalidated).toBe(false);
+      await act(async () => {
+        reconnect.emitMessage({ type: "subscribed", channels: ["user_state"] });
+        reconnect.emitMessage({ type: "subscribed", channels: ["user_state", "catalog"] });
+      });
+      expect(client.getQueryState(row)?.isInvalidated).toBe(true);
+      expect(client.getQueryData(mediaSurfaceKeys.refreshSignal())).toBe(1);
+      expect(refetchQueries).not.toHaveBeenCalledWith(catchUp);
+      await show(false);
+      await show(true);
+      expect(refetchQueries).toHaveBeenCalledWith(catchUp);
+    });
+
+    it("revalidates Home on return even when the socket is still disconnected", async () => {
+      setProfileId("profile-1");
+      mockState.profile = { id: "profile-1", has_pin: false };
+      const client = new QueryClient();
+      const { show } = await mount(client);
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitMessage({ type: "subscribed", channels: ["user_state"] });
+      });
+      expect(client.getQueryData(mediaSurfaceKeys.refreshSignal())).toBeUndefined();
+
+      const row = sectionKeys.homeItems("next-up");
+      client.setQueryData(row, { items: [] });
+      await show(false);
+      await act(async () => {
+        FakeWebSocket.instances[0]!.emitClose();
+      });
+      await show(true);
+      expect(client.getQueryState(row)?.isInvalidated).toBe(true);
+      expect(client.getQueryData(mediaSurfaceKeys.refreshSignal())).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      await act(async () => {
+        FakeWebSocket.instances[1]!.emitMessage({ type: "subscribed", channels: ["user_state"] });
+      });
+      // The return read could not see any stop after it while disconnected.
+      expect(client.getQueryData(mediaSurfaceKeys.refreshSignal())).toBe(2);
     });
 
     it("drops a pending catch-up when the account signs out while hidden", async () => {
@@ -1428,15 +2131,12 @@ describe("RealtimeEventsProvider", () => {
       expect(invalidated(queryClient)).toEqual([false, false, false, false]);
       expect(mockState.refreshAccount).not.toHaveBeenCalled();
 
-      await act(async () => FakeWebSocket.instances[0]!.emitClose());
-      await reconnect(1);
-      expect(texts(), "after a gap").toEqual(dropped);
-
-      load();
       await act(async () => {
-        FakeWebSocket.instances[1]!.emitMessage({ type: "hello" });
-        FakeWebSocket.instances[1]!.emitMessage({ type: "access_changed" });
-        FakeWebSocket.instances[1]!.emitClose(EVENTS_ACCESS_CHANGED_CLOSE_CODE);
+        vi.advanceTimersByTime(999);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
       });
       expect(FakeWebSocket.instances).toHaveLength(2);
       queryClient.setQueryData(picker, { pages: ["during the gap"] });

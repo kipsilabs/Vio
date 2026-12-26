@@ -5,16 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setAccessToken, setRefreshToken } from "@/api/client";
 import { json, problemResponse, renderRoutes } from "./authPage.test-support";
 import InviteClaim from "./InviteClaim";
-import { expectNoLinkCarrying } from "@/components/appKeys/codeLinkGuard.test-support";
 import accepted from "../../../contracts/api/v2/fixtures/invitation_accepted.json";
 const auth = vi.hoisted(() => ({ completeLogin: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, loading: false, completeLogin: auth.completeLogin }),
 }));
 vi.mock("@/components/auth/AuthBackground", () => ({ AuthBackground: () => null }));
-vi.mock("react-qr-code", async () =>
-  (await import("@/components/appKeys/codeLinkGuard.test-support")).qrCodeMock(),
-);
 const invitation = {
   email: "invitee@example.test",
   server_name: "Test server",
@@ -24,16 +20,10 @@ const invitation = {
   acceptance_available: true,
   email_required: false,
   note: "",
-  password_join: true,
-  app_join: false,
-};
-const issuedCode = {
-  code: "2t5oNw5THx0tyCc3SnhX0kz2PYJup7MIdr0Mmx9ps0o",
-  expires_in: 600,
-  server_address: "https://media.example.com",
-  link_allowed: true,
 };
 const linkInvitation = { ...invitation, email: "", email_required: true, note: "For Sam" };
+const emailProblem = (type: string, status: number, errors?: unknown[]) =>
+  problemResponse(status, type, { errors });
 function posts() {
   return fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
 }
@@ -44,7 +34,6 @@ function problem(status: number) {
   );
 }
 let submit: () => Promise<Response>;
-let appCode: () => Promise<Response>;
 let lookup: () => Promise<Response>;
 const fetchMock = vi.fn<typeof fetch>();
 function Move() {
@@ -87,7 +76,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   setRefreshToken(null);
@@ -95,7 +83,6 @@ afterEach(() => {
 it("installs the nested v2 session and continues household setup", async () => {
   mount();
   await fill();
-  expect(screen.queryByRole("button", { name: /Silo app/ })).toBeNull();
   expect(screen.getByLabelText("Email")).toBeDisabled();
   send();
   await screen.findByText("Household setup");
@@ -189,6 +176,14 @@ it.each(["account", "route"])(
     expect(screen.queryByText("Household setup")).toBeNull();
   },
 );
+it("rejects inconsistent partial acceptance without installing credentials", async () => {
+  submit = async () => json({ ...accepted, login_status: "sign_in_required" }, 201);
+  mount();
+  await fill();
+  send();
+  await screen.findByText(/We could not confirm the result/);
+  expect(auth.completeLogin).not.toHaveBeenCalled();
+});
 
 it("rejects a submit when credentials arrived before auth context rerender", async () => {
   mount();

@@ -74,11 +74,6 @@ interface MediaCarouselTrackProps {
    * row that loads more of itself; it may fire again as the row scrolls.
    */
   onNearEnd?: () => void;
-  /**
-   * The CSS height the row will have. Browsers lay a row out at this height
-   * until they first render it, so a wrong one moves the rows below.
-   */
-  intrinsicHeight?: string;
 }
 
 interface MediaCarouselProps extends MediaCarouselTrackProps {
@@ -260,9 +255,8 @@ export default function MediaCarousel({
   headerActions,
   edgePadding = true,
   compact = false,
-  windowing,
-  onNearEnd,
   intrinsicHeight,
+  ...track
 }: MediaCarouselProps) {
   const t = useT();
   // "Explore all" keeps its one-line width beside a wrapping heading, up to half
@@ -276,8 +270,9 @@ export default function MediaCarousel({
   const headerPadX = edgePadding ? " px-4 sm:px-6 lg:px-10 xl:px-12" : "";
   const titleSize = compact ? "text-[0.6875rem]" : "text-xl";
   // With actions, the heading stacks above them so the pin's enlarged tap area
-  // can't take taps on heading text when the pin starts the next line.
-  const titleClass = `inline font-semibold ${headerActions ? "relative z-10 me-2" : ""} ${
+  // can't take taps on heading text when the pin starts the next line. A word
+  // too long for the column breaks rather than running under "Explore all".
+  const titleClass = `inline font-semibold wrap-anywhere ${headerActions ? "relative z-10 me-2" : ""} ${
     compact ? "text-muted-foreground tracking-[0.18em] uppercase" : "text-foreground tracking-tight"
   }`;
   const hasExploreAll = Boolean(viewAllHref || onViewAll);
@@ -409,19 +404,20 @@ export function MediaCarouselTrack({
     [children, loading, skeletonAspect, skeletonCount],
   );
 
-        <div
-          ref={emblaRef}
-          className={`embla__viewport overflow-hidden${viewportPadX}`}
-          tabIndex={0}
-          aria-label={t("web.catalog.carousel.label")}
-          onKeyDown={(e) => {
-            const key = readingArrowKey(e);
-            if (key === "ArrowLeft") {
-              scrollPrev();
-            } else if (key === "ArrowRight") {
-              scrollNext();
-            }
-          }}
+  return (
+    <div className="relative">
+      {/* Start edge gradient */}
+      {canScrollPrev && (
+        <div className="from-background/80 pointer-events-none absolute start-0 top-0 bottom-0 z-[5] w-10 bg-gradient-to-r to-transparent rtl:bg-gradient-to-l" />
+      )}
+
+      {/* Previous arrow */}
+      {canScrollPrev && (
+        <button
+          type="button"
+          onClick={scrollPrev}
+          className="from-background/80 absolute start-0 top-0 bottom-0 z-10 flex h-11 w-11 items-center justify-center self-center bg-gradient-to-r to-transparent opacity-0 transition-opacity duration-(--duration-fast) group-hover/carousel:opacity-100 focus-visible:opacity-100 rtl:bg-gradient-to-l"
+          aria-label={t("web.catalog.carousel.scrollLeft")}
         >
           <ChevronLeft className="text-foreground h-6 w-6" />
         </button>

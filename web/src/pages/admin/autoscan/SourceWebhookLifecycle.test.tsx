@@ -1,5 +1,6 @@
+import { useAutoscanSources } from "@/hooks/queries/useAutoscan";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { setProfileToken } from "@/api/client";
 import type { AutoscanSource } from "@/api/types";

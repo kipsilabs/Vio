@@ -2,13 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { Profile, WatchDetail } from "@/api/types";
 
-import WatchRoute from "./WatchRoute";
 import {
   createWatchRouteRequest,
   buildWatchHref,
   buildWatchPageProps,
   buildWatchRouteRequest,
-  parseWatchHref,
 } from "./watchRouteHelpers";
 
 const profile = {
@@ -52,40 +50,28 @@ function makeWatchDetail(overrides: Partial<WatchDetail> = {}): WatchDetail {
 }
 
 describe("buildWatchRouteRequest", () => {
-  it("reads the start of a jump from t and keeps it in the href and the request key", () => {
-    const jump = makeRequest("fileId=42&t=88.4");
-
-    expect(jump.startSeconds).toBe(88.4);
-    expect(buildWatchHref(jump)).toBe("/watch/movie-1?fileId=42&t=88.4");
-    // A second jump in the same file must restart the request.
-    expect(jump.requestKey).not.toBe(makeRequest("fileId=42&t=120").requestKey);
-    expect(jump.requestKey).not.toBe(makeRequest("fileId=42").requestKey);
+  it("parses file, library, and restart flags from the route search params", () => {
+    expect(makeRequest("fileId=42&libraryId=7&restart=1")).toMatchObject({
+      contentId: "movie-1",
+      fileId: 42,
+      libraryId: 7,
+      restart: true,
+    });
   });
 
-  it("reads the line a jump was started for from line, and keeps it in the href and the request key", () => {
-    const jump = makeRequest("fileId=42&t=88.4&line=90.4");
+  it("includes room credentials in the request key", () => {
+    const first = makeRequest("room_id=room-1&room_token=token-a");
+    const second = makeRequest("room_id=room-1&room_token=token-b");
 
-    expect(jump.lineSeconds).toBe(90.4);
-    expect(buildWatchHref(jump)).toBe("/watch/movie-1?fileId=42&t=88.4&line=90.4");
-    // The same start for another line is another request.
-    expect(jump.requestKey).not.toBe(makeRequest("fileId=42&t=88.4&line=91").requestKey);
-    expect(jump.requestKey).not.toBe(makeRequest("fileId=42&t=88.4").requestKey);
-    // Plain jumps and plain plays name no line.
-    expect(makeRequest("fileId=42&t=88.4").lineSeconds).toBeUndefined();
-    expect(buildWatchHref(makeRequest("fileId=42&t=88.4"))).toBe("/watch/movie-1?fileId=42&t=88.4");
-    for (const bad of ["-5", "soon", ""]) {
-      expect(makeRequest(`t=88.4&line=${bad}`).lineSeconds).toBeUndefined();
-    }
+    expect(first.requestKey).not.toBe(second.requestKey);
   });
 
-  it("keeps a jump to the very start and ignores a start that is not a time", () => {
-    expect(makeRequest("t=0").startSeconds).toBe(0);
-    expect(buildWatchHref(makeRequest("t=0"))).toBe("/watch/movie-1?t=0");
-    expect(makeRequest("t=-5").startSeconds).toBeUndefined();
-    expect(makeRequest("t=soon").startSeconds).toBeUndefined();
-    expect(makeRequest("t=").startSeconds).toBeUndefined();
+  it("builds a watch href that preserves the active playback query params", () => {
+    expect(buildWatchHref(makeRequest("fileId=42&libraryId=7&restart=1"))).toBe(
+      "/watch/movie-1?fileId=42&libraryId=7&restart=1",
+    );
+    expect(buildWatchHref(makeRequest())).toBe("/watch/movie-1");
   });
-});
 
   it("treats an explicit pick as a different request from an Auto start", () => {
     // Two starts for the same row are not the same request: one may be
@@ -103,18 +89,9 @@ describe("buildWatchRouteRequest", () => {
   it("keeps a shuffle in the watch href and the request key", () => {
     const shuffled = makeRequest("shuffle=shuffle-1");
 
-    const started = createWatchRouteRequest({
-      contentId: "movie-1",
-      fileId: 42,
-      startSeconds: 88.4,
-      lineSeconds: 90.4,
-    });
-    expect(syncRouteRequest).toHaveBeenCalledTimes(1);
-    expect(syncRouteRequest.mock.calls[0]?.[0]).toMatchObject({
-      startSeconds: 88.4,
-      lineSeconds: 90.4,
-    });
-    expect(syncRouteRequest.mock.calls[0]?.[0].requestKey).toBe(started.requestKey);
+    expect(shuffled.shuffleId).toBe("shuffle-1");
+    expect(buildWatchHref(shuffled)).toBe("/watch/movie-1?shuffle=shuffle-1");
+    expect(shuffled.requestKey).not.toBe(makeRequest().requestKey);
   });
 });
 
@@ -237,70 +214,64 @@ describe("buildWatchPageProps", () => {
       subtitleMode: "always",
       showForcedSubtitles: true,
     });
-  }
-
-  it.each([
-    ["leaves a part to the server", "fileId=11", 21, 0, false],
-    ["leaves the last played part to the server", "", 21, 0, false],
-    ["resumes a single file at the saved position", "fileId=31", 21, 155, false],
-  ] as const)("%s", (_name, query, lastFileId, initialPosition, forceInitialPosition) => {
-    const props = buildWatchPageProps({
-      request: makeRequest(query),
-      item: splitDetail(lastFileId),
-      currentProfile: profile,
-    });
-    expect(props).toMatchObject({ initialPosition, forceInitialPosition });
   });
 
-  it.each([
-    ["with nothing saved", "", 0, 11],
-    ["resuming without a file", "", 155, undefined],
-    ["restarting a file the viewer named", "restart=1&fileId=21", 155, 21],
-  ] as const)("opens the first part when %s", (_name, query, saved, fileId) => {
-    const item = splitDetail(21);
-    item.user_data!.position_seconds = saved;
+  it("falls back to the current profile subtitle defaults when watch detail has no override", () => {
     const props = buildWatchPageProps({
-      request: makeRequest(query),
-      item,
+      request: makeRequest(),
+      item: makeWatchDetail({
+        versions: [
+          {
+            file_id: 7,
+            resolution: "1080p",
+            codec_video: "h264",
+            codec_audio: "aac",
+            hdr: false,
+            container: "mkv",
+            file_size: 1,
+            duration: 120,
+            bitrate: 8000,
+            effective_audio_language: "ja",
+          },
+        ],
+      }),
       currentProfile: profile,
     });
-    expect(props.fileId).toBe(fileId);
+
+    expect(props).toMatchObject({
+      preferredSubtitleLanguage: "fr",
+      subtitleMode: "off",
+      showForcedSubtitles: false,
+      introSkipMode: "ask",
+    });
+    expect(props.versions[0]?.effective_audio_language).toBe("ja");
   });
 
-  // The player refreshes the detail its page reads, whichever file it starts.
-  it.each([
-    ["the last played single file", "restart=1", 31, undefined, undefined],
-    ["the first part", "restart=1", 21, 11, undefined],
-    ["a file the viewer named", "restart=1&fileId=21", 11, 21, 21],
-  ] as const)(
-    "keys its refreshes by the page's file when starting %s",
-    (_name, query, last, fileId, detailFileId) => {
-      const props = buildWatchPageProps({
-        request: makeRequest(query),
-        item: splitDetail(last),
-        currentProfile: profile,
-      });
-      expect(props).toMatchObject({ fileId, detailFileId });
-    },
-  );
+  it("maps the legacy profile auto-skip preference onto the intro mode fallback", () => {
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail(),
+      currentProfile: { ...profile, auto_skip_intro: true },
+    });
 
-  it("starts the next part at zero on handoff and resumes it after reload", () => {
-    const request = createWatchRouteRequest({
-      contentId: "movie-1",
-      fileId: 21,
-      startNextPart: true,
+    expect(props.introSkipMode).toBe("always");
+  });
+
+  it("passes an explicit empty subtitle override through to the player", () => {
+    const props = buildWatchPageProps({
+      request: makeRequest(),
+      item: makeWatchDetail({
+        effective_subtitle_language: "",
+        effective_subtitle_mode: "auto",
+      }),
+      currentProfile: profile,
     });
-    const item = splitDetail(11);
-    expect(buildWatchPageProps({ request, item, currentProfile: profile })).toMatchObject({
-      fileId: 21,
-      initialPosition: 0,
-      forceInitialPosition: true,
+
+    expect(props).toMatchObject({
+      preferredSubtitleLanguage: "",
+      subtitleMode: "auto",
+      showForcedSubtitles: false,
     });
-    const reloaded = parseWatchHref(buildWatchHref(request))!;
-    expect(reloaded.requestKey).toBe(request.requestKey);
-    expect(buildWatchPageProps({ request: reloaded, item, currentProfile: profile })).toMatchObject(
-      { fileId: 21, forceInitialPosition: false },
-    );
   });
 
   it("defaults showForcedSubtitles to true when both watch detail and profile omit it", () => {
@@ -319,17 +290,19 @@ describe("buildWatchPageProps", () => {
     const props = buildWatchPageProps({
       request: makeRequest(),
       item: makeWatchDetail({
-        effective_subtitle_language: "en",
-        effective_subtitle_mode: "always",
-        effective_show_forced_subtitles: true,
+        effective_version_resolution: "1080p",
+        effective_version_hdr: false,
+        effective_version_codec_video: "h264",
       }),
       currentProfile: profile,
     });
 
     expect(props).toMatchObject({
-      preferredSubtitleLanguage: "en",
-      subtitleMode: "always",
-      showForcedSubtitles: true,
+      resumeHints: {
+        lastResolution: "1080p",
+        lastHDR: false,
+        lastCodecVideo: "h264",
+      },
     });
   });
 
@@ -409,43 +382,101 @@ describe("buildWatchPageProps", () => {
     });
   });
 
-  it("hands the player the line a jump was started for, and no line for any other start", () => {
-    const item = makeWatchDetail();
-    const jump = buildWatchPageProps({
-      request: makeRequest("fileId=42&t=88.4&line=90.4"),
-      item,
-      currentProfile: profile,
-    });
-    const plain = buildWatchPageProps({
-      request: makeRequest("fileId=42&t=88.4"),
-      item,
+  it("overrides watch subtitle defaults when a pre-play subtitle choice is present", () => {
+    const props = buildWatchPageProps({
+      request: createWatchRouteRequest({
+        contentId: "movie-1",
+        prePlaySubtitleMode: "explicit",
+        prePlaySubtitleSelection: {
+          source: "downloaded",
+          language: "en",
+          codec: "srt",
+          label: "English SDH",
+          hearing_impaired: true,
+        },
+      }),
+      item: makeWatchDetail({
+        effective_subtitle_language: "fr",
+        effective_subtitle_mode: "off",
+      }),
       currentProfile: profile,
     });
 
-    expect(jump).toMatchObject({ initialPosition: 88.4, lineSeconds: 90.4 });
-    expect(plain.lineSeconds).toBeUndefined();
+    expect(props).toMatchObject({
+      preferredSubtitleLanguage: "en",
+      subtitleMode: "always",
+      preferredSubtitleTrackSignature: {
+        source: "downloaded",
+        language: "en",
+        codec: "srt",
+        label: "English SDH",
+        hearing_impaired: true,
+      },
+    });
   });
 
-  it.each([88.4, 0])(
-    "starts a jump to %s seconds there even when the title has a saved resume point",
-    (startSeconds) => {
+  it.each([
+    ["dvd_subtitle", { 42: 0 }],
+    // Embedded PGS arrives as a sidecar the player draws, so a refused start
+    // is not the subtitle's doing.
+    ["pgs", {}],
+  ] as const)(
+    "passes a selected %s subtitle ordinal into the initial playback request",
+    (codec, bitmapIndexes) => {
       const props = buildWatchPageProps({
-        request: makeRequest(`fileId=42&t=${startSeconds}`),
-        item: makeWatchDetail({
-          user_data: {
-            played: false,
-            is_in_progress: true,
-            position_seconds: 480,
-            duration_seconds: 3600,
+        request: createWatchRouteRequest({
+          contentId: "movie-1",
+          fileId: 42,
+          prePlaySubtitleMode: "explicit",
+          prePlaySubtitleSelection: {
+            source: "embedded",
+            language: "en",
+            codec,
+            label: "English PGS",
+            track_index: 4,
           },
+        }),
+        item: makeWatchDetail({
+          versions: [
+            {
+              file_id: 42,
+              resolution: "2160p",
+              codec_video: "hevc",
+              codec_audio: "truehd",
+              hdr: true,
+              container: "mkv",
+              file_size: 1,
+              duration: 120,
+              bitrate: 25_000,
+              effective_audio_track_index: 0,
+              effective_audio_language: "en",
+              subtitle_tracks: [
+                {
+                  index: 4,
+                  language: "en",
+                  codec,
+                  title: "English PGS",
+                },
+              ],
+            },
+          ],
+          subtitles: [
+            {
+              source: "embedded",
+              language: "en",
+              codec,
+              forced: false,
+              title: "English PGS",
+            },
+          ],
         }),
         currentProfile: profile,
       });
 
-      expect(props).toMatchObject({
-        initialPosition: startSeconds,
-        forceInitialPosition: true,
-      });
+      // Bitmap burn-in rides the normal start request, while its separate marker
+      // enables the subtitle-free fallback if that start is refused.
+      expect(props.initialSubtitleTrackIndexByFileId).toEqual({ 42: 0 });
+      expect(props.initialBitmapSubtitleTrackIndexByFileId).toEqual(bitmapIndexes);
     },
   );
 });

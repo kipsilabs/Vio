@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
 import { inventoryPublicationTargets, publishPlaybackInventory } from "../playbackInventoryMirror";
 import type { PlayerConfig } from "../context/PlayerConfigContext";
@@ -1561,6 +1561,11 @@ const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
  *    answers with a whole new plan, never a patch.
  * 3. On unmount: DELETE `/playback/{session_id}` with a keepalive fallback.
  */
+export interface LivePlaybackSource {
+  /** Seconds into the file where the channel is at the moment of the call. */
+  livePosition: () => number;
+}
+
 export function usePlaybackSession(
   requestKey: string,
   versions: PlayerFileVersion[],
@@ -1586,6 +1591,8 @@ export function usePlaybackSession(
    *  subtitle inventory preferable to one that does not when the start has no
    *  explicit file. */
   subtitleMode?: SubtitleMode | null,
+  live?: LivePlaybackSource,
+  partyPreparation?: { room_id: string; transition_id: string },
 ): UsePlaybackSessionResult {
   const config = usePlayerConfig();
   const probe = useCodecDetection();
@@ -2353,6 +2360,7 @@ export function usePlaybackSession(
 
   const liveRef = useRef(live);
   liveRef.current = live;
+  const planSummaryFlushRef = useRef<(() => void) | undefined>(undefined);
 
   const requestStart = useCallback(
     async (

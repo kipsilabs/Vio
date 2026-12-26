@@ -5,32 +5,86 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { MarkerProviderConfig, PluginInstallation } from "@/api/types";
+
 import ProvidersSettings from "./ProvidersSettings";
 import { fakeSettingsForm } from "./settingsForm.test-support";
 
-const mocks = vi.hoisted(() => ({ updateProvider: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  checkConnection: vi.fn(),
+  toastError: vi.fn(),
+  toastInfo: vi.fn(),
+  toastSuccess: vi.fn(),
+  updateProvider: vi.fn(),
+  testProvider: vi.fn(),
+  updateSettings: vi.fn(),
+  updateMarkerProvider: vi.fn(),
+  validateMarkerProvider: vi.fn(),
+}));
 
 function render(ui: React.ReactElement) {
   return renderDOM(<MemoryRouter>{ui}</MemoryRouter>);
 }
 
+function markerProvider(overrides: Partial<MarkerProviderConfig> = {}): MarkerProviderConfig {
+  return {
+    provider: "plugin:6:introdb",
+    display_name: "TheIntroDB",
+    source_type: "plugin",
+    plugin_id: "silo.theintrodb",
+    plugin_installation_id: "6",
+    capability_id: "introdb",
+    is_submitter: true,
+    fetch_enabled: true,
+    fetch_priority: 10,
+    fetch_min_confidence: 0,
+    contribute_enabled: false,
+    contribute_auto_local: false,
+    contribute_min_confidence: 0.95,
+    default_contribute_enabled: false,
+    ...overrides,
+  };
+}
+
+let markerProviders: MarkerProviderConfig[] = [];
+let pluginInstallations: Partial<PluginInstallation>[] | undefined = [];
+let installationsError = false;
+const refetchInstallations = vi.fn();
+
 vi.mock("@/hooks/queries/admin/markers", () => ({
-  useMarkerProviders: () => ({ data: { providers: [] }, isLoading: false }),
-  useUpdateMarkerProvider: () => ({ mutate: vi.fn(), isPending: false }),
-  useValidateMarkerProvider: () => ({ mutate: vi.fn(), isPending: false }),
+  useMarkerProviders: () => ({ data: { providers: markerProviders }, isLoading: false }),
+  useUpdateMarkerProvider: () => ({ mutate: mocks.updateMarkerProvider, isPending: false }),
+  useValidateMarkerProvider: () => ({ mutate: mocks.validateMarkerProvider, isPending: false }),
 }));
 
 vi.mock("@/hooks/queries/admin/plugins", () => ({
   useAdminPluginInstallations: () => ({
-    data: [],
+    data: pluginInstallations,
     isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
+    isError: installationsError,
+    refetch: refetchInstallations,
   }),
 }));
 
+let sensitiveConfigured: string[] = ["mdblist.api_key"];
+let settingsValues: Record<string, string> = {};
+const setValueMock = vi.fn();
+
+const useSettingsFormMock = vi.fn((_options?: { keys: string[] }) =>
+  fakeSettingsForm(settingsValues, {
+    setValue: setValueMock,
+    sensitiveConfigured,
+    buildConnectionCheckRequest: vi.fn(() => ({ values: {}, dirty_keys: [] })),
+  }),
+);
+
+const reportUnsavedMock = vi.fn();
+vi.mock("@/hooks/useUnsavedChanges", () => ({
+  useReportUnsavedChanges: (dirty: boolean) => reportUnsavedMock(dirty),
+}));
+
 vi.mock("@/hooks/useSettingsForm", () => ({
-  useSettingsForm: () => fakeSettingsForm({}, { sensitiveConfigured: ["mdblist.api_key"] }),
+  useSettingsForm: (options: { keys: string[] }) => useSettingsFormMock(options),
 }));
 
 vi.mock("@/hooks/useRestartKeys", () => ({
@@ -38,9 +92,9 @@ vi.mock("@/hooks/useRestartKeys", () => ({
 }));
 
 vi.mock("@/hooks/queries/admin/settings", () => ({
-  useUpdateServerSettings: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useUpdateServerSettings: () => ({ mutateAsync: mocks.updateSettings, isPending: false }),
   useCheckAdminSettingsConnection: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: mocks.checkConnection,
     isPending: false,
   }),
 }));
@@ -76,14 +130,14 @@ vi.mock("@/hooks/queries/admin/subtitles", () => ({
     isLoading: false,
   }),
   useUpdateSubtitleProvider: () => ({ mutate: mocks.updateProvider, isPending: false }),
-  useTestSubtitleProvider: () => ({ mutate: vi.fn(), isPending: false }),
+  useTestSubtitleProvider: () => ({ mutate: mocks.testProvider, isPending: false }),
 }));
 
 vi.mock("sonner", () => ({
   toast: {
-    error: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
+    error: mocks.toastError,
+    info: mocks.toastInfo,
+    success: mocks.toastSuccess,
   },
 }));
 
@@ -109,7 +163,31 @@ describe("ProvidersSettings", () => {
         );
       }),
     );
-    mocks.updateProvider.mockReset();
+    sensitiveConfigured = ["mdblist.api_key"];
+    settingsValues = {};
+    setValueMock.mockReset();
+    markerProviders = [];
+    pluginInstallations = [];
+    installationsError = false;
+    refetchInstallations.mockReset();
+    for (const mock of Object.values(mocks)) mock.mockReset();
+  });
+
+  it("reports a credential draft to the unsaved-changes registry", async () => {
+    const user = userEvent.setup();
+    render(<ProvidersSettings />);
+    reportUnsavedMock.mockClear();
+
+    await user.click(
+      within(screen.getByRole("group", { name: "OpenSubtitles" })).getByRole("button", {
+        name: /Manage|Connect|Set up/,
+      }),
+    );
+    await user.type(screen.getByLabelText(/Username/i), "user");
+
+    // Tile drafts live outside useSettingsForm; the navigation guard and the
+    // reload prompt only see them through this report.
+    expect(reportUnsavedMock).toHaveBeenLastCalledWith(true);
   });
 
   it("retains subtitle draft after uncertain save and requires explicit reload", async () => {

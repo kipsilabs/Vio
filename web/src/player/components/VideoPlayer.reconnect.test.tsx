@@ -3,7 +3,7 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PlayerConfigProvider, type PlayerConfig } from "../context/PlayerConfigContext";
-import { fixturePlanV3 } from "../protocol-v3.fixtures";
+import { fixturePlanV3, fixtureSubtitleInventoryItemV3 } from "../protocol-v3.fixtures";
 import type { PlanV3 } from "../protocol-v3";
 import type { PlayerFileVersion, SubtitleMode } from "../types";
 import { resetCodecDetectionForTests } from "../hooks/useCodecDetection";
@@ -47,11 +47,6 @@ vi.mock("../hooks/useWatchProgress", () => ({
   },
 }));
 vi.mock("../hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: vi.fn() }));
-// No Watch Companion here: the server's capability is never asked for.
-vi.mock("../companion/useWatchCompanion", () => ({
-  useWatchCompanionCapability: () => ({ data: undefined }),
-  useWatchCompanionRead: () => ({ data: undefined, refetch: () => {} }),
-}));
 vi.mock("../hooks/useSubtitleTracks", () => ({ useSubtitleTracks: () => [] }));
 vi.mock("../hooks/useASSSubtitles", () => ({ useASSSubtitles: () => ({ isActive: false }) }));
 // The delay is the profile's saved offset; plain state stands in for the query.

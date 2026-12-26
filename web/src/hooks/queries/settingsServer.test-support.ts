@@ -22,14 +22,15 @@ export function createHarness() {
 
 /**
  * A server stand-in for one setting key, answering through `v2Mock` (the
- * caller's mock of `v2`). It answers with the stored row the contract's
- * resolution order puts first rather than a canned value, so a profile_device
+ * caller's mock of `v2`). It resolves through the shared client resolver,
+ * which mirrors internal/settingsresolve. Using it rather than a canned answer
+ * is what makes scope-precedence assertions mean something: a profile_device
  * row really does outrank a profile row here. Pass `manifestRevision` to also
  * answer the settings contract capabilities read.
  */
 export function fakeSettingsServer(
   v2Mock: ReturnType<typeof vi.fn>,
-  key: SettingKey,
+  key: string,
   initial: StoredSettingRow[] = [],
   manifestRevision?: number,
 ) {
@@ -50,9 +51,13 @@ export function fakeSettingsServer(
         });
       }
       if (operation === "GET /api/v2/settings/values/effective") {
+        const resolved = resolveSettingValues([key], rows, {
+          profileId: "profile-1",
+          deviceId: "device-1",
+        })[0]!;
         return Promise.resolve({
           revision: 1,
-          items: [{ key, ...effectiveValue(key, rows), definition_revision: 1 }],
+          items: [{ key, value: resolved.value, source: resolved.source, definition_revision: 1 }],
         });
       }
       const rowKey = options?.path?.key;
@@ -67,7 +72,7 @@ export function fakeSettingsServer(
         return Promise.resolve(undefined);
       }
       const row: StoredSettingRow = {
-        key: rowKey as SettingKey,
+        key: rowKey,
         scope: scope as StoredSettingRow["scope"],
         profileId: "profile-1",
         deviceId: scope === "profile_device" ? "device-1" : undefined,

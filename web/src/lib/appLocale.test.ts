@@ -23,4 +23,8 @@ describe("resolveAppLocale", () => {
       expect(resolve(locale.tag)).toMatchObject({ language: locale.tag, dir: locale.dir });
     }
   });
+
+  it("keeps a bare pt on Brazilian Portuguese", () => {
+    expect(resolve(null, ["pt"]).language).toBe("pt-BR");
+  });
 });

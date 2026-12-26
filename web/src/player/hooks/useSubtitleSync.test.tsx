@@ -2,8 +2,15 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PlayerConfig } from "../context/PlayerConfigContext";
-import type { SubtitleSyncJob, SubtitleSyncState } from "../utils/subtitleSync";
-import { SYNC_POLL_INTERVAL_MS, useSubtitleSync } from "./useSubtitleSync";
+import { PlayerFetchError } from "../player-fetch";
+import type { PlaybackSubtitleSyncUpdatedPayload } from "../realtime-protocol";
+import type { StoredSubtitle, SubtitleSyncJob, SubtitleSyncState } from "../utils/subtitleSync";
+import {
+  SYNC_POLL_INTERVAL_MS,
+  SYNC_POLL_LIMIT_MS,
+  SYNC_PUSH_FRESH_MS,
+  useSubtitleSync,
+} from "./useSubtitleSync";
 
 const v2 = vi.hoisted(() => vi.fn());
 vi.mock("../player-v2", () => ({ playerV2: v2 }));
@@ -66,6 +73,7 @@ function calls(route: string) {
 const LIST = "GET /api/v2/subtitles/{media_file_id}/sync";
 const STATUS = "GET /api/v2/subtitles/sync/status";
 const READ = "GET /api/v2/subtitles/{media_file_id}/sync/{key}";
+const START = "POST /api/v2/subtitles/{media_file_id}/sync/{key}";
 const TIMING = "PUT /api/v2/subtitles/{media_file_id}/sync/{key}/timing";
 
 beforeEach(() => {
@@ -141,6 +149,30 @@ describe("useSubtitleSync", () => {
     expect(calls(READ)).toHaveLength(2);
   });
 
+  it("gives up polling after the limit", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored({ sync: job("running") })] }),
+      [READ]: () => ({ subtitle: stored({ sync: job("running") }) }),
+    });
+    const { result } = renderSync();
+    await flush();
+    await tick(SYNC_POLL_LIMIT_MS + SYNC_POLL_INTERVAL_MS);
+    const polled = calls(READ).length;
+    expect(polled).toBeGreaterThan(0);
+    expect(result.current.entries[KEY]?.pollExpired).toBe(true);
+    await tick(SYNC_POLL_INTERVAL_MS * 10);
+    expect(calls(READ)).toHaveLength(polled);
+
+    // Reopening the menu re-arms polling with a fresh limit.
+    act(() => result.current.reload());
+    await flush();
+    await tick();
+    expect(calls(READ)).toHaveLength(polled + 1);
+    await tick(SYNC_POLL_LIMIT_MS + SYNC_POLL_INTERVAL_MS);
+    expect(result.current.entries[KEY]?.pollExpired).toBe(true);
+  });
+
   it("stops polling and drops late results when the file changes", async () => {
     let finish!: (value: unknown) => void;
     serve({
@@ -195,6 +227,128 @@ describe("useSubtitleSync", () => {
     expect(result.current.entries[KEY]?.state.timing).toEqual({ offset_ms: 0, scale: 1 });
     expect(result.current.entries[KEY]?.busy).toBe(false);
     expect(onTimingChanged).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
+
+  it("marks the subtitle forbidden when the server refuses a sync", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored()] }),
+      [START]: () => {
+        throw new PlayerFetchError(403, "Forbidden", "forbidden");
+      },
+    });
+    const { result } = renderSync();
+    await flush();
+    await act(async () => {
+      await result.current.requestSync(KEY);
+    });
+    expect(result.current.entries[KEY]).toMatchObject({ forbidden: true, busy: false });
+    expect(result.current.entries[KEY]?.error).toBeUndefined();
+  });
+
+  it("starts polling the job a sync request returns", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored({ sync: job("no_match") })] }),
+      [START]: () => ({ subtitle: stored({ sync: job("pending", undefined, { id: "51" }) }) }),
+      [READ]: () => ({ subtitle: stored({ sync: job("already_synced") }) }),
+    });
+    const { result } = renderSync();
+    await flush();
+    await act(async () => {
+      await result.current.requestSync(KEY);
+    });
+    expect(result.current.entries[KEY]?.state.sync?.status).toBe("pending");
+    // The viewer started this job: the player follows it for them.
+    expect(result.current.entries[KEY]?.watchedJobId).toBe("51");
+    await tick();
+    expect(result.current.entries[KEY]?.state.sync?.status).toBe("already_synced");
+  });
+
+  it("reloads cues once for a realtime timing change, whatever the follow-up read shows", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored()] }),
+      [READ]: () => ({
+        subtitle: stored({
+          timing: { offset_ms: -400, scale: 1 },
+          sync: job("synced", { offset_ms: -400, scale: 1 }),
+        }),
+      }),
+    });
+    const onTimingChanged = vi.fn();
+    const { result } = renderSync({ onTimingChanged });
+    await flush();
+    act(() => result.current.timingChanged(KEY));
+    await flush();
+    expect(onTimingChanged).toHaveBeenCalledExactlyOnceWith(KEY);
+    expect(result.current.entries[KEY]?.state.timing.offset_ms).toBe(-400);
+  });
+
+  it("follows realtime progress and polls only when it goes quiet", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({
+        subtitles: [
+          stored(),
+          stored({
+            key: SIDECAR,
+            source: "external",
+            stored_subtitle_id: undefined,
+            sync: job("pending"),
+          }),
+        ],
+      }),
+      [READ]: () => ({ subtitle: onServer }),
+    });
+    let onServer = stored({ key: SIDECAR, source: "external", sync: job("running") });
+    const onTimingChanged = vi.fn();
+    const { result } = renderSync({ onTimingChanged });
+    await flush();
+    const update = (
+      status: SubtitleSyncJob["status"],
+      extra: Partial<SubtitleSyncJob>,
+      timing = { offset_ms: 0, scale: 1 },
+    ): PlaybackSubtitleSyncUpdatedPayload => ({
+      session_id: "session-1",
+      file_id: 42,
+      sync_key: SIDECAR,
+      timing,
+      job: { ...job(status), trigger: "manual", ...extra },
+    });
+
+    act(() => result.current.syncUpdated(update("running", { phase: "analyzing", progress: 0.3 })));
+    expect(result.current.entries[SIDECAR]?.state.sync).toMatchObject({
+      phase: "analyzing",
+      progress: 0.3,
+    });
+    // A fresh push makes the poll redundant.
+    await tick();
+    expect(calls(READ)).toHaveLength(0);
+    await tick(SYNC_PUSH_FRESH_MS);
+    expect(calls(READ)).toHaveLength(1);
+
+    const corrected = { offset_ms: 900, scale: 1 };
+    const synced = update("synced", { result: corrected }, corrected);
+    onServer = stored({ key: SIDECAR, source: "external", sync: synced.job, timing: corrected });
+    act(() => result.current.syncUpdated(synced));
+    expect(result.current.entries[SIDECAR]?.state.sync?.status).toBe("synced");
+    // The result reloads the cues, even if the timing event never arrives;
+    // the timing event that follows it reuses that reload.
+    expect(onTimingChanged).toHaveBeenCalledExactlyOnceWith(SIDECAR);
+    act(() => result.current.timingChanged(SIDECAR));
+    await flush();
+    expect(onTimingChanged).toHaveBeenCalledOnce();
+
+    // A timing event about a newer change than the result still reloads,
+    // once its read shows a timing other than the one just loaded.
+    const later = { offset_ms: 1100, scale: 1 };
+    onServer = { ...onServer, timing: { offset_ms: 1200, scale: 1 } };
+    act(() => result.current.syncUpdated(update("synced", { result: later }, later)));
+    expect(onTimingChanged).toHaveBeenCalledTimes(2);
+    act(() => result.current.timingChanged(SIDECAR));
+    await flush();
+    expect(onTimingChanged).toHaveBeenCalledTimes(3);
   });
 
   it("keeps a pushed result over the answer to a read sent before it", async () => {

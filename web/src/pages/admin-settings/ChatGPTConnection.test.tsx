@@ -1,53 +1,79 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { setAccessToken, setProfileId } from "@/api/client";
+import { setAccessToken, setRefreshToken, setProfileId } from "@/api/client";
+import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { ChatGPTConnection } from "./ChatGPTConnection";
+
+// JSDOM omits the browser methods used by Radix Select.
+if (!HTMLElement.prototype.hasPointerCapture) HTMLElement.prototype.hasPointerCapture = () => false;
+if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
 
 const mocks = vi.hoisted(() => ({
   start: vi.fn(),
+  reset: vi.fn(),
   complete: vi.fn(),
+  completeReset: vi.fn(),
+  select: vi.fn(),
+  disconnect: vi.fn(),
+  refetch: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
+type Status = {
+  active_client_id: string;
+  login_first_connection?: boolean;
+  accounts: {
+    client_id: string;
+    email: string;
+    connected: boolean;
+    needs_login?: boolean;
+    plan_ineligible?: boolean;
+    usage_limited?: boolean;
+  }[];
+  login_pending: boolean;
+  login_result: string;
+  attempt_id: string;
+};
+let status: Status;
+let statusVersion = 0;
+let statusFetching = false;
+let completePending = false;
+let loginExpiresAt: string;
+let modelError = false;
 vi.mock("@/hooks/queries/admin/chatgpt", () => ({
   useChatGPTStatus: () => ({
-    data: {
-      active_client_id: "",
-      accounts: [],
-      login_pending: false,
-      login_result: "idle",
-      attempt_id: "old-attempt",
-    },
-    dataUpdatedAt: 0,
-    isFetching: false,
+    data: status,
+    dataUpdatedAt: statusVersion,
+    isFetching: statusFetching,
     isLoading: false,
     isError: false,
-    refetch: vi.fn(),
+    refetch: mocks.refetch,
   }),
   useStartChatGPTLogin: () => ({
     mutateAsync: mocks.start,
-    reset: vi.fn(),
+    reset: mocks.reset,
     isPending: false,
     data: {
       attempt_id: "fixture-state",
-      expires_at: new Date(Date.now() + 600_000).toISOString(),
+      expires_at: loginExpiresAt,
       authorization_url: "https://auth.openai.com/api/accounts/authorize?state=fixture-state",
       callback_uri: "http://127.0.0.1:51121/auth/callback",
     },
   }),
   useCompleteChatGPTLogin: () => ({
     mutateAsync: mocks.complete,
-    reset: vi.fn(),
-    isPending: false,
+    reset: mocks.completeReset,
+    isPending: completePending,
   }),
-  useSelectChatGPTAccount: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useDisconnectChatGPTAccount: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSelectChatGPTAccount: () => ({ mutateAsync: mocks.select, isPending: false }),
+  useDisconnectChatGPTAccount: () => ({ mutateAsync: mocks.disconnect, isPending: false }),
   useChatGPTModels: () => ({
-    data: { models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }] },
+    data: modelError ? undefined : { models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }] },
     isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
+    isError: modelError,
+    refetch: mocks.refetch,
   }),
 }));
 vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error } }));
@@ -263,6 +289,54 @@ describe("ChatGPTConnection", () => {
     expect(screen.queryByRole("textbox", { name: "Browser URL" })).not.toBeInTheDocument();
   });
 
+  it.each(["status", "response"])(
+    "confirms once when %s arrives before the other completion signal",
+    async (first) => {
+      const resolve = hold(mocks.complete);
+      const confirmed = vi.fn();
+      const acceptTransition = vi.fn();
+      const props = {
+        model: "",
+        onModelChange: vi.fn(),
+        onConnectionConfirmed: confirmed,
+        onSettingsTransitionStarted: vi.fn(() => acceptTransition),
+      };
+      const view = render(<ChatGPTConnection {...props} />);
+      await userEvent.click(screen.getByRole("button", { name: "Continue with ChatGPT" }));
+      await submitCallback();
+      const change = { beforeETag: "before", afterETag: "after", firstConnection: true };
+      const signals = {
+        status: async () => {
+          act(() => {
+            status = {
+              ...status,
+              attempt_id: "fixture-state",
+              login_result: "connected",
+              login_first_connection: true,
+            };
+            statusVersion++;
+            view.rerender(<ChatGPTConnection {...props} />);
+          });
+        },
+        response: async () => {
+          await act(async () => {
+            resolve(change);
+          });
+        },
+      };
+      await signals[first as keyof typeof signals]();
+      expect(confirmed).toHaveBeenCalledOnce();
+      expect(mocks.success).toHaveBeenCalledOnce();
+      await userEvent.click(screen.getByRole("button", { name: "Got it" }));
+      await signals[first === "status" ? "response" : "status"]();
+      expect(acceptTransition).toHaveBeenCalledExactlyOnceWith(change);
+      expect(confirmed).toHaveBeenCalledOnce();
+      expect(mocks.success).toHaveBeenCalledOnce();
+      expect(mocks.error).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    },
+  );
+
   it.each(["cancel", "new attempt", "authority change", "unmount"])(
     "ignores a late successful completion after %s",
     async (ending) => {
@@ -297,7 +371,7 @@ describe("ChatGPTConnection", () => {
       expect(mocks.success).not.toHaveBeenCalled();
       expect(mocks.error).not.toHaveBeenCalled();
       expect(
-        screen.queryByRole("heading", { name: "Your ChatGPT plan is connected" }),
+        screen.queryByRole("heading", { name: "You’re using your ChatGPT plan" }),
       ).not.toBeInTheDocument();
     },
   );

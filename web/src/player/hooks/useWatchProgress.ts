@@ -9,26 +9,6 @@ import {
 import { isPlaybackSessionEndedError } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
 
-/** A progress report the server accepted. */
-export interface AcceptedProgressReport {
-  sessionId: string;
-  /** The position the report carried, in seconds on the original media timeline. */
-  position: number;
-  /** Whether the report said the video was paused. */
-  isPaused: boolean;
-  /**
-   * The pause the report belongs to: the pauses of this player are numbered from 1
-   * as they begin, before the report of the pause is sent. 0 for a report of play.
-   */
-  pauseId: number;
-}
-
-/**
- * The video has no position that stands for what the viewer sees: it has none yet, or it has not
- * caught up with the playhead on screen.
- */
-export class PlaybackPositionError extends Error {}
-
 /**
  * Reports watch progress to the server every 10 seconds.
  * Reads currentTime and paused state from the video element.
@@ -57,23 +37,10 @@ export function useWatchProgress(
   recoveryRevision = 0,
   onSessionEnded?: () => void,
 ) {
-  const onReportAcceptedRef = useRef(onReportAccepted);
-  useEffect(() => {
-    onReportAcceptedRef.current = onReportAccepted;
-  }, [onReportAccepted]);
-  const onPauseBeganRef = useRef(onPauseBegan);
-  useEffect(() => {
-    onPauseBeganRef.current = onPauseBegan;
-  }, [onPauseBegan]);
-  const pauseCountRef = useRef(0);
   const onSessionEndedRef = useRef(onSessionEnded);
   useEffect(() => {
     onSessionEndedRef.current = onSessionEnded;
   }, [onSessionEnded]);
-  const onSessionLostRef = useRef(onSessionLost);
-  useEffect(() => {
-    onSessionLostRef.current = onSessionLost;
-  }, [onSessionLost]);
   const config = usePlayerConfig();
   const configRef = useRef(config);
   configRef.current = config;
@@ -124,32 +91,24 @@ export function useWatchProgress(
 
   const reportProgress = useCallback(
     async (options?: { keepalive?: boolean; isPaused?: boolean }) => {
-      if (!sessionId) return null;
+      if (!sessionId) return;
 
       const snapshot = getProgressSnapshot();
-      if (!snapshot) return null;
+      if (!snapshot) return;
 
-      const isPaused = options?.isPaused ?? snapshot.isPaused;
-      // Read now, not after the server answers: a later pause must not lend its number to this report.
-      const pauseId = isPaused ? pauseCountRef.current : 0;
       await sendSessionProgress(
         configRef.current,
         sessionId,
-        { position: snapshot.position, is_paused: isPaused },
+        {
+          position: snapshot.position,
+          is_paused: options?.isPaused ?? snapshot.isPaused,
+        },
         options?.keepalive,
         // A forced pause (flush before stop, final keepalive) is the caller's
         // answer, not the element's current one; the queue must not replace it
         // with the live sample when its turn arrives.
         { pinned: options?.isPaused !== undefined },
       );
-      const report: AcceptedProgressReport = {
-        sessionId,
-        position: snapshot.position,
-        isPaused,
-        pauseId,
-      };
-      onReportAcceptedRef.current?.(report);
-      return report;
     },
     [getProgressSnapshot, sessionId],
   );
@@ -160,12 +119,6 @@ export function useWatchProgress(
     await reportProgress({ isPaused: true });
     skipCleanupReportRef.current = true;
   }, [reportProgress, sessionId]);
-
-  const reportCurrentProgress = useCallback(async () => {
-    const report = await reportProgress();
-    if (!report) throw new PlaybackPositionError("There is no playback position to report.");
-    return report;
-  }, [reportProgress]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -234,5 +187,5 @@ export function useWatchProgress(
     startPollingRef.current();
   }, [recoveryRevision, sessionId]);
 
-  return { flushProgress, reportCurrentProgress };
+  return flushProgress;
 }

@@ -9,16 +9,22 @@ import lookupFixture from "../../../contracts/api/v2/fixtures/password_reset_loo
 import capabilityFixture from "../../../contracts/api/v2/fixtures/password_reset_capability.json";
 
 const auth = vi.hoisted(() => ({
+  user: null as null | { username: string },
   completeLogin: vi.fn(),
+  logout: vi.fn(),
+  selectProfile: vi.fn(),
 }));
 vi.mock("@/hooks/useAuth", () => ({
-  useAuth: () => ({ ...auth, user: null, logout: vi.fn(), selectProfile: vi.fn(), loading: false }),
+  useAuth: () => ({ ...auth, loading: false }),
   getBootstrapProfile: () => null,
 }));
 vi.mock("@/hooks/queries/profiles", () => ({
   listProfiles: async () => ({ profiles: [] }),
 }));
 vi.mock("@/components/auth/AuthBackground", () => ({ AuthBackground: () => null }));
+
+const problem = (status: number, type = "failure", errors?: unknown[]) =>
+  problemResponse(status, type, { detail: "Failed.", errors });
 let submit: () => Promise<Response>;
 let lookup: () => Promise<Response>;
 let selfService: string;
@@ -44,6 +50,7 @@ function send() {
 const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
 
 beforeEach(() => {
+  auth.user = null;
   setAccessToken(null);
   setRefreshToken(null);
   submit = async () => json(completed);
@@ -51,7 +58,7 @@ beforeEach(() => {
   selfService = "disabled";
   fetchMock.mockImplementation(async (url, options) => {
     if (String(url).includes("/capabilities/password-reset")) {
-      return json({ ...capabilityFixture, state: "disabled" });
+      return json({ ...capabilityFixture, state: selfService });
     }
     return options?.method === "POST" ? submit() : lookup();
   });

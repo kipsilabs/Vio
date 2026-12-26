@@ -74,9 +74,6 @@ import {
 } from "@/hooks/queries/episodeRelease";
 import { hasMachineTranslation } from "./components/machineTranslation";
 
-const DownloadVersionPicker = lazy(() => import("@/components/DownloadVersionPicker"));
-const SubtitleSearchDialog = lazy(() => import("./components/SubtitleSearchDialog"));
-
 export default function EpisodeContent({
   item,
   pendingEpisodeId,
@@ -84,11 +81,7 @@ export default function EpisodeContent({
   onStaleVersion,
   onSelectedFileIdChange,
 }: {
-  series: ItemDetail;
-  seasonId?: string;
-  row?: EpisodeListItem;
-  onShowMediaInfo?: (fileId: number | null) => void;
-  item: ItemDetail;
+  item: ItemDetail & { type: "episode" };
   /**
    * The episode the URL already names while its detail loads. The carousel
    * highlights it, so the viewer's click reads as pending rather than lost,
@@ -127,9 +120,8 @@ export default function EpisodeContent({
   const [editOpen, setEditOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [subtitleSearchOpen, setSubtitleSearchOpen] = useState(false);
-  // Lazy dialogs mount on first open and stay mounted (see useOpenedOnce).
-  const downloadMounted = useOpenedOnce(downloadOpen);
-  const subtitleSearchMounted = useOpenedOnce(subtitleSearchOpen);
+  const [mediaInfoOpen, setMediaInfoOpen] = useState(false);
+  const [mediaInfoFileId, setMediaInfoFileId] = useState<number | null>(null);
   const refreshMetadataMutation = useRefreshItemMetadata();
   const redetectMarkersMutation = useRedetectItemMarkers({ introFallback: true });
   const redetectIntroMutation = useRedetectEpisodeIntro();
@@ -166,6 +158,10 @@ export default function EpisodeContent({
   // follows it. It reveals nothing about the episode, so spoiler protection leaves it
   // visible.
   const hasOwnOverview = !!item.overview?.trim();
+  const { data: series } = useCatalogItemDetail(
+    hasOwnOverview ? undefined : item.series_id,
+    libraryId,
+  );
   const overviewSource = hasOwnOverview ? item : series;
   const { translating: overviewTranslating, onTranslate: onTranslateOverview } =
     useOnViewTranslation(overviewSource);
@@ -276,6 +272,13 @@ export default function EpisodeContent({
   const selectedMediaSummary = useMemo(
     () => resolveSelectedMediaSummary(selectedVersion, item.playback_variants, item.runtime ?? 0),
     [item.playback_variants, item.runtime, selectedVersion],
+  );
+  const openMediaInfo = useCallback(
+    (fileId?: number) => {
+      setMediaInfoFileId(fileId ?? selectedVersion?.file_id ?? null);
+      setMediaInfoOpen(true);
+    },
+    [selectedVersion?.file_id],
   );
   const audioSelection = usePrePlayAudioSelection(item.content_id, item.series_id, selectedVersion);
   const clearAudioSelection = audioSelection.clear;
@@ -660,133 +663,7 @@ export default function EpisodeContent({
             <h2 className="mb-5 text-xl font-semibold tracking-tight">Cast</h2>
             <CastCarousel cast={item.cast} prefetchPeople />
           </div>
-        }
-        scoreRow={<ScoreRow ratings={item.ratings} />}
-        overview={partTabsRow ? undefined : overviewSource?.overview}
-        parts={
-          partTabsRow && (
-            <EpisodeParts
-              key={item.content_id}
-              initialPartId={item.content_id}
-              episode={partTabsRow}
-              hideOverviews={partsHidden}
-              detailHidden={overviewHidden}
-              onRevealOverview={() => setRevealedOverviewId(item.content_id)}
-              clamp
-              detailOverview={overviewSource.overview}
-              translating={overviewTranslating}
-              onTranslate={onTranslateOverview}
-              machineTranslated={hasMachineTranslation(overviewSource?.machine_translated_fields)}
-            />
-          )
-        }
-        overviewTranslating={overviewTranslating}
-        onTranslateOverview={onTranslateOverview}
-        overviewMachineTranslated={hasMachineTranslation(overviewSource?.machine_translated_fields)}
-        overviewHidden={overviewHidden}
-        onRevealOverview={() => setRevealedOverviewId(item.content_id)}
-        crewLine={<HeroCrewLine crew={item.crew ?? []} />}
-        actions={
-          <WatchedActionBar
-            compactMobile
-            item={item}
-            contentId={item.content_id}
-            reportKind="episode"
-            canAddToCollection={false}
-            watchTogether={watchTogether.menu}
-            playHref={
-              item.versions && item.versions.length > 0 ? `/watch/${item.content_id}` : undefined
-            }
-            playLabel={primaryAction.label}
-            playProgress={primaryAction.progress}
-            restartHref={restartHref}
-            resumePositionSeconds={
-              item.user_data && "position_seconds" in item.user_data
-                ? item.user_data.position_seconds
-                : undefined
-            }
-            resumeDurationSeconds={
-              item.user_data && "duration_seconds" in item.user_data
-                ? item.user_data.duration_seconds
-                : undefined
-            }
-            resumeResolution={
-              item.user_data && "last_resolution" in item.user_data
-                ? item.user_data.last_resolution
-                : undefined
-            }
-            resumeHdr={
-              item.user_data && "last_hdr" in item.user_data ? item.user_data.last_hdr : undefined
-            }
-            effectiveVersionResolution={item.effective_version_resolution}
-            effectiveVersionHdr={item.effective_version_hdr}
-            onRefresh={
-              canCurateMetadata
-                ? (mode) =>
-                    refreshMetadataMutation.mutate({
-                      item: { ...item, library_id: libraryId },
-                      mode,
-                      onReplaced: (contentID) =>
-                        navigate(buildItemHref({ contentId: contentID, libraryId }), {
-                          replace: true,
-                        }),
-                    })
-                : undefined
-            }
-            isRefreshing={refreshMetadataMutation.isPending}
-            onRedetectMarkers={
-              !isAdmin
-                ? undefined
-                : canRedetectMarkers
-                  ? (kind) => redetectMarkersMutation.mutate({ itemId: item.content_id, kind })
-                  : () => redetectIntroMutation.mutate(item.content_id)
-            }
-            redetectKind={canRedetectMarkers ? undefined : "intro"}
-            isRedetectingMarkers={
-              redetectMarkersMutation.isPending || redetectIntroMutation.isPending
-            }
-            isAdmin={isAdmin}
-            canCurateMetadata={canCurateMetadata}
-            canEditMarkers={canEditMarkers}
-            canManageTrickplay={canManageTrickplay}
-            onEditMetadata={canCurateMetadata ? () => setEditOpen(true) : undefined}
-            onShowMediaInfo={
-              (item.versions?.length ?? 0) > 0
-                ? () => onShowMediaInfo?.(selectedVersion?.file_id ?? null)
-                : undefined
-            }
-            versions={item.versions ?? []}
-            playbackVariants={item.playback_variants}
-            selectedVersion={selectedVersion}
-            restartVersion={restartVersion}
-            versionPicked={pickedVersion != null}
-            onSelectVersion={handleSelectVersion}
-            onSelectEdition={handleSelectEdition}
-            onDownload={
-              user?.download_allowed && (item.versions ?? []).length > 0
-                ? () => setDownloadOpen(true)
-                : undefined
-            }
-            onSearchSubtitles={
-              (item.versions?.length ?? 0) > 0 ? () => setSubtitleSearchOpen(true) : undefined
-            }
-            qualityPreference={qualityPreference}
-            audioSelectionMode={audioSelection.mode}
-            explicitAudioTrackIndex={audioSelection.explicitIndex}
-            onSelectAudioTrack={audioSelection.select}
-            onResetAudioSelection={audioSelection.reset}
-            prePlaySubtitleMode={subtitleSelection.mode}
-            explicitSubtitleSelection={subtitleSelection.explicitSelection}
-            onSelectSubtitle={subtitleSelection.select}
-            onSelectSubtitleOff={subtitleSelection.selectOff}
-            onResetSubtitleSelection={subtitleSelection.reset}
-            preferredSubtitleLanguage={item.effective_subtitle_language}
-            preferredSubtitleTrackSignature={preferredSubtitleTrackSignature}
-            subtitleMode={item.effective_subtitle_mode as "off" | "auto" | "always" | undefined}
-            showForcedSubtitles={item.effective_show_forced_subtitles}
-          />
-        }
-      />
+        )}
 
         {item.crew && item.crew.length > 0 && <CrewList crew={item.crew} />}
       </div>
@@ -822,6 +699,6 @@ export default function EpisodeContent({
         />
       )}
       {watchTogether.sheet}
-    </>
+    </div>
   );
 }

@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import getCatalogFiltersOk from "../../../../contracts/api/v2/fixtures/get_catalog_filters_ok.json";
 import { setProfileId } from "@/api/client";
 import { createEmptyQueryDefinition } from "@/api/types";
 import type { V2Body } from "@/api/v2/request";
@@ -41,6 +42,7 @@ function catalogTransport() {
         type: "movie",
         status: "matched",
         genres: [],
+        keywords: [],
       })),
       total: 0,
       total_exact: false,
@@ -200,6 +202,40 @@ describe("catalog window cursor paging", () => {
     expect(requests.every(({ body }) => body.seek === undefined)).toBe(true);
     expect(ids).toEqual(Array.from({ length: 6 }, (_, index) => `item-${index}`));
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("starts uncached distant windows in parallel and continues from the final loaded page", async () => {
+    const { requests, fetchMock, reply } = catalogTransport();
+    const pending: (() => void)[] = [];
+    fetchMock.mockImplementation(async (_url, options) => {
+      const body = JSON.parse(String(options?.body)) as CatalogQueryBody;
+      requests.push({ body, signal: options?.signal });
+      if (!body.seek) return reply(body);
+      return new Promise((resolve) => pending.push(() => resolve(reply(body))));
+    });
+    const { wrapper } = makeClient();
+    const state = createCatalogSearchState("query", { q: "star" });
+    const { result, rerender } = renderHook(
+      ({ visibleRange }) =>
+        useCatalogWindow(state, { limit: 2, includeTotal: false, visibleRange }),
+      { wrapper, initialProps: { visibleRange: [100, 105] as [number, number] } },
+    );
+    await waitFor(() => expect(pending).toHaveLength(3));
+    expect(requests.slice(1).map(({ body }) => body.seek)).toEqual([100, 102, 104]);
+    expect(requests.slice(1).every(({ body }) => body.cursor?.startsWith("root:"))).toBe(true);
+    await act(async () => pending.forEach((finish) => finish()));
+    await waitFor(() => expect(result.current.data.pages.get(52)).toHaveLength(2));
+    expect(
+      [50, 51, 52].flatMap((page) =>
+        result.current.data.pages.get(page)!.map((item) => item.content_id),
+      ),
+    ).toEqual(["item-100", "item-101", "item-102", "item-103", "item-104", "item-105"]);
+
+    rerender({ visibleRange: [106, 107] });
+    await waitFor(() => expect(result.current.data.pages.get(53)).toHaveLength(2));
+    expect(requests).toHaveLength(5);
+    expect(requests[4]?.body.cursor).toMatch(/^next:106:/);
+    expect(requests[4]?.body.seek).toBeUndefined();
   });
 
   it("seeks once for a distant title-ordered window and continues its later pages from cursors", async () => {
@@ -379,6 +415,7 @@ describe("catalog window cursor paging", () => {
 
   it.each([
     ["search text", { q: "moon" }],
+    ["library", { library_id: 7 }],
     ["explicit default sort", { explicit_sort: true }],
   ] satisfies [string, Partial<CatalogSearchState>][])(
     "keeps old cursors out of a new %s scope",

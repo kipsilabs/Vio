@@ -60,40 +60,6 @@ describe("useWatchProgress", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  expect(onSessionLost).toHaveBeenCalledExactlyOnceWith("session");
-  expect(onSessionEnded).not.toHaveBeenCalled();
-});
-
-// A recap request names the playback attempt, and the server refuses it until
-// it holds a sample for that attempt. The player learns the sample is held only
-// when the report that carried it is accepted, not when it is sent.
-it("tells the player a report was accepted only once the server has accepted it", async () => {
-  const { video, fire } = loadedVideo();
-  let accept: () => void = () => {};
-  mocks.send.mockReturnValue(
-    new Promise<void>((resolve) => {
-      accept = resolve;
-    }),
-  );
-  const accepted = vi.fn();
-  renderHook(
-    () =>
-      useWatchProgress("session", { current: video }, undefined, undefined, undefined, accepted),
-    { wrapper },
-  );
-
-  act(() => fire("play"));
-  expect(mocks.send).toHaveBeenCalledTimes(1);
-  expect(accepted.mock.calls, "while the report is still in flight").toEqual([]);
-
-  await act(async () => {
-    accept();
-    await Promise.resolve();
-  });
-  expect(accepted.mock.calls, "once the server has accepted the report").toEqual([
-    [{ sessionId: "session", position: 42, isPaused: false, pauseId: 0 }],
-  ]);
-});
 
   it("reports when the server ended the session for good", async () => {
     const onSessionEnded = await reportOnce(

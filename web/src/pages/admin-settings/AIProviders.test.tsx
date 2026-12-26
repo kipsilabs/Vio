@@ -19,36 +19,25 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const provider: AIProvider = {
   id: "openai-1",
-  type: "openai",
+  type: "openai" as const,
   name: "OpenAI",
   base_url: "https://api.openai.com",
   has_api_key: true,
-  capabilities: ["chat"],
-  used_by: ["text"],
+  capabilities: ["chat" as const, "embeddings" as const, "speech" as const],
+  used_by: ["text" as const],
 };
 const types = [
   {
     type: "openai" as const,
     label: "OpenAI",
     default_base_url: "https://api.openai.com",
-    capabilities: ["chat" as const],
+    capabilities: ["chat" as const, "embeddings" as const, "speech" as const],
     key_required: true,
   },
 ];
 
-// Omitting the key keeps the stored one; an empty string erases it. An edit
-// that never touched the key must not send one.
-it.each([
-  ["an edit that leaves the key alone", false, undefined],
-  ["a chosen clear", true, ""],
-])("sends the key only for %s", async (_name, clear, wantKey) => {
-  mocks.v2.mockReset().mockResolvedValue(provider);
-  const user = userEvent.setup();
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <AIProvidersList providers={[provider]} types={types} />
-    </QueryClientProvider>,
-  );
+async function openProvider(user: ReturnType<typeof userEvent.setup>, shown = provider) {
+  render(<AIProvidersList providers={[shown]} types={types} />);
   await user.click(screen.getByRole("button", { name: "Manage" }));
   return screen.getByRole("group", { name: "OpenAI" });
 }

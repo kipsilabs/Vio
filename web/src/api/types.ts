@@ -295,6 +295,7 @@ export interface UpdateWebhookSyncProfileMappingsRequest {
   mappings: Array<{
     external_user_id: string;
     external_user_name: string;
+    silo_profile_id: string | null;
     vio_profile_id: string | null;
   }>;
 }
@@ -433,6 +434,8 @@ export interface CreateHistoryImportMappingRequest {
   external_user_name: string;
   vio_user_id: number;
   vio_profile_id: string;
+  silo_user_id: number;
+  silo_profile_id: string;
 }
 
 export interface UpdateHistoryImportMappingRequest {
@@ -3329,13 +3332,64 @@ export interface AdminPlaybackHistoryItem {
   ended_at: string;
   /** Where the play ended, not how long it was watched. */
   watched_seconds: number;
+  end_position_seconds: number;
   duration_seconds: number | null;
   completed: boolean;
   /** Measured watch time; null for a play recorded before it was measured. */
   played_seconds: number | null;
+  measured?: boolean;
+  start_position_seconds?: number | null;
+  paused_seconds?: number | null;
+  measured_since?: string | null;
+  measured_until?: string | null;
+  client_ip?: string | null;
+  device_id?: string | null;
+  device_platform?: string | null;
+  client_name?: string | null;
+  client_version?: string | null;
+  client_build?: string | null;
+  video_decision?: "direct" | "remux" | "transcode" | null;
+  audio_decision?: "direct" | "remux" | "transcode" | null;
+  end_reason?: "stopped" | "terminated" | "expired" | "aborted" | "replaced" | null;
   series_title: string;
   season_number: number | null;
   episode_number: number | null;
+  subtitle?: AdminPlaybackHistorySubtitle | null;
+  target_video_codec?: string | null;
+  target_resolution?: string | null;
+  target_audio_codec?: string | null;
+  target_audio_channels?: number | null;
+  output_container?: string | null;
+  output_protocol?: string | null;
+  target_bitrate_kbps?: number | null;
+  transcode_hw_accel?: string | null;
+  tone_map_mode?: string | null;
+  adaptation_reasons?: string[];
+  reporting_node?: string | null;
+  stream_location?: "local" | "remote" | null;
+  /** `direct` is Silo Direct, not direct play. Absent when unknown. */
+  media_transport?: "regular" | "direct" | null;
+  compat_origin?: boolean | null;
+  is_jellyfin_client?: boolean;
+  /** Where the client said the play came from: a TV channel or the library. */
+  origin?: "library" | "tv";
+  routing_execution?: string | null;
+  routing_execution_node_id?: number | null;
+  routing_execution_node_name?: string | null;
+  routing_egress?: string | null;
+  routing_egress_node_id?: number | null;
+  routing_egress_node_name?: string | null;
+  route_facts_recorded?: boolean;
+  source_video_codec?: string | null;
+  source_resolution?: string | null;
+  source_audio_codec?: string | null;
+  source_audio_channels?: number | null;
+  source_container?: string | null;
+  source_bitrate_kbps?: number | null;
+  source_hdr?: boolean | null;
+  source_video_range_type?: string | null;
+  library_id?: number | null;
+  library_name?: string | null;
 }
 
 export interface AdminUserProfile {

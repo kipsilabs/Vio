@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   calendarKeys,
@@ -14,6 +14,7 @@ import {
 import {
   createCatalogInvalidationScheduler,
   invalidateAccessDependentState,
+  userStateChangeAffectsSectionMembership,
 } from "./realtimeCatalogInvalidation";
 
 const WINDOW_MS = 2_000;
@@ -45,6 +46,20 @@ function invalidatedLibraries(queryClient: QueryClient, libraryIds: number[]) {
 describe("createCatalogInvalidationScheduler", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it("invalidates the first event immediately", async () => {
+    const queryClient = new QueryClient();
+    seedLibraries(queryClient, [1, 3]);
+    const sectionKey = sectionKeys.libraryItems(3, "recently-added");
+    queryClient.setQueryData(sectionKey, { section: { id: "recently-added", items: [] } });
+    const scheduler = createCatalogInvalidationScheduler(queryClient, WINDOW_MS);
+
+    scheduler.schedule({ libraryId: 3, allowDashboardRefetch: false });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(invalidatedLibraries(queryClient, [1, 3])).toEqual([3]);
+    expect(queryClient.getQueryState(sectionKey)?.isInvalidated).toBe(true);
+  });
 
   it("coalesces a burst into a single trailing sweep", async () => {
     const queryClient = new QueryClient();
@@ -86,6 +101,27 @@ describe("createCatalogInvalidationScheduler", () => {
     expect(invalidatedLibraries(queryClient, [1, 3])).toEqual([1, 3]);
   });
 
+  it("drops queued work on cancel", async () => {
+    const queryClient = new QueryClient();
+    const scheduler = createCatalogInvalidationScheduler(queryClient, WINDOW_MS);
+
+    scheduler.schedule({ libraryId: 3, allowDashboardRefetch: false });
+    await vi.advanceTimersByTimeAsync(0);
+    seedLibraries(queryClient, [3]);
+
+    scheduler.schedule({ libraryId: 3, allowDashboardRefetch: false });
+    scheduler.cancel();
+    await vi.advanceTimersByTimeAsync(WINDOW_MS * 2);
+
+    expect(invalidatedLibraries(queryClient, [3])).toEqual([]);
+
+    // The window timer is gone too, so the next event leads again.
+    scheduler.schedule({ libraryId: 3, allowDashboardRefetch: false });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(invalidatedLibraries(queryClient, [3])).toEqual([3]);
+  });
+
   it("keeps a library-wide event broad when coalesced with a single item", async () => {
     const queryClient = new QueryClient();
     const otherDetailKey = catalogKeys.itemDetail("item-2");
@@ -106,6 +142,62 @@ describe("createCatalogInvalidationScheduler", () => {
       scheduler.cancel();
       queryClient.clear();
     }
+  });
+
+  it("marks home section data stale (without refetching) on a library-scoped sweep", async () => {
+    const queryClient = new QueryClient();
+    const homeLayoutKey = sectionKeys.homeLayout();
+    const homeItemsKey = sectionKeys.homeItems("recently-added");
+    const loadHomeLayout = vi.fn(async () => ({ sections: [] }));
+    const loadHomeItems = vi.fn(async () => ({ items: [] }));
+    queryClient.setQueryData(homeLayoutKey, { sections: [] });
+    queryClient.setQueryData(homeItemsKey, { items: [] });
+    const layoutObserver = new QueryObserver(queryClient, {
+      queryKey: homeLayoutKey,
+      queryFn: loadHomeLayout,
+      staleTime: Infinity,
+    });
+    const itemsObserver = new QueryObserver(queryClient, {
+      queryKey: homeItemsKey,
+      queryFn: loadHomeItems,
+      staleTime: Infinity,
+    });
+    const unsubscribeLayout = layoutObserver.subscribe(() => {});
+    const unsubscribeItems = itemsObserver.subscribe(() => {});
+    const scheduler = createCatalogInvalidationScheduler(queryClient, WINDOW_MS);
+
+    try {
+      expect(loadHomeLayout).not.toHaveBeenCalled();
+      expect(loadHomeItems).not.toHaveBeenCalled();
+      scheduler.schedule({ libraryId: 3, allowDashboardRefetch: false });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Active home queries become stale so the home queue can refresh them,
+      // without this library sweep starting its own reads.
+      expect(queryClient.getQueryState(homeLayoutKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(homeItemsKey)?.isInvalidated).toBe(true);
+      expect(loadHomeLayout).not.toHaveBeenCalled();
+      expect(loadHomeItems).not.toHaveBeenCalled();
+      expect(queryClient.isFetching()).toBe(0);
+    } finally {
+      scheduler.cancel();
+      unsubscribeLayout();
+      unsubscribeItems();
+      queryClient.clear();
+    }
+  });
+});
+
+describe("userStateChangeAffectsSectionMembership", () => {
+  it("ignores progress ticks and accepts every membership change", () => {
+    expect(userStateChangeAffectsSectionMembership("progress")).toBe(false);
+    for (const change of ["favorite", "watchlist", "history", "watched", "home_dismissal"]) {
+      expect(userStateChangeAffectsSectionMembership(change)).toBe(true);
+    }
+  });
+
+  it("treats an unknown change as membership-affecting", () => {
+    expect(userStateChangeAffectsSectionMembership(undefined)).toBe(true);
   });
 });
 

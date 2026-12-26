@@ -6,7 +6,11 @@ import { render, waitFor } from "@testing-library/react";
 import { SETTING_KEYS } from "@/lib/settingsContract";
 import { libraryKeys, mediaSurfaceKeys, sectionKeys } from "./keys";
 import { storage } from "@/utils/storage";
-import { useSettingValuesRealtime } from "./settingValues";
+import {
+  effectiveSettingsQueryKey,
+  useSettingValuesRealtime,
+  type EffectiveSettingsMap,
+} from "./settingValues";
 import type { EventChannelHandlers } from "@/components/realtimeEventsContext";
 
 const v2Mock = vi.hoisted(() => vi.fn());
@@ -61,6 +65,15 @@ function changedFrame(data: { key: string; scope: string; profile_id?: string })
     timestamp: new Date().toISOString(),
     data,
   };
+}
+
+/** Seeds a resolved value the way a mounted screen's read would have. */
+function seedEffective(queryClient: QueryClient, value: string) {
+  const key = effectiveSettingsQueryKey({ keys: [SETTING_KEYS.UI_THEME] });
+  queryClient.setQueryData<EffectiveSettingsMap>(key, {
+    [SETTING_KEYS.UI_THEME]: { key: SETTING_KEYS.UI_THEME, value, source: "profile" },
+  });
+  return key;
 }
 
 describe("useSettingValuesRealtime", () => {

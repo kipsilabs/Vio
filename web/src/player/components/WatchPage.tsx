@@ -228,13 +228,10 @@ export function WatchPage(props: WatchPageProps) {
   return props.watchTogetherRoomId ? (
     <WatchPartyPlaybackGate
       key={`${playerV2Origin(config)}:${props.watchTogetherRoomId}`}
-      onExit={props.onExit}
-      roomToken={props.watchTogetherRoomToken}
-    >
-      <ConnectedPlayer {...props} />
-    </WatchPartyPlaybackGate>
+      {...props}
+    />
   ) : (
-    <ConnectedPlayer {...props} />
+    <WatchPagePlayer {...props} />
   );
 }
 

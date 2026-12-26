@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
@@ -10,8 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProfileId } from "@/api/client";
 import { installPolicyStorageMocks } from "@/pages/admin-policy/policyTestUtils";
 
+import { useToggleFavorite } from "./favorites";
+import { PERSONAL_STATE_WRITE_TIMEOUT_MS } from "./personalStateWrites";
 import { catalogKeys, itemKeys } from "./keys";
 import { useDeleteRating, useSetRating } from "./ratings";
+import { useToggleWatchlist } from "./watchlist";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -59,6 +62,27 @@ describe("personal lists on the v2 contract", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.mocked(toast.error).mockClear();
+  });
+
+  it("toggles a favorite with PUT to add and DELETE to remove", async () => {
+    const fetchMock = stubFetch(() => noContent());
+
+    const { result } = renderHook(() => useToggleFavorite("movie:c"), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await result.current.mutateAsync(false);
+      await result.current.mutateAsync(true);
+    });
+
+    expect(callOf(fetchMock, 0)).toMatchObject({
+      url: "/api/v2/favorites/movie%3Ac",
+      method: "PUT",
+    });
+    expect(callOf(fetchMock, 1)).toMatchObject({
+      url: "/api/v2/favorites/movie%3Ac",
+      method: "DELETE",
+    });
   });
 
   it("sets and deletes ratings, restoring both detail caches after rejected writes", async () => {

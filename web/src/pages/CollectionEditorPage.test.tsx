@@ -28,17 +28,45 @@ vi.mock("@/api/v2/request", async () => (await import("@/test/v2Recorder")).mock
 vi.mock("@/hooks/useDebounce", () => ({ useDebounce: (value: string) => value }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 
+/** The acting profile and the account's profiles, changeable mid-test. */
+const account = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    state: {
+      profile: { id: "p-owner", name: "Sam" } as { id: string; name: string } | null,
+      loading: false,
+      profiles: [{ id: "p-owner", name: "Sam" }],
+    },
+    set(next: Partial<typeof account.state>) {
+      account.state = { ...account.state, ...next };
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
 vi.mock("@/hooks/useCurrentProfile", () => ({
-  useCurrentProfile: () => ({ profile: { id: "p-owner", name: "Sam" }, isLoading: false }),
+  useCurrentProfile: () => {
+    const state = useSyncExternalStore(account.subscribe, () => account.state);
+    return { profile: state.profile, isLoading: state.loading };
+  },
 }));
 vi.mock("@/hooks/queries/profiles", () => ({
-  useProfiles: () => ({ data: [{ id: "p-owner", name: "Sam" }] }),
+  useProfiles: () => ({ data: account.state.profiles }),
 }));
 vi.mock("@/hooks/queries/admin/libraries", () => ({
   useAdminLibraries: () => ({ data: LIBRARIES }),
 }));
 
-const LIBRARIES = [{ id: 1, name: "Movies", type: "movies" }];
+const LIBRARIES = [
+  { id: 1, name: "Movies", type: "movies" },
+  { id: 2, name: "Kids", type: "movies" },
+  { id: 3, name: "4K Movies", type: "movies" },
+  { id: 4, name: "Classics", type: "movies" },
+  { id: 5, name: "Anime", type: "movies" },
+];
 
 interface Title {
   content_id: string;
@@ -47,14 +75,17 @@ interface Title {
 }
 const HEAT = { content_id: "movie:heat-1995", title: "Heat", year: 1995 };
 const ALIEN = { content_id: "movie:alien-1979", title: "Alien", year: 1979 };
+const TOTORO = { content_id: "movie:totoro-1988", title: "My Neighbor Totoro", year: 1988 };
 
 installV2Recorder();
 
 /** What the personal and admin item routes answer, per collection. */
 let members: string[];
+/** What the viewer-scoped title search answers, per library ("all" without one). */
+let searchable: Record<string, Title[]>;
 
 function catalogItem(title: Title) {
-  return { ...title, type: "movie", genres: [], status: "matched" };
+  return { ...title, type: "movie", genres: [], keywords: [], status: "matched" };
 }
 
 function itemsAnswer() {
@@ -70,11 +101,11 @@ function itemsAnswer() {
 }
 
 function catalogAnswer(call: RecordedCall) {
-  const body = call.body as { collection_id?: string };
-  const all = [HEAT, ALIEN];
+  const body = call.body as { collection_id?: string; library_id?: string };
+  const all = [HEAT, ALIEN, TOTORO];
   const titles = body.collection_id
     ? members.map((id) => all.find((title) => title.content_id === id)!)
-    : [HEAT, ALIEN];
+    : (searchable[body.library_id ?? "all"] ?? []);
   return {
     items: titles.map(catalogItem),
     page: { has_more: false },
@@ -86,7 +117,13 @@ function catalogAnswer(call: RecordedCall) {
 
 beforeEach(() => {
   prepareEditorPage();
+  account.set({
+    profile: { id: "p-owner", name: "Sam" },
+    loading: false,
+    profiles: [{ id: "p-owner", name: "Sam" }],
+  });
   members = [HEAT.content_id];
+  searchable = { all: [HEAT, ALIEN], "1": [HEAT, ALIEN] };
   v2Recorder.answer("GET /api/v2/admin/collections/{id}", adminCollection);
   v2Recorder.answer("GET /api/v2/admin/collections", adminCollectionList(adminCollection));
   v2Recorder.answer("GET /api/v2/collections", { items: [getCollectionOk] });
@@ -326,6 +363,31 @@ describe("creating a Manual collection", () => {
       [ALIEN.content_id, { position: 1 }],
     ]);
   });
+
+  it("keeps a poster that failed after create staged, with Retry", async () => {
+    let fail = true;
+    v2Recorder.answer("PUT /api/v2/admin/collections/{id}/poster", () => {
+      if (fail) throw new Error("too large");
+      return adminCollection;
+    });
+    showEditorPage("/admin/collections/new?type=manual&libraryId=1");
+    fireEvent.change(await nameField(), { target: { value: "Staff picks" } });
+    await uploadArtwork("poster");
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+    const problem = await screen.findByText(/Couldn't save the poster/);
+    expect(within(saveBar()).getByText("Poster not saved")).toBeTruthy();
+    fail = false;
+    fireEvent.click(within(problem).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(writes().map((call) => call.operation)).toEqual([
+        "POST /api/v2/admin/collections",
+        "PUT /api/v2/admin/collections/{id}/poster",
+        "PATCH /api/v2/admin/collections/{id}",
+        "PUT /api/v2/admin/collections/{id}/poster",
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByText(/Couldn't save the poster/)).toBeNull());
+  });
 });
 
 describe("saving when the collection changed elsewhere", () => {
@@ -333,6 +395,21 @@ describe("saving when the collection changed elsewhere", () => {
     v2Recorder.answer("GET /api/v2/admin/collections/{id}", { ...adminCollection, ...fields });
     v2Recorder.bump("/api/v2/admin/collections/c1");
   }
+
+  it("takes the other change and saves again once, with no banner", async () => {
+    showEditorPage("/admin/collections/c1/edit?libraryId=1");
+    fireEvent.change(await nameField(), { target: { value: "Renamed" } });
+    changedElsewhere({ description: "Written elsewhere" });
+    await save();
+    await waitFor(() => expect(patches()).toHaveLength(2));
+    expect(patches()[0]!.headers["If-Match"]).toBe('"/api/v2/admin/collections/c1#1"');
+    expect(patches()[1]!.headers["If-Match"]).toBe('"/api/v2/admin/collections/c1#2"');
+    expect(patches()[1]!.body).toMatchObject({
+      title: "Renamed",
+      description: "Written elsewhere",
+    });
+    expect(screen.queryByText("This collection changed since you opened it.")).toBeNull();
+  });
 
   it("asks about a field both sides changed: Keep mine saves mine", async () => {
     showEditorPage("/admin/collections/c1/edit?libraryId=1");

@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { components } from "@/api/v2/schema";
-import { installV2Recorder, v2Recorder } from "@/test/v2Recorder";
+import { installV2Recorder, v2Recorder, type RecordedCall } from "@/test/v2Recorder";
 
 import { starterPackBlocksDelete } from "@/lib/collections/copy";
 
@@ -23,9 +23,30 @@ vi.mock("@/hooks/queries/admin/libraries", () => ({
     ],
   }),
 }));
-vi.mock("@/hooks/queries/admin/taskJobs", () => ({
-  useAdminTaskJobs: () => ({ data: [] }),
-}));
+/** Starter pack jobs the page sees; `set` re-renders it as a job starts. */
+const applyJobs = vi.hoisted(() => {
+  let jobs: unknown[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    get: () => jobs,
+    set(next: unknown[]) {
+      jobs = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+});
+vi.mock("@/hooks/queries/admin/taskJobs", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useAdminTaskJobs: () => ({
+      data: useSyncExternalStore(applyJobs.subscribe, applyJobs.get),
+    }),
+  };
+});
 vi.mock("@/components/realtimeEventsContext", () => ({ useEventChannel: vi.fn() }));
 vi.mock("@/components/collections/StarterPacksDialog", () => ({
   StarterPacksDialog: () => null,
@@ -78,8 +99,8 @@ function Where() {
 
 function renderPage(path = "/admin/collections", client = new QueryClient()) {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/admin/collections"]}>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route
             path="/admin/collections"
@@ -98,9 +119,9 @@ function renderPage(path = "/admin/collections", client = new QueryClient()) {
 
 const location = () => screen.getByRole("status", { name: "Location" }).textContent;
 const bar = () => screen.getByRole("group", { name: "Selected collections" });
+const pathsOf = (operation: string) => v2Recorder.callsOf(operation).map((call) => call.path);
 
-async function enterSelectMode() {
-  const user = userEvent.setup();
+async function enterSelectMode(user = userEvent.setup()) {
   await screen.findByText("Studio Ghibli");
   await user.click(screen.getByRole("button", { name: "More" }));
   await user.click(await screen.findByRole("menuitem", { name: "Select collections" }));
@@ -113,6 +134,7 @@ async function pick(user: ReturnType<typeof userEvent.setup>, ...titles: string[
 }
 
 beforeEach(() => {
+  applyJobs.set([]);
   vi.stubGlobal(
     "IntersectionObserver",
     class {

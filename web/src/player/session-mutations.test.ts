@@ -157,6 +157,13 @@ describe("sequenced playback mutations", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a stopped receipt for a different stop id", async () => {
+    const fetcher = vi.fn().mockResolvedValue(stopped());
+    vi.stubGlobal("fetch", fetcher);
+    registerSessionMutations("stop-mismatch", "install");
+    await expect(stopSequencedSession(config, "stop-mismatch")).rejects.toThrow("another receipt");
+  });
+
   it("gives up after the budget and retains the stop ID for retry", async () => {
     vi.useFakeTimers();
     const fetcher = vi.fn().mockImplementation(async () => problem(503, "dependency_unavailable"));

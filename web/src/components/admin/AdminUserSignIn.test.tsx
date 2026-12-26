@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import type { AdminUser, PluginInstallation } from "@/api/types";
-import { v2 } from "@/api/v2/request";
+import { v2, V2ProblemError } from "@/api/v2/request";
 
 import { AdminUserSignIn } from "./AdminUserSignIn";
 
@@ -83,11 +83,18 @@ const LDAP = {
 
 let capabilities: Record<string, unknown>;
 let identities: Array<typeof IDENTITY>;
-let appKeys: Record<string, unknown> | null = null;
-let hanging: Set<string>;
 let failures: Record<string, unknown>;
 let serverPasswordLogin: string;
 const calls: Array<{ op: string; options?: { body?: unknown; path?: unknown } }> = [];
+
+function problem(type: string, status: number, detail = `raw ${type}`) {
+  return new V2ProblemError("op", {
+    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+    title: type,
+    status,
+    detail,
+  } as never);
+}
 
 beforeEach(() => {
   setAccessToken("account");
@@ -119,15 +126,12 @@ beforeEach(() => {
     state: "available",
   };
   identities = [IDENTITY];
-  appKeys = null;
-  hanging = new Set();
   failures = {};
   serverPasswordLogin = "true";
   calls.length = 0;
   vi.mocked(v2).mockImplementation(((op: string, options?: { body?: unknown }) => {
     calls.push({ op, options });
     if (failures[op]) return Promise.reject(failures[op]);
-    if (hanging.has(op)) return new Promise(() => {});
     switch (op) {
       case "GET /api/v2/auth/external-sign-in/capabilities":
         return Promise.resolve(capabilities);
@@ -135,12 +139,6 @@ beforeEach(() => {
         return Promise.resolve({ key: "auth.local_password_login", value: serverPasswordLogin });
       case "GET /api/v2/admin/users/{id}/identities":
         return Promise.resolve({ items: identities });
-      case "GET /api/v2/admin/users/capabilities":
-        return Promise.resolve({ state: "available", app_keys: appKeys !== null });
-      case "GET /api/v2/admin/users/{user_id}/keys":
-        return Promise.resolve(appKeys);
-      case "GET /api/v2/admin/users/{user_id}/device-preapprovals":
-        return Promise.resolve({ items: [] });
       case "POST /api/v2/admin/users/{id}/identities":
         identities = [{ ...IDENTITY, id: "9" }];
         return Promise.resolve(identities[0]);
@@ -185,7 +183,7 @@ describe("AdminUserSignIn identities", () => {
     await user.click(await screen.findByRole("button", { name: "Unlink Company SSO (alice)" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(
-      "alice won’t be able to sign in until you set a password or connect a provider again.",
+      "alice won't be able to sign in until you set a password or connect a provider again.",
     );
     await user.click(within(dialog).getByRole("button", { name: "Unlink" }));
     await waitFor(() =>
@@ -200,6 +198,17 @@ describe("AdminUserSignIn identities", () => {
         screen.getByRole("heading", { name: "Sign-in provider identities" }),
       ),
     );
+  });
+
+  it("hides changes from an admin who may not manage the account", async () => {
+    mount({ ...USER, role: "admin" }, { manageable: false, viewerIsOwner: false });
+    await screen.findByRole("list", { name: "Connected identities" });
+    expect(screen.queryByRole("button", { name: /Unlink/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect identity" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set a password" })).toBeNull();
+    expect(
+      screen.getByText("Only the server owner can change another admin's sign-in."),
+    ).toBeInTheDocument();
   });
 });
 

@@ -7,6 +7,9 @@ import { resolveAppLocale, setAppLocale } from "./appLocale";
 import {
   canonicalLanguageTag,
   canonicalLanguageWireValue,
+  displayLanguageName,
+  getLanguageName,
+  loadLanguageNames,
   normalizeLanguageCode,
 } from "./languageNames";
 
@@ -24,6 +27,18 @@ function applyLanguage(stored: string) {
 
 describe("languageNames", () => {
   afterEach(() => applyLanguage("en"));
+
+  it("uses bundled English CLDR names for ISO 639-1 and ISO 639-3 values", () => {
+    expect(displayLanguageName("sa")).toBe("Sanskrit");
+    expect(displayLanguageName("se")).toBe("Northern Sami");
+    expect(displayLanguageName("sm")).toBe("Samoan");
+    expect(displayLanguageName("yue")).toBe("Cantonese");
+  });
+
+  it("preserves region and script specificity in names", () => {
+    expect(displayLanguageName("pt-BR")).toBe("Brazilian Portuguese");
+    expect(displayLanguageName("sr-Latn")).toBe("Serbian (Latin)");
+  });
 
   it("canonicalizes ISO aliases without changing regional identity", () => {
     expect(canonicalLanguageTag("eng")).toBe("en");

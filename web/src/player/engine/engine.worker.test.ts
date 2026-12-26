@@ -24,23 +24,6 @@ vi.mock("mediabunny", () => {
         getRotation: async () => 0,
         getFlip: async () => false,
       };
-      return file.secondVideo ? [first, { ...first, getCodedWidth: async () => 640 }] : [first];
-    }
-    async getPrimaryVideoTrack() {
-      return (await this.getVideoTracks()).at(-1);
-    }
-    async getAudioTracks() {
-      if (!file.audio) return [];
-      const audio = file.audio;
-      return [
-        {
-          getCodec: async () => audio.codec,
-          getInternalCodecId: async () => audio.id,
-          getSampleRate: async () => (audio.id === "mlpa" ? 48_000 / 65_536 : 48_000),
-          getNumberOfChannels: async () => 6,
-          audio: true,
-        },
-      ];
     }
     async getFirstTimestamp() {
       return FIRST_TIMESTAMP;
@@ -67,7 +50,6 @@ vi.mock("./wasm/silo-audio-decoders.wasm?url", () => ({ default: "" }));
 
 describe("engine worker", () => {
   afterEach(() => {
-    if (file.audio || file.hevc) vi.resetModules();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -85,9 +67,7 @@ describe("engine worker", () => {
         decode(chunk: { timestamp: number }) {
           decoded.push(chunk.timestamp / 1e6);
         }
-        flush = async () => {
-          if (file.flushFrame) this.init.output(file.flushFrame);
-        };
+        flush = async () => {};
         close() {}
       },
     );

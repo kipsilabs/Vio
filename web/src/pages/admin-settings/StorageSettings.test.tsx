@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import StorageSettings from "./StorageSettings";
 
@@ -10,8 +10,12 @@ window.HTMLElement.prototype.releasePointerCapture ??= () => {};
 window.HTMLElement.prototype.scrollIntoView ??= () => {};
 
 const settingsFormMock = vi.fn();
+const useCheckAdminSettingsConnectionMock = vi.fn();
 const createStorageTransitionMock = vi.fn();
+const cancelStorageTransitionMock = vi.fn();
+const storageTransitionCapabilitiesMock = vi.fn();
 const sourceHealthMock = vi.fn();
+const taskJobsMock = vi.fn();
 
 // Most cases drive the page from a hand-written form so a single render can
 // describe any staged state. The cases that have to prove a value reaches the
@@ -48,13 +52,16 @@ const restartKeysMock = vi.fn(() => ({
   has: (key: string) => /^(artwork|s3)\./.test(key),
 }));
 
-// Mirrors the server registry's restart prefixes: every artwork/s3 key restarts.
 vi.mock("@/hooks/useRestartKeys", () => ({
-  useRestartKeys: () => ({ has: (key: string) => /^(artwork|s3)\./.test(key) }),
+  useRestartKeys: () => restartKeysMock(),
 }));
 
 vi.mock("@/hooks/queries/admin/settings", () => ({
-  useCheckAdminSettingsConnection: () => ({ isPending: false, mutateAsync: vi.fn() }),
+  useCheckAdminSettingsConnection: (...args: unknown[]) =>
+    useCheckAdminSettingsConnectionMock(...args),
+  useAdminServerSettings: () => ({ data: serverSettings.current, isLoading: false }),
+  useAdminSensitiveStatus: () => ({ data: sensitiveStatus.current, isError: false }),
+  useUpdateServerSettings: () => ({ mutateAsync: updateSettingsMock, isPending: false }),
   useAdminServerStatus: () => ({
     data: serverStatus.current?.artwork_storage
       ? {
@@ -70,20 +77,16 @@ vi.mock("@/hooks/queries/admin/settings", () => ({
     mutateAsync: createStorageTransitionMock,
     isPending: false,
   }),
-  useStorageTransitionCapabilities: () => ({
-    data: { state: "available", allowed: true },
-    isPending: false,
-    isError: false,
-  }),
+  useStorageTransitionCapabilities: () => storageTransitionCapabilitiesMock(),
   useStorageTransitionSourceHealth: (...args: unknown[]) => sourceHealthMock(...args),
   useCancelStorageTransition: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: cancelStorageTransitionMock,
     isPending: false,
   }),
 }));
 
 vi.mock("@/hooks/queries/admin/taskJobs", () => ({
-  useAdminTaskJobs: () => ({ data: [], isFetching: false, refetch: vi.fn() }),
+  useAdminTaskJobs: () => taskJobsMock(),
 }));
 
 vi.mock("@/hooks/queries/admin/collections", () => ({
@@ -119,6 +122,12 @@ const serverStatus: {
   refetch: vi.fn(),
 };
 
+useCheckAdminSettingsConnectionMock.mockReturnValue({ isPending: false, mutateAsync: vi.fn() });
+storageTransitionCapabilitiesMock.mockReturnValue({
+  data: { state: "available", allowed: true },
+  isPending: false,
+  isError: false,
+});
 function mockUncheckedSourceHealth() {
   sourceHealthMock.mockReturnValue({
     data: undefined,
@@ -129,6 +138,7 @@ function mockUncheckedSourceHealth() {
   });
 }
 mockUncheckedSourceHealth();
+taskJobsMock.mockReturnValue({ data: [], isFetching: false, refetch: vi.fn() });
 
 type FormOverrides = Partial<Record<string, unknown>>;
 
@@ -183,6 +193,26 @@ function stageForm(
 const S3_WITH_LOCAL_PATH = {
   "artwork.storage_backend": "s3",
   "artwork.local_path": "/srv/silo/artwork",
+};
+
+const S3_SAVED = {
+  "artwork.storage_backend": "s3",
+  "s3.public_endpoint": "https://s3.example",
+  "s3.public_bucket": "new-artwork",
+};
+const S3_SAVED_ACCESS_KEY_EDIT: Staged = {
+  dirty: ["s3.public_access_key"],
+  persisted: S3_SAVED,
+  values: { ...S3_SAVED, "s3.public_access_key": "NEWKEY" },
+};
+
+const BUCKET_AND_UNRELATED_EDIT: Staged = {
+  dirty: ["s3.public_bucket", "server.log_level"],
+  values: {
+    "artwork.storage_backend": "s3",
+    "s3.public_bucket": "new-artwork",
+    "s3.public_url_auth": "presigned",
+  },
 };
 
 describe("StorageSettings", () => {

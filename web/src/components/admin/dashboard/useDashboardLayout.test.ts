@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import type { AdminDashboardLayoutResponse } from "@/api/types";
+import { DASHBOARD_WIDGETS, DEFAULT_LAYOUT } from "./registry";
 import {
   DASHBOARD_LAYOUT_SAVE_DEBOUNCE_MS,
   dashboardLayoutStorageKey,
+  LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY,
   useDashboardLayout,
 } from "./useDashboardLayout";
+import type { DashboardLayoutEntry, WidgetId } from "./types";
 
 const ADMIN_USER_ID = 1;
 
@@ -53,8 +56,30 @@ function serverLayout(entries: unknown, updatedAt = "2026-08-26T10:00:00Z") {
   };
 }
 
+function serverNoLayout() {
+  mocks.query = { data: { etag: '"layout-1"', layout: null, updated_at: null }, isSuccess: true };
+}
+
+function readStored(userId?: number): { version: number; entries: DashboardLayoutEntry[] } {
+  const raw = window.localStorage.getItem(storageKey(userId));
+  if (raw === null) {
+    throw new Error("expected a persisted layout");
+  }
+  return JSON.parse(raw) as { version: number; entries: DashboardLayoutEntry[] };
+}
+
 function writeStored(entries: unknown, userId?: number) {
   window.localStorage.setItem(storageKey(userId), JSON.stringify({ version: 1, entries }));
+}
+
+// A widget joins the registry before it joins DEFAULT_LAYOUT — new widgets
+// ship hidden and are discovered through the Add-widget sheet — so expected
+// "hidden" sets are derived from the registry instead of hardcoded.
+function hiddenWidgetIds(...alsoRemoved: string[]): string[] {
+  const visible = new Set(
+    DEFAULT_LAYOUT.map((entry) => entry.id).filter((id) => !alsoRemoved.includes(id)),
+  );
+  return DASHBOARD_WIDGETS.filter((widget) => !visible.has(widget.id)).map((widget) => widget.id);
 }
 
 beforeEach(() => {
@@ -387,27 +412,130 @@ describe("useDashboardLayout server persistence", () => {
 
   it("debounces mutations into a single save of the full layout", () => {
     vi.useFakeTimers();
-    const saved = { id: "egress-24h", span: 6, rows: 3, range: "day" };
-    writeStored([saved]);
-    serverLayout([saved]);
-    const { result, unmount } = renderHook(() => useDashboardLayout());
-    act(() => result.current.setWidgetRange("egress-24h", "week"));
+    writeStored([
+      { id: "libraries", span: 7, rows: 4 },
+      { id: "users", span: 5, rows: 4 },
+    ]);
+    serverLayout(readStored().entries);
+    const { result } = renderHook(() => useDashboardLayout());
+
+    act(() => {
+      result.current.resizeWidget("users", { span: 4 });
+      result.current.resizeWidget("users", { span: 6 });
+      result.current.resizeWidget("users", { rows: 3 });
+      result.current.removeWidget("libraries");
+    });
+
     expect(mocks.save).not.toHaveBeenCalled();
 
     act(() => {
-      if (leave === "the page is hidden") window.dispatchEvent(new Event("pagehide"));
-      else unmount();
+      vi.advanceTimersByTime(DASHBOARD_LAYOUT_SAVE_DEBOUNCE_MS);
     });
 
-    expect(mocks.save).toHaveBeenCalledExactlyOnceWith({
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    expect(mocks.save).toHaveBeenCalledWith({
       version: 1,
-      entries: [{ ...saved, range: "week" }],
+      entries: [{ id: "users", span: 6, rows: 3 }],
     });
-  },
-);
+  });
+
+  // A reload inside the debounce window must not drop the queued save.
+  it("sends a queued save immediately when the page is hidden", () => {
+    vi.useFakeTimers();
+    writeStored([{ id: "egress-24h", span: 6, rows: 3, range: "day" }]);
+    serverLayout(readStored().entries);
+    const { result } = renderHook(() => useDashboardLayout());
+
+    act(() => {
+      result.current.setWidgetRange("egress-24h", "week");
+    });
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    expect(mocks.save).toHaveBeenCalledWith({
+      version: 1,
+      entries: [{ id: "egress-24h", span: 6, rows: 3, range: "week" }],
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(DASHBOARD_LAYOUT_SAVE_DEBOUNCE_MS);
+    });
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("resetLayout refuses an obsolete authority callback before local reset", () => {
+    writeStored([{ id: "users", span: 5, rows: 4 }]);
+    const { result } = renderHook(() => useDashboardLayout());
+    const prior = result.current.entries;
+    const reset = result.current.resetLayout;
+    act(() => setProfileToken("pin-b"));
+    act(() => reset());
+    expect(mocks.reset).not.toHaveBeenCalled();
+    expect(result.current.entries).toEqual(prior);
+    expect(window.localStorage.getItem(storageKey())).not.toBeNull();
+  });
+
+  it("resetLayout deletes the server layout and drops the queued save", () => {
+    vi.useFakeTimers();
+    writeStored(DEFAULT_LAYOUT);
+    serverLayout(DEFAULT_LAYOUT);
+    const { result } = renderHook(() => useDashboardLayout());
+
+    act(() => {
+      result.current.removeWidget("users");
+      result.current.resizeWidget("libraries", { span: 12, rows: 6 });
+    });
+    expect(result.current.entries).not.toEqual(DEFAULT_LAYOUT);
+
+    act(() => {
+      result.current.resetLayout();
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(DASHBOARD_LAYOUT_SAVE_DEBOUNCE_MS * 2);
+    });
+
+    expect(mocks.reset).toHaveBeenCalledTimes(1);
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(result.current.entries).toEqual(DEFAULT_LAYOUT);
+    expect(window.localStorage.getItem(storageKey())).toBeNull();
+  });
+});
 
 describe("useDashboardLayout account scoping", () => {
   const OTHER_ADMIN_USER_ID = 2;
+
+  it("does not show one admin's cached layout to another on the same browser", () => {
+    writeStored([{ id: "users", span: 5, rows: 6 }], ADMIN_USER_ID);
+
+    mocks.userId = OTHER_ADMIN_USER_ID;
+    const { result } = renderHook(() => useDashboardLayout());
+
+    expect(result.current.entries).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("writes each account's edits under its own key", () => {
+    const first = renderHook(() => useDashboardLayout());
+    act(() => {
+      first.result.current.resizeWidget("users", { span: 8 });
+    });
+    first.unmount();
+
+    mocks.userId = OTHER_ADMIN_USER_ID;
+    const second = renderHook(() => useDashboardLayout());
+    act(() => {
+      second.result.current.removeWidget("users");
+    });
+
+    expect(readStored(ADMIN_USER_ID).entries.find((entry) => entry.id === "users")).toMatchObject({
+      span: 8,
+    });
+    expect(readStored(OTHER_ADMIN_USER_ID).entries.some((entry) => entry.id === "users")).toBe(
+      false,
+    );
+  });
 
   // Impersonation can swap the account while the dashboard stays mounted; the
   // hook must drop the old account's state — including any queued save, which
@@ -441,5 +569,21 @@ describe("useDashboardLayout account scoping", () => {
       span: 6,
       rows: 5,
     });
+  });
+
+  // The unscoped key cannot be attributed to an account, so it is deleted
+  // rather than adopted — and above all never uploaded as someone's layout.
+  it("deletes the pre-scoping cache without migrating it to the server", () => {
+    window.localStorage.setItem(
+      LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY,
+      JSON.stringify({ version: 1, entries: [{ id: "users", span: 5, rows: 6 }] }),
+    );
+    serverNoLayout();
+
+    const { result } = renderHook(() => useDashboardLayout());
+
+    expect(window.localStorage.getItem(LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY)).toBeNull();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(result.current.entries).toEqual(DEFAULT_LAYOUT);
   });
 });

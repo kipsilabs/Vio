@@ -61,6 +61,14 @@ it("never navigates to a non-http URL", async () => {
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it("leaves the provider alone when asked to end only the Silo session", async () => {
+  const calls = stubFetch(json(200, { end_session_url: "https://id.example.test/logout" }));
+  const navigate = vi.fn();
+  await endSessionWithProvider("tok", navigate, { withProvider: false });
+  expect(calls).toEqual(["POST /api/v2/auth/logout Bearer tok"]);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 it("logs out of Silo when the provider lookup hangs past its bound", async () => {
   const bound = new AbortController();
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(bound.signal);

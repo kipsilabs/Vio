@@ -21,7 +21,6 @@ const engine: EngineCapabilities = {
   videoCodecs: ["h264", "hevc", "av1", "vp9"],
   audioCodecs: ["aac", "opus", "flac", "ac3", "eac3", "dts", "truehd", "mlp"],
   hdr: true,
-  hdrVideoCodecs: ["hevc", "av1", "vp9"],
 };
 
 function originalPlan(overrides: {

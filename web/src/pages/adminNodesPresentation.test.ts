@@ -1,13 +1,30 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import type { StreamNode } from "@/api/types";
+import type { HostSystemStats, StreamNode } from "@/api/types";
 import {
+  CAPABILITY_STALE_AFTER_MS,
+  DISK_FILL_WARNING_PCT,
   HW_ACCEL_INHERIT,
+  buildNodeHWDeviceRows,
   describeNodeDrain,
+  describeNodeGPU,
+  describeNodeGroups,
+  describeNodeGPUBusy,
+  describeNodeSystem,
+  describeResourceSample,
+  describeSharedGPU,
+  describeSystemStats,
+  filterNodesByGroup,
+  nodeHWDevicePaths,
+  nodeHasHWDeviceInventory,
   hwDeviceSyntaxChanges,
   nodeUsesCUDADevices,
+  nodeUsesVideoToolbox,
+  restoreEnvManagedFields,
 } from "./adminNodesPresentation";
+
+const NOW = Date.parse("2026-08-26T12:00:00Z");
 
 function makeNode(overrides: Partial<StreamNode> = {}): StreamNode {
   return {
@@ -28,7 +45,520 @@ function makeNode(overrides: Partial<StreamNode> = {}): StreamNode {
   };
 }
 
+describe("describeNodeGPU", () => {
+  it("warns with the failure reason when the resolved backend failed its probe", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: {
+          resolved: "qsv",
+          detected_backends: [
+            {
+              backend: "qsv",
+              verified: false,
+              reason: "h264_qsv smoke encode failed: device busy",
+            },
+          ],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation).toMatchObject({
+      kind: "reported",
+      backend: {
+        label: "QSV",
+        state: "failed",
+        badgeClass: "bg-warning/10 text-warning-label border-warning/15",
+        title: "QSV probe failed: h264_qsv smoke encode failed: device busy",
+      },
+      failures: [],
+    });
+  });
+
+  it("lists failed backends other than the resolved one", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: {
+          resolved: "vaapi",
+          detected_backends: [
+            { backend: "qsv", verified: false, reason: "h264_qsv encoder unavailable" },
+            { backend: "vaapi", verified: true, device: "/dev/dri/renderD128" },
+          ],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.failures).toEqual([
+      { label: "QSV", reason: "h264_qsv encoder unavailable" },
+    ]);
+  });
+
+  it("does not warn about skipped backends whose devices are inaccessible", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: {
+          resolved: "none",
+          detected_backends: [
+            {
+              backend: "qsv",
+              verified: false,
+              skipped: true,
+              reason: "/dev/dri/renderD128: device not accessible on this node",
+            },
+            {
+              backend: "vaapi",
+              verified: false,
+              skipped: true,
+              reason: "/dev/dri/renderD128: device not accessible on this node",
+            },
+          ],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.failures).toEqual([]);
+    expect(presentation.kind === "reported" && presentation.backend.label).toBe("SW");
+    expect(presentation.kind === "reported" && presentation.backend.title).toContain(
+      "not accessible on this node",
+    );
+  });
+
+  it("treats a configured backend with no probe entry as unverified, not failed", () => {
+    const presentation = describeNodeGPU(makeNode({ capabilities: { resolved: "qsv" } }), NOW);
+
+    expect(presentation).toMatchObject({
+      kind: "reported",
+      backend: {
+        label: "QSV",
+        state: "unverified",
+        title: "QSV is in use but this node reported no verification probe for it.",
+      },
+    });
+  });
+
+  it("marks a node stale once the health checks that confirm its report stop", () => {
+    const node = makeNode({
+      capabilities: { resolved: "qsv" },
+      capabilities_refreshed_at: new Date(NOW - 6 * 60 * 60 * 1000).toISOString(),
+      last_health_check: new Date(NOW - CAPABILITY_STALE_AFTER_MS - 1000).toISOString(),
+    });
+
+    expect(describeNodeGPU(node, NOW)).toMatchObject({ stale: "unconfirmed" });
+    // The same node read earlier was still being checked: the clock decides.
+    expect(describeNodeGPU(node, NOW - CAPABILITY_STALE_AFTER_MS)).toMatchObject({ stale: null });
+  });
+
+  // The sweep refetches only when a node advertises a changed hash, so an
+  // untouched GPU keeps its original report forever by design. Calling that
+  // stale would light the warning on every steady-state node.
+  it("does not call an old report stale while health checks keep confirming it", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: { resolved: "qsv" },
+        capabilities_refreshed_at: new Date(NOW - 6 * 60 * 60 * 1000).toISOString(),
+        last_health_check: new Date(NOW - 20 * 1000).toISOString(),
+      }),
+      NOW,
+    );
+
+    expect(presentation).toMatchObject({ stale: null });
+  });
+
+  it("does not call an unhealthy node's report stale", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        healthy: false,
+        capabilities: { resolved: "qsv" },
+        capabilities_refreshed_at: new Date(NOW - 24 * 60 * 60 * 1000).toISOString(),
+        last_health_check: new Date(NOW - 24 * 60 * 60 * 1000).toISOString(),
+      }),
+      NOW,
+    );
+
+    expect(presentation).toMatchObject({ stale: null });
+  });
+
+  it("is not stale when the server sent no health check timestamp", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: { resolved: "qsv" },
+        capabilities_refreshed_at: new Date(NOW - 6 * 60 * 60 * 1000).toISOString(),
+        last_health_check: null,
+      }),
+      NOW,
+    );
+
+    expect(presentation).toMatchObject({ stale: null });
+  });
+
+  it("matches a live reading to the inventory device it names", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: {
+          resolved: "qsv",
+          render_device_details: [{ path: "/dev/dri/renderD128", description: "Intel GPU" }],
+        },
+        last_stats: {
+          gpu: [
+            {
+              device: "/dev/dri/renderD128",
+              vendor: "intel",
+              sessions: 2,
+              video_busy_pct: 42,
+              render_busy_pct: 12,
+              source: "fdinfo",
+            },
+          ],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.live).toEqual([
+      {
+        key: "/dev/dri/renderD128",
+        label: "renderD128",
+        busy: "42%",
+        busyFill: 42,
+        busyMuted: false,
+        sessions: "2 sessions",
+        title: ["/dev/dri/renderD128 — Intel GPU", "video 42% · render 12%", "source: fdinfo"].join(
+          "\n",
+        ),
+      },
+    ]);
+  });
+
+  it("matches a live reading by PCI address when the inventory has no matching path", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: {
+          resolved: "vaapi",
+          render_device_details: [
+            {
+              path: "/dev/dri/renderD129",
+              pci_address: "0000:03:00.0",
+              description: "AMD GPU",
+            },
+          ],
+        },
+        last_stats: {
+          gpu: [{ device: "0000:03:00.0", sessions: 1, video_busy_pct: 7, source: "fdinfo" }],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.live[0]).toMatchObject({
+      label: "0000:03:00.0",
+      sessions: "1 session",
+      title: expect.stringContaining("0000:03:00.0 — AMD GPU"),
+    });
+  });
+
+  // The zeros an unavailable source reports are placeholders, and an operator
+  // who reads them as an idle GPU draws the wrong conclusion.
+  it("mutes the busy percentage when nothing measured the device", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        capabilities: { resolved: "qsv" },
+        last_stats: {
+          gpu: [{ device: "/dev/dri/renderD128", sessions: 1, source: "unavailable" }],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.live[0]).toMatchObject({
+      busy: "—",
+      busyMuted: true,
+      sessions: "1 session",
+      title: expect.stringContaining("No source could measure this device"),
+    });
+  });
+
+  it("drops live readings for an unhealthy node whose sample stopped moving", () => {
+    const presentation = describeNodeGPU(
+      makeNode({
+        healthy: false,
+        capabilities: { resolved: "qsv" },
+        last_stats: {
+          gpu: [
+            { device: "/dev/dri/renderD128", sessions: 3, video_busy_pct: 90, source: "fdinfo" },
+          ],
+        },
+      }),
+      NOW,
+    );
+
+    expect(presentation.kind === "reported" && presentation.live).toEqual([]);
+  });
+});
+
+describe("describeSharedGPU", () => {
+  const nvidiaA = makeNode({ id: 2, name: "transcode-a", physical_gpu_keys: ["GPU-aaa"] });
+
+  it("matches on one key of several, across node types", () => {
+    const dualGPU = makeNode({
+      id: 5,
+      name: "transcode-dual",
+      physical_gpu_keys: ["GPU-aaa", "boot-1|0000:04:00.0"],
+    });
+    const proxy = makeNode({
+      id: 6,
+      name: "proxy-same-host",
+      type: "proxy",
+      physical_gpu_keys: ["boot-1|0000:04:00.0"],
+    });
+
+    expect(describeSharedGPU(dualGPU, [dualGPU, nvidiaA, proxy])).toEqual({
+      label: "Shared GPU",
+      title: "Shares a physical GPU with: transcode-a, proxy-same-host",
+    });
+  });
+
+  it("does not match a node against itself when the list repeats its id", () => {
+    expect(describeSharedGPU(nvidiaA, [nvidiaA, nvidiaA])).toBeNull();
+  });
+});
+
+const FULL_SAMPLE: HostSystemStats = {
+  cpu_pct: 42,
+  load1: 1.35,
+  cores: 8,
+  mem_used_mb: 12800,
+  mem_total_mb: 32000,
+  disks: [{ path: "/tmp/silo-transcode", used_gb: 435, total_gb: 500 }],
+  net_rx_bps: 12_400_000,
+  net_tx_bps: 3_100_000,
+};
+
+describe("describeNodeSystem", () => {
+  // A frozen CPU percentage is indistinguishable from a live one on screen.
+  it("shows dashes for an unhealthy node still carrying an older sample", () => {
+    expect(
+      describeNodeSystem(makeNode({ healthy: false, last_stats: { system: FULL_SAMPLE } })),
+    ).toMatchObject({
+      kind: "unreported",
+      label: "—",
+      title: expect.stringContaining("no longer current"),
+    });
+  });
+
+  it("derives every reading from a complete sample", () => {
+    const system = describeNodeSystem(makeNode({ last_stats: { system: FULL_SAMPLE } }));
+
+    expect(system).toMatchObject({
+      kind: "reported",
+      cpu: { label: "CPU", value: "42%", detail: "8 cores · load 1.35", muted: false, fill: 42 },
+      memory: {
+        label: "RAM",
+        value: "12.5 GiB of 31.3 GiB",
+        detail: "40% used",
+        muted: false,
+        fill: 40,
+      },
+      disk: {
+        label: "Disk",
+        value: "87%",
+        detail: "/tmp/silo-transcode",
+        title: "/tmp/silo-transcode — 87% full (435.0 GiB of 500.0 GiB)",
+        muted: false,
+        warning: true,
+        fill: 87,
+      },
+      network: { label: "Net", value: "↓ 12.4 Mbps · ↑ 3.1 Mbps", muted: false, fill: null },
+    });
+  });
+
+  it("warns exactly at the disk fill threshold and not one point below", () => {
+    const atThreshold = describeNodeSystem(
+      makeNode({
+        last_stats: {
+          system: { disks: [{ path: "/scratch", used_gb: DISK_FILL_WARNING_PCT, total_gb: 100 }] },
+        },
+      }),
+    );
+    const below = describeNodeSystem(
+      makeNode({
+        last_stats: {
+          system: {
+            disks: [{ path: "/scratch", used_gb: DISK_FILL_WARNING_PCT - 1, total_gb: 100 }],
+          },
+        },
+      }),
+    );
+
+    expect(atThreshold).toMatchObject({ disk: { value: "85%", warning: true } });
+    expect(below).toMatchObject({ disk: { value: "84%", warning: false } });
+  });
+
+  it("reports the fullest mount and keeps every mount in the tooltip", () => {
+    const system = describeNodeSystem(
+      makeNode({
+        last_stats: {
+          system: {
+            disks: [
+              { path: "/tmp/silo-transcode", used_gb: 10, total_gb: 100 },
+              { path: "/media/movies", used_gb: 95, total_gb: 100, stale: true },
+              { path: "/media/gone", unavailable: true },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(system).toMatchObject({
+      disk: {
+        value: "95%",
+        detail: "/media/movies",
+        warning: true,
+        title: [
+          "/tmp/silo-transcode — 10% full (10.0 GiB of 100.0 GiB)",
+          "/media/movies — 95% full (95.0 GiB of 100.0 GiB), carried over from an earlier pass",
+          "/media/gone — unavailable on this host",
+        ].join("\n"),
+      },
+    });
+  });
+});
+
+describe("describeResourceSample", () => {
+  it("does not claim a sample when available is true but the body carries none", () => {
+    expect(describeResourceSample({ available: true })).toMatchObject({ kind: "unavailable" });
+  });
+
+  it("carries the GPU reading through when the host reports one", () => {
+    const sample = describeResourceSample({
+      available: true,
+      system: FULL_SAMPLE,
+      gpu: [{ device: "/dev/dri/renderD128", video_busy_pct: 30, sessions: 1, source: "fdinfo" }],
+    });
+
+    expect(sample).toMatchObject({
+      kind: "sampled",
+      gpu: { value: "30%", detail: "video engine · 1 session" },
+      sampledAt: null,
+    });
+  });
+});
+
+describe("buildNodeHWDeviceRows", () => {
+  const inventoryNode = makeNode({
+    capabilities: {
+      resolved: "qsv",
+      render_device_details: [
+        { path: "/dev/dri/renderD128", description: "Intel GPU", pci_address: "0000:00:02.0" },
+        { path: "/dev/dri/renderD129", description: "Intel GPU" },
+      ],
+    },
+  });
+
+  it("builds one row per reported device, in report order, none selected by default", () => {
+    expect(nodeHasHWDeviceInventory(inventoryNode)).toBe(true);
+    expect(nodeHWDevicePaths(inventoryNode)).toEqual([
+      "/dev/dri/renderD128",
+      "/dev/dri/renderD129",
+    ]);
+    expect(buildNodeHWDeviceRows(inventoryNode, null)).toEqual([
+      {
+        path: "/dev/dri/renderD128",
+        description: "Intel GPU",
+        reported: true,
+        selected: false,
+        title: "/dev/dri/renderD128 — Intel GPU (0000:00:02.0)",
+      },
+      {
+        path: "/dev/dri/renderD129",
+        description: "Intel GPU",
+        reported: true,
+        selected: false,
+        title: "/dev/dri/renderD129 — Intel GPU",
+      },
+    ]);
+  });
+
+  it("checks exactly the devices the override pins", () => {
+    const rows = buildNodeHWDeviceRows(inventoryNode, " /dev/dri/renderD129 ");
+
+    expect(rows.map((row) => row.selected)).toEqual([false, true]);
+  });
+
+  it("falls back to bare paths from a node that reports no device details", () => {
+    const rows = buildNodeHWDeviceRows(
+      makeNode({
+        capabilities: { resolved: "vaapi", render_devices: ["/dev/dri/renderD128", "  "] },
+      }),
+      "/dev/dri/renderD128",
+    );
+
+    expect(rows).toEqual([
+      {
+        path: "/dev/dri/renderD128",
+        description: "GPU",
+        reported: true,
+        selected: true,
+        title: "/dev/dri/renderD128",
+      },
+    ]);
+  });
+
+  // A pinned device the node stopped reporting would otherwise be stranded:
+  // checked in the stored value with no control to clear it.
+  it("keeps a pinned device the node no longer reports, and marks it unreported", () => {
+    const rows = buildNodeHWDeviceRows(inventoryNode, "/dev/dri/renderD129,/dev/dri/renderD200");
+
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toMatchObject({
+      path: "/dev/dri/renderD200",
+      reported: false,
+      selected: true,
+      description: "Pinned device this node does not report",
+    });
+    expect(rows[2]?.title).toContain("not in this node's last capability report");
+  });
+});
+
+describe("nodeUsesVideoToolbox", () => {
+  it("follows a Mac node's own resolution and an explicit pin", () => {
+    const mac = makeNode({ capabilities: { resolved: "videotoolbox" } });
+    expect(nodeUsesVideoToolbox(mac, HW_ACCEL_INHERIT, "auto")).toBe(true);
+    expect(nodeUsesVideoToolbox(mac, "auto", "qsv")).toBe(true);
+    expect(nodeUsesVideoToolbox(makeNode({}), "videotoolbox")).toBe(true);
+    expect(nodeUsesVideoToolbox(mac, HW_ACCEL_INHERIT, "qsv")).toBe(false);
+  });
+});
+
 describe("nodeUsesCUDADevices", () => {
+  it("follows what the node resolves to when the cluster names no backend", () => {
+    const node = makeNode({ capabilities: { resolved: "nvenc" } });
+    expect(nodeUsesCUDADevices(node, HW_ACCEL_INHERIT)).toBe(true);
+    expect(nodeUsesCUDADevices(node, "auto")).toBe(true);
+    expect(nodeUsesCUDADevices(node, HW_ACCEL_INHERIT, "auto")).toBe(true);
+  });
+
+  // Inheriting means running what the cluster names. A node overriding QSV
+  // under an NVENC cluster still resolves qsv today, and following that would
+  // keep the render-path picker while inheritance is selected — leaving no way
+  // to type the CUDA identity and letting /dev/dri/… be saved as an NVENC
+  // policy that cannot work.
+  it("follows the cluster backend when inheritance is selected", () => {
+    const node = makeNode({
+      capabilities: { resolved: "qsv" },
+      hw_accel_override: "qsv",
+      hw_device_override: "/dev/dri/renderD128",
+    });
+    expect(nodeUsesCUDADevices(node, HW_ACCEL_INHERIT, "nvenc")).toBe(true);
+  });
+
+  it("uses render paths when the cluster names a render-device backend", () => {
+    const node = makeNode({ capabilities: { resolved: "nvenc" } });
+    expect(nodeUsesCUDADevices(node, HW_ACCEL_INHERIT, "qsv")).toBe(false);
+    expect(nodeUsesCUDADevices(node, HW_ACCEL_INHERIT, "vaapi")).toBe(false);
+  });
+
   // Auto is not inheritance: it tells this node to detect against its own
   // hardware, so what the cluster names says nothing about what it will run.
   // Reading the cluster there would switch a node whose Auto resolves QSV to
@@ -38,6 +568,13 @@ describe("nodeUsesCUDADevices", () => {
     expect(nodeUsesCUDADevices(qsv, "auto", "nvenc")).toBe(false);
     const nvenc = makeNode({ capabilities: { resolved: "nvenc" } });
     expect(nodeUsesCUDADevices(nvenc, "auto", "qsv")).toBe(true);
+  });
+
+  // The node's own selection still wins: it is what that node will run.
+  it("keeps an explicit override ahead of the cluster backend", () => {
+    const node = makeNode({ capabilities: { resolved: "qsv" } });
+    expect(nodeUsesCUDADevices(node, "nvenc", "qsv")).toBe(true);
+    expect(nodeUsesCUDADevices(node, "qsv", "nvenc")).toBe(false);
   });
 });
 
@@ -367,6 +904,38 @@ describe("resource attribution", () => {
 });
 
 describe("describeNodeDrain", () => {
+  it("says nothing for a node that is not draining or a proxy", () => {
+    expect(describeNodeDrain(makeNode())).toBeNull();
+    expect(describeNodeDrain(makeNode({ drain_requested: false, drain_state: "none" }))).toBeNull();
+    expect(describeNodeDrain(makeNode({ type: "proxy", drain_requested: true }))).toBeNull();
+    expect(describeNodeDrain(makeNode({ enabled: false }))).toBeNull();
+  });
+
+  it("keeps a disabled node's drain request visible", () => {
+    expect(describeNodeDrain(makeNode({ enabled: false, drain_requested: true }))?.label).toBe(
+      "Drain requested",
+    );
+  });
+
+  it("counts the transcodes left while an administrator's drain runs", () => {
+    expect(
+      describeNodeDrain(
+        makeNode({ drain_requested: true, drain_state: "draining", active_jobs: 3 }),
+      ),
+    ).toMatchObject({ phase: "draining", label: "Draining · 3 transcodes left" });
+    expect(
+      describeNodeDrain(
+        makeNode({ drain_requested: true, drain_state: "draining", active_jobs: 1 }),
+      )?.label,
+    ).toBe("Draining · 1 transcode left");
+  });
+
+  it("keeps a request the node has not reported yet at Draining, even with nothing running", () => {
+    expect(
+      describeNodeDrain(makeNode({ drain_requested: true, drain_state: "none", active_jobs: 0 })),
+    ).toMatchObject({ phase: "draining", label: "Draining · 0 transcodes left" });
+  });
+
   it("says safe to stop only once the node reports it is drained", () => {
     expect(
       describeNodeDrain(makeNode({ drain_requested: true, drain_state: "drained" })),
@@ -380,5 +949,22 @@ describe("describeNodeDrain", () => {
       ),
     ).toMatchObject({ phase: "draining", label: "Draining · not answering" });
     expect(describeNodeDrain(makeNode({ healthy: false, drain_state: "none" }))).toBeNull();
+  });
+});
+
+describe("restoreEnvManagedFields", () => {
+  // A save must restate what the node declares, or the server refuses it.
+  it("sends the stored value for each declared field the form carries", () => {
+    const node = makeNode({
+      group: null,
+      max_jobs: 3,
+      hw_accel_override: "qsv",
+      env_managed: ["group", "max_jobs", "hw_accel_override", "public_url"],
+    });
+    const body = restoreEnvManagedFields(
+      { name: "edited", group: "typed", max_jobs: 9, hw_accel_override: null },
+      node,
+    );
+    expect(body).toEqual({ name: "edited", group: "", max_jobs: 3, hw_accel_override: "qsv" });
   });
 });

@@ -28,7 +28,6 @@ const realtimeOptions = vi.hoisted(() => ({
 const controls = vi.hoisted(() => ({
   current: null as null | {
     currentTime: number;
-    playing: boolean;
     duration: number;
     onSeek: (seconds: number) => void;
     playing?: boolean;
@@ -48,12 +47,6 @@ const controls = vi.hoisted(() => ({
     onVolumeChange?: (volume: number) => void;
     playbackSpeed?: number;
     onPlaybackSpeedChange?: (rate: number) => void;
-    onTogglePiP?: () => void;
-    liveEdge?: number;
-    versionLocked?: boolean;
-    onSwitchVersion?: (fileId: number) => void;
-    playerConfig?: unknown;
-    subtitleSync?: unknown;
   },
 }));
 const playerV2Mock = vi.hoisted(() => vi.fn());
@@ -148,44 +141,6 @@ vi.mock("../bandwidth-probe", async (importOriginal) => {
   };
 });
 vi.mock("../hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: vi.fn() }));
-// The server's Watch Companion capability, set by the test that wants the panel.
-const companionCapability = vi.hoisted(() => ({
-  current: undefined as
-    | undefined
-    | { state: string; allowed: boolean; recaps?: boolean; ask?: boolean },
-}));
-// The answer to a question, for the test that asks one. Every other request goes out as it would.
-const askReply = vi.hoisted(() => ({ current: undefined as unknown }));
-vi.mock("@/api/v2/request", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/api/v2/request")>();
-  const send = actual.v2 as (operation: string, args: unknown) => Promise<unknown>;
-  return {
-    ...actual,
-    v2: (operation: string, args: unknown) =>
-      operation === "POST /api/v2/watch/{id}/companion/ask"
-        ? Promise.resolve(askReply.current)
-        : send(operation, args),
-  };
-});
-// Where the recaps stand, and the requests the player sends for them.
-const companionRecaps = vi.hoisted(() => ({
-  read: undefined as unknown,
-  request: vi.fn<(request: { kind: string }) => Promise<unknown>>(),
-  refetch: vi.fn(),
-}));
-vi.mock("../companion/useWatchCompanion", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../companion/useWatchCompanion")>()),
-  useWatchCompanionCapability: () => ({ data: companionCapability.current }),
-  // A read that has finished on this visit: recaps wait for one (see useCompanion).
-  useWatchCompanionRead: () => ({
-    data: companionRecaps.read,
-    refetch: companionRecaps.refetch,
-    isFetchedAfterMount: true,
-    isError: false,
-  }),
-  useJustSaid: () => ({ data: undefined }),
-  requestRecap: companionRecaps.request,
-}));
 vi.mock("../hooks/useRemuxSeeking", () => ({
   useRemuxSeeking: () => ({ handleSeek: playerSeek }),
 }));
@@ -328,7 +283,6 @@ vi.mock("./PlayerControls", () => ({
   PlayerControls: vi.fn(
     (props: {
       currentTime: number;
-      playing: boolean;
       duration: number;
       onSeek: (seconds: number) => void;
       activeSubtitleIndex: number | null;
@@ -339,11 +293,9 @@ vi.mock("./PlayerControls", () => ({
       onFullscreenToggle?: () => void;
       videoFit?: VideoFitMode;
       onVideoFitToggle?: () => void;
-      companionButton?: React.ReactNode;
     }) => {
       controls.current = props;
-      // The Watch Companion button is the only part of the bar a test here presses.
-      return props.companionButton ?? null;
+      return null;
     },
   ),
 }));
@@ -9588,8 +9540,6 @@ describe("VideoPlayer buffering summary", () => {
 
   afterEach(() => {
     cleanup();
-    hlsJS.supported = false;
-    hlsJS.latest = null;
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -9622,7 +9572,6 @@ describe("VideoPlayer buffering summary", () => {
       stall_count: last.stall_count,
       stall_total_ms: last.stall_total_ms,
     };
-    return { ...rendered, video, settleAt, transport: () => transport! };
   }
 
   it("does not report a refused autoplay left paused as a stall (#5930)", async () => {

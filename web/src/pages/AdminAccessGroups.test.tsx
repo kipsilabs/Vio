@@ -100,37 +100,52 @@ describe("AdminAccessGroups", () => {
   let writes: Array<{ url: string; ifMatch: string | null; body: Record<string, unknown> }>;
   let refuseLimitWrites: number;
 
-  it.each([
-    ["open to everyone", "everyone", [], "Live: all channels"],
-    ["given every channel", "restricted", ["collection", "all"], "Live: all channels"],
-    [
-      "given some",
-      "restricted",
-      ["source", "source", "source_group", "collection"],
-      "Live: 4 permissions",
-    ],
-    ["given none", "restricted", [], "No Live"],
-  ])("says on its card what a group gets of Live TV when %s", async (_, mode, held, said) => {
+  beforeEach(() => {
     installPolicyStorageMocks();
     setAccessToken("account");
     setProfileId("owner");
     setProfileToken(null);
+    putBody = undefined;
+    group = GROUP;
+    groupLimit = INHERIT_LIMIT;
+    groupLimitTag = '"limit-initial"';
+    writes = [];
+    refuseLimitWrites = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn<typeof fetch>(async (input) => {
+      vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input);
-        if (url === "/api/v2/admin/tv/settings")
-          return jsonResponse({ enabled: true, access_mode: mode }, 200, '"tv"');
-        if (url === "/api/v2/admin/tv/access/groups/1")
-          return jsonResponse(
-            {
-              subject: { kind: "group", group_id: "1", name: GROUP.name },
-              mode,
-              allowances: held.map((kind) => ({ target: { kind }, channels: 1 })),
-            },
-            200,
-            '"held"',
-          );
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          writes.push({
+            url,
+            ifMatch: new Headers(init?.headers).get("If-Match"),
+            body: JSON.parse(String(init?.body)),
+          });
+        }
+        if (url === "/api/v2/admin/request-settings") return jsonResponse(REQUEST_SETTINGS);
+        if (url === "/api/v2/admin/request-groups/1/limit" && method === "GET") {
+          return jsonResponse(groupLimit, 200, groupLimitTag);
+        }
+        if (url === "/api/v2/admin/request-groups/1/limit" && method === "PUT") {
+          if (refuseLimitWrites > 0) {
+            refuseLimitWrites--;
+            groupLimitTag = '"limit-newer"';
+            return jsonResponse(
+              {
+                type: "https://silo.example/problems/precondition_failed",
+                title: "Changed",
+                status: 412,
+                detail: "The access group's request limit changed; reload before saving.",
+              },
+              412,
+              groupLimitTag,
+            );
+          }
+          groupLimit = { group_id: "1", ...JSON.parse(String(init?.body)) };
+          groupLimitTag = '"limit-saved"';
+          return jsonResponse(groupLimit, 200, groupLimitTag);
+        }
         if (url === "/api/v2/admin/users/capabilities")
           return jsonResponse({ access_groups: true });
         if (url === "/api/v2/admin/access-groups?limit=200" && method === "GET") {
@@ -570,14 +585,6 @@ describe("AdminAccessGroups revisions and capability", () => {
           return jsonResponse({ access_groups: true });
         if (url.includes("/admin/access-groups?"))
           return jsonResponse({ items: [GROUP], page: { has_more: false } });
-        // The group's Live allowances, a card of their own on the page.
-        if (url.startsWith("/api/v2/admin/tv/sources")) return jsonResponse({ items: [] });
-        if (url.startsWith("/api/v2/admin/tv/access/groups/"))
-          return jsonResponse({
-            subject: { kind: "group", group_id: "1", name: GROUP.name },
-            mode: "everyone",
-            allowances: [],
-          });
         if (url === "/api/v2/admin/access-groups/1" && method === "GET") {
           reads++;
           return new Response(
@@ -632,14 +639,6 @@ describe("AdminAccessGroups revisions and capability", () => {
           return jsonResponse({ access_groups: true });
         if (url.includes("/admin/access-groups?"))
           return jsonResponse({ items: [GROUP], page: { has_more: false } });
-        // The group's Live allowances, a card of their own on the page.
-        if (url.startsWith("/api/v2/admin/tv/sources")) return jsonResponse({ items: [] });
-        if (url.startsWith("/api/v2/admin/tv/access/groups/"))
-          return jsonResponse({
-            subject: { kind: "group", group_id: "1", name: GROUP.name },
-            mode: "everyone",
-            allowances: [],
-          });
         if (url === "/api/v2/admin/access-groups/1" && method === "GET") {
           reads++;
           return new Response(JSON.stringify({ ...GROUP, is_default: false }), {
@@ -673,5 +672,20 @@ describe("AdminAccessGroups revisions and capability", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/admin/access-groups"));
     await router.navigate(-1);
     expect(router.state.location.pathname).toBe("/admin/access-groups");
+  });
+
+  it("blocks configuration controls when capability is unavailable", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) =>
+      String(input).includes("capabilities")
+        ? jsonResponse({ access_groups: false })
+        : jsonResponse({ items: [GROUP], page: { has_more: false } }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Kids/ }));
+    expect(screen.getByText("Access group editing is unavailable.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New group" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(fetch.mock.calls.every(([url]) => !String(url).endsWith("/1"))).toBe(true);
   });
 });
