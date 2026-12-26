@@ -180,7 +180,7 @@ func isTranslatableBase(base language.Base) bool {
 		return false
 	}
 	switch base.String() {
-	case languageMultiple, "zxx", "mis":
+	case "mul", "zxx", "mis":
 		return false
 	}
 	return true

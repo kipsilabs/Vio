@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -19,19 +19,24 @@ import (
 // isn't used. It is reported as ErrNoIndex.
 var ErrUnverified = fmt.Errorf("%w: keyframe index not verified yet", ErrNoIndex)
 
-const (
-	// maxCachedFiles bounds the process-wide result cache. An index is a few
-	// kilobytes to a few hundred, one float per keyframe.
-	maxCachedFiles = 256
-	// maxQueuedChecks bounds the full checks waiting or running. A file that
-	// finds the queue full is checked on a later playback.
-	maxQueuedChecks = 16
-)
+// Version identifies the source of an index. A local revision distinguishes
+// replacements even when a library preserves size and modification time.
+// Relayed reads use the revision granted by the core.
+type Version struct {
+	Path     string
+	Size     int64
+	ModTime  time.Time
+	Revision string
+	Stamp    fspath.FileStamp
+}
 
-type cacheKey struct {
-	path    string
-	size    int64
-	modTime time.Time
+// SourceVersion uses the open file whose bytes supplied the index.
+func SourceVersion(path string, reader fspath.Reader, info fs.FileInfo) Version {
+	v := Version{Path: path, Size: info.Size(), ModTime: info.ModTime()}
+	if f, ok := reader.(*os.File); ok && info.Mode().IsRegular() {
+		v.Revision, v.Stamp, _ = fspath.FileRevision(f, info)
+	}
+	return v
 }
 
 type cacheEntry struct {
@@ -40,11 +45,14 @@ type cacheEntry struct {
 	err   error
 }
 
-// indexCache holds checked results, including files without a usable index,
-// so a later playback or a second viewer doesn't read the file again. An
-// entry is keyed by the file's size and modification time, so a replaced file
-// is read afresh. Checks in progress are tracked apart from the results, so
-// evicting results never loses track of one.
+// maxRejectedFiles bounds the rejections kept. A file is rejected only when a
+// playback finds its Cues wrong, which mainstream muxers don't produce.
+const maxRejectedFiles = 4096
+
+// indexCache holds read results, including files without a usable index, so
+// a later playback, a rebuilt session or a second viewer doesn't read the
+// file again. A replacement has a new source version. Rejections (Reject)
+// are kept apart from the results, so evicting results never forgets one.
 var indexCache = struct {
 	sync.Mutex
 	order    *list.List
@@ -83,16 +91,39 @@ func load(ctx context.Context, path string, wait bool) (Index, error) {
 	if err != nil {
 		return Index{}, err
 	}
-	key := cacheKey{path: path, size: info.Size(), modTime: info.ModTime()}
-
-	if idx, err, ok := cached(key); ok && (!wait || !errors.Is(err, ErrUnverified)) {
+	key := SourceVersion(path, f, info)
+	if idx, err, ok := cached(key); ok {
 		return idx, err
 	}
 
-	if wait {
-		idx, err := VerifyMatroska(contextReaderAt{ctx: ctx, r: f}, info.Size())
-		if err != nil && transient(err) {
-			return Index{}, err
+	idx, err := readPlanIndex(ctx, f, info.Size())
+	if err != nil && transient(err) {
+		return Index{}, err
+	}
+	idx, err = settle(idx, err)
+	if err == nil {
+		idx.File = key
+	}
+	return storeFirst(key, idx, err)
+}
+
+// Reject records that file has an index FFmpeg doesn't cut at: its Cues
+// leave out keyframes the checks didn't read. Until the file changes, Load
+// reports ErrIncompleteIndex for it, so later playbacks keep FFmpeg's
+// playlist. It takes the version Load read rather than looking at the path
+// again, so a file replaced since isn't rejected for its predecessor, and it
+// reads nothing. The cache is in memory, so a restart reads the file again.
+func Reject(file Version) {
+	if file == (Version{}) {
+		return
+	}
+	indexCache.Lock()
+	defer indexCache.Unlock()
+	if len(indexCache.rejected) >= maxRejectedFiles {
+		// Forget an arbitrary one: its file is read and checked again.
+		for k := range indexCache.rejected {
+			delete(indexCache.rejected, k)
+			break
 		}
 		idx, err = settle(idx, err)
 		store(key, idx, err)
@@ -119,24 +150,13 @@ func load(ctx context.Context, path string, wait bool) (Index, error) {
 	return Index{}, ErrUnverified
 }
 
-// transient reports an error reading the file, which says nothing lasting
-// about it: a later playback tries again. Anything else describes the file.
+// transient reports a failed or canceled read, which says nothing lasting
+// about the file: a later playback tries again. Anything else describes the
+// file.
 func transient(err error) bool {
-	return errors.As(err, new(*fs.PathError)) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// contextReaderAt stops a full check once its caller has gone: every read
-// fails with the context's error.
-type contextReaderAt struct {
-	ctx context.Context //nolint:containedctx // io.ReaderAt has no context parameter; the adapter stops reads when the caller ends.
-	r   io.ReaderAt
-}
-
-func (c contextReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.ReadAt(p, off)
+	return errors.As(err, new(*fs.PathError)) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
 }
 
 // settle turns a lasting failure into ErrNoIndex: the file isn't Matroska, is

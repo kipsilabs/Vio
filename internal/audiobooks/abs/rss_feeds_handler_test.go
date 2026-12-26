@@ -18,6 +18,8 @@ import (
 )
 
 type memRSSFeedStore struct {
+	RSSFeedStore
+
 	mu   sync.Mutex
 	rows map[string]RSSFeed
 }
@@ -35,16 +37,6 @@ func (m *memRSSFeedStore) ListUserFeeds(_ context.Context, userID, profileID str
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
-}
-
-func (m *memRSSFeedStore) GetFeed(_ context.Context, id string) (RSSFeed, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	f, ok := m.rows[id]
-	if !ok {
-		return RSSFeed{}, ErrNotFound
-	}
-	return f, nil
 }
 
 func (m *memRSSFeedStore) GetFeedBySlug(_ context.Context, slug string) (RSSFeed, error) {
@@ -68,19 +60,6 @@ func (m *memRSSFeedStore) CreateFeed(_ context.Context, f RSSFeed) error {
 	}
 	f.CreatedAt = time.Now()
 	m.rows[f.ID] = f
-	return nil
-}
-
-func (m *memRSSFeedStore) CloseFeed(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	f, ok := m.rows[id]
-	if !ok {
-		return nil
-	}
-	now := time.Now()
-	f.ClosedAt = &now
-	m.rows[id] = f
 	return nil
 }
 
@@ -166,13 +145,6 @@ func (s *accessMediaStore) GetAudiobookByID(_ context.Context, id string, filter
 		return nil, nil
 	}
 	return s.item, nil
-}
-
-func (s *accessMediaStore) GetMediaFiles(_ context.Context, id string, filter catalog.AccessFilter) ([]*models.MediaFile, error) {
-	if !s.visible(id, filter) {
-		return []*models.MediaFile{}, nil
-	}
-	return catalog.FilterMediaFilesByAccess(s.files, filter), nil
 }
 
 // ownerFeedFixture is one open feed owned by user 1, profile "kid", for a

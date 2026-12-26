@@ -40,6 +40,8 @@ type ExecutableRecipeV3 struct {
 	// re-execution of one session build the same FFmpeg graph.
 	SourceVideoWidth            int                    `json:"source_video_width,omitempty"`
 	SourceVideoHeight           int                    `json:"source_video_height,omitempty"`
+	SourceFrameRate             float64                `json:"source_frame_rate,omitempty"`
+	TranscodePreset             string                 `json:"transcode_preset,omitempty"`
 	SourceAudioChannels         int                    `json:"source_audio_channels,omitempty"`
 	SoftwareVideoDecode         bool                   `json:"software_video_decode,omitempty"`
 	SourceDurationSeconds       float64                `json:"source_duration_seconds,omitempty"`
@@ -106,13 +108,13 @@ func FreezeExecutableRecipeV3(result PlannerResultV3) ExecutableRecipeV3 {
 		TargetAudioBitrateKbps:        result.TargetAudioBitrateKbps,
 		TargetResolution:              result.TargetResolution,
 		TargetBitrateKbps:             result.TargetBitrateKbps,
-		SourceFrameRate:               result.SourceFrameRate,
-		SourceHeight:                  result.SourceHeight,
+		TranscodePreset:               result.TranscodePreset,
 		SourceVideoCodec:              sourceMetadata.VideoCodec,
 		SourceVideoProfile:            sourceMetadata.VideoProfile,
 		SourceVideoBitDepth:           sourceMetadata.VideoBitDepth,
 		SourceVideoWidth:              sourceMetadata.VideoWidth,
 		SourceVideoHeight:             sourceMetadata.VideoHeight,
+		SourceFrameRate:               sourceMetadata.VideoFrameRate,
 		SourceAudioChannels:           result.SourceAudioChannels,
 		SoftwareVideoDecode:           sourceMetadata.SoftwareVideoDecode,
 		SourceDurationSeconds:         sourceMetadata.DurationSeconds,
@@ -224,8 +226,7 @@ func (r ExecutableRecipeV3) PlannerResult(plan *PlanV3) PlannerResultV3 {
 		TargetAudioBitrateKbps:        r.TargetAudioBitrateKbps,
 		TargetResolution:              r.TargetResolution,
 		TargetBitrateKbps:             r.TargetBitrateKbps,
-		SourceFrameRate:               r.SourceFrameRate,
-		SourceHeight:                  r.SourceHeight,
+		TranscodePreset:               NormalizeTranscodePreset(r.TranscodePreset),
 		ToneMapPolicy:                 r.ToneMapPolicy,
 		ToneMapMode:                   r.ToneMapMode,
 		ToneMapSourceKind:             r.ToneMapSourceKind,
@@ -238,6 +239,7 @@ func (r ExecutableRecipeV3) PlannerResult(plan *PlanV3) PlannerResultV3 {
 			VideoBitDepth:              r.SourceVideoBitDepth,
 			VideoWidth:                 r.SourceVideoWidth,
 			VideoHeight:                r.SourceVideoHeight,
+			VideoFrameRate:             r.SourceFrameRate,
 			SoftwareVideoDecode:        r.SoftwareVideoDecode,
 			DurationSeconds:            r.SourceDurationSeconds,
 			ToneMapSourceKind:          r.ToneMapSourceKind,

@@ -28,6 +28,11 @@ interface SeekBarProps {
   trickplayUpdatedAt?: number;
   /** A preview sheet failed to load, as when its URL expired. */
   onTrickplayError?: () => void;
+  /**
+   * Where a tuned channel is, in seconds. The track past it is dimmed and a
+   * tick marks it: nothing seeks beyond.
+   */
+  liveEdge?: number;
 }
 
 /** Half the width of the preview bubble when it shows an image (w-44). */
@@ -106,6 +111,7 @@ export function SeekBar({
   trickplay = null,
   trickplayUpdatedAt,
   onTrickplayError,
+  liveEdge,
 }: SeekBarProps) {
   const t = useT();
   const barRef = useRef<HTMLDivElement>(null);
@@ -502,32 +508,33 @@ export function SeekBar({
               className="absolute inset-y-0 rounded-full bg-white/30"
               style={{ left: `${range.startPercent}%`, width: `${range.widthPercent}%` }}
             />
-          ))}
-          {/* Marker regions. While editing they brighten and grow slightly
-              past the thin track so the area being adjusted reads clearly; the
-              active segment is a touch taller and gets a ring. */}
-          {duration > 0 &&
-            regions.map((region) => {
-              const isActive = editing && region.kind === activeEditKind;
-              const isHovered = hoverRegion === region && !dragging && edgeDrag === null;
-              return (
-                <div
-                  aria-hidden="true"
-                  key={`${region.kind}:${region.start}:${region.end}`}
-                  className={[
-                    "absolute top-1/2 -translate-y-1/2 rounded-full transition-[height,box-shadow] duration-150 ease-out",
-                    editing ? (isActive ? "h-2.5" : "h-2") : isHovered ? "h-2" : "h-full",
-                    editing ? REGION_COLORS_EDIT[region.kind] : REGION_COLORS[region.kind],
-                    isActive || isHovered ? "z-[2] ring-1 ring-white/80" : "z-[1]",
-                  ].join(" ")}
-                  style={{
-                    left: `${(region.start / duration) * 100}%`,
-                    width: `${((region.end - region.start) / duration) * 100}%`,
-                  }}
-                />
-              );
-            })}
-          {/* Played — warm white with a subtle amber kiss at the leading edge */}
+          </div>
+          {/* The channel's position: the track beyond it is out of reach. */}
+          {liveEdge !== undefined && duration > 0 ? (
+            <>
+              <div
+                aria-hidden="true"
+                data-testid="seek-live-beyond"
+                className="pointer-events-none absolute inset-y-0 right-0 z-[1] rounded-e-full bg-black/60"
+                style={{ left: `${trackPercent(liveEdge, duration)}%` }}
+              />
+              <div
+                aria-hidden="true"
+                data-testid="seek-live-edge"
+                className="pointer-events-none absolute top-1/2 z-[2] h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--hud-lamp)]"
+                style={{ left: `${trackPercent(liveEdge, duration)}%` }}
+              />
+            </>
+          ) : null}
+          {/* Hover position: a hairline the preview's caret points at. */}
+          {previewTime !== null && !dragging && duration > 0 ? (
+            <div
+              aria-hidden="true"
+              className="hud-hover-line absolute top-1/2 z-[2] -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${(previewTime / duration) * 100}%` }}
+            />
+          ) : null}
+          {/* Playhead: always shown, so a paused frame says where it is. */}
           <div
             className="absolute inset-y-0 left-0 rounded-full bg-white shadow-[0_0_10px_-1px_rgb(255_255_255/0.35)]"
             style={{ width: `${playedPercent}%` }}

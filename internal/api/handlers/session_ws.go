@@ -45,78 +45,7 @@ func (c *sessionRealtimeConn) WritePing() error {
 	return writeWebSocketControl(c.conn, websocket.PingMessage, nil)
 }
 
-// HandleSessionWebSocket handles GET /playback/ws/{session_id}.
-// It upgrades to a realtime control WebSocket. Sessions become control-ready
-// only after a validated hello message. Disconnects degrade command delivery
-// but do not stop an otherwise valid playback session.
-func (h *PlaybackHandler) HandleSessionWebSocket(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.RealtimeHub == nil {
-		http.Error(w, "realtime unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	sessionID := chi.URLParam(r, "session_id")
-	if sessionID == "" {
-		http.Error(w, "session_id required", http.StatusBadRequest)
-		return
-	}
-	setPlaybackSessionLogContext(r, sessionID)
-
-	session, err := h.sessionMgr.GetSession(sessionID)
-	if err != nil {
-		writePlaybackSessionNotFound(w)
-		return
-	}
-	if session.UserID != userID {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "websocket upgrade failed", "component", "api", "error", err, "session", sessionID, "playback_session_id", sessionID)
-		return
-	}
-
-	realtimeConn := &sessionRealtimeConn{conn: conn}
-	registration := h.RealtimeHub.Register(sessionID, realtimeConn)
-	if registration == nil {
-		_ = conn.Close()
-		slog.WarnContext(r.Context(), "failed to register realtime websocket", "component", "api", "session", sessionID, "playback_session_id", sessionID)
-		return
-	}
-
-	defer func() {
-		if h.setRealtimeConnectionState(sessionID, false) {
-			h.syncSessionsNow(context.Background(), "realtime_disconnect")
-		}
-		h.RealtimeHub.Unregister(registration)
-		_ = conn.Close()
-	}()
-
-	configureWebSocket(conn)
-	ctx, cancelRead := context.WithCancel(r.Context())
-	defer cancelRead()
-	startWebSocketPingLoop(ctx, realtimeConn.WritePing)
-
-	for {
-		_, data, err := wsconn.ReadMessage(conn, wsMaxClientMessageBytes)
-		if err != nil {
-			break
-		}
-		if err := h.handleRealtimeClientMessage(ctx, sessionID, data); err != nil {
-			slog.WarnContext(r.Context(), "invalid realtime client message", "component", "api", "session", sessionID, "playback_session_id", sessionID, "error", err)
-		}
-	}
-}
-
-func (h *PlaybackHandler) handleRealtimeClientMessage(ctx context.Context, sessionID string, data []byte) error {
+func (h *PlaybackHandler) handleRealtimeClientMessage(from *playback.RealtimeRegistration, sessionID string, data []byte) error {
 	var base realtimeClientMessage
 	if err := json.Unmarshal(data, &base); err != nil {
 		return err
@@ -134,7 +63,8 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(ctx context.Context, sessi
 		if hello.SessionID != sessionID {
 			return playback.ErrInvalidRealtimePayload
 		}
-		if h.setRealtimeConnectionState(sessionID, true) {
+		h.RealtimeHub.MarkReady(from)
+		if h.followControlConnection(sessionID) {
 			h.syncSessionsNow(context.Background(), "realtime_hello")
 		}
 		h.touchSessionActivity(sessionID)
@@ -218,13 +148,15 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(ctx context.Context, sessi
 				return session, err
 			}()
 			if err != nil {
-				if !errors.Is(err, playback.ErrSessionNotFound) {
-					slog.ErrorContext(ctx, "failed to stop playback after realtime completion", "session", sessionID, "playback_session_id", sessionID, "error", err)
+				if errors.Is(err, playback.ErrSessionNotFound) {
+					h.endUnplayedHereAsAdmin(ctx, sessionID)
+				} else {
+					slog.Error("failed to stop playback after realtime completion", "session", sessionID, "playback_session_id", sessionID, "error", err)
 				}
 				return nil
 			}
 			// Stop authority and transport immediately. Only provider/history
-			// finalization waits for an in-flight pause or resume scrobble.
+			// finalization waits for an earlier pause or resume to be applied.
 			h.runRealtimeResult(sessionID, false, func() {
 				h.cancelPlaybackStartSideEffectsV3(ctx, session.ID)
 				h.recordRealtimeStoppedSession(ctx, session)

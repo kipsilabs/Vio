@@ -20,14 +20,31 @@ func TestCloseProcessKeepsOutputDir(t *testing.T) {
 	if err := s.CloseProcess(); err != nil {
 		t.Fatalf("CloseProcess: %v", err)
 	}
-	if _, err := os.Stat(seg); err != nil {
-		t.Fatalf("CloseProcess must not remove output dir, but segment is gone: %v", err)
+	if s.IsRunning() {
+		t.Fatalf("a closed session runs (restart: %v)", restartErr)
 	}
+}
 
-	if err := s.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("Close must remove output dir, stat err = %v", err)
+// A restart that begins after the session closed is refused: it starts no
+// FFmpeg and runs no restart hook.
+func TestRestartAfterCloseIsRefused(t *testing.T) {
+	for _, closer := range sessionClosers {
+		t.Run(closer.name, func(t *testing.T) {
+			s := newRunningFakeSession(t)
+			hooked := false
+			s.SetRestartHook(func(context.Context) { hooked = true })
+			if err := closer.close(s); err != nil {
+				t.Fatal(err)
+			}
+
+			err := s.Restart(context.Background(), 10, 5)
+			if !errors.Is(err, ErrSessionSuperseded) {
+				t.Fatalf("restart after %s = %v, want ErrSessionSuperseded", closer.name, err)
+			}
+			requireClosed(t, s, err)
+			if hooked {
+				t.Fatal("a refused restart ran the restart hook")
+			}
+		})
 	}
 }

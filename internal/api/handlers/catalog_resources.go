@@ -12,6 +12,7 @@ import (
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/dialogue/companion"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/notifications"
@@ -20,28 +21,10 @@ import (
 
 // CatalogResourceHandler serves canonical catalog resource read routes.
 type CatalogResourceHandler struct {
-	items                    *ItemsHandler
-	FileResolver             FilePathResolver
-	VirtualResolver          VirtualMediaDetailedResolver
-	MarkVirtualFailed        func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
-	ClearVirtualFailed       func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
-	VirtualFileMetadataSaver VirtualFileMetadataSaver
-	VirtualFileSaver         VirtualFileSaver
-	Events                   *notifications.Hub
-	ItemAccess               PlaybackItemAccessChecker
-	EpisodeLookup            PlaybackEpisodeLookup
-	ExtraLookup              PlaybackExtraLookup
-	// VersionPlayability judges each loaded version row against the client
-	// capability block on the versions check. Nil leaves playability absent,
-	// which clients read as unknown; *PlaybackHandler implements it with the
-	// same planner a start uses.
-	VersionPlayability VersionPlayabilityEvaluator
-	// VirtualReleaseCompleted reports whether Vio's provider-agnostic release
-	// registry has already observed the release completed/streamable. Such a
-	// release short-circuits resolve/probe/version checks for every Stremio
-	// manifest.
-	VirtualReleaseCompleted func(releaseName string, size int64) bool
-	watchlistPromoter       WatchlistItemPromoter
+	DefaultEpisodeProvider func([]catalog.EpisodeProvider) (string, error)
+	items                  *ItemsHandler
+	watchlistPromoter      WatchlistItemPromoter
+	companionLines         *companion.Lines // nil while dialogue is off
 }
 
 // WatchlistItemPromoter moves the profile's watchlist entry for a title the
@@ -51,6 +34,7 @@ type CatalogResourceHandler struct {
 // the profile has any entry PromoteWatchlistItem could move.
 type WatchlistItemPromoter interface {
 	PromoteWatchlistItem(ctx context.Context, access catalog.AccessFilter, contentID string)
+	PromoteWatchlistItems(ctx context.Context, access catalog.AccessFilter, contentIDs []string)
 	QueuePromotable(b *pgx.Batch, access catalog.AccessFilter, promotable *bool)
 }
 

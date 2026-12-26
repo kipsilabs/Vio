@@ -66,7 +66,6 @@ const (
 var (
 	insightsPolicyRefusals = []string{
 		"stream_limit_reached", "transcode_limit_reached", "transcoding_disabled", "local_transcode_disabled",
-		//nolint:goconst // refusal reason vocabulary
 		"audio_transcoding_disabled", "bitrate_policy_unavailable", "policy_denied", "routing_policy_unsatisfied",
 	}
 	insightsNotSupportedRefusals = []string{

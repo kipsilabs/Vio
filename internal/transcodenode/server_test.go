@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -31,7 +30,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
-	"github.com/Silo-Server/silo-server/internal/transcodeproxy"
 )
 
 const testSecret = "node-reconstruct-test-secret"
@@ -76,99 +74,9 @@ func (*recordingSessionTracker) Cleanup(context.Context) {}
 func (*recordingSessionTracker) NodeURL() string         { return "http://node" }
 func (*recordingSessionTracker) NodeName() string        { return "node" }
 
-type blockingResponseWriter struct {
-	header       http.Header
-	writeStarted chan struct{}
-	releaseWrite chan struct{}
-	startOnce    sync.Once
-}
-
-type abortableBlockingResponseWriter struct {
-	header          http.Header
-	writeStarted    chan struct{}
-	deadlineExpired chan struct{}
-	startOnce       sync.Once
-	expireOnce      sync.Once
-}
-
-func newAbortableBlockingResponseWriter() *abortableBlockingResponseWriter {
-	return &abortableBlockingResponseWriter{
-		header:          make(http.Header),
-		writeStarted:    make(chan struct{}),
-		deadlineExpired: make(chan struct{}),
-	}
-}
-
-func (w *abortableBlockingResponseWriter) Header() http.Header { return w.header }
-func (*abortableBlockingResponseWriter) WriteHeader(int)       {}
-
-func (w *abortableBlockingResponseWriter) Write([]byte) (int, error) {
-	w.startOnce.Do(func() { close(w.writeStarted) })
-	<-w.deadlineExpired
-	return 0, os.ErrDeadlineExceeded
-}
-
-func (w *abortableBlockingResponseWriter) SetWriteDeadline(deadline time.Time) error {
-	if !deadline.After(time.Now()) {
-		w.expireOnce.Do(func() { close(w.deadlineExpired) })
-	}
-	return nil
-}
-
-func newBlockingResponseWriter() *blockingResponseWriter {
-	return &blockingResponseWriter{
-		header:       make(http.Header),
-		writeStarted: make(chan struct{}),
-		releaseWrite: make(chan struct{}),
-	}
-}
-
-func (w *blockingResponseWriter) Header() http.Header { return w.header }
-func (*blockingResponseWriter) WriteHeader(int)       {}
-func (w *blockingResponseWriter) Write(p []byte) (int, error) {
-	w.startOnce.Do(func() { close(w.writeStarted) })
-	<-w.releaseWrite
-	return len(p), nil
-}
-
-func newBlockingSessionTracker() *blockingSessionTracker {
-	return &blockingSessionTracker{
-		trackStarted:  make(chan struct{}),
-		trackRelease:  make(chan struct{}),
-		removeStarted: make(chan struct{}),
-	}
-}
-
-func (t *blockingSessionTracker) Track(ctx context.Context, info nodesessions.SessionInfo) {
-	_, hasDeadline := ctx.Deadline()
-	t.mu.Lock()
-	t.trackHasDeadline = hasDeadline
-	t.tracked = info
-	t.events = append(t.events, "track")
-	t.mu.Unlock()
-	close(t.trackStarted)
-	<-t.trackRelease
-	t.mu.Lock()
-	t.events = append(t.events, "track-done")
-	t.mu.Unlock()
-}
-
-func (t *blockingSessionTracker) Remove(ctx context.Context, _ string) {
-	_, hasDeadline := ctx.Deadline()
-	t.mu.Lock()
-	t.removeHasDeadline = hasDeadline
-	t.events = append(t.events, "remove")
-	t.mu.Unlock()
-	close(t.removeStarted)
-}
-
-func (*blockingSessionTracker) Cleanup(context.Context) {}
-func (*blockingSessionTracker) NodeURL() string         { return "http://node" }
-func (*blockingSessionTracker) NodeName() string        { return "node" }
-
-// newTestServer builds a transcode Server whose config carries a known JWT secret
-// so reconstructFromToken can verify forwarded stream tokens. The tracker is left
-// nil: the guard-rejection cases never reach the spawn/track path.
+// newTestServer builds a transcode Server on a test configuration, whose
+// opener opens the path a job's grant names. The tracker is left nil: the
+// guard-rejection cases never reach the spawn/track path.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	w := nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{})
@@ -289,19 +197,9 @@ func writeArtifact(t *testing.T, server *Server, name, content string) string {
 	return path
 }
 
-// blockReceiptRemoval puts a non-empty directory where outputPath's receipt
-// belongs, so invalidating the receipt fails.
-func blockReceiptRemoval(t *testing.T, outputPath string) {
-	t.Helper()
-	receiptPath := outputPath + ".receipt.json"
-	if err := os.Mkdir(receiptPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(receiptPath, "blocks-removal"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
+// jsonRequest posts body to path. A start or preparation request without a
+// source grant is granted its input path, which the test server's opener
+// opens as the source.
 func jsonRequest(t *testing.T, path string, body any) *http.Request {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -370,278 +268,6 @@ func remuxRequest(t *testing.T, method string, claims streamtoken.Claims) *http.
 
 func stopRequest(id string) *http.Request {
 	return withNodeRouteParams(httptest.NewRequest(http.MethodDelete, "/transcode/"+id, nil), map[string]string{"session_id": id})
-}
-
-func TestWriteToneMapRecipeErrorClassifiesLiveValidation(t *testing.T) {
-	tests := []struct {
-		name       string
-		err        error
-		wantStatus int
-		wantCode   string
-	}{
-		{name: "stale metadata", err: tonemap.ErrSourceRevisionChanged, wantStatus: http.StatusUnprocessableEntity, wantCode: ToneMapSourceRevisionChangedCode},
-		{name: "probe unavailable", err: playback.ErrToneMapSourceValidationUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: ToneMapSourceValidationUnavailableCode},
-		{name: "executor unavailable", err: playback.ErrToneMapExecutorUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: ToneMapExecutorUnavailableCode},
-		{name: "preflight rejected", err: tonemap.ErrSourcePreflightRejected, wantStatus: http.StatusUnprocessableEntity, wantCode: "source_preflight_rejected"},
-		{name: "generic capability timeout", err: context.DeadlineExceeded, wantStatus: http.StatusServiceUnavailable},
-		{name: "generic recipe rejection", err: errors.New("unsupported recipe"), wantStatus: http.StatusUnprocessableEntity},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			writeToneMapRecipeError(recorder, tt.err)
-			if recorder.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, tt.wantStatus, recorder.Body.String())
-			}
-			if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != tt.wantCode {
-				t.Fatalf("classification header = %q, want %q", got, tt.wantCode)
-			}
-		})
-	}
-}
-
-func TestToneMapExecutionEndpointsRejectLiveMetadataBeforeFFmpeg(t *testing.T) {
-	for _, validation := range []struct {
-		name       string
-		probeBody  string
-		wantStatus int
-		wantCode   string
-	}{
-		{
-			name:       "stale metadata",
-			probeBody:  `printf '%s' '{"streams":[{"index":0,"codec_name":"hevc","codec_type":"video","profile":"Main","pix_fmt":"yuv420p10le","bits_per_raw_sample":10,"color_range":"tv","color_primaries":"bt2020","color_transfer":"smpte2084","color_space":"bt2020nc"}]}'`,
-			wantStatus: http.StatusUnprocessableEntity,
-			wantCode:   ToneMapSourceRevisionChangedCode,
-		},
-		{name: "probe unavailable", probeBody: "exit 1", wantStatus: http.StatusServiceUnavailable, wantCode: ToneMapSourceValidationUnavailableCode},
-	} {
-		t.Run(validation.name, func(t *testing.T) {
-			for _, endpoint := range []string{"start", "download"} {
-				t.Run(endpoint, func(t *testing.T) {
-					server := newTestServer(t)
-					inputPath, size := writeNodeSource(t, "source")
-					ffmpegMarker := filepath.Join(t.TempDir(), "ffmpeg-ran")
-					ffmpegPath := useFakeFFmpeg(t, server, "#!/bin/sh\n"+
-						"case \" $* \" in\n"+
-						"  *\" -filters \"*) printf ' T.. zscale V->V scale\\n T.. tonemapx V->V tone-map\\n T.. sidedata V->V metadata\\n'; exit 0;;\n"+
-						"  *\" -encoders \"*) printf ' V..... libx264 H.264\\n'; exit 0;;\n"+
-						"esac\n"+
-						"case \" $* \" in *\" -i "+inputPath+" \"*) touch '"+ffmpegMarker+"';; esac\nexit 0\n")
-					probePath := mediaprobe.FFprobePathFromFFmpeg(ffmpegPath)
-					if err := os.WriteFile(probePath, []byte("#!/bin/sh\n"+validation.probeBody+"\n"), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					server.watcher.Config().Playback.HWAccel = playback.HWAccelNone
-					revision := nodeToneMapRevision(size)
-
-					var recorder *httptest.ResponseRecorder
-					if endpoint == "start" {
-						recorder = postStartRequest(t, server, TranscodeStartRequest{
-							SessionID: "metadata-guard", InputPath: inputPath,
-							TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-							ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-							ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-							ToneMapSourceRevision: revision,
-						})
-					} else {
-						recorder = postPrepare(t, server, toneMapPrepareRequest("metadata-guard", inputPath, revision))
-					}
-					if recorder.Code != validation.wantStatus {
-						t.Fatalf("status = %d, want %d; body = %s", recorder.Code, validation.wantStatus, recorder.Body.String())
-					}
-					if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != validation.wantCode {
-						t.Fatalf("classification header = %q, want %q", got, validation.wantCode)
-					}
-					if _, statErr := os.Stat(ffmpegMarker); !os.IsNotExist(statErr) {
-						t.Fatalf("FFmpeg ran before live metadata rejection: %v", statErr)
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestRestartSessionLockedRejectsChangedToneMapSourceWithoutStoppingLiveSession(t *testing.T) {
-	server := newTestServer(t)
-	dir := t.TempDir()
-	inputPath := filepath.Join(dir, "movie.mkv")
-	if err := os.WriteFile(inputPath, []byte("original"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(inputPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modified := info.ModTime()
-	ffmpegPath := filepath.Join(dir, "ffmpeg")
-	if err := os.WriteFile(ffmpegPath, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	track := nodeToneMapTrack()
-	writeNodeToneMapFFprobe(t, ffmpegPath, track)
-	const sessionID = "tone-map-restart"
-	session, err := playback.StartTranscode(context.Background(), playback.TranscodeOpts{
-		SessionID:             sessionID,
-		InputPath:             inputPath,
-		OutputDir:             filepath.Join(dir, "output"),
-		TargetCodecVideo:      "h264",
-		TargetCodecAudio:      "aac",
-		SegmentDuration:       2,
-		FFmpegPath:            ffmpegPath,
-		ToneMapPolicy:         tonemap.PolicySoftwareOnly,
-		ToneMapMode:           tonemap.ModeSoftware,
-		ToneMapSourceKind:     tonemap.SourcePQ,
-		ToneMapFilter:         tonemap.SoftwareFilterBT2390,
-		ToneMapRecipeVersion:  playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-		ToneMapSourceRevision: tonemap.RevisionForFile(&models.MediaFile{ID: 42, FileSize: info.Size(), FileModifiedAt: &modified, VideoTracks: []models.VideoTrack{track}}),
-	})
-	if err != nil {
-		t.Fatalf("StartTranscode() error = %v", err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	server.sessions[sessionID] = session
-
-	if err := os.WriteFile(inputPath, []byte("replacement bytes"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := server.restartSessionLocked(context.Background(), sessionID, session, 20, 10); err == nil {
-		t.Fatal("restartSessionLocked() accepted replacement source bytes")
-	}
-	if !session.IsRunning() {
-		t.Fatal("failed restart validation stopped the live transcode session")
-	}
-}
-
-func TestNewServerKeepsDefaultDownloadArtifactsInsideTranscodeVolume(t *testing.T) {
-	w := nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{})
-	cfg := &config.Config{}
-	cfg.Playback.TranscodeDir = filepath.Join(t.TempDir(), "transcodes")
-	w.SetConfigForTest(cfg)
-
-	server := NewServer(w, nil)
-	want := filepath.Join(cfg.Playback.TranscodeDir, downloadprepare.ArtifactDirectoryName)
-	if server.artifactRoot != want {
-		t.Fatalf("artifact root = %q, want mounted path %q", server.artifactRoot, want)
-	}
-	if _, protected := server.activeSessionIDs()[downloadprepare.ArtifactDirectoryName]; !protected {
-		t.Fatal("default artifact directory is not protected from the transcode orphan sweep")
-	}
-}
-
-func TestHandleHWCapabilitiesReturnsServiceUnavailableWhenProbeIsCanceled(t *testing.T) {
-	server := newTestServer(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	request := httptest.NewRequest(http.MethodGet, "/hw-capabilities", nil).WithContext(ctx)
-	recorder := httptest.NewRecorder()
-
-	server.handleHWCapabilities(recorder, request)
-
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusServiceUnavailable, recorder.Body.String())
-	}
-}
-
-func TestProxiedSegmentCompletionRequiresDownstreamAcknowledgement(t *testing.T) {
-	truePath, err := exec.LookPath("true")
-	if err != nil {
-		t.Skipf("`true` not found in PATH: %v", err)
-	}
-
-	const sessionID = "proxy-completion-session"
-	server := newTestServer(t)
-	outputDir := t.TempDir()
-	session, err := playback.StartTranscode(context.Background(), playback.TranscodeOpts{
-		SessionID:               sessionID,
-		OutputDir:               outputDir,
-		FFmpegPath:              truePath,
-		TargetCodecVideo:        "h264",
-		TargetCodecAudio:        "aac",
-		SegmentDuration:         2,
-		SegmentRetentionSeconds: 600,
-	})
-	if err != nil {
-		t.Fatalf("StartTranscode: %v", err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	server.sessions[sessionID] = session
-	server.lastAccess[sessionID] = time.Now()
-
-	const segmentName = "seg_00007.ts"
-	if err := os.WriteFile(filepath.Join(outputDir, segmentName), []byte("complete segment"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	segmentReq := withNodeRouteParams(
-		httptest.NewRequest(http.MethodGet, "/transcode/"+sessionID+"/segment/"+segmentName, nil),
-		map[string]string{"session_id": sessionID, "name": segmentName},
-	)
-	segmentReq.Header.Set(transcodeproxy.RequestHeader, "1")
-	segmentRR := httptest.NewRecorder()
-	server.handleSegment(segmentRR, segmentReq)
-	if segmentRR.Code != http.StatusOK {
-		t.Fatalf("segment status = %d, body = %q", segmentRR.Code, segmentRR.Body.String())
-	}
-	generation := segmentRR.Header().Get(transcodeproxy.GenerationHeader)
-	if generation == "" {
-		t.Fatal("proxied segment omitted generation")
-	}
-	if got := session.LastRequestedSegment(); got != 0 {
-		t.Fatalf("node counted proxy-hop completion as client completion: got %d, want 0", got)
-	}
-
-	ackReq := withNodeRouteParams(
-		httptest.NewRequest(http.MethodPost, "/transcode/"+sessionID+"/segment/"+segmentName+"/downloaded", nil),
-		map[string]string{"session_id": sessionID, "name": segmentName},
-	)
-	ackReq.Header.Set(transcodeproxy.GenerationHeader, generation)
-	ackRR := httptest.NewRecorder()
-	server.handleSegmentDownloaded(ackRR, ackReq)
-	if ackRR.Code != http.StatusNoContent {
-		t.Fatalf("ack status = %d, body = %q", ackRR.Code, ackRR.Body.String())
-	}
-	if got := session.LastRequestedSegment(); got != 7 {
-		t.Fatalf("acknowledged segment = %d, want 7", got)
-	}
-}
-
-func TestProxiedSegmentCompletionRejectsStaleGeneration(t *testing.T) {
-	truePath, err := exec.LookPath("true")
-	if err != nil {
-		t.Skipf("`true` not found in PATH: %v", err)
-	}
-
-	const sessionID = "stale-proxy-completion-session"
-	server := newTestServer(t)
-	session, err := playback.StartTranscode(context.Background(), playback.TranscodeOpts{
-		SessionID:        sessionID,
-		OutputDir:        t.TempDir(),
-		FFmpegPath:       truePath,
-		TargetCodecVideo: "h264",
-		TargetCodecAudio: "aac",
-		SegmentDuration:  2,
-	})
-	if err != nil {
-		t.Fatalf("StartTranscode: %v", err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	server.sessions[sessionID] = session
-	server.lastAccess[sessionID] = time.Now()
-
-	const segmentName = "seg_00007.ts"
-	ackReq := withNodeRouteParams(
-		httptest.NewRequest(http.MethodPost, "/transcode/"+sessionID+"/segment/"+segmentName+"/downloaded", nil),
-		map[string]string{"session_id": sessionID, "name": segmentName},
-	)
-	ackReq.Header.Set(transcodeproxy.GenerationHeader, "999")
-	ackRR := httptest.NewRecorder()
-	server.handleSegmentDownloaded(ackRR, ackReq)
-	if ackRR.Code != http.StatusNoContent {
-		t.Fatalf("ack status = %d, body = %q", ackRR.Code, ackRR.Body.String())
-	}
-	if got := session.LastRequestedSegment(); got != 0 {
-		t.Fatalf("stale acknowledgement advanced segment to %d", got)
-	}
 }
 
 func withNodeRouteParams(req *http.Request, values map[string]string) *http.Request {
@@ -744,47 +370,6 @@ func TestHandleDownloadPreparePublishesToneMapReceiptAndStatusAttestation(t *tes
 	}
 }
 
-func TestExpectedDownloadPrepareResultAttestsExplicitAudioOutput(t *testing.T) {
-	request := downloadprepare.Request{
-		ArtifactID: "artifact-explicit-audio", TargetCodecAudio: "aac",
-		TargetAudioChannels: 1, TargetAudioBitrateKbps: 256,
-	}
-	result, ok := expectedDownloadPrepareResult(request, 55)
-	if !ok || result.ExecutionFingerprint != request.ExecutionFingerprint() {
-		t.Fatalf("explicit audio output result = (%+v, %t), want exact execution receipt", result, ok)
-	}
-}
-
-func TestHandleDownloadPrepareDoesNotReuseArtifactForPartialToneMapRecipe(t *testing.T) {
-	server := newTestServer(t)
-	writeArtifact(t, server, "artifact-partial.mp4", "ready")
-	recorder := postPrepare(t, server, downloadprepare.Request{
-		ArtifactID: "artifact-partial", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac",
-		ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-	})
-	if recorder.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422; body = %s", recorder.Code, recorder.Body.String())
-	}
-}
-
-func TestHandleDownloadPrepareReceiptInvalidationFailurePreservesExistingArtifact(t *testing.T) {
-	server := newTestServer(t)
-	inputPath, size := writeNodeSource(t, "source")
-	useFakeFFmpeg(t, server, toneMapFFmpegScript("for last; do :; done\nprintf newbytes > \"$last\"\n"))
-	server.watcher.Config().Playback.HWAccel = playback.HWAccelNone
-	outputPath := writeArtifact(t, server, "artifact-invalidation.mp4", "oldbytes")
-	blockReceiptRemoval(t, outputPath)
-	recorder := postPrepare(t, server, toneMapPrepareRequest("artifact-invalidation", inputPath, tonemap.SourceRevision{MediaFileID: 1, FileSize: size}))
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body = %s", recorder.Code, recorder.Body.String())
-	}
-	got, err := os.ReadFile(outputPath)
-	if err != nil || string(got) != "oldbytes" {
-		t.Fatalf("existing artifact after invalidation failure = %q, %v; want oldbytes", got, err)
-	}
-}
-
 func TestHandleDownloadPrepareReexecutesValidRecipeAfterMissingOrMismatchedReceipt(t *testing.T) {
 	for _, test := range []struct {
 		name          string
@@ -825,36 +410,6 @@ func TestHandleDownloadPrepareReexecutesValidRecipeAfterMissingOrMismatchedRecei
 	}
 }
 
-func TestHandleDownloadPrepareOrdinaryReexecutionClearsStaleReceipt(t *testing.T) {
-	server := newTestServer(t)
-	if err := os.MkdirAll(server.artifactRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	outputPath := filepath.Join(server.artifactRoot, "artifact-ordinary-reexecute.mp4")
-	if err := writeDownloadArtifactReceipt(outputPath, downloadprepare.Result{
-		ArtifactID: "artifact-ordinary-reexecute", FileSize: int64(len("oldbytes")),
-		ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-		ToneMapMode:          tonemap.ModeSoftware,
-		ToneMapSourceRevisionFingerprint: tonemap.SourceRevision{
-			MediaFileID: 1,
-			FileSize:    8,
-		}.Fingerprint(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	useFakeFFmpeg(t, server, "#!/bin/sh\nfor last; do :; done\nprintf newbytes > \"$last\"\n")
-	recorder := postPrepare(t, server, downloadprepare.Request{
-		ArtifactID: "artifact-ordinary-reexecute", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "copy", TargetCodecAudio: "copy", AudioTrackIndex: -1,
-	})
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if _, err := os.Stat(downloadArtifactReceiptPath(outputPath)); !os.IsNotExist(err) {
-		t.Fatalf("stale ordinary receipt remains after re-execution: %v", err)
-	}
-}
-
 func TestHandleDownloadPrepareConcurrentSameArtifactPublishesOnce(t *testing.T) {
 	server := newTestServer(t)
 	inputPath, size := writeNodeSource(t, "source")
@@ -884,201 +439,6 @@ func TestHandleDownloadPrepareConcurrentSameArtifactPublishesOnce(t *testing.T) 
 	}
 	if count, err := os.ReadFile(counterPath); err != nil || string(count) != "x" {
 		t.Fatalf("prepare executions = %q, %v; want one", count, err)
-	}
-}
-
-func TestHandleDownloadPrepareOptimisticReuseWaitsForInFlightReplacement(t *testing.T) {
-	server := newTestServer(t)
-	inputPath, _ := writeNodeSource(t, "source-a")
-	useToneMapFFmpeg(t, server, "for last; do :; done\nprintf final-a > \"$last\"\n")
-	const artifactID = "artifact-replacement-race"
-	outputPath := writeArtifact(t, server, artifactID+".mp4", "oldbytes")
-	revision := nodeToneMapRevision(8)
-	if err := writeDownloadArtifactReceipt(outputPath, downloadprepare.Result{
-		ArtifactID: artifactID, FileSize: 8,
-		ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceRevisionFingerprint: revision.Fingerprint(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	request := toneMapPrepareRequest(artifactID, inputPath, revision)
-	request.AudioTrackIndex = 0
-	prepare := jsonRequest(t, "/downloads/prepare", request)
-	unlock := server.lockSessionLifecycle("download-artifact-" + artifactID)
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleDownloadPrepare(recorder, prepare)
-		close(done)
-	}()
-	select {
-	case <-done:
-		unlock()
-		t.Fatal("prepare reused an artifact while its replacement lock was held")
-	case <-time.After(50 * time.Millisecond):
-	}
-	if err := os.WriteFile(outputPath, []byte("newbytes"), 0o600); err != nil {
-		unlock()
-		t.Fatal(err)
-	}
-	if err := writeDownloadArtifactReceipt(outputPath, downloadprepare.Result{
-		ArtifactID: artifactID, FileSize: 8,
-		ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceRevisionFingerprint: "replacement-revision",
-	}); err != nil {
-		unlock()
-		t.Fatal(err)
-	}
-	unlock()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("prepare did not resume after replacement completed")
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 after re-executing request A; body = %s", recorder.Code, recorder.Body.String())
-	}
-	if receipt, err := readDownloadArtifactReceipt(outputPath); err != nil || receipt.ToneMapSourceRevisionFingerprint != revision.Fingerprint() {
-		t.Fatalf("final receipt = %+v, %v; want request A", receipt, err)
-	}
-}
-
-func TestSessionOutputDirKeepsStartupPathAcrossReload(t *testing.T) {
-	server := newTestServer(t)
-	startupDir := server.transcodeDir
-	server.watcher.Config().Playback.TranscodeDir = t.TempDir()
-
-	if got, want := server.sessionOutputDir("session-1"), filepath.Join(startupDir, "session-1"); got != want {
-		t.Fatalf("session output dir = %q, want startup path %q", got, want)
-	}
-}
-
-func TestAudioRecipeRequestAndStartAttestationFailClosed(t *testing.T) {
-	current := TranscodeStartRequest{
-		SessionID: "downmix", InputPath: "/media/movie.mkv",
-		SourceAudioChannels: 6,
-		TargetCodecAudio:    "aac",
-		TargetAudioChannels: 2,
-		AudioRecipeVersion:  playback.TransformationAudioToAACRecipeVersionV3,
-	}
-	if err := validateAudioRecipeRequest(current); err != nil {
-		t.Fatalf("current recipe rejected: %v", err)
-	}
-	defaultAAC := current
-	defaultAAC.TargetCodecAudio = ""
-	if err := validateAudioRecipeRequest(defaultAAC); err != nil {
-		t.Fatalf("default AAC recipe rejected: %v", err)
-	}
-	if err := ValidateAudioRecipeAttestation(current, TranscodeStartResponse{AudioRecipeVersion: current.AudioRecipeVersion}); err != nil {
-		t.Fatalf("current attestation rejected: %v", err)
-	}
-	if err := ValidateAudioRecipeAttestation(current, TranscodeStartResponse{}); !errors.Is(err, ErrAudioRecipeAttestationMismatch) {
-		t.Fatalf("old-node response error = %v, want attestation mismatch", err)
-	}
-
-	legacy := TranscodeStartRequest{SessionID: "legacy", InputPath: "/media/movie.mkv"}
-	if err := ValidateAudioRecipeAttestation(legacy, TranscodeStartResponse{}); err != nil {
-		t.Fatalf("ordinary legacy response rejected: %v", err)
-	}
-
-	for _, test := range []struct {
-		name   string
-		mutate func(*TranscodeStartRequest)
-	}{
-		{name: "unversioned", mutate: func(r *TranscodeStartRequest) { r.AudioRecipeVersion = "" }},
-		{name: "stereo source", mutate: func(r *TranscodeStartRequest) { r.SourceAudioChannels = 2 }},
-		{name: "unknown codec", mutate: func(r *TranscodeStartRequest) { r.TargetCodecAudio = "unknown" }},
-		{name: "audio copy", mutate: func(r *TranscodeStartRequest) { r.TargetCodecAudio = "copy" }},
-		{name: "surround preserving codec", mutate: func(r *TranscodeStartRequest) { r.TargetCodecAudio = "eac3" }},
-		{name: "missing target channels", mutate: func(r *TranscodeStartRequest) { r.TargetAudioChannels = 0 }},
-		{name: "surround target", mutate: func(r *TranscodeStartRequest) { r.TargetAudioChannels = 6 }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			request := current
-			test.mutate(&request)
-			if err := validateAudioRecipeRequest(request); !errors.Is(err, ErrAudioRecipeAttestationMismatch) {
-				t.Fatalf("validateAudioRecipeRequest() = %v, want attestation mismatch", err)
-			}
-		})
-	}
-}
-
-func TestCopyFMP4RecipeRequestAndStartAttestationFailClosed(t *testing.T) {
-	current := TranscodeStartRequest{
-		SessionID: "copy-fmp4", InputPath: "/media/movie.mkv",
-		TargetCodecVideo:      "copy",
-		CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion,
-	}
-	if err := validateCopyFMP4RecipeRequest(current); err != nil {
-		t.Fatalf("current copy recipe rejected: %v", err)
-	}
-	if err := ValidateCopyFMP4RecipeAttestation(current, TranscodeStartResponse{CopyFMP4RecipeVersion: current.CopyFMP4RecipeVersion}); err != nil {
-		t.Fatalf("current copy attestation rejected: %v", err)
-	}
-	if err := ValidateCopyFMP4RecipeAttestation(current, TranscodeStartResponse{}); !errors.Is(err, ErrCopyFMP4RecipeAttestationMismatch) {
-		t.Fatalf("old-node response error = %v, want attestation mismatch", err)
-	}
-
-	legacyCopy := current
-	legacyCopy.CopyFMP4RecipeVersion = ""
-	if err := validateCopyFMP4RecipeRequest(legacyCopy); !errors.Is(err, ErrCopyFMP4RecipeAttestationMismatch) {
-		t.Fatalf("unversioned copy request error = %v, want attestation mismatch", err)
-	}
-	encoded := TranscodeStartRequest{SessionID: "encoded", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264"}
-	if err := ValidateCopyFMP4RecipeAttestation(encoded, TranscodeStartResponse{}); err != nil {
-		t.Fatalf("ordinary encoded response rejected: %v", err)
-	}
-}
-
-func TestCopyFMP4RecipeCardsFailClosedBeforeNodeReconstruction(t *testing.T) {
-	current := playback.NewRecipeCard(7, "profile-1", 42, "http://node", playback.TranscodeOpts{
-		SessionID: "copy-fmp4", TargetCodecVideo: "copy", SegmentDuration: 2,
-	})
-	if !recipeServesTransport(current, current.SessionID) || !recipeIsComplete(current) {
-		t.Fatalf("current copy recipe was not accepted: %+v", current)
-	}
-
-	legacy := current
-	legacy.PlayMethod = playback.PlayTranscode
-	legacy.CopyFMP4RecipeVersion = ""
-	if recipeServesTransport(legacy, legacy.SessionID) {
-		t.Fatal("legacy unversioned copy recipe was accepted for reconstruction")
-	}
-
-	identity := playback.RecipeCardFromClaims(&streamtoken.Claims{
-		SessionID: "copy-fmp4", PlayMethod: streamtoken.PlayMethodCopyFMP4Transcode,
-		CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion,
-	})
-	if !recipeServesTransport(identity, identity.SessionID) || recipeIsComplete(identity) {
-		t.Fatalf("current identity-only copy recipe marker was not accepted for store lookup: %+v", identity)
-	}
-}
-
-func TestValidateThrottleAttestation(t *testing.T) {
-	request := TranscodeStartRequest{ThrottleSeconds: 180}
-	if err := ValidateThrottleAttestation(request, TranscodeStartResponse{ThrottleSeconds: 180}); err != nil {
-		t.Fatalf("matching attestation rejected: %v", err)
-	}
-	if err := ValidateThrottleAttestation(request, TranscodeStartResponse{}); !errors.Is(err, ErrThrottleAttestationMismatch) {
-		t.Fatalf("missing attestation error = %v, want %v", err, ErrThrottleAttestationMismatch)
-	}
-	if err := ValidateThrottleAttestation(TranscodeStartRequest{}, TranscodeStartResponse{}); err != nil {
-		t.Fatalf("disabled throttle rejected legacy node response: %v", err)
-	}
-}
-
-// A node that ignores a requested keyframe playlist would serve FFmpeg's
-// growing playlist under a recipe that records the planned one.
-func TestValidateKeyframePlaylistAttestation(t *testing.T) {
-	request := TranscodeStartRequest{KeyframePlaylist: true}
-	if err := ValidateKeyframePlaylistAttestation(request, TranscodeStartResponse{KeyframePlaylist: true}); err != nil {
-		t.Fatalf("matching attestation rejected: %v", err)
-	}
-	if err := ValidateKeyframePlaylistAttestation(request, TranscodeStartResponse{}); !errors.Is(err, ErrKeyframePlaylistAttestationMismatch) {
-		t.Fatalf("missing attestation error = %v, want %v", err, ErrKeyframePlaylistAttestationMismatch)
-	}
-	if err := ValidateKeyframePlaylistAttestation(TranscodeStartRequest{}, TranscodeStartResponse{}); err != nil {
-		t.Fatalf("request without a keyframe playlist rejected a legacy node response: %v", err)
 	}
 }
 
@@ -1206,96 +566,8 @@ func TestHandleStartAttestsRecipeVersions(t *testing.T) {
 	}
 }
 
-func TestHandleStartWaitsForForceReloadGate(t *testing.T) {
-	server := newTestServer(t)
-	useFakeFFmpeg(t, server, "#!/bin/sh\nexit 1\n")
-	req := jsonRequest(t, "/transcode/start", TranscodeStartRequest{
-		SessionID: "reload-gated-start", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2, RequireReady: true,
-	})
-	rr := httptest.NewRecorder()
-	done := make(chan struct{})
-	server.reloadMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			server.reloadMu.Unlock()
-		}
-	}()
-	go func() {
-		server.handleStart(rr, req)
-		close(done)
-	}()
-	select {
-	case <-done:
-		t.Fatal("start completed while force-reload gate was held")
-	case <-time.After(50 * time.Millisecond):
-	}
-	server.reloadMu.Unlock()
-	locked = false
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("start did not resume after force-reload gate was released")
-	}
-}
-
-func TestHandleDownloadPrepareTrackingDoesNotBlockAndRemovesAfterTrack(t *testing.T) {
-	server := newTestServer(t)
-	tracker := newBlockingSessionTracker()
-	server.tracker = tracker
-	useFakeFFmpeg(t, server, "#!/bin/sh\nfor last; do :; done\ntouch \"$last\"\n")
-	server.watcher.Config().Playback.HWAccel = "none"
-	req := jsonRequest(t, "/downloads/prepare", downloadprepare.Request{
-		ArtifactID: "artifact-tracking", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "copy", TargetCodecAudio: "copy", AudioTrackIndex: -1,
-	})
-	rr := httptest.NewRecorder()
-	handlerDone := make(chan struct{})
-	go func() {
-		server.handleDownloadPrepare(rr, req)
-		close(handlerDone)
-	}()
-
-	select {
-	case <-tracker.trackStarted:
-	case <-time.After(time.Second):
-		t.Fatal("tracking did not start")
-	}
-	select {
-	case <-handlerDone:
-	case <-time.After(250 * time.Millisecond):
-		close(tracker.trackRelease)
-		<-handlerDone
-		t.Fatal("download prepare waited for session tracking")
-	}
-	if rr.Code != http.StatusOK {
-		close(tracker.trackRelease)
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-
-	close(tracker.trackRelease)
-	select {
-	case <-tracker.removeStarted:
-	case <-time.After(time.Second):
-		t.Fatal("tracking cleanup was not scheduled")
-	}
-	tracker.mu.Lock()
-	defer tracker.mu.Unlock()
-	if !tracker.trackHasDeadline || !tracker.removeHasDeadline {
-		t.Fatalf("tracking deadlines: track=%t remove=%t", tracker.trackHasDeadline, tracker.removeHasDeadline)
-	}
-	if got := strings.Join(tracker.events, ","); got != "track,track-done,remove" {
-		t.Fatalf("tracking order = %q", got)
-	}
-}
-
 func TestDownloadArtifactRoutesServeRangeAndDeleteNodeLocalFile(t *testing.T) {
 	server := newTestServer(t)
-	root := server.artifactRoot
-	if want := filepath.Join(server.watcher.Config().Playback.TranscodeDir, downloadprepare.ArtifactDirectoryName); root != want {
-		t.Fatalf("artifact root = %q, want %q", root, want)
-	}
 	if _, protected := server.activeSessionIDs()[downloadprepare.ArtifactDirectoryName]; !protected {
 		t.Fatal("artifact directory is not protected from the orphan transcode sweep")
 	}
@@ -1331,274 +603,40 @@ func TestDownloadArtifactRoutesServeRangeAndDeleteNodeLocalFile(t *testing.T) {
 	}
 }
 
-func TestDeleteDownloadArtifactReceiptInvalidationFailurePreservesArtifact(t *testing.T) {
-	server := newTestServer(t)
-	outputPath := writeArtifact(t, server, "artifact-delete-invalidation.mp4", "oldbytes")
-	blockReceiptRemoval(t, outputPath)
-
-	request := httptest.NewRequest(http.MethodDelete, "/downloads/artifacts/artifact-delete-invalidation", nil)
-	nodeauthtest.Sign(t, request, testSecret)
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body = %s", recorder.Code, recorder.Body.String())
-	}
-	if got, err := os.ReadFile(outputPath); err != nil || string(got) != "oldbytes" {
-		t.Fatalf("artifact after receipt invalidation failure = %q, %v; want oldbytes", got, err)
-	}
-}
-
-func TestDownloadArtifactHeadWaitsForInFlightPrepare(t *testing.T) {
-	server := newTestServer(t)
-	const artifactID = "artifact-in-flight"
-	unlocks := server.lockSessionLifecycle("download-artifact-" + artifactID)
-	req := httptest.NewRequest(http.MethodHead, "/downloads/artifacts/"+artifactID, nil)
-	req.SetPathValue("artifact_id", artifactID)
-	req = withNodeRouteParams(req, map[string]string{"artifact_id": artifactID})
-	rr := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleDownloadArtifact(rr, req)
-		close(done)
-	}()
-	select {
-	case <-done:
-		unlocks()
-		t.Fatal("HEAD reported a result while preparation held the artifact lock")
-	case <-time.After(50 * time.Millisecond):
-	}
-	path := filepath.Join(server.artifactRoot, artifactID+".mp4")
-	if err := os.MkdirAll(server.artifactRoot, 0o755); err != nil {
-		unlocks()
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("ready"), 0o600); err != nil {
-		unlocks()
-		t.Fatal(err)
-	}
-	unlocks()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("HEAD did not resume after preparation published the artifact")
-	}
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestDownloadArtifactHeadDoesNotWaitForConcurrentRelay(t *testing.T) {
-	server := newTestServer(t)
-	const artifactID = "artifact-concurrent-read"
-	writeArtifact(t, server, artifactID+".mp4", "ready")
-
-	blocked := newBlockingResponseWriter()
-	releaseOnce := sync.Once{}
-	release := func() { releaseOnce.Do(func() { close(blocked.releaseWrite) }) }
-	defer release()
-	getDone := make(chan struct{})
-	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/downloads/artifacts/"+artifactID, nil)
-		nodeauthtest.Sign(t, req, testSecret)
-		server.Handler().ServeHTTP(blocked, req)
-		close(getDone)
-	}()
-
-	select {
-	case <-blocked.writeStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("GET did not begin relaying the artifact")
-	}
-
-	headDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		req := httptest.NewRequest(http.MethodHead, "/downloads/artifacts/"+artifactID, nil)
-		nodeauthtest.Sign(t, req, testSecret)
+// The core decides every progressive remux; the node answers its refusals as
+// it answered the same conditions when it checked the token itself, and
+// starts nothing. A transport this process stopped is refused before the core
+// is asked.
+func TestHandleProgressiveRemuxAnswersCoreRefusals(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want int
+	}{
+		{refusal(http.StatusForbidden, nodecontrol.ResolveInvalidToken), http.StatusUnauthorized},
+		{refusal(http.StatusForbidden, nodecontrol.ResolveWrongRoute), http.StatusServiceUnavailable},
+		{refusal(http.StatusGone, nodecontrol.ResolveDenied), http.StatusGone},
+		{refusal(http.StatusGone, nodecontrol.ResolveStopped), http.StatusGone},
+		{refusal(http.StatusGone, nodecontrol.ResolveSourceChanged), http.StatusBadRequest},
+		{refusal(http.StatusNotFound, nodecontrol.ResolveNotFound), http.StatusNotFound},
+		{&nodecontrol.StatusError{Path: nodecontrol.PathResolve, Status: http.StatusServiceUnavailable}, http.StatusServiceUnavailable},
+		{errors.New("connection refused"), http.StatusServiceUnavailable},
+	} {
+		server := newTestServer(t)
+		claims := progressiveRemuxClaims("playback-1", "/media/movie.mkv", "transport-1")
+		request := remuxRequest(t, server, http.MethodGet, claims)
+		coreOf(server).refuse("transport-1", test.err)
 		rr := httptest.NewRecorder()
-		server.Handler().ServeHTTP(rr, req)
-		headDone <- rr
-	}()
-	select {
-	case rr := <-headDone:
-		if rr.Code != http.StatusOK {
-			t.Fatalf("HEAD status = %d, body = %s", rr.Code, rr.Body.String())
+
+		server.handleRemux(rr, request)
+
+		if rr.Code != test.want {
+			t.Fatalf("%v: status = %d, want %d (body %s)", test.err, rr.Code, test.want, rr.Body.String())
 		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("HEAD waited for a concurrent artifact relay")
-	}
-
-	release()
-	select {
-	case <-getDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("GET did not finish after the response writer was released")
-	}
-}
-
-func TestDownloadArtifactRoutesRequireBearer(t *testing.T) {
-	server := newTestServer(t)
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodDelete} {
-		rr := httptest.NewRecorder()
-		server.Handler().ServeHTTP(rr, httptest.NewRequest(method, "/downloads/artifacts/artifact-1", nil))
-		if rr.Code != http.StatusUnauthorized {
-			t.Fatalf("%s status=%d body=%s", method, rr.Code, rr.Body.String())
+		if got := server.activeJobs.Load(); got != 0 || len(sourcesOf(server).opened) != 0 {
+			t.Fatalf("%v: active jobs = %d, sources opened = %d, want neither", test.err, got, len(sourcesOf(server).opened))
 		}
 	}
-}
 
-func TestHandleStartDistinctReplacementFailurePreservesPredecessor(t *testing.T) {
-	server := newTestServer(t)
-	server.sessions["public-session"] = &playback.TranscodeSession{}
-	server.activeJobs.Store(1)
-
-	useFakeFFmpeg(t, server, "#!/bin/sh\nexit 1\n")
-	rr := postStartRequest(t, server, TranscodeStartRequest{
-		SessionID: "public-session-legacy-replacement", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "copy", TargetCodecAudio: "aac", SegmentDuration: 2, RequireReady: true,
-		CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion,
-	})
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	server.mu.RLock()
-	predecessor := server.sessions["public-session"]
-	_, replacementRegistered := server.sessions["public-session-legacy-replacement"]
-	server.mu.RUnlock()
-	if predecessor == nil {
-		t.Fatal("failed distinct replacement removed the active predecessor")
-	}
-	if replacementRegistered {
-		t.Fatal("failed distinct replacement was registered")
-	}
-	if got := server.activeJobs.Load(); got != 1 {
-		t.Fatalf("active jobs = %d, want predecessor only", got)
-	}
-}
-
-func signCard(t *testing.T, card playback.RecipeCard) string {
-	t.Helper()
-	tok, err := streamtoken.Sign(card.ToClaims(), testSecret, time.Hour)
-	if err != nil {
-		t.Fatalf("sign card: %v", err)
-	}
-	return tok
-}
-
-func TestHandleProgressiveRemuxHeadDoesNotStartFFmpeg(t *testing.T) {
-	server := newTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 11, true }
-	mediaPath, _ := writeNodeSource(t, "source")
-	ffmpegMarker := filepath.Join(t.TempDir(), "ffmpeg-ran")
-	useFakeFFmpeg(t, server, "#!/bin/sh\ntouch \""+ffmpegMarker+"\"\n")
-	claims := progressiveRemuxClaims("playback-head", mediaPath, "transport-head")
-	claims.TranscodeNode = "http://registered-node"
-	card := playback.RecipeCardFromClaims(&claims)
-	server.SetRecipeStore(&stubRecipeStore{card: &card, ok: true})
-	recorder := httptest.NewRecorder()
-
-	server.handleRemux(recorder, remuxRequest(t, http.MethodHead, claims))
-
-	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "video/mp4" {
-		t.Fatalf("response = %d content-type %q", recorder.Code, recorder.Header().Get("Content-Type"))
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs = %d, want no FFmpeg start", got)
-	}
-	if _, err := os.Stat(ffmpegMarker); !os.IsNotExist(err) {
-		t.Fatalf("HEAD invoked ffmpeg: %v", err)
-	}
-
-	server.SetRecipeStore(&stubRecipeStore{})
-	stoppedRecorder := httptest.NewRecorder()
-
-	server.handleRemux(stoppedRecorder, remuxRequest(t, http.MethodHead, claims))
-
-	if stoppedRecorder.Code != http.StatusGone {
-		t.Fatalf("stopped HEAD status = %d, want 410", stoppedRecorder.Code)
-	}
-	if _, err := os.Stat(ffmpegMarker); !os.IsNotExist(err) {
-		t.Fatalf("stopped HEAD invoked ffmpeg: %v", err)
-	}
-}
-
-func TestProgressiveRemuxRunsOnThisNodeRejectsDifferentNodeID(t *testing.T) {
-	server := newTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 12, true }
-
-	claims := &streamtoken.Claims{
-		TranscodeNode:          "http://same-node-url",
-		RoutingExecutionNodeID: 11,
-	}
-	if server.progressiveRemuxRunsOnThisNode(claims) {
-		t.Fatal("progressive remux accepted a token bound to a different node ID")
-	}
-	claims.RoutingExecutionNodeID = 0
-	if server.progressiveRemuxRunsOnThisNode(claims) {
-		t.Fatal("progressive remux accepted a token without a stable node ID")
-	}
-}
-
-func TestHandleProgressiveRemuxRejectsConcurrentRequest(t *testing.T) {
-	server := newTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 11, true }
-	mediaPath, _ := writeNodeSource(t, "source")
-	ffmpegLog := filepath.Join(t.TempDir(), "ffmpeg.log")
-	useFakeFFmpeg(t, server, "#!/bin/sh\n"+
-		"case \" $* \" in *\" -i "+mediaPath+" \"*) printf 'invoked\\n' >> \""+ffmpegLog+"\";; esac\n"+
-		"printf node-remux-bytes\n")
-	claims := progressiveRemuxClaims("playback-concurrent", mediaPath, "transport-concurrent")
-	card := playback.RecipeCardFromClaims(&claims)
-	server.SetRecipeStore(&stubRecipeStore{card: &card, ok: true})
-	request := remuxRequest(t, http.MethodGet, claims)
-	firstWriter := newBlockingResponseWriter()
-	released := false
-	defer func() {
-		if !released {
-			close(firstWriter.releaseWrite)
-		}
-	}()
-	firstDone := make(chan struct{})
-	go func() {
-		server.handleRemux(firstWriter, request.Clone(request.Context()))
-		close(firstDone)
-	}()
-	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	select {
-	case <-firstWriter.writeStarted:
-	case <-waitCtx.Done():
-		t.Fatal("first remux did not reach its response")
-	}
-
-	recorder := httptest.NewRecorder()
-	server.handleRemux(recorder, request.Clone(request.Context()))
-
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if got := server.activeJobs.Load(); got != 1 {
-		t.Fatalf("active jobs = %d, want only the first remux", got)
-	}
-	close(firstWriter.releaseWrite)
-	released = true
-	select {
-	case <-firstDone:
-	case <-waitCtx.Done():
-		t.Fatal("first remux did not finish after response release")
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs after response = %d, want 0", got)
-	}
-	invocations, err := os.ReadFile(ffmpegLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(string(invocations), "invoked\n"); got != 1 {
-		t.Fatalf("ffmpeg invocations = %d, want 1; log = %q", got, invocations)
-	}
-}
-
-func TestHandleProgressiveRemuxRejectsProxyExecutionToken(t *testing.T) {
 	server := newTestServer(t)
 	claims := progressiveRemuxClaims("playback-1", "/media/movie.mkv", "transport-1")
 	claims.RoutingExecution = string(noderouting.ExecutionProxy)
@@ -1681,460 +719,49 @@ func TestHandleStopCancelsProgressiveRemux(t *testing.T) {
 	}
 }
 
-func TestHandleStopReturnsUnavailableWhileProgressiveHandlerIsStuck(t *testing.T) {
-	server := newTestServer(t)
-	remuxCanceled := make(chan struct{})
-	done := make(chan struct{})
-	server.progressiveRemuxes["transport-stuck"] = progressiveRemuxRequest{
-		id: 1, playbackSessionID: "playback-stuck",
-		cancel: sync.OnceFunc(func() { close(remuxCanceled) }), done: done,
-	}
-	requestCtx, cancelRequest := context.WithCancel(t.Context())
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), time.Second)
-	defer cancelWait()
-	req := withNodeRouteParams(httptest.NewRequest(http.MethodDelete, "/transcode/transport-stuck", nil).WithContext(requestCtx),
-		map[string]string{"session_id": "transport-stuck"})
-	rr := httptest.NewRecorder()
-	stopDone := make(chan struct{})
-	go func() {
-		server.handleStop(rr, req)
-		close(stopDone)
-	}()
+// A force reload asks the core to revoke this node's recipes before it tears
+// its sessions down, under the reload gate. A revocation the core refuses
+// fails the reload, which the operator retries; the sessions go regardless.
+func TestForceReloadRevokesThroughTheCoreFirst(t *testing.T) {
+	for _, revokeErr := range []error{nil, &nodecontrol.StatusError{Path: nodecontrol.PathRevokeRecipes, Status: http.StatusServiceUnavailable}} {
+		server := newTestServer(t)
+		session := &playback.TranscodeSession{}
+		server.sessions["live"] = session
+		server.activeJobs.Store(1)
+		core := &revokeCheckingCore{server: server, err: revokeErr}
+		server.core = core
+		rr := httptest.NewRecorder()
 
-	select {
-	case <-remuxCanceled:
-	case <-waitCtx.Done():
-		t.Fatal("stop did not cancel the progressive remux")
-	}
-	cancelRequest()
-	select {
-	case <-stopDone:
-	case <-waitCtx.Done():
-		t.Fatal("stop did not return after its shutdown wait was canceled")
-	}
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s; want retryable shutdown failure", rr.Code, rr.Body.String())
-	}
-	server.mu.Lock()
-	delete(server.progressiveRemuxes, "transport-stuck")
-	server.mu.Unlock()
-	close(done)
-}
+		server.handleForceReload(rr, httptest.NewRequest(http.MethodPost, "/admin/force-reload", nil))
 
-func TestHandleStopReturnsUnavailableWhenProgressiveAuthorityDeleteFails(t *testing.T) {
-	const transportID = "transport-delete-failure"
-	server := newTestServer(t)
-	server.SetRecipeStore(&stubRecipeStore{
-		card: &playback.RecipeCard{SessionID: "playback-1", TranscodeTransportID: transportID, PlayMethod: playback.PlayRemux},
-		ok:   true, delErr: errors.New("redis is down"),
-	})
-	rr := httptest.NewRecorder()
-
-	server.handleStop(rr, stopRequest(transportID))
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s; want durable revocation failure", rr.Code, rr.Body.String())
-	}
-	server.mu.RLock()
-	fenced := server.stoppedProgressiveRemuxes[transportID].After(time.Now())
-	server.mu.RUnlock()
-	if !fenced {
-		t.Fatal("failed durable revocation did not retain the process-local stop fence")
-	}
-}
-
-func TestHandleStopDoesNotFenceOrdinaryHLSSession(t *testing.T) {
-	const sessionID = "hls-session"
-	server := newTestServer(t)
-	server.sessions[sessionID] = &playback.TranscodeSession{}
-	server.activeJobs.Store(1)
-	server.SetRecipeStore(&stubRecipeStore{
-		card: &playback.RecipeCard{SessionID: sessionID, PlayMethod: playback.PlayTranscode},
-		ok:   true,
-	})
-	rr := httptest.NewRecorder()
-
-	server.handleStop(rr, stopRequest(sessionID))
-
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	server.mu.RLock()
-	_, fenced := server.stoppedProgressiveRemuxes[sessionID]
-	server.mu.RUnlock()
-	if fenced {
-		t.Fatal("ordinary HLS teardown was retained in the progressive-remux fence map")
-	}
-}
-
-// A stop removes the tracker record under the transport id unless a progressive
-// remux is still running here: a native v3 HLS job is tracked under that id, not
-// its card's playback session id, and an ended remux already removed its own.
-func TestHandleStopRemovesTrackerRecordByTransportID(t *testing.T) {
-	const transportID = "playback-1-plan-transport"
-	remuxCard := nativeTransportCard("playback-1", transportID)
-	remuxCard.PlayMethod = playback.PlayRemux
-	for _, tc := range []struct {
-		name    string
-		card    *playback.RecipeCard
-		running bool
-	}{
-		{name: "native HLS transcode", card: nativeTransportCard("playback-1", transportID), running: true},
-		{name: "remux no longer running here", card: remuxCard},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := newTestServer(t)
-			tracker := &recordingSessionTracker{}
-			server.tracker = tracker
-			if tc.running {
-				server.sessions[transportID] = &playback.TranscodeSession{}
-				server.activeJobs.Store(1)
-			}
-			server.SetRecipeStore(&stubRecipeStore{card: tc.card, ok: true})
-			rr := httptest.NewRecorder()
-
-			server.handleStop(rr, stopRequest(transportID))
-
-			if rr.Code != http.StatusNoContent {
-				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-			}
-			tracker.mu.Lock()
-			defer tracker.mu.Unlock()
-			if len(tracker.removed) != 1 || tracker.removed[0] != transportID {
-				t.Fatalf("removed sessions = %v, want transport %q", tracker.removed, transportID)
-			}
-		})
-	}
-}
-
-func TestHandleProgressiveRemuxRefusesStoppedTransportAfterRestart(t *testing.T) {
-	server := newTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 11, true }
-	mediaPath, _ := writeNodeSource(t, "source")
-	ffmpegLog := filepath.Join(t.TempDir(), "ffmpeg.log")
-	claims := progressiveRemuxClaims("playback-1", mediaPath, "transport-1")
-	card := playback.RecipeCardFromClaims(&claims)
-	store := &stubRecipeStore{card: &card, ok: true}
-	server.SetRecipeStore(store)
-	server.handleStop(httptest.NewRecorder(), stopRequest("transport-1"))
-
-	// A replacement process has no in-memory stop fence. The deleted durable
-	// authority must still reject the old token before FFmpeg can start.
-	restarted := newTestServer(t)
-	restarted.nodeRowID = func() (int, bool) { return 11, true }
-	useFakeFFmpeg(t, restarted, "#!/bin/sh\nprintf invoked > \""+ffmpegLog+"\"\n")
-	restarted.SetRecipeStore(store)
-	recorder := httptest.NewRecorder()
-
-	restarted.handleRemux(recorder, remuxRequest(t, http.MethodGet, claims))
-
-	if recorder.Code != http.StatusGone {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if _, err := os.Stat(ffmpegLog); !os.IsNotExist(err) {
-		t.Fatalf("stopped transport invoked ffmpeg: %v", err)
-	}
-}
-
-func TestHandleProgressiveRemuxWaitsForForceReloadGate(t *testing.T) {
-	server := newTestServer(t)
-	tracker := &recordingSessionTracker{}
-	server.tracker = tracker
-	server.nodeRowID = func() (int, bool) { return 11, true }
-	mediaPath, _ := writeNodeSource(t, "source")
-	useFakeFFmpeg(t, server, "#!/bin/sh\nprintf node-remux-bytes\n")
-	claims := progressiveRemuxClaims("playback-reload-gate", mediaPath, "transport-reload-gate")
-	card := playback.RecipeCardFromClaims(&claims)
-	storeHit := make(chan struct{}, 1)
-	server.SetRecipeStore(&stubRecipeStore{card: &card, ok: true, getHit: storeHit})
-	request := remuxRequest(t, http.MethodGet, claims)
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	waitCtx, waitCancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer waitCancel()
-
-	server.reloadMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			server.reloadMu.Unlock()
+		want := http.StatusNoContent
+		if revokeErr != nil {
+			want = http.StatusInternalServerError
 		}
-	}()
-	go func() {
-		server.handleRemux(recorder, request)
-		close(done)
-	}()
-	select {
-	case <-storeHit:
-		t.Fatal("remux validated durable authority outside the force-reload gate")
-	case <-time.After(50 * time.Millisecond):
-	}
-	select {
-	case <-done:
-		t.Fatal("remux completed while force-reload gate was held")
-	default:
-	}
-	server.reloadMu.Unlock()
-	locked = false
-	select {
-	case <-storeHit:
-	case <-waitCtx.Done():
-		t.Fatal("remux did not validate durable authority after the force-reload gate opened")
-	}
-	select {
-	case <-done:
-	case <-waitCtx.Done():
-		t.Fatal("remux did not resume after force-reload gate was released")
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs after remux handler return = %d, want 0", got)
-	}
-	server.mu.RLock()
-	_, active := server.progressiveRemuxes[claims.TranscodeTransportID]
-	server.mu.RUnlock()
-	if active {
-		t.Fatal("completed remux handler remained registered")
-	}
-	tracker.mu.Lock()
-	defer tracker.mu.Unlock()
-	if len(tracker.tracked) != 1 || tracker.tracked[0].SessionID != claims.SessionID {
-		t.Fatalf("tracked sessions = %#v, want viewer session %q", tracker.tracked, claims.SessionID)
-	}
-	if len(tracker.removed) != 1 || tracker.removed[0] != claims.SessionID {
-		t.Fatalf("removed sessions = %v, want viewer session %q", tracker.removed, claims.SessionID)
-	}
-}
-
-func TestForceReloadTeardownCancelsProgressiveRemux(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = newBlockingSessionTracker()
-	server.registeredNodeURL = func() (string, bool) { return "", false }
-	const transportID = "transport-force-reload"
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	releaseHandler := make(chan struct{})
-	server.activeJobs.Add(1)
-	server.progressiveRemuxes[transportID] = progressiveRemuxRequest{id: 1, cancel: cancel, done: done}
-	store := &stubRecipeStore{ok: true, card: &playback.RecipeCard{TranscodeTransportID: transportID}}
-	server.SetRecipeStore(store)
-	handlerExited := make(chan struct{})
-	go func() {
-		defer close(handlerExited)
-		<-ctx.Done()
-		<-releaseHandler
-		server.activeJobs.Add(-1)
-		server.mu.Lock()
-		delete(server.progressiveRemuxes, transportID)
-		server.mu.Unlock()
-		close(done)
-	}()
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), time.Second)
-	defer cancelWait()
-	teardownResult := make(chan error, 1)
-	go func() {
-		teardownResult <- server.teardownForForceReload(waitCtx, "", 0)
-	}()
-
-	select {
-	case <-ctx.Done():
-	case <-waitCtx.Done():
-		t.Fatal("force reload did not cancel the progressive remux")
-	}
-	if got := server.activeJobs.Load(); got != 1 {
-		t.Fatalf("active jobs before handler exit = %d, want 1", got)
-	}
-	server.mu.RLock()
-	_, draining := server.progressiveRemuxes[transportID]
-	server.mu.RUnlock()
-	if !draining {
-		t.Fatal("force reload discarded the completion handle before the remux handler exited")
-	}
-	select {
-	case err := <-teardownResult:
-		t.Fatalf("force reload returned before the progressive remux handler exited: %v", err)
-	default:
-	}
-	close(releaseHandler)
-	select {
-	case err := <-teardownResult:
-		if err != nil {
-			t.Fatal(err)
+		if rr.Code != want || !core.sawLiveSession {
+			t.Fatalf("revoke error %v: status = %d (want %d), revoked while the session was live = %v",
+				revokeErr, rr.Code, want, core.sawLiveSession)
 		}
-	case <-waitCtx.Done():
-		t.Fatal("force reload did not return after the progressive remux handler exited")
-	}
-	<-handlerExited
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs after force reload = %d, want 0", got)
-	}
-	server.mu.RLock()
-	_, active := server.progressiveRemuxes[transportID]
-	fenced := server.stoppedProgressiveRemuxes[transportID].After(time.Now())
-	server.mu.RUnlock()
-	if active || !fenced {
-		t.Fatalf("force-reload state = active %t, fenced %t; want removed and fenced", active, fenced)
-	}
-	if len(store.deletes) != 1 || store.deletes[0] != transportID {
-		t.Fatalf("durable authority deletes = %v, want [%q]", store.deletes, transportID)
-	}
-	if len(store.revokedNodes) != 1 || store.revokedNodes[0] != server.tracker.NodeURL() {
-		t.Fatalf("node authority revocations = %v, want [%q]", store.revokedNodes, server.tracker.NodeURL())
-	}
-}
-
-func TestForceReloadTeardownRetainsUndrainedProgressiveRemuxForRetry(t *testing.T) {
-	server := newTestServer(t)
-	const transportID = "transport-force-reload-retry"
-	requestCtx, cancelRequest := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	cancelCalls := make(chan struct{}, 2)
-	server.progressiveRemuxes[transportID] = progressiveRemuxRequest{
-		id: 2,
-		cancel: func() {
-			cancelRequest()
-			cancelCalls <- struct{}{}
-		},
-		done: done,
-	}
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), time.Second)
-	defer cancelWait()
-
-	firstCtx, cancelFirst := context.WithCancel(waitCtx)
-	firstResult := make(chan error, 1)
-	go func() {
-		firstResult <- server.teardownForForceReload(firstCtx, "", 0)
-	}()
-	select {
-	case <-cancelCalls:
-	case <-waitCtx.Done():
-		t.Fatal("first force reload did not cancel the remux")
-	}
-	cancelFirst()
-	select {
-	case err := <-firstResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("first force reload error = %v, want context canceled", err)
+		if server.hostsSession("live") {
+			t.Fatalf("revoke error %v: the force reload left the session running", revokeErr)
 		}
-	case <-waitCtx.Done():
-		t.Fatal("first force reload did not return after its wait was canceled")
-	}
-	server.mu.RLock()
-	_, retained := server.progressiveRemuxes[transportID]
-	server.mu.RUnlock()
-	if !retained {
-		t.Fatal("timed-out force reload discarded the remux completion handle")
-	}
-
-	retryResult := make(chan error, 1)
-	go func() {
-		retryResult <- server.teardownForForceReload(waitCtx, "", 0)
-	}()
-	select {
-	case <-cancelCalls:
-	case <-waitCtx.Done():
-		t.Fatal("force reload retry did not recapture the draining remux")
-	}
-	select {
-	case err := <-retryResult:
-		t.Fatalf("force reload retry returned before the remux drained: %v", err)
-	default:
-	}
-	server.mu.Lock()
-	delete(server.progressiveRemuxes, transportID)
-	server.mu.Unlock()
-	close(done)
-	select {
-	case err := <-retryResult:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-waitCtx.Done():
-		t.Fatal("force reload retry did not return after the remux drained")
-	}
-	select {
-	case <-requestCtx.Done():
-	default:
-		t.Fatal("force reload never canceled the remux request")
 	}
 }
 
-func TestForceReloadTeardownRevokesDormantProgressiveAuthorities(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = newBlockingSessionTracker()
-	server.nodeRowID = func() (int, bool) { return 84, true }
-	server.registeredNodeURL = func() (string, bool) { return "https://new-registered-node.example", true }
-	store := &stubRecipeStore{ok: true, card: &playback.RecipeCard{TranscodeTransportID: "dormant-transport"}}
-	server.SetRecipeStore(store)
-
-	if err := server.teardownForForceReload(t.Context(), "https://old-registered-node.example", 84); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(store.revokedNodeIDs, []int{84}) {
-		t.Fatalf("stable node authority revocations = %v, want [84]", store.revokedNodeIDs)
-	}
-
-	wantRevoked := []string{"https://old-registered-node.example", "https://new-registered-node.example"}
-	if !slices.Equal(store.revokedNodes, wantRevoked) {
-		t.Fatalf("node authority revocations = %v, want %v", store.revokedNodes, wantRevoked)
-	}
-	if len(store.deletes) != 0 {
-		t.Fatalf("dormant authority was unexpectedly enumerated: deletes = %v", store.deletes)
-	}
+// revokeCheckingCore records whether the node still ran its session when it
+// asked for the revocation.
+type revokeCheckingCore struct {
+	fakeCore
+	server         *Server
+	err            error
+	sawLiveSession bool
 }
 
-func TestForceReloadTeardownRetriesFailedPreviousURLRevocation(t *testing.T) {
-	server := newTestServer(t)
-	server.registeredNodeURL = func() (string, bool) { return "https://new-registered-node.example", true }
-	oldURL := "https://old-registered-node.example"
-	store := &stubRecipeStore{revokeErrs: map[string]error{oldURL: errors.New("redis unavailable")}}
-	server.SetRecipeStore(store)
-
-	if err := server.teardownForForceReload(t.Context(), oldURL, 0); err == nil {
-		t.Fatal("partial authority revocation unexpectedly succeeded")
-	}
-	delete(store.revokeErrs, oldURL)
-	if err := server.teardownForForceReload(t.Context(), "https://new-registered-node.example", 0); err != nil {
-		t.Fatalf("retry authority revocation: %v", err)
-	}
-
-	wantRevoked := []string{
-		oldURL, "https://new-registered-node.example",
-		oldURL, "https://new-registered-node.example",
-	}
-	if !slices.Equal(store.revokedNodes, wantRevoked) {
-		t.Fatalf("node authority revocations = %v, want %v", store.revokedNodes, wantRevoked)
-	}
-	if len(server.pendingAuthorityRevocations) != 0 {
-		t.Fatalf("pending authority revocations = %v, want none after retry", server.pendingAuthorityRevocations)
-	}
-}
-
-func TestForceReloadTeardownRetriesStableNodeIDAfterProcessRestart(t *testing.T) {
-	const nodeID = 84
-	store := &stubRecipeStore{revokeNodeIDErr: errors.New("redis unavailable")}
-	first := newTestServer(t)
-	first.nodeRowID = func() (int, bool) { return nodeID, true }
-	first.SetRecipeStore(store)
-
-	if err := first.teardownForForceReload(t.Context(), "", nodeID); err == nil {
-		t.Fatal("failed stable authority revocation unexpectedly succeeded")
-	}
-
-	// A replacement process has no pending in-memory revocations. Resolving the
-	// same stream_nodes row must nevertheless retry the durable generation.
-	store.revokeNodeIDErr = nil
-	restarted := newTestServer(t)
-	restarted.nodeRowID = func() (int, bool) { return nodeID, true }
-	restarted.SetRecipeStore(store)
-	if err := restarted.teardownForForceReload(t.Context(), "", nodeID); err != nil {
-		t.Fatalf("retry stable authority revocation after restart: %v", err)
-	}
-	if !slices.Equal(store.revokedNodeIDs, []int{nodeID, nodeID}) {
-		t.Fatalf("stable node authority revocations = %v, want [%d %d]", store.revokedNodeIDs, nodeID, nodeID)
-	}
+func (c *revokeCheckingCore) RevokeRecipes(context.Context) error {
+	c.server.mu.RLock()
+	c.sawLiveSession = len(c.server.sessions) > 0
+	c.server.mu.RUnlock()
+	return c.err
 }
 
 func requestWithToken(sessionID, token string) *http.Request {
@@ -2145,100 +772,92 @@ func requestWithToken(sessionID, token string) *http.Request {
 	return r
 }
 
-func transcodeCard(sessionID string) playback.RecipeCard {
-	return playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
-		SessionID:        sessionID,
-		InputPath:        "/media/movie.mkv",
-		TargetCodecVideo: "h264",
-		SegmentDuration:  6,
-	})
-}
-
-// reconstructFromToken must refuse — without spawning ffmpeg — every request that
-// does not carry a valid, matching transcode token. These guards run before any
-// StartTranscode, so they are safe to assert without ffmpeg or a media file.
-func TestReconstructFromToken_RejectsUnusableTokens(t *testing.T) {
-	const sid = "sess-123"
-	s := newTestServer(t)
-
-	t.Run("missing token header", func(t *testing.T) {
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, ""), sid, -1); got != nil {
-			t.Fatalf("expected nil for missing token, got %v", got)
-		}
-	})
-
-	t.Run("invalid signature", func(t *testing.T) {
-		bad, err := streamtoken.Sign(transcodeCard(sid).ToClaims(), "wrong-secret", time.Hour)
-		if err != nil {
-			t.Fatalf("sign: %v", err)
-		}
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, bad), sid, -1); got != nil {
-			t.Fatalf("expected nil for bad signature, got %v", got)
-		}
-	})
-
-	t.Run("session id mismatch", func(t *testing.T) {
-		tok := signCard(t, transcodeCard("other-session"))
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, tok), sid, -1); got != nil {
-			t.Fatalf("expected nil for session id mismatch, got %v", got)
-		}
-	})
-
-	t.Run("non-transcode card", func(t *testing.T) {
-		tok := signCard(t, playback.NewDirectRecipeCard(sid, 7, "profile-1", 42))
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, tok), sid, -1); got != nil {
-			t.Fatalf("expected nil for direct-play card, got %v", got)
-		}
-	})
-
-	// The jellycompat node hop signs an identity-only transcode token (the recipe
-	// lives in the central compat store). Its card decodes as PlayTranscode for the
-	// right session id but with no encode parameters; with no recipe store wired the
-	// node must refuse it rather than spawn a malformed ffmpeg.
-	t.Run("recipe-less transcode token, no recipe store", func(t *testing.T) {
-		tok := signCard(t, playback.RecipeCard{
-			SessionID:  sid,
-			UserID:     7,
-			PlayMethod: playback.PlayTranscode,
-			InputPath:  "/media/movie.mkv",
-		})
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, tok), sid, 5); got != nil {
-			t.Fatalf("expected nil for recipe-less transcode token, got %v", got)
-		}
-	})
-}
-
-func TestReconstructionEndpointsClassifyExecutorDiscoveryFailure(t *testing.T) {
-	for _, endpoint := range []string{"manifest", "segment"} {
-		t.Run(endpoint, func(t *testing.T) {
-			const sid = "tone-map-executor-unavailable"
-			server := newTestServer(t)
-			server.resolveToneMapRecipeFn = func(context.Context, *playback.TranscodeOpts) error {
-				return fmt.Errorf("%w: %w", playback.ErrToneMapExecutorUnavailable, context.DeadlineExceeded)
+// A client that negotiated hls_variable_substitution_v1 gets EXT-X-DEFINE in
+// the playlists the node builds itself from its first fetch, and the same bytes
+// after a restart rebuilds the session from its recipe.
+func TestNodePlaylistsKeepTheSubstitutionOptInAcrossARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request TranscodeStartRequest
+	}{
+		{name: "encoded transcode, synthetic VOD", request: TranscodeStartRequest{
+			InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		}},
+		{name: "copy remux, keyframe playlist", request: TranscodeStartRequest{
+			// A relayed source has no local revision, so the plan record
+			// below is accepted without an indexed media file.
+			InputPath:        "http://127.0.0.1:1/src/" + strings.Repeat("0", 32),
+			SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+			CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion, KeyframePlaylist: true,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const sid = "substituting-session"
+			const segments = 300
+			server := newLoopingFFmpegServer(t)
+			request := tc.request
+			request.SessionID, request.SegmentDuration, request.TotalDuration = sid, 2, 2*segments
+			request.HLSVariableSubstitution = true
+			if request.KeyframePlaylist {
+				record := map[string]any{"planned": true, "input_start": 0,
+					"durations": slices.Repeat([]float64{2}, segments)}
+				keys, first := make([]float64, segments), make([]int, segments)
+				for i := range segments {
+					keys[i], first[i] = float64(2*i), i
+				}
+				record["keyframes"], record["first_key"] = keys, first
+				data, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := server.sessionOutputDir(sid)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "keyframe-plan.json"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			card := transcodeCard(sid)
-			card.ToneMapPolicy = tonemap.PolicySoftwareOnly
-			card.ToneMapMode = tonemap.ModeSoftware
-			card.ToneMapSourceKind = tonemap.SourcePQ
-			card.ToneMapRecipeVersion = playback.TransformationHDRToSDRToneMapRecipeVersionV3
-			card.ToneMapSourceRevision = tonemap.SourceRevision{MediaFileID: 42, FileSize: 1}
+			manifest := func() string {
+				t.Helper()
+				req := requestWithToken(sid, "")
+				req.URL.RawQuery = "token=" + strings.Repeat("a", 1000)
+				rec := httptest.NewRecorder()
+				server.handleManifest(rec, withNodeRouteParams(req, map[string]string{"session_id": sid}))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("manifest = %d %s", rec.Code, rec.Body)
+				}
+				return rec.Body.String()
+			}
 
-			params := map[string]string{"session_id": sid}
-			if endpoint == "segment" {
-				params["name"] = "0.ts"
+			_, session := startRegisteredSession(t, server, request)
+			if session.Opts().KeyframePlanned != request.KeyframePlaylist {
+				t.Fatalf("keyframe planned = %v, want %v", session.Opts().KeyframePlanned, request.KeyframePlaylist)
 			}
-			request := withNodeRouteParams(requestWithToken(sid, signCard(t, card)), params)
-			recorder := httptest.NewRecorder()
-			if endpoint == "manifest" {
-				server.handleManifest(recorder, request)
-			} else {
-				server.handleSegment(recorder, request)
+			fresh := manifest()
+
+			// The API records the negotiated opt-in in the recipe itself.
+			card := playback.NewRecipeCard(7, "profile-1", 42, "", session.Opts())
+			card.HLSVariableSubstitution = true
+			server.mu.Lock()
+			server.forgetSessionLocked(sid)
+			server.mu.Unlock()
+			_ = session.CloseProcess()
+			coreOf(server).resolve(sid, resolutionOf(card))
+			rebuilt := manifest()
+			server.mu.RLock()
+			restarted := server.sessions[sid]
+			server.mu.RUnlock()
+			if restarted == nil || restarted == session {
+				t.Fatal("the manifest request did not rebuild the session")
 			}
-			if recorder.Code != http.StatusServiceUnavailable {
-				t.Fatalf("status = %d, want 503; body = %s", recorder.Code, recorder.Body.String())
+			t.Cleanup(func() { _ = restarted.CloseProcess() })
+
+			if !strings.Contains(fresh, "#EXT-X-DEFINE:") || strings.Count(fresh, "?{$silo_query}\n") != segments {
+				t.Fatalf("fresh start repeats the query on its URIs despite the opt-in:\n%.300s", fresh)
 			}
-			if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != ToneMapExecutorUnavailableCode {
-				t.Fatalf("classification = %q, want %q", got, ToneMapExecutorUnavailableCode)
+			if fresh != rebuilt {
+				t.Fatalf("playlist changed across the restart:\nfresh: %.300s\nrebuilt: %.300s", fresh, rebuilt)
 			}
 		})
 	}
@@ -2717,133 +1336,6 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	_ = rebuilt.CloseProcess()
 }
 
-// A fresh start under a stopped transport id is the API choosing that
-// transport again (a Jellyfin software retry reuses the id right after
-// stopping it), so it lifts the stop fence: a later idle reap must leave the
-// job recoverable from its token.
-func TestHandleStart_LiftsStopFence(t *testing.T) {
-	const sessionID = "sess-restarted-after-stop"
-	s := newTestServer(t)
-	s.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	ffmpegPath := filepath.Join(t.TempDir(), "looping-ffmpeg.sh")
-	if err := os.WriteFile(ffmpegPath, []byte("#!/bin/sh\nwhile :; do sleep 0.1; done\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s.watcher.Config().Playback.FFmpegPath = ffmpegPath
-
-	stop := withNodeRouteParams(httptest.NewRequest(http.MethodDelete, "/transcode/"+sessionID, nil), map[string]string{"session_id": sessionID})
-	s.handleStop(httptest.NewRecorder(), stop)
-	if !s.transcodeStopped(sessionID) {
-		t.Fatal("stop did not fence the transport")
-	}
-
-	body, err := json.Marshal(TranscodeStartRequest{
-		SessionID: sessionID, InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	s.handleStart(rec, httptest.NewRequest(http.MethodPost, "/transcode/start", bytes.NewReader(body)))
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("start status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
-	}
-	s.mu.RLock()
-	session := s.sessions[sessionID]
-	s.mu.RUnlock()
-	if session == nil {
-		t.Fatal("start did not register the session")
-	}
-	_ = session.CloseProcess()
-	if s.transcodeStopped(sessionID) {
-		t.Fatal("start left the stop fence in place; an idle-reaped job could not be rebuilt")
-	}
-}
-
-// The idle reaper must close only jobs whose last access predates the TTL;
-// registration counts as an access, so a just-started job (including one still
-// waiting on its manifest in the RequireReady flow) is spared. Zero-value
-// TranscodeSessions Close without ffmpeg, so this runs without a real spawn.
-func TestReapIdleSessions_ClosesOnlyIdleJobs(t *testing.T) {
-	s := newTestServer(t)
-	s.tracker = nodesessions.NewTracker(nil, "node-url", "node-name", nodeTypeTranscode)
-
-	s.sessions["fresh-1"] = &playback.TranscodeSession{}
-	s.sessions["stale-1"] = &playback.TranscodeSession{}
-	s.lastAccess = map[string]time.Time{
-		"fresh-1": time.Now(),
-		"stale-1": time.Now().Add(-sessionIdleTTL - time.Minute),
-	}
-	s.activeJobs.Store(2)
-
-	s.reapIdleSessions(sessionIdleTTL)
-
-	s.mu.RLock()
-	_, freshAlive := s.sessions["fresh-1"]
-	_, staleAlive := s.sessions["stale-1"]
-	_, staleTracked := s.lastAccess["stale-1"]
-	s.mu.RUnlock()
-	if !freshAlive {
-		t.Fatal("recently accessed session was reaped")
-	}
-	if staleAlive {
-		t.Fatal("idle session survived the reaper")
-	}
-	if staleTracked {
-		t.Fatal("reaped session's idle clock was not dropped")
-	}
-	if got := s.activeJobs.Load(); got != 1 {
-		t.Fatalf("activeJobs = %d, want 1", got)
-	}
-}
-
-// A registered job with no recorded access (untracked registration) must not
-// be closed; the sweep starts its idle clock instead of reaping a job that may
-// be actively serving.
-func TestReapIdleSessions_StartsClockForUntrackedJob(t *testing.T) {
-	s := newTestServer(t)
-	s.sessions["untracked-1"] = &playback.TranscodeSession{}
-	s.activeJobs.Store(1)
-
-	s.reapIdleSessions(sessionIdleTTL)
-
-	s.mu.RLock()
-	_, alive := s.sessions["untracked-1"]
-	last, tracked := s.lastAccess["untracked-1"]
-	s.mu.RUnlock()
-	if !alive {
-		t.Fatal("untracked session was reaped")
-	}
-	if !tracked || last.IsZero() {
-		t.Fatal("sweep did not start the untracked session's idle clock")
-	}
-	if got := s.activeJobs.Load(); got != 1 {
-		t.Fatalf("activeJobs = %d, want 1", got)
-	}
-}
-
-// touchSession must refresh a registered job's idle clock and ignore ids with
-// no live session (a reconstruct records its own first access on register).
-func TestTouchSession_RefreshesIdleClock(t *testing.T) {
-	s := newTestServer(t)
-	s.sessions["live-1"] = &playback.TranscodeSession{}
-	stale := time.Now().Add(-sessionIdleTTL - time.Minute)
-	s.lastAccess = map[string]time.Time{"live-1": stale}
-
-	s.touchSession("live-1")
-	s.touchSession("ghost-1")
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if !s.lastAccess["live-1"].After(stale) {
-		t.Fatal("touch did not refresh the live session's idle clock")
-	}
-	if _, ok := s.lastAccess["ghost-1"]; ok {
-		t.Fatal("touch recorded access for an unregistered session")
-	}
-}
-
 func TestSpawnReconstructRejectsSessionIDOutsideTranscodeRoot(t *testing.T) {
 	server := newTestServer(t)
 	logPath := filepath.Join(t.TempDir(), "invocations.log")
@@ -2864,7 +1356,11 @@ func TestSpawnReconstructRejectsSessionIDOutsideTranscodeRoot(t *testing.T) {
 	}
 }
 
-func TestSpawnReconstructDoesNotRegisterFailedSoftwareRetry(t *testing.T) {
+// A rebuild reuses the lost session's output directory, which still holds the
+// manifest and segments the previous process wrote. A hardware start that
+// dies at startup must not be taken as ready from those: it gets the software
+// retry, and when that fails too nothing is registered (#4099).
+func TestSpawnReconstructIgnoresThePreviousProcessManifest(t *testing.T) {
 	server := newTestServer(t)
 	logPath := filepath.Join(t.TempDir(), "invocations.log")
 	useFakeFFmpeg(t, server, "#!/bin/sh\n"+
@@ -2877,73 +1373,33 @@ func TestSpawnReconstructDoesNotRegisterFailedSoftwareRetry(t *testing.T) {
 		"esac\n")
 	server.watcher.Config().Playback.HWAccel = tonemap.BackendVideoToolbox
 
-	const sessionID = "failed-reconstruct-retry"
-	card := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
-		SessionID: sessionID, InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: 2000,
-		SegmentDuration: 2,
-	})
-	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, card)
-	if session != nil {
-		_ = session.Close()
-		t.Fatal("failed software retry returned a session")
-	}
-	if err == nil {
-		t.Fatal("failed software retry returned no error")
-	}
-	server.mu.RLock()
-	_, registered := server.sessions[sessionID]
-	server.mu.RUnlock()
-	if registered {
-		t.Fatal("failed software retry was registered")
-	}
-	logData, readErr := os.ReadFile(logPath)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if got := strings.Count(string(logData), "-f hls"); got != 2 {
-		t.Fatalf("real transcode attempts = %d, want hardware plus software retry:\n%s", got, logData)
-	}
-	if !strings.Contains(string(logData), "libx264") {
-		t.Fatalf("reconstruction did not attempt the software retry:\n%s", logData)
-	}
-}
-
-// A reconstruction whose VideoToolbox session died during startup must not
-// take the CPU software retry when playback.software_fallback=gpu_only. The
-// dead session is closed and surfaced rather than registered, and no software
-// encode is spawned.
-func TestSpawnReconstructHonorsGPUOnly(t *testing.T) {
-	server := newTestServer(t)
-	dir := t.TempDir()
-	ffmpegPath := filepath.Join(dir, "ffmpeg")
-	logPath := filepath.Join(dir, "invocations.log")
-	script := "#!/bin/sh\n" +
-		"printf '%s\\n' \"$*\" >> " + logPath + "\n" +
-		"case \"$*\" in\n" +
-		"  *-hwaccels*) echo videotoolbox; exit 0 ;;\n" +
-		"  *-encoders*) echo ' V..... h264_videotoolbox x'; exit 0 ;;\n" +
-		"  *videotoolbox*'-f null'*) exit 0 ;;\n" +
-		"  *) exit 1 ;;\n" +
-		"esac\n"
-	if err := os.WriteFile(ffmpegPath, []byte(script), 0o755); err != nil {
+	const sessionID = "reconstruct-old-manifest"
+	outputDir := server.sessionOutputDir(sessionID)
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := server.watcher.Config()
-	cfg.Playback.FFmpegPath = ffmpegPath
-	cfg.Playback.HWAccel = tonemap.BackendVideoToolbox
-	cfg.Playback.SoftwareFallback = "gpu_only"
+	var manifest strings.Builder
+	manifest.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
+	for i := range 6 {
+		name := "segment" + strconv.Itoa(i) + ".ts"
+		manifest.WriteString("#EXTINF:2.000000,\n" + name + "\n")
+		if err := os.WriteFile(filepath.Join(outputDir, name), []byte("old segment"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "stream.m3u8"), []byte(manifest.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	const sessionID = "gpu-only-reconstruct-retry"
 	card := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
 		SessionID: sessionID, InputPath: "/media/movie.mkv",
 		TargetCodecVideo: "h264", TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: 2000,
 		SegmentDuration: 2,
 	})
-	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, card)
+	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, resolutionOf(card))
 	if session != nil {
-		_ = session.Close()
-		t.Fatal("gpu_only reconstruct returned a session")
+		// Its process already exited; report it rather than close it.
+		t.Fatal("a rebuild whose processes both died returned a session, ready from the previous manifest")
 	}
 	if err == nil {
 		t.Fatal("gpu_only reconstruct returned no error")
@@ -3061,463 +1517,31 @@ func TestShutdownDrainsSessionsAndRejectsNewStarts(t *testing.T) {
 	}
 }
 
-// TestHandleStartRejectsIncompleteOrStaleToneMapRecipe verifies nodes reject unsafe frozen recipes.
-func TestHandleStartRejectsIncompleteOrStaleToneMapRecipe(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(*TranscodeStartRequest)
-	}{
-		{name: "mode without policy", mutate: func(request *TranscodeStartRequest) {
-			request.ToneMapPolicy = ""
-		}},
-		{name: "stale version", mutate: func(request *TranscodeStartRequest) {
-			request.ToneMapRecipeVersion = "stale"
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := newTestServer(t)
-			request := TranscodeStartRequest{
-				SessionID: "tone-map-invalid", InputPath: "/media/movie.mkv",
-				TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-				ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-				ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-				ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-			}
-			tt.mutate(&request)
-			recorder := postStartRequest(t, server, request)
-			if recorder.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-			}
-			if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != "" {
-				t.Fatalf("invalid recipe carried live-validation classification %q", got)
-			}
-			server.mu.RLock()
-			sessionCount := len(server.sessions)
-			server.mu.RUnlock()
-			if server.activeJobs.Load() != 0 || sessionCount != 0 {
-				t.Fatal("invalid tone-map recipe started a node job")
-			}
-		})
-	}
-}
-
-func TestHandleStartConfigChangeIsNotLiveSourceValidationFailure(t *testing.T) {
+// A source the core withdraws ends the session reading it: the process stops
+// and nothing is served from it again.
+func TestWithdrawnSourceEndsItsSession(t *testing.T) {
+	const transportID = "withdrawn-transport"
 	server := newTestServer(t)
-	dir := t.TempDir()
-	probeStarted := filepath.Join(dir, "probe-started")
-	releaseProbe := filepath.Join(dir, "release-probe")
-	useFakeFFmpeg(t, server, "#!/bin/sh\n"+
-		"touch '"+probeStarted+"'\n"+
-		"while [ ! -e '"+releaseProbe+"' ]; do sleep 0.01; done\n"+
-		"case \" $* \" in\n"+
-		"  *\" -filters \"*) printf ' T.. zscale V->V scale\\n T.. tonemapx V->V tone-map\\n T.. sidedata V->V metadata\\n';;\n"+
-		"  *\" -encoders \"*) printf ' V..... libx264 H.264\\n';;\n"+
-		"esac\n")
-	request := jsonRequest(t, "/transcode/start", TranscodeStartRequest{
-		SessionID: "config-change", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-		ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	})
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleStart(recorder, request)
-		close(done)
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if _, err := os.Stat(probeStarted); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("tone-map capability probe did not start")
-		}
-		time.Sleep(5 * time.Millisecond)
+	useFakeFFmpeg(t, server, "#!/bin/sh\nwhile :; do sleep 0.1; done\n")
+	coreOf(server).resolve(transportID, resolutionOf(*nativeTransportCard("viewer", transportID)))
+	session, err := server.reconstructLost(requestWithToken(transportID, "relay-token"), transportID, 5)
+	if err != nil || session == nil {
+		t.Fatalf("set up running job: session = %v, err = %v", session, err)
 	}
-	replacement := *server.watcher.Config()
-	server.watcher.SetConfigForTest(&replacement)
-	if err := os.WriteFile(releaseProbe, []byte("release"), 0o600); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _ = session.CloseProcess() })
+	opened := sourcesOf(server).opened
+	if len(opened) != 1 {
+		t.Fatalf("sources opened = %d, want 1", len(opened))
 	}
+
+	opened[0].cancel(&nodesource.StatusError{Op: "renew", Status: http.StatusGone})
+
 	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("start handler did not return after capability probe release")
+	case <-session.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the process still runs after the core withdrew its source")
 	}
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503; body = %s", recorder.Code, recorder.Body.String())
-	}
-	if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != "" {
-		t.Fatalf("configuration change carried live-validation classification %q", got)
-	}
-}
-
-func TestToneMapRecipeContextFailuresReturnServiceUnavailable(t *testing.T) {
-	toneMapRequest := TranscodeStartRequest{
-		SessionID: "tone-map-context", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-		HWAccel:       tonemap.BackendQSV,
-		ToneMapPolicy: tonemap.PolicyHardwareOnly, ToneMapMode: tonemap.ModeHardware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	}
-	downloadRequest := downloadprepare.Request{
-		ArtifactID: "tone-map-context", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac",
-		ToneMapPolicy: tonemap.PolicyHardwareOnly, ToneMapMode: tonemap.ModeHardware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: playback.TransformationHDRToSDRToneMapRecipeVersionV3,
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	}
-	tests := []struct {
-		name   string
-		body   any
-		handle func(*Server, http.ResponseWriter, *http.Request)
-	}{
-		{name: "transcode start", body: toneMapRequest, handle: func(server *Server, w http.ResponseWriter, r *http.Request) { server.handleStart(w, r) }},
-		{name: "download prepare", body: downloadRequest, handle: func(server *Server, w http.ResponseWriter, r *http.Request) { server.handleDownloadPrepare(w, r) }},
-	}
-	contexts := []struct {
-		name string
-		new  func() (context.Context, context.CancelFunc)
-	}{
-		{name: "canceled", new: func() (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			return ctx, cancel
-		}},
-	}
-	for _, test := range tests {
-		for _, contextTest := range contexts {
-			t.Run(test.name+"/"+contextTest.name, func(t *testing.T) {
-				server := newTestServer(t)
-				ctx, cancel := contextTest.new()
-				defer cancel()
-				request := jsonRequest(t, "/", test.body).WithContext(ctx)
-				recorder := httptest.NewRecorder()
-
-				test.handle(server, recorder, request)
-
-				if recorder.Code != http.StatusServiceUnavailable {
-					t.Fatalf("status = %d, want 503; body = %s", recorder.Code, recorder.Body.String())
-				}
-				if got := recorder.Header().Get(ToneMapExecutionErrorHeader); got != "" {
-					t.Fatalf("generic context failure carried live-validation classification %q", got)
-				}
-			})
-		}
-	}
-}
-
-func TestDownloadToneMapRecipeRejectionDoesNotWaitForArtifactLock(t *testing.T) {
-	server := newTestServer(t)
-	const artifactID = "tone-map-lock-order"
-	unlock := server.lockSessionLifecycle("download-artifact-" + artifactID)
-	defer unlock()
-	request := jsonRequest(t, "/downloads/prepare", downloadprepare.Request{
-		ArtifactID: artifactID, InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac",
-		ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: "stale",
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	})
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleDownloadPrepare(recorder, request)
-		close(done)
-	}()
-	select {
-	case <-done:
-		if recorder.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("tone-map recipe rejection waited for the artifact lifecycle lock")
-	}
-}
-
-func TestStartToneMapRecipeRejectionDoesNotWaitForReloadLock(t *testing.T) {
-	server := newTestServer(t)
-	server.reloadMu.Lock()
-	defer server.reloadMu.Unlock()
-	request := jsonRequest(t, "/transcode/start", TranscodeStartRequest{
-		SessionID: "tone-map-start-lock-order", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-		ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: "stale",
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	})
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleStart(recorder, request)
-		close(done)
-	}()
-	select {
-	case <-done:
-		if recorder.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("tone-map recipe rejection waited for the reload lock")
-	}
-}
-
-func TestReconstructToneMapRecipeRejectionDoesNotWaitForReloadLock(t *testing.T) {
-	server := newTestServer(t)
-	server.reloadMu.Lock()
-	defer server.reloadMu.Unlock()
-	card := playback.RecipeCard{
-		SessionID: "tone-map-reconstruct-lock-order", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
-		ToneMapPolicy: tonemap.PolicySoftwareOnly, ToneMapMode: tonemap.ModeSoftware,
-		ToneMapSourceKind: tonemap.SourcePQ, ToneMapRecipeVersion: "stale",
-		ToneMapSourceRevision: tonemap.SourceRevision{MediaFileID: 1},
-	}
-	done := make(chan *playback.TranscodeSession, 1)
-	go func() {
-		session, _ := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), card.SessionID, -1, card)
-		done <- session
-	}()
-	select {
-	case session := <-done:
-		if session != nil {
-			t.Fatal("stale tone-map reconstruction unexpectedly started")
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("tone-map recipe rejection waited for the reload lock")
-	}
-}
-
-func TestNodeReconstructLifecycleWaitDoesNotConsumeGlobalSlot(t *testing.T) {
-	server := newTestServer(t)
-	server.reconstructSem = make(chan struct{}, 1)
-	server.reconstructSemOnce.Do(func() {})
-	const sessionID = "blocked-node-reconstruct"
-	unlock := server.lockSessionLifecycle(sessionID)
-	done := make(chan struct{})
-	go func() {
-		_, _ = server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, transcodeCard(sessionID))
-		close(done)
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for {
-		server.lifecycleMu.Lock()
-		lock := server.lifecycleLocks[sessionID]
-		refs := 0
-		if lock != nil {
-			refs = lock.refs
-		}
-		server.lifecycleMu.Unlock()
-		if refs == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			unlock()
-			t.Fatal("node reconstruct did not begin waiting for the session lifecycle lock")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	probeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	slotRelease, available := server.acquireReconstructSlot(probeCtx)
-	cancel()
-	if available {
-		slotRelease()
-	}
-	server.mu.Lock()
-	server.sessions[sessionID] = &playback.TranscodeSession{}
-	server.mu.Unlock()
-	unlock()
-	<-done
-	if !available {
-		t.Fatal("node session-lock waiter consumed the only global reconstruct slot")
-	}
-}
-
-func TestHandleStartPreservesVideoSampleEntry(t *testing.T) {
-	server := newLoopingFFmpegServer(t)
-	_, session := startRegisteredSession(t, server, TranscodeStartRequest{
-		SessionID: "sample-entry-start-1", InputPath: "/media/movie.mkv",
-		VideoSampleEntry: playback.VideoSampleEntryHVC1,
-		TargetCodecVideo: "copy", TargetCodecAudio: "copy", SegmentDuration: 2,
-		CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion,
-	})
-	if got := session.Opts().VideoSampleEntry; got != playback.VideoSampleEntryHVC1 {
-		t.Fatalf("VideoSampleEntry = %q", got)
-	}
-}
-
-func TestShutdownDrainsProgressiveRemuxAndRejectsLateRequests(t *testing.T) {
-	server := newTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 11, true }
-	server.registeredNodeURL = func() (string, bool) { return "http://node", true }
-	mediaPath, _ := writeNodeSource(t, "source")
-	useFakeFFmpeg(t, server, "#!/bin/sh\n"+
-		"for arg in \"$@\"; do\n"+
-		"  if [ \"$arg\" = \"pipe:1\" ]; then\n"+
-		"    while :; do printf node-remux-bytes; sleep 0.01; done\n"+
-		"  fi\n"+
-		"done\n"+
-		"exit 0\n")
-	claims := progressiveRemuxClaims("playback-force-reload", mediaPath, "transport-force-reload-real")
-	card := playback.RecipeCardFromClaims(&claims)
-	recipes := &stubRecipeStore{card: &card, ok: true}
-	server.SetRecipeStore(recipes)
-	request := remuxRequest(t, http.MethodGet, claims)
-	writer := newAbortableBlockingResponseWriter()
-	t.Cleanup(func() { _ = writer.SetWriteDeadline(time.Now()) })
-	requestCtx, cancelRequest := context.WithCancel(t.Context())
-	t.Cleanup(cancelRequest)
-	request = request.WithContext(context.WithValue(requestCtx, chi.RouteCtxKey, chi.RouteContext(request.Context())))
-	handlerDone := make(chan struct{})
-	go func() {
-		server.handleRemux(writer, request)
-		close(handlerDone)
-	}()
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancelWait()
-	select {
-	case <-writer.writeStarted:
-	case <-waitCtx.Done():
-		t.Fatal("progressive remux did not reach the blocked client write")
-	}
-	if got := server.activeJobs.Load(); got != 1 {
-		t.Fatalf("active jobs before shutdown = %d, want 1", got)
-	}
-
-	if err := server.Shutdown(waitCtx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-handlerDone:
-	case <-waitCtx.Done():
-		t.Fatal("shutdown returned without draining the progressive remux handler")
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs after shutdown = %d, want 0", got)
-	}
-	server.mu.RLock()
-	_, active := server.progressiveRemuxes[claims.TranscodeTransportID]
-	server.mu.RUnlock()
-	if active {
-		t.Fatal("shutdown left the drained remux registered")
-	}
-
-	if !recipes.ok || len(recipes.deletes) != 0 {
-		t.Fatal("shutdown revoked reconstruction authority")
-	}
-	hits := recipes.hits
-
-	// Shutdown retains durable authority, but neither HEAD nor GET may admit
-	// work into this process after its drain has completed.
-	for _, method := range []string{http.MethodHead, http.MethodGet} {
-		late := request.Clone(request.Context())
-		late.Method = method
-		rr := httptest.NewRecorder()
-		server.handleRemux(rr, late)
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("late %s status=%d body=%s", method, rr.Code, rr.Body.String())
-		}
-	}
-	if recipes.hits != hits {
-		t.Fatal("late request reached durable authority lookup")
-	}
-
-}
-
-// Stops and remux registrations sweep the fence maps under mu; the sweep runs
-// at most once per interval so a day of fences is not rescanned on every stop,
-// while lookups keep ignoring entries that expired in between.
-func TestPruneStopFencesRunsAtMostOncePerInterval(t *testing.T) {
-	s := newTestServer(t)
-	s.stoppedTranscodes = make(map[string]time.Time)
-	start := time.Now()
-
-	s.mu.Lock()
-	s.stoppedTranscodes["expired-first"] = start.Add(-time.Second)
-	s.pruneStopFencesLocked(start)
-	_, kept := s.stoppedTranscodes["expired-first"]
-	s.mu.Unlock()
-	if kept {
-		t.Fatal("first sweep left an expired fence")
-	}
-
-	s.mu.Lock()
-	s.stoppedTranscodes["expired-second"] = start.Add(-time.Second)
-	s.pruneStopFencesLocked(start.Add(stopFencePruneInterval / 2))
-	_, kept = s.stoppedTranscodes["expired-second"]
-	s.mu.Unlock()
-	if !kept {
-		t.Fatal("sweep ran again inside the prune interval")
-	}
-	if s.transcodeStopped("expired-second") {
-		t.Fatal("an expired fence still refused reconstruction before the next sweep")
-	}
-
-	s.mu.Lock()
-	s.pruneStopFencesLocked(start.Add(stopFencePruneInterval))
-	_, kept = s.stoppedTranscodes["expired-second"]
-	s.mu.Unlock()
-	if kept {
-		t.Fatal("sweep after the interval left an expired fence")
-	}
-}
-
-// The core asks the node whether a transcode's client is waiting on the
-// encoder before it learns a bandwidth limit from a stall. Only the node sees
-// that, and a session it does not run is not an answer.
-func TestOutputBoundRouteAnswersForTheNodesSessions(t *testing.T) {
-	server := newLoopingFFmpegServer(t)
-	// Started and still running with nothing produced: the client is waiting
-	// on the encoder, as it is behind a burn-in slower than real time.
-	startRegisteredSession(t, server, TranscodeStartRequest{
-		SessionID: "waiting", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264",
-		TargetCodecAudio: "aac", SegmentDuration: 2,
-	})
-	server.mu.Lock()
-	server.sessions["finished"] = playback.NewTranscodeSessionForTest(t.TempDir())
-	server.progressiveRemuxes["remux"] = progressiveRemuxRequest{}
-	server.mu.Unlock()
-	handler := server.Handler()
-
-	for _, tc := range []struct {
-		session    string
-		wantStatus int
-		wantBound  bool
-	}{
-		{session: "waiting", wantStatus: http.StatusOK, wantBound: true},
-		{session: "finished", wantStatus: http.StatusOK, wantBound: false},
-		{session: "remux", wantStatus: http.StatusOK, wantBound: false},
-		{session: "unknown", wantStatus: http.StatusNotFound},
-	} {
-		t.Run(tc.session, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			handler.ServeHTTP(rr, signed(t, httptest.NewRequest(http.MethodGet, "/transcode/"+tc.session+"/output-bound", nil)))
-			if rr.Code != tc.wantStatus {
-				t.Fatalf("status %d body %q, want %d", rr.Code, rr.Body.String(), tc.wantStatus)
-			}
-			if tc.wantStatus != http.StatusOK {
-				return
-			}
-			var body struct {
-				OutputBound *bool `json:"output_bound"`
-			}
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || body.OutputBound == nil {
-				t.Fatalf("body %q: %v", rr.Body.String(), err)
-			}
-			if *body.OutputBound != tc.wantBound {
-				t.Fatalf("output_bound = %v, want %v", *body.OutputBound, tc.wantBound)
-			}
-		})
-	}
-
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/transcode/waiting/output-bound", nil))
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("unsigned read: status %d, want 401", rr.Code)
+	if server.hostsSession(transportID) {
+		t.Fatal("the node still serves a session whose source was withdrawn")
 	}
 }

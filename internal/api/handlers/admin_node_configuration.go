@@ -29,6 +29,26 @@ func (h *NodeHandler) configurationChanged() {
 	}
 }
 
+// nodesChanged follows a committed create, update or delete. This server's
+// credential registry reflects the write before nodesChanged returns, so a
+// deleted node's key neither signs nor verifies here once the response is
+// sent; its pools follow on the reconciliation pass this wakes; and
+// node_pool_changed moves every other API server's pools and registry and
+// every proxy's registry within seconds.
+func (h *NodeHandler) nodesChanged(ctx context.Context, nodeID int) {
+	h.refreshNodeKeys(ctx, nodeID)
+	h.configurationChanged()
+	h.publishPoolChanged(ctx)
+}
+
+// NodePaired does the post-commit work of a change the pairing service made
+// to node nodeID (a redeem, a confirmed or moved address, enabling it), the
+// same as an administrator's edit: reload this server's credentials and
+// pools, and tell the other servers.
+func (h *NodeHandler) NodePaired(ctx context.Context, nodeID int) {
+	h.nodesChanged(ctx, nodeID)
+}
+
 func (h *NodeHandler) CreateAdminNode(ctx context.Context, input nodepool.CreateNodeInput) (*nodepool.Node, error) {
 	if h.configuration == nil {
 		return nil, ErrAdminNodesUnavailable
@@ -47,12 +67,43 @@ func (h *NodeHandler) UpdateAdminNode(ctx context.Context, id int, input nodepoo
 	if err != nil {
 		return nil, err
 	}
-	h.configurationChanged()
-	// Same post-commit work as HandleUpdateNode: when the URL or an acceleration
-	// override moved, nudge the worker to re-read its row and drop this server's
-	// cached capabilities before the pool publishes the new policy. Off the
-	// request goroutine; the response is the committed row and never waits on
-	// or reflects the worker's answer.
+	h.nodesChanged(ctx, id)
+	h.afterNodeConfigured(ctx, previous, node, true)
+	return node, nil
+}
+
+// DeclareNode applies the configuration a node declares from its environment
+// over its own key (PUT /api/internal/nodes/self/registration), at startup
+// and again every minute while it runs, then does what an administrator
+// update does after a change. A proxy's public_url and group are never
+// applied here and its locks are cleared (nodepool's
+// AdminConfigurationStore.Declare). An unchanged declaration commits no
+// configuration revision, so it publishes nothing and reloads nothing. It does not ask the
+// node to reload: the node runs with what it declares and reads the rest at
+// its next poll. changed reports a declaration that changed the row or its
+// locks.
+func (h *NodeHandler) DeclareNode(ctx context.Context, id int, input nodepool.UpdateNodeInput) (*nodepool.Node, bool, error) {
+	if h.configuration == nil {
+		return nil, false, ErrAdminNodesUnavailable
+	}
+	node, previous, err := h.configuration.Declare(ctx, id, input)
+	if err != nil {
+		return nil, false, err
+	}
+	configured := node.AdminRevision != previous.AdminRevision
+	if configured {
+		h.nodesChanged(ctx, id)
+		h.afterNodeConfigured(ctx, previous, node, false)
+	}
+	return node, configured || !slices.Equal(node.EnvManaged, previous.EnvManaged), nil
+}
+
+// afterNodeConfigured is the post-commit work of a configuration change, off
+// the request goroutine: when the URL or an acceleration override moved, nudge
+// the worker to re-read its row (when reloadWorker) and drop this server's
+// cached capabilities before the pool publishes the new policy. The response
+// is the committed row and never waits on or reflects the worker's answer.
+func (h *NodeHandler) afterNodeConfigured(ctx context.Context, previous, node *nodepool.Node, reloadWorker bool) {
 	policyChanged := nodePolicyTargetChanged(previous, node)
 	detached := context.WithoutCancel(ctx)
 	go func() {

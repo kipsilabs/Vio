@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
 func compatImageProxyTagVariantMiddleware(codec *ResourceIDCodec) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || !isCompatImageProxyClientRequest(r) || isWebSocketUpgrade(r) || isCompatUserObjectPath(r.URL.Path) {
+			if !rewritesImageProxyTags(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -20,6 +21,12 @@ func compatImageProxyTagVariantMiddleware(codec *ResourceIDCodec) func(http.Hand
 			rw.finish()
 		})
 	}
+}
+
+// rewritesImageProxyTags reports whether compatImageProxyTagVariantMiddleware
+// rewrites the JSON answer to r.
+func rewritesImageProxyTags(r *http.Request) bool {
+	return r.Method == http.MethodGet && isCompatImageProxyClientRequest(r) && !isWebSocketUpgrade(r) && !isCompatUserObjectPath(r.URL.Path)
 }
 
 // isCompatUserObjectPath reports a route answering UserDto objects: /Users,
@@ -97,6 +104,11 @@ func (w *compatImageProxyTagResponseWriter) finish() {
 	body := w.body.Bytes()
 	if isJSONResponse(w.Header().Get("Content-Type")) && len(body) > 0 {
 		body = rewriteCompatImageProxyTags(w.codec, body)
+		// A Content-Length the handler stated counts the body before the
+		// rewrite.
+		if w.Header().Get("Content-Length") != "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
 	}
 	w.ResponseWriter.WriteHeader(status)
 	if len(body) > 0 {

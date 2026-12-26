@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
@@ -49,8 +50,8 @@ const subscribeGracePeriod = 5 * time.Second
 // name. Every refusal is echoed back with its channel name, so without a cap a
 // selection of many unknown names is an amplifier: the request is bounded by
 // the header/frame limit, the answer was not. Any real client names a subset of
-// the ten client channels; the slack is only so a caller learns it overshot
-// rather than silently losing channels.
+// the client channels, which are fewer than half of this; the slack is only so
+// a caller learns it overshot rather than silently losing channels.
 const maxRequestedChannels = 32
 
 // maxChannelNameLength bounds the channel name echoed in a rejection. A name
@@ -87,40 +88,15 @@ type EventsHandler struct {
 	persistedScans activeScanLister
 	historyImports historyImportActiveLister
 	notifications  *notifications.System
-	// sessionRoles and sessionCheckInterval drive the v1 connection's
-	// periodic login-session check; see SetSessionRoles.
-	sessionRoles         sessionRoleChecker
-	sessionCheckInterval time.Duration
-	// profiles re-verifies the PIN proof of the profile a connection holding
-	// the admin channels acts as; see SetProfileVerifier.
-	profiles apimw.ViewerResolver
-}
-
-// sessionRoleChecker reports whether a login session is still active and its
-// authority, including the current role of its account;
-// auth.SessionRepository implements it.
-type sessionRoleChecker interface {
-	ActiveSession(ctx context.Context, sessionID string, userID int) (authority auth.SessionAuthority, active bool, err error)
-}
-
-// SetSessionRoles makes the v1 events socket recheck its login session. The
-// connection picks its channels from the access token's role once, at the
-// handshake, so it closes when the session ends or the account's role
-// changes; the client reconnects with a refreshed token.
-func (h *EventsHandler) SetSessionRoles(sessions sessionRoleChecker) {
-	if h != nil {
-		h.sessionRoles = sessions
-	}
-}
-
-// SetProfileVerifier makes the v1 events socket re-verify, at the handshake
-// and on every session check, the PIN proof of the profile a connection on an
-// admin account acts as, so changing that profile's PIN takes the admin
-// channels away as it does on the v2 socket.
-func (h *EventsHandler) SetProfileVerifier(profiles apimw.ViewerResolver) {
-	if h != nil {
-		h.profiles = profiles
-	}
+	// tvLineups is the projection the tv channel answers from; see
+	// events_tv.go.
+	tvLineups TVLineupSource
+	// tvTiming replaces defaultTVSocketTiming when set.
+	tvTiming *tvSocketTiming
+	// tvOwed counts the connections holding a TV cue they have not acted on.
+	// It is a probe for tests, which wait on it to tell a connection that has
+	// nothing more to send from one that is slow. The server never reads it.
+	tvOwed atomic.Int64
 }
 
 // SetNotificationsSystem wires the user-notification system: websocket
@@ -336,8 +312,13 @@ func (h *EventsHandler) serveWebSocket(w http.ResponseWriter, r *http.Request, c
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	r = withTVSocketState(r)
+	tvState := tvSocketStateOf(r)
+	defer h.tvReset(tvState)
 
-	eventsCh, unsubscribe := h.hub.Subscribe()
+	// A dropped tv envelope may have been a cue for this profile; see
+	// tvDropped.
+	eventsCh, droppedCh, unsubscribe := h.hub.SubscribeNotifyDrops(evt.ChannelTV)
 	defer unsubscribe()
 	startWebSocketPingLoop(ctx, func() error {
 		return writeWebSocketControl(conn, websocket.PingMessage, nil)
@@ -472,6 +453,19 @@ func (h *EventsHandler) serveWebSocket(w http.ResponseWriter, r *http.Request, c
 			// is stopped by the deferred Stop above.
 			deadlineC = nil
 			subscriptions = nextSubs
+			if _, subscribed := subscriptions[evt.ChannelTV]; !subscribed {
+				h.tvReset(tvState)
+			}
+		case <-droppedCh:
+			h.tvDropped(r)
+		case <-tvState.flush.C():
+			if err := h.writeTVFrame(conn, r, claims, boundProfileID, h.tvFlush); err != nil {
+				return
+			}
+		case <-tvState.heal.C():
+			if err := h.writeTVFrame(conn, r, claims, boundProfileID, h.tvHeal); err != nil {
+				return
+			}
 		case env, ok := <-eventsCh:
 			if !ok {
 				return
@@ -480,6 +474,11 @@ func (h *EventsHandler) serveWebSocket(w http.ResponseWriter, r *http.Request, c
 				continue
 			}
 			if !allowsEventForClaims(claims, boundProfileID, env) {
+				continue
+			}
+			if env.Channel == evt.ChannelTV && !tvSessionFrame(env) {
+				// What was published is a cue, never a frame.
+				h.tvCue(r, env)
 				continue
 			}
 			if err := h.writeEventFrame(conn, r, claims, boundProfileID, env); err != nil {
@@ -643,9 +642,9 @@ func resolveChannelSelection(
 			// remedy that does not exist reads as a bug in the client's own
 			// permissions rather than a channel it was never going to get.
 			reject(channel, "forbidden", "This channel is not available to this connection")
-		// The notifications channel is profile-scoped: it requires a
-		// connection bound to a profile via a websocket ticket.
-		case channel == evt.ChannelNotifications && boundProfileID == "":
+		// The notifications and tv channels are profile-scoped: they require
+		// a connection bound to a profile via a websocket ticket.
+		case (channel == evt.ChannelNotifications || channel == evt.ChannelTV) && boundProfileID == "":
 			reject(channel, "profile_required", "A profile-bound websocket ticket is required")
 		default:
 			subs[channel] = struct{}{}
@@ -719,6 +718,7 @@ func allowedChannelsForRole(role string) []evt.EventChannel {
 		evt.ChannelUserState,
 		evt.ChannelUserSettings,
 		evt.ChannelNotifications,
+		evt.ChannelTV,
 	}
 	if role == "admin" {
 		channels = append(channels,
@@ -729,6 +729,7 @@ func allowedChannelsForRole(role string) []evt.EventChannel {
 			evt.ChannelSettings,
 			evt.ChannelDownloadPreparations,
 			evt.ChannelDownloads,
+			evt.ChannelTVAdmin,
 		)
 	}
 	return channels
@@ -749,6 +750,22 @@ func allowsEventForClaims(claims *auth.Claims, boundProfileID string, env evt.En
 			env.ProfileID == boundProfileID
 	}
 	switch env.Channel {
+	case evt.ChannelTVAdmin:
+		// Admin-only whatever the envelope says of itself.
+		if claims.Role != "admin" {
+			return false
+		}
+	case evt.ChannelTV:
+		// A cue is checked against one profile's lineup, so it needs a
+		// profile-bound connection. A cue about one profile's own TV state
+		// names that profile and reaches its connections only: not the
+		// account's other profiles, and not an administrator's.
+		if boundProfileID == "" {
+			return false
+		}
+		if (env.UserID != 0 || env.ProfileID != "") && (env.UserID <= 0 || env.UserID != claims.UserID || env.ProfileID != boundProfileID) {
+			return false
+		}
 	case evt.ChannelUserState:
 		// Personal state never inherits the administrator's account-wide reach.
 		if env.UserID <= 0 || env.UserID != claims.UserID || boundProfileID == "" || env.ProfileID != boundProfileID {
@@ -803,6 +820,8 @@ func (h *EventsHandler) snapshotForChannel(
 		// Events only say what changed; clients re-read the admin list, and a
 		// null snapshot tells a reconnecting client to do so.
 		return json.RawMessage("null"), nil
+	case evt.ChannelTV:
+		return h.tvSnapshot(r, claims, boundProfileID), nil
 	case evt.ChannelNotifications:
 		// Recent unread deliveries for the bound profile so reconnecting
 		// clients hydrate without a separate REST call. Same row shape as the

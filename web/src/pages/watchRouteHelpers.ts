@@ -4,6 +4,7 @@ import type {
   IntroSkipMode,
   PrePlaySubtitleSelection,
   PlayerSubtitleInfo,
+  PlayerReturnTarget,
   PlayerSubtitleTrackSignature,
   PlayerTimeRange,
   ResumeHints,
@@ -12,9 +13,10 @@ import type {
 } from "@/player";
 import type { PlayerPlaybackVariant } from "@/player/types";
 import { resolveVersionAudioLanguage } from "@/player/utils/effectiveAudioLanguage";
+import { mayPlayAPart } from "@/player/utils/multipartTimeline";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
-import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
-import { resolveSubtitleAutoSelect } from "@/player/utils/subtitleSort";
+import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
+import { selectedStartVersion } from "./ItemDetail/components/versionRankingUtils";
 
 export interface WatchRouteRequest {
   contentId: string;
@@ -25,12 +27,30 @@ export interface WatchRouteRequest {
   /** The shuffle this playback belongs to; the post-roll plays its next pick. */
   shuffleId?: string;
   restart: boolean;
+  /** Applies only to this handoff. The URL and request key must survive reload. */
+  startNextPart?: boolean;
+  /**
+   * Where playback starts, in seconds, whatever the saved resume point says
+   * (a jump to a line). Absent: resume or start over as `restart` says.
+   */
+  startSeconds?: number;
+  /**
+   * The line a jump was started for, in seconds. The player leaves the recap
+   * or intro that holds it unskipped, once, whatever the profile's auto-skip
+   * says. Absent for every other start.
+   */
+  lineSeconds?: number;
   audioTrackIndex?: number;
   prePlaySubtitleMode?: "auto" | "off" | "explicit";
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
   /** The viewer chose fileId, so Auto must not swap in another version. */
   versionPicked?: boolean;
   returnHref?: string;
+  /**
+   * The way back from a cited line. It lives on the request in memory only: not in its key, the
+   * URL or the history, so the route that rebuilds the request leaves the one that holds it.
+   */
+  returnTarget?: PlayerReturnTarget;
   requestKey: string;
   /** True when `fileId` was explicitly chosen by the viewer on the media page. */
   explicitFileSelection?: boolean;
@@ -48,16 +68,15 @@ export interface WatchPlaybackStartInput {
   roomToken?: string;
   shuffleId?: string;
   restart?: boolean;
+  startNextPart?: boolean;
+  startSeconds?: number;
+  lineSeconds?: number;
   audioTrackIndex?: number;
   prePlaySubtitleMode?: "auto" | "off" | "explicit";
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
   versionPicked?: boolean;
   returnHref?: string;
-  explicitFileSelection?: boolean;
-  /** When true, the server should force a re-link/re-query of the virtual file
-   *  on this start attempt. Only set when the viewer explicitly picks an
-   *  unavailable version. */
-  forceRelink?: boolean;
+  returnTarget?: PlayerReturnTarget;
 }
 
 function parseOptionalInt(value: string | null): number | undefined {
@@ -65,6 +84,14 @@ function parseOptionalInt(value: string | null): number | undefined {
 
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * The start of a jump (`t`) or the line it was started for (`line`): seconds,
+ * zero or more. Anything else names no time.
+ */
+export function parseStartSeconds(value: string | null): number | undefined {
+  return value !== null && /^\d+(\.\d+)?$/.test(value) ? Number(value) : undefined;
 }
 
 function buildWatchRouteRequestKey(
@@ -75,6 +102,8 @@ function buildWatchRouteRequestKey(
   roomToken: string | undefined,
   shuffleId: string | undefined,
   restart: boolean,
+  startSeconds: number | undefined,
+  lineSeconds: number | undefined,
   audioTrackIndex: number | undefined,
   prePlaySubtitleMode: "auto" | "off" | "explicit" | undefined,
   prePlaySubtitleSelection: PrePlaySubtitleSelection | null | undefined,
@@ -89,6 +118,8 @@ function buildWatchRouteRequestKey(
     roomToken ?? null,
     shuffleId ?? null,
     restart,
+    startSeconds ?? null,
+    lineSeconds ?? null,
     audioTrackIndex ?? null,
     prePlaySubtitleMode ?? null,
     prePlaySubtitleSelection ?? null,
@@ -108,13 +139,15 @@ export function createWatchRouteRequest({
   roomToken,
   shuffleId,
   restart = false,
+  startNextPart,
+  startSeconds,
+  lineSeconds,
   audioTrackIndex,
   prePlaySubtitleMode,
   prePlaySubtitleSelection,
   versionPicked = false,
   returnHref,
-  explicitFileSelection,
-  forceRelink,
+  returnTarget,
 }: WatchPlaybackStartInput): WatchRouteRequest {
   return {
     contentId,
@@ -124,13 +157,15 @@ export function createWatchRouteRequest({
     roomToken,
     shuffleId,
     restart,
+    startNextPart,
+    startSeconds,
+    lineSeconds,
     audioTrackIndex,
     prePlaySubtitleMode,
     prePlaySubtitleSelection,
     versionPicked,
     returnHref,
-    explicitFileSelection,
-    forceRelink,
+    returnTarget,
     requestKey: buildWatchRouteRequestKey(
       contentId,
       fileId,
@@ -139,6 +174,8 @@ export function createWatchRouteRequest({
       roomToken,
       shuffleId,
       restart,
+      startSeconds,
+      lineSeconds,
       audioTrackIndex,
       prePlaySubtitleMode,
       prePlaySubtitleSelection,
@@ -160,6 +197,8 @@ export function buildWatchRouteRequest(
     roomToken: searchParams.get("room_token") ?? undefined,
     shuffleId: searchParams.get("shuffle") ?? undefined,
     restart: searchParams.get("restart") === "1",
+    startSeconds: parseStartSeconds(searchParams.get("t")),
+    lineSeconds: parseStartSeconds(searchParams.get("line")),
   });
 }
 
@@ -175,6 +214,8 @@ export function buildWatchHref(request: WatchRouteRequest): string {
   if (request.roomToken) searchParams.set("room_token", request.roomToken);
   if (request.shuffleId) searchParams.set("shuffle", request.shuffleId);
   if (request.restart) searchParams.set("restart", "1");
+  if (request.startSeconds != null) searchParams.set("t", String(request.startSeconds));
+  if (request.lineSeconds != null) searchParams.set("line", String(request.lineSeconds));
   const query = searchParams.toString();
 
   return `/watch/${request.contentId}${query ? `?${query}` : ""}`;
@@ -222,6 +263,7 @@ function buildInitialSubtitleTrackIndexes({
   subtitleMode,
   preferredSubtitleLanguage,
   preferredSubtitleTrackSignature,
+  pickedSubtitleTrack,
   showForcedSubtitles,
 }: {
   item: WatchDetail;
@@ -229,6 +271,8 @@ function buildInitialSubtitleTrackIndexes({
   subtitleMode: SubtitleMode;
   preferredSubtitleLanguage: string | null;
   preferredSubtitleTrackSignature: PlayerSubtitleTrackSignature | null;
+  /** The track picked on the item page: its file and catalog index. */
+  pickedSubtitleTrack?: { fileId?: number; index?: number };
   showForcedSubtitles: boolean;
 }): {
   start: Record<number, number>;
@@ -242,12 +286,41 @@ function buildInitialSubtitleTrackIndexes({
     return { start, bitmap };
   }
 
+  // A catalog index names a track of the file the item page described only.
+  const pickedOn = (fileId: number) =>
+    pickedSubtitleTrack?.index !== undefined &&
+    (pickedSubtitleTrack.fileId === undefined
+      ? item.versions.length === 1
+      : pickedSubtitleTrack.fileId === fileId);
+
   for (const version of item.versions) {
-    // The helper mirrors the server's BuildSubtitleInventoryV3 so `index` is the
-    // published dense combined ordinal, not the track's position in the wire
-    // array. Downloadless versions still resolve because the helper assigns the
-    // same ordinals the server will.
-    const tracks = buildPublishedSubtitleTracks(version.subtitle_tracks);
+    // Playback v3 assigns dense combined ordinals with sidecars first and
+    // embedded tracks second. Catalog stream indexes are not those ordinals.
+    const catalogTracks = (version.subtitle_tracks ?? []).map((track, catalogIndex) => ({
+      ...track,
+      index: track.index ?? catalogIndex,
+    }));
+    const orderedTracks = [
+      ...catalogTracks.filter((track) => track.external),
+      ...catalogTracks.filter((track) => !track.external),
+    ];
+    const tracks: PlayerSubtitleInfo[] = orderedTracks.map((track, index) => ({
+      index,
+      language: track.language?.trim() || UNTAGGED_SUBTITLE_LANGUAGE,
+      codec: track.codec,
+      label:
+        track.title?.trim() ||
+        track.embedded_title?.trim() ||
+        track.file_name?.trim() ||
+        track.language?.trim() ||
+        // Keep matching legacy numbered labels, but let an empty signature
+        // distinguish a genuinely untitled track from a named one.
+        (preferredSubtitleTrackSignature?.label ? `Subtitle ${index + 1}` : ""),
+      source: track.external ? "external" : "embedded",
+      forced: track.forced,
+      hearing_impaired: track.hearing_impaired,
+      url: "",
+    }));
     const selectedAudioTrackIndex =
       audioTrackIndex ??
       version.effective_audio_track_index ??
@@ -257,6 +330,13 @@ function buildInitialSubtitleTrackIndexes({
       tracks,
       preferredLanguage: preferredSubtitleLanguage,
       preferredTrackSignature: preferredSubtitleTrackSignature,
+      currentTrackIndex: pickedOn(version.file_id)
+        ? tracks.find(
+            (track, ordinal) =>
+              track.source === preferredSubtitleTrackSignature?.source &&
+              orderedTracks[ordinal]?.index === pickedSubtitleTrack?.index,
+          )?.index
+        : undefined,
       audioLanguage: resolveVersionAudioLanguage(version, selectedAudioTrackIndex),
       showForcedSubtitles,
     });
@@ -373,7 +453,8 @@ export function buildWatchPageProps({
   const preferredSubtitleLanguage =
     request.prePlaySubtitleMode === "off"
       ? ""
-      : request.prePlaySubtitleMode === "explicit"
+      : request.prePlaySubtitleMode === "explicit" &&
+          requestSubtitleSelection?.language !== UNTAGGED_SUBTITLE_LANGUAGE
         ? (requestSubtitleSelection?.language ?? null)
         : basePreferredSubtitleLanguage;
   const subtitleMode =
@@ -401,6 +482,10 @@ export function buildWatchPageProps({
     subtitleMode,
     preferredSubtitleLanguage,
     preferredSubtitleTrackSignature: effectivePreferredSubtitleTrackSignature,
+    pickedSubtitleTrack:
+      request.prePlaySubtitleMode === "explicit"
+        ? { fileId: request.fileId, index: requestSubtitleSelection?.track_index }
+        : undefined,
     showForcedSubtitles,
   });
   // A pre-play pick names its row by the dense combined ordinal the popover
@@ -440,8 +525,28 @@ export function buildWatchPageProps({
   const introSkipMode: IntroSkipMode = currentProfile?.auto_skip_intro ? "always" : "ask";
   const autoSkipRecap = currentProfile?.auto_skip_recap ?? false;
   // Watched items store position 0, so any nonzero position is a live resume
-  // point — including a rewatch in flight (played stays true).
-  const initialPosition = request.restart ? 0 : (item.user_data?.position_seconds ?? 0);
+  // point — including a rewatch in flight (played stays true). A jump to a
+  // time starts there, whatever the resume point is.
+  const startAtZero = request.restart || request.startNextPart === true;
+  // A part of a multipart item has its own clock. The server opens the part the
+  // saved position is in when the start leaves the position out.
+  const serverPlacesResume = mayPlayAPart(
+    item.playback_variants,
+    request.fileId ?? item.user_data?.last_file_id,
+  );
+  const savedPosition = item.user_data?.position_seconds ?? 0;
+  const initialPosition =
+    request.startSeconds ?? (startAtZero || serverPlacesResume ? 0 : savedPosition);
+  // A start that names no file plays the last one. When that is a later part,
+  // playing from the beginning opens the first part of the same version.
+  const lastVersion = item.versions.find((v) => v.file_id === item.user_data?.last_file_id);
+  const firstPart =
+    lastVersion && (request.restart || savedPosition <= 0)
+      ? selectedStartVersion(lastVersion, item.playback_variants, qualityPreference)
+      : undefined;
+  const fileId =
+    request.fileId ??
+    (firstPart?.file_id === lastVersion?.file_id ? undefined : firstPart?.file_id);
 
   // Recognition of the release to ask for: the viewer's requested row when the
   // client remembers one, else the row the server says actually played. A
@@ -478,7 +583,8 @@ export function buildWatchPageProps({
     title: item.title,
     year: item.year,
     backdrop: { url: item.backdrop_url, thumbhash: item.backdrop_thumbhash },
-    fileId: request.fileId,
+    fileId,
+    detailFileId: request.fileId,
     versionPicked: request.versionPicked,
     libraryId: request.libraryId,
     versions: item.versions,
@@ -489,7 +595,9 @@ export function buildWatchPageProps({
     virtualRanking: item.virtual_ranking,
     subtitles,
     initialPosition,
-    forceInitialPosition: request.restart,
+    forceInitialPosition: startAtZero || request.startSeconds != null,
+    lineSeconds: request.lineSeconds,
+    returnTarget: request.returnTarget,
     qualityPreference,
     explicitAudioTrackIndex: request.audioTrackIndex ?? null,
     // The navigation that carried the pick says so directly. A reload or a

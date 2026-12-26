@@ -349,10 +349,6 @@ func (s *Service) addFavorite(ctx context.Context, userID int, profileID, mediaI
 	return inserted, nil
 }
 
-func (s *Service) executeRun(run *Run, provider Provider) {
-	s.executeRunWithClaim(run, provider, RunClaim{RunID: run.ID}, false)
-}
-
 func (s *Service) executeRunWithClaim(run *Run, provider Provider, claim RunClaim, capacityHeld bool) {
 	parent := s.bgContext
 	if parent == nil {
@@ -945,14 +941,6 @@ func (s *Service) logUnmatched(runID string, processed int, record Record, reaso
 		"series_tvdb_id", record.SeriesTVDBID,
 		"reason", reason,
 	)
-}
-
-func IsNotFoundError(err error) bool {
-	return errors.Is(err, ErrRunNotFound) ||
-		errors.Is(err, ErrSourceNotFound) ||
-		errors.Is(err, ErrProfileNotFound) ||
-		errors.Is(err, ErrConnectSessionNotFound) ||
-		errors.Is(err, ErrPlexSessionNotFound)
 }
 
 func toConnectServerResponses(servers []ConnectServer) []ConnectServerResponse {

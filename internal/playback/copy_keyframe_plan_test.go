@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,23 +72,35 @@ func TestPlanCopySegments(t *testing.T) {
 	}
 }
 
-// A source whose timestamps start later than zero plans the same segments.
-func TestPlanCopySegmentsForALaterStart(t *testing.T) {
-	stubKeyframeIndex(t, keyframes.Index{Keyframes: []float64{7, 8, 9.6, 14.0, 14.4, 16.0}, VideoEnd: 17}, nil)
-	plan, err := planCopySegments(t.Context(), plannedOpts())
-	if err != nil {
-		t.Fatal(err)
+// Replace the inode while preserving both the size and modification time.
+func replaceCopyFixture(t *testing.T) func(string) {
+	stamp := time.Unix(1770000000, 0)
+	return func(path string) {
+		t.Helper()
+		next := path + ".next"
+		if err := os.WriteFile(next, []byte("stub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(next, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, path); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if plan == nil {
-		t.Fatal("no plan for a source starting at 7s")
-	}
-	if plan.origin != 7 {
-		t.Fatalf("origin = %v, want the first keyframe at 7s", plan.origin)
-	}
-	want := []float64{2.6, 4.4, 0.4, 1.6, 1.0}
-	for i := range want {
-		if math.Abs(plan.durations[i]-want[i]) > 1e-9 {
-			t.Fatalf("durations = %v, want %v", plan.durations, want)
+}
+
+// A failed probe of the source's start (its timeout, a storage error, the
+// caller going away) says nothing about the file, so it records nothing. A
+// rebuild fails, and the next one plans; a first start serves FFmpeg's
+// playlist, which a later rebuild that plans still matches.
+func TestResolveCopyPlanLeavesNoRecordWhenTheProbeFails(t *testing.T) {
+	stubKeyframeIndex(t, keyframes.Index{Keyframes: []float64{0, 1, 2.6, 7.0, 7.4, 9.0}, VideoEnd: 10}, nil)
+	stubInputStart(t, 0, errors.New("ffprobe failed"))
+	noRecord := func(t *testing.T, opts TranscodeOpts) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(opts.OutputDir, copyPlanRecordFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("an unprobed start left a plan record: %v", err)
 		}
 	}
 }
@@ -268,42 +281,13 @@ func TestResolveCopyPlanLeavesNoRecordWhenTheRebuildIsCanceled(t *testing.T) {
 	}
 }
 
-func TestCopySegmentPlanManifest(t *testing.T) {
-	plan := &copySegmentPlan{durations: []float64{2.6, 5.2, 0.4}}
-	got := string(plan.manifest(plannedOpts(), "segment/", "token=abc"))
-	want := "#EXTM3U\n" +
-		"#EXT-X-VERSION:7\n" +
-		// The 5.2s segment, from a long keyframe gap, sets the target.
-		"#EXT-X-TARGETDURATION:5\n" +
-		"#EXT-X-MEDIA-SEQUENCE:0\n" +
-		"#EXT-X-PLAYLIST-TYPE:VOD\n" +
-		"#EXT-X-MAP:URI=\"segment/init.mp4?token=abc\"\n" +
-		"#EXTINF:2.600000,\nsegment/seg_00000.m4s?token=abc\n" +
-		"#EXTINF:5.200000,\nsegment/seg_00001.m4s?token=abc\n" +
-		"#EXTINF:0.400000,\nsegment/seg_00002.m4s?token=abc\n" +
-		"#EXT-X-ENDLIST\n"
-	if got != want {
-		t.Fatalf("manifest:\n%s\nwant:\n%s", got, want)
+func mustResolveCopyPlan(t *testing.T, ctx context.Context, opts TranscodeOpts) *copySegmentPlan {
+	t.Helper()
+	plan, err := resolveCopyPlan(ctx, opts)
+	if err != nil {
+		t.Fatalf("resolve plan: %v", err)
 	}
-}
-
-func TestPlannedSessionServesPlanForEveryManifest(t *testing.T) {
-	plan := &copySegmentPlan{durations: []float64{2, 2, 1}}
-	s := &TranscodeSession{opts: plannedOpts(), copyPlan: plan}
-	// The manifest carries the session's generation token on every segment
-	// URI (see BuildPlaybackManifest), so the expected plan is scoped the same
-	// way.
-	scoped := s.generationScopedQuery("")
-	want := plan.manifest(s.opts, "", scoped)
-	for name, build := range map[string]func(string, string) ([]byte, error){
-		"playback":       s.BuildPlaybackManifest,
-		"source aligned": s.BuildSourceAlignedPlaybackManifest,
-	} {
-		got, err := build("", "")
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("%s manifest = %q, %v; want the plan", name, got, err)
-		}
-	}
+	return plan
 }
 
 func TestPlannedSegmentRecoveryDecision(t *testing.T) {
@@ -340,6 +324,20 @@ func TestPlannedSegmentRecoveryDecision(t *testing.T) {
 		}
 	}
 
+	// A segment assembled between the request finding it missing and the
+	// decision is served, though the head has passed it.
+	dir := t.TempDir()
+	plan := &copySegmentPlan{durations: make([]float64, 500), keyframes: make([]float64, 500), firstKey: make([]int, 500)}
+	s.copyGroups = newCopyGroupAssembler(dir, plan)
+	s.copyGroups.assembled[15] = true
+	if err := os.WriteFile(filepath.Join(dir, plannedSegmentName(15)), []byte("segment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := decide(15, SegmentProgress{Running: true, StartSegmentNumber: 10, ProducedHead: 20}); !got.Wait {
+		t.Fatalf("assembled behind the head: %+v, want a wait", got)
+	}
+	s.copyGroups = nil
+
 	restarting := decide(10, SegmentProgress{Restarting: true})
 	if !restarting.Wait || restarting.RestartOnTimeout {
 		t.Fatalf("restarting: %+v, want a wait", restarting)
@@ -370,14 +368,13 @@ func TestPlannedSegmentRecoveryDecision(t *testing.T) {
 	}
 }
 
-func TestPlannedSegmentRecoveryTargetUsesThePlanBoundary(t *testing.T) {
-	durations := make([]float64, 100)
-	for i := range durations {
-		durations[i] = 2
-	}
-	biases := make([]float64, 100)
-	for i := range biases {
-		biases[i] = 0.5
+// keyframes 0..9 at 1s apart, segments of 2s: {0,1} {2,3} ... {8,9}.
+func evenPlan() *copySegmentPlan {
+	keys := []float64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	return &copySegmentPlan{
+		durations: []float64{2, 2, 2, 2, 2},
+		keyframes: keys,
+		firstKey:  []int{0, 2, 4, 6, 8},
 	}
 	s := &TranscodeSession{opts: plannedOpts(), copyPlan: &copySegmentPlan{durations: durations, origin: 1, seekBias: biases}}
 	target, ok, err := s.ResolveSegmentRecoveryTarget(context.Background(), 40)
@@ -399,44 +396,8 @@ func TestPlannedSegmentRecoveryTargetUsesThePlanBoundary(t *testing.T) {
 	}
 }
 
-func TestCopySegmentPlanSeekTarget(t *testing.T) {
-	plan := &copySegmentPlan{durations: []float64{2.6, 5.2, 0.4}, origin: 7}
-	for name, test := range map[string]struct {
-		position float64
-		start    float64
-		segment  int
-	}{
-		"before the origin": {position: 1, start: 7, segment: 0},
-		"inside segment 0":  {position: 8, start: 7, segment: 0},
-		"inside segment 1":  {position: 10, start: 9.6, segment: 1},
-		"inside segment 2":  {position: 15, start: 14.8, segment: 2},
-		"at the end":        {position: 100, start: 14.8, segment: 2},
-	} {
-		t.Run(name, func(t *testing.T) {
-			start, segment, ok := plan.seekTarget(test.position)
-			if !ok || start != test.start || segment != test.segment {
-				t.Fatalf("seekTarget(%v) = %v, %d, %v; want %v, %d", test.position, start, segment, ok, test.start, test.segment)
-			}
-		})
-	}
-	if _, _, ok := (*copySegmentPlan)(nil).seekTarget(1); ok {
-		t.Fatal("a nil plan has a seek target")
-	}
-}
-
-func TestCopyVODPlanReportsTheCompleteTimeline(t *testing.T) {
-	s := &TranscodeSession{copyPlan: &copySegmentPlan{durations: []float64{2.6, 5.2, 0.4}, origin: 7}}
-	vod, ok := s.CopyVODPlan()
-	if !ok || vod.Origin != 7 || math.Abs(vod.Duration-8.2) > 1e-9 || vod.Segments != 3 {
-		t.Fatalf("CopyVODPlan = %+v, %v", vod, ok)
-	}
-	if _, ok := (&TranscodeSession{}).CopyVODPlan(); ok {
-		t.Fatal("an unplanned session reports a VOD plan")
-	}
-}
-
-// A planned session's FFmpeg must write exactly the segments its playlist
-// lists, from the start and after a restart.
+// A planned session's segments must match its playlist, from the start and
+// after FFmpeg restarts in the middle of the stream.
 func TestPlannedCopySessionMatchesFFmpeg(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real FFmpeg integration test")
@@ -449,24 +410,48 @@ func TestPlannedCopySessionMatchesFFmpeg(t *testing.T) {
 	defer cancel()
 
 	dir := t.TempDir()
-	source := filepath.Join(dir, "irregular.mkv")
-	// A second audio track the session doesn't select runs 20s past the
-	// video, so the container's duration does too.
-	out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error",
-		"-f", "lavfi", "-i", "testsrc2=size=96x54:rate=25:duration=40",
-		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=40",
-		"-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=60",
+	// The first keyframes are closer together than FFmpeg's B-frame shift,
+	// so the first group's time is past the second and third keyframes. A
+	// second audio track the session doesn't select runs 10s past the video, so
+	// the container's duration does too.
+	closeKeys := filepath.Join(dir, "close-keyframes.mkv")
+	if out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=96x54:rate=25:duration=20",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+		"-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=30",
 		"-map", "0", "-map", "1", "-map", "2",
 		"-c:v", "libx264", "-preset", "ultrafast", "-g", "1000", "-bf", "2",
-		"-sc_threshold", "0", "-force_key_frames", "0,0.9,2.2,2.6,5.2,7.2,7.6,8.9,12.6,13,15,17.6,18.5,25,26.1,31,33.3,38",
-		"-c:a", "aac", source).CombinedOutput()
-	if err != nil {
+		"-sc_threshold", "0", "-force_key_frames", "0,0.04,0.12,2.2,2.6,5.2,7.2,7.6,8.9,12.6,13,15,17.6,18.5",
+		"-c:a", "aac", closeKeys).CombinedOutput(); err != nil {
 		t.Skipf("ffmpeg can't make the test file (%v): %s", err, out)
 	}
+	// Open-GOP keyframes, as on Blu-ray remuxes: B-frames after a keyframe
+	// in decode order show before it (#4664).
+	openGOP := filepath.Join(dir, "open-gop.mkv")
+	if out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=96x54:rate=25:duration=20",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+		"-map", "0", "-map", "1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-forced-idr", "0",
+		"-x264-params", "open-gop=1:keyint=1000:scenecut=0:b-pyramid=normal:aud=1",
+		"-force_key_frames", "0,0.9,2.2,2.6,5.2,7.2,7.6,8.9,12.6,13,15,17.6,18.5",
+		"-c:a", "aac", openGOP).CombinedOutput(); err != nil {
+		t.Fatalf("make the open-GOP file: %v: %s", err, out)
+	}
+	for _, tc := range []struct {
+		name, source string
+		mpegts       bool
+	}{{"fmp4", closeKeys, false}, {"mpegts", openGOP, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPlannedCopySession(t, ctx, ffmpeg, tc.source, tc.mpegts)
+		})
+	}
+}
 
-	// Planned sessions use a fully checked index; check it now rather than
-	// in the background.
-	if _, err := keyframes.LoadVerified(t.Context(), source); err != nil {
+//nolint:funlen,gocyclo // One end-to-end walk through a planned session; its steps share the running FFmpeg's state.
+func checkPlannedCopySession(t *testing.T, ctx context.Context, ffmpeg, source string, mpegts bool) {
+	dir := t.TempDir()
+	if _, err := keyframes.Load(t.Context(), source); err != nil {
 		t.Fatal(err)
 	}
 	opts := TranscodeOpts{
@@ -476,8 +461,9 @@ func TestPlannedCopySessionMatchesFFmpeg(t *testing.T) {
 		SourceVideoCodec: "h264",
 		TargetCodecVideo: "copy",
 		TargetCodecAudio: "copy",
+		CopyVideoMPEGTS:  mpegts,
 		SegmentDuration:  2,
-		TotalDuration:    60,
+		TotalDuration:    30,
 		KeyframePlaylist: true,
 		FFmpegPath:       ffmpeg,
 		HWAccel:          HWAccelNone,
@@ -505,6 +491,12 @@ func TestPlannedCopySessionMatchesFFmpeg(t *testing.T) {
 	if len(planned) != len(s.copyPlan.durations) {
 		t.Fatalf("playlist lists %d segments, plan has %d", len(planned), len(s.copyPlan.durations))
 	}
+	if plan.mpegts != mpegts {
+		t.Fatalf("plan packages MPEG-TS %v, want %v", plan.mpegts, mpegts)
+	}
+	segments := len(plan.durations)
+	format := plan.groupFormat()
+	segmentPath := func(n int) string { return filepath.Join(opts.OutputDir, format.segmentName(n)) }
 
 	// FFmpeg must write exactly the segments the playlist lists, so a client
 	// that asks for segment N gets the planned N. from is the plan's first
@@ -516,8 +508,146 @@ func TestPlannedCopySessionMatchesFFmpeg(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("%s: FFmpeg didn't finish", label)
 		}
-		written, err := os.ReadFile(filepath.Join(opts.OutputDir, "stream.m3u8"))
+		// Done closes only after the final groups are assembled.
+		for n := from; n < segments; n++ {
+			if _, err := os.Stat(segmentPath(n)); err != nil {
+				t.Fatalf("%s: segment %d of %d was never assembled", label, n, segments)
+			}
+		}
+	}
+	waitAssembled("from the start", 0)
+	// An MPEG-TS segment carries its own program tables; fMP4 segments
+	// follow the session's init.mp4.
+	var init []byte
+	if !mpegts {
+		if init, err = os.ReadFile(filepath.Join(opts.OutputDir, "init.mp4")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	starts := func() []float64 {
+		t.Helper()
+		reader := format.newReader(opts.OutputDir)
+		out := make([]float64, segments)
+		for n := range segments {
+			data, err := os.ReadFile(segmentPath(n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out[n], err = reader.start(data); err != nil {
+				t.Fatalf("segment %d: %v", n, err)
+			}
+		}
+		return out
+	}
+	// Within a run, consecutive segments start the planned duration apart.
+	checkRun := func(label string, got []float64, from, to int) {
+		t.Helper()
+		for n := from; n < to-1; n++ {
+			if d := got[n+1] - got[n]; math.Abs(d-plan.durations[n]) > 0.002 {
+				t.Fatalf("%s: segment %d spans %.3fs, the playlist says %.3fs", label, n, d, plan.durations[n])
+			}
+		}
+	}
+	// The playlist ends with the video at 20s, not with the unselected audio
+	// track at 30s.
+	var total float64
+	for _, d := range plan.durations {
+		total += d
+	}
+	if math.Abs(total-20) > 0.041 {
+		t.Fatalf("playlist runs %.3fs, want the video's 20s", total)
+	}
+	stream := filepath.Join(dir, "assembled"+format.ext)
+	ffprobe := mediaprobe.FFprobePathFromFFmpeg(ffmpeg)
+	// The assembled output's video, measured by ffprobe, runs as long as the
+	// playlist says, in all and in its last segment, which the spacing of
+	// segment starts doesn't cover.
+	checkOutput := func(label string, got []float64) {
+		t.Helper()
+		joined := slices.Clone(init)
+		for n := range segments {
+			data, err := os.ReadFile(segmentPath(n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined = append(joined, data...)
+		}
+		if mpegts {
+			checkTransportContinuity(t, joined)
+		}
+		if err := os.WriteFile(stream, joined, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(ctx, ffprobe, "-v", "error",
+			"-show_entries", "packet=stream_index,pts_time,dts_time,duration_time", "-of", "csv=p=0", stream).Output()
 		if err != nil {
+			t.Fatalf("%s: ffprobe: %v", label, err)
+		}
+		firstPTS, end := math.Inf(1), math.Inf(-1)
+		lastDTS := map[string]float64{}
+		for line := range strings.FieldsSeq(string(out)) {
+			fields := strings.Split(strings.TrimSuffix(line, ","), ",")
+			if len(fields) != 4 {
+				t.Fatalf("%s: ffprobe packet %q", label, line)
+			}
+			dts, err := strconv.ParseFloat(fields[2], 64)
+			if err != nil {
+				t.Fatalf("%s: ffprobe packet %q", label, line)
+			}
+			// Each stream's decode times rise through every join, the ones
+			// between runs included.
+			if last, ok := lastDTS[fields[0]]; ok && dts <= last {
+				t.Fatalf("%s: stream %s decode time goes from %.4fs to %.4fs", label, fields[0], last, dts)
+			}
+			lastDTS[fields[0]] = dts
+			if fields[0] != "0" {
+				continue
+			}
+			p, err1 := strconv.ParseFloat(fields[1], 64)
+			d, err2 := strconv.ParseFloat(fields[3], 64)
+			if err1 != nil || err2 != nil {
+				t.Fatalf("%s: ffprobe packet %q", label, line)
+			}
+			firstPTS, end = min(firstPTS, p), max(end, p+d)
+		}
+		if measured := end - firstPTS; math.Abs(measured-total) > 0.041 {
+			t.Fatalf("%s: the video runs %.3fs, the playlist %.3fs", label, measured, total)
+		}
+		last := segments - 1
+		if measured := end - firstPTS - (got[last] - got[0]); math.Abs(measured-plan.durations[last]) > 0.041 {
+			t.Fatalf("%s: the last segment runs %.3fs, the playlist says %.3fs", label, measured, plan.durations[last])
+		}
+	}
+	first := starts()
+	checkRun("from the start", first, 0, segments)
+	checkOutput("from the start", first)
+
+	// A permission change invalidates cached timings, but it must
+	// not end playback when a restart still produces the same cuts.
+	checkMode := func() {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			return
+		}
+		info, err := os.Stat(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(source, info.Mode().Perm()^0o200); err != nil {
+			t.Fatal(err)
+		}
+		rebuild := opts
+		rebuild.Reconstructed, rebuild.KeyframePlanned = true, true
+		if restored, err := resolveCopyPlan(ctx, rebuild); err != nil || restored == nil || !slices.Equal(restored.durations, plan.durations) {
+			t.Errorf("rebuild after changing mode: %v", err)
+		}
+	}
+	checkMode()
+
+	// Drop the second half, as if pruned, and restart mid-stream.
+	const restartAt = 5
+	for n := restartAt; n < segments; n++ {
+		if err := os.Remove(segmentPath(n)); err != nil {
 			t.Fatal(err)
 		}
 		got := extinfDurations(t, written)
@@ -583,28 +713,100 @@ func extinfDurations(t *testing.T, playlist []byte) []float64 {
 			durations = append(durations, d)
 		}
 	}
-	return durations
+	checkRun("after a restart", again, restartAt, segments)
+	checkOutput("after a restart", again)
+	// Segments from the two runs line up on one timeline.
+	if seam := (again[restartAt] - again[restartAt-1]) - plan.durations[restartAt-1]; math.Abs(seam) > 0.002 {
+		t.Fatalf("timeline steps %.3fs where the runs meet", seam)
+	}
+	// FFmpeg's seek for segment 1 aims at the keyframe before it. Where the
+	// keyframes are closer together than the run's shift (close-keyframes),
+	// it lands on an earlier one, and the run must still place its groups.
+	// Restore the permissions before seeking again. This must compare
+	// with the last accepted mode on disk and in the active session.
+	checkMode()
+	if err := os.Remove(segmentPath(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.RestartSegment(ctx, 1); err != nil || !ok {
+		t.Fatalf("RestartSegment(1) = %v, %v", ok, err)
+	}
+	waitAssembled("after an early restart", 1)
+	if mpegts {
+		checkOutput("after an early restart", again)
+	}
+	if early := starts(); !slices.Equal(early, again) {
+		t.Fatalf("segments after an early restart start at %v, want %v", early, again)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(opts.OutputDir, "gop*")); len(leftovers) != 0 {
+		t.Fatalf("groups left after assembly: %v", leftovers)
+	}
+
+	// Decode across the restart, including FFmpeg's corrupt packet checks.
+	decode := []string{"-v", "error", "-xerror", "-i", stream, "-f", "null", "-"}
+	if out, err := exec.CommandContext(ctx, ffmpeg, decode...).CombinedOutput(); err != nil || len(out) > 0 {
+		t.Fatalf("assembled stream doesn't decode cleanly (%v): %s", err, out)
+	}
+	if !mpegts {
+		return
+	}
+	// A player can start at any MPEG-TS segment, which must then carry the
+	// parameter sets its first keyframe needs: H.264 open-GOP keyframes get
+	// them only from dump_extra. An access unit delimiter, which the
+	// open-GOP source carries, must still come first.
+	for n := range segments {
+		out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", segmentPath(n), "-map", "0:v", "-f", "null", "-").CombinedOutput()
+		if err != nil || bytes.Contains(out, []byte("PPS")) || bytes.Contains(out, []byte("SPS")) {
+			t.Fatalf("segment %d doesn't decode on its own (%v): %s", n, err, out)
+		}
+		data, err := os.ReadFile(segmentPath(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nals := firstH264NALTypes(t, data); len(nals) < 3 || nals[0] != 9 || nals[1] != 7 || nals[2] != 8 {
+			t.Fatalf("segment %d starts with NAL units %v, want AUD, SPS, PPS", n, nals)
+		}
+	}
 }
 
-// A planned boundary's seek request moves past the boundary keyframe but never
-// reaches the next one, so FFmpeg lands on the boundary and cuts the plan's
-// segment there instead of an earlier keyframe.
-func TestCopySeekBiasesStayInsideTheBoundaryInterval(t *testing.T) {
-	sourceKeyframes := []float64{0, 0.9, 2.2, 2.6, 5.2, 12.6, 12.64, 15}
-	starts := []float64{0, 2.2, 5.2, 12.6}
-	biases := copySeekBiases(sourceKeyframes, starts)
-	want := []float64{0.45, 0.2, 0.5, 0.02}
-	for i := range want {
-		if math.Abs(biases[i]-want[i]) > 1e-9 {
-			t.Fatalf("bias[%d] = %v, want %v", i, biases[i], want[i])
+// firstH264NALTypes returns the NAL unit types that start the first video PES
+// of an MPEG-TS segment, from its first packet.
+func firstH264NALTypes(t *testing.T, data []byte) []int {
+	t.Helper()
+	pmts := map[uint16]bool{}
+	video := -1
+	var payload []byte
+	err := mpegtsPackets(data, func(pkt mpegtsPacket) (bool, error) {
+		switch {
+		case !pkt.pusi:
+		case pkt.pid == 0:
+			pids, err := mpegtsPATPrograms(pkt.payload)
+			for _, pid := range pids {
+				pmts[pid] = true
+			}
+			return false, err
+		case pmts[pkt.pid] && video < 0:
+			pid, err := mpegtsPMTVideoPID(pkt.payload)
+			video = pid
+			return false, err
+		case int(pkt.pid) == video:
+			header, _ := mpegtsPESHeader(pkt.payload)
+			payload = pkt.payload[len(header):]
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []int
+	for i := 0; i+3 < len(payload) && len(types) < 6; i++ {
+		if payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 1 {
+			types = append(types, int(payload[i+3]&0x1F))
+			i += 3
 		}
 	}
-	for i, bias := range biases {
-		next := sourceKeyframes[indexOfFirstGreater(sourceKeyframes, starts[i])]
-		if starts[i]+bias >= next {
-			t.Fatalf("segment %d seek request %.3f reaches the next keyframe %.3f", i, starts[i]+bias, next)
-		}
-	}
+	return types
 }
 
 func indexOfFirstGreater(values []float64, pivot float64) int {
@@ -614,4 +816,84 @@ func indexOfFirstGreater(values []float64, pivot float64) int {
 		}
 	}
 	return len(values) - 1
+}
+
+// A remount, SMB or FUSE can renumber an unchanged file, and chown or a backup
+// touches only its ctime. A seek must survive all of them, and must still
+// refuse other bytes under the same size and modification time.
+func TestPlannedRestartFollowsTheSourceBytes(t *testing.T) {
+	stamp := time.Unix(1770000000, 0)
+	path := filepath.Join(t.TempDir(), "movie.mkv")
+	replace := func(data string) {
+		t.Helper()
+		next := path + ".next"
+		if err := os.WriteFile(next, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(next, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("original")
+	if copyTestVersion(t, path).Revision == "" {
+		t.Skip("this filesystem has no file revision")
+	}
+	stubKeyframeIndex(t, keyframes.Index{Keyframes: []float64{0, 2, 4, 6}}, nil)
+	loadKeyframeIndex = func(_ context.Context, path string) (keyframes.Index, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return keyframes.Index{}, err
+		}
+		return keyframes.Index{Keyframes: []float64{0, 2, 4, 6}, VideoEnd: 8, File: copyTestVersion(t, path), Sample: data}, nil
+	}
+	opts := plannedOpts()
+	opts.InputPath = path
+	plan := planOrNil(t, opts)
+	if plan == nil {
+		t.Fatal("no plan")
+	}
+	before := copyTestVersion(t, path).Revision
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if copyTestVersion(t, path).Revision == before {
+		t.Log("the filesystem did not advance ctime")
+	}
+	if err := plan.checkSource(t.Context(), path); err != nil {
+		t.Errorf("ctime alone ended the session: %v", err)
+	}
+	replace("original")
+	if err := plan.checkSource(t.Context(), path); err != nil {
+		t.Errorf("a new inode ended the session: %v", err)
+	}
+	// A mount that reports a wrong ctime for a moment changes it back while
+	// the restart is still probing the file.
+	probeInputStart = func(context.Context, TranscodeOpts) (float64, error) {
+		probeInputStart = func(context.Context, TranscodeOpts) (float64, error) { return 0, nil }
+		replace("original")
+		return 0, nil
+	}
+	replace("original")
+	if err := plan.checkSource(t.Context(), path); err != nil {
+		t.Errorf("a change during the recheck ended the session: %v", err)
+	}
+	// FFmpeg may have opened the other file, so the original coming back
+	// before another read must not hide it.
+	readIndex := loadKeyframeIndex
+	loadKeyframeIndex = func(context.Context, string) (keyframes.Index, error) {
+		loadKeyframeIndex = readIndex
+		replace("original")
+		return keyframes.Index{}, keyframes.ErrNoIndex
+	}
+	replace("no index")
+	if err := plan.checkSource(t.Context(), path); !errors.Is(err, ErrKeyframePlanChanged) {
+		t.Errorf("accepted a file without an index: %v", err)
+	}
+	replace("replaced")
+	if err := plan.checkSource(t.Context(), path); !errors.Is(err, ErrKeyframePlanChanged) {
+		t.Errorf("accepted other bytes: %v", err)
+	}
 }

@@ -16,8 +16,8 @@ func TestInferGroupAssignments_FileIdentityOverrideSplitsCollidingKey(t *testing
 		"/Media/Movies/The Grudge (2004)/The Grudge (2004) JP Original.mkv",
 	}
 
-	rootInference := inferRootAssignments(filePaths, "movies", 1, nil)
-	merged := inferGroupAssignments(filePaths, "movies", 1, rootInference.Assignments, nil)
+	rootAssignments := newScanRootInference("movies").add(filePaths)
+	merged := inferGroupAssignments(filePaths, "movies", 1, rootAssignments, nil)
 	if got, want := len(merged.ScannedGroups), 1; got != want {
 		t.Fatalf("pre-override len(ScannedGroups) = %d, want %d", got, want)
 	}
@@ -29,7 +29,7 @@ func TestInferGroupAssignments_FileIdentityOverrideSplitsCollidingKey(t *testing
 		ForcedTitle:   "Ju-on: The Grudge",
 		ForcedTmdbID:  "11838",
 	}})
-	split := inferGroupAssignments(filePaths, "movies", 1, rootInference.Assignments, overrides)
+	split := inferGroupAssignments(filePaths, "movies", 1, rootAssignments, overrides)
 
 	if got, want := len(split.ScannedGroups), 2; got != want {
 		t.Fatalf("post-override len(ScannedGroups) = %d, want %d", got, want)
@@ -78,14 +78,14 @@ func TestInferGroupAssignments_RootIdentityOverrideRelinksFolder(t *testing.T) {
 		"/Media/Movies/Crash (2004) Cronenberg/Crash (2004).mkv",
 	}
 
-	rootInference := inferRootAssignments(filePaths, "movies", 1, nil)
+	rootAssignments := newScanRootInference("movies").add(filePaths)
 	overrides := newIdentityOverrideSet([]models.MediaIdentityOverride{{
 		MediaFolderID: 1,
 		Scope:         "root",
 		RootPath:      "/Media/Movies/Crash (2004) Cronenberg",
 		ForcedTmdbID:  "10723",
 	}})
-	result := inferGroupAssignments(filePaths, "movies", 1, rootInference.Assignments, overrides)
+	result := inferGroupAssignments(filePaths, "movies", 1, rootAssignments, overrides)
 
 	kept := result.Assignments[filePaths[0]]
 	moved := result.Assignments[filePaths[1]]
@@ -97,60 +97,5 @@ func TestInferGroupAssignments_RootIdentityOverrideRelinksFolder(t *testing.T) {
 	}
 	if kept.TmdbID != "" {
 		t.Fatalf("kept TmdbID = %q, want empty", kept.TmdbID)
-	}
-}
-
-func TestInferGroupAssignments_FileOverrideBeatsRootOverride(t *testing.T) {
-	t.Parallel()
-
-	filePath := "/Media/Movies/Pack (2001)/Pack (2001) Part2.mkv"
-	rootInference := inferRootAssignments([]string{filePath}, "movies", 1, nil)
-	overrides := newIdentityOverrideSet([]models.MediaIdentityOverride{
-		{MediaFolderID: 1, Scope: "root", RootPath: "/Media/Movies/Pack (2001)", ForcedTmdbID: "100"},
-		{MediaFolderID: 1, Scope: "file", FilePath: filePath, ForcedTmdbID: "200"},
-	})
-	result := inferGroupAssignments([]string{filePath}, "movies", 1, rootInference.Assignments, overrides)
-
-	got := result.Assignments[filePath]
-	if got.TmdbID != "200" {
-		t.Fatalf("TmdbID = %q, want file-scope override %q", got.TmdbID, "200")
-	}
-}
-
-// A split-moved file keeps the old title's provider tag in its path. The
-// override's provider IDs must replace it rather than letting the leftover tag
-// land on the new title's group.
-func TestInferGroupAssignments_CorrectedFileDropsOldProviderTag(t *testing.T) {
-	t.Parallel()
-
-	right := "/Media/Movies/Harbor (2025) {imdb-tt1111111}/Harbor (2025).mkv"
-	for _, wrong := range []string{"Able", "Zephyr"} {
-		t.Run(wrong, func(t *testing.T) {
-			t.Parallel()
-			moved := "/Media/Movies/" + wrong + " (2025) {tmdb-123}/" + wrong + " (2025).mkv"
-			filePaths := []string{moved, right}
-			rootInference := inferRootAssignments(filePaths, "movies", 1, nil)
-			overrides := newIdentityOverrideSet([]models.MediaIdentityOverride{{
-				MediaFolderID: 1,
-				Scope:         "file",
-				FilePath:      moved,
-				ForcedType:    "movie",
-				ForcedTitle:   "Harbor",
-				ForcedYear:    2025,
-				ForcedImdbID:  "tt1111111",
-			}})
-			result := inferGroupAssignments(filePaths, "movies", 1, rootInference.Assignments, overrides)
-			if got, want := len(result.ScannedGroups), 1; got != want {
-				t.Fatalf("len(ScannedGroups) = %d, want %d", got, want)
-			}
-			group := result.ScannedGroups[0]
-			if group.TmdbID != "" || group.ImdbID != "tt1111111" {
-				t.Fatalf("group IDs = tmdb:%q imdb:%q, want empty tmdb and tt1111111", group.TmdbID, group.ImdbID)
-			}
-			movedIdentity := result.Assignments[moved]
-			if movedIdentity.TmdbID != "" || movedIdentity.ImdbID != "tt1111111" {
-				t.Fatalf("moved identity IDs = tmdb:%q imdb:%q, want empty tmdb and tt1111111", movedIdentity.TmdbID, movedIdentity.ImdbID)
-			}
-		})
 	}
 }

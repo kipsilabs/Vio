@@ -58,6 +58,7 @@ function RecommendationItemCard({
       <div className="group/media relative">
         <ViewTransitionLink
           to={`/item/${encodeURIComponent(itemId)}`}
+          itemType={item.type}
           aria-label={item.title}
           className="group block"
         >
@@ -84,15 +85,14 @@ function RecommendationItemCard({
           />
         ) : null}
       </div>
-      {showCaption ? (
-        <ViewTransitionLink
-          to={`/item/${encodeURIComponent(itemId)}`}
-          dir="auto"
-          className="bidi-text mt-1.5 block truncate text-sm font-medium hover:underline"
-        >
-          {item.title}
-        </ViewTransitionLink>
-      ) : null}
+      <ViewTransitionLink
+        to={`/item/${encodeURIComponent(itemId)}`}
+        itemType={item.type}
+        dir="auto"
+        className="bidi-text mt-1.5 block truncate text-sm font-medium hover:underline"
+      >
+        {item.title}
+      </ViewTransitionLink>
     </div>
   );
 }

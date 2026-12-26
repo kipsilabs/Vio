@@ -416,10 +416,6 @@ func TestNormalizeAndValidateVideoDecode(t *testing.T) {
 			},
 		},
 		{
-			name: "legacy flat payload",
-			caps: playback.ClientCapabilities{CodecsVideo: []string{"h264"}},
-		},
-		{
 			name: "platform attested entries",
 			caps: playback.ClientCapabilities{
 				VideoEvidence: playback.EvidencePlatformAttestedV3,
@@ -434,16 +430,6 @@ func TestNormalizeAndValidateVideoDecode(t *testing.T) {
 			caps: playback.ClientCapabilities{
 				VideoEvidence: playback.EvidenceDeclaredV3,
 				CodecsVideo:   []string{"av1"},
-				VideoDecode: []playback.VideoDecodeCapabilityV3{{
-					Codec: "av1", Hardware: true,
-				}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "entries without evidence",
-			caps: playback.ClientCapabilities{
-				CodecsVideo: []string{"av1"},
 				VideoDecode: []playback.VideoDecodeCapabilityV3{{
 					Codec: "av1", Hardware: true,
 				}},
@@ -471,17 +457,6 @@ func TestNormalizeAndValidateVideoDecode(t *testing.T) {
 				CodecsVideo:   []string{"h264"},
 				CodecsAudio:   []string{"aac"},
 				Containers:    []string{"mp4"},
-			},
-			wantErr: true,
-		},
-		{
-			name: "unknown evidence tier with entries",
-			caps: playback.ClientCapabilities{
-				VideoEvidence: playback.CapabilityEvidenceV3("platform-attested"),
-				CodecsVideo:   []string{"av1"},
-				VideoDecode: []playback.VideoDecodeCapabilityV3{{
-					Codec: "av1", MaxWidth: 1920, MaxHeight: 1080, Hardware: true,
-				}},
 			},
 			wantErr: true,
 		},

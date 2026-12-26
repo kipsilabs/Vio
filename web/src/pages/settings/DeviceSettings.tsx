@@ -45,6 +45,7 @@ import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { deviceSettingKeysForRevision } from "@/lib/settingsDisplay";
+import { useLiveBufferDefault, useLiveTVAvailable } from "@/hooks/queries/tv";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { parseSubtitleAppearance, type SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { cn } from "@/lib/utils";
@@ -287,12 +288,17 @@ function DeviceDetail({
   const targetProfileId = forSomeoneElse ? device.profile_id : undefined;
 
   const capabilities = useSettingsCapabilities();
+  const hasLiveChannels = useLiveBufferDefault() !== undefined;
+  const { available: hasLiveTV } = useLiveTVAvailable();
   const supportedKeys = useMemo(
     () =>
-      deviceSettingKeysForRevision(capabilities.data?.manifest_revision).filter((key) =>
-        settingsCapabilitiesSupportKey(capabilities.data, key),
+      deviceSettingKeysForRevision(capabilities.data?.manifest_revision).filter(
+        (key) =>
+          settingsCapabilitiesSupportKey(capabilities.data, key) &&
+          (hasLiveChannels || key !== SETTING_KEYS.TV_LIVE_BUFFER_SECONDS) &&
+          (hasLiveTV || key !== SETTING_KEYS.TV_ON_SCREEN_LOGOS),
       ),
-    [capabilities.data],
+    [capabilities.data, hasLiveChannels, hasLiveTV],
   );
   const canUseDeviceSettings = supportedKeys.length > 0;
 
@@ -454,7 +460,7 @@ function DeviceDetail({
           {changedCount > 0 ? (
             <Button
               variant="outline"
-              className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:w-auto sm:px-3 sm:text-sm"
+              className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:w-auto sm:px-3 sm:text-sm"
               disabled={clearDevice.isPending || nextUp.saving}
               onClick={() => {
                 if (

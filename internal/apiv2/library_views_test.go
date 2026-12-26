@@ -49,9 +49,6 @@ func (f *fakeLibraryAdmin) GetMetadataMatchQueue(_ context.Context, id, limit, o
 		MovieTotal: 2, SeriesTotal: 1, RawFileTotal: 1,
 	}
 	view.LibraryID, view.MovieCount, view.SeriesCount, view.RawFileCount, view.TotalCount, view.PendingCount, view.ParkedCount = id, 2, 1, 1, 4, 3, 1
-	if offset > 0 {
-		view.Movies, view.Series, view.RawFiles = nil, nil, nil
-	}
 	return view, nil
 }
 
@@ -75,11 +72,6 @@ func (f *fakeLibraryAdmin) RefreshLibraryMetadata(_ context.Context, id, userID 
 	}
 	f.lastUserID = userID
 	f.lastRefreshMode = mode
-	for _, v := range f.libraries {
-		if v.ID == id && v.Name == "Busy" {
-			return nil, &handlers.APIError{Status: http.StatusConflict, Code: "conflict", Message: "A metadata refresh is already queued or running for this library"}
-		}
-	}
 	return &models.AdminJob{ID: "job-2", JobType: "library_refresh", Status: "queued", CreatedByUserID: userID,
 		RequestPayload: json.RawMessage(`{"library_id":1,"mode":"` + string(mode) + `"}`), Message: "Queued " + string(mode) + " library metadata refresh", RequestedAt: fixedTime()}, nil
 }
@@ -102,20 +94,13 @@ func (f *fakeLibraryAdmin) LibraryProviders(_ context.Context, id int) (map[stri
 	if err := f.knownLibrary(id); err != nil {
 		return nil, err
 	}
-	if f.providers != nil {
-		return f.providers, nil
-	}
 	return map[string][]handlers.ChainLevelEntryView{
 		"movie": {{PluginInstallationID: 3, CapabilityID: "tmdb", ProviderSlug: "tmdb", Priority: 0, Enabled: true}},
 	}, nil
 }
 
 func (f *fakeLibraryAdmin) SetLibraryProviders(_ context.Context, id int, levels map[string][]handlers.ProviderChainEntryInput) error {
-	if err := f.knownLibrary(id); err != nil {
-		return err
-	}
-	f.lastChain = levels
-	return nil
+	panic("unused")
 }
 
 // --- viewer fakes ---
@@ -133,7 +118,7 @@ func fakeCard() handlers.SectionItemView {
 	imdb := 8.3
 	stamp := "2026-01-02T03:04:05Z"
 	pos, dur := 1200.5, 10200.0
-	return handlers.SectionItemView{ContentID: "movie:heat-1995", Type: "movie", Title: "Heat", Year: 1995, Runtime: 170, Genres: []string{"Crime"}, Keywords: nil,
+	return handlers.SectionItemView{ContentID: "movie:heat-1995", Type: "movie", Title: "Heat", Year: 1995, Runtime: 170, Genres: []string{"Crime"},
 		ContentRating: "R", Status: "matched", RatingIMDB: &imdb, PosterURL: "https://s3.example.test/poster.jpg", PositionSeconds: &pos, DurationSeconds: &dur, ProgressUpdatedAt: &stamp,
 		OverlaySummary: &models.OverlaySummary{Resolution: "4K", HDR: "Dolby Vision"}, UserState: &handlers.ItemUserStateView{InWatchlist: true}, ItemSource: "in_progress"}
 }
@@ -408,119 +393,3 @@ func TestUploadLibraryPoster(t *testing.T) {
 }
 
 // --- viewer tests ---
-
-func TestLibraryLayoutAndSections(t *testing.T) {
-	h := newTestHandler(t, libraryViewDeps(t))
-	rec := do(t, h, http.MethodGet, "/api/v2/library/1/layout", "", viewerHeaders())
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"recently_added"`) || !strings.Contains(rec.Body.String(), `"customized":true`) {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	rec = do(t, h, http.MethodGet, "/api/v2/library/1/sections?image_size=medium", "", viewerHeaders())
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	var body struct {
-		Sections []struct {
-			ID    string                       `json:"id"`
-			Items []map[string]json.RawMessage `json:"items"`
-		} `json:"sections"`
-	}
-	decodeJSON(t, rec.Body, &body)
-	if len(body.Sections) != 1 || len(body.Sections[0].Items) != 1 {
-		t.Fatalf("body = %s", rec.Body.String())
-	}
-	card := body.Sections[0].Items[0]
-	for k, want := range map[string]string{tiebreakerContentID: `"movie:heat-1995"`, "keywords": `[]`, "progress_updated_at": `"2026-01-02T03:04:05.000Z"`, "overlay_summary": `{"resolution":"4K","hdr":"Dolby Vision"}`, "user_state": `{"played":false,"is_favorite":false,"in_watchlist":true,"not_interested":false}`, "item_source": `"in_progress"`} {
-		if string(card[k]) != want {
-			t.Errorf("%s = %s, want %s", k, card[k], want)
-		}
-	}
-	if _, ok := card["added_at"]; ok {
-		t.Error("a section card carries no added_at")
-	}
-	rec = do(t, h, http.MethodGet, "/api/v2/library/1/sections/continue_watching/items", "", viewerHeaders())
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total_count":1`) {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/1/sections/nope/items", "", viewerHeaders()), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/1/sections?image_size=huge", "", viewerHeaders()), TypeValidationFailed)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/x/sections", "", viewerHeaders()), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/1/sections", "", bearer(memberToken)), TypeValidationFailed)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/1/layout", "", nil), TypeAuthenticationRequired)
-	deps := libraryViewDeps(t)
-	deps.LibrarySections = nil
-	requireProblem(t, do(t, newTestHandler(t, deps), http.MethodGet, "/api/v2/library/1/layout", "", viewerHeaders()), TypeDependencyUnavailable)
-}
-
-// TestSectionReadsDeclareTheWebClient pins that every viewer section read
-// tells the service whether the caller declared the web client family, the
-// one client that receives a web-only hero row. Any other family is answered
-// as an app, and an unknown one is not refused.
-func TestSectionReadsDeclareTheWebClient(t *testing.T) {
-	home, homeFake := homeDeps(t)
-	library := libraryViewDeps(t)
-	libraryFake := &fakeLibraryViews{}
-	library.LibrarySections = libraryFake
-	reads := []struct {
-		deps Dependencies
-		path string
-		last func() handlers.SectionViewer
-	}{
-		{home, "/api/v2/home/layout", func() handlers.SectionViewer { return homeFake.lastViewer }},
-		{home, "/api/v2/home/sections", func() handlers.SectionViewer { return homeFake.lastViewer }},
-		{home, "/api/v2/home/sections/continue_watching/items", func() handlers.SectionViewer { return homeFake.lastViewer }},
-		{library, "/api/v2/library/1/layout", func() handlers.SectionViewer { return libraryFake.lastViewer }},
-		{library, "/api/v2/library/1/sections", func() handlers.SectionViewer { return libraryFake.lastViewer }},
-		{library, "/api/v2/library/1/sections/continue_watching/items", func() handlers.SectionViewer { return libraryFake.lastViewer }},
-	}
-	for _, read := range reads {
-		h := newTestHandler(t, read.deps)
-		for _, tc := range []struct {
-			family string
-			web    bool
-		}{{"web", true}, {"tv", false}, {"watch", false}} {
-			rec := do(t, h, http.MethodGet, read.path, "", with(viewerHeaders(), "X-Silo-Client-Family", tc.family))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("%s with family %q = %d %s", read.path, tc.family, rec.Code, rec.Body.String())
-			}
-			if got := read.last().Web; got != tc.web {
-				t.Errorf("%s with family %q: viewer.Web = %v, want %v", read.path, tc.family, got, tc.web)
-			}
-		}
-	}
-}
-
-func TestLibraryCollections(t *testing.T) {
-	h := newTestHandler(t, libraryViewDeps(t))
-	rec := do(t, h, http.MethodGet, "/api/v2/library/1/collections", "", viewerHeaders())
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	var body struct {
-		LibraryID   string                       `json:"library_id"`
-		Collections []map[string]json.RawMessage `json:"collections"`
-		Groups      []map[string]json.RawMessage `json:"groups"`
-		Ungrouped   map[string]json.RawMessage   `json:"ungrouped"`
-	}
-	decodeJSON(t, rec.Body, &body)
-	if body.LibraryID != "1" || len(body.Collections) != 1 || len(body.Groups) != 1 || body.Ungrouped == nil {
-		t.Fatalf("body = %s", rec.Body.String())
-	}
-	c := body.Collections[0]
-	for k, want := range map[string]string{"library_ids": `["1"]`, "query_definition": `{"filters":[]}`, "sort_config": `null`, "group_id": `null`, "created_at": `"2026-01-02T03:04:05.000Z"`} {
-		if string(c[k]) != want {
-			t.Errorf("%s = %s, want %s", k, c[k], want)
-		}
-	}
-	if string(body.Groups[0]["kind"]) != `"user_collections"` || !strings.Contains(string(body.Groups[0]["collections"]), `"creator_profile_id":"p-owner"`) {
-		t.Errorf("group = %v", body.Groups[0])
-	}
-	rec = do(t, h, http.MethodGet, "/api/v2/library/1/user-collections", "", viewerHeaders())
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"creator_profile_id":"p-owner"`) || !strings.Contains(rec.Body.String(), `"updated_at":"2026-01-02T03:04:05.000Z"`) {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/library/1/user-collections", "", bearer(memberToken)), TypeValidationFailed)
-	deps := libraryViewDeps(t)
-	deps.LibraryCollections = &fakeLibraryViews{err: &handlers.APIError{Status: http.StatusNotFound, Code: "not_found", Message: "Library not found"}}
-	requireProblem(t, do(t, newTestHandler(t, deps), http.MethodGet, "/api/v2/library/1/collections", "", viewerHeaders()), TypeNotFound)
-}

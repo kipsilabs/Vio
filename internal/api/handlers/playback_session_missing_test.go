@@ -3,94 +3,11 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 
 	"github.com/go-chi/chi/v5"
-
-	"github.com/Silo-Server/silo-server/internal/playback"
 )
-
-func TestPlaybackSessionMissingResponsesUseStableErrorCode(t *testing.T) {
-	const missingSessionID = "missing-session"
-
-	sessionMgr := playback.NewSessionManager(0, 0)
-	playbackHandler := NewPlaybackHandler(sessionMgr)
-	playbackHandler.RealtimeHub = playback.NewRealtimeHub()
-	streamHandler := NewStreamHandler(sessionMgr, testPlaybackFileResolver{})
-
-	tests := []struct {
-		name       string
-		request    func() *http.Request
-		handle     func(http.ResponseWriter, *http.Request)
-		wantStatus int // defaults to 404 with the stable error code
-	}{
-		{
-			name: "stream",
-			request: func() *http.Request {
-				return playbackTestRequest(
-					http.MethodGet,
-					"/api/v1/stream/"+missingSessionID,
-					nil,
-					map[string]string{"session_id": missingSessionID},
-				)
-			},
-			handle: streamHandler.HandleStream,
-		},
-		{
-			name: "subtitle",
-			request: func() *http.Request {
-				return playbackTestRequest(
-					http.MethodGet,
-					"/api/v1/stream/"+missingSessionID+"/subtitles/0.vtt",
-					nil,
-					map[string]string{"session_id": missingSessionID, "track": "0.vtt"},
-				)
-			},
-			handle: streamHandler.HandleSubtitle,
-		},
-		{
-			name: "transcode manifest",
-			request: func() *http.Request {
-				return playbackTestRequest(
-					http.MethodGet,
-					"/api/v1/playback/transcode/"+missingSessionID+"/master.m3u8",
-					nil,
-					map[string]string{"session_id": missingSessionID},
-				)
-			},
-			handle: playbackHandler.HandleGetTranscodeManifest,
-		},
-		{
-			name: "transcode segment",
-			request: func() *http.Request {
-				return playbackTestRequest(
-					http.MethodGet,
-					"/api/v1/playback/transcode/"+missingSessionID+"/segment/000.ts",
-					nil,
-					map[string]string{"session_id": missingSessionID, "name": "000.ts"},
-				)
-			},
-			handle: playbackHandler.HandleGetTranscodeSegment,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			tt.handle(rr, tt.request())
-			if tt.wantStatus != 0 && tt.wantStatus != http.StatusNotFound {
-				if rr.Code != tt.wantStatus {
-					t.Fatalf("status = %d, want %d; body = %s", rr.Code, tt.wantStatus, rr.Body.String())
-				}
-				return
-			}
-			assertPlaybackSessionMissingResponse(t, rr)
-		})
-	}
-}
 
 func playbackTestRequest(method, target string, body []byte, params map[string]string) *http.Request {
 	var reader *bytes.Reader
@@ -109,21 +26,4 @@ func playbackTestRequest(method, target string, body []byte, params map[string]s
 		routeCtx.URLParams.Add(key, value)
 	}
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx))
-}
-
-func assertPlaybackSessionMissingResponse(t *testing.T, rr *httptest.ResponseRecorder) {
-	t.Helper()
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	var resp errorResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode error response: %v; body = %s", err, rr.Body.String())
-	}
-	if resp.Error != playbackSessionNotFoundErrorCode {
-		t.Fatalf("error = %q, want %q; body = %s", resp.Error, playbackSessionNotFoundErrorCode, rr.Body.String())
-	}
-	if resp.Message != "Playback session not found" {
-		t.Fatalf("message = %q", resp.Message)
-	}
 }

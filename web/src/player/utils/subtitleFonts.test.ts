@@ -14,63 +14,45 @@ describe("fontBundleCacheKey", () => {
     expect(fontBundleCacheKey(english)).toBe("file:7");
     expect(fontBundleCacheKey(french)).toBe("file:7");
   });
-
-  it("falls back to the normalized URL when the file id is absent", () => {
-    const url = "/api/v1/stream/x/subtitles/8/fonts?embedded_stream_index=2&token=abc";
-    const twin = "/api/v1/stream/x/subtitles/8/fonts?embedded_stream_index=3&token=abc";
-    expect(fontBundleCacheKey(url)).toBe(fontBundleCacheKey(twin));
-    expect(fontBundleCacheKey(url)).toBe("/api/v1/stream/x/subtitles/8/fonts?token=abc");
-  });
-
-  it("keeps a parameterless URL unchanged", () => {
-    expect(fontBundleCacheKey("/api/v1/stream/x/subtitles/8/fonts")).toBe(
-      "/api/v1/stream/x/subtitles/8/fonts",
-    );
-  });
 });
 
-describe("loadSubtitleFontBundle cache sharing", () => {
-  it("shares one cache entry across URLs differing only in embedded_stream_index", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify([{ name: "F.ttf", data: btoa("font-bytes") }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    try {
-      const urlA = "/fonts?embedded_stream_index=2&file_id=7&token=t";
-      const urlB = "/fonts?embedded_stream_index=3&file_id=7&token=t";
-      const [fontsA, fontsB] = await Promise.all([
-        loadSubtitleFontBundle(urlA),
-        loadSubtitleFontBundle(urlB),
-      ]);
-      expect(fontsA).toEqual(fontsB);
-      expect(fontsA).toEqual([expect.any(Uint8Array)]);
-      // The second URL hit the shared (normalized-key) cache entry: exactly one
-      // network fetch happened.
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      fetchMock.mockRestore();
-    }
+describe("loadSubtitleFallbackFontData", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
-  it("treats a non-409 HTTP error as definitive and does not refetch it", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(null, { status: 500 }));
-    try {
-      const result = await loadSubtitleFontBundleResult("/fonts/definitive-500");
-      // A 5xx names this URL as broken, not a budget miss: it must not be
-      // reported pending, or the bounded refresh re-requests the same failure.
-      expect(result).toEqual({ fonts: [], pending: false });
+  async function sliceOf(language: string, content: string) {
+    const font = fallbackFontForSubtitle(language, content)!;
+    const [slice] = (await fallbackFontUrlsForSubtitle(font, content)).slice(font.urls.length);
+    return { font, slice };
+  }
 
-      const again = await loadSubtitleFontBundleResult("/fonts/definitive-500");
-      expect(again).toEqual({ fonts: [], pending: false });
-      // The definitive empty result is cached, so a second read is not a
-      // second request against a URL the server just failed.
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      fetchMock.mockRestore();
-    }
+  it("stops waiting for a slice that never answers", async () => {
+    const content = ass(["♪ 你好"]);
+    const { font, slice } = await sliceOf("zh-Hant", content);
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url === slice
+          ? new Promise<Response>(() => {})
+          : Promise.resolve(new Response(new Uint8Array([4, 5, 6]))),
+      ),
+    );
+
+    const data = loadSubtitleFallbackFontData(font, content);
+    await vi.advanceTimersByTimeAsync(OPTIONAL_SLICE_WAIT_MS);
+    await expect(data).resolves.toEqual([new Uint8Array([4, 5, 6])]);
+
+    // The next load asks for the slice again instead of waiting on the stalled request.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => new Response(new Uint8Array(url === slice ? [7] : [4, 5, 6]))),
+    );
+    await expect(loadSubtitleFallbackFontData(font, content)).resolves.toEqual([
+      new Uint8Array([4, 5, 6]),
+      new Uint8Array([7]),
+    ]);
   });
 });

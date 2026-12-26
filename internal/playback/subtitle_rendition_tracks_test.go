@@ -1,7 +1,6 @@
 package playback
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -110,19 +107,6 @@ func TestSubtitleRenditionNames(t *testing.T) {
 }
 
 func TestOnDemandSubtitleRenditionPlaylists(t *testing.T) {
-	t.Run("long names from existing recipes", func(t *testing.T) {
-		opts := subtitleRenditionTestOpts(t.TempDir())
-		opts.SubtitleRenditionTracks = onDemandTestTracks()[:2]
-		name := strings.Repeat("x", 512)
-		opts.SubtitleRenditionTracks[0].Name = name
-		opts.SubtitleRenditionTracks[1].Name = name + " (2)"
-		master := string(subtitleRenditionMultivariantPlaylist(opts, ""))
-		for _, track := range opts.SubtitleRenditionTracks {
-			if !strings.Contains(master, `NAME="`+track.Name+`"`) {
-				t.Fatal("playlist changed a name carried by an existing recipe")
-			}
-		}
-	})
 	for _, copyRemux := range []bool{false, true} {
 		t.Run(fmt.Sprintf("copy=%v", copyRemux), func(t *testing.T) {
 			dir := t.TempDir()
@@ -332,7 +316,7 @@ type onDemandRealCue struct {
 // pipeline rendition, which demuxes from the seek point, drops a cue that is
 // already showing.
 var onDemandRealCues = [2][]onDemandRealCue{
-	{{1, 2.5, "Early A"}, {5, 7.2, "Boundary A"}, {21, 25, "Across A"}, {28, 29.5, "Late A"}},
+	{{1, 2.5, `{\an8}Early A`}, {5, 7.2, "Boundary A"}, {21, 25, "Across A"}, {28, 29.5, "Late A"}},
 	{{3, 4, "Uno B"}, {9.5, 12.5, "Dos B"}, {23, 23.8, "Tres B"}, {26, 29.9, "Final B"}},
 }
 
@@ -555,120 +539,6 @@ func TestOnDemandSubtitleSegmentsDoNotWaitForTheStream(t *testing.T) {
 	}
 }
 
-// A segment far ahead of the running generation is cut where the seek
-// restart its video request starts would cut it, on the grid, not from the
-// running generation's first frame: a cue still on screen at the grid
-// boundary is in it. A segment the running generation will reach keeps that
-// generation's window, as the pipeline rendition cuts it.
-func TestOnDemandSegmentsAheadOfTheGenerationStartOnTheGrid(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	base, _ := onDemandRealSources(ctx, t, ffmpeg)
-	numbers := subtitleTrackNumbers(t, base)
-	dir := t.TempDir()
-	opts := TranscodeOpts{
-		InputPath: base, OutputDir: dir, FFmpegPath: ffmpeg, SourceVideoCodec: "h264", TargetCodecVideo: transcodeCodecH264, TargetCodecAudio: "aac",
-		SegmentDuration: 2, TotalDuration: 30, SubtitleTrackIndex: 0, SubtitleCodec: "subrip", SubtitleRendition: true,
-		SubtitleRenditionTracks: []SubtitleRenditionTrack{{TrackNumber: numbers[0], Name: "A", Default: true}},
-	}
-	for _, tc := range []struct {
-		name   string
-		origin float64
-	}{
-		{"delay below one segment", 1.5},
-		{"delay above one segment", 3},
-		{"delay of several segments", 7},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The running generation from segment 0 has written segments 0 and 1, and
-			// its first frame trails the grid by the observed origin.
-			playlist := "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2.000000,\nseg_00000.ts\n#EXTINF:2.000000,\nseg_00001.ts\n"
-			if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(playlist), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			session := &TranscodeSession{outputDir: dir, opts: opts, running: true, subtitleSpans: []subtitleCueSpan{
-				{file: subtitleCueFileName(0), start: 0, end: -1, origin: tc.origin, originKnown: true},
-			}}
-			for _, tc := range []struct {
-				segment int
-				cue     string
-				want    bool
-			}{
-				// "Across A" (21-25 s) is on screen at the grid start, 24 s,
-				// before the running generation places this segment.
-				{segment: 12, cue: "Across A", want: true},
-				// Segment 3 is within the running generation's reach, which places it
-				// after 7.2 s: "Boundary A" ends before it.
-				{segment: 3, cue: "Boundary A", want: false},
-			} {
-				segment, err := session.subtitleTrackSegmentVTT(ctx, numbers[0], tc.segment)
-				if err != nil || strings.Contains(string(segment), tc.cue) != tc.want {
-					t.Fatalf("segment %d has %q: %v, want %v (%v):\n%s", tc.segment, tc.cue, !tc.want, tc.want, err, segment)
-				}
-			}
-		})
-	}
-}
-
-// TestCueIndexedSubtitleTracksFallsBackWithoutCues reads a Matroska file
-// written to a pipe, which has no Cues, and the same streams written to a
-// file, which does.
-func TestCueIndexedSubtitleTracksFallsBackWithoutCues(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	base, _ := onDemandRealSources(ctx, t, ffmpeg)
-	numbers := subtitleTrackNumbers(t, base)
-	readable, err := CueIndexedSubtitleTracks(ctx, base)
-	info, statErr := os.Stat(base)
-	if err != nil || statErr != nil || !readable.Tracks[numbers[0]] || !readable.Tracks[numbers[1]] ||
-		readable.Source != (SubtitleRenditionSource{Size: info.Size(), ModTimeUnixNano: info.ModTime().UnixNano()}) {
-		t.Fatalf("cued file: %+v, %v", readable, err)
-	}
-
-	piped := filepath.Join(t.TempDir(), "piped.mkv")
-	out, err := os.Create(piped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", base, "-map", "0", "-c", "copy", "-f", "matroska", "pipe:1")
-	var stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = out, &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("ffmpeg: %v\n%s", err, stderr.String())
-	}
-	_ = out.Close()
-	readable, err = CueIndexedSubtitleTracks(ctx, piped)
-	if err != nil || len(readable.Tracks) != 0 {
-		t.Fatalf("file without cues: %v, %v", readable, err)
-	}
-
-	// A segment of such a file, were it ever asked for, answers empty
-	// instead of failing the player.
-	opts := TranscodeOpts{InputPath: piped, OutputDir: t.TempDir(), FFmpegPath: ffmpeg, TargetCodecVideo: transcodeCodecH264,
-		SegmentDuration: 2, TotalDuration: 30, SubtitleRendition: true, SubtitleTrackIndex: -1,
-		SubtitleRenditionTracks: []SubtitleRenditionTrack{{TrackNumber: numbers[0], Name: "A"}}}
-	session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts, subtitleSpans: []subtitleCueSpan{
-		{file: subtitleCueFileName(0), start: 0, end: 14, originKnown: true},
-	}}
-	if body, err := session.subtitleTrackSegmentVTT(ctx, numbers[0], 0); err != nil || strings.Contains(string(body), " --> ") || !strings.HasPrefix(string(body), "WEBVTT\n") {
-		t.Fatalf("segment without cues = %q, %v", body, err)
-	}
-}
-
 // testRenditionSource is the source version planner tests' indexes describe.
 var testRenditionSource = SubtitleRenditionSource{Size: 1 << 30, ModTimeUnixNano: 1_800_000_000_000_000_000}
 
@@ -750,207 +620,6 @@ func TestPlanPlaybackV3ListsEveryEmbeddedTextTrackAsARendition(t *testing.T) {
 	}
 }
 
-// Subtitles off keeps the same renditions, none of them the default, on a
-// plan of its own, and a failed on-demand plan falls back to the selected
-// track's pipeline rendition.
-func TestPlanPlaybackV3OnDemandRenditionsWhenOffAndAfterAFailure(t *testing.T) {
-	input := onDemandPlannerInputV3(t)
-	result := PlanPlaybackV3(input)
-	if result.Plan == nil || len(result.SubtitleRenditionTracks) != 3 {
-		t.Fatalf("want on-demand renditions, got %s", ExplainPlannerResultV3(result))
-	}
-	off := onDemandPlannerInputV3(t)
-	off.Request.SubtitleTrackIndex, off.Request.SubtitleTrackID = nil, ""
-	offResult := PlanPlaybackV3(off)
-	if offResult.Plan == nil || !offResult.SubtitleRendition || len(offResult.SubtitleRenditionTracks) != 3 ||
-		slices.ContainsFunc(offResult.SubtitleRenditionTracks, func(track SubtitleRenditionTrack) bool { return track.Default }) ||
-		offResult.Plan.Subtitle.HLSRendition != nil || offResult.Plan.Subtitle.Mode != SubtitleOffV3 {
-		t.Fatalf("subtitles off = %+v %#v", offResult.SubtitleRenditionTracks, offResult.Plan)
-	}
-	if offResult.Plan.PlanID == result.Plan.PlanID {
-		t.Fatal("subtitles off must be a plan of its own")
-	}
-
-	retry := input
-	retry.AttemptedKeys = []string{result.Plan.PlanAttemptKey}
-	fallback := PlanPlaybackV3(retry)
-	if fallback.Plan == nil || !fallback.SubtitleRendition || fallback.SubtitleRenditionTracks != nil ||
-		fallback.Plan.Subtitle.HLSRendition == nil || fallback.Plan.Subtitle.HLSRendition.Name != SubtitleRenditionName {
-		t.Fatalf("on-demand retry = %s", ExplainPlannerResultV3(fallback))
-	}
-}
-
-func TestPlanPlaybackV3KeepsThePipelineRenditionWithoutOnDemandRenditions(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*PlannerInputV3)
-		// sidecar is whether the selection is a sidecar rather than the
-		// pipeline rendition.
-		sidecar bool
-	}{
-		{"client did not negotiate", func(in *PlannerInputV3) {
-			in.Request.ClientFeatures = WithoutFeatureV3(in.Request.ClientFeatures, FeatureHLSSubtitleRenditionsAllV3)
-		}, false},
-		{"base rendition feature missing", func(in *PlannerInputV3) {
-			in.Request.ClientFeatures = WithoutFeatureV3(in.Request.ClientFeatures, FeatureHLSSubtitleRenditionsV3)
-		}, true},
-		{"no capable executor", func(in *PlannerInputV3) {
-			in.OnDemandSubtitleRenditionsExecutable = func() bool { return false }
-		}, false},
-		{"index unreadable", func(in *PlannerInputV3) {
-			in.CueIndexedSubtitleTracks = func() *CueIndexedSubtitles { return nil }
-		}, false},
-		{"selected track without cues", func(in *PlannerInputV3) {
-			in.CueIndexedSubtitleTracks = indexedV3(3, 6)
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := onDemandPlannerInputV3(t)
-			tc.mutate(&input)
-			result := PlanPlaybackV3(input)
-			if result.Plan == nil || result.Plan.Delivery != DeliveryTranscodeHLSV3 {
-				t.Fatalf("want a transcode, got %s", ExplainPlannerResultV3(result))
-			}
-			if result.SubtitleRenditionTracks != nil || slices.ContainsFunc(result.Plan.Subtitle.Inventory, func(item SubtitleInventoryItemV3) bool { return item.HLSRendition != nil }) {
-				t.Fatalf("unexpected on-demand renditions: %+v", result.SubtitleRenditionTracks)
-			}
-			if pipeline := result.Plan.Subtitle.HLSRendition != nil; pipeline == tc.sidecar || result.SubtitleRendition == tc.sidecar {
-				t.Fatalf("pipeline rendition = %#v (rendition %v)", result.Plan.Subtitle.HLSRendition, result.SubtitleRendition)
-			}
-		})
-	}
-}
-
-// A copy remux lists on-demand renditions only for a client that also
-// negotiated remux renditions, and only on an executor that serves them for
-// a remux.
-func TestPlanPlaybackV3ListsRemuxRenditionsOnDemand(t *testing.T) {
-	input := subtitleRenditionRemuxInputV3(t, "subrip")
-	input.EffectiveFile.SubtitleTracks = []models.SubtitleTrack{
-		{Index: 3, ContainerTrackID: "4", Codec: "subrip", Language: "eng"},
-		{Index: 4, ContainerTrackID: "5", Codec: "mov_text", Language: "spa"},
-	}
-	input.Request.ClientFeatures = append(input.Request.ClientFeatures, FeatureHLSSubtitleRenditionsAllV3)
-	input.OnDemandSubtitleRenditionsExecutable = func() bool { return true }
-	input.RemuxOnDemandSubtitleRenditionsExecutable = func() bool { return true }
-	input.CueIndexedSubtitleTracks = indexedV3(4, 5)
-	result := PlanPlaybackV3(input)
-	if result.Plan == nil || result.Plan.Delivery != DeliveryRemuxHLSV3 || len(result.SubtitleRenditionTracks) != 2 ||
-		result.Plan.Subtitle.HLSRendition == nil || result.Plan.Subtitle.HLSRendition.Index != 1 {
-		t.Fatalf("remux = %s, tracks %+v", ExplainPlannerResultV3(result), result.SubtitleRenditionTracks)
-	}
-	if got := HLSSubtitleRenditionTransportFeaturesV3(result); !slices.Equal(got, []string{TransportFeatureHLSRemuxSubtitleRenditionV1, TransportFeatureHLSOnDemandSubtitleRenditionsV1}) {
-		t.Fatalf("transport features = %v", got)
-	}
-
-	for _, mutate := range []func(*PlannerInputV3){
-		func(in *PlannerInputV3) { in.RemuxOnDemandSubtitleRenditionsExecutable = func() bool { return false } },
-		func(in *PlannerInputV3) {
-			in.Request.ClientFeatures = WithoutFeatureV3(in.Request.ClientFeatures, FeatureHLSRemuxSubtitleRenditionsV3)
-		},
-	} {
-		other := subtitleRenditionRemuxInputV3(t, "subrip")
-		other.EffectiveFile.SubtitleTracks = input.EffectiveFile.SubtitleTracks
-		other.Request.ClientFeatures = append(other.Request.ClientFeatures, FeatureHLSSubtitleRenditionsAllV3)
-		other.OnDemandSubtitleRenditionsExecutable = input.OnDemandSubtitleRenditionsExecutable
-		other.RemuxOnDemandSubtitleRenditionsExecutable = input.RemuxOnDemandSubtitleRenditionsExecutable
-		other.CueIndexedSubtitleTracks = input.CueIndexedSubtitleTracks
-		mutate(&other)
-		if got := PlanPlaybackV3(other); got.Plan == nil || got.SubtitleRenditionTracks != nil {
-			t.Fatalf("remux without on-demand renditions = %s", ExplainPlannerResultV3(got))
-		}
-	}
-}
-
-// A malformed file that repeats a container track number lists the number
-// once, under its first track, so the recipe stays valid.
-// A file with more text tracks than a plan lists keeps the first ones, and
-// the selected one when it comes later.
-func TestPlanPlaybackV3ListsAtMostMaxRenditions(t *testing.T) {
-	const tracks = maxOnDemandSubtitleRenditions + 6
-	for _, selected := range []int{-1, tracks - 1} {
-		input := onDemandPlannerInputV3(t)
-		file := input.EffectiveFile
-		file.SubtitleTracks = make([]models.SubtitleTrack, tracks)
-		numbers := make([]uint64, tracks)
-		for i := range file.SubtitleTracks {
-			numbers[i] = uint64(10 + i)
-			file.SubtitleTracks[i] = models.SubtitleTrack{Index: 2 + i, ContainerTrackID: strconv.Itoa(10 + i), Codec: "subrip", Language: "eng", Title: "English"}
-		}
-		input.CueIndexedSubtitleTracks = indexedV3(numbers...)
-		input.Request.SubtitleTrackIndex, input.Request.SubtitleTrackID = nil, ""
-		if selected >= 0 {
-			index := len(file.ExternalSubtitles) + selected
-			input.Request.SubtitleTrackIndex = &index
-			input.Request.SubtitleTrackID = TrackIDV3(file.ID, "subtitle", index)
-		}
-		result := PlanPlaybackV3(input)
-		listed := result.SubtitleRenditionTracks
-		if result.Plan == nil || len(listed) != maxOnDemandSubtitleRenditions || !FreezeExecutableRecipeV3(result).ValidFor(*result.Plan) {
-			t.Fatalf("selected %d: %d renditions, %s", selected, len(listed), ExplainPlannerResultV3(result))
-		}
-		last := maxOnDemandSubtitleRenditions - 1
-		if selected >= 0 {
-			last--
-			if got := listed[len(listed)-1]; got.TrackNumber != numbers[selected] || !got.Default {
-				t.Fatalf("selected track listed as %+v", got)
-			}
-		}
-		for i := range last + 1 {
-			if listed[i].TrackNumber != numbers[i] || listed[i].Default {
-				t.Fatalf("selected %d: rendition %d = %+v", selected, i, listed[i])
-			}
-		}
-	}
-}
-
-func TestPlanPlaybackV3ListsARepeatedTrackNumberOnce(t *testing.T) {
-	input := onDemandPlannerInputV3(t)
-	input.EffectiveFile.SubtitleTracks[3].ContainerTrackID = "3"
-	result := PlanPlaybackV3(input)
-	if result.Plan == nil || len(result.SubtitleRenditionTracks) != 2 || result.SubtitleRenditionTracks[0].StreamIndex != 2 ||
-		result.SubtitleRenditionTracks[1].StreamIndex != 3 ||
-		!FreezeExecutableRecipeV3(result).ValidFor(*result.Plan) {
-		t.Fatalf("renditions = %+v", result.SubtitleRenditionTracks)
-	}
-}
-
-func TestTicks90kDurationDoesNotOverflow(t *testing.T) {
-	for _, tc := range []struct {
-		ticks int64
-		want  time.Duration
-	}{
-		{90_000, time.Second},
-		{-45_000, -500 * time.Millisecond},
-		// 30 hours, past where ticks * time.Second overflows.
-		{30 * 3600 * 90_000, 30 * time.Hour},
-		{math.MaxInt64, time.Duration(math.MaxInt64)},
-		{math.MinInt64, time.Duration(math.MinInt64)},
-	} {
-		if got := ticks90kDuration(tc.ticks); got != tc.want {
-			t.Errorf("ticks90kDuration(%d) = %v, want %v", tc.ticks, got, tc.want)
-		}
-	}
-}
-
-// Like its video segment, a planned copy's segment that no generation
-// reaches in the wait answers 404, which the player retries, not an empty
-// document it would keep.
-func TestPlannedCopyOnDemandSegmentNoGenerationReachesIsNotFound(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		opts := copyRemuxRenditionOpts(t.TempDir(), false)
-		opts.SubtitleTrackIndex, opts.SubtitleRenditionTracks = -1, onDemandTestTracks()
-		opts.StartSegmentNumber, opts.subtitleCueFile = 3, subtitleCueFileName(0)
-		session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts, copyPlan: &copySegmentPlan{durations: []float64{2, 2, 2, 2, 2, 2}}, running: true}
-		session.startSubtitleSpanLocked(opts)
-		started := time.Now()
-		if body, err := session.subtitleTrackSegmentVTT(t.Context(), 3, 1); !errors.Is(err, ErrSegmentNotFound) || body != nil ||
-			time.Since(started) < subtitleSegmentProductionWait {
-			t.Fatalf("segment before the generation = %q, %v after %v", body, err, time.Since(started))
-		}
-	})
-}
-
 // A read that fails for want of time or resources answers 404 for the player
 // to retry. A track or file the read can never give, here a source replaced
 // since the plan read it, answers an empty segment so the player plays on.
@@ -982,7 +651,7 @@ func TestOnDemandSegmentFailures(t *testing.T) {
 	}
 	planned := SubtitleRenditionSource{Size: info.Size(), ModTimeUnixNano: info.ModTime().UnixNano()}
 
-	// Segment 0 holds "Early A"; the converter can't run.
+	// Segment 0 holds "Early A", whose tag needs the converter, which can't run.
 	rr := httptest.NewRecorder()
 	session(filepath.Join(t.TempDir(), "missing-ffmpeg"), planned).ServeSubtitleSegment(rr,
 		httptest.NewRequest(http.MethodGet, "/segment/sub_0.vtt", nil), fmt.Sprintf("sub_%d_00000.vtt", numbers[0]))
@@ -1000,42 +669,6 @@ func TestOnDemandSegmentFailures(t *testing.T) {
 		t.Fatalf("segment of the planned source = %q, %v", body, err)
 	}
 
-	// A segment whose window's packets exceed the read's budget answers an
-	// empty segment, as a track the file can't give does.
-	previousCues, previousMax := renditionCues, renditionWindowMaxBytes
-	renditionCues, renditionWindowMaxBytes = newRenditionCueCache(renditionCueCacheBytes, renditionLoads), 1
-	body, err = session(ffmpeg, planned).subtitleTrackSegmentVTT(ctx, numbers[0], 0)
-	renditionCues, renditionWindowMaxBytes = previousCues, previousMax
-	if err != nil || strings.Contains(string(body), " --> ") || !strings.HasPrefix(string(body), "WEBVTT\n") {
-		t.Fatalf("segment over its read budget = %q, %v", body, err)
-	}
-
-	// A conversion that yields no cue from the window's packets answers an
-	// empty segment and isn't kept: the next request converts them again.
-	quiet := t.TempDir()
-	if err := os.WriteFile(filepath.Join(quiet, "ffmpeg"), []byte("#!/bin/sh\ncat >/dev/null\nprintf 'WEBVTT\\n'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ffprobe, err := exec.LookPath("ffprobe")
-	if err != nil {
-		t.Skip("ffprobe is not installed")
-	}
-	if err := os.Symlink(ffprobe, filepath.Join(quiet, "ffprobe")); err != nil {
-		t.Fatal(err)
-	}
-	previousCues = renditionCues
-	renditionCues = newRenditionCueCache(renditionCueCacheBytes, renditionLoads)
-	body, err = session(filepath.Join(quiet, "ffmpeg"), planned).subtitleTrackSegmentVTT(ctx, numbers[0], 0)
-	if err != nil || strings.Contains(string(body), " --> ") {
-		renditionCues = previousCues
-		t.Fatalf("segment of a quiet conversion = %q, %v", body, err)
-	}
-	body, err = session(ffmpeg, planned).subtitleTrackSegmentVTT(ctx, numbers[0], 0)
-	renditionCues = previousCues
-	if err != nil || !strings.Contains(string(body), "Early A") {
-		t.Fatalf("segment after a quiet conversion = %q, %v", body, err)
-	}
-
 	// A segment past the encode's grid (15 segments of 2 s) is not read,
 	// however long the live span runs.
 	live := session(ffmpeg, planned)
@@ -1045,234 +678,68 @@ func TestOnDemandSegmentFailures(t *testing.T) {
 	}
 }
 
-// A window's read stops once every request waiting on it has given up, and a
-// miss past the cache's limit on running reads is refused rather than queued.
-func TestRenditionCueCacheStopsAbandonedReads(t *testing.T) {
-	c := newRenditionCueCache(1<<20, 1)
-	key := renditionCueKey{path: "/media/a.mkv", track: 3, to: time.Minute}
-	stopped := make(chan struct{})
-	read := func(ctx context.Context) ([]byte, error) {
-		<-ctx.Done()
-		close(stopped)
-		return nil, ctx.Err()
+// Windows of plain SubRip are written without FFmpeg, as FFmpeg would write
+// them. One with a line FFmpeg would change, or cues it would move, is left to
+// it, and fails here, where it is missing.
+func TestPlainSubRipConvertsWithoutFFmpeg(t *testing.T) {
+	type cue struct {
+		at, lasts time.Duration
+		text      string
 	}
-	first, cancelFirst := context.WithCancel(t.Context())
-	second, cancelSecond := context.WithCancel(t.Context())
-	defer cancelSecond()
-	errs := make(chan error, 2)
-	go func() { _, err := c.get(first, key, read); errs <- err }()
-	waitForCondition(t, func() bool { return loadWaiters(c, key) == 1 }, func() {})
-	go func() { _, err := c.get(second, key, read); errs <- err }()
-	waitForCondition(t, func() bool { return loadWaiters(c, key) == 2 }, func() {})
+	window := func(start time.Duration, cues ...cue) *SubtitlePacketInput {
+		in := &SubtitlePacketInput{
+			Index: &embeddedsub.Index{Container: embeddedsub.ContainerMatroska, TimestampScale: int64(time.Millisecond)},
+			Track: &embeddedsub.Track{CodecID: "S_TEXT/UTF8", Enabled: true}, SourceStartTime: start,
+		}
+		for _, c := range cues {
+			in.Packets = append(in.Packets, embeddedsub.Packet{PTS: c.at, Duration: c.lasts, Data: []byte(c.text)})
+		}
+		return in
+	}
+	missing := filepath.Join(t.TempDir(), "missing-ffmpeg")
+	plain := window(1500*time.Millisecond,
+		cue{1500 * time.Millisecond, time.Second, "- Où?\r\n- 00:01, 日本語 ♪"},
+		cue{time.Hour, 2 * time.Second, "<i>Two\nlines</i> and <b>bold</b>"},
+		cue{time.Hour, 27 * time.Minute, "\u202bעברית\u202c"},
+		cue{27*time.Hour + 1501*time.Millisecond, time.Millisecond, "Late"})
+	const want = "WEBVTT\n" +
+		"\n00:00.000 --> 00:01.000\n- Où?\n- 00:01, 日本語 ♪\n" +
+		"\n59:58.500 --> 01:00:00.500\n<i>Two\nlines</i> and <b>bold</b>\n" +
+		"\n59:58.500 --> 01:26:58.500\n\u202bעברית\u202c\n" +
+		"\n27:00:00.001 --> 27:00:00.002\nLate\n"
+	if got, err := convertRenditionWindow(t.Context(), plain, missing); err != nil || string(got) != want {
+		t.Errorf("plain window = %q, %v, want %q", got, err, want)
+	}
 
-	if _, err := c.get(t.Context(), renditionCueKey{path: "/media/b.mkv"}, read); !errors.Is(err, errRenditionLoadsBusy) {
-		t.Fatalf("a second window's miss: err = %v, want errRenditionLoadsBusy", err)
-	}
-	cancelFirst()
-	if err := <-errs; !errors.Is(err, context.Canceled) {
-		t.Fatalf("first request: err = %v", err)
-	}
-	select {
-	case <-stopped:
-		t.Fatal("the read stopped while a request still waited on it")
-	default:
-	}
-	cancelSecond()
-	if err := <-errs; !errors.Is(err, context.Canceled) {
-		t.Fatalf("second request: err = %v", err)
-	}
-	<-stopped
-}
-
-func loadWaiters(c *renditionCueCache, key renditionCueKey) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if load := c.loading[key]; load != nil {
-		return load.waiters
-	}
-	return 0
-}
-
-// keptWindowsV3 stands in for kept tracks (keptsub): it keeps a track the
-// way keptsub does, the whole track read through the source's index and
-// written with embeddedsub.WriteKept, and cuts windows from that copy the way
-// keptsub's Window does.
-type keptWindowsV3 struct {
-	EmbeddedSubtitleSource
-	dir, ffmpeg string
-	windows     atomic.Int32
-}
-
-func (k *keptWindowsV3) Window(ctx context.Context, path string, ref EmbeddedSubtitleRef, from, to time.Duration) (*SubtitlePacketInput, error) {
-	number, err := strconv.ParseUint(ref.ContainerTrackID, 10, 64)
-	if err != nil {
-		return nil, err
-	}
-	kept := filepath.Join(k.dir, ref.ContainerTrackID+".mks")
-	if _, err := os.Stat(kept); err != nil {
-		if err := keepTrackV3(ctx, path, number, kept); err != nil {
-			return nil, err
+	second := func(text string) *SubtitlePacketInput { return window(0, cue{0, time.Second, text}) }
+	ass := second("0,0,Default,,0,0,0,,Text")
+	ass.Track.CodecID = "S_TEXT/ASS"
+	for name, in := range map[string]*SubtitlePacketInput{
+		"ASS event":         ass,
+		"override tag":      window(0, cue{0, time.Second, "fine"}, cue{time.Second, time.Second, `{\an8}top`}),
+		"tag left open":     second("<i>open"),
+		"control character": second("a\x00b"),
+		"invalid UTF-8":     second("caf\xe9"),
+		"blank line":        second("a\n\nb"),
+		"no duration":       window(0, cue{0, 0, "a"}),
+		"before the start":  window(time.Second, cue{0, 2 * time.Second, "a"}),
+		"before zero":       window(-100*time.Millisecond, cue{-90 * time.Millisecond, time.Second, "a"}),
+		"out of order":      window(0, cue{2 * time.Second, time.Second, "b"}, cue{time.Second, time.Second, "a"}),
+	} {
+		if got, err := convertRenditionWindow(t.Context(), in, missing); err == nil {
+			t.Errorf("%s: %q without FFmpeg", name, got)
 		}
 	}
-	start, err := SubtitleSourceStartTime(ctx, k.ffmpeg, path)
-	if err != nil {
-		return nil, err
-	}
-	idx, err := embeddedsub.ReadIndex(ctx, kept)
-	if err != nil {
-		return nil, err
-	}
-	track := &idx.Tracks[0]
-	res, err := embeddedsub.ReadPackets(ctx, kept, idx, track.Number, from+start, to+start, embeddedsub.ReadOptions{})
-	if err != nil {
-		return nil, err
-	}
-	k.windows.Add(1)
-	return &SubtitlePacketInput{Index: idx, Track: track, Packets: res.Packets, SourceStartTime: start}, nil
-}
 
-// keepTrackV3 writes track number of path, read whole through its index, as a
-// kept stream at kept.
-func keepTrackV3(ctx context.Context, path string, number uint64, kept string) error {
-	idx, err := embeddedsub.ReadIndex(ctx, path)
-	if err != nil {
-		return err
-	}
-	track, _ := idx.Track(number)
-	whole, err := embeddedsub.ReadPackets(ctx, path, idx, number, embeddedsub.WholeFrom, embeddedsub.WholeTo, embeddedsub.ReadOptions{})
-	if err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	if err := embeddedsub.WriteKept(&buf, idx, track, whole.Packets); err != nil {
-		return err
-	}
-	return os.WriteFile(kept, buf.Bytes(), 0o644)
-}
-
-// A segment read from the track's kept copy is byte-for-byte the one read
-// through the source's index, on an encode's clock and a copy's, from a
-// source whose clock starts at zero and one that starts later.
-func TestOnDemandSegmentsReadFromKeptTracksMatchTheSource(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	if _, err := exec.LookPath(ffprobePathFromFFmpeg(ffmpeg)); err != nil {
-		t.Skip("ffprobe is not installed")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
-	defer cancel()
-	base, shifted := onDemandRealSources(ctx, t, ffmpeg)
-	previous := renditionCues
-	t.Cleanup(func() {
-		renditionCues = previous
-		SetRenditionKeptTracks(nil)
+	t.Run("as FFmpeg", func(t *testing.T) {
+		ffmpeg, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Skip("ffmpeg is not installed")
+		}
+		if got, err := ExtractSubtitlePacketsWebVTT(t.Context(), plain, ffmpeg); err != nil || string(got) != want {
+			t.Errorf("FFmpeg's conversion = %q, %v, want %q", got, err, want)
+		}
 	})
-	for _, src := range []struct{ name, path string }{{"zero", base}, {"video-after-subtitles", shifted}} {
-		numbers := subtitleTrackNumbers(t, src.path)
-		for _, video := range []string{transcodeCodecH264, "copy"} {
-			t.Run(src.name+"/"+video, func(t *testing.T) {
-				opts := TranscodeOpts{
-					InputPath: src.path, MediaFileID: 42, OutputDir: t.TempDir(), FFmpegPath: ffmpeg, SourceVideoCodec: "h264",
-					TargetCodecVideo: video, TargetCodecAudio: "aac", SegmentDuration: 2, TotalDuration: 30,
-					SubtitleRendition: true, SubtitleTrackIndex: -1, SubtitleRenditionTracks: []SubtitleRenditionTrack{
-						{StreamIndex: 2, TrackNumber: numbers[0], Codec: "subrip", Name: "A"},
-						{StreamIndex: 3, TrackNumber: numbers[1], Codec: "subrip", Name: "B"},
-					},
-				}
-				// An observed MPEG-TS origin, so the epoch is chosen too. A copy
-				// places its segments by its keyframe plan.
-				session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts, subtitleSpans: []subtitleCueSpan{
-					{file: subtitleCueFileName(0), start: 0, end: 14, origin: 0, originKnown: true},
-				}}
-				if video == "copy" {
-					session.copyPlan = &copySegmentPlan{durations: slices.Repeat([]float64{2}, 15)}
-				}
-				segments := func(kept EmbeddedSubtitleSource) map[string]string {
-					renditionCues = newRenditionCueCache(renditionCueCacheBytes, renditionLoads)
-					SetRenditionKeptTracks(kept)
-					got := map[string]string{}
-					for _, number := range numbers {
-						for segment := range 15 {
-							body, err := session.subtitleTrackSegmentVTT(ctx, number, segment)
-							if err != nil {
-								t.Fatal(err)
-							}
-							got[fmt.Sprintf("%d/%d", number, segment)] = string(body)
-						}
-					}
-					return got
-				}
-				direct := segments(nil)
-				kept := &keptWindowsV3{dir: t.TempDir(), ffmpeg: ffmpeg}
-				fromKept := segments(kept)
-				if kept.windows.Load() == 0 {
-					t.Fatal("no window was read from the kept track")
-				}
-				cues := 0
-				for key, want := range direct {
-					if fromKept[key] != want {
-						t.Fatalf("segment %s from the kept track:\n%s\nfrom the source:\n%s", key, fromKept[key], want)
-					}
-					cues += strings.Count(want, " --> ")
-				}
-				if cues == 0 {
-					t.Fatal("no segment carried a cue")
-				}
-			})
-		}
-	}
-}
-
-// MP4 text tracks encode the gap before a cue as a nonempty, two-byte
-// clearing sample. Real FFmpeg verifies that the header-only window is
-// valid and cached, and that its later text cue still converts.
-func TestOnDemandEmptyMP4WindowIsCached(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	dir := t.TempDir()
-	srt, path := filepath.Join(dir, "late.srt"), filepath.Join(dir, "source.mp4")
-	if err := os.WriteFile(srt, []byte("1\n00:00:10,000 --> 00:00:11,000\nlater\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=size=16x16:rate=1",
-		"-i", srt, "-map", "0:v", "-map", "1:0", "-t", "12", "-c:v", "mpeg4", "-c:s", "mov_text", path).CombinedOutput(); err != nil {
-		t.Fatalf("make source: %v: %s", err, out)
-	}
-	idx, err := embeddedsub.ReadIndex(t.Context(), path)
-	if err != nil || len(idx.Tracks) != 1 {
-		t.Fatalf("source index: %+v, %v", idx, err)
-	}
-	number := idx.Tracks[0].Number
-	res, err := embeddedsub.ReadPackets(t.Context(), path, idx, number, 0, 2*time.Second, embeddedsub.ReadOptions{})
-	if err != nil || len(res.Packets) != 1 || !bytes.Equal(res.Packets[0].Data, []byte{0, 0}) {
-		t.Fatalf("gap samples: %+v, %v", res, err)
-	}
-	opts := TranscodeOpts{
-		InputPath: path, FFmpegPath: ffmpeg, TargetCodecVideo: transcodeCodecH264, TotalDuration: 12, SegmentDuration: 2,
-		SubtitleRenditionSource: SubtitleRenditionSource{Size: idx.Size, ModTimeUnixNano: idx.ModTime.UnixNano()},
-	}
-	for i := range 2 {
-		if i == 1 {
-			// A hit must not start another conversion.
-			opts.FFmpegPath = filepath.Join(dir, "missing-ffmpeg")
-		}
-		data, err := readOnDemandCues(t.Context(), opts, number, 0, subtitleCueSpan{}, &subtitleCueWindow{duration: 2})
-		if err != nil || string(bytes.TrimSpace(data)) != "WEBVTT" {
-			t.Fatalf("legitimate empty window: %q, %v", data, err)
-		}
-	}
-	opts.FFmpegPath = ffmpeg
-	data, err := readOnDemandCues(t.Context(), opts, number, 5, subtitleCueSpan{}, &subtitleCueWindow{offset: 10, duration: 2})
-	if err != nil || !bytes.Contains(data, []byte("later")) {
-		t.Fatalf("later text window: %q, %v", data, err)
-	}
 }
 
 // Only packets that carry text make a cue-less conversion an error; empty

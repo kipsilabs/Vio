@@ -71,10 +71,12 @@ type itemsQuery struct {
 	studios                 []string // decoded studio names from StudioIds
 	officialRatings         []string
 	minCommunityRating      float64
-	minPremiereDate         string // YYYY-MM-DD
-	maxPremiereDate         string // YYYY-MM-DD
-	countOnly               bool   // Limit=0 was sent: only TotalRecordCount is wanted
-	limitDefaulted          bool   // Limit was absent, so limit holds the default page size
+	minCriticRating         float64 // minimum rt_critic score; set only while that source is shown
+	minPremiereDate         string  // YYYY-MM-DD
+	maxPremiereDate         string  // YYYY-MM-DD
+	countOnly               bool    // Limit=0 was sent: only TotalRecordCount is wanted
+	limitDefaulted          bool    // Limit was absent, so limit holds the default page size
+	hasIgnoredFilter        bool    // a filter the browse cannot apply was sent; see ignoredFilterParams
 }
 
 func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
@@ -93,9 +95,10 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 	}
 	result.sort, result.order = parseSort(q.Get("SortBy"), q.Get("SortOrder"))
 
-	result.genres = splitNonemptyGenres(q.Get("Genres"))
-	for year := range strings.SplitSeq(q.Get("Years"), ",") {
-		if n, err := strconv.Atoi(strings.TrimSpace(year)); err == nil && n > 0 {
+	// Genre names can contain commas, so Jellyfin joins them with "|".
+	result.genres = splitNonemptyGenres(strings.Join(q.Values("Genres"), "|"))
+	for _, year := range splitCommaValues(q.Values("Years")) {
+		if n, err := strconv.Atoi(year); err == nil && n > 0 {
 			result.years = append(result.years, n)
 		}
 	}
@@ -151,10 +154,14 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.specificCollectionIDs = normalizeContentIDs(result.specificCollectionIDs)
 		result.unmatchedItemIDs = len(result.specificIDs) == 0 && len(result.specificCollectionIDs) == 0 && !keepsRouting
 	}
-	if genreIDs := strings.TrimSpace(firstNonEmpty(q.Get("GenreIds"), q.Get("GenreItems"))); genreIDs != "" {
+	genreIDs := splitCommaValues(q.Values("GenreIds"))
+	if len(genreIDs) == 0 {
+		genreIDs = splitCommaValues(q.Values("GenreItems"))
+	}
+	if len(genreIDs) > 0 {
 		matched := false
-		for part := range strings.SplitSeq(genreIDs, ",") {
-			decoded, err := codec.DecodeStringID(EncodedIDGenre, strings.TrimSpace(part))
+		for _, raw := range genreIDs {
+			decoded, err := codec.DecodeStringID(EncodedIDGenre, raw)
 			if err == nil && decoded != "" {
 				result.genres = append(result.genres, decoded)
 				matched = true
@@ -163,13 +170,9 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.unmatchedIDFilter = !matched
 	}
 
-	if personIDs := strings.TrimSpace(q.Get("PersonIds")); personIDs != "" {
-		for part := range strings.SplitSeq(personIDs, ",") {
-			trimmed := strings.TrimSpace(part)
-			if trimmed == "" {
-				continue
-			}
-			if decoded, err := codec.DecodeIntID(EncodedIDPerson, trimmed); err == nil && decoded > 0 {
+	if personIDs := splitCommaValues(q.Values("PersonIds")); len(personIDs) > 0 {
+		for _, raw := range personIDs {
+			if decoded, err := codec.DecodeIntID(EncodedIDPerson, raw); err == nil && decoded > 0 {
 				result.personID = decoded
 				break
 			}
@@ -228,14 +231,16 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.subtitleLanguages = splitCommaValues(q.Values("SubtitleLanguages"))
 	}
 	result.hasRootFilter = hasAnyNonEmptyParam(q, jellyfinRootFilterParams)
-	result.isFavorite = hasFilter(q.Get("Filters"), "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
-	result.isResumable = hasFilter(q.Get("Filters"), "IsResumable")
-	result.isNotFolder = hasFilter(q.Get("Filters"), "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
+	result.hasIgnoredFilter = hasAnyNonEmptyParam(q, ignoredFilterParams)
+	filters := strings.Join(q.Values("Filters"), ",")
+	result.isFavorite = hasFilter(filters, "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
+	result.isResumable = hasFilter(filters, "IsResumable")
+	result.isNotFolder = hasFilter(filters, "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
 
-	if hasFilter(q.Get("Filters"), "IsPlayed") {
+	if hasFilter(filters, "IsPlayed") {
 		result.isPlayed = new(true)
 	}
-	if hasFilter(q.Get("Filters"), "IsUnplayed") {
+	if hasFilter(filters, "IsUnplayed") {
 		result.isPlayed = new(false)
 	}
 	// IsPlayed filter.
@@ -464,6 +469,31 @@ var jellyfinRootFilterParams = []string{
 	"MaxWidth", "MaxHeight", "MinPremiereDate", "MaxPremiereDate", "MinDateLastSaved",
 	"MinDateLastSavedForUser", "AdjacentTo", "NameStartsWith", "NameStartsWithOrGreater",
 	"NameLessThan", "SearchTerm",
+}
+
+// ignoredFilterParams are the GET /Items filters the catalog browse does not
+// apply. Ids is one only when it reaches the browse: IDs that name items are
+// looked up instead. IsMissing, IsUnaired, and LocationTypes are left out: Silo
+// has no missing items, and Kodi sends IsMissing=false on its full listings.
+//
+//nolint:goconst // Jellyfin GET /Items parameter names, listed verbatim.
+var ignoredFilterParams = []string{
+	"Ids", "VideoTypes", "Tags", "Studios", "Artists", "ArtistIds", "AlbumArtistIds",
+	"ContributingArtistIds", "ExcludeArtistIds", "Albums", "AlbumIds", "Person",
+	"SeriesStatus", "Is3D", "IsHd", "Is4K", "IsLocked", "IsPlaceHolder", "IsMovie",
+	"IsSports", "IsKids", "IsNews", "IsSeries", "HasImdbId", "HasTmdbId", "HasTvdbId",
+	"HasOverview", "HasOfficialRating", "HasParentalRating", "HasThemeSong",
+	"HasThemeVideo", "HasSubtitles", "HasSpecialFeature", "HasTrailer",
+	"MinOfficialRating", "IndexNumber", "ParentIndexNumber", "MinWidth", "MinHeight",
+	"MaxWidth", "MaxHeight", "MinDateLastSaved", "MinDateLastSavedForUser", "AdjacentTo",
+}
+
+// listsEveryMatch reports whether a browse returns every match, as Jellyfin
+// does when Limit is absent. Jellyfin caps a search at 100. A request with a
+// filter Silo ignores matches too much, so it keeps the default page: Kodi asks
+// for HasThemeSong and then fetches the themes of every item it gets.
+func (q itemsQuery) listsEveryMatch() bool {
+	return q.limitDefaulted && q.searchTerm == "" && !q.hasIgnoredFilter
 }
 
 func hasAnyNonEmptyParam(q caseInsensitiveQuery, keys []string) bool {
@@ -912,8 +942,7 @@ func (q caseInsensitiveQuery) Values(key string) []string {
 // path applies.
 func (q itemsQuery) hasCompatBrowseFilters() bool {
 	return q.nameLessThan != "" || q.nameStartsWithOrGreater != "" || len(q.excludeIDs) > 0 || q.excludesFavorites || len(q.studios) > 0 ||
-
-		len(q.officialRatings) > 0 || q.minCommunityRating > 0 || q.minPremiereDate != "" || q.maxPremiereDate != ""
+		len(q.officialRatings) > 0 || q.minCommunityRating > 0 || q.minCriticRating > 0 || q.minPremiereDate != "" || q.maxPremiereDate != ""
 }
 
 // parsePremiereDateBound converts a Jellyfin Min/MaxPremiereDate instant to

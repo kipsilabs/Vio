@@ -178,13 +178,59 @@ func (s *ABSProgressStore) UpsertProgress(ctx context.Context, row abs.ProgressR
 		  WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
 		)))
 		ON CONFLICT (user_id, profile_id, media_item_id) DO UPDATE SET
-		  position_seconds = CASE WHEN EXCLUDED.completed THEN 0
-		      ELSE GREATEST(user_watch_progress.position_seconds, EXCLUDED.position_seconds) END,
-		  duration_seconds = GREATEST(user_watch_progress.duration_seconds, EXCLUDED.duration_seconds),
-		  completed        = user_watch_progress.completed OR EXCLUDED.completed,
-		  updated_at       = GREATEST(user_watch_progress.updated_at, EXCLUDED.updated_at)`,
-		uid, row.ProfileID, row.ContentID,
-		position, row.DurationSeconds, row.IsFinished, updatedAt,
+		  position_seconds   = EXCLUDED.position_seconds,
+		  duration_seconds   = EXCLUDED.duration_seconds,
+		  completed          = EXCLUDED.completed,
+		  hide_from_continue = EXCLUDED.hide_from_continue,
+		  last_file_position_seconds = NULL,
+		  updated_at         = EXCLUDED.updated_at`,
+		uid, p.ProfileID, p.ContentID, next.CurrentSeconds, next.DurationSeconds, next.IsFinished,
+		next.HideFromContinue, next.UpdatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("abs_progress_store: write progress: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("abs_progress_store: commit progress update: %w", err)
+	}
+	return &next, nil
+}
+
+// progressFraction is a row's progress between 0 and 1. A finished row is 1:
+// it stores no position.
+func progressFraction(position, duration float64, finished bool) float64 {
+	switch {
+	case finished:
+		return 1
+	case duration > 0:
+		return min(max(position/duration, 0), 1)
+	default:
+		return 0
+	}
+}
+
+// isUUID reports whether s is a UUID, as every mediaProgress id is.
+func isUUID(s string) bool {
+	return uuid.Validate(s) == nil
+}
+
+// ResolveProgressID returns the book whose progress row has the
+// Audiobookshelf mediaProgress id (abs.ProgressID) id, or "" when the profile
+// has no such row. The id is a hash of the row's key, so it is matched
+// against the profile's audiobook rows.
+func (s *ABSProgressStore) ResolveProgressID(ctx context.Context, userID, profileID, id string) (string, error) {
+	if !isUUID(id) {
+		return "", nil
+	}
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return "", fmt.Errorf("abs_progress_store: invalid user_id %q: %w", userID, err)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT wp.media_item_id
+		FROM user_watch_progress wp
+		JOIN media_items mi ON mi.content_id = wp.media_item_id
+		WHERE wp.user_id = $1 AND wp.profile_id = $2 AND mi.type = 'audiobook'`,
+		uid, profileID,
 	)
 	if err != nil {
 		return fmt.Errorf("abs_progress_store: upsert progress: %w", err)

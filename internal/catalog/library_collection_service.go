@@ -1615,7 +1615,7 @@ func (s *LibraryCollectionService) syncMDBListCollection(ctx context.Context, co
 		}
 	}
 
-	acceptedItems, acceptanceWarnings, err := s.acceptCollectionItems(ctx, collection, matchedItems)
+	added, removed, err := s.collections.replaceItemsWithCounts(ctx, collection.ID, matchedItems)
 	if err != nil {
 		return nil, err
 	}
@@ -1645,8 +1645,8 @@ func (s *LibraryCollectionService) syncMDBListCollection(ctx context.Context, co
 		CollectionID:   collection.ID,
 		Status:         status,
 		Message:        message,
-		ItemsAdded:     len(matchedItems),
-		ItemsRemoved:   0,
+		ItemsAdded:     added,
+		ItemsRemoved:   removed,
 		ItemsMatched:   len(matchedItems),
 		ItemsUnmatched: scannedEntries - len(matchedItems),
 		Warnings:       warningsJSON,
@@ -1995,8 +1995,8 @@ type tmdbEntrySyncTally struct {
 
 // recordTMDBEntrySync stores a TMDB sync's members and its run record out of
 // total fetched entries.
-func (s *LibraryCollectionService) recordTMDBEntrySync(ctx context.Context, collection *models.LibraryCollection, tally tmdbEntrySyncTally, total int, startedAt time.Time, opts SyncCollectionOptions) (*models.LibraryCollectionSyncRun, error) {
-	accepted, acceptanceWarnings, err := s.acceptCollectionItems(ctx, collection, tally.matched)
+func (s *LibraryCollectionService) recordTMDBEntrySync(ctx context.Context, collectionID string, tally tmdbEntrySyncTally, total int, startedAt time.Time, opts SyncCollectionOptions) (*models.LibraryCollectionSyncRun, error) {
+	added, removed, err := s.collections.replaceItemsWithCounts(ctx, collectionID, tally.matched)
 	if err != nil {
 		return nil, err
 	}
@@ -2023,8 +2023,8 @@ func (s *LibraryCollectionService) recordTMDBEntrySync(ctx context.Context, coll
 		CollectionID:   collection.ID,
 		Status:         status,
 		Message:        message,
-		ItemsAdded:     len(tally.matched),
-		ItemsRemoved:   0,
+		ItemsAdded:     added,
+		ItemsRemoved:   removed,
 		ItemsMatched:   len(tally.matched),
 		ItemsUnmatched: tally.unmatched,
 		Warnings:       warningsJSON,
@@ -2306,26 +2306,6 @@ func pickCandidatesByPriority(lookup *ExternalIDLookup, entry mdblistEntry, item
 		add(lookup.ByIMDb[entry.IMDbID])
 	}
 	return candidates
-}
-
-//nolint:unused // Retained for compatibility with dormant integration paths.
-func slugifyCollectionTitle(title string) string {
-	title = strings.ToLower(strings.TrimSpace(title))
-	title = strings.ReplaceAll(title, "'", "")
-	var builder strings.Builder
-	lastHyphen := false
-	for _, r := range title {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			builder.WriteRune(r)
-			lastHyphen = false
-			continue
-		}
-		if !lastHyphen {
-			builder.WriteByte('-')
-			lastHyphen = true
-		}
-	}
-	return strings.Trim(builder.String(), "-")
 }
 
 // MaybeGenerateCollage builds the collage an unrestricted viewer sees after a

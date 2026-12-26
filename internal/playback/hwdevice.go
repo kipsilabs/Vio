@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 // Multi-GPU balancing: playback.hw_device accepts a comma-separated list of
@@ -175,9 +177,6 @@ func openableHWDevices(devices []string) []string {
 			present = append(present, device)
 		}
 	}
-	if len(present) == 0 {
-		return devices[:1]
-	}
 	return present
 }
 
@@ -321,7 +320,12 @@ func acquireHWDevice(configured, resolvedHWAccel, avoidDevice string) (device, w
 	// behind it, so nothing past it takes work. Applied to the parsed list in
 	// the order it was configured, which is the order the walk probed, so both
 	// sides keep exactly the same devices.
-	present := verifiedHWDevices(resolvedHWAccel, openableHWDevices(UsableHWDevices(set.List())))
+	present := set.balanceCandidates(resolvedHWAccel)
+	if len(present) == 0 {
+		// As for an explicit single value, let FFmpeg report the device
+		// error. This last resort is not another GPU for a startup retry.
+		present = set.List()[:1]
+	}
 	if len(present) > 1 && avoidDevice != "" {
 		eligible := make([]string, 0, len(present)-1)
 		for _, device := range present {
@@ -341,6 +345,12 @@ func acquireHWDevice(configured, resolvedHWAccel, avoidDevice string) (device, w
 	slog.Info("GPU workload device selected", "device", selected, "active_workloads", count)
 
 	return selected, selected, newHWDeviceRelease(selected)
+}
+
+// balanceCandidates gives the allocator and startup retries the same view
+// of a configured render device list.
+func (set HWDeviceSet) balanceCandidates(accel string) []string {
+	return verifiedHWDevices(accel, openableHWDevices(UsableHWDevices(set.List())))
 }
 
 // verifiedHWDevices narrows a configured device list to the entries whose smoke
@@ -378,10 +388,14 @@ func verifiedHWDevices(resolvedHWAccel string, present []string) []string {
 	return eligible
 }
 
-// hwDeviceActiveCount reports the active workload count for one device; test
-// helper for asserting release boundaries.
+// hwDeviceActiveCount includes jobs using other names for the same render
+// node. Resolve the paths outside the allocator lock.
 func hwDeviceActiveCount(device string) int {
-	hwDeviceLoad.mu.Lock()
-	defer hwDeviceLoad.mu.Unlock()
-	return hwDeviceLoad.counts[device]
+	total := 0
+	for path, count := range HWDeviceLoadSnapshot() {
+		if path == device || tonemap.SameDRMDevice(device, path) {
+			total += count
+		}
+	}
+	return total
 }

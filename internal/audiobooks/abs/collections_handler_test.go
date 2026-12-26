@@ -22,6 +22,8 @@ import (
 // Owner identity is tracked alongside the row (production stores user_id
 // and profile_id; we mirror that so List can filter correctly).
 type memCollectionStore struct {
+	CollectionStore
+
 	mu    sync.Mutex
 	rows  map[string]Collection       // id -> row
 	items map[string][]CollectionItem // collection_id -> items
@@ -64,21 +66,6 @@ func (m *memCollectionStore) CreateCollection(_ context.Context, c Collection) e
 	return nil
 }
 
-func (m *memCollectionStore) UpdateCollection(_ context.Context, c Collection) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	existing, ok := m.rows[c.ID]
-	if !ok {
-		return ErrNotFound
-	}
-	existing.Name = c.Name
-	existing.Description = c.Description
-	existing.IsPublic = c.IsPublic
-	existing.UpdatedAt = time.Now()
-	m.rows[c.ID] = existing
-	return nil
-}
-
 func (m *memCollectionStore) DeleteCollection(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -117,32 +104,9 @@ func (m *memCollectionStore) AddCollectionItem(_ context.Context, collectionID, 
 	return nil
 }
 
-func (m *memCollectionStore) RemoveCollectionItem(_ context.Context, collectionID, libraryItemID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	items := m.items[collectionID]
-	out := items[:0]
-	for _, it := range items {
-		if it.LibraryItemID != libraryItemID {
-			out = append(out, it)
-		}
-	}
-	m.items[collectionID] = out
-	if c, ok := m.rows[collectionID]; ok {
-		c.UpdatedAt = time.Now()
-		m.rows[collectionID] = c
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Test harness
-// ---------------------------------------------------------------------------
-
-type collectionsHarness struct {
-	H    *Handler
-	Coll *memCollectionStore
-	Pub  *recordingPublisher
+// AddCollectionItem seeds one book.
+func (m *memCollectionStore) AddCollectionItem(ctx context.Context, collectionID, id string) error {
+	return m.AddCollectionItems(ctx, collectionID, []string{id})
 }
 
 // dispatchABSWithParams drives a handler directly with arbitrary URL
@@ -188,15 +152,20 @@ func createForUser(t *testing.T, path, userID, profileID, body string, fn http.H
 	return id
 }
 
-// nonOwnerCase is one request user 2 makes against user 1's row. seed is the
-// owner's create body (default {"name":"mine"}); known is a media item the
-// harness can resolve; before runs as the owner ahead of the request; check
-// asserts the owner's row is unchanged.
-type nonOwnerCase[H any] struct {
-	name, seed, known string
-	method, suffix    string
-	params            map[string]string
-	body              string
-	handler           func(*Handler, http.ResponseWriter, *http.Request)
-	before, check     func(t *testing.T, hb H, id string)
+// A private collection from before collections were library-wide stays
+// visible to its creator only.
+func TestPrivateCollectionStaysWithItsCreator(t *testing.T) {
+	hb := newLibraryContentHarness(t, newCatalogStub("One"))
+	_ = hb.colls.CreateCollection(t.Context(), Collection{ID: "old", UserID: "2", Name: "Mine", Books: []string{"b1"}})
+
+	if code, _ := hb.do("2", http.MethodGet, "/api/collections/old", ""); code != http.StatusOK {
+		t.Errorf("creator read = %d, want 200", code)
+	}
+	if code, _ := hb.do("3", http.MethodGet, "/api/collections/old", ""); code != http.StatusNotFound {
+		t.Errorf("other user read = %d, want 404", code)
+	}
+	_, list := hb.doJSON("3", http.MethodGet, "/api/collections", "")
+	if got := ids(list["collections"], ""); len(got) != 0 {
+		t.Errorf("other user's list = %v, want none", got)
+	}
 }

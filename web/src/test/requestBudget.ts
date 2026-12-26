@@ -53,6 +53,8 @@ const PUBLIC_OPERATIONS = new Set<string>([
   "POST /api/v2/auth/login",
   "POST /api/v2/auth/signup",
   "POST /api/v2/auth/refresh",
+  "POST /api/v2/auth/sign-in-links/redeem",
+  "POST /api/v2/auth/sign-in-links/set-password",
 ]);
 
 const operationMatchers = Object.keys(v2Operations).map((key) => {

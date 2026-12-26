@@ -360,9 +360,9 @@ func (r *Repo) SetEmbeddingLock(ctx context.Context, lock EmbeddingLock) error {
 // GetEmbedding retrieves the embedding vector for a media item.
 // Returns nil, nil when no embedding exists.
 func (r *Repo) GetEmbedding(ctx context.Context, itemID string) ([]float32, error) {
-	var v pgvector.Vector
+	var v pgvector.HalfVector
 	err := r.pool.QueryRow(ctx,
-		`SELECT embedding FROM media_item_embeddings WHERE media_item_id = $1`,
+		`SELECT embedding::halfvec FROM media_item_embeddings WHERE media_item_id = $1`,
 		itemID,
 	).Scan(&v)
 	if err != nil {
@@ -428,7 +428,7 @@ func (r *Repo) ThemeNeighbors(ctx context.Context, seedIDs []string, limit int, 
 	conditions := []string{excludeEmbeddingIDsCondition, "mi.type IN ('movie', 'series')"}
 	args := []any{centroid, seedIDs, limit}
 	argIdx := len(args) + 1
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
 	catalog.ApplyMaturityLimits("mi", filter, &conditions, &args, &argIdx)
 	query := fmt.Sprintf(`
 			SELECT e.media_item_id,
@@ -503,7 +503,7 @@ type CandidateDetails struct {
 // media_item_embeddings e, the columns candidateDetailDest scans, named as
 // candidateDetailNames lists them.
 const candidateDetailColumns = `mi.title AS title, COALESCE(mi.year, 0) AS year, mi.genres AS genres, mi.type AS type,
-	       mi.created_at AS created_at, ` + qualityRatingSQL + ` AS quality, e.embedding AS embedding`
+	       mi.created_at AS created_at, ` + qualityRatingSQL + ` AS quality, e.embedding::halfvec AS embedding`
 
 // candidateDetailNames are the names candidateDetailColumns selects, for a
 // query over a subquery that selected them.
@@ -512,7 +512,7 @@ const candidateDetailNames = `title, year, genres, type, created_at, quality, em
 // candidateDetailDest returns the scan destinations of
 // candidateDetailColumns, which finish fills d from once the row is scanned.
 func candidateDetailDest(d *CandidateDetails) (dest []any, finish func()) {
-	var vec *pgvector.Vector
+	var vec *pgvector.HalfVector
 	finish = func() {
 		if vec != nil {
 			d.Embedding = vec.Slice()
@@ -548,7 +548,7 @@ func (r *Repo) findSimilar(ctx context.Context, embedding []float32, excludeIDs 
 	}
 	args := []any{pgvector.NewHalfVector(embedding), excludeIDs, limit, mediaType}
 	argIdx := len(args) + 1
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
 	catalog.ApplyMaturityLimits("mi", filter, &conditions, &args, &argIdx)
 	details := ""
 	if withDetails {
@@ -725,7 +725,7 @@ func (r *Repo) findTasteProfileCandidates(
 			return []ScoredItem{}, map[string]CandidateDetails{}, nil
 		}
 	}
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
 
 	catalog.ApplyMaturityLimits("mi", filter, &conditions, &args, &argIdx)
 
@@ -1167,9 +1167,9 @@ func (r *Repo) GetTasteProfileMeta(ctx context.Context, userID int, profileID st
 // Returns nil, nil when no profile exists or the profile has no taste vector
 // (see ClearTasteProfile).
 func (r *Repo) GetTasteProfile(ctx context.Context, userID int, profileID string) ([]float32, error) {
-	var v pgvector.Vector
+	var v pgvector.HalfVector
 	err := r.pool.QueryRow(ctx,
-		`SELECT embedding FROM user_taste_profiles WHERE user_id = $1 AND profile_id = $2 AND embedding IS NOT NULL`,
+		`SELECT embedding::halfvec FROM user_taste_profiles WHERE user_id = $1 AND profile_id = $2 AND embedding IS NOT NULL`,
 		userID, profileID,
 	).Scan(&v)
 	if err != nil {
@@ -1536,7 +1536,7 @@ func (r *Repo) GetTasteClusterMeta(ctx context.Context, userID int, profileID st
 func (r *Repo) queryTasteClusters(ctx context.Context, userID int, profileID string, withEmbedding bool) ([]TasteCluster, error) {
 	columns := "cluster_idx, dominant_genres, label, member_count, total_weight, updated_at"
 	if withEmbedding {
-		columns += ", embedding"
+		columns += ", embedding::halfvec"
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+columns+`
@@ -1552,7 +1552,7 @@ func (r *Repo) queryTasteClusters(ctx context.Context, userID int, profileID str
 	var clusters []TasteCluster
 	for rows.Next() {
 		var c TasteCluster
-		var v pgvector.Vector
+		var v pgvector.HalfVector
 		var genresJSON []byte
 		dest := []any{&c.ClusterIdx, &genresJSON, &c.Label, &c.MemberCount, &c.TotalWeight, &c.UpdatedAt}
 		if withEmbedding {
@@ -2179,7 +2179,7 @@ func (r *Repo) GetPopularItems(ctx context.Context, days, minAccounts, limit int
 		GROUP  BY wa.item_id
 		HAVING COUNT(DISTINCT wa.user_id) >= $2
 		ORDER  BY accounts DESC, MAX(wa.updated_at) DESC, wa.item_id
-		LIMIT  $3`, watchedActivityCTE, recommendationItemEligibilityWhereClause("mi"))
+		LIMIT  $3`, watchedActivityCTE, listedRecommendationEligibility())
 	rows, err := r.pool.Query(ctx, query, days, minAccounts, limit, recommendableMediaTypes)
 	if err != nil {
 		return nil, fmt.Errorf("get popular items: %w", err)
@@ -2198,6 +2198,12 @@ func (r *Repo) GetPopularItems(ctx context.Context, days, minAccounts, limit int
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// Global rows apply their limit before any viewer-specific filtering.
+// A title kept for history must not displace a title still in a library.
+func listedRecommendationEligibility() string {
+	return recommendationItemEligibilityWhereClause("mi") + " AND " + catalog.InSomeLibraryWhere("mi.content_id")
 }
 
 // recommendableItemConditions are the predicates every non-personal row
@@ -2244,7 +2250,7 @@ func recentlyAddedQuery(conditions []string, limitArg int) string {
 // Added row (see recentlyAddedQuery): those added in the last days days when
 // days is positive, else any. It is not access-filtered.
 func (r *Repo) GetRecentlyAddedItems(ctx context.Context, days, limit int) ([]ScoredItem, error) {
-	var conditions []string
+	conditions := []string{catalog.InSomeLibraryWhere("mi.content_id")}
 	args := []any{recommendableMediaTypes}
 	if days > 0 {
 		conditions = append(conditions, addedAtSQL+" > NOW() - make_interval(days => $2)")
@@ -2388,7 +2394,7 @@ func appendAccessConditions(filter catalog.AccessFilter, conditions *[]string, a
 		*args = append(*args, filter.AllowedContentIDs)
 		*argIdx++
 	}
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, conditions, args, argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, conditions, args, argIdx)
 	catalog.ApplyMaturityLimits("mi", filter, conditions, args, argIdx)
 }
 
@@ -2442,7 +2448,7 @@ func (r *Repo) TopGenre(ctx context.Context) (string, error) {
 // server nobody has watched anything on yet, genres rank by how many titles
 // they hold, then by name. Episodes are resolved to their parent series.
 func (r *Repo) GetTopGenres(ctx context.Context, limit int) ([]string, error) {
-	eligible := strings.Join(recommendableItemConditions(), " AND ")
+	eligible := listedRecommendationEligibility() + " AND mi.type = ANY($1)"
 	query := fmt.Sprintf(`
 		WITH %s,
 		catalog_genres AS (
@@ -2505,7 +2511,7 @@ func (r *Repo) GetGenreSamplerItems(ctx context.Context, genre string, limit int
 		          COALESCE(c.accounts, 0) DESC,
 		          mi.year DESC NULLS LAST,
 		          mi.content_id
-		LIMIT  $2`, watchedActivityCTE, catalogRatingSQL, recommendationItemEligibilityWhereClause("mi"), catalogRatingOrderSQL)
+		LIMIT  $2`, watchedActivityCTE, catalogRatingSQL, listedRecommendationEligibility(), catalogRatingOrderSQL)
 	rows, err := r.pool.Query(ctx, query, genre, limit, crowdMinAccounts, recommendableMediaTypes)
 	if err != nil {
 		return nil, fmt.Errorf("get genre sampler items: %w", err)
@@ -2529,7 +2535,7 @@ func (r *Repo) GetBatchEmbeddings(ctx context.Context, itemIDs []string) (map[st
 		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT media_item_id, embedding
+		SELECT media_item_id, embedding::halfvec
 		FROM   media_item_embeddings
 		WHERE  media_item_id = ANY($1)`,
 		itemIDs)
@@ -2541,7 +2547,7 @@ func (r *Repo) GetBatchEmbeddings(ctx context.Context, itemIDs []string) (map[st
 	result := make(map[string][]float32)
 	for rows.Next() {
 		var id string
-		var v pgvector.Vector
+		var v pgvector.HalfVector
 		if err := rows.Scan(&id, &v); err != nil {
 			return nil, fmt.Errorf("scan batch embedding: %w", err)
 		}
@@ -2589,7 +2595,7 @@ func (r *Repo) filterItemIDs(ctx context.Context, itemIDs []string, filter catal
 	if filter.AllowedLibraryIDs != nil && len(filter.AllowedLibraryIDs) == 0 {
 		return map[string]struct{}{}, nil
 	}
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
 
 	// The maturity limits and ExcludedMediaTypes, which a surface such as
 	// Jellyfin compatibility sets to keep types it does not serve out of
@@ -2643,7 +2649,7 @@ func (r *Repo) PresentMediaTypes(ctx context.Context, mediaTypes []string, filte
 	}
 	args := []any{mediaTypes}
 	argIdx := 2
-	catalog.ApplyLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
+	catalog.ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &argIdx)
 	catalog.ApplyMaturityLimits("mi", filter, &conditions, &args, &argIdx)
 
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(presentMediaTypesQuery, strings.Join(conditions, " AND ")), args...)
@@ -2867,21 +2873,6 @@ func scoredItemIDSet(ids []string) map[string]struct{} {
 	return set
 }
 
-func excludeScoredItems(items []ScoredItem, excluded map[string]struct{}) []ScoredItem {
-	if len(items) == 0 || len(excluded) == 0 {
-		return items
-	}
-
-	filtered := make([]ScoredItem, 0, len(items))
-	for _, item := range items {
-		if _, ok := excluded[item.MediaItemID]; ok {
-			continue
-		}
-		filtered = append(filtered, item)
-	}
-	return filtered
-}
-
 // ItemLibraryIDs returns the libraries each of itemIDs is in, keyed by
 // content ID. An item in no library has no entry.
 func (r *Repo) ItemLibraryIDs(ctx context.Context, itemIDs []string) (map[string][]int, error) {
@@ -3023,10 +3014,10 @@ type ItemMetadata struct {
 // list is anchored on, in one read. It returns nil, nil, nil when the item has
 // no embedding.
 func (r *Repo) GetSimilarSource(ctx context.Context, itemID string) ([]float32, *ItemMetadata, error) {
-	var v pgvector.Vector
+	var v pgvector.HalfVector
 	var m ItemMetadata
 	err := r.pool.QueryRow(ctx, `
-		SELECT e.embedding, mi.title, COALESCE(mi.type, ''), mi.genres, COALESCE(mi.year, 0), mi.studios
+		SELECT e.embedding::halfvec, mi.title, COALESCE(mi.type, ''), mi.genres, COALESCE(mi.year, 0), mi.studios
 		FROM   media_item_embeddings e
 		JOIN   media_items mi ON mi.content_id = e.media_item_id
 		WHERE  e.media_item_id = $1`, itemID,

@@ -52,6 +52,11 @@ const (
 	SectionGenreRoulette  SectionType = "genre_roulette"
 	SectionAnniversaries  SectionType = "anniversaries"
 	SectionShortWatches   SectionType = "short_watches"
+
+	// Rows of requested titles that are in the library: the viewing
+	// profile's own requests, and every account's.
+	SectionRequestedByYou    SectionType = "requested_by_you"
+	SectionRecentlyRequested SectionType = "recently_requested"
 )
 
 // ValidSectionTypes is the set of all valid section type values.
@@ -90,6 +95,8 @@ var ValidSectionTypes = map[SectionType]bool{
 	SectionGenreRoulette:       true,
 	SectionAnniversaries:       true,
 	SectionShortWatches:        true,
+	SectionRequestedByYou:      true,
+	SectionRecentlyRequested:   true,
 }
 
 // PageSection is an admin-defined section stored in PostgreSQL.
@@ -195,27 +202,6 @@ type ResolvedSection struct {
 	// list of series on the generic recently-added query path. Native TV rails
 	// leave this false to use scan-event-aware episode/series grouping.
 	DisableTVEventGrouping bool `json:"-"`
-}
-
-// FilterConfig represents the rule-group filter structure.
-type FilterConfig struct {
-	Match  string        `json:"match"`
-	Groups []FilterGroup `json:"groups"`
-	Sort   string        `json:"sort,omitempty"`
-	Order  string        `json:"order,omitempty"`
-}
-
-// FilterGroup is a group of filter rules joined by AND or OR.
-type FilterGroup struct {
-	Match string       `json:"match"`
-	Rules []FilterRule `json:"rules"`
-}
-
-// FilterRule is a single filter condition.
-type FilterRule struct {
-	Field string `json:"field"`
-	Op    string `json:"op"`
-	Value any    `json:"value"`
 }
 
 // SectionConfigFilters holds the optional type and library filters from section config.

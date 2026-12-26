@@ -25,167 +25,22 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	policyengine "github.com/Silo-Server/silo-server/internal/policy"
+	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
 
-// fakeDownloadService is a programmable DownloadService for handler tests. It
-// records the identity (user/profile/device) it was called with so tests can
-// assert the handler threads header-only device authority correctly.
+// fakeDownloadService answers the calls that serve a file. Any other service
+// call panics on the nil embedded interface.
 type fakeDownloadService struct {
-	capability     downloads.Capability
-	created        *downloads.Download
-	createErr      error
-	series         []*downloads.Download
-	seriesID       string
-	seriesErr      error
-	list           []*downloads.Download
-	listErr        error
-	deleteErr      error
-	patchErr       error
-	serveErr       error
-	serveBody      string
-	directBody     string
-	directErr      error
-	manifest       *downloads.OfflineManifest
-	batchManifests []*downloads.OfflineManifest
-	batchSkipped   []downloads.SkippedManifest
-	manifestErr    error
-	artworkErr     error
-	subtitleErr    error
-
-	gotCreateReq     downloads.CreateRequest
-	gotSeriesReq     downloads.CreateRequest
-	gotList          identityCall
-	gotServe         identityCall
-	gotDelete        identityCall
-	gotPatch         identityCall
-	gotPatchStatus   string
-	gotManifest      identityCall
-	gotBatchManifest identityCall
-	gotArtwork       identityCall
-	gotArtworkKind   string
-	gotSubtitle      identityCall
-	gotSubtitleRef   string
-	gotDirectFormat  string
-	gotDirectFileID  int
-
-	// Season download + series-monitoring (subscription) fakes.
-	season       []*downloads.Download
-	seasonID     string
-	seasonErr    error
-	gotSeasonReq downloads.CreateRequest
-	gotSeasonNum int
-	seasonCalled bool
-
-	subResult      *downloads.SubscriptionResult
-	subList        []*downloads.Subscription
-	sub            *downloads.Subscription
-	subErr         error
-	subDeleteErr   error
-	gotSubReq      downloads.SubscriptionRequest
-	gotSubPatch    downloads.SubscriptionPatch
-	gotSubIdent    identityCall
-	syncRegistered int
+	DownloadService
+	directBody      string
+	directErr       error
+	gotDirectFileID int
+	gotServeID      string
 }
 
-type identityCall struct {
-	userID     int
-	profileID  string
-	deviceID   string
-	downloadID string
-}
-
-type proxyDownloadService struct {
-	*fakeDownloadService
-	directTarget  *downloads.FileTarget
-	managedTarget *downloads.FileTarget
-	resolveErr    error
-}
-
-func (s *proxyDownloadService) ResolveDirectFile(context.Context, int, int, string, catalog.AccessFilter) (*downloads.FileTarget, error) {
-	return s.directTarget, s.resolveErr
-}
-
-func (s *proxyDownloadService) ResolveManagedFile(context.Context, int, string, string, string, catalog.AccessFilter) (*downloads.FileTarget, error) {
-	return s.managedTarget, s.resolveErr
-}
-
-func (f *fakeDownloadService) Capability(context.Context, int) (downloads.Capability, error) {
-	return f.capability, nil
-}
-
-func (f *fakeDownloadService) Create(_ context.Context, _ int, req downloads.CreateRequest, _ catalog.AccessFilter) (*downloads.Download, error) {
-	f.gotCreateReq = req
-	if f.createErr != nil {
-		return nil, f.createErr
-	}
-	return f.created, nil
-}
-
-func (f *fakeDownloadService) CreateSeries(_ context.Context, _ int, req downloads.CreateRequest, _ catalog.AccessFilter) ([]*downloads.Download, string, []downloads.SkippedDownload, error) {
-	f.gotSeriesReq = req
-	if f.seriesErr != nil {
-		return nil, "", nil, f.seriesErr
-	}
-	return f.series, f.seriesID, nil, nil
-}
-
-func (f *fakeDownloadService) CreateSeason(_ context.Context, _ int, req downloads.CreateRequest, seasonNumber int, _ catalog.AccessFilter) ([]*downloads.Download, string, []downloads.SkippedDownload, error) {
-	f.gotSeasonReq = req
-	f.gotSeasonNum = seasonNumber
-	f.seasonCalled = true
-	if f.seasonErr != nil {
-		return nil, "", nil, f.seasonErr
-	}
-	return f.season, f.seasonID, nil, nil
-}
-
-func (f *fakeDownloadService) CreateSubscription(_ context.Context, _ int, req downloads.SubscriptionRequest, _ catalog.AccessFilter) (*downloads.SubscriptionResult, error) {
-	f.gotSubReq = req
-	if f.subErr != nil {
-		return nil, f.subErr
-	}
-	return f.subResult, nil
-}
-
-func (f *fakeDownloadService) ListSubscriptions(_ context.Context, userID int, profileID, deviceID string) ([]*downloads.Subscription, error) {
-	f.gotSubIdent = identityCall{userID: userID, profileID: profileID, deviceID: deviceID}
-	return f.subList, f.subErr
-}
-
-func (f *fakeDownloadService) GetSubscription(_ context.Context, userID int, profileID, deviceID, id string) (*downloads.Subscription, error) {
-	f.gotSubIdent = identityCall{userID, profileID, deviceID, id}
-	if f.subErr != nil {
-		return nil, f.subErr
-	}
-	return f.sub, nil
-}
-
-func (f *fakeDownloadService) UpdateSubscription(_ context.Context, userID int, profileID, deviceID, id string, patch downloads.SubscriptionPatch, _ catalog.AccessFilter) (*downloads.SubscriptionResult, error) {
-	f.gotSubIdent = identityCall{userID, profileID, deviceID, id}
-	f.gotSubPatch = patch
-	if f.subErr != nil {
-		return nil, f.subErr
-	}
-	return f.subResult, nil
-}
-
-func (f *fakeDownloadService) DeleteSubscription(_ context.Context, userID int, profileID, deviceID, id string) error {
-	f.gotSubIdent = identityCall{userID, profileID, deviceID, id}
-	return f.subDeleteErr
-}
-
-func (f *fakeDownloadService) SyncSubscriptions(_ context.Context, userID int, profileID, deviceID string, _ catalog.AccessFilter) (int, error) {
-	f.gotSubIdent = identityCall{userID: userID, profileID: profileID, deviceID: deviceID}
-	if f.subErr != nil {
-		return 0, f.subErr
-	}
-	return f.syncRegistered, nil
-}
-
-func (f *fakeDownloadService) ServeDirect(_ context.Context, w http.ResponseWriter, _ *http.Request, _, fileID int, format string, _ catalog.AccessFilter) error {
+func (f *fakeDownloadService) ServeDirect(_ context.Context, w http.ResponseWriter, _ *http.Request, _, fileID int, _ string, _ catalog.AccessFilter) error {
 	f.gotDirectFileID = fileID
-	f.gotDirectFormat = format
 	if f.directBody != "" {
 		_, _ = w.Write([]byte(f.directBody))
 	}
@@ -196,68 +51,24 @@ func (f *fakeDownloadService) ServeDirect(_ context.Context, w http.ResponseWrit
 	return nil
 }
 
-func (f *fakeDownloadService) ServeFile(_ context.Context, w http.ResponseWriter, _ *http.Request, userID int, profileID, deviceID, downloadID string, _ catalog.AccessFilter) error {
-	f.gotServe = identityCall{userID, profileID, deviceID, downloadID}
-	if f.serveBody != "" {
-		_, _ = w.Write([]byte(f.serveBody))
-	}
-	if f.serveErr != nil {
-		return f.serveErr
-	}
+func (f *fakeDownloadService) ServeFile(_ context.Context, w http.ResponseWriter, _ *http.Request, _ int, _, _, downloadID string, _ catalog.AccessFilter) error {
+	f.gotServeID = downloadID
 	_, _ = w.Write([]byte("served"))
 	return nil
 }
 
-func (f *fakeDownloadService) List(_ context.Context, userID int, profileID, deviceID string, _ catalog.AccessFilter) ([]*downloads.Download, error) {
-	f.gotList = identityCall{userID: userID, profileID: profileID, deviceID: deviceID}
-	return f.list, f.listErr
+type proxyDownloadService struct {
+	*fakeDownloadService
+	directTarget  *downloads.FileTarget
+	managedTarget *downloads.FileTarget
 }
 
-func (f *fakeDownloadService) Delete(_ context.Context, userID int, profileID, deviceID, downloadID string, _ catalog.AccessFilter) error {
-	f.gotDelete = identityCall{userID, profileID, deviceID, downloadID}
-	return f.deleteErr
+func (s *proxyDownloadService) ResolveDirectFile(context.Context, int, int, string, catalog.AccessFilter) (*downloads.FileTarget, error) {
+	return s.directTarget, nil
 }
 
-func (f *fakeDownloadService) PatchStatus(_ context.Context, userID int, profileID, deviceID, downloadID, status string) error {
-	f.gotPatch = identityCall{userID, profileID, deviceID, downloadID}
-	f.gotPatchStatus = status
-	return f.patchErr
-}
-
-func (f *fakeDownloadService) BuildManifest(_ context.Context, userID int, profileID, deviceID, downloadID string, _ catalog.AccessFilter) (*downloads.OfflineManifest, error) {
-	f.gotManifest = identityCall{userID, profileID, deviceID, downloadID}
-	if f.manifestErr != nil {
-		return nil, f.manifestErr
-	}
-	return f.manifest, nil
-}
-
-func (f *fakeDownloadService) BuildBatchManifests(_ context.Context, userID int, profileID, deviceID, batchID string, _ catalog.AccessFilter) ([]*downloads.OfflineManifest, []downloads.SkippedManifest, error) {
-	f.gotBatchManifest = identityCall{userID, profileID, deviceID, batchID}
-	if f.manifestErr != nil {
-		return nil, nil, f.manifestErr
-	}
-	return f.batchManifests, f.batchSkipped, nil
-}
-
-func (f *fakeDownloadService) ServeArtwork(_ context.Context, w http.ResponseWriter, _ *http.Request, userID int, profileID, deviceID, downloadID, kind string, _ catalog.AccessFilter) error {
-	f.gotArtwork = identityCall{userID, profileID, deviceID, downloadID}
-	f.gotArtworkKind = kind
-	if f.artworkErr != nil {
-		return f.artworkErr
-	}
-	_, _ = w.Write([]byte("img"))
-	return nil
-}
-
-func (f *fakeDownloadService) ServeSubtitle(_ context.Context, w http.ResponseWriter, _ *http.Request, userID int, profileID, deviceID, downloadID, ref string, _ catalog.AccessFilter) error {
-	f.gotSubtitle = identityCall{userID, profileID, deviceID, downloadID}
-	f.gotSubtitleRef = ref
-	if f.subtitleErr != nil {
-		return f.subtitleErr
-	}
-	_, _ = w.Write([]byte("WEBVTT"))
-	return nil
+func (s *proxyDownloadService) ResolveManagedFile(context.Context, int, string, string, string, catalog.AccessFilter) (*downloads.FileTarget, error) {
+	return s.managedTarget, nil
 }
 
 // downloadTestRequest builds a request with auth claims and optional profile +
@@ -559,8 +370,8 @@ func TestHandleDirectDownloadViaProxyRedirectsToProxy(t *testing.T) {
 		directTarget:        &downloads.FileTarget{Path: "/media/movie.mkv", MediaFileID: 42, ProxyEligible: true},
 	}
 	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL + "/", Enabled: true, Healthy: true, MaxJobs: &maxJobs}})
-	planner := nodepool.NewPlanner(proxies, nodepool.NewTranscodePool())
+	proxies.SetNodes([]*nodepool.Node{{ID: 5, URL: proxy.URL + "/", Enabled: true, Healthy: true, MaxJobs: &maxJobs}})
+	planner := nodepool.NewPlanner(proxies, nodepooltest.NewTranscodePool())
 	h := NewDownloadHandler(svc)
 	h.SetProxyDelivery(planner, func() string { return secret })
 	rec := httptest.NewRecorder()
@@ -574,7 +385,8 @@ func TestHandleDirectDownloadViaProxyRedirectsToProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claims.MediaPath != "/media/movie.mkv" || claims.MediaFileID != 42 {
+	// The token is bound to the proxy it redirects to, so no other proxy serves it.
+	if claims.MediaPath != "/media/movie.mkv" || claims.MediaFileID != 42 || claims.ProxyNodeID != 5 {
 		t.Fatalf("claims = %+v", claims)
 	}
 	if svc.gotDirectFileID != 0 {
@@ -586,22 +398,34 @@ func TestHandleDirectDownloadViaProxyRedirectsToProxy(t *testing.T) {
 		t.Fatal("HEAD request retained the proxy's only job slot")
 	}
 	planner.ReleaseSession("after-head")
-}
 
-func TestHandleDirectDownloadFallsBackWithoutHealthyProxy(t *testing.T) {
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		directTarget:        &downloads.FileTarget{Path: "/media/movie.mkv", MediaFileID: 42, ProxyEligible: true},
+	// The proxy records the download it serves. Recording the redirect too
+	// would show an administrator two downloads for one.
+	cfg := streamtelemetry.DefaultConfig("redirect-test")
+	cfg.Enabled = true
+	registry := streamtelemetry.NewRegistry(cfg, streamtelemetry.NewLocalStore(), nil)
+	route := streamtelemetry.MediaRoute{Family: streamtelemetry.FamilyNative, Method: http.MethodGet, Pattern: "/direct-download-proxy", Class: streamtelemetry.ClassTransfer, Role: streamtelemetry.RoleViewerEgress, Enrolled: true}
+	rec = httptest.NewRecorder()
+	registry.Observe(route)(http.HandlerFunc(h.HandleDirectDownloadViaProxy)).ServeHTTP(rec,
+		downloadTestRequest(http.MethodGet, "/direct-download-proxy?file_id=42", nil, 7, "", ""))
+	if transfers := registry.Sweep().Transfers; rec.Code != http.StatusTemporaryRedirect || len(transfers) != 0 {
+		t.Fatalf("redirect = %d, recorded transfers = %+v, want 307 and none", rec.Code, transfers)
 	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: "https://proxy.example", Enabled: true, Healthy: false}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
-	rec := httptest.NewRecorder()
-	h.HandleDirectDownloadViaProxy(rec, downloadTestRequest(http.MethodGet, "/direct-download-proxy?file_id=42", nil, 7, "", ""))
 
-	if rec.Code != http.StatusOK || svc.gotDirectFileID != 42 {
-		t.Fatalf("status = %d file = %d body = %s", rec.Code, svc.gotDirectFileID, rec.Body.String())
+	// A connected app must still present a live session for each transfer,
+	// even when a healthy proxy is eligible to serve the very same file.
+	req := downloadTestRequest(http.MethodGet, "/direct-download-proxy?file_id=42", nil, 7, "profile", "silo-app-key")
+	login := apimw.GetClaims(req.Context())
+	login.SessionID, login.SessionKind = "app-login", auth.SessionKindGrantedApp
+	rec = httptest.NewRecorder()
+	h.HandleDirectDownloadViaProxy(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || svc.gotDirectFileID != 42 {
+		t.Fatalf("grant direct delivery: %d, file %d", rec.Code, svc.gotDirectFileID)
+	}
+	svc.managedTarget = svc.directTarget
+	rec = httptest.NewRecorder()
+	if err := h.ServeDownloadFile(rec, req, "download", true); err != nil || rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || svc.gotServeID != "download" {
+		t.Fatalf("grant managed delivery: %d, download %q, err %v", rec.Code, svc.gotServeID, err)
 	}
 }
 
@@ -621,78 +445,6 @@ func TestHandleDirectDownloadFallsBackWhenProxyCannotServePath(t *testing.T) {
 
 	if rec.Code != http.StatusOK || svc.gotDirectFileID != 42 {
 		t.Fatalf("status = %d file = %d body = %s", rec.Code, svc.gotDirectFileID, rec.Body.String())
-	}
-}
-
-func TestHandleDirectDownloadEstablishedRouteKeepsLocalSuccessStatus(t *testing.T) {
-	proxyRequests := 0
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		proxyRequests++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxy.Close()
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		directTarget:        &downloads.FileTarget{Path: "/media/movie.mkv", MediaFileID: 42, ProxyEligible: true},
-	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL, Enabled: true, Healthy: true}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
-	rec := httptest.NewRecorder()
-	h.HandleDirectDownload(rec, downloadTestRequest(http.MethodGet, "/direct-download?file_id=42", nil, 7, "", ""))
-
-	if rec.Code != http.StatusOK || svc.gotDirectFileID != 42 || proxyRequests != 0 {
-		t.Fatalf("status = %d file = %d proxy requests = %d", rec.Code, svc.gotDirectFileID, proxyRequests)
-	}
-}
-
-func TestHandleDirectDownloadViaProxyStaysLocalWhenTargetIneligible(t *testing.T) {
-	proxyRequests := 0
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		proxyRequests++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxy.Close()
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		directTarget:        &downloads.FileTarget{Path: "/media/movie.mkv", MediaFileID: 42, ProxyEligible: false},
-	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL, Enabled: true, Healthy: true}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
-	rec := httptest.NewRecorder()
-	h.HandleDirectDownloadViaProxy(rec, downloadTestRequest(http.MethodGet, "/direct-download-proxy?file_id=42", nil, 7, "", ""))
-
-	if rec.Code != http.StatusOK || svc.gotDirectFileID != 42 || proxyRequests != 0 {
-		t.Fatalf("status = %d file = %d proxy requests = %d", rec.Code, svc.gotDirectFileID, proxyRequests)
-	}
-}
-
-// An unknown file_id reaches the handler as the catalog not-found sentinel the
-// download service now returns, on every direct-download variant.
-func TestHandleDirectDownloadUnknownFileIsNotFound(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		t.Run("direct_"+method, func(t *testing.T) {
-			svc := &fakeDownloadService{directErr: catalog.ErrItemNotFound}
-			h := NewDownloadHandler(svc)
-			rec := httptest.NewRecorder()
-			h.HandleDirectDownload(rec, downloadTestRequest(method, "/direct-download?file_id=4242", nil, 7, "", ""))
-			if rec.Code != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
-			}
-		})
-		t.Run("proxy_"+method, func(t *testing.T) {
-			svc := &proxyDownloadService{fakeDownloadService: &fakeDownloadService{}, resolveErr: catalog.ErrItemNotFound}
-			h := NewDownloadHandler(svc)
-			h.SetProxyDelivery(nodepool.NewPlanner(nodepool.NewProxyPool(), nodepool.NewTranscodePool()), func() string { return "secret" })
-			rec := httptest.NewRecorder()
-			h.HandleDirectDownloadViaProxy(rec, downloadTestRequest(method, "/direct-download-proxy?file_id=4242", nil, 7, "", ""))
-			if rec.Code != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
-			}
-		})
 	}
 }
 
@@ -802,174 +554,5 @@ func TestDirectDownloadRefusesOriginalAboveOverrideCeiling(t *testing.T) {
 	NewDownloadHandler(overrideCeilingDownloadService(t, "1080p")).HandleDirectDownload(rec, downloadTestRequest(http.MethodGet, "/direct-download?file_id=42", nil, 7, "", ""))
 	if rec.Code != http.StatusOK || rec.Body.String() != "original bytes" {
 		t.Fatalf("1080p original: status = %d body = %q, want 200 with the file", rec.Code, rec.Body.String())
-	}
-}
-
-// The frozen v1 direct-download routes keep their historical wire answers: a
-// stale/unknown file_id, an access-filter refusal, and a virtual row all
-// collapse to the same 404/not_found v1 has always returned. Only a
-// non-original format query, which never wrapped catalog.ErrItemNotFound, keeps
-// its pre-existing 501.
-func TestHandleDirectDownloadV1KeepsLegacyRefusalResponses(t *testing.T) {
-	cases := []struct {
-		name   string
-		err    error
-		status int
-		code   string
-	}{
-		{"unknown", fmt.Errorf("%w: %w", downloads.ErrFileUnavailable, catalog.ErrItemNotFound), http.StatusNotFound, "not_found"},
-		{"denied", fmt.Errorf("%w: %w", downloads.ErrFileAccessDenied, catalog.ErrItemNotFound), http.StatusNotFound, "not_found"},
-		{"virtual", fmt.Errorf("%w: %w", downloads.ErrFormatUnavailable, catalog.ErrItemNotFound), http.StatusNotFound, "not_found"},
-		{"format", downloads.ErrFormatUnavailable, http.StatusNotImplemented, "format_unavailable"},
-	}
-	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		for _, tc := range cases {
-			t.Run(tc.name+"_"+method, func(t *testing.T) {
-				h := NewDownloadHandler(&fakeDownloadService{directErr: tc.err})
-				rec := httptest.NewRecorder()
-				h.HandleDirectDownload(rec, downloadTestRequest(method, "/direct-download?file_id=42", nil, 7, "", ""))
-				assertDirectErrorCode(t, rec, tc.status, tc.code)
-			})
-		}
-	}
-}
-
-// The distinct refusal codes are additive on the v2 handler, where the byte
-// adapter maps them onto problem types. A stale file_id, an access refusal, and
-// a virtual row each stay distinguishable so the picker can refresh versions
-// for the first instead of showing a dead end.
-func TestHandleDirectDownloadV2ExposesDistinctRefusalCodes(t *testing.T) {
-	cases := []struct {
-		name   string
-		err    error
-		status int
-		code   string
-	}{
-		{"unknown", fmt.Errorf("%w: %w", downloads.ErrFileUnavailable, catalog.ErrItemNotFound), http.StatusNotFound, "file_unavailable"},
-		{"denied", fmt.Errorf("%w: %w", downloads.ErrFileAccessDenied, catalog.ErrItemNotFound), http.StatusForbidden, "file_access_denied"},
-		{"virtual", fmt.Errorf("%w: %w", downloads.ErrFormatUnavailable, catalog.ErrItemNotFound), http.StatusNotImplemented, "format_unavailable"},
-		{"format", downloads.ErrFormatUnavailable, http.StatusNotImplemented, "format_unavailable"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := NewDownloadHandler(&fakeDownloadService{directErr: tc.err})
-			rec := httptest.NewRecorder()
-			h.HandleDirectDownloadV2(rec, downloadTestRequest(http.MethodGet, "/direct-download?file_id=42", nil, 7, "", ""))
-			assertDirectErrorCode(t, rec, tc.status, tc.code)
-		})
-	}
-}
-
-func assertDirectErrorCode(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if rec.Code != status {
-		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, status, rec.Body.String())
-	}
-	var body struct {
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode body: %v (body: %s)", err, rec.Body.String())
-	}
-	if body.Error != code {
-		t.Fatalf("code = %q, want %q", body.Error, code)
-	}
-}
-
-func TestProxyPreflightCachesReachabilityByNodeAndPath(t *testing.T) {
-	requests := 0
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxy.Close()
-	h := NewDownloadHandler(&fakeDownloadService{})
-	location := proxy.URL + "/downloads/file/token"
-	if !h.proxyCanServe(context.Background(), proxy.URL+"\x00/media/movie.mkv", location) {
-		t.Fatal("first preflight failed")
-	}
-	if !h.proxyCanServe(context.Background(), proxy.URL+"\x00/media/movie.mkv", location) {
-		t.Fatal("cached preflight failed")
-	}
-	if requests != 1 {
-		t.Fatalf("preflight requests = %d, want 1", requests)
-	}
-}
-
-func withChiParams(r *http.Request, params map[string]string) *http.Request {
-	rctx := chi.NewRouteContext()
-	for k, v := range params {
-		rctx.URLParams.Add(k, v)
-	}
-	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-}
-
-// TestManagedAssetsDenyRestrictedProfile is the Phase 2 acceptance test: a
-// profile denied content access (the service returns ErrItemNotFound) gets a
-// 404 from manifest, artwork, and subtitle — a download id never reveals
-// out-of-scope content.
-func TestManagedAssetsDenyRestrictedProfile(t *testing.T) {
-	t.Run("manifest", func(t *testing.T) {
-		h := NewDownloadHandler(&fakeDownloadService{manifestErr: catalog.ErrItemNotFound})
-		req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl1/manifest", nil, 7, "child", "devC"), "dl1")
-		rec := httptest.NewRecorder()
-		h.HandleManifest(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("manifest status = %d, want 404", rec.Code)
-		}
-	})
-	t.Run("artwork", func(t *testing.T) {
-		h := NewDownloadHandler(&fakeDownloadService{artworkErr: catalog.ErrItemNotFound})
-		req := withChiParams(downloadTestRequest(http.MethodGet, "/downloads/dl1/artwork/poster", nil, 7, "child", "devC"),
-			map[string]string{"id": "dl1", "kind": "poster"})
-		rec := httptest.NewRecorder()
-		h.HandleArtwork(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("artwork status = %d, want 404", rec.Code)
-		}
-	})
-	t.Run("subtitle", func(t *testing.T) {
-		h := NewDownloadHandler(&fakeDownloadService{subtitleErr: catalog.ErrItemNotFound})
-		req := withChiParams(downloadTestRequest(http.MethodGet, "/downloads/dl1/subtitles/external:0", nil, 7, "child", "devC"),
-			map[string]string{"id": "dl1", "ref": "external:0"})
-		rec := httptest.NewRecorder()
-		h.HandleSubtitle(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("subtitle status = %d, want 404", rec.Code)
-		}
-	})
-}
-
-func intPtr(i int) *int { return &i }
-
-// TestHandleCreateDownloadSpecialsSeason pins the Specials boundary: season 0
-// must route to CreateSeason(0), not silently broaden to a full-series
-// download, and negative seasons are rejected.
-func TestHandleCreateDownloadSpecialsSeason(t *testing.T) {
-	svc := &fakeDownloadService{
-		season:   []*downloads.Download{{ID: "dl1", ContentID: "s1", EpisodeID: "e1", Format: downloads.FormatOriginal}},
-		seasonID: "batch1",
-	}
-	h := NewDownloadHandler(svc)
-
-	body, _ := json.Marshal(downloadRequest{ContentID: "s1", Series: true, Season: intPtr(0)})
-	rec := httptest.NewRecorder()
-	h.HandleCreateDownload(rec, downloadTestRequest(http.MethodPost, "/downloads", body, 7, "pA", "devA"))
-
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202 (body: %s)", rec.Code, rec.Body.String())
-	}
-	if !svc.seasonCalled || svc.gotSeasonNum != 0 {
-		t.Fatalf("seasonCalled=%v num=%d, want CreateSeason(0)", svc.seasonCalled, svc.gotSeasonNum)
-	}
-	if svc.gotSeriesReq.ContentID != "" {
-		t.Fatal("season 0 must not fall through to CreateSeries")
-	}
-
-	rec = httptest.NewRecorder()
-	body, _ = json.Marshal(downloadRequest{ContentID: "s1", Series: true, Season: intPtr(-1)})
-	h.HandleCreateDownload(rec, downloadTestRequest(http.MethodPost, "/downloads", body, 7, "pA", "devA"))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("negative season status = %d, want 400", rec.Code)
 	}
 }

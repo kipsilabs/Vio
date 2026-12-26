@@ -13,9 +13,18 @@ const (
 	compatMediaCacheControlNoTransform = "private, no-store, no-transform"
 )
 
-// compatAuthVaryHeaders lists the request headers a Jellyfin client may use
-// to authenticate a media request. A shared cache must key on all of them.
-var compatAuthVaryHeaders = strings.Fields("Authorization X-Emby-Authorization X-Emby-Token X-Mediabrowser-Token")
+// compatAuthVaryHeaders lists the request headers ExtractToken inspects,
+// derived from compatImageAuthVary so media and image routes stay in sync.
+var compatAuthVaryHeaders = func() []string {
+	parts := strings.Split(compatImageAuthVary, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}()
 
 // compatMediaCacheControl ensures every response on an authorized media route
 // forbids shared-cache storage and varies on Jellyfin auth headers without

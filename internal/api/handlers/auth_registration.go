@@ -72,6 +72,9 @@ type RefreshedTokensView struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresIn    int
+	// AccountCreatedAt is when the account was made; zero for a session
+	// another app's key opened, whose answer leaves it out.
+	AccountCreatedAt time.Time
 }
 
 // Refresh exchanges a refresh token for a new pair. v1 POST /auth/refresh and
@@ -109,7 +112,11 @@ func (h *AuthHandler) Refresh(ctx context.Context, refreshToken string) (Refresh
 		}
 		return RefreshedTokensView{}, invalid
 	}
-	return RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}, nil
+	view := RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}
+	if pair.User != nil && !pair.GrantedApp {
+		view.AccountCreatedAt = pair.User.CreatedAt
+	}
+	return view, nil
 }
 
 // ListSessions lists every retained login session of the caller, active,
@@ -162,8 +169,12 @@ func (h *AuthHandler) RevokeSession(ctx context.Context, sessionID string, userI
 		if auth.IsSessionNotFound(err) {
 			return apiError(http.StatusNotFound, "not_found", "Session not found")
 		}
+		if errors.Is(err, auth.ErrSessionOutOfReach) {
+			return apiError(http.StatusForbidden, "permission_denied", "A sign-in made with a device code, by another app or through demo sign-in can end only its own session.")
+		}
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, userID, sessionID)
 	return nil
 }
 

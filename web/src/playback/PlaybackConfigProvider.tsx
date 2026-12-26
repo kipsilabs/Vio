@@ -3,7 +3,7 @@ import {
   captureProfileRequestContext,
   getAccessToken,
   getAuthContextVersion,
-  getOrCreateDeviceId,
+  getDeviceHeaders,
   refreshAuthentication,
 } from "@/api/client";
 import { PlayerConfigProvider, type PlayerConfig } from "@/player/context/PlayerConfigContext";
@@ -46,7 +46,7 @@ export function PlaybackConfigProvider({
       apiBaseUrl: "/api/v2",
       getAccessToken,
       ...profile,
-      getDeviceId: getOrCreateDeviceId,
+      getDeviceHeaders,
       refreshToken: refreshAuthentication,
       getAuthContext: getAuthContextVersion,
       onSessionStopped,

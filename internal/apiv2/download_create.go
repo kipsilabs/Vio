@@ -56,8 +56,8 @@ func registerDownloadCreation(reg *Registry) {
 	op := Operation{Operation: humaOp(http.MethodPost, Prefix+"/downloads", "createDownloads", "downloads", "Create one download or one bounded series/season page using shared preparation and registration. Do not automatically replay uncertain creation; reconcile the registry first."), Class: ClassProfileScoped, ServiceBacked: true, DemoRestricted: true, RetrySafety: RetrySafetyNonRetryable}
 	op.DefaultStatus = http.StatusAccepted
 	op.MaxBodyBytes = 256 << 10
-	op.Errors = []int{409, 422, 429, 501}
-	Register(reg, op, func(ctx context.Context, in *DownloadCreateInput) (*DownloadCreateOutput, error) {
+	op.Errors = []int{409, 429, 501}
+	Register(reg, withOrigins(op, grantedOwnDownload), func(ctx context.Context, in *DownloadCreateInput) (*DownloadCreateOutput, error) {
 		return reg.createDownloads(ctx, cursors, in)
 	})
 }
@@ -67,8 +67,6 @@ func downloadCreationProblem(err error) *Problem {
 		return NewProblem(TypeConflict, "The managed entry changed; reconcile the registry before a new creation request.")
 	case errors.Is(err, downloads.ErrSubscriptionsUnavailable):
 		return NewProblem(TypeDependencyUnavailable, "Bounded episode selection is not configured.")
-	case errors.Is(err, downloads.ErrConcurrentLimitReached), errors.Is(err, downloads.ErrPeriodLimitReached):
-		return NewProblem(TypeRateLimited, err.Error())
 	case errors.Is(err, downloads.ErrTranscodeDisabled):
 		return NewProblem(TypePermissionDenied, err.Error())
 	case errors.Is(err, downloads.ErrBulkQualityUnavailable), errors.Is(err, downloads.ErrQualityUnavailable), errors.Is(err, downloads.ErrFormatUnavailable):
@@ -92,7 +90,7 @@ func (reg *Registry) createDownloads(ctx context.Context, cursors *Cursors, in *
 		return nil, p
 	}
 	body := in.Body
-	req := downloads.CreateRequest{StrictIdentity: true, VersionFromHistory: true, BulkQuality: true, ContentID: body.ContentID, EpisodeID: body.EpisodeID, Quality: body.Quality, ProfileID: profile, DeviceID: in.DeviceID, DeviceName: in.DeviceName, DevicePlatform: in.DevicePlatform, ExpectedRevision: body.ExpectedRevision, BatchID: string(body.BatchID), ExpectedDownloadID: string(body.ExpectedDownloadID)}
+	req := downloads.CreateRequest{StrictIdentity: true, VersionFromHistory: true, BulkQuality: true, ContentID: body.ContentID, EpisodeID: body.EpisodeID, Quality: body.Quality, ProfileID: profile, DeviceID: in.DeviceID, DeviceName: downloadDeviceName(ctx, in.DeviceName), DevicePlatform: in.DevicePlatform, ExpectedRevision: body.ExpectedRevision, BatchID: string(body.BatchID), ExpectedDownloadID: string(body.ExpectedDownloadID)}
 	if body.MediaFileID != "" {
 		id, err := strconv.Atoi(string(body.MediaFileID))
 		if err != nil || id < 1 || strconv.Itoa(id) != string(body.MediaFileID) {

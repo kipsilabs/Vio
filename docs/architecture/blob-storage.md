@@ -45,6 +45,7 @@ root, where the key prefixes each caller already uses keep the namespaces apart:
 | `catalog-seeds/…` | admin job artifacts |
 | `profile-avatars/…` | profile avatars |
 | `backups/…` | server backups and full-restore journals ([backups.md](backups.md)) |
+| `tv-images/…` | live TV channel logos and program images, on an S3 assets store only: one object per image, `<logos\|programs>/<digest>/<content>/<logo\|still>/original.<sha256>.webp` (`internal/livetv/channellogo`, `Shared`) |
 
 Kept embedded subtitle tracks come from users' media and are never delivered to
 browsers, so they are kept in the operational store, never in a bucket whose
@@ -100,9 +101,21 @@ backfill and repair queries (`imageCacheDiscoverySourceQuery` and
 `enqueueArtworkRepair` in `internal/metadata/image_cache_job_repo.go`):
 reconcile resets a missing copy to that URL and relies on them to cache it
 again.
-Diagnostics orphan cleanup deletes only keys shaped exactly like a bundle,
-`diagnostics/<user id>/<report id>.tar.gz`, so artwork from a provider slugged
-`diagnostics` is never swept.
+Live TV images (`tv-images/`) are derived data, as provider artwork is.
+`channellogo` writes one object per image, its largest size, without
+`imagecache`: a row of `tv_image_objects` names each image's current content,
+and the image is fetched again if it goes. A trigger queues the content prefix
+an image is let go from, or replaced by another content in, two days out (a
+prefix already queued keeps the later time), and an upload schedules its prefix
+before it writes, as chapter thumbnails do. The media image collector and sweep
+(`channellogo.BlobNamespace`) delete it once no row names it. Backups and
+`preserve_uploads` moves leave the namespace out; a deployment that moves its
+artwork off object storage lets the rows go, and the collector removes any
+copies a `migrate_all` brought. The artwork reconcile verifies
+`tv_image_objects` like the posters' columns and clears a row whose object is
+gone, which is then fetched again. Diagnostics orphan cleanup deletes only keys
+shaped exactly like a bundle, `diagnostics/<user id>/<report id>.tar.gz`, so
+artwork from a provider slugged `diagnostics` is never swept.
 
 Images generated from a media file (chapter thumbnails, under
 `chapter-images/<media_files.id>/`) are deleted with their file
@@ -573,6 +586,64 @@ revision is collected after the retention, and a reservation for a path a
 collector worker is processing is refused, which answers the upload
 `503 dependency_unavailable` with `Retry-After: 30`. Deleting a collection removes its uploaded
 poster and backdrop at once and leaves its collages to the collector.
+
+**Replaced avatars follow their own rule.** An avatar upload names its two
+files by the hash of their bytes
+(`profile-avatars/{user}/{profile}/{revision}/original.webp` and `w256.webp`),
+so the same picture gives the same keys, a new picture gets a new directory, and
+the upload does not delete the version it replaces. Every avatar write on an
+account (upload, clear, preset switch, profile delete, and account delete) takes
+one Postgres advisory lock for that account, whatever the user store, and waits
+at most 30 seconds for it; a profile save that leaves the avatar as it is takes
+no lock. A write that cannot take it answers
+`503 dependency_unavailable` with `Retry-After: 30` and changes nothing. A write
+holds the lock for at most 60 seconds. A profile or account delete holds it
+until its row delete ends, however long the cascade takes, and the file removal
+after it gets the 60 seconds. On a
+Postgres user store the lock's own connection carries the write's profile and
+account SQL, so a write cannot commit after the lock is lost; a file write, a
+marker write, and a delete each stop at a lock check that runs after the
+store's own wait (its mutation fence) and just before the
+request is sent.
+
+An upload marks the version it replaced: it writes
+`profile-avatars/{user}/{profile}/retired/{revision}` (`retired/legacy` for the
+flat pair of an older build), whose body is the time on the database clock, so
+no server's clock enters retention. A later upload deletes a version whose
+marker is at least 80 hours old (the 76-hour retention plus a 4-hour margin for
+the clock difference between the server that signs a link and the one that
+checks it): its files first, then its marker. Only an upload runs this pass,
+for at most 15 seconds, and what it finished stays done when the time runs out.
+Versions replaced within 80 hours of a profile's last upload therefore stay
+until its next upload, clear, or delete, however many there are. A clear, a
+preset switch, a profile delete, and an account delete instead remove every
+uploaded version and marker of the profile (for an account delete, the whole
+`profile-avatars/{user}/` prefix) at once, after the change that stops naming
+them has committed. That removal is best effort: a failure is logged and leaves
+the files, for good when the profile or account is gone. A client or cache that
+already holds a removed avatar can show it until its own entry expires. A write
+or delete already sent to storage when the lock was lost can still land: it can
+delete the files of a later upload of the same picture, or leave files under
+the prefix of a deleted account. A server with no avatar store takes no lock and
+removes nothing.
+
+A library poster upload that is a still JPEG, PNG or WebP within 1920×1080,
+after EXIF rotation, is stored as uploaded once its pixel data decodes. A
+larger or animated one, or a GIF, is re-encoded to a WebP within that box,
+turned upright, converted to sRGB and without metadata; other formats are
+refused. The key is
+`library-posters/{id}/poster/original.{sha256}{ext}`, where `sha256` is the
+digest of the stored bytes and `ext` is `.jpg`, `.png` or `.webp` for their
+format, so the same upload always gives the same key.
+Replacing or clearing a poster with such a key leaves the old object to the
+collector for the retention period. A poster made before uploads were versioned
+(`library-posters/{id}{ext}`) is deleted directly, after the row update
+commits, and only when it is that library's own legacy name. The retention
+covers a replaced or cleared poster at the default Grace, not the deletion of a
+whole library: no row update queues that poster, and one the collector already
+parked becomes collectable once the dormant sweep finds no row naming it.
+Change library posters only after every node of a cluster runs a version with
+this rule, because an older node deletes a replaced versioned poster at once.
 
 **Origin headers and URL lifetimes are separate.** A link's lifetime decides how
 long a client may fetch it, and `exp` limits cold reads at the origin only. The

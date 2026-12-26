@@ -27,8 +27,6 @@ type AdminHistoryImportMappingUpdateInput struct {
 	Body        struct {
 		SiloUserID          *ID     `json:"silo_user_id,omitempty" nullable:"false" pattern:"^[1-9][0-9]*$"`
 		SiloProfileID       *ID     `json:"silo_profile_id,omitempty" nullable:"false" minLength:"1"`
-		LegacyUserID        *ID     `json:"vio_user_id,omitempty" nullable:"false" pattern:"^[1-9][0-9]*$"`
-		LegacyProfileID     *ID     `json:"vio_profile_id,omitempty" nullable:"false" minLength:"1"`
 		ExpectedProfileName *string `json:"expected_profile_name,omitempty" nullable:"false" doc:"Name of the selected destination profile when reviewed. A mismatch returns 412 without changing the mapping."`
 	}
 }
@@ -99,12 +97,8 @@ func registerAdminHistoryImportMappings(reg *Registry, op func(string, string, s
 		}
 		guard := adminHistoryMappingGuard(ctx, in.IfMatch, in.IfNoneMatch)
 		input := historyimport.UpdateMappingInput{ExpectedProfileName: in.Body.ExpectedProfileName}
-		userID := in.Body.SiloUserID
-		if userID == nil {
-			userID = in.Body.LegacyUserID
-		}
-		if userID != nil {
-			user, p := adminHistoryID(*userID)
+		if in.Body.SiloUserID != nil {
+			user, p := adminHistoryID(*in.Body.SiloUserID)
 			if p != nil {
 				return nil, p
 			}
@@ -113,9 +107,6 @@ func registerAdminHistoryImportMappings(reg *Registry, op func(string, string, s
 		profileID := in.Body.SiloProfileID
 		if profileID == nil {
 			profileID = in.Body.LegacyProfileID
-		}
-		if profileID != nil {
-			input.SiloProfileID = new(string(*profileID))
 		}
 		row, err := s.UpdateMappingConditional(ctx, id, input, guard)
 		return reg.adminHistoryMappingWriteResult(ctx, id, row, err)

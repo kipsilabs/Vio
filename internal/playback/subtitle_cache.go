@@ -4259,6 +4259,514 @@ func (s *skipWriter) Flush() {
 	}
 }
 
+// serveWindowedSUP streams a windowed slice of the track. The output is a
+// position-dependent slice so it is never cached itself, but the cache still
+// speeds it up: with a committed full-track entry the extract's input is
+// rewritten to the cached .sup (15-80 MB, so the -ss scan is near-instant
+// versus re-demuxing a multi-GB source); without one, a background warm is
+// started so later windows — the client re-fetches on every seek — hit the
+// fast path.
+func (c *SubtitleCache) serveWindowedSUP(w http.ResponseWriter, r *http.Request, opts StreamExtractOpts, extract SUPExtractFunc) error {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	cachedPath, _, cached := c.cachedEntryPath(opts.InputPath, opts.TrackIndex)
+	warm := c.readSourced(extract, false)
+	// A window open to the end is most of the track: the cached .sup answers
+	// it at once, where the source would be read whole first.
+	if !cached || opts.DurationSeconds > 0 {
+		served, err := c.serveWindowFromSource(r.Context(), w, opts, extract)
+		if served {
+			if !cached {
+				// As after a demuxed window: keep the track and cache its .sup
+				// for the windows to come.
+				c.WarmInBackground(opts, warm)
+			}
+			return err
+		}
+		if errors.Is(err, errSlowWindowRead) || errors.Is(err, embeddedsub.ErrSlowReads) {
+			// Reading every cue of the track the same way would take far
+			// longer, or already gave way to slow reads, and its random
+			// reads would starve the playback stream reading the same
+			// file; the demux reads it in order. A kept track whose local
+			// copy was slow to fetch is kept again this way, as every warm
+			// did before the index.
+			warm = func(ctx context.Context, opts StreamExtractOpts) error {
+				return c.demuxAndKeep(ctx, opts, extract)
+			}
+		}
+	}
+	if cached {
+		slog.DebugContext(r.Context(), "windowed subtitle extract using cached full track",
+			"input", opts.InputPath, "track", opts.TrackIndex, "cache_entry", cachedPath)
+		opts.InputPath = cachedPath
+		opts.InputIsExtractedSup = true
+		opts = windowFromDecoderReset(r.Context(), opts, embeddedsub.PGSLeadInWait)
+		if firstCue, err := readSupFirstCue(cachedPath); err == nil {
+			opts = windowFromCachedSup(opts, firstCue)
+		}
+	} else {
+		c.WarmInBackground(opts, warm)
+		// The window demuxes the source; a refusal must come before the
+		// status goes out to answer busy. The warm, in its own warm slot,
+		// goes on either way, so the next window can read the cached .sup.
+		release, err := admitDemux()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
+	w.WriteHeader(http.StatusOK)
+
+	opts.Writer = w
+	return extract(r.Context(), opts)
+}
+
+// WarmInBackground starts a detached full-track extract that fills the cache
+// entry for opts' source+track, so future windowed requests can extract from
+// the small cached .sup instead of the original file. The warm runs on a
+// background context with a generous timeout — it must survive the request
+// that triggered it. BeginFill's in-flight coalescing guarantees at most one
+// fill per track (a concurrent client-driven fill wins and the warm is
+// skipped), and warmSem bounds warms server-wide: beyond the budget the warm
+// is dropped, not queued — the next windowed miss re-attempts it. A nil
+// receiver is a no-op.
+func (c *SubtitleCache) WarmInBackground(opts StreamExtractOpts, extract SUPExtractFunc) {
+	if c == nil || extract == nil {
+		return
+	}
+	select {
+	case c.warmSem <- struct{}{}:
+	default:
+		slog.Debug("subtitle cache warm skipped: all warm slots busy",
+			"input", opts.InputPath, "track", opts.TrackIndex)
+		return
+	}
+	fill, _ := c.reserveFill(opts.InputPath, opts.TrackIndex, subtitleFormatSUP, true)
+	if fill == nil {
+		// Another fill (client-driven or a previous warm) is already in
+		// flight, or the cache is unusable — either way, nothing to do.
+		<-c.warmSem
+		return
+	}
+
+	// Full-track options: the warm ignores the triggering request's window
+	// and writes only to the cache temp file (no response writer).
+	opts.SeekSeconds = 0
+	opts.DurationSeconds = 0
+	opts.AllowWindow = false
+	opts.InputIsExtractedSup = false
+	opts.Writer = fill.Tee(io.Discard)
+
+	go func() {
+		defer func() { <-c.warmSem }()
+		ctx, cancel := context.WithTimeout(context.Background(), subtitleCacheWarmTimeout)
+		defer cancel()
+
+		start := time.Now()
+		slog.Info("subtitle cache warm started",
+			"input", opts.InputPath, "track", opts.TrackIndex)
+		if err := extract(ctx, opts); err != nil {
+			fill.fail(err)
+			slog.Warn("subtitle cache warm failed",
+				"input", opts.InputPath, "track", opts.TrackIndex,
+				"elapsed_ms", time.Since(start).Milliseconds(), "error", err)
+			return
+		}
+		if err := fill.Commit(); err != nil {
+			slog.Warn("subtitle cache warm commit failed",
+				"input", opts.InputPath, "track", opts.TrackIndex, "error", err)
+			return
+		}
+		slog.Info("subtitle cache warm finished",
+			"input", opts.InputPath, "track", opts.TrackIndex,
+			"elapsed_ms", time.Since(start).Milliseconds())
+	}()
+}
+
+// dir resolves the cache directory, or "" when caching is disabled.
+func (c *SubtitleCache) dir() string {
+	if c == nil || c.transcodeDir == nil {
+		return ""
+	}
+	base := c.transcodeDir()
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, subtitleCacheDirName)
+}
+
+// subtitleCacheKeyPrefix identifies a source file + track ordinal regardless
+// of source version; the full key appends mtime+size so a changed source
+// yields a different filename.
+func subtitleCacheKeyPrefix(inputPath string, trackIndex int) string {
+	sum := sha256.Sum256([]byte(inputPath))
+	return fmt.Sprintf("%x-s%d-", sum[:12], trackIndex)
+}
+
+func subtitleCacheFormatKey(inputPath string, trackIndex int, mtime time.Time, size int64, format string) string {
+	return fmt.Sprintf("%s%d-%d.%s", subtitleCacheKeyPrefix(inputPath, trackIndex), mtime.UnixNano(), size, format)
+}
+
+// Lookup opens the cached full-track .sup extract for the given source file
+// and subtitle stream ordinal. The source is stat'ed on every lookup: an
+// mtime or size mismatch means the entry (if any) is stale and reads as a
+// miss. On a hit the returned modTime is the *source* file's mtime — stable
+// across hits, suitable for Last-Modified — while the cache file's own mtime
+// is bumped to record recency for LRU eviction. The caller owns closing the
+// returned file.
+func (c *SubtitleCache) Lookup(inputPath string, trackIndex int) (f *os.File, modTime time.Time, ok bool) {
+	return c.lookup(inputPath, trackIndex, subtitleFormatSUP)
+}
+
+func (c *SubtitleCache) lookup(inputPath string, trackIndex int, format string) (f *os.File, modTime time.Time, ok bool) {
+	path, modTime, ok := c.cachedFormatEntryPath(inputPath, trackIndex, format)
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	return f, modTime, true
+}
+
+// LookupText returns a complete cached text subtitle artifact. The cache key
+// includes the source path, mtime, size, stream ordinal, and output format.
+func (c *SubtitleCache) LookupText(inputPath string, trackIndex int, format string) ([]byte, bool) {
+	format = normalizeCachedTextSubtitleFormat(format)
+	if format == "" {
+		return nil, false
+	}
+	f, _, ok := c.lookup(inputPath, trackIndex, format)
+	if !ok {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
+	return data, err == nil
+}
+
+// LookupWebVTT returns the complete WebVTT rendition native playback cached
+// for a text track (ServeExtract stores SubRip and forced-VTT extracts under
+// the vtt key), so another reader can reuse it instead of demuxing the source.
+func (c *SubtitleCache) LookupWebVTT(inputPath string, trackIndex int) ([]byte, bool) {
+	f, _, ok := c.lookup(inputPath, trackIndex, SubtitleFormatVTTV3)
+	if !ok {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
+	return data, err == nil
+}
+
+// ExtractText reuses a complete cached text track or extracts it once for this
+// request. The fill captures source identity before extraction, so a replaced
+// source cannot publish an old extract under the new file's cache key.
+func (c *SubtitleCache) ExtractText(ctx context.Context, inputPath string, trackIndex int, format string, extract func(context.Context) ([]byte, error)) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	format = normalizeCachedTextSubtitleFormat(format)
+	if format == "" {
+		return nil, fmt.Errorf("unsupported cached subtitle format")
+	}
+	// Share another request's extraction rather than demuxing the source a
+	// second time: look the track up, else reserve the fill, else wait for
+	// whoever holds it and look again. A fill that commits between a busy
+	// reservation and the wait is found by the next lookup, and one that
+	// commits during the last wait by the lookup after the loop. The rounds
+	// are bounded, so a cache that can't take a fill (disabled, unwritable)
+	// falls through to extracting without one.
+	var fill *SubtitleCacheFill
+	for round := 0; round < textFillRounds && fill == nil; round++ {
+		if data, ok := c.LookupText(inputPath, trackIndex, format); ok {
+			return data, nil
+		}
+		if fill = c.beginFill(inputPath, trackIndex, format); fill != nil {
+			break
+		}
+		c.waitForTextFill(ctx, inputPath, TextSubtitleTrack{Ordinal: trackIndex, Format: format})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	// Another filler may have committed since the last lookup: between it
+	// and this reservation, or during the last round's wait. Reuse its entry
+	// rather than extracting again.
+	if data, ok := c.LookupText(inputPath, trackIndex, format); ok {
+		if fill != nil {
+			fill.Discard()
+		}
+		return data, nil
+	}
+	data, err := extract(ctx)
+	if err != nil {
+		if fill != nil {
+			fill.Discard()
+		}
+		return nil, err
+	}
+	if fill != nil {
+		// Tee records cache write failures; its destination io.Discard cannot fail.
+		_, _ = fill.Tee(io.Discard).Write(data)
+		if err := fill.Commit(); err != nil {
+			slog.WarnContext(ctx, "subtitle cache commit failed", "error", err)
+		}
+	}
+	return data, nil
+}
+
+// textFillRounds bounds ExtractText's lookup, reserve and wait rounds.
+const textFillRounds = 3
+
+func normalizeCachedTextSubtitleFormat(format string) string {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), ".")) {
+	case subtitleFormatSRT, subtitleCodecSubRip:
+		return subtitleFormatSRT
+	case subtitleFormatASS, subtitleCodecSSA:
+		return subtitleFormatASS
+	default:
+		return ""
+	}
+}
+
+// cachedEntryPath reports whether a committed entry exists for the given
+// source+track and returns its path plus the source file's mtime. Like
+// Lookup it stats the source on every call (a changed source reads as a
+// miss) and bumps the entry's mtime to record recency for LRU eviction.
+// Callers that hand the path to an external reader (ffmpeg) rather than
+// opening it themselves use this instead of Lookup.
+func (c *SubtitleCache) cachedEntryPath(inputPath string, trackIndex int) (path string, srcModTime time.Time, ok bool) {
+	return c.cachedFormatEntryPath(inputPath, trackIndex, subtitleFormatSUP)
+}
+
+func (c *SubtitleCache) cachedFormatEntryPath(inputPath string, trackIndex int, format string) (path string, srcModTime time.Time, ok bool) {
+	dir := c.dir()
+	if dir == "" {
+		return "", time.Time{}, false
+	}
+	src, err := fspath.Stat(inputPath)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	path = filepath.Join(dir, subtitleCacheFormatKey(inputPath, trackIndex, src.ModTime(), src.Size(), format))
+	if _, err := os.Stat(path); err != nil {
+		return "", time.Time{}, false
+	}
+	// Recency bump for LRU. Best-effort: a failure (e.g. read-only remount)
+	// only degrades eviction ordering, not correctness.
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		slog.Debug("subtitle cache recency bump failed", "path", path, "error", err)
+	}
+	return path, src.ModTime(), true
+}
+
+// SubtitleCacheFill is an in-progress cache population for one track. Bytes
+// are written to a temp file via the writer returned by Tee; Commit renames
+// it into place atomically, Discard throws it away. Exactly one of Commit or
+// Discard must be called.
+type SubtitleCacheFill struct {
+	c          *SubtitleCache
+	key        string
+	inputPath  string
+	trackIndex int
+	srcMtime   time.Time
+	srcSize    int64
+	tmp        *os.File
+	// progressive marks a fill whose extract streams through Tee, so its
+	// temp file grows as the extract runs and requests can watch it. A text
+	// batch writes its files directly and only at the end.
+	progressive bool
+	// done is closed when the fill commits or is discarded.
+	done chan struct{}
+
+	// mu guards the fields below and the temp file: watchers read it under
+	// mu, and Commit and Discard close it under mu.
+	mu sync.Mutex
+	// failed flips when a temp-file write errors (e.g. disk full); the tee
+	// keeps serving its writer and Commit refuses to publish the entry.
+	failed bool
+	// written counts the bytes in the temp file.
+	written int64
+	// grew is closed and replaced whenever written grows or failed flips,
+	// and closed for good when the fill ends.
+	grew  chan struct{}
+	ended bool
+	// err is why a fill was discarded, for the requests watching it.
+	err error
+	// viewers counts the requests watching the fill.
+	viewers int
+	// orphaned runs under mu when the last viewer leaves before the fill
+	// ends; it reports whether the extract carries on without viewers.
+	orphaned  func() bool
+	abandoned bool
+}
+
+// errSubtitleSourceChanged discards a fill whose source changed during the
+// extract: its bytes belong to neither version of the file.
+var errSubtitleSourceChanged = errors.New("source file changed during extract; cache fill discarded")
+
+// BeginFill reserves the in-flight slot for the given track and creates the
+// temp file the tee will write into. Returns nil — meaning "stream without
+// caching" — when caching is disabled, the source can't be stat'ed, the
+// cache directory can't be created, or another fill for the same track is
+// already in flight.
+func (c *SubtitleCache) BeginFill(inputPath string, trackIndex int) *SubtitleCacheFill {
+	return c.beginFill(inputPath, trackIndex, subtitleFormatSUP)
+}
+
+func (c *SubtitleCache) beginFill(inputPath string, trackIndex int, format string) *SubtitleCacheFill {
+	fill, _ := c.reserveFill(inputPath, trackIndex, format, false)
+	return fill
+}
+
+// reserveFill reserves the in-flight slot for a track and creates the fill's
+// temp file. When another fill already holds the slot it returns that fill
+// as inflight instead. Both are nil when caching is unavailable.
+func (c *SubtitleCache) reserveFill(inputPath string, trackIndex int, format string, progressive bool) (fill, inflight *SubtitleCacheFill) {
+	dir := c.dir()
+	if dir == "" {
+		return nil, nil
+	}
+	src, err := fspath.Stat(inputPath)
+	if err != nil {
+		return nil, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		slog.Warn("subtitle cache dir create failed", "dir", dir, "error", err)
+		return nil, nil
+	}
+	fill = &SubtitleCacheFill{
+		c:           c,
+		key:         subtitleCacheFormatKey(inputPath, trackIndex, src.ModTime(), src.Size(), format),
+		inputPath:   inputPath,
+		trackIndex:  trackIndex,
+		srcMtime:    src.ModTime(),
+		srcSize:     src.Size(),
+		progressive: progressive,
+		done:        make(chan struct{}),
+		grew:        make(chan struct{}),
+	}
+	// Held until the temp file exists, so a request that finds the fill
+	// cannot watch it before then.
+	fill.mu.Lock()
+	defer fill.mu.Unlock()
+	c.mu.Lock()
+	if busy := c.inflight[fill.key]; busy != nil {
+		c.mu.Unlock()
+		return nil, busy
+	}
+	c.inflight[fill.key] = fill
+	c.mu.Unlock()
+
+	tmp, err := os.CreateTemp(dir, fill.key+".part-*")
+	if err != nil {
+		fill.endLocked()
+		c.release(fill)
+		slog.Warn("subtitle cache temp create failed", "dir", dir, "error", err)
+		return nil, nil
+	}
+	fill.tmp = tmp
+	return fill, nil
+}
+
+func (c *SubtitleCache) release(fill *SubtitleCacheFill) {
+	c.mu.Lock()
+	if c.inflight[fill.key] == fill {
+		close(fill.done)
+		delete(c.inflight, fill.key)
+	}
+	c.mu.Unlock()
+}
+
+// join adds a viewer to a progressive fill that is still running. It
+// reports false when the fill cannot be watched.
+func (f *SubtitleCacheFill) join() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.progressive || f.ended || f.abandoned {
+		return false
+	}
+	f.viewers++
+	return true
+}
+
+// leave removes a viewer. The last one to leave a running fill orphans it.
+func (f *SubtitleCacheFill) leave() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.viewers--
+	if f.viewers == 0 && !f.ended && f.orphaned != nil {
+		orphaned := f.orphaned
+		f.orphaned = nil
+		f.abandoned = !orphaned()
+	}
+}
+
+// watch writes the fill's output to w as the extract produces it, reading
+// the temp file, so a slow or stalled client holds up only itself. It
+// returns the bytes written once the fill ends or its temp file fails, or
+// with the error that ended ctx or a write.
+func (f *SubtitleCacheFill) watch(ctx context.Context, w io.Writer) (int64, error) {
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32*1024)
+	var sent int64
+	for {
+		f.mu.Lock()
+		if f.ended || f.failed {
+			f.mu.Unlock()
+			return sent, nil
+		}
+		if sent == f.written {
+			grew := f.grew
+			f.mu.Unlock()
+			select {
+			case <-grew:
+				continue
+			case <-ctx.Done():
+				return sent, ctx.Err()
+			}
+		}
+		n, _ := f.tmp.ReadAt(buf[:min(int64(len(buf)), f.written-sent)], sent)
+		f.mu.Unlock()
+		if n == 0 {
+			// An unreadable temp file: the caller extracts the rest itself.
+			return sent, nil
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return sent, err
+		}
+		sent += int64(n)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+}
+
+// fail discards the fill, recording err for the requests watching it.
+func (f *SubtitleCacheFill) fail(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+	f.Discard()
+}
+
+func (f *SubtitleCacheFill) extractError() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
+}
+
+// endLocked marks the fill ended and wakes its watchers.
+func (f *SubtitleCacheFill) endLocked() {
+	if !f.ended {
+		f.ended = true
+		close(f.grew)
+	}
+}
+
 // Tee wraps the response writer so every chunk also lands in the fill's temp
 // file. The returned writer implements http.Flusher (delegating to w when w
 // does), so copyAndFlush keeps flushing cues to the client in real time. A

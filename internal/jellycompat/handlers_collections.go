@@ -229,7 +229,7 @@ func (h *ItemsHandler) collectionsForViewer(ctx context.Context, session *Sessio
 	if session == nil || h.collections == nil || len(collections) == 0 {
 		return collections
 	}
-	counts, err := h.collections.ViewerCollectionCounts(ctx, collections, h.resolveAccessFilter(ctx, session))
+	counts, err := h.collections.ViewerCollectionCounts(ctx, collections, compatCollectionCountAccess(h.resolveAccessFilter(ctx, session)))
 	if err != nil {
 		slog.WarnContext(ctx, "counting compat collections for the viewer failed", "component", "jellycompat", "error", err)
 	}
@@ -381,7 +381,7 @@ func (h *ItemsHandler) boxSetsByIDs(ctx context.Context, session *Session, colle
 // DTOs (with artwork presigning) are built only for the returned page.
 func (h *ItemsHandler) handleBoxSetsList(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery) {
 	if h.collections == nil {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 
@@ -389,7 +389,7 @@ func (h *ItemsHandler) handleBoxSetsList(w http.ResponseWriter, r *http.Request,
 	// (not the Meilisearch-backed /Items media search), so short type-ahead
 	// terms are gated before any rows are loaded.
 	if auxSearchTermTooShort(query.searchTerm) {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 
@@ -402,7 +402,7 @@ func (h *ItemsHandler) handleBoxSetsList(w http.ResponseWriter, r *http.Request,
 	var libFilter *int
 	if query.parentLibraryID > 0 {
 		if _, ok := visible[query.parentLibraryID]; !ok {
-			writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 			return
 		}
 		libFilter = &query.parentLibraryID
@@ -454,7 +454,7 @@ func (h *ItemsHandler) handleBoxSetsList(w http.ResponseWriter, r *http.Request,
 		page = nil
 	}
 	items := h.boxSetsFromCollections(r.Context(), session, page)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: len(matched),
 		StartIndex:       query.startIndex,
@@ -503,7 +503,7 @@ func (h *ItemsHandler) handleBoxSetItem(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.boxSetsFromCollections(r.Context(), session, shown)[0])
+	writeJSONWithETag(w, r, h.boxSetsFromCollections(r.Context(), session, shown)[0])
 }
 
 // HandleItemCollections serves GET /Items/{id}/Collections (Jellyfin 12.0+,
@@ -606,7 +606,7 @@ func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if collection == nil {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 	// Limit=0 asks only for TotalRecordCount. The paths below read a zero
@@ -626,7 +626,7 @@ func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !query.allowsItemType(leafType) || !query.allowsVideo() {
-			writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 			return
 		}
 		h.writeSmartCollectionPage(w, r, session, query, collection)
@@ -670,7 +670,7 @@ func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if len(contentIDs) == 0 {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 
@@ -680,7 +680,7 @@ func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Reque
 		// filters still need the browse path.
 		if leafType == compatEpisodeType && !query.hasMemberFilters() {
 			if !query.allowsItemType(leafType) || !query.allowsVideo() {
-				writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+				writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 				return
 			}
 			sorted := contentIDs
@@ -741,7 +741,7 @@ func (h *ItemsHandler) writeStoredCollectionPage(w http.ResponseWriter, r *http.
 	if len(pageIDs) == 0 {
 		result := emptyQueryResult(query.startIndex)
 		result.TotalRecordCount = total
-		writeJSON(w, http.StatusOK, result)
+		writeJSONWithETag(w, r, result)
 		return
 	}
 	// Stored members only reference media_items, so no episode lookup.
@@ -801,7 +801,7 @@ func (h *ItemsHandler) writeSmartCollectionPage(w http.ResponseWriter, r *http.R
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
+		writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 		return
 	}
 	if len(pageIDs) == 0 {
@@ -809,7 +809,7 @@ func (h *ItemsHandler) writeSmartCollectionPage(w http.ResponseWriter, r *http.R
 		// so clients that paged beyond the last item still see the size.
 		result := emptyQueryResult(query.startIndex)
 		result.TotalRecordCount = total
-		writeJSON(w, http.StatusOK, result)
+		writeJSONWithETag(w, r, result)
 		return
 	}
 	ordered, episodeTargets, err := h.hydrateCollectionMembers(r.Context(), session, pageIDs, true)
@@ -819,6 +819,126 @@ func (h *ItemsHandler) writeSmartCollectionPage(w http.ResponseWriter, r *http.R
 	}
 	routeID := h.codec.EncodeStringID(EncodedIDCollection, collection.ID)
 	h.writeListItemsPage(w, r, session, query, routeID, ordered, episodeTargets, total)
+}
+
+// collectionOrder is the order the native API lists a collection in for this
+// viewer when the request carries no sort, with the viewer it was resolved for.
+type collectionOrder struct {
+	sort   catalog.QuerySort
+	access catalog.AccessFilter
+}
+
+// resolveCollectionOrder resolves the order the native API lists collection in
+// for the session's viewer: their saved sort, then the collection's default,
+// never a sort by a rating the administrator hides. It returns nil when the
+// request orders or filters the members itself, when the handler has no
+// resolver, or when the collection keeps its own order (stored order, or a
+// smart query's own sort), which the paths in handleBoxSetChildren already
+// serve.
+func (h *ItemsHandler) resolveCollectionOrder(ctx context.Context, session *Session, collection *models.LibraryCollection, query itemsQuery) *collectionOrder {
+	if h.resolver == nil || query.sortExplicit || query.hasMemberFilters() {
+		return nil
+	}
+	access := h.collectionViewerAccess(ctx, session)
+	qs, ok := h.resolver.EffectiveCollectionSort(ctx, access, userstore.CollectionKindLibrary, collection.ID, collection.SortConfig, catalog.LibraryCollectionOwnSort(collection))
+	if !ok {
+		return nil
+	}
+	return &collectionOrder{sort: qs, access: access}
+}
+
+// hiddenOwnOrder is the order a smart collection keeps when a request keeps
+// its own order (Play all with a non-random SortBy, or a listing with an
+// item-type filter) and its query sorts by a rating clients are not shown:
+// date added, newest first, as the native API lists it. It returns nil for
+// any other collection, whose own order the query or storage gives.
+func (h *ItemsHandler) hiddenOwnOrder(ctx context.Context, session *Session, collection *models.LibraryCollection) *collectionOrder {
+	if h.resolver == nil {
+		return nil
+	}
+	qs, ok := h.resolver.LibraryCollectionOwnOrder(ctx, collection)
+	if !ok {
+		return nil
+	}
+	return &collectionOrder{sort: qs, access: h.collectionViewerAccess(ctx, session)}
+}
+
+// collectionViewerAccess is the session's access filter with its user and
+// profile set, as the resolver reads saved sorts and user state by them.
+func (h *ItemsHandler) collectionViewerAccess(ctx context.Context, session *Session) catalog.AccessFilter {
+	access := h.resolveAccessFilter(ctx, session)
+	if access.UserID <= 0 {
+		access.UserID = session.StreamAppUserID
+	}
+	if strings.TrimSpace(access.ProfileID) == "" {
+		access.ProfileID = session.ProfileID
+	}
+	return access
+}
+
+// libraryCollectionPage pages collection's members in the resolved order and
+// reports ok. When the selected user store cannot run that order (a saved sort
+// on viewer state a SQLite store does not hold), a smart collection whose own
+// sort is by a rating clients are not shown pages in the order every other
+// viewer gets, so its hidden sort never ranks the list. Any other collection
+// reports ok false, listing nothing: the caller serves it as it does without a
+// resolved order, which keeps its stored order or its query's own shown sort.
+func (h *ItemsHandler) libraryCollectionPage(ctx context.Context, collection *models.LibraryCollection, order *collectionOrder, offset, limit int) (ids []string, total int, ok bool, err error) {
+	ids, total, err = h.resolver.LibraryCollectionPage(ctx, collection, order.access, order.sort, offset, limit)
+	if !errors.Is(err, catalog.ErrCatalogStorageUnsupported) {
+		return ids, total, true, err
+	}
+	fallback, hidden := h.resolver.LibraryCollectionHiddenOwnOrder(ctx, collection)
+	if !hidden {
+		return nil, 0, false, nil
+	}
+	ids, total, err = h.resolver.LibraryCollectionPage(ctx, collection, order.access, fallback, offset, limit)
+	return ids, total, true, err
+}
+
+// writeResolvedCollectionPage writes one page of collection's members in the
+// resolved order, paged in SQL over the members the viewer can see. It reports
+// false, writing nothing, when the selected user store cannot run the order
+// and the collection has no order to use instead (libraryCollectionPage); the
+// caller then serves the listing as it does without a resolved order.
+func (h *ItemsHandler) writeResolvedCollectionPage(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, collection *models.LibraryCollection, order *collectionOrder) bool {
+	ctx := r.Context()
+	pageIDs, total, ok, err := h.libraryCollectionPage(ctx, collection, order, query.startIndex, query.limit)
+	if !ok {
+		return false
+	}
+	if err != nil {
+		writeCompatUpstreamError(w, err)
+		return true
+	}
+	if len(pageIDs) == 0 {
+		// Empty membership, or a window past the end: keep the real total so a
+		// client that paged beyond the last item still sees the size.
+		result := emptyQueryResult(query.startIndex)
+		result.TotalRecordCount = total
+		writeJSONWithETag(w, r, result)
+		return true
+	}
+	ordered, episodeTargets, err := h.hydrateCollectionMembers(ctx, session, pageIDs, catalog.IsLiveQueryType(collection.CollectionType))
+	if err != nil {
+		writeCompatUpstreamError(w, err)
+		return true
+	}
+	routeID := h.codec.EncodeStringID(EncodedIDCollection, collection.ID)
+	h.writeListItemsPage(w, r, session, query, routeID, ordered, episodeTargets, total)
+	return true
+}
+
+// resolvedCollectionMemberIDs lists every member of collection the viewer can
+// see, in the resolved order. A store that cannot run the order lists them as
+// libraryCollectionPage describes, or as collectionMemberIDs does when the
+// collection has no order to use instead.
+func (h *ItemsHandler) resolvedCollectionMemberIDs(ctx context.Context, session *Session, collection *models.LibraryCollection, order *collectionOrder) ([]string, error) {
+	ids, _, ok, err := h.libraryCollectionPage(ctx, collection, order, 0, 0)
+	if !ok {
+		return h.collectionMemberIDs(ctx, session, collection)
+	}
+	return ids, err
 }
 
 // sortEpisodeMembers orders episode members by the client's SortBy without
@@ -1184,7 +1304,7 @@ func (h *ItemsHandler) hydrateCollectionMembers(ctx context.Context, session *Se
 // only the total.
 func (h *ItemsHandler) writeListItemsPage(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, routeID string, listItems []upstreamListItem, episodeTargets map[string]compatEpisodeTarget, total int) {
 	if query.countOnly {
-		writeJSON(w, http.StatusOK, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: total, StartIndex: query.startIndex})
+		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: total, StartIndex: query.startIndex})
 		return
 	}
 	h.rememberListImages(listItems)
@@ -1218,7 +1338,7 @@ func (h *ItemsHandler) writeListItemsPage(w http.ResponseWriter, r *http.Request
 	}
 	h.applyListFileFields(r.Context(), session, items, query)
 	applyItemsResponseOptions(items, query)
-	writeJSON(w, http.StatusOK, queryResultDTO{
+	writeJSONWithETag(w, r, queryResultDTO{
 		Items:            items,
 		TotalRecordCount: total,
 		StartIndex:       query.startIndex,
@@ -1312,4 +1432,13 @@ func (h *ItemsHandler) smartCollectionContentIDs(ctx context.Context, session *S
 		contentIDs = append(contentIDs, item.ContentID)
 	}
 	return contentIDs, nil
+}
+
+// compatCollectionCountAccess is the access a BoxSet is counted with: the
+// viewer's limits without its profile. BoxSet children list every member,
+// including ones a server collection hides from the profile because it has
+// watched them, so the count leaves the viewer's watch state out too.
+func compatCollectionCountAccess(access catalog.AccessFilter) catalog.AccessFilter {
+	access.UserID, access.ProfileID = 0, ""
+	return access
 }

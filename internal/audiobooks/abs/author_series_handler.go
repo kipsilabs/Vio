@@ -33,7 +33,17 @@ func (h *Handler) handleAuthorDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lib := h.resolveDefaultLibrary(r.Context(), access)
-	writeJSONTagged(w, r, authorToABS(author, lib, h.absBaseURL(r)))
+	obj := authorJSON(author.ID, author.Name, author.Description, author.PosterPath != "", audiobookLibraryID(lib), author.AddedAt, author.UpdatedAt)
+	// Audiobookshelf splits include on commas without trimming.
+	include := strings.Split(r.URL.Query().Get("include"), ",")
+	if slices.Contains(include, "items") {
+		items, series := authorBooks(author.Books, lib, h.absBaseURL(r))
+		obj.LibraryItems = &items
+		if slices.Contains(include, "series") {
+			obj.Series = &series
+		}
+	}
+	writeJSONTagged(w, r, obj)
 }
 
 func (h *Handler) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
@@ -101,77 +111,174 @@ func authorObjectABS(id, name, libraryID string, numBooks int, hasPhoto bool) ma
 		"updatedAt":   0,
 		"numBooks":    numBooks,
 	}
+	writeJSONTagged(w, r, obj)
 }
 
-func authorToABS(a Author, lib AudiobookLibrary, baseURL string) map[string]any {
+// handleLibraryAuthors — GET /libraries/{libraryId}/authors. Like
+// Audiobookshelf's getAuthors: a request with a limit and a page gets the
+// paged envelope, any other the whole list as {authors: [...]}. Entries are
+// Author.toOldJSONExpanded plus lastFirst.
+func (h *Handler) handleLibraryAuthors(w http.ResponseWriter, r *http.Request) {
+	lib, access, ok := h.resolveLibrary(w, r)
+	if !ok {
+		return
+	}
+	limit, page, ok := libraryPagingChecked(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	paginated := limit > 0 && q.Has(paramPage)
+	sortBy := q.Get("sort")
+	sortDesc := q.Get("desc") == "1"
+	storeLimit, offset := maxUnpaginatedAuthors, 0
+	okOffset := true
+	if paginated {
+		offset, okOffset = pageOffset(page, limit)
+		storeLimit = limit
+		if !okOffset {
+			storeLimit, offset = 1, math.MaxInt32
+		}
+	}
+	authors, total, err := h.deps.MediaStore.ListLibraryAuthors(r.Context(), lib.ID, storeLimit, offset, sortBy, sortDesc, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs list authors failed", "component", "audiobooks", "library", lib.ID, "err", err)
+		writeABSStatus(w, http.StatusInternalServerError)
+		return
+	}
+	if !okOffset {
+		authors = nil
+	}
+	if !paginated && total > len(authors) {
+		slog.WarnContext(r.Context(), "abs authors truncated for non-paginated request", "component", "audiobooks",
+			"library", lib.ID, "total", total, "returned", len(authors))
+	}
 	libID := audiobookLibraryID(lib)
-	obj := authorObjectABS(a.ID, a.Name, libID, len(a.Books), a.PosterPath != "")
-	// Author-detail books are full minified library items (not thin stubs) so
-	// any strict client decodes them with its LibraryItem model.
-	books := make([]MinifiedLibraryItem, 0, len(a.Books))
-	for _, b := range a.Books {
-		books = append(books, Minify(siloItemToLibraryItem(b, lib, baseURL)))
+	results := make([]*absAuthor, 0, len(authors))
+	for _, a := range authors {
+		obj := authorSummaryJSON(a, libID)
+		lf := lastFirst(a.Name)
+		obj.LastFirst = &lf
+		results = append(results, obj)
 	}
-	obj["libraryItems"] = books
-	return obj
+	if !paginated {
+		writeJSONTagged(w, r, struct {
+			Authors []*absAuthor `json:"authors"`
+		}{results})
+		return
+	}
+	writeJSONTagged(w, r, absListEnvelope{
+		absPage:  absPage{Results: results, Total: total, Limit: limit, Page: page},
+		SortBy:   sentParam(q, "sort"),
+		SortDesc: sortDesc,
+		FilterBy: sentParam(q, "filter"),
+		Minified: q.Get("minified") == "1",
+		Include:  sentParam(q, "include"),
+	})
 }
 
-// seriesObjectABS builds the real ABS Series.toOldJSON shape
-// (server/models/Series.js). description/timestamps are absent in silo's
-// catalog → null/0.
-func seriesObjectABS(id, name, libraryID string, numBooks int) map[string]any {
-	return map[string]any{
-		"id":               id,
-		"name":             name,
-		"nameIgnorePrefix": titleIgnorePrefix(name),
-		"description":      nil,
-		"addedAt":          0,
-		"updatedAt":        0,
-		"libraryId":        libraryID,
-		"numBooks":         numBooks,
+// handleLibrarySeries — GET /libraries/{libraryId}/series. Audiobookshelf's
+// series list: every series with a visible book, single-book series
+// included, filtered and sorted per the query, each with all its books as
+// minified items in series order. Like Audiobookshelf, a request without a
+// limit (or limit=0) lists no series but still reports the total.
+func (h *Handler) handleLibrarySeries(w http.ResponseWriter, r *http.Request) {
+	lib, access, ok := h.resolveLibrary(w, r)
+	if !ok {
+		return
 	}
-}
-
-func seriesToABS(s Series, lib AudiobookLibrary, baseURL string) map[string]any {
+	limit, page, ok := libraryPagingChecked(w, r)
+	if !ok {
+		return
+	}
+	a, _ := absAuthFrom(r)
+	q := r.URL.Query()
+	include := splitInclude(q.Get("include"))
+	offset, okOffset := pageOffset(page, limit)
+	queryLimit := limit
+	if !okOffset {
+		queryLimit, offset = 0, 0
+	}
+	query := SeriesQuery{
+		Sort:      q.Get("sort"),
+		Desc:      q.Get("desc") == "1",
+		UserID:    a.UserID,
+		ProfileID: a.ProfileID,
+		Limit:     queryLimit,
+		Offset:    offset,
+	}
+	if f := ParseFilter(q.Get("filter")); f.Kind != "" {
+		query.Filter = f
+	}
+	series, total, err := h.deps.MediaStore.ListLibrarySeriesPage(r.Context(), lib.ID, query, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs list series failed", "component", "audiobooks", "library", lib.ID, "err", err)
+		writeABSStatus(w, http.StatusInternalServerError)
+		return
+	}
+	if !okOffset {
+		series = nil
+	}
+	var ids []string
+	for _, s := range series {
+		ids = append(ids, s.BookIDs...)
+	}
+	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs list series books failed", "component", "audiobooks", "library", lib.ID, "err", err)
+		writeABSStatus(w, http.StatusInternalServerError)
+		return
+	}
 	libID := audiobookLibraryID(lib)
-	obj := seriesObjectABS(s.ID, s.Name, libID, len(s.Books))
-	books := make([]MinifiedLibraryItem, 0, len(s.Books))
-	for _, b := range s.Books {
-		books = append(books, Minify(siloItemToLibraryItem(b, lib, baseURL)))
+	baseURL := h.absBaseURL(r)
+	seriesIDs := make([]string, len(series))
+	for i, s := range series {
+		seriesIDs[i] = s.ID
 	}
-	obj["books"] = books
-	return obj
+	feeds := h.seriesFeeds(r.Context(), a, access, include, seriesIDs)
+	results := make([]*absSeries, 0, len(series))
+	for _, s := range series {
+		obj := seriesJSON(s.ID, s.Name, libID, s.AddedAt, s.UpdatedAt)
+		obj.RSSFeed = feeds[s.ID]
+		if query.Sort == "totalDuration" {
+			obj.TotalDuration = s.TotalDuration
+		}
+		books := make([]MinifiedLibraryItem, 0, len(s.BookIDs))
+		for _, id := range s.BookIDs {
+			if b := byID[id]; b != nil {
+				books = append(books, Minify(siloItemToLibraryItem(b, lib, baseURL)))
+			}
+		}
+		obj.Books = &books
+		results = append(results, obj)
+	}
+	writeSortedJSON(w, r, query.Sort, libraryListEnvelope(results, total, limit, page, q, include))
 }
 
-// seriesBookMinified builds a full real-ABS minified library item from the
-// limited fields the series-LIST query carries (no full MediaItem). Every
-// required minified key is present with a safe placeholder so strict clients
-// (Plappa) decode the series card's books[] without crashing.
-func seriesBookMinified(contentID, title, libID, baseURL string, updatedAtMs int64) MinifiedLibraryItem {
-	return MinifiedLibraryItem{
-		ID:          contentID,
-		Ino:         contentID,
-		LibraryID:   libID,
-		FolderID:    VirtualFolderID,
-		IsFile:      true,
-		MtimeMs:     updatedAtMs,
-		CtimeMs:     updatedAtMs,
-		BirthtimeMs: updatedAtMs,
-		AddedAt:     updatedAtMs,
-		UpdatedAt:   updatedAtMs,
-		MediaType:   LibraryMediaType,
-		Media: minifiedMedia{
-			ID: contentID,
-			Metadata: minifiedMetadata{
-				Title:             title,
-				TitleIgnorePrefix: titleIgnorePrefix(title),
-				Genres:            []string{},
-			},
-			CoverPath:     baseURL + "/api/items/" + contentID + "/cover",
-			Tags:          []string{},
-			NumTracks:     1,
-			NumAudioFiles: 1,
-		},
-		NumFiles: 1,
+// handleAuthorImage — GET /authors/{id}/image. Public unauthenticated
+// route (mounted outside bearerAuth in handler.go). Like Audiobookshelf it
+// answers 400 for an image format it cannot render and 404 when the author
+// has no image; otherwise CoverResolver mints a URL for the photo and the
+// request is redirected there.
+func (h *Handler) handleAuthorImage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("raw") == "" {
+		switch q.Get("format") {
+		case "", "webp", "jpeg", "png":
+		default:
+			writeABSStatus(w, http.StatusBadRequest)
+			return
+		}
 	}
+	photo, err := h.deps.MediaStore.AuthorPhotoPath(r.Context(), chi.URLParam(r, "id"))
+	if err != nil || photo == "" || h.deps.CoverResolver == nil {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
+	target := h.deps.CoverResolver(r.Context(), photo, "")
+	if target == "" {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }

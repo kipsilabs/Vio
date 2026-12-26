@@ -8,6 +8,7 @@ import { V2ProblemError } from "@/api/v2/request";
 import { FeedbackLine, type Feedback } from "@/components/admin/FeedbackLine";
 import { AdvancedSection } from "@/components/settings/AdvancedSection";
 import { SettingsPageHeader } from "@/components/settings/SettingsPageHeader";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAdminPluginInstallations } from "@/hooks/queries/admin/plugins";
 import {
@@ -25,6 +26,7 @@ import {
 } from "@/lib/externalSignInAdmin";
 import { SaveBar } from "@/components/SaveBar";
 
+import { APP_KEY_SIGN_IN_KEY, AppKeysGroup } from "./AppKeysGroup";
 import { FieldGroup } from "./FieldGroup";
 import { SettingField, SettingFieldStatus } from "./SettingField";
 import { NetworkSignInSection } from "./NetworkSignInSection";
@@ -56,7 +58,7 @@ const KEYS = [
  * provider (OIDC or LDAP) as guided setup, with how its first sign-ins match
  * existing accounts; and network sign-in. Every edit, the provider's
  * configuration included, saves through the save bar; only turning a provider
- * on or off applies at once. The rules are in
+ * on or off, and the Silo app switch (AppKeysGroup), apply at once. The rules are in
  * docs/architecture/external-sign-in.md.
  */
 // Code shown in the Locked out? note: a path and a server command.
@@ -137,7 +139,7 @@ export default function SignInSettings() {
     }
   }
 
-  if (form.isLoading) {
+  if (form.isPending) {
     return (
       <div
         className="space-y-6"
@@ -148,6 +150,18 @@ export default function SignInSettings() {
         <Skeleton className="h-24 w-full" />
         <Skeleton className="h-24 w-full" />
         <span className="sr-only">{t("web.admin.settings.signIn.page.loading")}</span>
+      </div>
+    );
+  }
+
+  if (form.loadError && !form.loaded) {
+    return (
+      <div className="space-y-3">
+        <SettingsPageHeader title={t("web.admin.settings.signIn.page.title")} />
+        <p role="alert">{t("web.admin.issues.settings.loadFailed")}</p>
+        <Button variant="outline" onClick={() => void form.retryLoad()}>
+          {t("common.retry")}
+        </Button>
       </div>
     );
   }
@@ -259,6 +273,13 @@ export default function SignInSettings() {
             </p>
           </AdvancedSection>
         </FieldGroup>
+
+        <AppKeysGroup
+          on={form.getPersistedValue(APP_KEY_SIGN_IN_KEY) !== "false"}
+          localLoginOn={form.getPersistedValue(LOCAL_LOGIN_KEY) !== "false"}
+          managedByEnv={form.envVar(APP_KEY_SIGN_IN_KEY)}
+          apply={form.apply}
+        />
 
         <FieldGroup
           label={t("web.admin.settings.signIn.page.ssoGroup")}

@@ -293,9 +293,76 @@ func (h *Handler) handleOpenSeriesFeed(w http.ResponseWriter, r *http.Request) {
 		Slug:       slug,
 		Minified:   body.Minified,
 	}
-	if err := h.deps.RSSFeedStore.CreateFeed(r.Context(), f); err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-			http.Error(w, "slug taken", http.StatusConflict)
+	h.redirectToCover(w, r, src.cover.PosterPath)
+}
+
+// redirectToCover answers with a redirect to a stored poster, as the item
+// cover route does, or 404 when it cannot be resolved.
+func (h *Handler) redirectToCover(w http.ResponseWriter, r *http.Request, posterPath string) {
+	target := posterPath
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		target = ""
+		if h.deps.CoverResolver != nil && posterPath != "" {
+			target = h.deps.CoverResolver(r.Context(), posterPath, "original")
+		}
+	}
+	if target == "" {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// handlePublicFeedFile — GET /feed/{slug}/item/{episodeId}/* and Silo's
+// earlier /feed/{slug}/file/{ino}: streams one episode's audio file.
+func (h *Handler) handlePublicFeedFile(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl)
+	f, src, ok := h.resolvePublicFeedSource(w, r, chi.URLParam(r, "slug"), false)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "episodeId")
+	if id == "" {
+		id = chi.URLParam(r, "ino")
+	}
+	eps := src.episodes(f)
+	i := slices.IndexFunc(eps, func(ep feedEpisode) bool { return ep.id == id })
+	if i < 0 {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
+	mf := eps[i].file
+	// The slug is the capability and there is no authenticated caller, so
+	// the transfer's subject is the feed's owner.
+	attachABSTransfer(r.Context(), f.UserID, f.ProfileID, mf.ID)
+	if ct := audioContentType(filepath.Ext(mf.FilePath)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	http.ServeFile(w, r, fspath.Decode(mf.FilePath))
+}
+
+func (h *Handler) checkFeedLocked(w http.ResponseWriter, r *http.Request) bool {
+	if h.feedAttempts == nil {
+		return true
+	}
+	retry, locked := h.feedAttempts.IsLocked(r.Context(), "abs_feed:"+clientIP(r))
+	if locked {
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(retry)))
+		writeABSText(w, http.StatusTooManyRequests, "Too many requests, please try again later.")
+		return false
+	}
+	return true
+}
+
+// recordFeedMiss counts one failed public feed lookup toward the per-IP
+// slug-guessing limit and answers 429 once locked out, else 404. Valid feed
+// XML, cover, and episode Range requests are never charged so podcast apps
+// downloading multi-part books are not throttled.
+func (h *Handler) recordFeedMiss(w http.ResponseWriter, r *http.Request) {
+	if h.feedAttempts != nil {
+		if retry, ok := h.feedAttempts.Reserve(r.Context(), "abs_feed:"+clientIP(r)); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(retry)))
+			writeABSText(w, http.StatusTooManyRequests, "Too many requests, please try again later.")
 			return
 		}
 		slog.ErrorContext(r.Context(), "abs series feed create failed", "component", "audiobooks", "err", err, "user", a.UserID)

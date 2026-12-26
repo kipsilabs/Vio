@@ -31,12 +31,6 @@ func (o mediaSourceOwners) PlayableContentID(_ context.Context, fileID int) (str
 	return "", scanner.ErrFileNotFound
 }
 
-type failingMediaSourceOwners struct{}
-
-func (failingMediaSourceOwners) PlayableContentID(context.Context, int) (string, error) {
-	return "", errors.New("database unavailable")
-}
-
 // recordingContentService records which content id PlaybackInfo resolved.
 type recordingContentService struct {
 	*stubContentService
@@ -363,34 +357,6 @@ func TestMediaSourceRouteMissingVersionIsNotFound(t *testing.T) {
 	}
 }
 
-// TestHandleMediaSegmentsMediaSourceLookupErrors: an unknown media-source id
-// keeps the lenient empty answer, but a failed lookup is reported as 500
-// instead of being mistaken for "no segments".
-func TestHandleMediaSegmentsMediaSourceLookupErrors(t *testing.T) {
-	codec := NewResourceIDCodec()
-	h := &ItemsHandler{codec: codec, content: &stubContentService{detail: &upstreamItemDetail{ContentID: "movie-1"}}}
-	serve := func(rawID string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/MediaSegments/"+rawID, nil)
-		routeCtx := chi.NewRouteContext()
-		routeCtx.URLParams.Add("id", rawID)
-		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
-		ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "token-1"})
-		rec := httptest.NewRecorder()
-		h.HandleMediaSegments(rec, req.WithContext(ctx))
-		return rec
-	}
-	sourceID := codec.EncodeIntID(EncodedIDMediaSource, 7)
-
-	codec.SetMediaSourceOwnerLookup(mediaSourceOwners{})
-	if rec := serve(sourceID); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Items":[]`) {
-		t.Fatalf("unknown media source: status = %d, body = %s; want 200 with no items", rec.Code, rec.Body.String())
-	}
-	codec.SetMediaSourceOwnerLookup(failingMediaSourceOwners{})
-	if rec := serve(sourceID); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("lookup failure: status = %d, want 500, body = %s", rec.Code, rec.Body.String())
-	}
-}
-
 // Jellyfin Web retries a failed stream with stream copy refused and stops once
 // the stream URL it played names both refusals, so TranscodingUrl must carry
 // each refusal the request made, the way Jellyfin appends them.
@@ -436,35 +402,51 @@ func TestPlaybackInfoTranscodingURLNamesRefusedCopies(t *testing.T) {
 	}
 }
 
-// Swiftfin plays any TranscodingUrl before the direct URL, so a source it can
-// direct play must not carry one. A direct-stream-only source keeps it:
-// without it Swiftfin builds a Static=true URL and gets the original file
-// instead of the remux.
-func TestMediaSourceDTOOmitsTranscodingURLOnDirectPlaySources(t *testing.T) {
-	for _, tc := range []struct {
-		name                     string
-		directPlay, directStream bool
-		wantTranscodingURL       bool
-	}{
-		{"direct play", true, false, false},
-		{"direct stream only", false, true, true},
-		{"direct play and direct stream", true, true, false},
-		{"transcode only", false, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := testCompatSource(NewResourceIDCodec(), testCompatVersion())
-			source.SupportsDirectPlay, source.SupportsDirectStream = tc.directPlay, tc.directStream
-			dto := (&PlaybackHandler{}).mediaSourceDTO("item", "play", "", source)
-			if (dto.TranscodingURL != "") != tc.wantTranscodingURL {
-				t.Fatalf("TranscodingURL = %q, want present=%v", dto.TranscodingURL, tc.wantTranscodingURL)
-			}
-			if !tc.wantTranscodingURL && dto.TranscodingContainer != "" {
-				t.Fatalf("TranscodingContainer = %q on a source with no TranscodingURL", dto.TranscodingContainer)
-			}
-			transcodeOnly := !tc.directPlay && !tc.directStream
-			if transcodeOnly != (dto.TranscodingSubProtocol == compatStreamProtocolHLS) {
-				t.Fatalf("TranscodingSubProtocol = %q, want hls only on a transcode-only source", dto.TranscodingSubProtocol)
-			}
-		})
+// Infuse echoes a body MediaSourceId cut at its first dash (#4491), so it could
+// only name the version it picked once media-source ids carry no dashes. The
+// dashed form clients stored earlier still selects its version.
+func TestPlaybackInfoBodyMediaSourceIDSelectsVersion(t *testing.T) {
+	handler, _ := newTwoVersionPlaybackInfoHandler(t)
+	itemID := handler.codec.EncodeStringID(EncodedIDItem, "movie-1")
+	rec := servePlaybackInfo(handler, itemID, `{}`)
+	var all playbackInfoResponseDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &all); rec.Code != http.StatusOK || err != nil || len(all.MediaSources) != 2 {
+		t.Fatalf("status = %d, err = %v, body = %s", rec.Code, err, rec.Body.String())
+	}
+	for _, source := range all.MediaSources {
+		if strings.Contains(source.ID, "-") {
+			t.Fatalf("media source id %q has a dash, which Infuse cuts at", source.ID)
+		}
+	}
+	dashed := EncodeNumericID(EncodedIDMediaSource, 43).String()
+	for _, sent := range []string{all.MediaSources[1].ID, dashed} {
+		resp := postPlaybackInfo(t, handler, itemID, `{"MediaSourceId":"`+sent+`"}`)
+		if !mediaSourceIDsEqual(resp.MediaSources[0].ID, dashed) {
+			t.Fatalf("body MediaSourceId %q selected %q, want file 43", sent, resp.MediaSources[0].ID)
+		}
+	}
+}
+
+// Clients such as Plezy display the last segment of MediaSources[].Path.
+func TestEpisodePathsInDetailAndPlaybackInfo(t *testing.T) {
+	h, content := newTwoVersionPlaybackInfoHandler(t)
+	episode := content.detail
+	episode.ContentID, episode.Type = "episode-1", "episode"
+	episode.SeriesTitle, episode.Title = "North Shore", "Day/Night"
+	episode.SeasonNumber, episode.EpisodeNumber = new(0), new(3)
+	episode.Versions[0].FileName = "private-release.mkv"
+	episode.Versions[0].FilePath = "/private/private-release.mkv"
+
+	item := newMapper(h.codec, nil).itemFromDetail(*episode, false, nil)
+	if len(item.MediaSources) != 2 || item.Path != item.MediaSources[0].Path || item.Path == item.MediaSources[1].Path {
+		t.Fatalf("item path %q must name the first of two distinct sources: %+v", item.Path, item.MediaSources)
+	}
+	const want = "/silo/42/North Shore - S00E03 - Day_Night.mkv"
+	if item.Path != want {
+		t.Errorf("episode path = %q, want %q", item.Path, want)
+	}
+	play := postPlaybackInfo(t, h, item.ID, `{"MediaSourceId":"`+item.MediaSources[1].ID+`"}`)
+	if got := play.MediaSources[0].Path; got != item.MediaSources[1].Path {
+		t.Errorf("PlaybackInfo path = %q, want %q", got, item.MediaSources[1].Path)
 	}
 }

@@ -2,7 +2,7 @@ package jellycompat
 
 import (
 	"context"
-	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -10,11 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/playback/playbacktest"
 )
 
 // newStaticDirectPlayHandler builds a PlaybackHandler wired for an end-to-end
@@ -130,127 +134,19 @@ func TestHandleVideoStream_StaticBypassesNegotiatedCapabilityRejection(t *testin
 	}
 }
 
-// TestHandleVideoStream_KnownPlaySessionItemIDMediaSourceServesFile covers a
-// client that calls PlaybackInfo, reuses the server-minted PlaySessionId on the
-// stream request, but sends the *item id* as mediaSourceId (Jellyfin's
-// MediaSource.Id == Item.Id convention) instead of the server's fileID-based
-// source id. The PlaySessionId lookup hits, but the item id matches no stored
-// source, so findMediaSource returns nil. That branch must fall back to the
-// session's primary source — as FindByRoute and createStaticPlaySession already
-// do — rather than returning a nil source and 400ing "Media source is required".
-func TestHandleVideoStream_KnownPlaySessionItemIDMediaSourceServesFile(t *testing.T) {
-	handler, encodedID, body := newStaticDirectPlayHandler(t)
-	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
-	handler.playbackStore.Put(PlaybackSession{
-		ID:          "server-psid",
-		CompatToken: "token-1",
-		ItemID:      "movie-1",
-		RouteItemID: encodedID,
-		UserID:      "user-1",
-		MediaSources: []PlaybackMediaSource{{
-			ID:                 sourceID,
-			FileID:             42,
-			Version:            catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
-			SupportsDirectPlay: true,
-		}},
-	})
-
-	// mediaSourceId is the route item id (encodedID), which is NOT the stored
-	// source id (a distinct EncodedIDMediaSource UUID). Lowercase playSessionId
-	// mirrors the real client call shape.
-	rawQuery := "static=true&playSessionId=server-psid&mediaSourceId=" + url.QueryEscape(encodedID)
-	rec := serveStaticStream(handler, encodedID, rawQuery)
-
-	if rec.Code != 200 {
-		t.Fatalf("expected status 200; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Body.String(); got != body {
-		t.Errorf("expected file content %q; got %q", body, got)
-	}
-}
-
-// TestHandleVideoStream_KnownPlaySessionUnknownMediaSourceRejected guards the
-// scope of the item-id fallback: a named mediaSourceId under a known
-// PlaySessionId that matches neither a stored source nor the route item id
-// (a stale/foreign id, or a wrong version on a multi-version item) must stay
-// rejected with 400 rather than silently serving the primary source. Only the
-// item-id convention (routeID) falls back; everything else is an error, matching
-// Jellyfin's StreamingHelpers.
-func TestHandleVideoStream_KnownPlaySessionUnknownMediaSourceRejected(t *testing.T) {
-	handler, encodedID, _ := newStaticDirectPlayHandler(t)
-	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
-	handler.playbackStore.Put(PlaybackSession{
-		ID:          "server-psid",
-		CompatToken: "token-1",
-		ItemID:      "movie-1",
-		RouteItemID: encodedID,
-		UserID:      "user-1",
-		MediaSources: []PlaybackMediaSource{{
-			ID:                 sourceID,
-			FileID:             42,
-			Version:            catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
-			SupportsDirectPlay: true,
-		}},
-	})
-
-	// A media source id that is neither the stored source (fileID 42) nor the
-	// route item id -- e.g. a stale/foreign or wrong-version id.
-	otherSourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 999)
-	rawQuery := "static=true&playSessionId=server-psid&mediaSourceId=" + url.QueryEscape(otherSourceID)
-	rec := serveStaticStream(handler, encodedID, rawQuery)
-
-	if rec.Code != 400 {
-		t.Fatalf("expected status 400 for an unknown mediaSourceId; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestHandleVideoStream_NoStaticNoSessionReturns404 proves the static fallback
-// does not fire unconditionally: with no Static param and an empty playback
-// store, resolvePlaybackRoute correctly 404s.
-func TestHandleVideoStream_NoStaticNoSessionReturns404(t *testing.T) {
-	handler, encodedID, _ := newStaticDirectPlayHandler(t)
-	rec := serveStaticStream(handler, encodedID, "")
-
-	if rec.Code != 404 {
-		t.Fatalf("expected status 404; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestHandleVideoStream_StaticDirectPlayReusesSessionAcrossRequests proves the
-// ghost-session fix: a Static=true direct play repeats the client's own
-// (server-unknown) PlaySessionId on every range request. These must reuse one
-// upstream session via route lookup instead of minting a fresh, separately
-// stream-capped session per request — the leak that piled up orphaned sessions
-// and tripped the per-user stream limit (429). StartSession must run exactly
-// once across the repeated requests.
-func TestHandleVideoStream_StaticDirectPlayReusesSessionAcrossRequests(t *testing.T) {
-	handler, encodedID, body := newStaticDirectPlayHandler(t)
-	mgr := handler.sessionMgr.(*testCompatSessionManager)
-
-	const clientPlaySessionID = "client-generated-psid"
-	for i := 0; i < 3; i++ {
-		rec := serveStaticStream(handler, encodedID, "Static=true&PlaySessionId="+clientPlaySessionID)
-		if rec.Code != 200 {
-			t.Fatalf("request %d: expected 200; got %d, body=%s", i, rec.Code, rec.Body.String())
-		}
-		if got := rec.Body.String(); got != body {
-			t.Fatalf("request %d: expected file content %q; got %q", i, body, got)
-		}
-	}
-
-	if mgr.startCalls != 1 {
-		t.Fatalf("StartSession ran %d times across 3 Static requests with the same PlaySessionId; want 1 (sessions must be reused, not leaked)", mgr.startCalls)
-	}
-}
-
-// serveStaticStream issues a GET /Videos/{id}/stream with the given raw query
-// (no leading "?"), the chi "id" route param, and a compat session in context.
+// serveStaticStream is requestStaticStream for a GET.
 func serveStaticStream(handler *PlaybackHandler, encodedID, rawQuery string) *httptest.ResponseRecorder {
+	return requestStaticStream(handler, "GET", encodedID, rawQuery)
+}
+
+// requestStaticStream requests /Videos/{id}/stream with the given raw query
+// (no leading "?"), the chi "id" route param, and a compat session in context.
+func requestStaticStream(handler *PlaybackHandler, method, encodedID, rawQuery string) *httptest.ResponseRecorder {
 	target := "/Videos/" + encodedID + "/stream"
 	if rawQuery != "" {
 		target += "?" + rawQuery
 	}
-	req := httptest.NewRequest("GET", target, nil)
+	req := httptest.NewRequest(method, target, nil)
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add("id", encodedID)
 	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
@@ -260,4 +156,178 @@ func serveStaticStream(handler *PlaybackHandler, encodedID, rawQuery string) *ht
 	rec := httptest.NewRecorder()
 	handler.HandleVideoStream(rec, req)
 	return rec
+}
+
+// The bytes of a progressive response are the play's progress. Opening one that
+// delivers nothing, as a HEAD does, is not.
+func TestHandleVideoStreamDeliveryIsPlaybackProgress(t *testing.T) {
+	handler, encodedID, _ := newStaticDirectPlayHandler(t)
+	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
+	sessions := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", MediaFileID: 42, PlayMethod: playback.PlayDirect, BasePlayMethod: playback.PlayDirect},
+	}}
+	handler.sessionMgr = sessions
+	handler.playbackStore.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", ItemID: "movie-1", RouteItemID: encodedID, UserID: "user-1",
+		UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "direct", UpstreamMediaFileID: 42,
+		MediaSources: []PlaybackMediaSource{{
+			ID: sourceID, FileID: 42, Version: catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
+			SupportsDirectPlay: true, SupportsDirectStream: true,
+		}},
+	})
+	query := "Static=true&PlaySessionId=play-1&MediaSourceId=" + url.QueryEscape(sourceID)
+	if rec := requestStaticStream(handler, "HEAD", encodedID, query); rec.Code != 200 || len(sessions.delivered) != 0 {
+		t.Fatalf("HEAD = %d, delivered %v; want 200 and nothing", rec.Code, sessions.delivered)
+	}
+	if rec := serveStaticStream(handler, encodedID, query); rec.Code != 200 {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if len(sessions.delivered) != 1 || sessions.delivered[0] != playback.WholeStream {
+		t.Fatalf("delivered %v, want one whole stream", sessions.delivered)
+	}
+	handler.sessionMgr = &lostTransportManager{sessions}
+	sessions.delivered = nil
+	if rec := serveStaticStream(handler, encodedID, query); rec.Code != 200 || len(sessions.delivered) != 1 {
+		t.Fatalf("delivery after local copy disappeared: status %d, reported %v", rec.Code, sessions.delivered)
+	}
+}
+
+// The copy may disappear between route selection and opening the response.
+// The bytes still need to reach the shared progress clock.
+type lostTransportManager struct{ *testCompatSessionManager }
+
+func (*lostTransportManager) BeginTransport(string) error { return playback.ErrSessionNotFound }
+
+// stalledDirectPlay serves a direct play of a large file to a client that
+// reads a little and then stops, as the compat session would have authenticated
+// it, and returns the handler and a builder of the play's request.
+func stalledDirectPlay(t *testing.T, size int64, compat *Session) (*PlaybackHandler, func() *http.Request, *httptest.Server) {
+	t.Helper()
+	handler, encodedID, _ := newStaticDirectPlayHandler(t)
+	handler.fileResolver = testCompatFileResolver{file: &models.MediaFile{ID: 42, FilePath: playbacktest.SparseMedia(t, "movie.mkv", size)}}
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	handler.StreamDeny = playback.NewStreamDeny(rdb)
+	handler.OpenStreams = playback.NewOpenStreams()
+	handler.StreamDeny.SetOpenStreams(handler.OpenStreams)
+
+	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
+	handler.sessionMgr = &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", MediaFileID: 42, PlayMethod: playback.PlayDirect, BasePlayMethod: playback.PlayDirect},
+	}}
+	handler.playbackStore.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", ItemID: "movie-1", RouteItemID: encodedID, UserID: "user-1",
+		UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "direct", UpstreamMediaFileID: 42,
+		MediaSources: []PlaybackMediaSource{{
+			ID: sourceID, FileID: 42, Version: catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
+			SupportsDirectPlay: true, SupportsDirectStream: true,
+		}},
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// What the router's route match and authentication would have set.
+		routeCtx := chi.NewRouteContext()
+		routeCtx.URLParams.Add("id", encodedID)
+		ctx := context.WithValue(r.Context(), chi.RouteCtxKey, routeCtx)
+		ctx = context.WithValue(ctx, compatSessionKey, compat)
+		handler.HandleVideoStream(w, r.WithContext(ctx))
+	}))
+	// After the response's own cleanup: Close waits for the handler, and a
+	// handler whose client stopped reading waits for its client.
+	t.Cleanup(server.Close)
+	request := func() *http.Request {
+		target := server.URL + "/Videos/" + encodedID + "/stream?Static=true&PlaySessionId=play-1&MediaSourceId=" + url.QueryEscape(sourceID)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	return handler, request, server
+}
+
+// An administrator's terminate denies a direct play's upstream session and
+// keeps its row. The response the API is writing ends mid-write, and the
+// play's next request is refused: rebuilding the session under the same id
+// would serve a stream that the deny cuts again, for as long as the marker
+// lives.
+func TestHandleVideoStreamDenyEndsAnOpenDirectPlayAndRefusesTheNext(t *testing.T) {
+	const size = 256 << 20
+	handler, request, server := stalledDirectPlay(t, size, &Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"})
+
+	brokenShort := playbacktest.OpenStalled(t, server.Client(), request(), size)
+	handler.StreamDeny.Deny(t.Context(), "upstream-1")
+	if !brokenShort() {
+		t.Fatal("the API went on writing a direct play whose upstream session was denied")
+	}
+	resp, err := server.Client().Do(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusGone {
+		t.Fatalf("the ended play's next request = %d, want 410: it would be served and cut again", resp.StatusCode)
+	}
+}
+
+// Signing out ends a Jellyfin client's direct play already being written,
+// as it ends a native one: the response is bound to the Silo login session
+// the compat sign-in opened, so the end of that login cuts it.
+func TestHandleVideoStreamSignOutEndsAnOpenDirectPlay(t *testing.T) {
+	const size = 256 << 20
+	handler, request, server := stalledDirectPlay(t, size, &Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1", LoginSessionID: "login-1"})
+
+	brokenShort := playbacktest.OpenStalled(t, server.Client(), request(), size)
+	if cut := handler.OpenStreams.CutLogin(1, "login-1"); cut != 1 {
+		t.Fatalf("the sign-out cut %d responses, want the open direct play", cut)
+	}
+	if !brokenShort() {
+		t.Fatal("the API went on writing a direct play after its login session ended")
+	}
+}
+
+// An upstream session that expires is denied too, but its play was not ended
+// by anyone: the client was only silent for a while. The expiry retires the
+// play, so the next request starts a new one. Left routable, the play would
+// be refused like an administrator's end, at every attempt, because a
+// Static=true request that names no play is matched to the same row again.
+func TestHandleVideoStreamStartsANewPlayAfterItsUpstreamSessionExpired(t *testing.T) {
+	handler, encodedID, body := newStaticDirectPlayHandler(t)
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	handler.StreamDeny = playback.NewStreamDeny(rdb)
+	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
+	sessions := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", MediaFileID: 42, PlayMethod: playback.PlayDirect, BasePlayMethod: playback.PlayDirect},
+	}}
+	handler.sessionMgr = sessions
+	handler.playbackStore.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", ItemID: "movie-1", RouteItemID: encodedID, UserID: "user-1",
+		UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "direct", UpstreamMediaFileID: 42, TranscodeStarted: true,
+		MediaSources: []PlaybackMediaSource{{
+			ID: sourceID, FileID: 42, Version: catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
+			SupportsDirectPlay: true, SupportsDirectStream: true,
+		}},
+	})
+	// A Static=true request that names no play, as Infuse sends.
+	query := "Static=true&MediaSourceId=" + url.QueryEscape(sourceID)
+	if rec := serveStaticStream(handler, encodedID, query); rec.Code != http.StatusOK || sessions.startCalls != 0 {
+		t.Fatalf("live play = %d with %d new upstream sessions, want it served by the play's own (body %s)", rec.Code, sessions.startCalls, rec.Body.String())
+	}
+
+	// The session manager reaps the idle session and runs the expiry hooks:
+	// this handler's, and the native one that writes the deny marker.
+	expired := *sessions.sessions["upstream-1"]
+	delete(sessions.sessions, "upstream-1")
+	handler.handleExpiredSession(&expired)
+	handler.StreamDeny.Deny(t.Context(), "upstream-1")
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		rec := serveStaticStream(handler, encodedID, query)
+		if rec.Code != http.StatusOK || rec.Body.String() != body {
+			t.Fatalf("attempt %d after the expiry = %d %q, want the file under a new play", attempt, rec.Code, rec.Body.String())
+		}
+	}
+	if _, stillRoutable := handler.playbackStore.Get("play-1"); stillRoutable || sessions.startCalls != 1 {
+		t.Fatalf("expired play still routable: %v; new upstream sessions: %d, want the two attempts to share one new play", stillRoutable, sessions.startCalls)
+	}
 }

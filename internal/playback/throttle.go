@@ -216,7 +216,7 @@ func (t *TranscodeThrottler) CheckOnce() {
 	if progress.SegmentDuration <= 0 {
 		progress.SegmentDuration = t.segmentDuration
 	}
-	gap := t.session.secondsAhead(progress, head)
+	gap := t.session.secondsAhead(progress)
 	threshold := float64(t.thresholdSeconds)
 
 	t.mu.Lock()
@@ -228,6 +228,22 @@ func (t *TranscodeThrottler) CheckOnce() {
 	case <-t.stopCh:
 		return
 	default:
+	}
+
+	// Never pause on output the current ffmpeg process did not produce. A
+	// manifest left behind by an earlier generation in the same output
+	// directory reports that generation's head, which after a restart at an
+	// earlier position looks like an enormous buffer. Pausing on it stops the
+	// new process before it writes its first segment, so the manifest never
+	// refreshes and the gap never shrinks: the stream deadlocks until the user
+	// seeks. Resume instead if a previous check already paused on stale output.
+	if progressPredatesGeneration(progress) {
+		if t.paused {
+			log.Printf("playback: throttler resuming ffmpeg (produced output predates current generation)")
+			t.sendResume()
+			t.paused = false
+		}
+		return
 	}
 
 	if gap >= threshold && !t.paused {
@@ -246,8 +262,8 @@ func (t *TranscodeThrottler) CheckOnce() {
 // ones are cut at the source's keyframes, so they count for the duration the
 // playlist gives them, up to maxCountedSegmentSeconds. A copy is never ahead of
 // a segment a request is waiting for.
-func (s *TranscodeSession) secondsAhead(progress SegmentProgress, head int) float64 {
-	first := max(progress.LastRequestedSegment, s.awaitedCopySegment(time.Now())) + 1
+func (s *TranscodeSession) secondsAhead(progress SegmentProgress) float64 {
+	first, head := max(progress.LastRequestedSegment, s.awaitedCopySegment(time.Now()))+1, progress.ProducedHead
 	nominal := float64(progress.SegmentDuration)
 	ahead := 0.0
 	count := func(duration float64) {
@@ -256,45 +272,23 @@ func (s *TranscodeSession) secondsAhead(progress SegmentProgress, head int) floa
 		}
 		ahead += min(duration, maxCountedSegmentSeconds)
 	}
-	if s.copyPlan != nil {
+	switch {
+	case s.copyGroups != nil:
 		durations := s.copyPlan.durations
 		for n := max(first, 0); n <= min(head, len(durations)-1); n++ {
 			count(durations[n])
 		}
-		return ahead
-	}
-	if progress.copySegments != nil {
+	case progress.copySegments != nil:
 		// The newest entries are last, so this walks only the lead.
 		for i := len(progress.copySegments) - 1; i >= 0 && progress.copySegments[i].number >= first; i-- {
 			if progress.copySegments[i].number <= head {
 				count(progress.copySegments[i].duration)
 			}
 		}
-		return ahead
+	default:
+		ahead = float64(head-progress.LastRequestedSegment) * nominal
 	}
-	return float64(head-progress.LastRequestedSegment) * nominal
-}
-
-// awaitSegment counts a request as waiting for media segment segNum, or lets
-// it go when the returned function runs.
-func (s *TranscodeSession) awaitSegment(segNum int) func() {
-	if s == nil || segNum < 0 {
-		return func() {}
-	}
-	s.mu.Lock()
-	if s.segmentWaiters == nil {
-		s.segmentWaiters = make(map[int]int)
-	}
-	s.segmentWaiters[segNum]++
-	s.mu.Unlock()
-	return func() {
-		s.mu.Lock()
-		s.segmentWaiters[segNum]--
-		if s.segmentWaiters[segNum] <= 0 {
-			delete(s.segmentWaiters, segNum)
-		}
-		s.mu.Unlock()
-	}
+	return ahead
 }
 
 // awaitedCopySegment returns the highest segment the player of a copy is

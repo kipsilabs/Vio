@@ -120,15 +120,6 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 			return true
 		}
 	}
-	// A probed video row without any bitrate fails the playback planner's
-	// completeness gate forever while looking healthy to this check. The
-	// FileSize guard keeps the trigger convergent: with size and duration
-	// known, applyProbeData's implied-bitrate fallback always fills the
-	// field on the reprobe. Rows without a known size are left alone —
-	// reprobing them could never populate a value.
-	if file.Bitrate <= 0 && file.FileSize > 0 {
-		return true
-	}
 	if file.Chapters == nil {
 		return true
 	}
@@ -780,11 +771,6 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 			}
 			updated := *latest
 			applyProbeData(&updated, probe, "local")
-			if isLocalFilesystemFile(latest) {
-				if sidecars, err := newExternalSubtitleDirCache("").Detect(latest.FilePath); err == nil {
-					updated.ExternalSubtitles = externalSubtitleModels(sidecars)
-				}
-			}
 			carryCheckedHDR10Plus(latest.VideoTracks, updated.VideoTracks)
 			carryUnprobedChapters(latest.Chapters, &updated)
 			return &updated, true

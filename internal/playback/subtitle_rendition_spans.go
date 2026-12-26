@@ -89,9 +89,23 @@ func generationPlaylistTimeline(data []byte, start int) (durations []float64, fi
 	return durations, bytes.Contains(data, []byte("#EXT-X-ENDLIST")), true
 }
 
-func subtitleCueFileGeneration(name string) (uint64, bool) {
-	if !strings.HasPrefix(name, "subtitles_") || !strings.HasSuffix(name, ".vtt") {
-		return 0, false
+// playlistSegmentRange returns the lowest and highest segment numbers a
+// playlist lists.
+func playlistSegmentRange(data []byte) (first, head int, found bool) {
+	first, head = -1, -1
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		segNum, parseErr := ParseSegmentNumber(filepath.Base(string(line)))
+		if parseErr != nil {
+			continue
+		}
+		if !found || segNum < first {
+			first = segNum
+		}
+		head, found = max(head, segNum), true
 	}
 	n := strings.TrimSuffix(strings.TrimPrefix(name, "subtitles_"), ".vtt")
 	v, err := strconv.ParseUint(n, 10, 64)

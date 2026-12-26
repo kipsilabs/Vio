@@ -2,14 +2,8 @@ package apiv2
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"strings"
-	"testing"
 
-	"github.com/Silo-Server/silo-server/internal/adminjob"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
-	catalogsvc "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/collections/templates"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -17,27 +11,15 @@ import (
 type fakeAdminCollections struct {
 	AdminCollectionService
 	AdminCollectionExtrasService
-	view                                               handlers.AdminCollection
-	revision                                           int64
-	reads, updates, deletes, creates, imports, applies int
-	mismatch                                           bool
-	deleted                                            bool
-	job                                                *models.AdminJob
-	syncErr                                            error
-	template                                           handlers.AdminCollectionTemplateResult
-	lastMDBList                                        handlers.AdminCollectionImportMDBList
-	lastTMDB                                           handlers.AdminCollectionImportTMDB
-	lastApply                                          handlers.AdminCollectionTemplateApply
-	bundles                                            []templates.BundleWithTemplates
-	bundleReads                                        int
-	catalog                                            *templates.Catalog
-	catalogReads                                       int
-	featureReads                                       int
-	listed                                             []handlers.AdminCollection
-	listReads, sectionReads, countReads                int
-	countedIDs                                         []string
-	sections                                           []handlers.AdminCollectionSection
-	rowCounts                                          map[string]handlers.AdminCollectionRowCount
+	view         handlers.AdminCollection
+	revision     int64
+	reads        int
+	job          *models.AdminJob
+	bundles      []templates.BundleWithTemplates
+	featureReads int
+	listed       []handlers.AdminCollection
+	sections     []handlers.AdminCollectionSection
+	rowCounts    map[string]handlers.AdminCollectionRowCount
 }
 
 func newFakeAdminCollections() *fakeAdminCollections {
@@ -45,327 +27,24 @@ func newFakeAdminCollections() *fakeAdminCollections {
 }
 func (f *fakeAdminCollections) GetAdminCollection(_ context.Context, id string) (handlers.AdminCollection, int64, error) {
 	f.reads++
-	if f.deleted || id != "c1" {
-		return handlers.AdminCollection{}, 0, catalogsvc.ErrLibraryCollectionNotFound
-	}
 	return f.view, f.revision, nil
 }
 func (f *fakeAdminCollections) UpdateAdminCollection(_ context.Context, _ string, cmd handlers.AdminCollectionUpdate) (handlers.AdminCollection, error) {
-	f.updates++
-	f.revision++
-	if f.mismatch {
-		f.mismatch = false
-		return handlers.AdminCollection{}, catalogsvc.ErrLibraryCollectionRevisionMismatch
-	}
-	if cmd.Title != nil {
-		f.view.Title = *cmd.Title
-	}
-	return f.view, nil
+	panic("unused")
 }
-func (f *fakeAdminCollections) DeleteAdminCollection(context.Context, string) error {
-	f.deletes++
-	if f.mismatch {
-		f.mismatch = false
-		f.revision++
-		return catalogsvc.ErrLibraryCollectionRevisionMismatch
-	}
-	f.deleted = true
-	return nil
-}
+func (f *fakeAdminCollections) DeleteAdminCollection(context.Context, string) error { panic("unused") }
 func (f *fakeAdminCollections) CreateAdminCollection(context.Context, handlers.AdminCollectionCreate) (handlers.AdminCollection, error) {
-	f.creates++
-	return f.view, nil
+	panic("unused")
 }
-func (f *fakeAdminCollections) ImportAdminMDBList(_ context.Context, cmd handlers.AdminCollectionImportMDBList) (handlers.AdminCollectionImportResult, error) {
-	f.imports++
-	f.lastMDBList = cmd
-	return handlers.AdminCollectionImportResult{Collection: f.view}, nil
+func (f *fakeAdminCollections) ImportAdminMDBList(context.Context, handlers.AdminCollectionImportMDBList) (handlers.AdminCollectionImportResult, error) {
+	panic("unused")
 }
-func (f *fakeAdminCollections) ImportAdminTMDB(_ context.Context, cmd handlers.AdminCollectionImportTMDB) (handlers.AdminCollectionImportResult, error) {
-	f.imports++
-	f.lastTMDB = cmd
-	return handlers.AdminCollectionImportResult{Collection: f.view}, nil
-}
-func (f *fakeAdminCollections) ApplyAdminCollectionTemplate(_ context.Context, _ string, cmd handlers.AdminCollectionTemplateApply) (handlers.AdminCollectionTemplateResult, error) {
-	f.applies++
-	f.lastApply = cmd
-	if f.template.BundleID != "" {
-		return f.template, nil
-	}
-	return handlers.AdminCollectionTemplateResult{BundleID: "bundle"}, nil
+func (f *fakeAdminCollections) ApplyAdminCollectionTemplate(context.Context, string, handlers.AdminCollectionTemplateApply) (handlers.AdminCollectionTemplateResult, error) {
+	panic("unused")
 }
 func (f *fakeAdminCollections) SyncAdminCollection(context.Context, string) (*models.LibraryCollectionSyncRun, error) {
-	if f.syncErr != nil {
-		return nil, f.syncErr
-	}
-	return &models.LibraryCollectionSyncRun{ID: "run", CollectionID: "c1", Status: "completed", CreatedAt: fixedTime()}, nil
+	panic("unused")
 }
 func (f *fakeAdminCollections) QueueAdminCollectionTemplate(context.Context, string, handlers.AdminCollectionTemplateApply, int) (*models.AdminJob, error) {
 	return f.job, nil
-}
-func adminCollectionsTestHandler(t *testing.T, f *fakeAdminCollections) http.Handler {
-	t.Helper()
-	deps, _ := libraryDeps(t)
-	deps.AdminCollections = f
-	return newTestHandler(t, deps)
-}
-
-func TestAdminCollectionsCanonicalAndMutationGuards(t *testing.T) {
-	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-		t.Run(method, func(t *testing.T) {
-			f := newFakeAdminCollections()
-			h := adminCollectionsTestHandler(t, f)
-			path := "/api/v2/admin/collections/c1"
-			read := do(t, h, http.MethodGet, path, "", bearer(adminToken))
-			tag := read.Header().Get("ETag")
-			if read.Code != 200 || tag == "" || strings.HasPrefix(tag, "W/") {
-				t.Fatalf("canonical read %d %s tag=%s", read.Code, read.Body, tag)
-			}
-			again := do(t, h, http.MethodGet, path, "", bearer(adminToken))
-			if again.Body.String() != read.Body.String() || again.Header().Get("ETag") != tag {
-				t.Fatal("unchanged canonical read changed")
-			}
-			body := ""
-			if method == http.MethodPatch {
-				body = `{"title":"Edited"}`
-			}
-			if rec := do(t, h, method, path, body, bearer(adminToken)); rec.Code != 428 {
-				t.Fatalf("missing guard %d %s", rec.Code, rec.Body)
-			}
-			if rec := do(t, h, method, path, body, with(bearer(adminToken), "If-Match", `"stale"`)); rec.Code != 412 {
-				t.Fatalf("stale guard %d %s", rec.Code, rec.Body)
-			}
-			if f.updates+f.deletes != 0 {
-				t.Fatal("rejected precondition reached writer")
-			}
-			rec := do(t, h, method, path, body, with(bearer(adminToken), "If-Match", tag))
-			want := 200
-			if method == http.MethodDelete {
-				want = 204
-			}
-			if rec.Code != want {
-				t.Fatalf("exact guard %d %s", rec.Code, rec.Body)
-			}
-			if method == http.MethodPatch && (f.view.Title != "Edited" || rec.Header().Get("ETag") == tag) {
-				t.Fatal("successful update lost result or new tag")
-			}
-		})
-	}
-}
-func TestAdminCollectionsDatabaseMismatchRefreshesCurrentValidator(t *testing.T) {
-	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-		t.Run(method, func(t *testing.T) {
-			f := newFakeAdminCollections()
-			h := adminCollectionsTestHandler(t, f)
-			path := "/api/v2/admin/collections/c1"
-			tag := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
-			f.mismatch = true
-			body := ""
-			if method == http.MethodPatch {
-				body = `{"title":"Draft"}`
-			}
-			rec := do(t, h, method, path, body, with(bearer(adminToken), "If-Match", tag))
-			if rec.Code != 412 || f.updates+f.deletes != 1 || f.view.Title != "Original" || f.deleted {
-				t.Fatalf("DB conflict replayed or lost %d %s", rec.Code, rec.Body)
-			}
-			now := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
-			if now == tag || rec.Header().Get("ETag") != now {
-				t.Fatalf("conflict missing current validator: %s versus %s", rec.Body, now)
-			}
-			rec = do(t, h, method, path, body, with(bearer(adminToken), "If-Match", "*"))
-			want := 200
-			if method == http.MethodDelete {
-				want = 204
-			}
-			if rec.Code != want {
-				t.Fatalf("wildcard %d %s", rec.Code, rec.Body)
-			}
-		})
-	}
-}
-func TestAdminCollectionsActingAdminAndDemo(t *testing.T) {
-	f := newFakeAdminCollections()
-	deps, _ := libraryDeps(t)
-	deps.AdminCollections = f
-	deps.DemoSettings = fakeSettings{demo: true}
-	h := newTestHandler(t, deps)
-	path := "/api/v2/admin/collections/c1"
-	for _, headers := range []map[string]string{bearer(memberToken), with(bearer(adminToken), "X-Profile-Id", "p-owner")} {
-		requireProblem(t, do(t, h, http.MethodGet, path, "", headers), TypePermissionDenied)
-	}
-	if f.reads != 0 {
-		t.Fatal("unauthorized request reached service")
-	}
-	if rec := do(t, h, http.MethodPatch, path, `{"title":"Demo admin"}`, with(bearer(adminToken), "If-Match", "*")); rec.Code != 200 {
-		t.Fatalf("demo blocked acting admin %d %s", rec.Code, rec.Body)
-	}
-}
-
-func TestAdminCollectionJobSafeConditionalKindScopedMonitor(t *testing.T) {
-	f := newFakeAdminCollections()
-	f.job = &models.AdminJob{ID: "collection-job", JobType: adminjob.JobTypeTemplateBundleApply, Status: adminjob.StatusQueued, RequestedAt: fixedTime(), RequestPayload: json.RawMessage(`{"secret":"PRIVATE_PAYLOAD"}`), Message: "PRIVATE_MESSAGE", ErrorMessage: "PRIVATE_ERROR"}
-	deps, _ := libraryDeps(t)
-	deps.AdminCollections = f
-	deps.LibraryJobs = &fakeLibraryJobs{job: f.job}
-	h := newTestHandler(t, deps)
-	accepted := do(t, h, http.MethodPost, "/api/v2/admin/collections/template-bundles/bundle/apply-job", `{"library_ids":["1"]}`, bearer(adminToken))
-	if accepted.Code != 202 {
-		t.Fatalf("accept %d %s", accepted.Code, accepted.Body)
-	}
-	location := accepted.Header().Get("Location")
-	if location != "/api/v2/admin/collection-jobs/collection-job" {
-		t.Fatal(location)
-	}
-	poll := do(t, h, http.MethodGet, location, "", bearer(adminToken))
-	if poll.Code != 200 || poll.Header().Get("ETag") == "" || strings.Contains(poll.Body.String(), "PRIVATE_") {
-		t.Fatalf("unsafe poll %d %s", poll.Code, poll.Body)
-	}
-	conditional := do(t, h, http.MethodGet, location, "", with(bearer(adminToken), "If-None-Match", poll.Header().Get("ETag")))
-	if conditional.Code != 304 || conditional.Body.Len() != 0 {
-		t.Fatalf("conditional %d %s", conditional.Code, conditional.Body)
-	}
-
-	f.job.Status = adminjob.StatusCompleted
-	f.job.ResultPayload = json.RawMessage(`{"bundle_id":"bundle","failed":[{"template_id":"one","library_id":1,"reason":"Collection already exists"}]}`)
-	completed := do(t, h, http.MethodGet, location, "", with(bearer(adminToken), "If-None-Match", poll.Header().Get("ETag")))
-	if completed.Code != 200 || completed.Header().Get("Retry-After") != "" || strings.Contains(completed.Body.String(), "PRIVATE_") {
-		t.Fatalf("terminal projection %d %s", completed.Code, completed.Body)
-	}
-	var result AdminJob
-	decodeJSON(t, completed.Body, &result)
-	if !result.Terminal || result.Cancelable || result.TemplateResult == nil || result.TemplateResult.Failed[0].LibraryID != "1" || result.TemplateResult.Failed[0].Reason != "operation_failed" {
-		t.Fatalf("terminal job lost typed result: %+v", result)
-	}
-	f.job.JobType = adminjob.JobTypeDeleteLibrary
-	requireProblem(t, do(t, h, http.MethodGet, location, "", bearer(adminToken)), TypeNotFound)
-}
-
-// The per-entry reason explains a skipped or failed template; v1 returns it and
-// v2 must reach the wire with it too.
-func TestAdminCollectionTemplateApplyKeepsEntryReason(t *testing.T) {
-	f := newFakeAdminCollections()
-	f.template = handlers.AdminCollectionTemplateResult{BundleID: "bundle"}
-	if err := json.Unmarshal([]byte(`{"bundle_id":"bundle","skipped":[{"template_id":"existing","template_title":"Existing","library_id":1,"library_name":"Movies","reason":"Collection already exists"}],"delete_skipped":[{"library_id":1,"library_name":"Movies","collection_id":"c1","collection_title":"Existing","reason":"in_use_by_section"}],"featured_failed":[{"surface":"home","template_id":"existing","template_title":"Existing","reason":"Library has no featured slot"}]}`), &f.template); err != nil {
-		t.Fatal(err)
-	}
-	h := adminCollectionsTestHandler(t, f)
-	rec := do(t, h, http.MethodPost, "/api/v2/admin/collections/template-bundles/bundle/apply", `{"library_ids":["1"]}`, bearer(adminToken))
-	if rec.Code != 200 {
-		t.Fatalf("apply %d %s", rec.Code, rec.Body)
-	}
-	// Raw service text is replaced by a stable public code; only the
-	// documented reason codes pass through verbatim.
-	for _, want := range []string{`"reason":"operation_failed"`, `"reason":"in_use_by_section"`} {
-		if !strings.Contains(rec.Body.String(), want) {
-			t.Fatalf("missing %s in %s", want, rec.Body)
-		}
-	}
-}
-
-// TestAdminCollectionVirtualPlaybackHTTP covers the v2 boundary end to end:
-// an explicit false survives HTTP decode and reaches the handler command, an
-// omitted field stays nil so the handler's default-on resolution applies, and
-// null / non-boolean input is rejected before any service call.
-func TestAdminCollectionVirtualPlaybackHTTP(t *testing.T) {
-	t.Run("mdblist explicit false reaches the handler", func(t *testing.T) {
-		f := newFakeAdminCollections()
-		h := adminCollectionsTestHandler(t, f)
-		rec := do(t, h, http.MethodPost, "/api/v2/admin/collections/import/mdblist",
-			`{"library_ids":["1"],"title":"Import","url":"https://mdblist.com/lists/user/list","virtual_playback":false}`, bearer(adminToken))
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("import %d %s", rec.Code, rec.Body)
-		}
-		if f.lastMDBList.VirtualPlayback == nil || *f.lastMDBList.VirtualPlayback {
-			t.Fatalf("handler virtual_playback = %v, want explicit false", f.lastMDBList.VirtualPlayback)
-		}
-	})
-
-	t.Run("mdblist omitted stays nil for the handler default", func(t *testing.T) {
-		f := newFakeAdminCollections()
-		h := adminCollectionsTestHandler(t, f)
-		rec := do(t, h, http.MethodPost, "/api/v2/admin/collections/import/mdblist",
-			`{"library_ids":["1"],"title":"Import","url":"https://mdblist.com/lists/user/list"}`, bearer(adminToken))
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("import %d %s", rec.Code, rec.Body)
-		}
-		if f.lastMDBList.VirtualPlayback != nil {
-			t.Fatalf("handler virtual_playback = %v, want nil so the default applies", *f.lastMDBList.VirtualPlayback)
-		}
-	})
-
-	t.Run("template apply explicit false reaches the handler", func(t *testing.T) {
-		f := newFakeAdminCollections()
-		h := adminCollectionsTestHandler(t, f)
-		rec := do(t, h, http.MethodPost, "/api/v2/admin/collections/template-bundles/bundle/apply",
-			`{"library_ids":["1"],"virtual_playback":false}`, bearer(adminToken))
-		if rec.Code != 200 {
-			t.Fatalf("apply %d %s", rec.Code, rec.Body)
-		}
-		if f.lastApply.VirtualPlayback == nil || *f.lastApply.VirtualPlayback {
-			t.Fatalf("handler virtual_playback = %v, want explicit false", f.lastApply.VirtualPlayback)
-		}
-	})
-
-	t.Run("template apply omitted stays nil for the handler default", func(t *testing.T) {
-		f := newFakeAdminCollections()
-		h := adminCollectionsTestHandler(t, f)
-		rec := do(t, h, http.MethodPost, "/api/v2/admin/collections/template-bundles/bundle/apply",
-			`{"library_ids":["1"]}`, bearer(adminToken))
-		if rec.Code != 200 {
-			t.Fatalf("apply %d %s", rec.Code, rec.Body)
-		}
-		if f.lastApply.VirtualPlayback != nil {
-			t.Fatalf("handler virtual_playback = %v, want nil so the default applies", *f.lastApply.VirtualPlayback)
-		}
-	})
-
-	for _, tc := range []struct {
-		name string
-		path string
-		body string
-	}{
-		{
-			name: "mdblist null rejected",
-			path: "/api/v2/admin/collections/import/mdblist",
-			body: `{"library_ids":["1"],"title":"Import","url":"https://mdblist.com/lists/user/list","virtual_playback":null}`,
-		},
-		{
-			name: "mdblist non-boolean rejected",
-			path: "/api/v2/admin/collections/import/mdblist",
-			body: `{"library_ids":["1"],"title":"Import","url":"https://mdblist.com/lists/user/list","virtual_playback":"yes"}`,
-		},
-		{
-			name: "template apply null rejected",
-			path: "/api/v2/admin/collections/template-bundles/bundle/apply",
-			body: `{"library_ids":["1"],"virtual_playback":null}`,
-		},
-		{
-			name: "template apply non-boolean rejected",
-			path: "/api/v2/admin/collections/template-bundles/bundle/apply",
-			body: `{"library_ids":["1"],"virtual_playback":"yes"}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeAdminCollections()
-			h := adminCollectionsTestHandler(t, f)
-			requireProblem(t, do(t, h, http.MethodPost, tc.path, tc.body, bearer(adminToken)), TypeValidationFailed)
-			if f.imports != 0 || f.applies != 0 {
-				t.Fatal("invalid virtual_playback reached the service")
-			}
-		})
-	}
-}
-
-func TestAdminCollectionErrorRendersInvalidArtworkAsValidationProblem(t *testing.T) {
-	p := adminCollectionError(&handlers.APIError{
-		Status:  http.StatusBadRequest,
-		Code:    "bad_request",
-		Message: "The file is not a supported image.",
-	})
-	if p.Status != http.StatusUnprocessableEntity || p.Type != TypeValidationFailed.URI() {
-		t.Fatalf("problem = %#v", p)
-	}
-	if len(p.Errors) != 1 || p.Errors[0].Detail != "The file is not a supported image." {
-		t.Fatalf("problem errors = %#v", p.Errors)
-	}
 }

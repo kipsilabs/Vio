@@ -1,8 +1,7 @@
 import { type ReactNode, useState } from "react";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
-import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useShowTitleArt } from "@/hooks/useTitleArt";
+import { useTitleLogo } from "@/hooks/useTitleArt";
 import { HeroBackdropArtwork } from "@/components/HeroBackdropArtwork";
 import { useT } from "@/i18n";
 
@@ -14,7 +13,7 @@ import MachineTranslatedLabel from "./components/MachineTranslatedLabel";
 interface DetailHeroProps {
   title: string;
   subtitle?: ReactNode;
-  context?: ReactNode;
+  context?: string;
   backdropUrl?: string;
   backdropThumbhash?: string;
   posterUrl?: string;
@@ -48,7 +47,9 @@ interface DetailHeroProps {
   tagline?: string;
   scoreRow?: ReactNode;
   crewLine?: ReactNode;
-  variant?: "full" | "compact" | "episode" | "series" | "season";
+  /** Shown where the overview goes, such as the episodes a multi-episode video plays. */
+  parts?: ReactNode;
+  variant?: "full" | "compact" | "episode" | "series";
   /**
    * Shortens the full hero so the first row of the content below it starts
    * inside the viewport, for pages whose hero leads into a grid of titles.
@@ -94,25 +95,13 @@ export default function DetailHero({
     onLoad: onPosterLoad,
     onError: onPosterError,
   } = useImageLoaded(posterUrl);
-  const showTitleArt = useShowTitleArt();
   // A logo that failed to load; the title then falls back to text, as on the
   // home hero.
   const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
-  const titleLogoUrl = showTitleArt && logoUrl !== failedLogoUrl ? logoUrl : undefined;
-  // Until the profile's choice is known, a title with a logo reserves the logo
-  // box without fetching the art or drawing the text.
-  const holdTitle = showTitleArt === undefined && Boolean(logoUrl);
-  // A plain-text context is the title's type; it shares one eyebrow line with
-  // the studio or network. Richer context (an episode breadcrumb) keeps its own row.
-  const eyebrowType = typeof context === "string" ? context : undefined;
+  const { titleLogoUrl, holdTitle } = useTitleLogo(logoUrl !== failedLogoUrl ? logoUrl : undefined);
   const posterPlaceholder = posterThumbhash ? decodeThumbhash(posterThumbhash) : "";
   const isCompact = variant === "compact";
-  const isViewportBounded = variant === "episode" || variant === "series" || variant === "season";
-  // Below lg a viewport-bounded hero hides its poster (detailLayout.css), so
-  // it is not rendered there and its image is never downloaded.
-  const wideViewport = useMediaQuery("(min-width: 64rem)", true);
-  const showPoster = !hidePoster && (!isViewportBounded || wideViewport);
-
+  const isViewportBounded = variant === "episode" || variant === "series";
   const posterSizeClass = (() => {
     switch (posterOrientation) {
       case "portrait":
@@ -185,7 +174,7 @@ export default function DetailHero({
             className={`detail-hero-primary-content flex min-w-0 flex-col gap-6 ${!hidePoster ? "lg:flex-row lg:items-end" : ""}`}
           >
             {/* Poster */}
-            {showPoster && (
+            {!hidePoster && (
               <div
                 className={`media-card-image border-border/20 relative border shadow-[var(--shadow-md)] ${posterSizeClass}`}
               >
@@ -236,23 +225,34 @@ export default function DetailHero({
                 role={isViewportBounded ? "region" : undefined}
                 aria-label={isViewportBounded ? t("web.detail.hero.mediaDetailsRegion") : undefined}
               >
-                {context && !eyebrowType && (
-                  <div className="detail-hero-context text-muted-foreground mb-4 text-sm font-medium">
-                    {context}
-                  </div>
-                )}
-
-                {(eyebrowType || studioLabel) && (
+                {(context || studioLabel) && (
                   <p className="detail-hero-context text-muted-foreground mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold tracking-[0.16em] uppercase">
-                    {eyebrowType && <span>{eyebrowType}</span>}
-                    {eyebrowType && studioLabel && (
+                    {context && <span>{context}</span>}
+                    {context && studioLabel && (
                       <span aria-hidden="true" className="size-[3px] rounded-full bg-current" />
                     )}
                     {studioLabel && <span className="text-foreground/85">{studioLabel}</span>}
                   </p>
                 )}
 
-                {titleLogoUrl ? (
+                {variant === "episode" ? (
+                  <>
+                    {titleLogoUrl && (
+                      <img
+                        src={titleLogoUrl}
+                        alt=""
+                        decoding="async"
+                        className="mb-3 h-14 max-w-[65%] object-contain object-left"
+                        onError={() => setFailedLogoUrl(titleLogoUrl)}
+                      />
+                    )}
+                    <DetailTitle
+                      title={title}
+                      bounded
+                      className="font-display text-foreground mb-3 text-2xl font-bold tracking-tight lg:text-4xl"
+                    />
+                  </>
+                ) : titleLogoUrl ? (
                   <>
                     <h1 className="sr-only">{title}</h1>
                     <img

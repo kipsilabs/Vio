@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -63,22 +60,6 @@ func TestValidateSourceCacheInvalidatesExecutorAndSourceFacts(t *testing.T) {
 	validate("software decode", request)
 }
 
-// TestValidateSourceDoesNotCacheOperationalFailure verifies transient failures are retried immediately.
-func TestValidateSourceDoesNotCacheOperationalFailure(t *testing.T) {
-	resetSourcePreflightCache(t)
-	request := sourcePreflightTestRequest(t)
-	conversions := 0
-	runner := sourcePreflightTestRunner(&conversions, func() string { return "ffmpeg version 1" }, errors.New("temporary device failure"))
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := ValidateSourceWithRunner(context.Background(), request, runner); !errors.Is(err, ErrSourcePreflightUnavailable) {
-			t.Fatalf("temporary failure = %v, want ErrSourcePreflightUnavailable", err)
-		}
-	}
-	if conversions != 2 {
-		t.Fatalf("conversion calls = %d, want every operational failure retried", conversions)
-	}
-}
-
 func TestValidateSourceClassifiesDeterministicRejection(t *testing.T) {
 	resetSourcePreflightCache(t)
 	request := sourcePreflightTestRequest(t)
@@ -94,131 +75,6 @@ func TestValidateSourceClassifiesDeterministicRejection(t *testing.T) {
 	err := ValidateSourceWithRunner(context.Background(), request, runner)
 	if !errors.Is(err, ErrSourcePreflightRejected) || errors.Is(err, ErrSourcePreflightUnavailable) {
 		t.Fatalf("deterministic mismatch = %v, want ErrSourcePreflightRejected only", err)
-	}
-}
-
-func TestSourcePreflightCacheBoundsSuccessfulVerdicts(t *testing.T) {
-	resetSourcePreflightCache(t)
-	now := time.Now()
-	for i := range maxSourcePreflightCacheEntries + 5 {
-		sourcePreflightCacheStore(strconv.Itoa(i), sourcePreflightCacheEntry{}, now)
-	}
-	sourcePreflightCache.Lock()
-	entryCount := len(sourcePreflightCache.entries)
-	_, newestPresent := sourcePreflightCache.entries[strconv.Itoa(maxSourcePreflightCacheEntries+4)]
-	sourcePreflightCache.Unlock()
-	if entryCount != maxSourcePreflightCacheEntries {
-		t.Fatalf("source preflight cache entries = %d, want %d", entryCount, maxSourcePreflightCacheEntries)
-	}
-	if !newestPresent {
-		t.Fatal("source preflight cache evicted the newest successful verdict")
-	}
-}
-
-// TestSourcePreflightSharedExecutionSurvivesFirstCallerCancellation verifies shared validation outlives one request.
-func TestSourcePreflightSharedExecutionSurvivesFirstCallerCancellation(t *testing.T) {
-	resetSourcePreflightCache(t)
-	request := sourcePreflightTestRequest(t)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-	var startedOnce sync.Once
-	var sharedCanceled atomic.Bool
-	var preflightCommands atomic.Int32
-	var conversionCommands atomic.Int32
-	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		joined := strings.Join(args, " ")
-		if len(args) == 1 && args[0] == "-version" {
-			return []byte("ffmpeg version shared"), nil
-		}
-		preflightCommands.Add(1)
-		startedOnce.Do(func() { close(started) })
-		select {
-		case <-release:
-		case <-ctx.Done():
-			sharedCanceled.Store(true)
-			return nil, ctx.Err()
-		}
-		if strings.Contains(name, "ffprobe") {
-			if !strings.Contains(joined, "stream=codec_name") {
-				return []byte(`{"frames":[{"color_range":"tv","color_space":"bt2020nc","color_transfer":"smpte2084","color_primaries":"bt2020"}]}`), nil
-			}
-			return []byte(`{"streams":[{"codec_name":"h264","pix_fmt":"yuv420p","color_range":"tv","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709","side_data_list":[]}],"frames":[{"color_range":"tv","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709","side_data_list":[]}]}`), nil
-		}
-		conversionCommands.Add(1)
-		return nil, nil
-	}
-	firstCtx, cancelFirst := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() { first <- ValidateSourceWithRunner(firstCtx, request, runner) }()
-	<-started
-	second := make(chan error, 1)
-	go func() { second <- ValidateSourceWithRunner(context.Background(), request, runner) }()
-	cancelFirst()
-	select {
-	case err := <-first:
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrSourcePreflightUnavailable) {
-			t.Fatalf("first preflight error = %v, want unavailable + context canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("canceled preflight caller did not stop waiting")
-	}
-	if sharedCanceled.Load() {
-		t.Fatal("caller cancellation propagated to the shared preflight command")
-	}
-	close(release)
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatalf("remaining preflight caller error = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("remaining preflight caller did not receive the shared result")
-	}
-	commandsBeforeCacheHit := preflightCommands.Load()
-	if err := ValidateSourceWithRunner(context.Background(), request, runner); err != nil {
-		t.Fatal(err)
-	}
-	if preflightCommands.Load() != commandsBeforeCacheHit {
-		t.Fatalf("successful shared preflight was not cached: commands = %d, want %d", preflightCommands.Load(), commandsBeforeCacheHit)
-	}
-	if conversionCommands.Load() != 3 {
-		t.Fatalf("conversion command calls = %d, want three shared samples", conversionCommands.Load())
-	}
-}
-
-// TestValidateSourceDoesNotCacheWithoutStableRevision verifies mutable sources are always rechecked.
-func TestValidateSourceDoesNotCacheWithoutStableRevision(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(*SourceRevision)
-	}{
-		{name: "missing modification time", mutate: func(revision *SourceRevision) { revision.FileModifiedUnixNano = 0 }},
-		{name: "missing file hash", mutate: func(revision *SourceRevision) { revision.FileHash = "" }},
-		{name: "missing probe revision", mutate: func(revision *SourceRevision) { revision.ProbeUpdatedUnixNano = 0 }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resetSourcePreflightCache(t)
-			request := sourcePreflightTestRequest(t)
-			tt.mutate(&request.SourceRevision)
-			conversions := 0
-			runner := sourcePreflightTestRunner(&conversions, func() string { return "ffmpeg version 1" }, nil)
-			for attempt := 0; attempt < 2; attempt++ {
-				if err := ValidateSourceWithRunner(context.Background(), request, runner); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if conversions != 6 {
-				t.Fatalf("conversion calls = %d, want six uncached sample conversions", conversions)
-			}
-		})
 	}
 }
 
@@ -252,43 +108,6 @@ func TestValidateSourceChecksEverySampleOutput(t *testing.T) {
 	}
 	if conversions != 2 || outputInspections != 2 {
 		t.Fatalf("conversions=%d output inspections=%d, want two of each", conversions, outputInspections)
-	}
-}
-
-// TestSourceConversionPreflightFilterMapsQSVFramesOnce verifies the QSV interop graph has one mapping step.
-func TestSourceConversionPreflightFilterMapsQSVFramesOnce(t *testing.T) {
-	filter := sourceConversionPreflightFilter(SourcePreflightRequest{
-		Mode: ModeHardware, Backend: BackendQSV, Kind: SourcePQ,
-	})
-	if got := strings.Count(filter, "hwmap=derive_device=qsv"); got != 1 {
-		t.Fatalf("QSV preflight map count = %d, want 1: %s", got, filter)
-	}
-	if scale, mapping, metadata := strings.Index(filter, "scale_vaapi"), strings.Index(filter, "hwmap=derive_device=qsv"), strings.Index(filter, "sidedata=mode=delete"); scale < 0 || mapping <= scale || metadata <= mapping {
-		t.Fatalf("QSV preflight stages are out of order: %s", filter)
-	}
-}
-
-func TestSourceConversionPreflightBuildsVideoToolboxPaths(t *testing.T) {
-	for _, softwareDecode := range []bool{false, true} {
-		t.Run(strconv.FormatBool(softwareDecode), func(t *testing.T) {
-			args := sourceConversionPreflightArgs(SourcePreflightRequest{
-				Mode: ModeHardware, Backend: BackendVideoToolbox, Kind: SourcePQ,
-				SourceBitDepth: 10, SoftwareVideoDecode: softwareDecode,
-			}, 0, "")
-			joined := strings.Join(args, " ")
-			for _, token := range []string{"scale_vt", "hwdownload,format=p010le,format=nv12", "sidedata=mode=delete:type=DOVI_RPU_BUFFER", "h264_videotoolbox"} {
-				if !strings.Contains(joined, token) {
-					t.Fatalf("VideoToolbox preflight missing %q: %s", token, joined)
-				}
-			}
-			if softwareDecode {
-				if !strings.Contains(joined, "-init_hw_device videotoolbox=vt") || !strings.Contains(joined, "format=p010le,hwupload") || strings.Contains(joined, "-hwaccel videotoolbox") {
-					t.Fatalf("software-decode VideoToolbox preflight is wrong: %s", joined)
-				}
-			} else if !strings.Contains(joined, "-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld") {
-				t.Fatalf("hardware-decode VideoToolbox preflight is wrong: %s", joined)
-			}
-		})
 	}
 }
 

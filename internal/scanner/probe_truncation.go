@@ -128,8 +128,6 @@ func tailReadInterval(streams []ffprobeStream, seek, end float64, mp4 bool) tail
 // checking the file. A storage error ffprobe reports fails the probe either
 // way. None of these errors is one IsProbeRejection counts against the file,
 // so the probe is retried later.
-//
-//nolint:gocyclo // probe tail verification branches cover container formats and fallbacks.
 func checkMediaReachesEnd(ctx context.Context, ffprobePath, filePath string, raw *ffprobeOutput, limits probeLimits, preverified preverifiedTail) error {
 	start := parseFloat(raw.Format.StartTime)
 	end := parseFloat(raw.Format.Duration)
@@ -241,7 +239,7 @@ func probeTail(ctx context.Context, ffprobePath, filePath string, window tailInt
 			// packet list within the same output budget.
 			entries += ",flags"
 		}
-		args = append(args, "-v", "error", ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", entries, filePath)
+		args = append(args, "-v", "error", "-print_format", "json", "-show_entries", entries, filePath)
 	}
 	cmd := fspath.CommandContext(runCtx, ffprobePath, args...)
 	cmd.WaitDelay = limits.waitDelay

@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { MetadataTranslatePanel } from "@/components/MetadataTranslatePanel";
 import { TagInput } from "@/components/TagInput";
+import { CustomTagInput } from "@/components/CustomTagInput";
 import ImageSelectorTab from "@/components/ImageSelectorTab";
 import type { ItemDetail } from "@/api/types";
 import {
@@ -71,6 +72,7 @@ const FIELD_LOCK_MAPS: Partial<Record<ItemDetail["type"], Record<string, number>
 };
 
 interface EditMetadataDialogProps {
+  libraryId?: number;
   item: ItemDetail;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -91,7 +93,17 @@ export default function EditMetadataDialog(props: EditMetadataDialogProps) {
   return <EditMetadataForm key={`${props.item.content_id}:${opening.count}`} {...props} />;
 }
 
-function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps) {
+function EditMetadataForm({
+  libraryId,
+  item,
+  open,
+  onOpenChange,
+  inline = false,
+  flush = false,
+  hideImages = false,
+  sectionRequest,
+  banner,
+}: EditMetadataDialogProps) {
   const t = useT();
   const [activeSection, setActiveSection] = useState<Section>("general");
   // Keep only the fields this opening edited, like the locks below. The rest
@@ -121,6 +133,9 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
   // Seasons order by number, so a sort title would do nothing.
   const ownsSortTitle = item.type !== "season";
   const fieldLockMap = FIELD_LOCK_MAPS[item.type];
+  // The server sends a movie's or series' custom tags only to a viewer who
+  // curates its metadata. No provider writes them, so they have no lock.
+  const hasCustomTags = item.custom_tags !== undefined;
   // An audiobook's fields mostly come from its file tags, which no provider
   // supplies, so a reset would empty them rather than restore them.
   const canResetToProvider = fieldLockMap !== undefined && item.type !== "audiobook";
@@ -192,6 +207,8 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
       data.networks = form.networks;
     if (JSON.stringify(form.countries) !== JSON.stringify(originalForm.countries))
       data.countries = form.countries;
+    if (JSON.stringify(form.custom_tags) !== JSON.stringify(originalForm.custom_tags))
+      data.custom_tags = form.custom_tags;
     if (form.release_date !== originalForm.release_date)
       data.release_date = form.release_date || null;
     if (form.first_air_date !== originalForm.first_air_date)
@@ -239,7 +256,10 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
     // The server clears the locks in the reset's own write, so a reset that
     // fails keeps them.
     onOpenChange(false);
-    refreshMutation.mutate({ item, mode: "reset" });
+    refreshMutation.mutate({
+      item: libraryId === undefined ? item : { ...item, library_id: libraryId },
+      mode: "reset",
+    });
   }
 
   function renderLockIcon(fieldName: string) {
@@ -557,7 +577,23 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
                         onChange={(e) => setField("air_date", e.target.value)}
                       />
                     </FieldRow>
-                  )}
+
+                    {hasCustomTags && (
+                      <FieldRow
+                        label={t("web.item.editMetadata.customTags")}
+                        hint={t("web.item.editMetadata.customTagsHint")}
+                      >
+                        {(id) => (
+                          <CustomTagInput
+                            id={id}
+                            value={form.custom_tags}
+                            onChange={(v) => setField("custom_tags", v)}
+                          />
+                        )}
+                      </FieldRow>
+                    )}
+                  </div>
+                )}
 
                   {(item.type === "movie" || item.type === "series") && (
                     <>
@@ -785,12 +821,14 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
 
 function FieldRow({
   label,
+  hint,
   lockIcon,
   children,
 }: {
   label: string;
-  lockIcon?: React.ReactNode;
-  children: React.ReactNode;
+  hint?: string;
+  lockIcon?: (label: string) => React.ReactNode;
+  children: (id: string) => React.ReactNode;
 }) {
   return (
     <div>
@@ -798,7 +836,8 @@ function FieldRow({
         <Label className="text-muted-foreground text-[12px] font-medium">{label}</Label>
         {lockIcon}
       </div>
-      {children}
+      {children(id)}
+      {hint && <p className="text-muted-foreground mt-1.5 text-xs">{hint}</p>}
     </div>
   );
 }

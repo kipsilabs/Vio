@@ -1,5 +1,5 @@
 {
-  "revision": "302a85c2ba6b66ff6c3326888ce8a646db429680e8060081bd639c7c70101ced",
+  "revision": "bede6e530885ec6a66678b630e15686a9ccebfa6a8bedda8cfefec92afb203e0",
   "state": "available",
   "allowed": true,
   "in_app": {
@@ -39,6 +39,12 @@
   },
   "series": {
     "available": true,
-    "mute": true
-  }
+    "mute": true,
+    "bulk_mute": true
+  },
+  "plugin_destinations": {
+    "available": false,
+    "max_per_profile": 0
+  },
+  "batch_read": true
 }

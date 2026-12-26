@@ -19,6 +19,8 @@ const (
 	ProtocolV3                               = 3
 	FeatureBufferingQualityV1                = "buffering_quality_v1"
 	FeatureConnectionSpeedV1                 = "connection_speed_v1"
+	FeatureParallelBandwidthProbeV1          = "parallel_bandwidth_probe_v1"
+	FeatureConnectionRecoveryV1              = "connection_recovery_v1"
 	FeaturePlaybackPlanSummaryV1             = "playback_plan_summary_v1"
 	FeaturePlaybackPlanV3                    = "playback_plan_v3"
 	FeatureServerRemoteStreamBitratePolicyV3 = "server_remote_stream_bitrate_policy_v1"
@@ -236,22 +238,84 @@ const (
 	DeviceQuirkRegistryRevisionV3      = "2026-07-13.1"
 )
 
-func ClientManagedDVBaseLayerClaimV3(id int) string {
-	if id <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%s%d_v1", ClaimClientManagedDVBaseLayerV3Prefix, id)
-}
+// FeatureExplicitCodecListsV3 means the delivery lists every video and audio
+// codec it accepts. An empty list rules out that type of stream.
+const FeatureExplicitCodecListsV3 = "explicit_codec_lists_v1"
+
+// FeatureH2648BitOnlyV3 restricts H.264 copies on one web delivery to 8 bits.
+const FeatureH2648BitOnlyV3 = "h264_8bit_only_v1"
+
+// FeatureCodecManagedRangeV3 advertises codec-specific presentation claims
+// on original_http. The generic claim remains valid for older clients.
+const FeatureCodecManagedRangeV3 = "codec_managed_dynamic_range_v1"
 
 // FeatureHLSVariableSubstitutionV3 is an hls delivery feature: the client
 // resolves EXT-X-DEFINE variables in media playlists, so a playlist the
-// server rewrites (FFmpeg's real copy playlist, a transcode node's
-// playlist relayed by the API) may carry a credential-sized query once
-// instead of on every segment URI. Long titles otherwise exceed the 4 MiB
-// some players accept. The playlists the server builds itself use the
-// substitution for every client regardless. /api/v2 advertises it in the
+// server builds (the synthetic VOD or keyframe playlist) or rewrites
+// (FFmpeg's real copy playlist, a transcode node's playlist relayed by the
+// API) may carry a credential-sized query once instead of on every segment
+// URI. Long titles otherwise exceed the 4 MiB some players accept. Without
+// it every playlist stays literal, since players such as webOS's and Tizen
+// AVPlay's do not resolve EXT-X-DEFINE. /api/v2 advertises it in the
 // capabilities features list.
 const FeatureHLSVariableSubstitutionV3 = "hls_variable_substitution_v1"
+
+// FeatureProgressiveRangeRefusalV3 is a progressive delivery feature: the
+// client recovers from a refused mid-stream range on a progressive remux by
+// reopening the stream at its current position. A progressive remux is one
+// forward-only response, so it cannot honor `Range: bytes=N-` for N > 0, and
+// the 200 it answers instead restarts at the stream's origin. A browser takes
+// that 200 as the whole resource and reads it again from byte zero, which on
+// a long title stalls for longer each time. With the opt-in the plan's
+// progressive remux URL carries RemuxRangeQueryParam, and the stream answers
+// such a range 409 before it starts any work. /api/v2 advertises it in the
+// capabilities features list.
+const FeatureProgressiveRangeRefusalV3 = "progressive_range_refusal_v1"
+
+// ProgressiveRangeRefusalV3 reports whether the request's progressive delivery
+// listed progressive_range_refusal_v1.
+func ProgressiveRangeRefusalV3(request StartRequestV3) bool {
+	return deliverySupportsFeatureV3(request, DeliveryClassProgressiveV3, FeatureProgressiveRangeRefusalV3)
+}
+
+// FeaturePausedTimeoutV3 is the client's statement that it handles the
+// playback_session_paused_timeout problem: a session the server ended after
+// it stayed paused past the administrator's timeout answers progress, replan
+// and control-ticket requests 410 with that type, and the client leaves the
+// player the way an administrator stop makes it, with its paused-timeout
+// notice. A client without it gets playback_session_ended for the same end.
+// It is attempt-sticky (see AttemptStickyFeaturesV3). It exists only on
+// /api/v2 (see NativeServerFeaturesV3).
+const FeaturePausedTimeoutV3 = "paused_timeout_v1"
+
+// FeatureMultipartItemTimelineV3 is the client's statement that it reads a
+// multipart presentation's saved position (a multipart movie's CD1/CD2, a
+// split episode's part1/part2) as a position on the whole item: it resumes
+// by mapping that position to a part and a position inside it, or by leaving
+// start_position out. With it, the server saves a part's progress, history,
+// and watched state on the item's whole timeline. Without it the server saves
+// nothing for a part, because a client that sent the whole-item position back
+// as a position inside one part would seek wrongly and overwrite it.
+// Multipart audiobooks are unaffected: their clients report the item position
+// themselves. It is attempt-sticky (see AttemptStickyFeaturesV3). It exists
+// only on /api/v2 (see NativeServerFeaturesV3).
+const FeatureMultipartItemTimelineV3 = "multipart_item_timeline_v1"
+
+// FeatureHLSTransportMarkerV3 is an hls delivery feature: the client accepts
+// the TransportQueryParam marker on the HLS URLs a plan publishes and follows
+// the playlist's URIs as given, so its requests keep naming the transport its
+// playlist came from. With the opt-in a request from a playlist a replan
+// replaced answers 404 playback_transport_superseded instead of driving the
+// new transport (playback protocol v3 §6). A client that validates media URL
+// queries (header_authenticated_media_v1 clients do) gets unmarked URLs
+// without it. /api/v2 advertises it in the capabilities features list.
+const FeatureHLSTransportMarkerV3 = "hls_transport_marker_v1"
+
+// HLSTransportMarkerV3 reports whether the request's hls delivery listed
+// hls_transport_marker_v1.
+func HLSTransportMarkerV3(request StartRequestV3) bool {
+	return deliverySupportsFeatureV3(request, DeliveryClassHLSV3, FeatureHLSTransportMarkerV3)
+}
 
 // FeatureCodecChannelCeilingsV3 tells a client that the server honors a
 // delivery's max_channels_by_codec. /api/v2 advertises it in the capabilities
@@ -426,13 +490,22 @@ func ServerFeaturesV3() []string {
 // advertises and honors only on /api/v2. They postdate the /api/v1 freeze, so
 // the frozen surface neither advertises nor negotiates them.
 func NativeServerFeaturesV3() []string {
-	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3)
+	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureProgressiveRangeRefusalV3, FeatureSurroundBitstreamConversionV3, FeatureParallelRangeOriginV1, FeaturePausedTimeoutV3, FeatureHLSTransportMarkerV3, FeatureDV8BaseLayerCompatibilityIDsV3, FeatureConnectionRecoveryV1, FeatureExplicitCodecListsV3, FeatureCodecManagedRangeV3, FeatureH2648BitOnlyV3, FeatureMultipartItemTimelineV3)
 }
 
 // HLSVariableSubstitutionV3 reports whether the request's hls delivery
 // listed hls_variable_substitution_v1.
 func HLSVariableSubstitutionV3(request StartRequestV3) bool {
 	return deliverySupportsFeatureV3(request, DeliveryClassHLSV3, FeatureHLSVariableSubstitutionV3)
+}
+
+// SinkTypeCastV3 is the client_playback_context.output.sink_type a sender
+// reports while its output is a Google Cast receiver.
+const SinkTypeCastV3 = "cast"
+
+// CastSinkV3 reports whether the request's output is a Google Cast receiver.
+func CastSinkV3(request StartRequestV3) bool {
+	return strings.EqualFold(strings.TrimSpace(request.ClientPlaybackContext.Output.SinkType), SinkTypeCastV3)
 }
 
 // WithoutFeatureV3 returns features with every spelling of feature removed.
@@ -638,6 +711,21 @@ const TerminalBitratePolicyUnavailableV3 = "bitrate_policy_unavailable"
 // version serves that quality. The caller's alternate-version fallback acts on
 // it, so a client sees it only when no version plays.
 const TerminalNoAlternateVersionV3 = "no_alternate_version"
+
+// TerminalTranscodingDisabledV3 reports that the version needs a video
+// transcode and transcoding is off, on the server or for the viewer's account.
+// Another version may play without one.
+const TerminalTranscodingDisabledV3 = "transcoding_disabled"
+
+// TerminalAudioTranscodingDisabledV3 reports that every route of the version
+// converts its audio and the viewer's account may not convert audio. It is the
+// reason session admission gives for the same refusal. Another version may
+// play its audio as it is.
+const TerminalAudioTranscodingDisabledV3 = AdmissionReasonAudioTranscodingDisabled
+
+// TerminalAudioTranscodingDisabledMessageV3 is the planner message for
+// TerminalAudioTranscodingDisabledV3, the one admission sends too.
+const TerminalAudioTranscodingDisabledMessageV3 = "The selected audio adaptation is disabled."
 
 // TerminalSubtitleConversionUnsupportedV3 reports that the selected subtitle
 // cannot be delivered: its format cannot meet the fidelity policy, or it needs
@@ -963,18 +1051,30 @@ type ClientPlaybackContextV3 struct {
 	Deliveries map[string]DeliveryCapabilityV3 `json:"deliveries"`
 }
 
-// SubtitleTrackOffIndexV3 is the explicit-off sentinel for
-// StartRequestV3.SubtitleTrackIndex: a one-off subtitle-free start that overrides
-// a stored "always" mode. Omission (nil) stays "no selection intent" and is
-// never read as off. The playback runtime already treats any negative index as
-// "no subtitles".
-const SubtitleTrackOffIndexV3 = -1
+// MultipartStartV3 is the server's own record of a multipart video start, or of
+// a start that holds a saved point in a part that is gone.
+type MultipartStartV3 struct {
+	// PartIndex is the part that plays, which no replan changes.
+	PartIndex int `json:"part_index"`
+	// HoldUntilSeconds is the saved whole-item position this start could not
+	// resume from. The attempt saves no resume point until it passes it.
+	HoldUntilSeconds float64 `json:"hold_until_seconds,omitempty"`
+}
 
-// trackKindSubtitle is the subtitle track kind shared by the track validation
-// and identity helpers.
-const trackKindSubtitle = "subtitle"
+// WatchPartyPreparationV3 identifies an upcoming selection. The server
+// supplies its revision and validates membership and the pinned file.
+type WatchPartyPreparationV3 struct {
+	RoomID       string `json:"room_id" minLength:"1" maxLength:"128"`
+	TransitionID string `json:"transition_id" minLength:"1" maxLength:"128"`
+}
 
 type StartRequestV3 struct {
+	WatchPartyPreparation *WatchPartyPreparationV3 `json:"watch_party_preparation,omitempty"`
+	// MultipartStart is what the server decided at start (see MultipartStartV3).
+	// It is kept on the durable request so another replica
+	// sees it, and is never read from a client.
+	MultipartStart *MultipartStartV3 `json:"multipart_start,omitempty"`
+
 	ProtocolVersion   int      `json:"protocol_version"`
 	ClientFeatures    []string `json:"client_features"`
 	FileID            int      `json:"file_id"`
@@ -991,30 +1091,63 @@ type StartRequestV3 struct {
 	QualityPreference         string `json:"quality_preference"`
 	// False pins the source file through start and every replan. Encoding and
 	// delivery can still adapt to the viewer without changing the timeline.
-	AllowAlternateVersions     *bool                     `json:"allow_alternate_versions,omitempty"`
-	SubtitleFidelityPreference SubtitleFidelityV3        `json:"subtitle_fidelity_preference"`
-	StartPosition              *float64                  `json:"start_position,omitempty"`
-	ProgressPersistence        ProgressPersistenceV3     `json:"progress_persistence,omitempty"`
-	AudioTrackID               string                    `json:"audio_track_id,omitempty"`
-	CarriedAudioTrackID        string                    `json:"carried_audio_track_id,omitempty"`
-	FileSelection              FileSelectionV3           `json:"file_selection,omitempty"`
-	ForceRelink                bool                      `json:"force_relink,omitempty"`
-	OfferedVirtualURI          string                    `json:"offered_virtual_uri,omitempty"`
-	AudioTrackIndex            *int                      `json:"audio_track_index,omitempty"`
-	SubtitleTrackID            string                    `json:"subtitle_track_id,omitempty"`
-	SubtitleTrackIndex         *int                      `json:"subtitle_track_index,omitempty"`
-	Metered                    bool                      `json:"metered"`
-	BandwidthEstimateKbps      *int                      `json:"bandwidth_estimate_kbps,omitempty"`
-	BandwidthEstimateSource    string                    `json:"bandwidth_estimate_source,omitempty"`
-	ObservedThroughputKbps     *int                      `json:"observed_throughput_kbps,omitempty"`
-	LearnedLimit               string                    `json:"learned_limit,omitempty"`
-	BandwidthCapKbps           *int                      `json:"bandwidth_cap_kbps,omitempty"`
-	Capabilities               ClientCodecCapabilitiesV3 `json:"client_capabilities"`
-	ClientPlaybackContext      ClientPlaybackContextV3   `json:"client_playback_context"`
+	AllowAlternateVersions     *bool                 `json:"allow_alternate_versions,omitempty"`
+	SubtitleFidelityPreference SubtitleFidelityV3    `json:"subtitle_fidelity_preference"`
+	StartPosition              *float64              `json:"start_position,omitempty"`
+	ProgressPersistence        ProgressPersistenceV3 `json:"progress_persistence,omitempty"`
+	// Origin says what the play came from: library, or tv for a play a
+	// client started from a TV channel. Omitted means library. It is a label
+	// for the admin session and history views and decides nothing.
+	Origin                  PlayOriginV3 `json:"origin,omitempty"`
+	AudioTrackID            string       `json:"audio_track_id,omitempty"`
+	AudioTrackIndex         *int         `json:"audio_track_index,omitempty"`
+	SubtitleTrackID         string       `json:"subtitle_track_id,omitempty"`
+	SubtitleTrackIndex      *int         `json:"subtitle_track_index,omitempty"`
+	Metered                 bool         `json:"metered"`
+	BandwidthEstimateKbps   *int         `json:"bandwidth_estimate_kbps,omitempty"`
+	BandwidthEstimateSource string       `json:"bandwidth_estimate_source,omitempty"`
+	ObservedThroughputKbps  *int         `json:"observed_throughput_kbps,omitempty"`
+	LearnedLimit            string       `json:"learned_limit,omitempty"`
+	BandwidthCapKbps        *int         `json:"bandwidth_cap_kbps,omitempty"`
+	// MediaTransport is the transport the client asks the media to use:
+	// regular or direct. Omitted means regular. Only /api/v2 honors it.
+	MediaTransport        string                    `json:"media_transport,omitempty"`
+	Capabilities          ClientCodecCapabilitiesV3 `json:"client_capabilities"`
+	ClientPlaybackContext ClientPlaybackContextV3   `json:"client_playback_context"`
 }
 
 func (r StartRequestV3) AllowsAlternateVersions() bool {
 	return r.AllowAlternateVersions == nil || *r.AllowAlternateVersions
+}
+
+// PlayOriginV3 is what a client says a play came from. It labels the session
+// for an administrator. No access, concurrency, quality or transcode decision
+// reads it: a client that claims tv for any file gets what it would have got
+// without the claim.
+//
+// The value is declared by the client and never verified: the server does
+// not check that a tune preceded a start that says tv, or that none preceded
+// one that says library. So nothing may use it to leave a play out of a view
+// or a count, or to hide one: not Insights, not a parental view, not a
+// history filter that someone relies on. A client that wanted a play missing
+// from such a view would only have to send the other value. A feature that
+// needs to know a play came from a channel needs a source the server
+// verified, such as a tune it recorded.
+type PlayOriginV3 string
+
+const (
+	PlayOriginLibraryV3 PlayOriginV3 = "library"
+	PlayOriginTVV3      PlayOriginV3 = "tv"
+)
+
+// NormalizePlayOrigin reads a stored or declared origin: tv, and library
+// for everything else, which includes the empty origin of a play that
+// declared none.
+func NormalizePlayOrigin(origin string) PlayOriginV3 {
+	if origin == string(PlayOriginTVV3) {
+		return PlayOriginTVV3
+	}
+	return PlayOriginLibraryV3
 }
 
 // ProgressPersistenceV3 declares which side owns durable item resume/history.
@@ -1712,6 +1845,18 @@ func (r *StartRequestV3) NormalizeAndValidate() ([]DegradationWarningV3, error) 
 	}
 	if r.ProgressPersistence == ProgressPersistenceClientV3 && r.StartPosition == nil {
 		return nil, errors.New("start_position is required when progress_persistence is client")
+	}
+	// An omitted origin stays omitted: the stored request of a client that
+	// does not send one has no such member.
+	if r.Origin != "" && r.Origin != PlayOriginLibraryV3 && r.Origin != PlayOriginTVV3 {
+		return nil, errors.New("origin is invalid")
+	}
+	// A channel plays a file from wherever the schedule is, so its position
+	// is not a place the viewer chose to stop: a TV play must not write one
+	// as the title's resume point. The request has to say so itself, so a
+	// client that forgets learns it here and not from its Continue Watching.
+	if r.Origin == PlayOriginTVV3 && r.ProgressPersistence != ProgressPersistenceClientV3 {
+		return nil, errors.New("progress_persistence must be client when origin is tv")
 	}
 	if err := validateBufferingQualityV3(r.ClientFeatures, r.BandwidthEstimateSource, r.LearnedLimit, r.BandwidthEstimateKbps, r.ObservedThroughputKbps); err != nil {
 		return nil, err
@@ -2459,10 +2604,18 @@ func HasFeatureV3(features []string, wanted string) bool {
 //     remux, and hls_subtitle_renditions_all_v1 whether it lists every
 //     embedded text track. A reused HLS transport keeps the shape it was
 //     built with, so the attempt has to keep the same answer.
+//   - paused_timeout_v1 picks which problem the attempt's end answers when it
+//     stayed paused too long. The server reads it from the durable normalized
+//     request, which a replan rewrites, so a replan that omitted it would
+//     turn the client's notice into the legacy answer.
+//   - multipart_item_timeline_v1 decides whether a part's progress is saved
+//     on its item's whole timeline or not at all. A writer on another replica
+//     reads it from the durable normalized request, so a replan that omitted
+//     it would stop saving the play partway through.
 //
 // Stop/start is the explicit boundary for changing any of them.
 func AttemptStickyFeaturesV3() []string {
-	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3}
+	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3, FeaturePausedTimeoutV3, FeatureMultipartItemTimelineV3}
 }
 
 // PinAttemptStickyFeaturesV3 returns requested with every attempt-sticky

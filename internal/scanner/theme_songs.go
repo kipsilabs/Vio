@@ -24,7 +24,7 @@ func (s *Scanner) scanThemeSongs(ctx context.Context, folder *models.MediaFolder
 	if !supportsThemeSongs(folder.Type) {
 		return nil
 	}
-	discovery := themeDiscovery{roots: compactScanRoots(folder.Paths), offline: offline, ffprobe: s.ffprobePath, ancestors: make(map[themeIgnoreKey]themeIgnoreState), readDir: fspath.ReadDir, probe: ProbeFile}
+	discovery := themeDiscovery{roots: compactScanRoots(folder.Paths), offline: offline, ffprobe: s.ffprobePath, ancestors: make(map[themeIgnoreKey]themeIgnoreState), readDir: scanWalkListings(ctx).readAndRemember, probe: ProbeFile}
 	return discovery.scan(ctx, themesongs.NewRepository(s.fileRepo.Pool()), folder.ID, scope, exact)
 }
 
@@ -149,13 +149,6 @@ func (d *themeDiscovery) ancestorRules(directory, root string) themeIgnoreState 
 	}
 	d.ancestors[themeIgnoreKey{directory, root}] = state
 	return state
-}
-
-// discoverThemeSongs follows the local conventions theme.<audio-extension> and
-// theme-music/<audio-file>. It never imports these files into media_files.
-func discoverThemeSongs(ctx context.Context, directory string, roots []string, ffprobe string, cached map[string]themesongs.File) ([]themesongs.File, error) {
-	d := themeDiscovery{roots: compactScanRoots(roots), ffprobe: ffprobe, ancestors: make(map[themeIgnoreKey]themeIgnoreState), readDir: fspath.ReadDir, probe: ProbeFile}
-	return d.discover(ctx, directory, cached)
 }
 
 func (d *themeDiscovery) discover(ctx context.Context, directory string, cached map[string]themesongs.File) ([]themesongs.File, error) {

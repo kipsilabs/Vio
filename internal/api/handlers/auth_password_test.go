@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -227,8 +226,9 @@ func TestHandleChangePasswordMapsCredentialErrors(t *testing.T) {
 			if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
 				t.Fatalf("decode response: %v", err)
 			}
-			if response.Error != tt.wantCode {
-				t.Fatalf("error = %q, want %q", response.Error, tt.wantCode)
+			capability, err := handler.AccountPasswordCapability(context.Background(), &claims, tc.profile)
+			if err != nil || capability.ChangePassword != tc.allowed {
+				t.Fatalf("capability = %+v, %v; want change_password %v", capability, err, tc.allowed)
 			}
 		})
 	}

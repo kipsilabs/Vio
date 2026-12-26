@@ -2,13 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fixturePlanV3 } from "../protocol-v3.fixtures";
 import type { PlanV3 } from "../protocol-v3";
 import type { EngineCapabilities } from "./capabilities";
-import {
-  containerDefaultAudioOrdinal,
-  ENGINE_UNSUPPORTED_SOURCE,
-  engineTransferForPlan,
-  resolveOriginalPlaybackRoute,
-  type NativeOriginalSupport,
-} from "./routing";
+import { resolveOriginalPlaybackRoute, type NativeOriginalSupport } from "./routing";
 
 const native: NativeOriginalSupport = {
   containers: ["mp4", "mkv"],
@@ -21,6 +15,7 @@ const engine: EngineCapabilities = {
   videoCodecs: ["h264", "hevc", "av1", "vp9"],
   audioCodecs: ["aac", "opus", "flac", "ac3", "eac3", "dts", "truehd", "mlp"],
   hdr: true,
+  hdrVideoCodecs: ["hevc", "av1", "vp9"],
 };
 
 function originalPlan(overrides: {
@@ -56,7 +51,138 @@ function originalPlan(overrides: {
 const audioTracks = [{ codec: "aac" }, { codec: "truehd", default: true }];
 
 describe("resolveOriginalPlaybackRoute", () => {
-  it("leaves files the media element plays to the media element", () => {
+  it("checks H.264 High 10 even on SDR before choosing a player for the original", () => {
+    const input = {
+      plan: originalPlan({ source: { bit_depth: 10, video_profile: "High 10" } }),
+      streamUrl: "/file",
+      native: { ...native, h264High10: false },
+      engine: { ...engine, hdrVideoCodecs: ["h264"] },
+      audioTracks: [],
+    };
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("engine");
+    expect(resolveOriginalPlaybackRoute({ ...input, engine }).kind).toBe("unsupported");
+    input.native.h264High10 = true;
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("native");
+  });
+
+  it("keeps a proven Dolby Vision base on the extended output without claiming native DV", () => {
+    const plan = originalPlan({
+      source: {
+        video_codec: "hevc",
+        dynamic_range: "dolby_vision",
+        dolby_vision_profile: 8,
+        dv_bl_compat_id: 4,
+        dv_base_layer_proven: true,
+      },
+      recipe: { video_codec: "hevc" },
+    });
+    plan.decision_reason = "client_managed_dynamic_range";
+    const input = {
+      plan,
+      streamUrl: "/file",
+      native,
+      engine: { ...engine, hdrOutput: true, hdrVideoCodecs: ["hevc"] },
+      audioTracks: [],
+    };
+    expect(resolveOriginalPlaybackRoute(input)).toMatchObject({
+      kind: "engine",
+      source: { video: { output: "hdr", transfer: "hlg", stripDolbyVision: true } },
+    });
+    plan.source.dv_base_layer_proven = false;
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("unsupported");
+    plan.source.dv_base_layer_proven = true;
+    plan.source.dolby_vision_profile = 5;
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("unsupported");
+  });
+
+  it("never lets a claimed native DV presentation silently become a base-layer decode", () => {
+    const plan = originalPlan({
+      source: {
+        container: "mp4",
+        video_codec: "hevc",
+        dynamic_range: "dolby_vision",
+        dolby_vision_profile: 5,
+        dv_bl_compat_id: 0,
+      },
+      recipe: { video_codec: "hevc" },
+    });
+    plan.claims.video.dolby_vision = true;
+    const input = {
+      plan,
+      streamUrl: "/file",
+      native: { ...native, videoCodecs: ["hevc"] },
+      engine,
+      audioTracks: [],
+    };
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("native");
+    plan.source.dolby_vision_profile = 8;
+    plan.source.dv_bl_compat_id = 1;
+    plan.source.dv_base_layer_proven = true;
+    plan.effective_recipe.audio_codec = "truehd";
+    expect(resolveOriginalPlaybackRoute(input).kind).toBe("unsupported");
+  });
+
+  const NODE = "https://node.example.test/stream/direct/opaque";
+  // The server names the stripe URL, and the engine uses it as given: no token
+  // is ever added to it. A plan that names none is not striped.
+  it.each([
+    {
+      name: "a media origin is used as given, with no login token",
+      parallelRangeUrl: "https://media.example.test/api/v2/stream/s?st=x&seek=12.5",
+      planUrl: "/stream/s?st=x&seek=12.5",
+      streamUrl: "/api/v2/stream/s?st=x&seek=12.5&token=access",
+      navigationProtocol: "h2",
+      want: "https://media.example.test/api/v2/stream/s?st=x&seek=12.5",
+    },
+    {
+      name: "a media origin whose URL new URL() rejects gives no stripe URL",
+      parallelRangeUrl: "https://a<b.example/api/v2/stream/s?st=x",
+      planUrl: "/stream/s?st=x",
+      streamUrl: "/api/v2/stream/s?st=x&token=access",
+      navigationProtocol: "http/1.1",
+      want: undefined,
+    },
+    {
+      name: "the plan's own stream is striped when the page came over HTTP/1.1",
+      parallelRangeUrl: "/stream/s?st=x",
+      planUrl: "/stream/s?st=x",
+      streamUrl: "/api/v2/stream/s?st=x&token=access",
+      navigationProtocol: "http/1.1",
+      want: "/api/v2/stream/s?st=x&token=access",
+    },
+    {
+      name: "the plan's own stream is not striped when the page came over HTTP/2",
+      parallelRangeUrl: "/stream/s?st=x",
+      planUrl: "/stream/s?st=x",
+      streamUrl: "/api/v2/stream/s?st=x&token=access",
+      navigationProtocol: "h2",
+      want: undefined,
+    },
+    {
+      name: "a proxy node's URL the server names is striped as issued, whatever the page's protocol",
+      parallelRangeUrl: NODE,
+      planUrl: NODE,
+      streamUrl: NODE,
+      navigationProtocol: "h2",
+      want: NODE,
+    },
+    {
+      name: "a plan without parallel_range_url is not striped",
+      planUrl: "/stream/s?st=x",
+      streamUrl: "/api/v2/stream/s?st=x&token=access",
+      navigationProtocol: "http/1.1",
+      want: undefined,
+    },
+  ])("$name", ({ parallelRangeUrl, planUrl, streamUrl, navigationProtocol, want }) => {
+    const base = originalPlan({ recipe: { audio_codec: "truehd" } });
+    const plan = {
+      ...base,
+      stream: {
+        ...base.stream,
+        url: planUrl,
+        ...(parallelRangeUrl ? { parallel_range_url: parallelRangeUrl } : {}),
+      },
+    };
     const route = resolveOriginalPlaybackRoute({
       plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "aac" } }),
       streamUrl: "/stream",
@@ -200,38 +326,5 @@ describe("resolveOriginalPlaybackRoute", () => {
       audioTracks: [],
     });
     expect(route.kind).toBe("unsupported");
-  });
-});
-
-describe("engineTransferForPlan", () => {
-  it("maps every server range label", () => {
-    const transfer = (dynamic_range: string, dv_bl_compat_id?: number) =>
-      engineTransferForPlan(originalPlan({ source: { dynamic_range, dv_bl_compat_id } }));
-    expect(transfer("sdr")).toBe("sdr");
-    expect(transfer("hdr10")).toBe("pq");
-    expect(transfer("hdr10_plus")).toBe("pq");
-    expect(transfer("hdr_unknown")).toBe("pq");
-    expect(transfer("hlg")).toBe("hlg");
-    expect(transfer("dolby_vision", 1)).toBe("pq");
-    expect(transfer("dolby_vision", 6)).toBe("pq");
-    expect(transfer("dolby_vision", 2)).toBe("sdr");
-    expect(transfer("dolby_vision", 0)).toBeNull();
-    expect(transfer("something_new")).toBeNull();
-  });
-
-  it("prefers the plan's effective range over the source's", () => {
-    const plan = originalPlan({
-      source: { dynamic_range: "dolby_vision", dv_bl_compat_id: 1 },
-      recipe: { dynamic_range: "hdr10" },
-    });
-    expect(engineTransferForPlan(plan)).toBe("pq");
-  });
-});
-
-describe("containerDefaultAudioOrdinal", () => {
-  it("matches the server: the first default-flagged track, else the first", () => {
-    expect(containerDefaultAudioOrdinal([])).toBe(0);
-    expect(containerDefaultAudioOrdinal([{}, { default: true }, { default: true }])).toBe(1);
-    expect(containerDefaultAudioOrdinal([{}, {}])).toBe(0);
   });
 });

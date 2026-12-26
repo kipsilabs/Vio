@@ -1,4 +1,6 @@
 import {
+  Antenna,
+  BarChart3,
   Blocks,
   Bot,
   CalendarClock,
@@ -12,6 +14,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LayoutPanelTop,
+  ListVideo,
   Library,
   MonitorSmartphone,
   PlayCircle,
@@ -26,6 +29,7 @@ import {
   Shield,
   ShieldCheck,
   SkipForward,
+  Tv,
   Users,
   UsersRound,
   Wrench,
@@ -42,7 +46,17 @@ export interface AdminNavItem extends SettingsSearchItem {
   icon: LucideIcon;
   href: string;
   exact?: boolean;
+  /** Pages of this entry that do not sit under its own address. */
+  alsoUnder?: readonly string[];
   external?: boolean;
+}
+
+/** Whether the page at `pathname` is this entry's: its own, or one beneath it. */
+export function isAdminNavItemActive(item: AdminNavItem, pathname: string): boolean {
+  if (item.exact) return pathname === item.href;
+  return [item.href, ...(item.alsoUnder ?? [])].some(
+    (href) => pathname === href || pathname.startsWith(`${href}/`),
+  );
 }
 
 /** A sidebar topic: a heading that opens to list its pages. */
@@ -72,6 +86,20 @@ export function isAdminNavTopic(entry: AdminNavEntry): entry is AdminNavTopic {
   return "items" in entry;
 }
 
+/** An admin page before it becomes a sidebar item: its text as message ids. */
+interface NavPageDefinition {
+  labelKey: MessageKey;
+  descriptionKey: MessageKey;
+  /** English search synonyms; never shown. */
+  keywords: readonly string[];
+  /** Settings on the page, by their visible label, so search can find them. */
+  settings?: readonly MessageKey[];
+  icon: LucideIcon;
+  href: string;
+  exact?: boolean;
+  alsoUnder?: readonly string[];
+}
+
 const PAGES = {
   dashboard: {
     label: "Dashboard",
@@ -81,12 +109,33 @@ const PAGES = {
     href: "/admin",
     exact: true,
   },
-  activity: {
-    label: "Activity",
-    description: "Live streams and current playback sessions.",
-    keywords: ["streams", "sessions", "now playing", "transcode"],
-    icon: Radio,
-    href: "/admin/activity",
+  insights: {
+    labelKey: "web.admin.shell.nav.page.insights.label",
+    descriptionKey: "web.admin.shell.nav.page.insights.description",
+    keywords: [
+      "activity",
+      "live",
+      "streams",
+      "sessions",
+      "now playing",
+      "transcription",
+      "translation",
+      "analytics",
+      "insights",
+      "playback",
+      "watch time",
+      "bandwidth",
+      "egress",
+      "downloads",
+      "devices",
+      "codecs",
+      "transcode",
+      "heatmap",
+      "leaderboard",
+    ],
+    settings: ["web.admin.subtitleJobs.title"],
+    icon: BarChart3,
+    href: "/admin/insights",
   },
   logs: {
     label: "Logs",
@@ -320,6 +369,28 @@ const PAGES = {
     icon: KeyRound,
     href: "/admin/api-keys",
   },
+  tvChannels: {
+    labelKey: "web.admin.tv.nav.channels",
+    descriptionKey: "web.admin.tv.setup.emptyHelp",
+    keywords: ["tv", "scheduled channels", "schedule rule", "lineup", "guide"],
+    icon: Tv,
+    href: "/admin/tv/channels",
+  },
+  tvCollections: {
+    labelKey: "web.admin.tv.nav.collections",
+    descriptionKey: "web.admin.tv.collections.subtitle",
+    keywords: ["tv", "channel collections", "channel groups", "kids channels", "grants"],
+    icon: ListVideo,
+    href: "/admin/tv/collections",
+  },
+  tvSources: {
+    labelKey: "web.admin.tv.setup.sources",
+    descriptionKey: "web.admin.tv.live.sources.subtitle",
+    keywords: ["tv", "live", "tuner", "antenna", "playlist", "guide", "streams", "watching"],
+    icon: Antenna,
+    href: "/admin/tv/sources",
+    alsoUnder: ["/admin/tv/guide-sources"],
+  },
   maintenance: {
     label: "Maintenance",
     description: "Operational maintenance tools.",
@@ -327,7 +398,27 @@ const PAGES = {
     icon: Wrench,
     href: "/admin/maintenance",
   },
-} satisfies Record<string, AdminNavItem>;
+} satisfies Record<string, NavPageDefinition>;
+
+/** A page as a sidebar item; `labelKey` names it differently under a topic. */
+function navPage(page: NavPageDefinition, labelKey: MessageKey = page.labelKey): AdminNavItem {
+  return {
+    get label() {
+      return t(labelKey);
+    },
+    get description() {
+      return t(page.descriptionKey);
+    },
+    get keywords() {
+      return [...page.keywords, ...englishSearchTerms(labelKey, page.descriptionKey)];
+    },
+    settings: page.settings?.map(searchEntry),
+    icon: page.icon,
+    href: page.href,
+    exact: page.exact,
+    alsoUnder: page.alsoUnder,
+  };
+}
 
 /**
  * A settings page as a sidebar entry. Under a topic that also holds tools the
@@ -357,134 +448,174 @@ function settingsPage(id: string, label?: string): AdminNavItem {
   };
 }
 
+const SETTINGS: MessageKey = "web.admin.shell.nav.item.settings";
+
+function navSection(id: string, labelKey: MessageKey, entries: AdminNavEntry[]): AdminNavSection {
+  return {
+    id,
+    get label() {
+      return t(labelKey);
+    },
+    get keywords() {
+      return englishSearchTerms(labelKey);
+    },
+    entries,
+  };
+}
+
+function navTopic(
+  id: string,
+  labelKey: MessageKey,
+  icon: LucideIcon,
+  items: AdminNavItem[],
+): AdminNavTopic {
+  return {
+    id,
+    get label() {
+      return t(labelKey);
+    },
+    get keywords() {
+      return englishSearchTerms(labelKey);
+    },
+    icon,
+    items,
+  };
+}
+
+/** `section` with other entries, keeping its label live. */
+function withEntries(section: AdminNavSection, entries: AdminNavEntry[]): AdminNavSection {
+  return {
+    id: section.id,
+    get label() {
+      return section.label;
+    },
+    get keywords() {
+      return section.keywords;
+    },
+    entries,
+  };
+}
+
+/** `topic` with other items, keeping its label live. */
+function topicWith(topic: AdminNavTopic, items: AdminNavItem[]): AdminNavTopic {
+  return {
+    id: topic.id,
+    get label() {
+      return topic.label;
+    },
+    get keywords() {
+      return topic.keywords;
+    },
+    icon: topic.icon,
+    items,
+  };
+}
+
+/** A command-palette group named like `source` (a section, topic or group), label kept live. */
+function groupOf(
+  source: { readonly label: string; readonly keywords?: readonly string[] },
+  items: readonly AdminNavItem[],
+): AdminNavGroup {
+  return {
+    get label() {
+      return source.label;
+    },
+    get keywords() {
+      return source.keywords;
+    },
+    items,
+  };
+}
+
+export const TV_ADMIN_TOPIC = navTopic("tv", "web.tv.title", Tv, [
+  navPage(PAGES.tvChannels),
+  navPage(PAGES.tvSources),
+  navPage(PAGES.tvCollections),
+  settingsPage("live-tv", SETTINGS),
+]);
+
 /**
  * The admin sidebar. Tools and settings sit together under the topic they are
  * about, so an admin looks for "Requests", not "request settings"; a topic's own
  * settings page is its last entry. Every admin page appears exactly once.
  */
 export const ADMIN_NAV_SECTIONS: AdminNavSection[] = [
-  {
-    label: "Monitor",
-    entries: [
-      PAGES.dashboard,
-      PAGES.activity,
-      {
-        id: "logs",
-        label: "Logs",
-        icon: ScrollText,
-        items: [
-          { ...PAGES.logs, label: "Server Log" },
-          { ...PAGES.diagnostics, label: "Client Diagnostics" },
-          settingsPage("logging", "Settings"),
-        ],
-      },
-    ],
-  },
-  {
-    label: "Manage",
-    entries: [
-      {
-        id: "libraries",
-        label: "Libraries",
-        icon: Library,
-        items: [
-          PAGES.libraries,
-          PAGES.virtualLibrary,
-          PAGES.collections,
-          { ...PAGES.sections, label: "Home Sections" },
-          PAGES.subtitleFiles,
-          settingsPage("library", "Settings"),
-          settingsPage("streaming"),
-        ],
-      },
-      {
-        id: "autoscan",
-        label: "Autoscan",
-        icon: Radar,
-        items: [
-          PAGES.autoscanActivity,
-          PAGES.autoscanSources,
-          settingsPage("autoscan", "Settings"),
-        ],
-      },
-      {
-        id: "requests",
-        label: "Requests",
-        icon: Send,
-        items: [
-          { ...PAGES.requests, label: "Queue" },
-          PAGES.requestDiscover,
-          settingsPage("requests", "Settings"),
-        ],
-      },
-      {
-        id: "users",
-        label: "Users",
-        icon: Users,
-        items: [PAGES.users, PAGES.accessGroups, PAGES.devices, PAGES.historyImport],
-      },
-      {
-        id: "playback",
-        label: "Playback",
-        icon: PlayCircle,
-        items: [
-          { ...PAGES.playbackHistory, label: "History" },
-          { ...PAGES.markers, label: "Skip Markers" },
-          PAGES.nodes,
-          settingsPage("playback", "Settings"),
-        ],
-      },
-      {
-        id: "downloads",
-        label: "Downloads",
-        icon: HardDriveDownload,
-        items: [
-          { ...PAGES.downloads, label: "Prepared Files" },
-          settingsPage("downloads", "Settings"),
-        ],
-      },
-    ],
-  },
-  {
-    label: "Configure",
-    entries: [
-      {
-        id: "server",
-        label: "Server",
-        icon: Settings2,
-        items: [
-          settingsPage("general"),
-          settingsPage("appearance"),
-          settingsPage("storage"),
-          settingsPage("search"),
-          settingsPage("network-access"),
-          PAGES.scheduledTasks,
-          PAGES.maintenance,
-          PAGES.backups,
-        ],
-      },
-      {
-        id: "access",
-        label: "Sign-in & Security",
-        icon: Shield,
-        items: [settingsPage("sign-in"), settingsPage("security"), PAGES.apiKeys, PAGES.policy],
-      },
-      {
-        id: "integrations",
-        label: "Integrations",
-        icon: Puzzle,
-        items: [
-          PAGES.plugins,
-          settingsPage("providers"),
-          settingsPage("email"),
-          settingsPage("notifications"),
-          settingsPage("ai"),
-          PAGES.recommendations,
-          settingsPage("compatibility"),
-        ],
-      },
-    ],
-  },
+  navSection("monitor", "web.admin.shell.nav.section.monitor", [
+    navPage(PAGES.dashboard),
+    navPage(PAGES.insights),
+    navTopic("logs", "web.admin.shell.nav.topic.logs", ScrollText, [
+      navPage(PAGES.logs, "web.admin.shell.nav.item.serverLog"),
+      navPage(PAGES.diagnostics, "web.admin.shell.nav.item.clientDiagnostics"),
+      settingsPage("logging", SETTINGS),
+    ]),
+  ]),
+  navSection("manage", "web.admin.shell.nav.section.manage", [
+    navTopic("libraries", "web.admin.shell.nav.topic.libraries", Library, [
+      navPage(PAGES.libraries),
+      navPage(PAGES.collections),
+      navPage(PAGES.sections, "web.admin.shell.nav.item.homeSections"),
+      navPage(PAGES.subtitleFiles),
+      settingsPage("library", SETTINGS),
+    ]),
+    navTopic("autoscan", "web.admin.shell.nav.topic.autoscan", Radar, [
+      navPage(PAGES.autoscanActivity),
+      navPage(PAGES.autoscanSources),
+      settingsPage("autoscan", SETTINGS),
+    ]),
+    navTopic("requests", "web.admin.shell.nav.topic.requests", Send, [
+      navPage(PAGES.requests, "web.admin.shell.nav.item.queue"),
+      navPage(PAGES.requestDiscover),
+      settingsPage("requests", SETTINGS),
+    ]),
+    navTopic("issues", "web.admin.shell.nav.topic.issues", Flag, [
+      navPage(PAGES.issues, "web.admin.shell.nav.item.queue"),
+      settingsPage("issues", SETTINGS),
+    ]),
+    navTopic("users", "web.admin.shell.nav.topic.users", Users, [
+      navPage(PAGES.users),
+      navPage(PAGES.accessGroups),
+      navPage(PAGES.devices),
+      navPage(PAGES.historyImport),
+    ]),
+    navTopic("playback", "web.admin.shell.nav.topic.playback", PlayCircle, [
+      navPage(PAGES.playbackHistory, "web.admin.shell.nav.item.history"),
+      navPage(PAGES.markers, "web.admin.shell.nav.item.skipMarkers"),
+      navPage(PAGES.nodes),
+      settingsPage("playback", SETTINGS),
+    ]),
+    TV_ADMIN_TOPIC,
+    navTopic("downloads", "web.admin.shell.nav.topic.downloads", HardDriveDownload, [
+      navPage(PAGES.downloads, "web.admin.shell.nav.item.preparedFiles"),
+      settingsPage("downloads", SETTINGS),
+    ]),
+  ]),
+  navSection("configure", "web.admin.shell.nav.section.configure", [
+    navTopic("server", "web.admin.shell.nav.topic.server", Settings2, [
+      settingsPage("general"),
+      settingsPage("appearance"),
+      settingsPage("storage"),
+      settingsPage("search"),
+      settingsPage("network-access"),
+      navPage(PAGES.scheduledTasks),
+      navPage(PAGES.maintenance),
+      navPage(PAGES.backups),
+    ]),
+    navTopic("access", "web.admin.shell.nav.topic.access", Shield, [
+      settingsPage("sign-in"),
+      settingsPage("security"),
+      navPage(PAGES.apiKeys),
+      navPage(PAGES.policy),
+    ]),
+    navTopic("integrations", "web.admin.shell.nav.topic.integrations", Puzzle, [
+      navPage(PAGES.plugins),
+      settingsPage("providers"),
+      settingsPage("email"),
+      settingsPage("notifications"),
+      settingsPage("ai"),
+      navPage(PAGES.recommendations),
+      settingsPage("compatibility"),
+    ]),
+  ]),
 ];
 
 function visibleItem(item: AdminNavItem, visibility: AdminNavVisibility): boolean {

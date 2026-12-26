@@ -48,6 +48,12 @@ type CreateLibraryCollectionInput struct {
 	ManagementSource    string
 	ManagementKey       string
 	SyncSchedule        *string
+	// HideWatched hides from each viewer the members its profile has watched.
+	HideWatched bool
+	// UniqueTitle refuses, with *LibraryCollectionTitleTakenError, a title
+	// another collection already has in one of this one's libraries. The
+	// admin editor sets it; imports, templates and restores do not.
+	UniqueTitle bool
 }
 
 type UpdateLibraryCollectionInput struct {
@@ -62,6 +68,7 @@ type UpdateLibraryCollectionInput struct {
 	SortOrder           *int
 	SetGroupID          **string
 	Featured            *bool
+	HideWatched         *bool
 	PosterURL           *string
 	BackdropURL         *string
 	PosterThumbhash     *string
@@ -110,44 +117,6 @@ func NewLibraryCollectionRepository(pool *pgxpool.Pool) *LibraryCollectionReposi
 	return &LibraryCollectionRepository{pool: pool}
 }
 
-// HasItem reports whether an item is currently a member of a collection.
-// Admin repair actions use this to remain scoped to the collection that owns
-// the virtual materialization request.
-func (r *LibraryCollectionRepository) HasItem(ctx context.Context, collectionID, itemID string) (bool, error) {
-	if r == nil || r.pool == nil {
-		return false, errors.New("library collection repository is not configured")
-	}
-	var exists bool
-	if err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM library_collection_items
-		              WHERE collection_id=$1 AND media_item_id=$2)`, collectionID, itemID).Scan(&exists); err != nil {
-		return false, fmt.Errorf("check collection item membership: %w", err)
-	}
-	return exists, nil
-}
-
-// TouchCollectionItem updates the updated_at timestamp of a collection membership row.
-// This is used by reconciliation to advance round-robin progress across batches and
-// prevent failing items from starving later eligible items.
-func (r *LibraryCollectionRepository) TouchCollectionItem(ctx context.Context, collectionID, itemID string) error {
-	if r == nil || r.pool == nil {
-		return errors.New("library collection repository is not configured")
-	}
-	_, err := r.pool.Exec(ctx, `
-		UPDATE library_collection_items
-		SET updated_at = NOW()
-		WHERE collection_id = $1 AND media_item_id = $2`, collectionID, itemID)
-	if err != nil {
-		return fmt.Errorf("touch collection item: %w", err)
-	}
-	return nil
-}
-
-// libraryCollectionScopedItemCount is the listing count: members without a
-// library membership row keep their catalog grace window and are not counted.
-const libraryCollectionScopedItemCount = `COALESCE(COUNT(DISTINCT lci.media_item_id) FILTER (WHERE EXISTS (
-	         SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)), 0)`
-
 // libraryCollectionColumns selects one collection per lc row (with its
 // scope_lcl). The member count and library IDs are per-collection subqueries,
 // not joins plus GROUP BY: joining items and libraries multiplied every
@@ -168,7 +137,7 @@ const (
 	CASE WHEN lc.collection_type = 'smart' THEN lc.item_count_cached
 	     ELSE `
 	libraryCollectionColumnsFromCount = ` END,
-	lc.created_at, lc.updated_at,
+	lc.created_at, lc.updated_at, lc.hide_watched,
 	ARRAY(SELECT lcl.library_id FROM library_collection_libraries lcl WHERE lcl.collection_id = lc.id ORDER BY lcl.library_id)`
 )
 
@@ -215,6 +184,7 @@ func scanLibraryCollection(row pgx.Row) (*models.LibraryCollection, error) {
 		&collection.ItemCount,
 		&collection.CreatedAt,
 		&collection.UpdatedAt,
+		&collection.HideWatched,
 		&libraryIDs,
 	)
 	if err != nil {
@@ -425,16 +395,15 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 			poster_thumbhash, backdrop_thumbhash, poster_auto_generated, poster_from_template,
 			source_url, query_definition, sort_config, source_config,
 			management_mode, management_source, management_key,
-			sync_schedule, next_sync_at
+			sync_schedule, next_sync_at, hide_watched
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, '', $9, $10, $11,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22,
-			$23, $24
-		)
-		RETURNING id`
+			$23, $24, $25
+		)`
 
 	// A restore plan names the collection ID it will lock and report on;
 	// an editor's create leaves it empty and gets a fresh one.
@@ -526,19 +495,37 @@ func libraryCollectionGroupLibraryID(ctx context.Context, tx pgx.Tx, groupID *st
 	if groupID == nil {
 		return nil, nil
 	}
-	var (
-		libraryID int
-		kind      models.LibraryCollectionGroupKind
-	)
-	if err := tx.QueryRow(ctx, `
-		SELECT library_id, kind
-		FROM library_collection_groups
-		WHERE id = $1
-	`, *groupID).Scan(&libraryID, &kind); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrLibraryCollectionGroupNotFound
-		}
-		return nil, fmt.Errorf("loading collection group: %w", err)
+	defer func() { _ = sp.Rollback(ctx) }()
+	if _, err := sp.Exec(
+		ctx,
+		query,
+		id,
+		legacyLibraryID,
+		slug,
+		input.Title,
+		input.Description,
+		input.CollectionType,
+		input.Visibility,
+		input.SortOrder,
+		input.Featured,
+		input.PosterURL,
+		input.BackdropURL,
+		input.PosterThumbhash,
+		input.BackdropThumbhash,
+		input.PosterAutoGenerated,
+		input.PosterFromTemplate,
+		input.SourceURL,
+		input.QueryDefinition,
+		input.SortConfig,
+		input.SourceConfig,
+		input.ManagementMode,
+		input.ManagementSource,
+		input.ManagementKey,
+		input.SyncSchedule,
+		computeNextSyncAt(input.SyncSchedule),
+		input.HideWatched,
+	); err != nil {
+		return err
 	}
 	if kind == models.GroupKindUserCollections {
 		return nil, errors.New("user-collections group cannot accept admin collections")
@@ -601,7 +588,7 @@ func (r *LibraryCollectionRepository) ListByLibrary(ctx context.Context, library
 // who may open none of them a collection it hides.
 func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *int, opts ListLibraryCollectionsOptions) ([]*models.LibraryCollection, error) {
 	var (
-		conditions = []string{libraryCollectionAllCondition}
+		conditions = []string{"1 = 1"}
 		args       []any
 		scopeJoin  = libraryCollectionScopeFallbackJoin
 	)
@@ -641,8 +628,6 @@ func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *in
 
 // listedMemberCountsSQL counts, for each collection in $1, the members that
 // are still in a library. A collection without any has no row.
-const libraryCollectionAllCondition = "1 = 1"
-
 const listedMemberCountsSQL = `
 	SELECT lci.collection_id, COUNT(*)
 	FROM library_collection_items lci
@@ -813,6 +798,11 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 	if input.Featured != nil {
 		sets = append(sets, fmt.Sprintf("featured = $%d", argIdx))
 		args = append(args, *input.Featured)
+		argIdx++
+	}
+	if input.HideWatched != nil {
+		sets = append(sets, fmt.Sprintf("hide_watched = $%d", argIdx))
+		args = append(args, *input.HideWatched)
 		argIdx++
 	}
 	if input.PosterURL != nil {
@@ -1268,10 +1258,13 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 // collection, so the item triggers leave the collection revision alone. The
 // statement count does not grow with the list size.
 func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collectionID string, items []LibraryCollectionItemInput) error {
-	collectionSourceKey := "collection:" + collectionID
-	if len([]byte(collectionSourceKey)) > 128 {
-		return fmt.Errorf("collection ID is too long for virtual source ownership")
-	}
+	_, _, err := r.replaceItemsWithCounts(ctx, collectionID, items)
+	return err
+}
+
+// Only committed membership changes count. Moving a retained title changes
+// its position or rank without adding or removing it.
+func (r *LibraryCollectionRepository) replaceItemsWithCounts(ctx context.Context, collectionID string, items []LibraryCollectionItemInput) (added, removed int, err error) {
 	// Dedupe by media_item_id. Different source entries can resolve to the
 	// same library item (e.g. an IMDb and a TMDB entry pointing at the same
 	// local content_id, or one item present in several of the collection's
@@ -1294,14 +1287,12 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("beginning collection item replacement: %w", err)
+		return 0, 0, fmt.Errorf("beginning collection item replacement: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Shared purge barrier: allows concurrent writers but excludes them
-	// during the purge sweep. Taken first so both sides order the shared
-	// lock before any row lock.
-	if err := requestlock.LockPurgeBarrierShared(ctx, tx); err != nil {
-		return fmt.Errorf("lock purge barrier: %w", err)
+	defer tx.Rollback(ctx)
+
+	if err := lockLibraryCollectionParent(ctx, tx, collectionID); err != nil {
+		return 0, 0, err
 	}
 	// Lock the current members before the first write. Each item statement's
 	// trigger then holds the revision row until commit, and a concurrent
@@ -1314,7 +1305,7 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 		ORDER BY media_item_id
 		FOR UPDATE
 	`, collectionID); err != nil {
-		return fmt.Errorf("locking collection items: %w", err)
+		return 0, 0, fmt.Errorf("locking collection items: %w", err)
 	}
 
 	deleted, err := tx.Exec(ctx, `
@@ -1326,7 +1317,7 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 		  )
 	`, collectionID, ids)
 	if err != nil {
-		return fmt.Errorf("deleting removed collection items: %w", err)
+		return 0, 0, fmt.Errorf("deleting removed collection items: %w", err)
 	}
 
 	updated, err := tx.Exec(ctx, `
@@ -1337,7 +1328,7 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 		  AND (t.position, t.source_rank) IS DISTINCT FROM (desired.position, desired.source_rank)
 	`, collectionID, ids, positions, ranks)
 	if err != nil {
-		return fmt.Errorf("repositioning collection items: %w", err)
+		return 0, 0, fmt.Errorf("repositioning collection items: %w", err)
 	}
 
 	inserted, err := tx.Exec(ctx, `
@@ -1347,7 +1338,7 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 		ON CONFLICT (collection_id, media_item_id) DO NOTHING
 	`, collectionID, ids, positions, ranks)
 	if err != nil {
-		return fmt.Errorf("inserting collection items: %w", err)
+		return 0, 0, fmt.Errorf("inserting collection items: %w", err)
 	}
 
 	if err := captureCollectionVirtualItems(ctx, tx, collectionSourceKey); err != nil {
@@ -1504,14 +1495,14 @@ func (r *LibraryCollectionRepository) ReplaceItems(ctx context.Context, collecti
 
 	if deleted.RowsAffected()+updated.RowsAffected()+inserted.RowsAffected() > 0 {
 		if _, err := tx.Exec(ctx, "UPDATE library_collections SET updated_at = NOW() WHERE id = $1", collectionID); err != nil {
-			return fmt.Errorf("touching library collection: %w", err)
+			return 0, 0, fmt.Errorf("touching library collection: %w", err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("committing collection item replacement: %w", err)
+		return 0, 0, fmt.Errorf("committing collection item replacement: %w", err)
 	}
-	return nil
+	return int(inserted.RowsAffected()), int(deleted.RowsAffected()), nil
 }
 
 func (r *LibraryCollectionRepository) ListItems(ctx context.Context, collectionID string) ([]*models.LibraryCollectionItem, error) {

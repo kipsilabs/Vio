@@ -1,9 +1,6 @@
 package jellycompat
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,30 +10,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/httpetag"
 	"github.com/Silo-Server/silo-server/internal/trickplay"
 )
-
-var testTrickplayGrid = catalog.TrickplayGrid{Width: 300, Height: 126, TileColumns: 10, TileRows: 10, ThumbnailCount: 250, IntervalMS: 10000, Bandwidth: 1600}
-
-// fakeTrickplaySheets holds three sheets of width 300 for each file in files.
-type fakeTrickplaySheets struct {
-	files  map[int]bool
-	err    error
-	opened []int
-}
-
-func (f *fakeTrickplaySheets) OpenSheet(_ context.Context, fileID, width, index int, opts trickplay.SheetOpenOptions) (trickplay.OpenedSheet, bool, error) {
-	if f.err != nil {
-		return trickplay.OpenedSheet{}, false, f.err
-	}
-	f.opened = append(f.opened, fileID)
-	if !f.files[fileID] || width != 300 || index < 0 || index > 2 {
-		return trickplay.OpenedSheet{}, false, nil
-	}
-	return openedFakeSheet("jpeg", `"7-`+string(rune('0'+index))+`"`, opts), true, nil
-}
 
 // openedFakeSheet answers like trickplay.Reader: NotModified, with no body,
 // when opts.IfNoneMatch matches etag.
@@ -46,39 +22,6 @@ func openedFakeSheet(body, etag string, opts trickplay.SheetOpenOptions) trickpl
 		return trickplay.OpenedSheet{ETag: etag, NotModified: true}
 	}
 	return trickplay.OpenedSheet{Body: io.NopCloser(strings.NewReader(body)), ETag: etag}
-}
-
-// movieOwner says every media source belongs to movie-1.
-type movieOwner struct{}
-
-func (movieOwner) PlayableContentID(context.Context, int) (string, error) { return "movie-1", nil }
-
-// trickplayRouter serves the trickplay routes for a movie with a wide
-// default version (file 42, with previews) and a narrower one (file 43).
-func trickplayRouter(t *testing.T, sheets *fakeTrickplaySheets) (http.Handler, *ResourceIDCodec) {
-	t.Helper()
-	codec := NewResourceIDCodec()
-	codec.SetMediaSourceOwnerLookup(movieOwner{})
-	wide, narrow := testTrickplayGrid, testTrickplayGrid
-	handler := &PlaybackHandler{codec: codec, Trickplay: sheets, content: &stubContentService{detail: &upstreamItemDetail{
-		ContentID: "movie-1",
-		Versions: []catalog.FileVersion{
-			{FileID: 42, Trickplay: &wide},
-			{FileID: 43, Trickplay: &narrow},
-		},
-	}}}
-	router := chi.NewRouter()
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Emby-Token") != "" {
-				r = r.WithContext(context.WithValue(r.Context(), compatSessionKey, &Session{Token: "token", StreamAppUserID: 1}))
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
-	router.Get(compatTrickplaySheetRoute, handler.HandleTrickplaySheet)
-	router.Get(compatTrickplayPlaylistRoute, handler.HandleTrickplayPlaylist)
-	return router, codec
 }
 
 func getWithToken(router http.Handler, path string, header ...string) *httptest.ResponseRecorder {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { captureProfileRequestContext } from "@/api/client";
 import { useT, type Translate } from "@/i18n";
 import type { NodeDeleteIntent } from "@/hooks/queries/admin/nodes";
@@ -39,6 +39,11 @@ import {
   AlertTriangle,
   CirclePause,
   CirclePlay,
+  Copy,
+  FolderLock,
+  FolderX,
+  KeyRound,
+  type LucideIcon,
 } from "lucide-react";
 import { LoadMeter } from "@/components/admin/LoadMeter";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -68,6 +73,8 @@ import {
   describeSharedGPU,
   filterNodesByGroup,
   hwAccelOverrideOptions,
+  deniedNodePathMappingFolders,
+  missingNodePathMappingFolders,
   nodeHWDevicePaths,
   nodeHasHWDeviceInventory,
   NODE_STATE_LABEL,
@@ -79,6 +86,16 @@ import {
   parseHWDeviceOverride,
 } from "./adminNodesPresentation";
 import { NodeRoutingSettings } from "@/pages/admin-settings/NodeRoutingSettings";
+import { AddMacNode, type AddMacStage } from "@/components/admin/nodes/AddMacNode";
+import { ChoiceOption } from "@/components/ChoiceOption";
+import { NodePathMappings } from "@/components/admin/nodes/NodePathMappings";
+import {
+  isIncompleteNodePathMapping,
+  newNodePathMappingDraft,
+  nodePathMappingsToSend,
+  type NodePathMappingDraft,
+} from "@/components/admin/nodes/nodePathMappingDrafts";
+import { useAdminLibraries } from "@/hooks/queries/admin/libraries";
 
 type NodeType = "proxy" | "transcode";
 
@@ -492,6 +509,105 @@ function NodeGroupFilter({
   );
 }
 
+/**
+ * A node's key status, and the button that issues or rotates it.
+ *
+ * The missing-key status is worded as its consequence: the node is listed and
+ * health-checked, but receives no work until it has a key. The button needs a
+ * server that can issue keys (`onKey` is undefined otherwise), and a node whose
+ * key comes from the server's deployment configuration has none: the server
+ * refuses to issue it one.
+ */
+function NodeKeyLine({ node, onKey }: { node: StreamNode; onKey?: (node: StreamNode) => void }) {
+  const t = useT();
+  if (node.key_issued === undefined) return null;
+  const issued = node.key_issued;
+  let status = issued ? t("web.admin.nodes.key.issued") : t("web.admin.nodes.key.missing");
+  if (node.deployment_managed) status = t("web.admin.nodes.key.deploymentManaged");
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      <KeyRound
+        className={cn("h-3 w-3 shrink-0", issued ? "text-muted-foreground" : "text-warning")}
+        aria-hidden="true"
+      />
+      <span className={issued ? "text-muted-foreground" : "text-warning font-medium"}>
+        {status}
+      </span>
+      {onKey && !node.deployment_managed && (
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto p-0 text-xs"
+          aria-label={
+            issued
+              ? t("web.admin.nodes.key.rotateFor", { name: node.name })
+              : t("web.admin.nodes.key.issueFor", { name: node.name })
+          }
+          onClick={() => onKey(node)}
+        >
+          {issued ? t("web.admin.nodes.key.rotate") : t("web.admin.nodes.key.issue")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A transcode node that cannot read folders its path mappings name: missing
+ * ones, usually a share its host has not mounted, and denied ones it sees but
+ * may not read. Jobs for files in them run elsewhere, which no other column
+ * shows.
+ */
+function NodeUnreadableFoldersLines({ node }: { node: StreamNode }) {
+  const t = useT();
+  const missing = missingNodePathMappingFolders(node);
+  const denied = deniedNodePathMappingFolders(node);
+  return (
+    <>
+      {missing.length > 0 && (
+        <NodeFoldersLine
+          icon={FolderX}
+          label={t("web.admin.nodes.missingFolders.line", { count: missing.length })}
+          meaning={t("web.admin.nodes.missingFolders.meaning")}
+          folders={missing}
+        />
+      )}
+      {denied.length > 0 && (
+        <NodeFoldersLine
+          icon={FolderLock}
+          label={t("web.admin.nodes.deniedFolders.line", { count: denied.length })}
+          meaning={t("web.admin.nodes.deniedFolders.meaning")}
+          folders={denied}
+        />
+      )}
+    </>
+  );
+}
+
+function NodeFoldersLine({
+  icon: Icon,
+  label,
+  meaning,
+  folders,
+}: {
+  icon: LucideIcon;
+  label: string;
+  meaning: string;
+  folders: string[];
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" title={meaning}>
+      <Icon className="text-warning h-3 w-3 shrink-0" aria-hidden="true" />
+      <span className="text-warning font-medium">{label}</span>
+      {folders.map((folder) => (
+        <span key={folder} dir="ltr" className="text-muted-foreground font-mono">
+          <PathText path={folder} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
 interface NodeUnitProps {
   node: StreamNode;
   /**
@@ -594,6 +710,8 @@ function NodeUnit({
               {t("web.admin.nodes.unit.publicUrl", { url: node.public_url })}
             </p>
           )}
+          <NodeKeyLine node={node} onKey={onKey} />
+          {node.type === "transcode" && <NodeUnreadableFoldersLines node={node} />}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -907,10 +1025,18 @@ function NodeForm({
   node,
   nodeType,
   defaultGroup,
+  canSetSourceAccess,
+  canSetPathMappings,
   onClose,
+  onCreated,
+  onSavingChange,
 }: {
   node: StreamNode | null;
   nodeType: NodeType;
+  /** The server stores a transcode node's source access (the source_access capability). */
+  canSetSourceAccess: boolean;
+  /** The server stores a transcode node's path mappings (the path_mappings capability). */
+  canSetPathMappings: boolean;
   /**
    * Group to start a new node in: the one the list is filtered to, so a node
    * added from a filtered view lands in the group being looked at rather than
@@ -919,6 +1045,10 @@ function NodeForm({
    */
   defaultGroup: string;
   onClose: () => void;
+  /** Called with the stored node after a create succeeds, once the form has closed. */
+  onCreated?: (created: Pick<StreamNode, "id" | "name" | "type">) => void;
+  /** Reports whether a save is in flight. */
+  onSavingChange?: (saving: boolean) => void;
 }) {
   const t = useT();
   const [name, setName] = useState(node?.name ?? "");
@@ -933,6 +1063,31 @@ function NodeForm({
     node?.hw_accel_override?.trim() || HW_ACCEL_INHERIT,
   );
   const [hwDeviceOverride, setHwDeviceOverride] = useState(node?.hw_device_override ?? "");
+  const [sourceAccess, setSourceAccess] = useState<NodeSourceAccess>(
+    node?.source_access ?? "local",
+  );
+  // Only a transcode node reads sources, and only a server that stores the
+  // setting takes it; anything else leaves the field out of the request.
+  const showSourceAccess = nodeType === "transcode" && canSetSourceAccess;
+  // Path mappings apply to a node reading its own mount. Rows stay in state
+  // while the node reads through the API servers, and complete ones are saved
+  // as they are. A half-typed row is then out of sight: it neither blocks Save
+  // nor goes to the server, which would refuse it.
+  const sendPathMappings = nodeType === "transcode" && canSetPathMappings;
+  const showPathMappings = sendPathMappings && sourceAccess === "local";
+  const [pathMappings, setPathMappings] = useState<NodePathMappingDraft[]>(() =>
+    (node?.path_mappings ?? []).map(newNodePathMappingDraft),
+  );
+  const pathMappingsIncomplete = showPathMappings && pathMappings.some(isIncompleteNodePathMapping);
+  const pathMappingsToSave = nodePathMappingsToSend(
+    showPathMappings
+      ? pathMappings
+      : pathMappings.filter((row) => !isIncompleteNodePathMapping(row)),
+  );
+  const { data: libraries } = useAdminLibraries({ enabled: showPathMappings });
+  const libraryPaths = (libraries ?? []).flatMap((library) => library.paths ?? []);
+  const missingFolders = new Set(missingNodePathMappingFolders(node));
+  const deniedFolders = new Set(deniedNodePathMappingFolders(node));
   // The picker is driven by the node's own reported inventory; a node that has
   // never reported one keeps the free-text field, since the override still has
   // to be settable on a node this server has not heard from yet.
@@ -965,12 +1120,14 @@ function NodeForm({
   const createMutation = useCreateNode();
   const updateMutation = useUpdateNode();
   const isPending = createMutation.isPending || updateMutation.isPending;
+  useEffect(() => onSavingChange?.(isPending), [isPending, onSavingChange]);
 
   const urlPlaceholder =
     nodeType === "proxy" ? "https://proxy1.example.com" : "http://10.0.0.5:8082";
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (pathMappingsIncomplete) return;
     // The backend treats an empty group as "ungrouped" and caps <= 0 as
     // "unlimited", so cleared inputs reset those fields.
     const parsedMaxJobs = parseInt(maxJobs, 10);
@@ -1002,13 +1159,33 @@ function NodeForm({
         body.hw_accel_override = hwAccelOverride === HW_ACCEL_INHERIT ? null : hwAccelOverride;
         body.hw_device_override = overrideDevices.length > 0 ? overrideDevices.join(",") : null;
       }
-      updateMutation.mutate({ node, body }, { onSuccess: onClose });
+      if (showSourceAccess) {
+        body.source_access = sourceAccess;
+      }
+      if (sendPathMappings) {
+        body.path_mappings = pathMappingsToSave;
+      }
+      updateMutation.mutate(
+        { node, body: restoreEnvManagedFields(body, node) },
+        { onSuccess: onClose },
+      );
     } else {
       const body: CreateNodeRequest = { type: nodeType, ...fields };
       if (nodeType === "proxy" && publicUrl.trim() !== "") {
         body.public_url = publicUrl.trim();
       }
-      createMutation.mutate(body, { onSuccess: onClose });
+      if (showSourceAccess && sourceAccess !== "local") {
+        body.source_access = sourceAccess;
+      }
+      if (sendPathMappings && pathMappingsToSave.length > 0) {
+        body.path_mappings = pathMappingsToSave;
+      }
+      createMutation.mutate(body, {
+        onSuccess: (saved) => {
+          onClose();
+          if (saved) onCreated?.({ id: saved.id, name: saved.name, type: saved.type });
+        },
+      });
     }
   }
 
@@ -1114,6 +1291,39 @@ function NodeForm({
           </div>
         )}
 
+        {showSourceAccess && (
+          <div className="space-y-2">
+            <Label htmlFor="node-source-access">{t("web.admin.nodes.form.sourceAccess")}</Label>
+            <Select
+              value={sourceAccess}
+              disabled={isLocked("source_access")}
+              onValueChange={(value) => setSourceAccess(value as NodeSourceAccess)}
+            >
+              <SelectTrigger id="node-source-access" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="local">{t("web.admin.nodes.form.sourceAccessLocal")}</SelectItem>
+                <SelectItem value="core">{t("web.admin.nodes.form.sourceAccessCore")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-sm">
+              {t("web.admin.nodes.form.sourceAccessHelp")}
+            </p>
+            {lockedNote("source_access")}
+          </div>
+        )}
+
+        {showPathMappings && (
+          <NodePathMappings
+            rows={pathMappings}
+            onChange={setPathMappings}
+            libraryPaths={libraryPaths}
+            missingNodePaths={missingFolders}
+            deniedNodePaths={deniedFolders}
+          />
+        )}
+
         {/* Overrides are edit-only: the create endpoint takes no acceleration
           fields, so offering them here would silently drop what was typed.
           They are also transcode-only: a proxy node only remuxes/strips
@@ -1199,7 +1409,7 @@ function NodeForm({
           </>
         )}
 
-        <Button type="submit" className="w-full" disabled={isPending}>
+        <Button type="submit" className="w-full" disabled={isPending || pathMappingsIncomplete}>
           {isPending ? t("web.admin.nodes.form.saving") : t("common.save")}
         </Button>
       </fieldset>
@@ -1209,7 +1419,260 @@ function NodeForm({
 
 /** Rich-text tag for the device examples in the form help. */
 function mono(chunks: ReactNode[]) {
-  return <span className="font-mono">{chunks}</span>;
+  return <code className="font-mono">{chunks}</code>;
+}
+
+/** The node the key dialog acts on, and whether it has a key to replace. */
+interface NodeKeyTarget {
+  node: Pick<StreamNode, "id" | "name" | "type">;
+  rotate: boolean;
+}
+
+/** Example only: the address a node reaches this server at is not knowable from here. */
+const CORE_URL_PLACEHOLDER = "http://10.0.0.2:8080";
+
+function describeKeyFailure(t: Translate, error: unknown, name: string): string {
+  // A problem other than a server fault is a refusal, so nothing was issued and
+  // the server's reason (a proxy, demo mode, no data cipher) is the message. A
+  // lost answer or a server fault may have rotated the key anyway.
+  if (error instanceof V2ProblemError && error.status !== 500) return error.message;
+  return t("web.admin.nodes.key.unconfirmed", { name });
+}
+
+/**
+ * Issues or rotates one node's key and shows it once, with the two
+ * settings the node starts with.
+ *
+ * The key lives in this component's state only: the issuing mutation keeps
+ * none, and the page unmounts this dialog when it closes, which drops the last
+ * copy. The server never returns it again. While the request is in flight the
+ * dialog cannot be closed, because a key that arrived after closing would be
+ * lost with the old one already revoked.
+ */
+function NodeKeyDialog({ target, onClose }: { target: NodeKeyTarget; onClose: () => void }) {
+  const t = useT();
+  const issue = useIssueNodeKey();
+  const [nodeKey, setNodeKey] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  // SILO_CORE_URL is where the node calls this server, which only the admin
+  // knows for sure. The configured public URL is a fair first guess; the page's
+  // own origin is not (a dev proxy, or an address only browsers use), so with
+  // no public URL the field starts empty.
+  const { data: serverSettings } = useAdminServerSettings();
+  const [coreUrlInput, setCoreUrlInput] = useState<string | null>(null);
+  const coreUrlDraft = coreUrlInput ?? serverSettings?.["server.public_url"] ?? "";
+  const coreUrl = coreUrlDraft.trim().replace(/\/+$/, "");
+  const name = target.node.name;
+  const busy = issue.isPending;
+  const settings = `SILO_CORE_URL=${coreUrl}\nSILO_NODE_KEY=${nodeKey ?? ""}`;
+
+  async function copy(text: string) {
+    try {
+      await copyTextToClipboard(text);
+    } catch {
+      setCopyFailed(true);
+      return;
+    }
+    setCopyFailed(false);
+    toast.success(t("web.admin.nodes.key.copied"));
+  }
+
+  let body: ReactNode;
+  if (nodeKey !== null) {
+    body = (
+      <>
+        <DialogHeader>
+          <DialogTitle>{t("web.admin.nodes.key.dialogTitle", { name })}</DialogTitle>
+          <DialogDescription className="text-warning font-medium">
+            {t("web.admin.nodes.key.notShownAgain")}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          <Label htmlFor="node-key-value">{t("web.admin.nodes.key.keyLabel")}</Label>
+          <div className="bg-muted flex items-center gap-2 rounded-lg p-3">
+            <output
+              id="node-key-value"
+              dir="ltr"
+              className="min-w-0 flex-1 font-mono text-xs break-all"
+            >
+              {nodeKey}
+            </output>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 shrink-0"
+              aria-label={t("web.admin.nodes.key.copyKey")}
+              onClick={() => void copy(nodeKey)}
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="node-core-url">{t("web.admin.nodes.key.coreUrlLabel")}</Label>
+          <Input
+            id="node-core-url"
+            dir="ltr"
+            value={coreUrlDraft}
+            onChange={(e) => setCoreUrlInput(e.target.value)}
+            placeholder={CORE_URL_PLACEHOLDER}
+          />
+          <p className="text-muted-foreground text-sm">{t("web.admin.nodes.key.coreUrlHelp")}</p>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="node-key-settings">{t("web.admin.nodes.key.settingsLabel")}</Label>
+          <div className="bg-muted flex items-start gap-2 rounded-lg p-3">
+            <output
+              id="node-key-settings"
+              dir="ltr"
+              className="block min-w-0 flex-1 font-mono text-xs break-all whitespace-pre-wrap"
+            >
+              {settings}
+            </output>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 shrink-0"
+              aria-label={t("web.admin.nodes.key.copySettings")}
+              disabled={coreUrl === ""}
+              onClick={() => void copy(settings)}
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-sm">
+            {coreUrl === ""
+              ? t("web.admin.nodes.key.coreUrlMissing")
+              : t("web.admin.nodes.key.settingsHelp")}
+          </p>
+        </div>
+        {copyFailed && (
+          <p role="alert" className="text-destructive text-sm font-medium">
+            {t("web.admin.nodes.key.copyFailed")}
+          </p>
+        )}
+        <DialogFooter>
+          <Button onClick={onClose}>{t("web.admin.nodes.key.saved")}</Button>
+        </DialogFooter>
+      </>
+    );
+  } else if (issue.error && !busy) {
+    body = (
+      <>
+        <DialogHeader>
+          <DialogTitle>{t("web.admin.nodes.key.dialogTitle", { name })}</DialogTitle>
+          <DialogDescription asChild>
+            <p role="alert" className="text-destructive font-medium">
+              {describeKeyFailure(t, issue.error, name)}
+            </p>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            {t("web.admin.nodes.key.close")}
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <DialogHeader>
+          <DialogTitle>
+            {target.rotate
+              ? t("web.admin.nodes.key.rotateTitle", { name })
+              : t("web.admin.nodes.key.dialogTitle", { name })}
+          </DialogTitle>
+          <DialogDescription>
+            {busy
+              ? t("web.admin.nodes.key.issuing")
+              : target.rotate
+                ? t("web.admin.nodes.key.rotateDescription")
+                : t("web.admin.nodes.key.offer", { name })}
+          </DialogDescription>
+        </DialogHeader>
+        {target.rotate && !busy && target.node.type === "transcode" && (
+          <p className="text-sm">{t("web.admin.nodes.key.rotateDrainHint")}</p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {target.rotate ? t("common.cancel") : t("web.admin.nodes.key.later")}
+          </Button>
+          <Button
+            variant={target.rotate ? "destructive" : "default"}
+            disabled={busy}
+            onClick={() => issue.mutate(target.node, setNodeKey)}
+          >
+            {target.rotate ? t("web.admin.nodes.key.rotate") : t("web.admin.nodes.key.issue")}
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogContent
+        showCloseButton={!busy}
+        // An outside click would throw a shown key away for good; closing a
+        // shown key takes the button, the close icon or Escape.
+        onInteractOutside={(event) => {
+          if (busy || nodeKey !== null) event.preventDefault();
+        }}
+      >
+        {body}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** How a new transcode node runs: the Silo image in a container, or a Mac paired through the Silo Node app. */
+type TranscodeNodeKind = "container" | "mac";
+
+function TranscodeNodeKindPicker({
+  kind,
+  disabled,
+  onSelect,
+}: {
+  kind: TranscodeNodeKind;
+  disabled: boolean;
+  onSelect: (kind: TranscodeNodeKind) => void;
+}) {
+  const t = useT();
+  const name = useId();
+  return (
+    <div
+      role="radiogroup"
+      aria-label={t("web.admin.nodes.addTranscode.kindLabel")}
+      className="grid gap-2 sm:grid-cols-2"
+    >
+      <ChoiceOption
+        name={name}
+        value="container"
+        selected={kind === "container"}
+        disabled={disabled}
+        title={t("web.admin.nodes.addTranscode.container")}
+        onSelect={onSelect}
+      >
+        {t("web.admin.nodes.addTranscode.containerHint")}
+      </ChoiceOption>
+      <ChoiceOption
+        name={name}
+        value="mac"
+        selected={kind === "mac"}
+        disabled={disabled}
+        title={t("web.admin.nodes.addTranscode.mac")}
+        onSelect={onSelect}
+      >
+        {t("web.admin.nodes.addTranscode.macHint")}
+      </ChoiceOption>
+    </div>
+  );
 }
 
 export default function AdminNodes() {
@@ -1228,6 +1691,21 @@ export default function AdminNodes() {
   const reprobeMutation = useReprobeNode();
   const drainMutation = useSetNodeDrain();
   const toggleMutation = useToggleNode();
+  const { data: nodeCapabilities } = useAdminNodeCapabilities();
+  const [keyTarget, setKeyTarget] = useState<NodeKeyTarget | null>(null);
+  const [transcodeKind, setTranscodeKind] = useState<TranscodeNodeKind>("container");
+  const [macStage, setMacStage] = useState<AddMacStage>("form");
+  const [formSaving, setFormSaving] = useState(false);
+  const canPairMac = nodeCapabilities?.mac_pairing === true;
+  // Key controls appear only against a server that can issue keys.
+  const canIssueKeys = nodeCapabilities?.node_keys === true;
+  const handleKey = canIssueKeys
+    ? (node: StreamNode) =>
+        setKeyTarget({
+          node: { id: node.id, name: node.name, type: node.type },
+          rotate: node.key_issued === true,
+        })
+    : undefined;
 
   const groupOptions = describeNodeGroups(nodes);
   // Derived rather than reset in an effect: the selected group can stop
@@ -1259,11 +1737,21 @@ export default function AdminNodes() {
   const resolvedNodeType: NodeType = editingNode
     ? (editingNode.type as NodeType)
     : (addingNodeType ?? "proxy");
+  // Adding a transcode node offers a Mac as well, against a server that can pair one.
+  const offerMac = canPairMac && editingNode === null && resolvedNodeType === "transcode";
+  const showMac = offerMac && transcodeKind === "mac";
+  // The choice stays put while either form is saving, so switching never drops
+  // a request in flight, and goes once a pairing exists.
+  const showKindPicker = offerMac && !(showMac && macStage === "paired");
+  const kindPickerDisabled = showMac ? macStage === "creating" : formSaving;
 
   function handleAdd(type: NodeType) {
     setFormVersion((version) => version + 1);
     setAddingNodeType(type);
     setEditingNode(null);
+    setTranscodeKind("container");
+    setMacStage("form");
+    setFormSaving(false);
     setDialogOpen(true);
   }
 
@@ -1379,7 +1867,7 @@ export default function AdminNodes() {
       </section>
 
       <Dialog open={dialogOpen} onOpenChange={handleDialogChange}>
-        <DialogContent>
+        <DialogContent className={offerMac ? "sm:max-w-xl" : undefined}>
           <DialogHeader>
             <DialogTitle>
               {editingNode
@@ -1389,13 +1877,40 @@ export default function AdminNodes() {
                   : t("web.admin.nodes.formDialog.addTranscodeTitle")}
             </DialogTitle>
           </DialogHeader>
-          <NodeForm
-            key={formVersion}
-            node={editingNode}
-            nodeType={resolvedNodeType}
-            defaultGroup={activeGroup ?? ""}
-            onClose={() => handleDialogChange(false)}
-          />
+          {/* One picker in one place, so a radio keeps focus when the form below it changes. */}
+          {showKindPicker ? (
+            <TranscodeNodeKindPicker
+              kind={transcodeKind}
+              disabled={kindPickerDisabled}
+              onSelect={setTranscodeKind}
+            />
+          ) : null}
+          {showMac ? (
+            <AddMacNode
+              key={formVersion}
+              defaultGroup={activeGroup ?? ""}
+              onStageChange={setMacStage}
+              onClose={() => handleDialogChange(false)}
+            />
+          ) : (
+            <NodeForm
+              key={formVersion}
+              node={editingNode}
+              nodeType={resolvedNodeType}
+              defaultGroup={activeGroup ?? ""}
+              canSetSourceAccess={nodeCapabilities?.source_access === true}
+              canSetPathMappings={nodeCapabilities?.path_mappings === true}
+              onClose={() => handleDialogChange(false)}
+              // A new transcode or proxy node takes no work until it has a key,
+              // so offer one straight away.
+              onCreated={
+                (resolvedNodeType === "transcode" || resolvedNodeType === "proxy") && canIssueKeys
+                  ? (created) => setKeyTarget({ node: created, rotate: false })
+                  : undefined
+              }
+              onSavingChange={setFormSaving}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>

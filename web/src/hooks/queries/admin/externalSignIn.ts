@@ -23,7 +23,6 @@ import { refreshAuthProviders } from "../authProviders";
 
 const ADMIN_STALE_TIME = 30_000;
 
-export type ExternalSignInCapabilities = V2Result<"GET /api/v2/auth/external-sign-in/capabilities">;
 export type AuthConnectionTestResult =
   V2Result<"POST /api/v2/admin/plugins/installations/{id}/auth-binding/test">;
 export type AuthConnectionTestStaged = NonNullable<
@@ -34,6 +33,10 @@ export type AdminUserIdentity =
 export type AdminUserIdentityInput = V2Body<"POST /api/v2/admin/users/{id}/identities">;
 export type SignInBindingWrite =
   V2Body<"PUT /api/v2/admin/plugins/installations/{id}/auth-binding">;
+
+export type LocalPasswordOffGroup = "email_match" | "admin_link" | "blocking";
+export type LocalPasswordOffAccounts =
+  V2Result<"GET /api/v2/admin/sign-in/local-password-off/accounts">;
 
 export const externalSignInKeys = {
   capabilities: () => ["admin", "external-sign-in", "capabilities"] as const,

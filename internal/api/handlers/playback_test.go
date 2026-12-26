@@ -4,13 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,142 +21,14 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
-	"github.com/Silo-Server/silo-server/internal/mediaprobe"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/settingskeys"
-	"github.com/Silo-Server/silo-server/internal/streamtoken"
-	"github.com/Silo-Server/silo-server/internal/tonemap"
-	"github.com/Silo-Server/silo-server/internal/transcodenode"
 	"github.com/Silo-Server/silo-server/internal/userdb"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 )
-
-func TestWritePlaybackToneMapExecutionError(t *testing.T) {
-	for _, tt := range []struct {
-		err        error
-		wantStatus int
-		wantCode   string
-	}{
-		{tonemap.ErrSourceRevisionChanged, http.StatusUnprocessableEntity, transcodenode.ToneMapSourceRevisionChangedCode},
-		{tonemap.ErrSourcePreflightRejected, http.StatusUnprocessableEntity, transcodenode.ToneMapSourcePreflightRejectedCode},
-		{playback.ErrToneMapSourceValidationUnavailable, http.StatusServiceUnavailable, transcodenode.ToneMapSourceValidationUnavailableCode},
-	} {
-		rr := httptest.NewRecorder()
-		if !writePlaybackToneMapExecutionError(rr, tt.err) {
-			t.Fatalf("error %v was not handled", tt.err)
-		}
-		if rr.Code != tt.wantStatus || rr.Header().Get(transcodenode.ToneMapExecutionErrorHeader) != tt.wantCode {
-			t.Fatalf("response = %d/%q, want %d/%q", rr.Code, rr.Header().Get(transcodenode.ToneMapExecutionErrorHeader), tt.wantStatus, tt.wantCode)
-		}
-	}
-}
-
-func TestRequireNativeAPIEgressV3(t *testing.T) {
-	for _, test := range []struct {
-		name                        string
-		workload, execution, egress string
-		want                        int
-	}{
-		{name: "legacy", want: http.StatusOK},
-		{name: "api", workload: string(noderouting.WorkloadRemux), execution: string(noderouting.ExecutionAPI), egress: string(noderouting.EgressAPI), want: http.StatusOK},
-		{name: "proxy", workload: string(noderouting.WorkloadRemux), execution: string(noderouting.ExecutionProxy), egress: string(noderouting.EgressProxy), want: http.StatusServiceUnavailable},
-		{name: "partial", workload: string(noderouting.WorkloadRemux), egress: string(noderouting.EgressAPI), want: http.StatusConflict},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			allowed := requireNativeAPIEgressV3(recorder, test.workload, test.execution, test.egress)
-			if test.want == http.StatusOK {
-				if !allowed {
-					t.Fatalf("route was rejected: %d %s", recorder.Code, recorder.Body.String())
-				}
-				return
-			}
-			if allowed || recorder.Code != test.want {
-				t.Fatalf("allowed = %t, response = %d %s, want %d", allowed, recorder.Code, recorder.Body.String(), test.want)
-			}
-		})
-	}
-}
-
-func TestNativeTranscodeHandlersRejectCommittedProxyEgress(t *testing.T) {
-	manager := playback.NewSessionManager(0, 0)
-	manager.RegisterReconstructed(&playback.Session{
-		ID: "proxy-hls", UserID: 1, PlayMethod: playback.PlayTranscode,
-		RoutingWorkload: string(noderouting.WorkloadVideoTranscode), RoutingExecution: string(noderouting.ExecutionTranscode),
-		RoutingEgress: string(noderouting.EgressProxy), TranscodeNodeURL: "http://worker.invalid",
-	})
-	handler := NewPlaybackHandler(manager)
-	for _, test := range []struct {
-		name   string
-		path   string
-		params map[string]string
-		handle func(http.ResponseWriter, *http.Request)
-	}{
-		{name: "manifest", path: "/api/v1/playback/transcode/proxy-hls/master.m3u8", params: map[string]string{"session_id": "proxy-hls"}, handle: handler.HandleGetTranscodeManifest},
-		{name: "segment", path: "/api/v1/playback/transcode/proxy-hls/segment/seg_0.m4s", params: map[string]string{"session_id": "proxy-hls", "name": "seg_0.m4s"}, handle: handler.HandleGetTranscodeSegment},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			test.handle(recorder, playbackTestRequest(http.MethodGet, test.path, nil, test.params))
-			if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"error":"routing_policy_unsatisfied"`) {
-				t.Fatalf("response = %d %s, want proxy-egress refusal", recorder.Code, recorder.Body.String())
-			}
-		})
-	}
-}
-
-func TestNativeTranscodeHandlersRejectProxyRecipeBeforeReconstruction(t *testing.T) {
-	const secret = "test-secret"
-	for _, test := range []struct {
-		name   string
-		path   string
-		params map[string]string
-		handle func(*PlaybackHandler, http.ResponseWriter, *http.Request)
-	}{
-		{
-			name: "manifest", path: "/api/v1/playback/transcode/lost-proxy-hls/master.m3u8",
-			params: map[string]string{"session_id": "lost-proxy-hls"},
-			handle: func(handler *PlaybackHandler, w http.ResponseWriter, r *http.Request) {
-				handler.HandleGetTranscodeManifest(w, r)
-			},
-		},
-		{
-			name: "segment", path: "/api/v1/playback/transcode/lost-proxy-hls/segment/seg_00001.m4s",
-			params: map[string]string{"session_id": "lost-proxy-hls", "name": "seg_00001.m4s"},
-			handle: func(handler *PlaybackHandler, w http.ResponseWriter, r *http.Request) {
-				handler.HandleGetTranscodeSegment(w, r)
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			card := playback.RecipeCard{
-				SessionID: "lost-proxy-hls", UserID: 1, MediaFileID: 42, PlayMethod: playback.PlayTranscode,
-				RoutingWorkload: string(noderouting.WorkloadVideoTranscode), RoutingExecution: string(noderouting.ExecutionTranscode),
-				RoutingEgress: string(noderouting.EgressProxy),
-			}
-			token, err := streamtoken.Sign(card.ToClaims(), secret, time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			manager := playback.NewSessionManager(0, 0)
-			handler := NewPlaybackHandler(manager)
-			handler.JWTSecret = secret
-			recorder := httptest.NewRecorder()
-			test.handle(handler, recorder, playbackTestRequest(http.MethodGet, test.path+"?st="+token, nil, test.params))
-
-			if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"error":"routing_policy_unsatisfied"`) {
-				t.Fatalf("response = %d %s, want proxy-egress refusal", recorder.Code, recorder.Body.String())
-			}
-			if _, err := manager.GetSession(card.SessionID); !errors.Is(err, playback.ErrSessionNotFound) {
-				t.Fatalf("proxy recipe reconstructed a native session: %v", err)
-			}
-		})
-	}
-}
 
 type testUserStoreProvider struct {
 	store userstore.UserStore
@@ -232,24 +103,6 @@ func (f testPlaybackFileVersionFetcher) GetByEpisodeID(_ context.Context, id str
 	return f.byEpisode[id], nil
 }
 
-type testPlaybackSettingsRepo struct {
-	values map[string]string
-}
-
-func (r testPlaybackSettingsRepo) Get(_ context.Context, key string) (string, error) {
-	return r.values[key], nil
-}
-
-func (r testPlaybackSettingsRepo) GetMany(_ context.Context, keys ...string) (map[string]string, error) {
-	out := make(map[string]string, len(keys))
-	for _, key := range keys {
-		if value, ok := r.values[key]; ok {
-			out[key] = value
-		}
-	}
-	return out, nil
-}
-
 type allowAllPlaybackItemAccess struct{}
 
 func (allowAllPlaybackItemAccess) EnsureAccessible(
@@ -259,14 +112,6 @@ func (allowAllPlaybackItemAccess) EnsureAccessible(
 ) error {
 	return nil
 }
-
-type noopPlaybackAdminStore struct{}
-
-func (noopPlaybackAdminStore) RecordHistory(context.Context, AdminPlaybackHistoryEntry) error {
-	return nil
-}
-
-func (noopPlaybackAdminStore) DeleteSession(context.Context, string) error { return nil }
 
 type recordingPlaybackWatchScrobbler struct {
 	starts []watchsync.ScrobbleEvent
@@ -296,65 +141,6 @@ type testEpisodeLookup struct {
 func (l testEpisodeLookup) GetByID(context.Context, string) (*models.Episode, error) {
 	return l.episode, nil
 }
-
-type failingSessionManager struct{}
-
-func (failingSessionManager) StartSession(int, string, int, playback.PlayMethod, bool) (*playback.Session, error) {
-	return nil, errors.New("boom")
-}
-
-func (failingSessionManager) StartSessionWithFiles(int, string, int, int, playback.PlayMethod, bool) (*playback.Session, error) {
-	return nil, errors.New("boom")
-}
-
-func (failingSessionManager) StartSessionWithFilesContext(context.Context, int, string, int, int, playback.PlayMethod, bool) (*playback.Session, error) {
-	return nil, errors.New("boom")
-}
-
-func (failingSessionManager) UpdateProgress(string, float64, bool) error { return nil }
-
-func (failingSessionManager) UpdateAudioTrack(string, int, playback.PlayMethod) error { return nil }
-
-func (failingSessionManager) UpdateStreamState(string, playback.SessionStreamState) error {
-	return nil
-}
-func (failingSessionManager) MarkPlanCommitted(string) error { return nil }
-
-func (failingSessionManager) TouchActivity(string) error { return nil }
-
-func (failingSessionManager) BeginTransport(string) error { return nil }
-
-func (failingSessionManager) EndTransport(string) error { return nil }
-
-func (failingSessionManager) SetRemoteTransport(string, bool) error { return nil }
-
-func (failingSessionManager) SetTranscodeNodeURL(string, string) error { return nil }
-func (failingSessionManager) SetTranscodeRoute(string, playback.TranscodeRoute) error {
-	return nil
-}
-func (failingSessionManager) ApplyReplacement(string, playback.SessionReplacement) (playback.SessionReplacementRollback, error) {
-	return playback.SessionReplacementRollback{}, nil
-}
-func (failingSessionManager) ApplyReplacementIfRoute(string, playback.TranscodeRoute, playback.SessionReplacement) (playback.SessionReplacementRollback, bool, error) {
-	return playback.SessionReplacementRollback{}, true, nil
-}
-func (failingSessionManager) RollbackReplacement(string, playback.SessionReplacementRollback) error {
-	return nil
-}
-
-func (failingSessionManager) SetRealtimeConnection(string, bool) error { return nil }
-
-func (failingSessionManager) SetEffectiveMediaFileID(string, int) error { return nil }
-
-func (failingSessionManager) SetProgressPersistenceDisabled(string, bool) error { return nil }
-
-func (failingSessionManager) StopSession(string) error { return nil }
-
-func (failingSessionManager) GetSession(string) (*playback.Session, error) { return nil, nil }
-
-func (failingSessionManager) MarkClientCanceled(string) error { return nil }
-
-func (failingSessionManager) ClearClientCanceled(string) error { return nil }
 
 func newPlaybackTestStore(t *testing.T) userstore.UserStore {
 	t.Helper()
@@ -474,91 +260,6 @@ func TestHeaderAuthenticatedMediaEnforcesHLSOwnerOnEveryRequest(t *testing.T) {
 	}
 }
 
-func TestGetTranscodeSegment_CopyMPEGTSRecoveryUsesResolvedManifestNumberWithoutLookaheadDelay(t *testing.T) {
-	outputDir := t.TempDir()
-	ffmpegPath := filepath.Join(outputDir, "ffmpeg")
-	launchMarker := filepath.Join(outputDir, "launched")
-	manifest := "#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:3\\n#EXT-X-MEDIA-SEQUENCE:9\\n#EXTINF:2.669000,\\nseg_00009.ts\\n#EXTINF:1.669000,\\nseg_00010.ts\\n#EXTINF:1.668000,\\nseg_00011.ts\\n"
-	ffmpeg := `#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = "framecrc" ]; then
-    printf '%s\n' '#tb 0: 1/1000'
-    printf '%s\n' '0, 18000, 18000, 41, 1024, 0x12345678'
-    exit 0
-  fi
-done
-printf '%b' '` + manifest + `' > '` + filepath.Join(outputDir, "stream.m3u8") + `'
-if [ ! -e '` + launchMarker + `' ]; then
-  : > '` + launchMarker + `'
-  printf ahead > '` + filepath.Join(outputDir, "seg_00011.ts") + `'
-else
-  printf recovered > '` + filepath.Join(outputDir, "seg_00010.ts") + `'
-  printf ahead > '` + filepath.Join(outputDir, "seg_00011.ts") + `'
-fi
-printf 'frame=48\nout_time_us=4000000\nprogress=continue\n'
-exec sleep 30
-`
-	if err := os.WriteFile(ffmpegPath, []byte(ffmpeg), 0o755); err != nil {
-		t.Fatalf("write fake ffmpeg: %v", err)
-	}
-
-	const sessionID = "copy-recovery-session"
-	transcodeSession, err := playback.StartTranscode(context.Background(), playback.TranscodeOpts{
-		SessionID:              sessionID,
-		InputPath:              "/media/movie.mkv",
-		OutputDir:              outputDir,
-		FFmpegPath:             ffmpegPath,
-		SeekSeconds:            18.261,
-		StreamOriginSeconds:    18,
-		CopySeekAnchorResolved: true,
-		TargetCodecVideo:       "copy",
-		TargetCodecAudio:       "copy",
-		CopyVideoMPEGTS:        true,
-		SegmentDuration:        2,
-		StartSegmentNumber:     9,
-	})
-	if err != nil {
-		t.Fatalf("StartTranscode: %v", err)
-	}
-	t.Cleanup(func() { _ = transcodeSession.Close() })
-	// Gate on the produced head the handler will read, not on the file's
-	// existence. The fake script creates seg_00011 before writing its bytes,
-	// and a request landing in that window makes SegmentProgress report an
-	// unset head, so recovery holds for a startup manifest instead of
-	// regenerating the segment immediately. SegmentProgress counts only
-	// non-empty files and parses the manifest, so this is the handler's view.
-	waitForCondition(t, func() bool {
-		progress := transcodeSession.SegmentProgress(time.Now())
-		return progress.HasManifest && progress.ProducedHead >= 11
-	}, "initial fake transcode did not produce the manifest and seg_00011")
-
-	sessions := playback.NewSessionManager(0, 0)
-	sessions.RegisterReconstructed(&playback.Session{ID: sessionID, UserID: 1, PlayMethod: playback.PlayTranscode})
-	handler := NewPlaybackHandler(sessions)
-	handler.TranscodeManager().RegisterTranscodeSession(sessionID, transcodeSession)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/playback/transcode/"+sessionID+"/segment/seg_00010.ts", nil)
-	routeCtx := chi.NewRouteContext()
-	routeCtx.URLParams.Add("session_id", sessionID)
-	routeCtx.URLParams.Add("name", "seg_00010.ts")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx))
-	rr := httptest.NewRecorder()
-	started := time.Now()
-	handler.HandleGetTranscodeSegment(rr, req)
-	elapsed := time.Since(started)
-
-	if rr.Code != http.StatusOK || rr.Body.String() != "recovered" {
-		t.Fatalf("segment response = %d %q, want 200 recovered", rr.Code, rr.Body.String())
-	}
-	if elapsed >= time.Second {
-		t.Fatalf("MPEG-TS recovery took %v, want no wait for a nonexistent fMP4 lookahead", elapsed)
-	}
-	opts := transcodeSession.Opts()
-	if opts.StartSegmentNumber != 9 || !opts.CopySeekAnchorResolved || math.Abs(opts.StreamOriginSeconds-18) > 0.0001 {
-		t.Fatalf("recovery opts = %+v, want start=9 origin=18 resolved=true", opts)
-	}
-}
-
 func withPlaybackRouteParam(req *http.Request, key, value string) *http.Request {
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add(key, value)
@@ -568,49 +269,6 @@ func withPlaybackRouteParam(req *http.Request, key, value string) *http.Request 
 func writePlaybackTestFFmpeg(t *testing.T) string {
 	return writePlaybackTestFFmpegSleep(t, "30")
 }
-
-func writePlaybackToneMapFFprobe(t *testing.T, ffmpegPath string, track models.VideoTrack) {
-	t.Helper()
-	stream := map[string]any{
-		"index": 0, "codec_name": track.Codec, "codec_type": "video", "profile": track.Profile,
-		"level": track.Level, "width": track.Width, "height": track.Height, "avg_frame_rate": track.FrameRate,
-		"pix_fmt": track.PixelFormat, "bits_per_raw_sample": track.BitDepth, "color_range": track.ColorRange,
-		"color_primaries": track.ColorPrimaries, "color_transfer": track.ColorTransfer, "color_space": track.ColorSpace,
-	}
-	if track.DVConfigPresent {
-		sideData := map[string]any{
-			"side_data_type": "DOVI configuration record", "dv_profile": track.DVProfile, "dv_level": track.DVLevel,
-			"bl_present_flag": playbackTestBoolInt(track.DVBLPresent), "rpu_present_flag": playbackTestBoolInt(track.DVRPUPresent),
-			"el_present_flag": playbackTestBoolInt(track.DVELPresent),
-		}
-		if track.DVBLCompatIDPresent {
-			sideData["dv_bl_signal_compatibility_id"] = track.DVBLCompatID
-		}
-		stream["side_data_list"] = []any{sideData}
-	}
-	output, err := json.Marshal(map[string]any{"streams": []any{stream}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := mediaprobe.FFprobePathFromFFmpeg(ffmpegPath)
-	script := "#!/bin/sh\nprintf '%s' '" + strings.ReplaceAll(string(output), "'", "'\\''") + "'\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func playbackTestBoolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
-// playbackTestFFmpegProgress is the -progress stream a real video encode writes
-// to stdout while it muxes. A fake transport that stands for a playable encode
-// must report decoded frames: the frame counter is what tells a decode that
-// produced pictures from one that only muxed audio.
-const playbackTestFFmpegProgress = "printf 'frame=48\\nout_time_us=4000000\\nprogress=continue\\n';\n"
 
 func writePlaybackTestFFmpegSleep(t *testing.T, sleepSeconds string) string {
 	t.Helper()
@@ -727,18 +385,6 @@ func requireWorkerRoutingV3(handler *PlaybackHandler) {
 	}
 }
 
-func useDefaultRoutingV3(handler *PlaybackHandler) {
-	previous := handler.PlaybackConfig
-	handler.PlaybackConfig = func() config.PlaybackConfig {
-		var cfg config.PlaybackConfig
-		if previous != nil {
-			cfg = previous()
-		}
-		cfg.Routing = config.DefaultPlaybackRoutingPolicy()
-		return cfg
-	}
-}
-
 func writePlaybackTestMediaFile(t *testing.T, name string) string {
 	t.Helper()
 
@@ -753,7 +399,12 @@ func writePlaybackTestMediaFile(t *testing.T, name string) string {
 }
 
 type recordingMissingMarker struct {
-	ids []int
+	roots []string
+	ids   []int
+}
+
+func (m *recordingMissingMarker) LibraryRoots(context.Context, int) ([]string, error) {
+	return m.roots, nil
 }
 
 func (m *recordingMissingMarker) MarkMissing(_ context.Context, id int, _ string, _ time.Time) error {
@@ -880,77 +531,112 @@ func TestFinalizeSessionStop_UsesProviderLifecycleSemantics(t *testing.T) {
 	}
 }
 
-// The next episode of a series should open on the version the viewer settled
-// on, so a successful start records the version traits it actually played.
-func TestHandleStartPlaybackV3_PersistsSeriesPlaybackPreferenceForEpisodes(t *testing.T) {
+func TestPersistStopAndHistory_SkipsZeroProgressStops(t *testing.T) {
 	store := newPlaybackTestStore(t)
-	file := v3HandlerFixtureFile(t)
-	file.EpisodeID = "episode-1"
+	if err := store.SetProgress(context.Background(), "profile-1", "movie-1", 900, 3600, userstore.ProgressThresholds{}); err != nil {
+		t.Fatalf("seed progress: %v", err)
+	}
 
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0), testPlaybackFileResolver{file: file})
-	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
+	file := &models.MediaFile{
+		ID:         42,
+		ContentID:  "movie-1",
+		FilePath:   "/media/movie.mkv",
+		Resolution: "1080p",
+		Duration:   3600,
+	}
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0), testPlaybackFileResolver{file: file})
 	handler.StoreProvider = testUserStoreProvider{store: store}
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-	handler.EpisodeLookup = testEpisodeLookup{episode: &models.Episode{ContentID: "episode-1", SeriesID: "series-1"}}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/start",
-		strings.NewReader(marshalV3StartRequest(t, v3HandlerStartRequest()))).WithContext(newAuthorizedPlaybackContext())
-	rr := httptest.NewRecorder()
-	handler.HandleStartPlayback(rr, req)
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	var response playback.DecisionResponseV3
-	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode start response: %v", err)
-	}
-	handler.waitForPlaybackStartSideEffectsV3(context.Background(), response.SessionID)
+	handler.persistStopAndHistory(context.Background(), &playback.Session{
+		ID:          "session-1",
+		UserID:      1,
+		ProfileID:   "profile-1",
+		MediaFileID: 42,
+		Position:    0,
+	})
 
-	pref, err := store.GetSeriesPlaybackPreference(context.Background(), "profile-1", "series-1")
+	progress, err := store.GetProgress(context.Background(), "profile-1", "movie-1")
 	if err != nil {
-		t.Fatalf("GetSeriesPlaybackPreference: %v", err)
+		t.Fatalf("get progress: %v", err)
 	}
-	if pref == nil {
-		t.Fatal("expected series playback preference to be stored")
+	if progress == nil || progress.PositionSeconds != 900 {
+		t.Fatalf("position after zero stop = %v, want 900", progress)
 	}
-	if pref.Resolution != "1080p" || pref.CodecVideo != "h264" || pref.HDR {
-		t.Fatalf("stored pref = %+v, want 1080p/h264/false", pref)
+
+	history, err := store.ListHistory(context.Background(), "profile-1", 10, 0)
+	if err != nil {
+		t.Fatalf("list history: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("history len = %d, want 0", len(history))
 	}
 }
 
-// A start that never produced a session played nothing, so it must not teach
-// the series what the viewer prefers. The session manager's opaque error is a
-// server-side fault, which is answered as retryable rather than published as a
-// playback verdict, so this failure has no decision body at all.
-func TestHandleStartPlaybackV3_DoesNotPersistSeriesPlaybackPreferenceOnFailure(t *testing.T) {
-	store := newPlaybackTestStore(t)
-	file := v3HandlerFixtureFile(t)
-	file.EpisodeID = "episode-1"
-
-	handler := NewPlaybackHandler(failingSessionManager{}, testPlaybackFileResolver{file: file})
-	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
-	handler.StoreProvider = testUserStoreProvider{store: store}
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-	handler.EpisodeLookup = testEpisodeLookup{episode: &models.Episode{ContentID: "episode-1", SeriesID: "series-1"}}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/start",
-		strings.NewReader(marshalV3StartRequest(t, v3HandlerStartRequest()))).WithContext(newAuthorizedPlaybackContext())
-	rr := httptest.NewRecorder()
-	handler.HandleStartPlayback(rr, req)
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want the retryable dependency answer, body = %s", rr.Code, rr.Body.String())
+// A stop inside an episode's end credits finishes it below the % threshold.
+// The episode runs 1440 s; a stop at 1220 s is 85%, under the default 90%.
+// Credits outside the end-credits window, such as an occurrence over the
+// opening, never finish it.
+func TestPersistStopAndHistory_CreditsFinishTheItem(t *testing.T) {
+	credits := func(start, end float64) []models.MarkerSegment {
+		return []models.MarkerSegment{{Kind: models.MarkerSegmentCredits, StartSeconds: start, EndSeconds: end}}
 	}
-	if got := rr.Header().Get("Retry-After"); got == "" {
-		t.Fatal("a server-side start fault must advertise Retry-After")
-	}
+	for _, tc := range []struct {
+		name          string
+		segments      []models.MarkerSegment
+		position      float64
+		playingFileID int
+		wantCompleted bool
+	}{
+		{name: "stop inside end credits", segments: credits(1200, 1410), position: 1220, wantCompleted: true},
+		{name: "stop before end credits", segments: credits(1200, 1410), position: 1150},
+		{name: "credits outside the end window", segments: credits(300, 400), position: 1220},
+		// The session streams another version than the requested file whose
+		// credits these are, so they don't apply to its position.
+		{name: "another version streams", segments: credits(1200, 1410), position: 1220, playingFileID: 43},
+		// A detached stop that only guessed its version leaves the streamed
+		// file unknown.
+		{name: "streamed version unknown", segments: credits(1200, 1410), position: 1220, playingFileID: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newPlaybackTestStore(t)
+			file := &models.MediaFile{
+				ID:             42,
+				ContentID:      "series-1",
+				EpisodeID:      "episode-1",
+				FilePath:       "/media/Show/Season 01/Show - S01E01.mkv",
+				Duration:       1440,
+				MarkerSegments: tc.segments,
+			}
+			handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0), testPlaybackFileResolver{file: file})
+			handler.StoreProvider = testUserStoreProvider{store: store}
 
-	pref, err := store.GetSeriesPlaybackPreference(context.Background(), "profile-1", "series-1")
-	if err != nil {
-		t.Fatalf("GetSeriesPlaybackPreference: %v", err)
-	}
-	if pref != nil {
-		t.Fatalf("expected no persisted preference on failure, got %+v", pref)
+			session := &playback.Session{
+				ID:          "session-1",
+				UserID:      1,
+				ProfileID:   "profile-1",
+				MediaFileID: 42,
+				Position:    tc.position,
+			}
+			if tc.playingFileID != 0 {
+				session.RequestedMediaFileID, session.MediaFileID = 42, max(tc.playingFileID, 0)
+			}
+			result := handler.persistStopAndHistory(context.Background(), session)
+
+			progress, err := store.GetProgress(context.Background(), "profile-1", "episode-1")
+			if err != nil {
+				t.Fatalf("get progress: %v", err)
+			}
+			if progress == nil || progress.Completed != tc.wantCompleted || result.Completed != tc.wantCompleted {
+				t.Fatalf("progress = %+v, stop completed = %v, want completed %v", progress, result.Completed, tc.wantCompleted)
+			}
+			history, err := store.ListHistory(context.Background(), "profile-1", 10, 0)
+			if err != nil {
+				t.Fatalf("list history: %v", err)
+			}
+			if len(history) != 1 || history[0].Completed != tc.wantCompleted {
+				t.Fatalf("history = %+v, want one entry completed %v", history, tc.wantCompleted)
+			}
+		})
 	}
 }
 
@@ -996,6 +682,8 @@ func TestHandleStartPlaybackV3_AudioLanguageResolvesCanonically(t *testing.T) {
 		}
 	}
 
+	// The item's original language from its metadata; empty means unknown.
+	itemOriginalLanguage := ""
 	startPlayback := func(
 		t *testing.T,
 		store userstore.UserStore,
@@ -1009,6 +697,7 @@ func TestHandleStartPlaybackV3_AudioLanguageResolvesCanonically(t *testing.T) {
 		handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
 		handler.StoreProvider = testUserStoreProvider{store: store}
 		handler.ItemAccess = allowAllPlaybackItemAccess{}
+		handler.OriginalLangLookup = staticOriginalLanguage(itemOriginalLanguage)
 		if file.EpisodeID != "" {
 			handler.EpisodeLookup = testEpisodeLookup{episode: &models.Episode{ContentID: file.EpisodeID, SeriesID: "series-1"}}
 		}
@@ -1044,29 +733,6 @@ func TestHandleStartPlaybackV3_AudioLanguageResolvesCanonically(t *testing.T) {
 		}
 		return session.AudioTrackIndex
 	}
-
-	t.Run("canonical value wins over legacy column", func(t *testing.T) {
-		store := newPlaybackTestStore(t)
-		setLegacyLanguage(t, store, "eng")
-		setCanonicalLanguage(t, store, userstore.SettingIdentity{
-			Scope: settingscontract.ScopeProfile,
-		}, "ja")
-
-		if index := startPlayback(t, store, newFile(t), "", nil); index != 1 {
-			t.Fatalf("AudioTrackIndex = %d, want 1 (canonical \"ja\" track)", index)
-		}
-	})
-
-	t.Run("legacy column alone no longer selects a track", func(t *testing.T) {
-		store := newPlaybackTestStore(t)
-		setLegacyLanguage(t, store, "jpn")
-
-		// No canonical value stored: the contract default is "no preference",
-		// so selection falls to the file's default track, not the column's.
-		if index := startPlayback(t, store, newFile(t), "", nil); index != 0 {
-			t.Fatalf("AudioTrackIndex = %d, want 0 (file default track)", index)
-		}
-	})
 
 	t.Run("device value applies only to the identified device", func(t *testing.T) {
 		store := newPlaybackTestStore(t)
@@ -1117,19 +783,25 @@ func TestHandleStartPlaybackV3_AudioLanguageResolvesCanonically(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit track selection outranks saved settings", func(t *testing.T) {
+	t.Run("unset plays the original language over the default-flagged track", func(t *testing.T) {
+		itemOriginalLanguage = "fr"
+		t.Cleanup(func() { itemOriginalLanguage = "" })
 		store := newPlaybackTestStore(t)
-		setCanonicalLanguage(t, store, userstore.SettingIdentity{
-			Scope:    settingscontract.ScopeProfileDevice,
-			DeviceID: "apple-tv",
-		}, "ja")
-		file := newFile(t)
-		if index := startPlayback(t, store, file, "apple-tv", func(request *playback.StartRequestV3) {
-			explicit := 0
-			request.AudioTrackIndex = &explicit
-			request.AudioTrackID = playback.TrackIDV3(file.ID, "audio", explicit)
-		}); index != 0 {
-			t.Fatalf("AudioTrackIndex = %d, want 0 (explicit \"en\" track)", index)
+		// The legacy column is a migration source only; it must not count as a
+		// preference.
+		setLegacyLanguage(t, store, "eng")
+
+		if index := startPlayback(t, store, newFile(t), "", nil); index != 3 {
+			t.Fatalf("AudioTrackIndex = %d, want 3 (original \"fr\" track)", index)
+		}
+		if err := store.DeleteAudioPreference(context.Background(), "profile-1", "movie-1"); err != nil {
+			t.Fatalf("DeleteAudioPreference: %v", err)
+		}
+		// A specific language that matches no track keeps the file's default,
+		// not the original language.
+		setCanonicalLanguage(t, store, userstore.SettingIdentity{Scope: settingscontract.ScopeProfile}, "de")
+		if index := startPlayback(t, store, newFile(t), "", nil); index != 0 {
+			t.Fatalf("AudioTrackIndex = %d, want 0 (default track for an unmatched \"de\")", index)
 		}
 	})
 }
@@ -1207,31 +879,50 @@ func TestHandleStartPlaybackV3_ResumePolicyAppliesOnlyToAnOmittedStartPosition(t
 }
 
 // A missing backing file is not something a client can be handed a plan for,
-// and it must not leave a session behind that nothing will ever stop.
-func TestHandleStartPlaybackV3_MarksMissingFileAndSkipsSessionCreation(t *testing.T) {
-	sessionMgr := playback.NewSessionManager(0, 0)
-	marker := &recordingMissingMarker{}
-	file := v3HandlerFixtureFile(t)
-	file.FilePath = filepath.Join(t.TempDir(), "missing.mkv")
-
-	handler := NewPlaybackHandler(sessionMgr, testPlaybackFileResolver{file: file})
-	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-	handler.MissingMarker = marker
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/playback/start",
-		strings.NewReader(marshalV3StartRequest(t, v3HandlerStartRequest()))).WithContext(newAuthorizedPlaybackContext())
-	rr := httptest.NewRecorder()
-	handler.HandleStartPlayback(rr, req)
-
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+// and it must not leave a session behind that nothing will ever stop. The file
+// is marked missing only when its library root shows it was deleted: under a
+// root that is gone or empty, as a lost mount leaves it, the title stays listed.
+func TestStartPlaybackV2MarksMissingFileAndSkipsSessionCreation(t *testing.T) {
+	healthyRoot, emptyRoot := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(healthyRoot, "Other Movie"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if got := len(sessionMgr.AllSessions()); got != 0 {
-		t.Fatalf("session count = %d, want 0", got)
-	}
-	if len(marker.ids) != 1 || marker.ids[0] != 42 {
-		t.Fatalf("marked ids = %v, want [42]", marker.ids)
+	for _, tc := range []struct {
+		name       string
+		root       string
+		wantMarked []int
+	}{
+		{"root still has other entries", healthyRoot, []int{42}},
+		{"root is empty", emptyRoot, nil},
+		{"root is gone", filepath.Join(emptyRoot, "unmounted"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionMgr := playback.NewSessionManager(0, 0)
+			// Another library root being offline says nothing about this file.
+			marker := &recordingMissingMarker{roots: []string{"/nonexistent/other-root", tc.root}}
+			file := v3HandlerFixtureFile(t)
+			file.FilePath = filepath.Join(tc.root, "Movie", "missing.mkv")
+
+			handler := newKeyedPlaybackHandler(sessionMgr, testPlaybackFileResolver{file: file})
+			handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
+			handler.ItemAccess = allowAllPlaybackItemAccess{}
+			handler.MissingMarker = marker
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v2/playback/start",
+				strings.NewReader(marshalV3StartRequest(t, v3HandlerStartRequest()))).WithContext(newAuthorizedPlaybackContext())
+			rr := httptest.NewRecorder()
+			serveStartPlaybackV2(t, handler, rr, req)
+
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+			}
+			if got := len(sessionMgr.AllSessions()); got != 0 {
+				t.Fatalf("session count = %d, want 0", got)
+			}
+			if !slices.Equal(marker.ids, tc.wantMarked) {
+				t.Fatalf("marked ids = %v, want %v", marker.ids, tc.wantMarked)
+			}
+		})
 	}
 }
 
@@ -1677,302 +1368,9 @@ func TestTranscodeResolutionHeight(t *testing.T) {
 	}
 }
 
-func TestResolutionRank(t *testing.T) {
-	tests := []struct {
-		resolution string
-		want       int
-	}{
-		{resolution: transcodeResolution2160p, want: 4},
-		{resolution: transcodeResolution1080p, want: 3},
-		{resolution: transcodeResolution720p, want: 2},
-		{resolution: transcodeResolution480p, want: 1},
-		{resolution: transcodeResolution420p, want: 0},
-		{resolution: transcodeResolution328p, want: 0},
-		{resolution: "unrecognized-tier", want: 0},
-	}
+// staticOriginalLanguage answers every item's original language with itself.
+type staticOriginalLanguage string
 
-	for _, tt := range tests {
-		t.Run(tt.resolution, func(t *testing.T) {
-			if got := resolutionRank(tt.resolution); got != tt.want {
-				t.Fatalf("resolutionRank(%q) = %d, want %d", tt.resolution, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestAlignedSeekSeconds(t *testing.T) {
-	tests := []struct {
-		name        string
-		seek        float64
-		segDur      int
-		targetVideo string
-		want        float64
-	}{
-		// Encoded transcodes snap down to the declared segment boundary so the
-		// synthetic manifest's timeline matches the produced content exactly.
-		{"encoded mid-segment seek snaps down", 1158.673, 2, "h264", 1158},
-		{"encoded boundary seek unchanged", 1158, 2, "h264", 1158},
-		{"encoded zero seek unchanged", 0, 2, "h264", 0},
-		{"segment duration defaults to 2", 1158.673, 0, "h264", 1158},
-		// Copy-mode serves ffmpeg's real manifest; raw seek stands.
-		{"copy keeps raw seek", 1158.673, 2, "copy", 1158.673},
-		{"copy case-insensitive", 1158.673, 2, "COPY", 1158.673},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := alignedSeekSeconds(tt.seek, tt.segDur, tt.targetVideo); got != tt.want {
-				t.Fatalf("alignedSeekSeconds(%v, %d, %q) = %v, want %v",
-					tt.seek, tt.segDur, tt.targetVideo, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestClampEncodedTargetResolution(t *testing.T) {
-	tests := []struct {
-		name      string
-		requested string
-		source    string
-		want      string
-	}{
-		{"clamps 2160p to 1080p", "2160p", "1080p", "1080p"},
-		{"keeps lower target", "720p", "1080p", "720p"},
-		{"keeps equal target", "1080p", "1080p", "1080p"},
-		{"keeps empty target", "", "1080p", ""},
-		{"keeps unknown target", "source", "1080p", "source"},
-		{"keeps target for unknown source", "2160p", "native", "2160p"},
-		{"supports low tiers", "480p", "420p", "420p"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := clampEncodedTargetResolution(tt.requested, tt.source); got != tt.want {
-				t.Fatalf("clampEncodedTargetResolution(%q, %q) = %q, want %q", tt.requested, tt.source, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestFindAlternateFilesMultipleCandidates(t *testing.T) {
-	source := &models.MediaFile{
-		ID:         1,
-		ContentID:  "movie-123",
-		Resolution: "2160p",
-		HDR:        true,
-	}
-	handler := &PlaybackHandler{
-		FileVersionFetcher: testPlaybackFileVersionFetcher{
-			byContent: map[string][]*models.MediaFile{
-				"movie-123": {
-					source,
-					{
-						ID:         2,
-						ContentID:  "movie-123",
-						Resolution: "1080p",
-						HDR:        true,
-						Bitrate:    8_000_000,
-					},
-					{
-						ID:         3,
-						ContentID:  "movie-123",
-						Resolution: "1080p",
-						HDR:        false,
-						Bitrate:    6_000_000,
-					},
-					{
-						ID:         4,
-						ContentID:  "movie-123",
-						Resolution: "720p",
-						HDR:        false,
-						Bitrate:    3_000_000,
-					},
-				},
-			},
-		},
-	}
-
-	alternates, err := handler.findAlternateFilesOrdered(context.Background(), source, catalog.AccessFilter{}, alternateOrdering{})
-	if err != nil {
-		t.Fatalf("findAlternateFiles: %v", err)
-	}
-	if len(alternates) != 3 {
-		t.Fatalf("expected 3 alternates, got %d", len(alternates))
-	}
-	// SDR before HDR, then highest resolution, then highest bitrate.
-	// Expected order: 3 (1080p SDR), 4 (720p SDR - wait: 2 is 1080p HDR, SDR preferred so 3, 4, 2)
-	if alternates[0].ID != 3 {
-		t.Errorf("alternates[0].ID = %d, want 3 (1080p SDR)", alternates[0].ID)
-	}
-}
-
-// alternateOrderingTestHandler builds one source and four siblings: a 4K HDR
-// version, a 1080p HDR version, a 1080p SDR version, and a 720p SDR version.
-func alternateOrderingTestHandler() (*PlaybackHandler, *models.MediaFile) {
-	source := &models.MediaFile{ID: 1, ContentID: "movie-order", Resolution: "2160p", HDR: true}
-	handler := &PlaybackHandler{
-		FileVersionFetcher: testPlaybackFileVersionFetcher{
-			byContent: map[string][]*models.MediaFile{
-				"movie-order": {
-					source,
-					{ID: 2, ContentID: "movie-order", Resolution: "2160p", HDR: true, Bitrate: 40_000_000},
-					{ID: 3, ContentID: "movie-order", Resolution: "1080p", HDR: true, Bitrate: 10_000_000},
-					{ID: 4, ContentID: "movie-order", Resolution: "1080p", HDR: false, Bitrate: 8_000_000},
-					{ID: 5, ContentID: "movie-order", Resolution: "720p", HDR: false, Bitrate: 3_000_000},
-				},
-			},
-		},
-	}
-	return handler, source
-}
-
-func alternateFileIDs(files []*models.MediaFile) []int {
-	ids := make([]int, len(files))
-	for i, f := range files {
-		ids[i] = f.ID
-	}
-	return ids
-}
-
-func TestAlternateOrderingForClient(t *testing.T) {
-	cases := []struct {
-		name    string
-		maxRes  string
-		hdr     bool
-		want4K  bool
-		wantHDR bool
-	}{
-		{name: "absent capability is conservative", maxRes: "", want4K: false, wantHDR: false},
-		{name: "1080p ceiling stays conservative", maxRes: "1080p", want4K: false, wantHDR: false},
-		{name: "2160p ceiling prefers 4K", maxRes: "2160p", want4K: true, wantHDR: false},
-		{name: "4k alias normalizes to 2160p", maxRes: "4k", want4K: true, wantHDR: false},
-		{name: "uhd alias normalizes to 2160p", maxRes: "uhd", want4K: true, wantHDR: false},
-		{name: "2160p plus HDR prefers both", maxRes: "2160p", hdr: true, want4K: true, wantHDR: true},
-		{name: "1080p plus HDR keeps resolution conservative", maxRes: "1080p", hdr: true, want4K: false, wantHDR: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := alternateOrderingForClient(playback.ClientCodecCapabilitiesV3{MaxResolution: tc.maxRes, HDR: tc.hdr})
-			if got.Prefer4K != tc.want4K || got.PreferHDR != tc.wantHDR {
-				t.Fatalf("alternateOrderingForClient(%q, hdr=%v) = %+v, want Prefer4K=%v PreferHDR=%v", tc.maxRes, tc.hdr, got, tc.want4K, tc.wantHDR)
-			}
-		})
-	}
-}
-
-func TestFindAlternateFilesOrders4KFirstFor4KClient(t *testing.T) {
-	handler, source := alternateOrderingTestHandler()
-	order := alternateOrderingForClient(playback.ClientCodecCapabilitiesV3{MaxResolution: "2160p"})
-	alternates, err := handler.findAlternateFilesOrdered(context.Background(), source, catalog.AccessFilter{}, order)
-	if err != nil {
-		t.Fatalf("findAlternateFiles: %v", err)
-	}
-	// 4K first, then non-4K with the existing SDR-before-HDR tiebreak.
-	if got := alternateFileIDs(alternates); !slices.Equal(got, []int{2, 4, 5, 3}) {
-		t.Fatalf("4K-capable order = %v, want [2 4 5 3]", got)
-	}
-}
-
-func TestFindAlternateFilesKeepsNon4KFirstFor1080pClient(t *testing.T) {
-	handler, source := alternateOrderingTestHandler()
-	order := alternateOrderingForClient(playback.ClientCodecCapabilitiesV3{MaxResolution: "1080p"})
-	alternates, err := handler.findAlternateFilesOrdered(context.Background(), source, catalog.AccessFilter{}, order)
-	if err != nil {
-		t.Fatalf("findAlternateFiles: %v", err)
-	}
-	// A device capped at 1080p keeps today's non-4K-first order: SDR 1080p,
-	// SDR 720p, HDR 1080p, then the 4K sibling.
-	if got := alternateFileIDs(alternates); !slices.Equal(got, []int{4, 5, 3, 2}) {
-		t.Fatalf("1080p-capable order = %v, want [4 5 3 2]", got)
-	}
-}
-
-func TestFindAlternateFilesOrdersHDRFirstForHDRClient(t *testing.T) {
-	handler, source := alternateOrderingTestHandler()
-	order := alternateOrderingForClient(playback.ClientCodecCapabilitiesV3{MaxResolution: "2160p", HDR: true})
-	alternates, err := handler.findAlternateFilesOrdered(context.Background(), source, catalog.AccessFilter{}, order)
-	if err != nil {
-		t.Fatalf("findAlternateFiles: %v", err)
-	}
-	// HDR is a secondary key within the 4K tier: 4K HDR first, then non-4K
-	// HDR before non-4K SDR, then resolution/bitrate.
-	if got := alternateFileIDs(alternates); !slices.Equal(got, []int{2, 3, 4, 5}) {
-		t.Fatalf("HDR-capable order = %v, want [2 3 4 5]", got)
-	}
-}
-
-func TestFindAlternateFilesDefaultOrderPreservesLegacy(t *testing.T) {
-	handler, source := alternateOrderingTestHandler()
-	// The zero ordering is what a device with no declared capability produces,
-	// and what the singular findAlternateFile path uses.
-	alternates, err := handler.findAlternateFilesOrdered(context.Background(), source, catalog.AccessFilter{}, alternateOrdering{})
-	if err != nil {
-		t.Fatalf("findAlternateFiles: %v", err)
-	}
-	if got := alternateFileIDs(alternates); !slices.Equal(got, []int{4, 5, 3, 2}) {
-		t.Fatalf("default order = %v, want the legacy non-4K/SDR-first [4 5 3 2]", got)
-	}
-
-	absent := alternateOrderingForClient(playback.ClientCodecCapabilitiesV3{})
-	if absent != (alternateOrdering{}) {
-		t.Fatalf("absent capability = %+v, want the conservative zero ordering", absent)
-	}
-}
-
-// countingFileVersionFetcher counts how many times the alternate list is
-// fetched, so a test can prove one start lists once.
-type countingFileVersionFetcher struct {
-	byContent map[string][]*models.MediaFile
-	calls     int
-}
-
-func (f *countingFileVersionFetcher) GetByContentID(_ context.Context, id string) ([]*models.MediaFile, error) {
-	f.calls++
-	return f.byContent[id], nil
-}
-
-func (f *countingFileVersionFetcher) GetByEpisodeID(_ context.Context, id string) ([]*models.MediaFile, error) {
-	f.calls++
-	return nil, nil
-}
-
-// TestVirtualTransportAlternatesListsOnceAndBoundsTransient proves the
-// transport-failure fallback fetches the alternate list exactly once per start
-// and, when the failure is a transient provider error (upstream 5xx), tries only
-// the bounded cap instead of churning every alternate through the failing
-// upstream. A non-transient failure keeps the full list.
-func TestVirtualTransportAlternatesListsOnceAndBoundsTransient(t *testing.T) {
-	source := &models.MediaFile{ID: 1, ContentID: "movie-bound", Resolution: "2160p"}
-	fetcher := &countingFileVersionFetcher{byContent: map[string][]*models.MediaFile{
-		"movie-bound": {
-			source,
-			{ID: 2, ContentID: "movie-bound", Resolution: "2160p", Bitrate: 40_000_000},
-			{ID: 3, ContentID: "movie-bound", Resolution: "1080p", Bitrate: 10_000_000},
-			{ID: 4, ContentID: "movie-bound", Resolution: "1080p", Bitrate: 8_000_000},
-			{ID: 5, ContentID: "movie-bound", Resolution: "720p", Bitrate: 3_000_000},
-		},
-	}}
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
-	handler.FileVersionFetcher = fetcher
-
-	transient, err := handler.virtualTransportAlternatesV3(context.Background(), source, catalog.AccessFilter{}, alternateOrdering{}, true)
-	if err != nil {
-		t.Fatalf("transient alternates: %v", err)
-	}
-	if fetcher.calls != 1 {
-		t.Fatalf("list fetches = %d, want exactly 1", fetcher.calls)
-	}
-	if len(transient) != maxVirtualTransientTransportAlternates {
-		t.Fatalf("transient alternates = %d, want the cap %d", len(transient), maxVirtualTransientTransportAlternates)
-	}
-
-	fetcher.calls = 0
-	all, err := handler.virtualTransportAlternatesV3(context.Background(), source, catalog.AccessFilter{}, alternateOrdering{}, false)
-	if err != nil {
-		t.Fatalf("generic alternates: %v", err)
-	}
-	if fetcher.calls != 1 {
-		t.Fatalf("list fetches = %d, want exactly 1", fetcher.calls)
-	}
-	if len(all) != 4 {
-		t.Fatalf("generic alternates = %d, want all 4 siblings", len(all))
-	}
+func (s staticOriginalLanguage) GetOriginalLanguage(context.Context, string) (string, error) {
+	return string(s), nil
 }

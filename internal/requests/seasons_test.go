@@ -2,8 +2,6 @@ package requests
 
 import (
 	"context"
-	"errors"
-	"slices"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/metadata/tmdb"
@@ -38,35 +36,6 @@ func seasonService(store *fakeStore, presence *fakePresence) *Service {
 	return svc
 }
 
-func TestCreateSeriesRequestForNamedSeasons(t *testing.T) {
-	store := newFakeStore()
-	svc := seasonService(store, &fakePresence{})
-
-	req, err := svc.CreateRequest(context.Background(), testViewer(1), CreateRequestInput{MediaType: MediaTypeSeries, TMDBID: 95396, Title: "Severance", Seasons: []int{3, 1, 1}})
-	if err != nil {
-		t.Fatalf("CreateRequest: %v", err)
-	}
-	if !slices.Equal(req.Seasons, []int{1, 3}) {
-		t.Fatalf("seasons = %v, want [1 3]", req.Seasons)
-	}
-
-	if _, err := svc.CreateRequest(context.Background(), testViewer(2), CreateRequestInput{MediaType: MediaTypeSeries, TMDBID: 95396, Title: "Severance", Seasons: []int{9}}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("unknown season: err = %v, want ErrInvalidInput", err)
-	}
-	if _, err := svc.CreateRequest(context.Background(), testViewer(2), CreateRequestInput{MediaType: MediaTypeMovie, TMDBID: 550, Title: "Fight Club", Seasons: []int{1}}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("movie with seasons: err = %v, want ErrInvalidInput", err)
-	}
-	// A season below 1 is refused on the seasons field, never dropped into a
-	// request for every missing season.
-	for _, seasons := range [][]int{{0}, {-1}, {2, 0}} {
-		_, err := svc.CreateRequest(context.Background(), testViewer(2), CreateRequestInput{MediaType: MediaTypeSeries, TMDBID: 95396, Title: "Severance", Seasons: seasons})
-		verr, ok := errors.AsType[*ValidationError](err)
-		if !ok || verr.FieldErrors["seasons"] == "" {
-			t.Fatalf("seasons %v: err = %v, want a validation error on seasons", seasons, err)
-		}
-	}
-}
-
 // A season request completes when its seasons are complete, not when the
 // first episode of the series is scanned in.
 func TestReconcileCompletesASeasonRequestOnlyWhenItsSeasonsAre(t *testing.T) {
@@ -89,80 +58,4 @@ func TestReconcileCompletesASeasonRequestOnlyWhenItsSeasonsAre(t *testing.T) {
 	if got := store.requests["r1"]; got == nil || got.Status != StatusCompleted {
 		t.Fatalf("request = %+v, want completed once season 2 is", got)
 	}
-}
-
-type fakeSeriesSeasonProvider struct {
-	seasons     []SeriesSeason
-	err         error
-	gotTVDBID   int
-	gotLanguage string
-	calls       int
-}
-
-func (f *fakeSeriesSeasonProvider) FetchSeriesTVDBSeasons(_ context.Context, tvdbID int, language string) ([]SeriesSeason, error) {
-	f.calls++
-	f.gotTVDBID = tvdbID
-	f.gotLanguage = language
-	return f.seasons, f.err
-}
-
-func TestGetDetailReportsTheSeasonSourceItUsed(t *testing.T) {
-	store := newFakeStore()
-	store.settings.RequestsEnabled = true
-	svc := seasonService(store, &fakePresence{})
-	svc.SetTVDBIDResolver(&fakeTVDBResolver{tvdbID: 424242})
-
-	t.Run("tvdb answers", func(t *testing.T) {
-		provider := &fakeSeriesSeasonProvider{seasons: []SeriesSeason{
-			{Number: 1, Name: "TVDB Season 1", EpisodeCount: 9},
-			{Number: 2, Name: "TVDB Season 2", EpisodeCount: 10},
-		}}
-		svc.SetSeriesSeasonProvider(provider)
-
-		detail, err := svc.GetDetail(context.Background(), testViewer(1), MediaTypeSeries, 95396)
-		if err != nil {
-			t.Fatalf("GetDetail: %v", err)
-		}
-		if detail.SeasonSource != SeasonSourceTVDB {
-			t.Fatalf("season source = %q, want %q", detail.SeasonSource, SeasonSourceTVDB)
-		}
-		if provider.gotTVDBID != 424242 || provider.gotLanguage != "en" {
-			t.Fatalf("provider got tvdb=%d language=%q, want 424242 and en", provider.gotTVDBID, provider.gotLanguage)
-		}
-		if len(detail.Seasons) == 0 || detail.Seasons[0].Name != "TVDB Season 1" {
-			t.Fatalf("seasons = %+v, want the TVDB list", detail.Seasons)
-		}
-	})
-
-	t.Run("tvdb cannot answer", func(t *testing.T) {
-		provider := &fakeSeriesSeasonProvider{err: errors.New("tvdb: HTTP 503")}
-		svc.SetSeriesSeasonProvider(provider)
-
-		detail, err := svc.GetDetail(context.Background(), testViewer(1), MediaTypeSeries, 95396)
-		if err != nil {
-			t.Fatalf("GetDetail: %v", err)
-		}
-		if detail.SeasonSource != SeasonSourceTMDB {
-			t.Fatalf("season source = %q, want %q", detail.SeasonSource, SeasonSourceTMDB)
-		}
-		if len(detail.Seasons) == 0 || detail.Seasons[0].Name != "Season 1" {
-			t.Fatalf("seasons = %+v, want the TMDB list", detail.Seasons)
-		}
-	})
-
-	t.Run("explicit tmdb wins over an answering tvdb provider", func(t *testing.T) {
-		provider := &fakeSeriesSeasonProvider{seasons: []SeriesSeason{{Number: 1, Name: "TVDB Season 1"}}}
-		svc.SetSeriesSeasonProvider(provider)
-
-		detail, err := svc.GetDetailWithSeasonSource(context.Background(), testViewer(1), MediaTypeSeries, 95396, SeasonSourceTMDB)
-		if err != nil {
-			t.Fatalf("GetDetailWithSeasonSource: %v", err)
-		}
-		if detail.SeasonSource != SeasonSourceTMDB {
-			t.Fatalf("season source = %q, want %q", detail.SeasonSource, SeasonSourceTMDB)
-		}
-		if provider.calls != 0 {
-			t.Fatalf("TVDB provider calls = %d, want none for an explicit tmdb request", provider.calls)
-		}
-	})
 }

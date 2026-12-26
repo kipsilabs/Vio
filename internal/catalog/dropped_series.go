@@ -184,11 +184,6 @@ func (r *DroppedSeriesRepo) PurgeProfile(ctx context.Context, userID int, profil
 	return nil
 }
 
-// ActiveSeriesIDs returns the series whose drop is active for a profile.
-func (r *DroppedSeriesRepo) ActiveSeriesIDs(ctx context.Context, userID int, profileID string) ([]string, error) {
-	return activeDroppedSeriesIDs(ctx, r.pool, userID, profileID)
-}
-
 // droppedSeriesMemoKey keys the context value WithDroppedSeriesMemo installs.
 type droppedSeriesMemoKey struct{}
 

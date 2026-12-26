@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
-	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
 	redisv9 "github.com/redis/go-redis/v9"
 )
 
@@ -84,100 +84,11 @@ const (
 // version of an item visible no matter which library it was opened from.
 const CatalogScopeVersionsToLibrarySettingKey = "catalog.scope_versions_to_library"
 
-// VirtualLibraryPlaybackProbeCacheMinutesSettingKey sizes the playback-time
-// virtual-source ffprobe evidence cache: how long a completed remote probe's
-// verdict stays reusable before the next playback or pre-play probe pays a
-// fresh enumeration. It is not the provider listing cache
-// (virtual_library.cache_ttl_minutes). Restart-required: the cache is built
-// once per server boot.
-const (
-	VirtualLibraryPlaybackProbeCacheMinutesSettingKey = "virtual_library.playback_probe_cache_minutes"
-	// DefaultVirtualLibraryPlaybackProbeCacheMinutes matches the previous
-	// hardwired scanner.NewVirtualProbeCache TTL, so unaffected deployments
-	// keep probing behavior identical after upgrade.
-	DefaultVirtualLibraryPlaybackProbeCacheMinutes = 10
-	MinVirtualLibraryPlaybackProbeCacheMinutes     = 1
-	MaxVirtualLibraryPlaybackProbeCacheMinutes     = 10080
-)
-
-// VirtualLibraryCatalogDiscoveryBudgetMsSettingKey bounds how long the detached
-// pre-play virtual version discovery started by a catalog leaf detail read (v2
-// item detail; the browse path Android opens first) may run before it is
-// stopped. The read itself never waits: it answers from whatever is already
-// persisted and the detached run publishes versions_updated when its listing
-// lands. The pre-play probe chain carries its own separate budget and never
-// inherits this number.
-const (
-	VirtualLibraryCatalogDiscoveryBudgetMsSettingKey = "virtual_library.catalog_discovery_budget_ms"
-	// 20 s admits the observed 17–25 s provider-listing low band that the old
-	// one-second default (and ten-second ceiling) cut off, while keeping one
-	// detached listing bounded. A deployment that saved the Streaming settings
-	// form under the old ceiling keeps a stored 10 s, and stored values win, so
-	// migration 20261108201341 raises the old band to this maximum.
-	DefaultVirtualLibraryCatalogDiscoveryBudgetMs = 20000
-	MinVirtualLibraryCatalogDiscoveryBudgetMs     = 500
-	MaxVirtualLibraryCatalogDiscoveryBudgetMs     = 20000
-)
-
-// VirtualIdentityRepairModeSettingKey selects how durable provider identity is
-// repaired on legacy virtual rows: rows persisted before the provider identity
-// columns existed carry no video hash or GUID, so they cannot re-match a
-// release after a provider renumbering.
-//
-//	off       (default) repair nothing automatically.
-//	on_demand           repair one movie or episode when its detail page opens,
-//	                    through the bounded trigger in internal/api/handlers.
-//	bulk                run the one-shot resumable sweep as one admin job.
-//
-// Bulk is never the default: it re-lists the provider per candidate group over
-// the whole legacy set, which is enough provider and indexer traffic to get an
-// operator rate-limited or banned. Restart-required: the mode is read once at
-// boot by the trigger wiring and the bulk enqueue.
-const (
-	VirtualIdentityRepairModeSettingKey = "virtual_library.identity_repair_mode"
-	VirtualIdentityRepairOff            = "off"
-	VirtualIdentityRepairOnDemand       = "on_demand"
-	VirtualIdentityRepairBulk           = "bulk"
-)
-
-// VirtualIdentityRepairMode reads a stored
-// VirtualIdentityRepairModeSettingKey value defensively: an empty, unknown or
-// differently cased value means off, so a malformed setting can never opt a
-// deployment into provider traffic it did not ask for.
-func VirtualIdentityRepairMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case VirtualIdentityRepairOnDemand:
-		return VirtualIdentityRepairOnDemand
-	case VirtualIdentityRepairBulk:
-		return VirtualIdentityRepairBulk
-	default:
-		return VirtualIdentityRepairOff
-	}
-}
-
-// VirtualLibraryPlaybackProbeCacheMinutes reads a stored
-// VirtualLibraryPlaybackProbeCacheMinutesSettingKey value. An unset or invalid
-// value is the default; any other integer is brought within bounds.
-func VirtualLibraryPlaybackProbeCacheMinutes(raw string) int {
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil {
-		return DefaultVirtualLibraryPlaybackProbeCacheMinutes
-	}
-	return min(max(value, MinVirtualLibraryPlaybackProbeCacheMinutes), MaxVirtualLibraryPlaybackProbeCacheMinutes)
-}
-
-// VirtualLibraryCatalogDiscoveryBudgetMs reads a stored
-// VirtualLibraryCatalogDiscoveryBudgetMsSettingKey value as whole
-// milliseconds. Writer validation rejects out-of-range values; the reader
-// still defaults and clamps defensively so an unvalidated stored value
-// cannot stretch the wait.
-func VirtualLibraryCatalogDiscoveryBudgetMs(raw string) int {
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil {
-		return DefaultVirtualLibraryCatalogDiscoveryBudgetMs
-	}
-	return min(max(value, MinVirtualLibraryCatalogDiscoveryBudgetMs), MaxVirtualLibraryCatalogDiscoveryBudgetMs)
-}
+// CatalogShowUnavailableEpisodesSettingKey turns the missing and upcoming
+// episodes and seasons on title pages on or off server-wide. On, the default,
+// the unavailable-episodes capability reports them available; off, it reports
+// them disabled and their lists answer nothing.
+const CatalogShowUnavailableEpisodesSettingKey = "catalog.show_unavailable_episodes"
 
 // AccessUnratedContentSettingKey decides what a profile with a content-rating
 // ceiling sees for a title with no rating: an empty rating, or an explicit
@@ -193,13 +104,11 @@ const (
 	AccessUnratedContentAllow = "allow"
 )
 
-// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS as one complete
-// VOD playlist planned from the source's keyframes, instead of FFmpeg's
-// growing one (#1466). A complete playlist makes seeking native: the client
-// asks for the target segment, and a session that has not produced it yet
-// restarts its copy process at that segment's planned boundary without
-// rebuilding the transport. It is on by default; disabling it falls back to
-// FFmpeg's growing playlist and server-side seek reanchors.
+// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS packaged as fMP4 as
+// one complete playlist planned from the source's keyframes, instead of
+// FFmpeg's growing one (#1466). It is off by default until it has been tried
+// across players. A native MPEG-TS copy, which only Roku players ask for, is
+// always planned (PlaybackConfig.KeyframePlaylistFor).
 const PlaybackKeyframePlaylistSettingKey = "playback.copy_keyframe_playlist"
 
 // The connection speed test's schedule, delivered to clients with the probe
@@ -258,13 +167,42 @@ const (
 	Allow4KTranscodeSettingKey                    = "allow_4k_transcode"
 	PlaybackAllowHEVCEncodingSettingKey           = "playback.allow_hevc_encoding"
 	PlaybackPreferLowerVersionTranscodeSettingKey = "playback.prefer_lower_version_transcode"
+	PlaybackTranscodePresetSettingKey             = "playback.transcode_preset"
+	DefaultPlaybackTranscodePreset                = playback.TranscodePresetBalanced
 	DownloadLocalTranscodeFallbackSettingKey      = "download.local_transcode_fallback"
 )
+
+// PlaybackTranscodePreset returns the normalized playback.transcode_preset
+// value, defaulting empty or unrecognized stored strings to
+// DefaultPlaybackTranscodePreset.
+func PlaybackTranscodePreset(raw string) string {
+	return playback.NormalizeTranscodePreset(raw)
+}
+
+// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
+// address-only stream grant: a static video or subtitle stream without a credential
+// is served as the owner of a live PlaybackInfo negotiation made from the same
+// client address. Anyone sharing that address (household or carrier NAT, a VPN
+// exit, a proxy that collapses clients to one address) who knows the item and
+// source IDs can then stream the file or read its subtitles. The Jellyfin API reads it live on each
+// request that reaches that grant.
+const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
+
+// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
+// grant's value while the setting is unset. Every default of that setting
+// derives from this constant.
+const DefaultJellyfinCompatAddressStreamGrantEnabled = false
 
 // ArtworkStorageReconcileCheckpointKey is machine-managed task state. It is
 // stored alongside server settings for durability but must not be exposed or
 // edited through the administrator settings API.
 const ArtworkStorageReconcileCheckpointKey = "s3.public_storage_reconcile_checkpoint"
+
+// StreamSigningKeysSettingKey holds the core's Ed25519 stream token keys,
+// private halves included (internal/auth). It is machine-managed and
+// encrypted, and no configuration reader loads it: only the API servers'
+// token service reads it, by name.
+const StreamSigningKeysSettingKey = "auth.stream_signing_keys"
 
 // StorageTransitionTargetKey holds the machine-managed staged transition and
 // its post-restart recovery status.
@@ -302,6 +240,15 @@ const MetadataPersonRefreshPerMinuteSettingKey = "metadata.person_refresh_per_mi
 const (
 	MetadataFallbackLanguageSettingKey = "metadata.fallback_language"
 	MetadataFallbackOriginal           = "original"
+)
+
+// MetadataSavedLanguagesSettingKey is the languages a refresh saves the
+// providers' titles and descriptions in, beyond those of the item's libraries,
+// for profiles that read another language: empty for none, MetadataSavedLanguagesAll,
+// or language tags separated by commas.
+const (
+	MetadataSavedLanguagesSettingKey = "metadata.saved_languages"
+	MetadataSavedLanguagesAll        = "all"
 )
 
 // PreviewImageWidthSettingKey is the width of the preview images the server
@@ -448,6 +395,10 @@ const (
 	// local password; turning it off requires at least one of them. The
 	// "silo auth local-login enable" command turns it back on.
 	AuthLocalPasswordLoginSettingKey = "auth.local_password_login"
+	// AuthAppKeySignInSettingKey turns app key sign-in on or off server-wide
+	// (docs/architecture/app-keys.md). On by default. Off, the app key
+	// capability reports disabled.
+	AuthAppKeySignInSettingKey = "auth.app_key_sign_in"
 	// AuthEmailAutoMatchSettingKey links a first external sign-in to the
 	// unlinked account holding the same email, but only when the provider
 	// says the email is verified. Off by default: an email match lets whoever
@@ -541,47 +492,18 @@ const ServerSettingsMutationLock = "silo:server_settings:mutation"
 //
 //nolint:goconst
 var adminSettingDefaults = map[string]string{
-	"auth.access_token_expiry":                        "8h",
-	"auth.refresh_token_expiry":                       "30d",
-	"server.log_level":                                "info",
-	"server.log_quiet":                                "",
-	"server.public_url":                               "",
-	"virtual_library.enabled":                         "true",
-	"virtual_library.discover_before_playback":        "false",
-	"virtual_library.manifest_url":                    "",
-	"virtual_library.movie_library_id":                "1",
-	"virtual_library.series_library_id":               "2",
-	"virtual_library.tmdb_api_key":                    "",
-	"virtual_library.allow_insecure_http":             "false",
-	"virtual_library.allow_private_streams":           "false",
-	"virtual_library.cache_ttl_minutes":               "10",
-	VirtualLibraryPlaybackProbeCacheMinutesSettingKey: strconv.Itoa(DefaultVirtualLibraryPlaybackProbeCacheMinutes),
-	VirtualLibraryCatalogDiscoveryBudgetMsSettingKey:  strconv.Itoa(DefaultVirtualLibraryCatalogDiscoveryBudgetMs),
-	VirtualIdentityRepairModeSettingKey:               VirtualIdentityRepairOff,
-	"virtual_library.candidate_store_hours":           "720",
-	"virtual_library.schedule_refresh_minutes":        "360",
-	"virtual_library.monitor_file":                    ".vio-virtual-library-monitored.json",
-	"virtual_library.enable_quality_profiles":         "false",
-	"virtual_library.quality_preset":                  "custom",
-	"virtual_library.custom_format_preset":            "custom",
-	"virtual_library.single_stream_with_failover":     "true",
-	"virtual_library.fallback_to_any_stream":          "false",
-	"virtual_library.quality_profiles":                "",
-	"virtual_library.custom_formats":                  "",
-	"virtual_library.indexer_rss_url":                 "",
-	"virtual_library.indexer_api_key":                 "",
-	"virtual_library.indexer_rss_check_minutes":       "15",
-	"virtual_library.indexer_search_timeout_seconds":  "20",
-	"virtual_library.altmount_url":                    "",
-	"virtual_library.altmount_api_key":                "",
-	"virtual_library.altmount_check_minutes":          "15",
-	"branding.server_name":                            "Vio",
-	"branding.login_subtitle":                         "Sign in with an existing account.",
-	"clientip.trusted_proxies":                        "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128",
-	"theme.catalog_url":                               DefaultThemeCatalogURL,
-	DirectConnectionsEnabledSettingKey:                "true",
-	DirectConnectionsPortMappingSettingKey:            "true",
-	DirectConnectionsSTUNServersSettingKey:            "stun.cloudflare.com:3478,stun.l.google.com:19302",
+	DirectConnectionsEnabledSettingKey:     "true",
+	DirectConnectionsPortMappingSettingKey: "true",
+	DirectConnectionsSTUNServersSettingKey: "stun.cloudflare.com:3478,stun.l.google.com:19302",
+	"auth.access_token_expiry":             "8h",
+	"auth.refresh_token_expiry":            "30d",
+	"server.log_level":                     "info",
+	"server.log_quiet":                     "",
+	"server.public_url":                    "",
+	"branding.server_name":                 "Silo",
+	"branding.login_subtitle":              "Sign in with an existing account.",
+	"clientip.trusted_proxies":             "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128",
+	"theme.catalog_url":                    DefaultThemeCatalogURL,
 
 	DirectConnectionsAnnouncedEndpointsSettingKey: "",
 
@@ -589,6 +511,7 @@ var adminSettingDefaults = map[string]string{
 	ServerLocalURLSettingKey:                  "",
 	WebMediaURLSettingKey:                     "",
 	AuthLocalPasswordLoginSettingKey:          "true",
+	AuthAppKeySignInSettingKey:                "true",
 	AuthEmailAutoMatchSettingKey:              "false",
 	AuthUserAPIKeysSettingKey:                 "false",
 	AuthPasswordMinLengthSettingKey:           strconv.Itoa(PasswordMinLengthFloor),
@@ -636,6 +559,7 @@ var adminSettingDefaults = map[string]string{
 	// Background person metadata lookups per API node per minute.
 	MetadataPersonRefreshPerMinuteSettingKey: "120",
 	MetadataFallbackLanguageSettingKey:       "en",
+	MetadataSavedLanguagesSettingKey:         "",
 
 	"playback.ffmpeg_path":                           "",
 	playbackTranscodeDirSettingKey:                   DefaultTranscodeDir,
@@ -643,6 +567,7 @@ var adminSettingDefaults = map[string]string{
 	"playback.hw_accel":                              "auto",
 	"playback.software_fallback":                     "allow",
 	"playback.transcode_enabled":                     "true",
+	PlaybackTranscodePresetSettingKey:                DefaultPlaybackTranscodePreset,
 	PlaybackAllowHEVCEncodingSettingKey:              "false",
 	PlaybackPreferLowerVersionTranscodeSettingKey:    "true",
 	PlaybackRoutingDirectPlayEgressSettingKey:        string(PlaybackEgressPreferProxy),
@@ -658,19 +583,20 @@ var adminSettingDefaults = map[string]string{
 	"playback.trickplay_interval_seconds":            "10",
 	"playback.trickplay_workers":                     "1",
 	"playback.trickplay_node_capacity":               "1",
+	settingscontract.NewProfileSubtitlesKey:          "{}",
 	"playback.trickplay_execution":                   "local",
 	ChapterThumbnailSoftwareToneMapSettingKey:        "true",
 	PlaybackTranscodeHardwareToneMapSettingKey:       "true",
 	PlaybackTranscodeSoftwareToneMapSettingKey:       "true",
 	PlaybackTranscodeVPPToneMapSettingKey:            "false",
 	CatalogScopeVersionsToLibrarySettingKey:          "false",
+	CatalogShowUnavailableEpisodesSettingKey:         "true",
 	AccessUnratedContentSettingKey:                   AccessUnratedContentHide,
 	CatalogExtraRatingSourcesSettingKey:              "",
 	userstore.WatchedThresholdSettingKey:             "90",
 	userstore.MinResumeThresholdSettingKey:           "5",
 	userstore.MinResumeUnitSettingKey:                userstore.MinResumeUnitPercent,
 	userstore.MinResumeMinutesSettingKey:             strconv.Itoa(userstore.DefaultMinResumeMinutes),
-	"playback.max_virtual_failover_attempts":         "5",
 	Allow4KTranscodeSettingKey:                       "true",
 	playback.TranscodeThrottleEnabledSettingKey:      strconv.FormatBool(playback.DefaultTranscodeThrottleEnabled),
 	playback.TranscodeThrottleSecondsSettingKey:      strconv.Itoa(playback.DefaultTranscodeThrottleSeconds),
@@ -870,6 +796,9 @@ func EffectiveAdminSettings(stored map[string]string) map[string]string {
 				continue
 			}
 		}
+		if key == PlaybackTranscodePresetSettingKey {
+			value = PlaybackTranscodePreset(value)
+		}
 		effective[key] = value
 	}
 	// Preserve the canonical-then-legacy precedence used by LoadFromDB. Apply
@@ -911,6 +840,26 @@ func AdminSettingEnabled(key, stored string) bool {
 	return strings.EqualFold(value, "true")
 }
 
+// normalizeSavedLanguages sorts the languages and drops repeats.
+func normalizeSavedLanguages(key, value string) (string, error) {
+	if strings.EqualFold(value, MetadataSavedLanguagesAll) {
+		return MetadataSavedLanguagesAll, nil
+	}
+	var languages []string
+	for part := range strings.SplitSeq(value, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		tag, ok := settingscontract.NormalizeLanguageTag(part)
+		if !ok || strings.HasPrefix(tag, "x-") {
+			return "", fmt.Errorf("%s must be empty, %q, or language tags such as es,ar,pt-BR", key, MetadataSavedLanguagesAll)
+		}
+		languages = append(languages, tag)
+	}
+	slices.Sort(languages)
+	return strings.Join(slices.Compact(languages), ","), nil
+}
+
 func applyLegacyAdminSettingFallback(effective, stored map[string]string, canonical, legacy string) {
 	if stored[canonical] != "" {
 		return
@@ -949,11 +898,17 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 
 	switch key {
+	case settingscontract.NewProfileSubtitlesKey:
+		values, err := settingscontract.NewProfileSubtitles(value)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", key, err)
+		}
+		encoded, err := json.Marshal(values)
+		return string(encoded), err
 	case DirectConnectionsEnabledSettingKey, DirectConnectionsPortMappingSettingKey, "metadata.cache_images", "playback.transcode_enabled", PlaybackAllowHEVCEncodingSettingKey, PlaybackPreferLowerVersionTranscodeSettingKey,
 		PlaybackKeyframePlaylistSettingKey, PlaybackBandwidthProbeAutomaticSettingKey,
 		ChapterThumbnailSoftwareToneMapSettingKey, PlaybackTranscodeHardwareToneMapSettingKey,
-		PlaybackTranscodeSoftwareToneMapSettingKey, PlaybackTranscodeVPPToneMapSettingKey,
-		CatalogScopeVersionsToLibrarySettingKey,
+		PlaybackTranscodeSoftwareToneMapSettingKey, CatalogScopeVersionsToLibrarySettingKey, CatalogShowUnavailableEpisodesSettingKey,
 		Allow4KTranscodeSettingKey, playback.TranscodeThrottleEnabledSettingKey, "audiobookshelf_compat.enabled",
 		"jellyfin_compat.enabled", "jellyfin_compat.web_enabled", "recommendations.enabled",
 		"subtitle_ai.enabled", "subtitle_ai.transcribe_enabled", "metadata_ai.enabled", "subtitles.auto_sync",
@@ -971,16 +926,14 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		"notifications.apple_push_delivery_enabled", "notifications.android_push_delivery_enabled",
 		"catalog.search.meilisearch.semantic_enabled", "catalog.search.meilisearch.binary_quantized",
 		"s3.public_path_style", "s3.private_path_style", "s3.user_db_path_style",
-		"virtual_library.enabled", "virtual_library.discover_before_playback", "virtual_library.allow_insecure_http",
-		"virtual_library.allow_private_streams",
-		"virtual_library.enable_quality_profiles",
-		"virtual_library.single_stream_with_failover",
-		"virtual_library.fallback_to_any_stream",
-		AuthLocalPasswordLoginSettingKey, AuthEmailAutoMatchSettingKey, ServerLANDiscoverySettingKey,
+		AuthLocalPasswordLoginSettingKey, AuthAppKeySignInSettingKey, AuthEmailAutoMatchSettingKey, AuthUserAPIKeysSettingKey, ServerLANDiscoverySettingKey,
+		AuthPasswordRequireUppercaseSettingKey, AuthPasswordRequireSpecialSettingKey,
 		BackupEnabledSettingKey, BackupBeforeUpgradeSettingKey, BackupIncludeIntroFingerprintsSettingKey, BackupIncludeSubtitlesSettingKey,
 		BackupS3PathStyleSettingKey:
 		return normalizeAdminBool(key, value)
 
+	case MetadataSavedLanguagesSettingKey:
+		return normalizeSavedLanguages(key, value)
 	case BackupTimeSettingKey:
 		hour, minute, ok := ParseBackupTime(value)
 		if !ok {
@@ -1069,70 +1022,6 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminEnum(key, value, userstore.MinResumeUnitPercent, userstore.MinResumeUnitMinutes)
 	case userstore.MinResumeMinutesSettingKey:
 		return normalizeAdminInt(key, value, 1, 60)
-	case "playback.max_virtual_failover_attempts":
-		return normalizeAdminInt(key, value, 1, 50)
-	case "virtual_library.movie_library_id", "virtual_library.series_library_id":
-		return normalizeAdminInt(key, value, 1, 1000000)
-	case "virtual_library.cache_ttl_minutes", "virtual_library.indexer_rss_check_minutes", "virtual_library.altmount_check_minutes":
-		return normalizeAdminInt(key, value, 1, 10080)
-	case VirtualLibraryPlaybackProbeCacheMinutesSettingKey:
-		return normalizeAdminInt(key, value, MinVirtualLibraryPlaybackProbeCacheMinutes, MaxVirtualLibraryPlaybackProbeCacheMinutes)
-	case VirtualLibraryCatalogDiscoveryBudgetMsSettingKey:
-		return normalizeAdminInt(key, value, MinVirtualLibraryCatalogDiscoveryBudgetMs, MaxVirtualLibraryCatalogDiscoveryBudgetMs)
-	case VirtualIdentityRepairModeSettingKey:
-		if value == "" {
-			return VirtualIdentityRepairOff, nil
-		}
-		return normalizeAdminEnum(key, value, VirtualIdentityRepairOff, VirtualIdentityRepairOnDemand, VirtualIdentityRepairBulk)
-	case "virtual_library.indexer_search_timeout_seconds":
-		return normalizeAdminInt(key, value, 5, 900)
-	case "virtual_library.candidate_store_hours":
-		// 0 disables the trust window and keeps the pre-window behavior.
-		return normalizeAdminInt(key, value, 0, 8760)
-	case "virtual_library.schedule_refresh_minutes":
-		return normalizeAdminInt(key, value, 30, 10080)
-	case "virtual_library.manifest_url", "virtual_library.tmdb_api_key",
-		"virtual_library.monitor_file",
-		"virtual_library.indexer_api_key", "virtual_library.altmount_url",
-		"virtual_library.altmount_api_key":
-		if len(value) > 4096 {
-			return "", fmt.Errorf("%s exceeds 4096 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.indexer_rss_url":
-		return normalizeProwlarrBaseURL(value)
-	case "virtual_library.quality_preset", "virtual_library.custom_format_preset":
-		if value == "" {
-			return "custom", nil
-		}
-		if len(value) > 64 {
-			return "", fmt.Errorf("%s exceeds 64 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.quality_profiles":
-		if len(value) > 65536 {
-			return "", fmt.Errorf("%s exceeds 65536 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.custom_formats":
-		if len(value) > 65536 {
-			return "", fmt.Errorf("%s exceeds 65536 bytes", key)
-		}
-		// Reject uncompilable patterns at save time with a field error, so
-		// the operator fixes the regex before persisting it instead of
-		// discovering a dormant virtual library after the next restart.
-		// Boot activation stays lenient (skips bad formats) for rows
-		// written by other means; Validate here is deliberately strict.
-		if strings.TrimSpace(value) != "" {
-			var formats []quality.CustomFormat
-			if err := json.Unmarshal([]byte(value), &formats); err != nil {
-				return "", fmt.Errorf("%s is not valid JSON: %w", key, err)
-			}
-			if err := (&quality.QualityConfig{CustomFormats: formats}).Validate(); err != nil {
-				return "", fmt.Errorf("%s invalid: %w", key, err)
-			}
-		}
-		return value, nil
 	case playback.TranscodeThrottleSecondsSettingKey:
 		return normalizeAdminInt(key, value, 60, 86400)
 	case playbackSegmentRetentionSettingKey:
@@ -1239,8 +1128,8 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminEnum(key, value, "postgres", "sqlite")
 	case "playback.hw_accel":
 		return normalizeAdminEnum(key, value, "auto", "qsv", "vaapi", "nvenc", "videotoolbox", "none")
-	case "playback.software_fallback":
-		return normalizeAdminEnum(key, value, "allow", "gpu_only")
+	case PlaybackTranscodePresetSettingKey:
+		return normalizeAdminEnum(key, value, playback.TranscodePresetSpeed, playback.TranscodePresetBalanced, playback.TranscodePresetQuality)
 	case PlaybackRoutingRemuxExecutionSettingKey, PlaybackRoutingVideoTranscodeExecutionSettingKey:
 		return normalizeAdminEnum(key, value,
 			string(PlaybackExecutionPreferWorker), string(PlaybackExecutionPreferTranscode),
@@ -1721,11 +1610,19 @@ func redisURLError(err error) error {
 }
 
 func normalizeAdminBool(key, value string) (string, error) {
-	parsed, err := strconv.ParseBool(strings.ToLower(value))
+	parsed, err := parseSettingBool(key, value)
 	if err != nil {
-		return "", fmt.Errorf("%s must be true or false", key)
+		return "", err
 	}
 	return strconv.FormatBool(parsed), nil
+}
+
+func parseSettingBool(key, value string) (bool, error) {
+	parsed, err := strconv.ParseBool(strings.ToLower(value))
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", key)
+	}
+	return parsed, nil
 }
 
 func normalizeAdminInt(key, value string, minValue, maxValue int) (string, error) {

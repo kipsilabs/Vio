@@ -30,15 +30,19 @@ import (
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	mediacatalog "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/literaryworks"
+	"github.com/Silo-Server/silo-server/internal/livetv"
 	"github.com/Silo-Server/silo-server/internal/metadata/translation"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/plugins"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
+	"github.com/Silo-Server/silo-server/internal/ratelimit"
 	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	mediarequests "github.com/Silo-Server/silo-server/internal/requests"
 	"github.com/Silo-Server/silo-server/internal/sections"
 	"github.com/Silo-Server/silo-server/internal/sections/recipes"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
+	"github.com/Silo-Server/silo-server/internal/subtitlefont"
 	"github.com/Silo-Server/silo-server/internal/usercollections"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -116,6 +120,7 @@ type Dependencies struct {
 	AdminJellyfinCompatSettings     AdminJellyfinCompatSettingsService
 	OrderedAndroidPush              OrderedAndroidPushService
 	AndroidPushRetirement           AndroidPushRetirementService
+	AndroidPushReset                AndroidPushResetService
 	WatchTogetherSuggestionDelete   WatchTogetherSuggestionDeleteService
 	WatchTogetherClose              WatchTogetherCloseService
 	WatchTogetherRoomRead           WatchTogetherRoomReadService
@@ -147,77 +152,98 @@ type Dependencies struct {
 	AdminDownloadStorage             AdminDownloadStorageService
 	AdminDownloadDevices             AdminDownloadDeviceService
 	// DownloadPrepareAgain prepares a finished download's expired file again.
-	DownloadPrepareAgain          DownloadPrepareAgainService
-	AdminNodeSessions             AdminNodeSessionService
-	AdminPlaybackCommands         AdminPlaybackCommandService
-	AdminPlaybackTerminate        AdminPlaybackTerminateService
-	AdminAutoscanConnections      AdminAutoscanConnectionsService
-	AdminAutoscanInspection       AdminAutoscanInspectionService
-	AdminAutoscanSources          AdminAutoscanSourcesService
-	AutoscanDelivery              AutoscanDeliveryService
-	Onboarding                    OnboardingService
-	DownloadCreation              DownloadCreationService
-	AdminJellyfinCompatStatus     AdminJellyfinCompatStatusService
-	AdminSettingRead              AdminSettingReadService
-	AdminJellyfinCompatWeb        AdminJellyfinCompatWebService
-	AdminRateLimitsWrite          AdminRateLimitWriteService
-	AdminRateLimits               AdminRateLimitReadService
-	DownloadSubscriptionMutations DownloadSubscriptionMutationService
-	DownloadSubscriptionSync      DownloadSubscriptionSyncService
-	DiagnosticsChunks             DiagnosticsChunksService
-	DiagnosticsIngress            DiagnosticsIngressService
-	EventsSocket                  EventsSocketService
-	AdminLogsSocket               AdminLogsSocketService
-	PlaybackControlSocket         PlaybackControlSocketService
-	EventsCapability              EventsCapabilityService
-	NetworkAccess                 NetworkAccessService
-	ServerIdentity                ServerIdentityService
-	ServerConnections             ServerConnections
-	NotificationDestinationCreate NotificationDestinationCreateService
-	AdminUnmatchedFiles           AdminUnmatchedFilesService
-	AdminCatalogItems             AdminCatalogItemsService
-	AdminCatalogImages            AdminCatalogImagesService
-	AdminCatalogMatch             AdminCatalogMatchService
-	AdminCatalogSplit             AdminCatalogSplitService
-	AdminMarkerContributions      AdminMarkerContributionsService
-	AdminMarkerProviders          AdminMarkerProvidersService
-	AdminMarkerHistory            AdminMarkerHistoryService
-	AdminEpisodeMarkers           AdminEpisodeMarkersService
-	DownloadSubscriptions         DownloadSubscriptionService
-	DownloadManifests             DownloadManifestService
-	DownloadDelivery              DownloadDeliveryService
-	Downloads                     DownloadRegistryService
-	DownloadProxyDelivery         func() bool
-	WebhookReceiver               WebhookReceiverService
-	SubtitleAIReads               SubtitleAIReadService
-	NotificationDiscordLinks      NotificationDiscordLinkService
-	NotificationEmailLinks        NotificationEmailLinkService
-	NotificationDestinationTests  NotificationDestinationTestService
-	AdminDevices                  AdminDeviceService
-	UserLibraries                 UserLibraryService
-	EbookAnnotations              EbookAnnotationService
-	AdminNotificationDiscord      AdminNotificationDiscordService
-	NotificationDestinations      NotificationDestinationService
-	EbookFiles                    EbookFileService
-	EbookConfig                   EbookConfigService
-	EbookProgress                 EbookProgressService
-	AdminItemMetadata             AdminItemMetadataService
-	AdminMetadataTranslation      AdminMetadataTranslationService
-	AdminPeople                   AdminPeopleService
-	AdminDiagnosticDownloads      AdminDiagnosticDownloadService
-	AdminJobArtifacts             AdminJobArtifactService
-	AdminJobArtifactSigner        *artworkurl.Signer
-	AdminBackups                  AdminBackupService
+	DownloadPrepareAgain DownloadPrepareAgainService
+	AdminNodeSessions    AdminNodeSessionService
+	// AdminMediaTransfers is set only while stream telemetry, which feeds the
+	// record, is enabled.
+	AdminMediaTransfers       AdminMediaTransferService
+	AdminPlaybackCommands     AdminPlaybackCommandService
+	AdminPlaybackTerminate    AdminPlaybackTerminateService
+	AdminAutoscanConnections  AdminAutoscanConnectionsService
+	AdminAutoscanInspection   AdminAutoscanInspectionService
+	AdminAutoscanSources      AdminAutoscanSourcesService
+	AutoscanDelivery          AutoscanDeliveryService
+	Onboarding                OnboardingService
+	DownloadCreation          DownloadCreationService
+	AdminJellyfinCompatStatus AdminJellyfinCompatStatusService
+	AdminSettingRead          AdminSettingReadService
+	// ProfileMetadataLanguages lists the metadata languages profiles chose, as
+	// stored.
+	ProfileMetadataLanguages       func(context.Context) ([]string, error)
+	AdminJellyfinCompatWeb         AdminJellyfinCompatWebService
+	AdminRateLimitsWrite           AdminRateLimitWriteService
+	AdminRateLimits                AdminRateLimitReadService
+	DownloadSubscriptionMutations  DownloadSubscriptionMutationService
+	DownloadSubscriptionSync       DownloadSubscriptionSyncService
+	DiagnosticsChunks              DiagnosticsChunksService
+	DiagnosticsIngress             DiagnosticsIngressService
+	EventsSocket                   EventsSocketService
+	AdminLogsSocket                AdminLogsSocketService
+	PlaybackControlSocket          PlaybackControlSocketService
+	EventsCapability               EventsCapabilityService
+	NetworkAccess                  NetworkAccessService
+	DirectConnections              DirectConnectionsService
+	DirectCoordination             DirectCoordinationService
+	ServerIdentity                 ServerIdentityService
+	ServerConnections              ServerConnections
+	NotificationDestinationCreate  NotificationDestinationCreateService
+	AdminUnmatchedFiles            AdminUnmatchedFilesService
+	AdminCatalogItems              AdminCatalogItemsService
+	AdminMetadataItems             AdminMetadataItemsService
+	AdminCatalogImages             AdminCatalogImagesService
+	AdminCatalogMatch              AdminCatalogMatchService
+	AdminCatalogSplit              AdminCatalogSplitService
+	AdminMarkerContributions       AdminMarkerContributionsService
+	AdminMarkerProviders           AdminMarkerProvidersService
+	AdminMarkerHistory             AdminMarkerHistoryService
+	AdminEpisodeMarkers            AdminEpisodeMarkersService
+	DownloadSubscriptions          DownloadSubscriptionService
+	DownloadManifests              DownloadManifestService
+	DownloadDelivery               DownloadDeliveryService
+	Downloads                      DownloadRegistryService
+	DownloadProxyDelivery          func() bool
+	WebhookReceiver                WebhookReceiverService
+	SubtitleAIReads                SubtitleAIReadService
+	NotificationDiscordLinks       NotificationDiscordLinkService
+	NotificationEmailLinks         NotificationEmailLinkService
+	NotificationDestinationTests   NotificationDestinationTestService
+	AdminDevices                   AdminDeviceService
+	UserLibraries                  UserLibraryService
+	EbookAnnotations               EbookAnnotationService
+	AdminNotificationDiscord       AdminNotificationDiscordService
+	NotificationDestinations       NotificationDestinationService
+	NotificationPluginDestinations NotificationPluginDestinationService
+	// Issues is reported issues (internal/issues).
+	Issues IssueService
+	// IssueTrackers manages issue tracker connections (internal/issues).
+	IssueTrackers            IssueTrackerService
+	EbookFiles               EbookFileService
+	EbookConfig              EbookConfigService
+	EbookProgress            EbookProgressService
+	AdminItemMetadata        AdminItemMetadataService
+	CatalogCustomTags        CatalogCustomTagService
+	AdminEpisodeOrders       AdminEpisodeOrderService
+	AdminCustomSeasons       AdminCustomSeasonsService
+	AdminImagePresigner      AdminImagePresigner
+	AdminMetadataTranslation AdminMetadataTranslationService
+	AdminPeople              AdminPeopleService
+	AdminDiagnosticDownloads AdminDiagnosticDownloadService
+	AdminJobArtifacts        AdminJobArtifactService
+	AdminJobArtifactSigner   *artworkurl.Signer
+	AdminBackups             AdminBackupService
 	// AdminBackupSigner signs backup object links for destinations that
 	// cannot presign.
 	AdminBackupSigner *artworkurl.Signer
 	// ProfileTransfer exports and imports the acting profile's own data.
-	ProfileTransfer               ProfileTransferService
-	AdminDiagnosticReads          AdminDiagnosticReadsService
-	AdminDashboardInsights        AdminDashboardInsightsService
-	AdminInsights                 AdminInsightsService
-	AdminAPIClients               AdminAPIClientsService
-	AdminNodesRead                AdminNodesReadService
+	ProfileTransfer        ProfileTransferService
+	AdminDiagnosticReads   AdminDiagnosticReadsService
+	AdminDashboardInsights AdminDashboardInsightsService
+	AdminInsights          AdminInsightsService
+	AdminAPIClients        AdminAPIClientsService
+	AdminNodesRead         AdminNodesReadService
+	// NodePairings adds Macs as transcode nodes; nil answers 503 and the
+	// node capabilities report mac_pairing false.
+	NodePairings                  NodePairingService
 	AdminNodeCommands             AdminNodeCommandsService
 	AdminNodeDrain                AdminNodeDrainService
 	AdminNodeReload               AdminNodeReloadService
@@ -261,14 +287,21 @@ type Dependencies struct {
 	AdminCatalogSources           AdminCatalogSourcesService
 	AdminFilesystem               AdminFilesystemService
 	AdminTaskMetrics              AdminTaskMetricsService
+	AdminSubtitleJobs             AdminSubtitleJobReader
+	AdminSubtitleJobControl       AdminSubtitleJobControl
 	AdminTasks                    AdminTaskService
 	AdminTaskHistory              AdminTaskHistoryService
 	Devices                       DeviceLoginService
 	Sessions                      SessionService
 	// PluginLaunch mints the plugin access cookie token (*handlers.AuthHandler).
-	PluginLaunch          PluginLaunchService
-	OAuth                 OAuthService
-	BucketRateLimit       func(string) func(http.Handler) http.Handler
+	PluginLaunch    PluginLaunchService
+	OAuth           OAuthService
+	BucketRateLimit func(string) func(http.Handler) http.Handler
+	// AccountRateLimit spends an account's share of a rate-limit budget
+	// that is keyed by account (ratelimit.Middleware.AllowEndpointAccount):
+	// the handler calls it once it knows whose request it is. Nil leaves
+	// such an operation limited by address only.
+	AccountRateLimit      func(ctx context.Context, bucket string, accountID int) ratelimit.AllowResult
 	Markers               MarkerService
 	AdminSections         AdminSectionService
 	AdminPolicy           AdminPolicyService
@@ -284,11 +317,16 @@ type Dependencies struct {
 	SubtitleUploads       SubtitleUploadService
 	SubtitleSync          SubtitleSyncAPI
 	AdminSettingsWrite    AdminSettingsWriteService
+	AdminSignInRisk       AdminSignInRiskService
 	PluginContent         PluginContentService
 	SubtitleAICancel      SubtitleAICancelService
 	SubtitleAICreate      SubtitleAICreateService
 	Playback              PlaybackService
+	PlaybackRemote        RemotePlaybackService
 	PlaybackMedia         *PlaybackMediaHandlers
+	// SubtitleFonts is the installed font collection subtitle clients may read;
+	// nil serves none.
+	SubtitleFonts *subtitlefont.CJK
 	// Auth is the bearer/API-key gate shared with the v1 router.
 	Auth *apimw.AuthMiddleware
 	// ViewerAccess resolves the declared profile into a viewer scope.
@@ -456,6 +494,63 @@ type Dependencies struct {
 	// WatchlistTitles keeps a profile's watchlist entries for titles the
 	// library doesn't have (*handlers.PersonalDataHandler).
 	WatchlistTitles WatchlistTitleService
+	// TV reports the TV channels capability and gates the /tv operations
+	// (*handlers.TVSettingsHandler).
+	TV TVCapabilityService
+	// AdminTVSettings serves the server's TV settings
+	// (*handlers.TVSettingsHandler).
+	AdminTVSettings AdminTVSettingsService
+	// AdminTVAccess serves Live TV allowances and the access explanation
+	// (*handlers.TVAdminHandler).
+	AdminTVAccess AdminTVAccessService
+	// TVViewer serves one profile's projection of the TV channels: its
+	// collections, channels, guide and programs (*handlers.TVViewerHandler).
+	TVViewer TVViewerService
+	// TVHomeRows serves the On Now rows on Home, the administrator's and each
+	// profile's (*handlers.TVHomeRowsHandler).
+	TVHomeRows TVHomeRowsService
+	// TVLive holds one profile's live TV sessions. Nil in a build without the
+	// live core; every live session route then answers 501.
+	TVLive TVLiveService
+	// ForwardTVLive delivers a request on the live TV owner. False and
+	// no error means this process owns it and the local handler runs.
+	ForwardTVLive func(http.ResponseWriter, *http.Request) (bool, error)
+	// AdminTVSources, AdminTVGuide and AdminTVStreams are the admin side of
+	// live channels, each nil when its part of the live core was not built.
+	AdminTVSources livetv.SourceAdmin
+	AdminTVGuide   livetv.GuideAdmin
+	AdminTVStreams livetv.StreamAdmin
+	// AdminTVLiveHistory reads the live history for the admin insights; nil
+	// when the live core's history part was not built.
+	AdminTVLiveHistory livetv.LiveHistoryReader
+	// TVLiveBufferDefault is the administrator's default of the
+	// tv.live_buffer_seconds setting, in seconds.
+	TVLiveBufferDefault func(context.Context) int
+	// AdminTVPerformance reads how live channels play and sets where their
+	// viewers start; nil answers 501.
+	AdminTVPerformance AdminTVPerformanceService
+	// AdminTVJobs keeps the refresh jobs the source and guide parts start.
+	AdminTVJobs livetv.Jobs
+	// TVLiveDelivery gives the handler of the live delivery paths
+	// (livetv.DeliveryPrefix), or nil while no delivery part is in the build.
+	// It is asked on each request.
+	TVLiveDelivery func() http.Handler
+	// TVLiveFetch checks a request on those paths before it is served here
+	// or sent to the server that holds the channel. An error is a grant this
+	// installation did not issue; a wait is for a session that has spent its
+	// budget of requests. Nil checks nothing.
+	TVLiveFetch func(*http.Request) (wait time.Duration, err error)
+	// TVChannelLogos gives the service of the logos live sources name, or
+	// nil while the live core's logo part is not in the build. It is asked
+	// on each request.
+	TVChannelLogos func() TVChannelLogoService
+	// TVProgramImages gives the service of the images guides name for
+	// their programs, or nil while the live core's guide part is not in the
+	// build. It is asked on each request.
+	TVProgramImages func() TVChannelLogoService
+	// AdminTV authors the server's TV lineup: channels, schedule rules,
+	// collections and collection grants (*handlers.TVAdminHandler).
+	AdminTV AdminTVService
 	// WatchlistRequests gates the watchlist title operations and applies
 	// watchlist requests (*requests.Service).
 	WatchlistRequests WatchlistRequestService
@@ -485,10 +580,29 @@ type Dependencies struct {
 	AdminSubtitleDelete     AdminSubtitleDeleteService
 	AdminAPIKeys            AdminAPIKeyService
 	PersonalAPIKeys         PersonalAPIKeyService
-	PolicyCapability        PolicyCapabilityService
-	Branding                BrandingService
-	OverlayImages           OverlayImageService
-	ArtworkStore            blobstore.Store
+	// AppKeys stores app keys; nil reports the capability not_configured.
+	AppKeys AppKeyService
+	// AdminAppKeys lists and revokes another account's app keys; nil leaves
+	// those operations not configured and the account capability app_keys
+	// false.
+	AdminAppKeys AdminAppKeyService
+	// ProfileSet applies and reads profile sets; nil reports the capability
+	// not_configured.
+	ProfileSet ProfileSetService
+	// ProfileSetEdits lists and clears the edits made on this server to an
+	// account's profiles from a set; nil leaves those admin operations not
+	// configured and the account capability profile_set_edits false.
+	ProfileSetEdits  ProfileSetEditsService
+	PolicyCapability PolicyCapabilityService
+	Branding         BrandingService
+	OverlayImages    OverlayImageService
+	CustomOverlays   CustomOverlayService
+	ArtworkStore     blobstore.Store
+	ArtworkBackend   string
+	ArtworkSigner    *artworkurl.Signer
+	ArtworkRepair    ArtworkRepairService
+	// PresetAvatars signs and reads the bundled profile pictures.
+	PresetAvatars *profileavatar.PresetImages
 	// ItemPosters mints and checks the admin poster URLs (admin session rows,
 	// request posters) the raw artwork routes serve.
 	ItemPosters      *artworkurl.ItemPosters
@@ -503,6 +617,7 @@ type Dependencies struct {
 	AdminInviteCodes                   AdminInviteCodeService
 	Invitations                        InvitationService
 	PasswordResets                     PasswordResetService
+	SignInLinks                        SignInLinkService
 	AdminSubtitleProviderConfiguration AdminSubtitleProviderConfigurationService
 	// PersonalCollections manages a profile's own collections and groups
 	// (*handlers.CollectionHandler).
@@ -521,22 +636,15 @@ type Dependencies struct {
 	// CatalogItems answers item, season, and episode reads
 	// (*handlers.CatalogResourceHandler).
 	CatalogItems CatalogItemService
-	// ItemCollections answers a title page's "Also in" row
-	// (*handlers.ItemCollections). Nil makes listCatalogItemCollections answer
-	// dependency_unavailable.
-	ItemCollections ItemCollectionService
-	// CatalogVersionsCheck answers the batched versions liveness probe
-	// (*handlers.CatalogResourceHandler). A nil seam makes only
-	// checkCatalogVersions answer dependency_unavailable.
-	CatalogVersionsCheck CatalogVersionCheckService
-	// CatalogVersionsWarm warms the virtual listings a versions read
-	// surfaced (*handlers.CatalogResourceHandler). Nil disables warming.
-	CatalogVersionsWarm CatalogVersionWarmService
-	// VirtualIdentityRepair schedules the bounded, detached provider identity
-	// repair a movie or episode detail view may start
-	// (*handlers.VirtualIdentityRepairer). Nil leaves the detail read free of
-	// it, which is the default mode=off wiring.
-	VirtualIdentityRepair VirtualIdentityRepairService
+	// WatchCompanion answers the Watch Companion's reads
+	// (*handlers.CatalogResourceHandler); nil while dialogue is off.
+	WatchCompanion WatchCompanionService
+	// WatchRecaps answers the Watch Companion's recaps
+	// (*handlers.WatchCompanionHandler); nil while recaps are not wired.
+	WatchRecaps WatchRecapService
+	// DialogueEnabled is SILO_DIALOGUE_ENABLED. With WatchCompanion nil it
+	// tells a capability turned off from one the server cannot serve.
+	DialogueEnabled bool
 	// CatalogTrailers answers the trailer capability and refresh action
 	// (*handlers.ItemsHandler).
 	CatalogTrailers CatalogTrailerService
@@ -572,6 +680,10 @@ type Dependencies struct {
 	// uploadPartReadTimeout overrides the backup upload part's read
 	// deadline, for the same reason.
 	uploadPartReadTimeout time.Duration
+	// Now is the server's clock for an operation that reports it; time.Now
+	// when nil. Tests fix it.
+	Now func() time.Time
+
 	// testRegister registers probe operations; tests only.
 	testRegister func(*Registry)
 	// probeSchemas lets testRegister run against the shared base schemas,
@@ -958,6 +1070,9 @@ type AccountService interface {
 	AccountPasswordCapability(context.Context, *auth.Claims, string) (handlers.AccountPasswordCapabilityView, error)
 	AuthorizePasswordChange(context.Context, *auth.Claims, string) error
 	ChangePassword(ctx context.Context, claims *auth.Claims, currentPassword, newPassword string, signOutOtherSessions bool) error
+	// AddPassword gives the caller's account, which has no password, its
+	// first one, for the profile the route checked (addAccountPassword).
+	AddPassword(ctx context.Context, claims *auth.Claims, acting auth.ActingProfile, newPassword string) error
 	NeedsSetup(ctx context.Context) (bool, error)
 	SetupWizardCompleted(ctx context.Context) (bool, error)
 	CurrentUser(ctx context.Context, claims *auth.Claims) (handlers.UserView, error)
@@ -982,7 +1097,7 @@ type ProfileService interface {
 	ListHouseholdSessions(ctx context.Context, q handlers.HouseholdSessionsQuery) ([]handlers.PlaybackSessionView, error)
 	VerifyPIN(ctx context.Context, cmd handlers.ProfileVerifyPINCommand) (handlers.ProfileVerification, error)
 	UploadAvatar(ctx context.Context, up handlers.ProfileAvatarUpload) (handlers.ProfileView, error)
-	DeleteAvatar(ctx context.Context, userID int, profileID string) (handlers.ProfileView, error)
+	DeleteAvatar(ctx context.Context, cmd handlers.ProfileAvatarDeleteCommand) (handlers.ProfileView, error)
 }
 
 // ProfileSectionService is the slice of *handlers.SectionHandler the
@@ -1038,6 +1153,7 @@ type SettingValuesService interface {
 	ListSettingValues(ctx context.Context, userID int, keys []string, req handlers.SettingIdentityRequest) ([]handlers.ExplicitSettingValueView, error)
 	SetSettingValue(ctx context.Context, userID int, req handlers.SettingIdentityRequest, value json.RawMessage) (handlers.SettingValueView, error)
 	DeleteSettingValue(ctx context.Context, userID int, req handlers.SettingIdentityRequest) error
+	BatchSettingValues(ctx context.Context, userID int, entries []handlers.UserSettingBatchEntry) ([]handlers.ExplicitSettingValueView, error)
 	SetNavigationShortcut(ctx context.Context, userID int, profileID string, item json.RawMessage, present bool) (handlers.SettingValueView, error)
 	ResolveEffectiveSettings(ctx context.Context, userID int, q handlers.EffectiveSettingsQuery) ([]handlers.EffectiveSettingValueView, error)
 	ResolveEffectiveSettingContexts(ctx context.Context, userID int, q handlers.EffectiveSettingsQuery, contexts []handlers.EffectiveContextRequest) ([]handlers.EffectiveSettingContextView, error)
@@ -1088,6 +1204,7 @@ type LibraryAdminService interface {
 	RematchStaleID(ctx context.Context, contentID string) error
 	ListUnmatchedItems(ctx context.Context, search string, ignored bool, limit, offset int) ([]handlers.UnmatchedItemView, int, error)
 	SetUnmatchedItemIgnored(ctx context.Context, contentID string, ignored bool) error
+	PatchUnmatchedItemsIgnored(ctx context.Context, ignoreIDs, unignoreIDs []string) (handlers.UnmatchedIgnoreBatchResult, error)
 	GetMetadataMatchQueue(ctx context.Context, id, limit, offset int) (handlers.MetadataMatchQueueDetailView, error)
 	RetryMetadataMatchQueue(ctx context.Context, id int) (handlers.MetadataMatchQueueActionView, error)
 	CancelMetadataMatchQueue(ctx context.Context, id int) (handlers.MetadataMatchQueueActionView, error)
@@ -1144,7 +1261,7 @@ type HomeSectionService interface {
 // RecipeService is the slice of *handlers.RecipeHandler the section recipe
 // gallery reads use.
 type RecipeService interface {
-	Recipes() []handlers.RecipeCategoryView
+	Recipes(ctx context.Context) []handlers.RecipeCategoryView
 	RecipeCandidates(ctx context.Context, recipeType string) ([]handlers.Candidate, error)
 }
 
@@ -1162,6 +1279,7 @@ type PersonalListService interface {
 	GetFavorite(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) (entry userstore.Favorite, found bool, err error)
 	AddFavorite(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) error
 	RemoveFavorite(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) error
+	PatchFavorites(ctx context.Context, viewer handlers.PersonalListViewer, addIDs, removeIDs []string) error
 	// ListWatchlistPage answers at most limit entries of the profile's
 	// watchlist ordered by (added_at DESC, media_item_id DESC) strictly after
 	// the key (nil = from the newest), and the cards of the entries the
@@ -1172,6 +1290,7 @@ type PersonalListService interface {
 	GetWatchlistEntry(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) (entry userstore.WatchlistEntry, found bool, err error)
 	AddToWatchlist(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) error
 	RemoveFromWatchlist(ctx context.Context, viewer handlers.PersonalListViewer, itemID string) error
+	PatchWatchlist(ctx context.Context, viewer handlers.PersonalListViewer, addIDs, removeIDs []string) error
 	// VisibleItemIDs reports which of the given catalog items the viewer
 	// may see, in one query.
 	VisibleItemIDs(ctx context.Context, viewer handlers.PersonalListViewer, ids []string) (map[string]bool, error)
@@ -1196,6 +1315,7 @@ type RatingService interface {
 	// admits; an item outside it is a 404 error.
 	SetRating(ctx context.Context, userID int, profileID, itemID string, access mediacatalog.AccessFilter, rating int) error
 	DeleteRating(ctx context.Context, userID int, profileID, itemID string) error
+	PatchRatings(ctx context.Context, userID int, profileID string, access mediacatalog.AccessFilter, set []mediacatalog.RatingBatchEntry, removeIDs []string) error
 }
 
 // RecommendationService is the slice of *handlers.RecommendationsHandler the
@@ -1236,8 +1356,9 @@ type MediaRequestService interface {
 	BrowseStudio(ctx context.Context, viewer mediarequests.Viewer, slug, sort string, page int) (*mediarequests.DiscoverBrowseResponse, error)
 	BrowseNetwork(ctx context.Context, viewer mediarequests.Viewer, slug, sort string, page int) (*mediarequests.DiscoverBrowseResponse, error)
 	BrowseGenre(ctx context.Context, viewer mediarequests.Viewer, slug string, mediaType mediarequests.MediaType, sort string, page int) (*mediarequests.DiscoverBrowseResponse, error)
-	Follow(ctx context.Context, viewer mediarequests.Viewer, mediaType mediarequests.MediaType, tmdbID int) (mediarequests.RequestState, error)
-	Unfollow(ctx context.Context, viewer mediarequests.Viewer, mediaType mediarequests.MediaType, tmdbID int) error
+	Follow(ctx context.Context, viewer mediarequests.Viewer, target mediarequests.FollowTarget) (mediarequests.RequestState, error)
+	Unfollow(ctx context.Context, viewer mediarequests.Viewer, target mediarequests.FollowTarget) error
+	SeasonRequestState(ctx context.Context, viewer mediarequests.Viewer, title mediarequests.SeasonRequestTitle) (mediarequests.SeasonRequestState, error)
 }
 
 // CatalogSettingsReader is the slice of the server settings store catalog
@@ -1269,6 +1390,8 @@ type CatalogItemService interface {
 	ItemVersions(ctx context.Context, v handlers.ItemViewer, id string) ([]mediacatalog.FileVersion, error)
 	MangaFiles(ctx context.Context, v handlers.ItemViewer, id string) (*mediacatalog.MangaSeriesFiles, error)
 	ItemEpisodes(ctx context.Context, v handlers.ItemViewer, id string) ([]handlers.EpisodeView, error)
+	ItemUnavailableEpisodes(ctx context.Context, v handlers.ItemViewer, id string) ([]handlers.EpisodeView, error)
+	SeasonRequestTitle(ctx context.Context, v handlers.ItemViewer, id string) (mediarequests.SeasonRequestTitle, error)
 	SeriesSeasons(ctx context.Context, v handlers.ItemViewer, id string, includeArtwork bool) ([]handlers.SeasonView, error)
 	SeriesSeason(ctx context.Context, v handlers.ItemViewer, id string, num int) (handlers.SeasonView, error)
 	SeasonEpisodes(ctx context.Context, v handlers.ItemViewer, id string, num int) ([]handlers.EpisodeView, error)
@@ -1441,6 +1564,16 @@ type DeviceLoginService interface {
 	ApproveDeviceHandoff(ctx context.Context, input auth.DeviceLoginLookupInput, userID int, profileID string) (handlers.DeviceLoginDecision, error)
 	DenyDeviceLogin(ctx context.Context, input auth.DeviceLoginLookupInput, userID int) (handlers.DeviceLoginDecision, error)
 	CancelDeviceLogin(ctx context.Context, deviceCode string) (string, error)
+	PreapproveDeviceLogin(ctx context.Context, input auth.DevicePreapprovalInput, userID int) (*auth.DevicePreapprovalResult, error)
+	// SessionMayManageKeys and ActsAsVerifiedMainProfile are the session
+	// and main-profile rules approving in advance applies
+	// (requireVerifiedMainProfile).
+	SessionMayManageKeys(context.Context, *auth.Claims) error
+	ActsAsVerifiedMainProfile(ctx context.Context, userID int, activeProfileID string, verify func(*userstore.Profile) error) (bool, auth.ActingProfile, error)
+	ListDevicePreapprovals(ctx context.Context, userID int) ([]auth.DevicePreapproval, error)
+	RevokeDevicePreapproval(ctx context.Context, userID int, id string) error
+	AdminListDevicePreapprovals(ctx context.Context, userID int) ([]auth.DevicePreapproval, error)
+	AdminRevokeDevicePreapproval(ctx context.Context, userID int, id string) error
 }
 
 // Record only after the actual adapter has mounted the handler. The observer

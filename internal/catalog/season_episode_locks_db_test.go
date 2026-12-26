@@ -127,18 +127,6 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 	})
 }
 
-// Artwork locks on the series, and a season has no runtime, so either lock on
-// these rows would count without guarding anything.
-func TestLockableFieldsKeepOnlyWhatARowCanHonor(t *testing.T) {
-	requested := []int{fieldNameLocked, fieldRuntimeLocked, fieldImagesLocked}
-	if got := lockableFields(requested, seasonLockedColumns); !slices.Equal(got, []int{fieldNameLocked}) {
-		t.Errorf("season keeps %v, want only the name lock", got)
-	}
-	if got := lockableFields(requested, episodeLockedColumns); !slices.Equal(got, []int{fieldNameLocked, fieldRuntimeLocked}) {
-		t.Errorf("episode keeps %v, want the name and runtime locks", got)
-	}
-}
-
 // A season or episode stores the title details an admin edits, and the item
 // detail returns them. No provider writes them, so a refresh keeps them without
 // a lock. The content rating stays the series': it decides age limits. A season

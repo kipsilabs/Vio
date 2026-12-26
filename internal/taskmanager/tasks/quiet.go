@@ -4,6 +4,7 @@ package tasks
 // Keep their expiry and retention schedules, including the daily database
 // sweeps for sessions, device sign-ins, OAuth flows and policy logs.
 func (*RecheckExternalIdentitiesTask) KeepScheduledInQuietMode() bool { return true }
+func (*AppKeyChallengeCleanupTask) KeepScheduledInQuietMode() bool    { return true }
 func (*DatabaseMaintenanceTask) KeepScheduledInQuietMode() bool       { return true }
 func (*ClientDiagnosticsCleanupTask) KeepScheduledInQuietMode() bool  { return true }
 func (*OperationalLogCleanupTask) KeepScheduledInQuietMode() bool     { return true }

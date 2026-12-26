@@ -12,6 +12,7 @@ import {
   type SettingKey,
 } from "@/lib/settingsContract";
 import { useEventChannel } from "@/components/realtimeEventsContext";
+import { useOptionalAuth } from "@/hooks/useAuth";
 import type { ShortcutTarget } from "@/lib/uiCustomization";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { deviceKeys, libraryKeys, sectionKeys, settingsKeys } from "./keys";
@@ -234,37 +235,21 @@ export function useEffectiveSettings(options?: {
   const seriesIds = options?.seriesIds;
   const deviceId = options?.deviceId;
   const profileId = options?.profileId;
-  // Effective settings are an authenticated read (see useProfiles): wait for
-  // the auth provider to finish restoring a stored session so the first
-  // request already carries a token rather than answering 401 pre-bootstrap.
-  const auth = useOptionalAuth();
-  const authReady = auth === null || (!auth.loading && !auth.setupLoading && auth.user !== null);
-  // Mirror the key's context decision in the request: a default-context read
-  // asks for every key, which is what the shared entry holds. A keyed context
-  // still names its keys.
-  const defaultContext = usesDefaultResolveContext({
-    libraryIds,
-    seriesIds,
-    deviceId,
-    profileId,
-  });
-
   // The server answers this read only for the profile the request acts as
-  // (X-Profile-Id), so it also waits until one is chosen: right after sign-in
-  // the sole-profile bootstrap or "Who's watching?" picks it a moment later.
+  // (X-Profile-Id), so it waits until one is chosen: right after sign-in the
+  // sole-profile bootstrap or "Who's watching?" picks it a moment later.
+  // Subscribing to the auth context re-renders every reader when that happens;
+  // the header itself comes from storage, so the gate reads the same source.
+  useOptionalAuth();
   const hasActiveProfile = activeProfileId() !== null;
 
   return useQuery({
     queryKey: effectiveSettingsQueryKey({ keys, libraryIds, seriesIds, deviceId, profileId }),
-    queryFn: () => {
-      // A default-context read shares the all-keys cache entry, so it asks for
-      // the whole remote set rather than the caller's subset.
-      if (defaultContext || !keys?.length) {
-        return fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId });
-      }
-      return loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId });
-    },
-    enabled: (options?.enabled ?? true) && authReady && hasActiveProfile,
+    queryFn: () =>
+      keys?.length
+        ? loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId })
+        : fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId }),
+    enabled: hasActiveProfile && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   });
 }
@@ -725,7 +710,7 @@ export function useClearSettingValue() {
  * client built against a newer manifest hides definitions the connected server
  * does not know rather than offering a choice it will refuse.
  */
-export type SettingsCapabilities = Pick<
+type SettingsCapabilities = Pick<
   V2Result<"GET /api/v2/settings/contract/capabilities">,
   "api_version" | "manifest_revision" | "contract_etag"
 > &
@@ -736,6 +721,7 @@ export type SettingsCapabilities = Pick<
       | "supports_idempotent_writes"
       | "supports_atomic_shortcuts"
       | "supports_device_rename"
+      | "supports_custom_overlays"
     >
   >;
 

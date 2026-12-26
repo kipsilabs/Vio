@@ -10,7 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -377,6 +377,36 @@ func nodePolicyTargetChanged(before, after *nodepool.Node) bool {
 	}
 	return !sameOptionalString(before.HWAccelOverride, after.HWAccelOverride) ||
 		!sameOptionalString(before.HWDeviceOverride, after.HWDeviceOverride)
+}
+
+// transcodeNodeArtifactOverridesChanged reports whether an update changed a
+// transcode node's prepared-download storage overrides, which reach the node
+// in its configuration document. The directory applies when the node next
+// restarts; the size cap at once.
+func transcodeNodeArtifactOverridesChanged(before, after *nodepool.Node) bool {
+	if before == nil || after == nil || after.Type != nodepool.NodeTypeTranscode {
+		return false
+	}
+	return !sameOptionalString(before.DownloadArtifactDirOverride, after.DownloadArtifactDirOverride) ||
+		!sameOptionalInt64(before.DownloadArtifactMaxBytesOverride, after.DownloadArtifactMaxBytesOverride)
+}
+
+// transcodeNodeSourceAccessChanged reports whether an update changed how a
+// transcode node reads its sources: its source access or its path mappings.
+// The node applies either to the jobs it starts after its next configuration
+// read.
+func transcodeNodeSourceAccessChanged(before, after *nodepool.Node) bool {
+	if before == nil || after == nil || after.Type != nodepool.NodeTypeTranscode {
+		return false
+	}
+	return before.SourceAccess != after.SourceAccess || !slices.Equal(before.PathMappings, after.PathMappings)
+}
+
+func sameOptionalInt64(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // sameNodeURL compares two stored node URLs the way the pools and the database

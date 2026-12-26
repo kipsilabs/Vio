@@ -31,7 +31,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/overlays"
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
-	"github.com/Silo-Server/silo-server/internal/sections"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
@@ -389,7 +388,6 @@ type itemListResponse struct {
 	Year          int      `json:"year,omitempty"`
 	Runtime       int      `json:"runtime,omitempty"`
 	Genres        []string `json:"genres"`
-	Keywords      []string `json:"keywords"`
 	Studios       []string `json:"studios,omitempty"`
 	Networks      []string `json:"networks,omitempty"`
 	ContentRating string   `json:"content_rating,omitempty"`
@@ -455,22 +453,6 @@ type itemListImageURLs struct {
 	backdropURL string
 	logoURL     string
 	parents     episodeParentImageURLs
-}
-
-// browseResponse is the paginated response for the /items endpoint.
-type browseResponse struct {
-	Total      int                `json:"total"`
-	TotalExact bool               `json:"total_exact"`
-	HasMore    bool               `json:"has_more"`
-	Items      []itemListResponse `json:"items"`
-}
-
-type itemFiltersResponse struct {
-	Genres         []string `json:"genres"`
-	Studios        []string `json:"studios"`
-	Networks       []string `json:"networks"`
-	Countries      []string `json:"countries"`
-	ContentRatings []string `json:"content_ratings"`
 }
 
 // seasonResponse is the shape of a season in API responses.
@@ -1058,10 +1040,8 @@ func (h *ItemsHandler) listPlayableTargets(ctx context.Context, v ItemViewer, it
 }
 
 // playableTargetInputForItem builds the resolver input for one displayed card.
-// Response rows find their own target with playableTargetKeyForItem, which
-// keys off the same fields — including the anchor hint, so a series that
-// appears on two recently-added arrival event cards resolves each card
-// separately instead of both taking the first card's answer.
+// Keep the anchor hint in sync with playableTargetKeyForItem so each row
+// receives the playback target resolved for its own hint.
 func playableTargetInputForItem(item *models.MediaItem) catalog.PlayableTargetInput {
 	return catalog.PlayableTargetInput{
 		ContentID: item.ContentID,
@@ -1087,15 +1067,15 @@ func (h *ItemsHandler) resolvePlayableTargets(ctx context.Context, v ItemViewer,
 	if h == nil || h.playableTargets == nil || len(inputs) == 0 {
 		return map[string]catalog.PlayableTarget{}
 	}
-	store, _, _ := h.viewerUserStore(ctx, v.ProfileID)
-	targets, err := h.playableTargets.ResolveTargets(ctx, catalog.PlayableTargetQuery{
-		UserID:        apimw.GetUserID(ctx),
-		ProfileID:     v.ProfileID,
-		LibraryIDs:    libraryIDs,
-		Access:        filter,
-		Items:         inputs,
-		ProgressStore: store,
+	store, _, _ := h.viewerUserStore(ctx, v)
+	return h.optionalPlayableTargets(ctx, catalog.PlayableTargetQuery{
+		UserID: v.accountID(ctx), ProfileID: v.ProfileID, LibraryIDs: libraryIDs,
+		Access: filter, Items: inputs, ProgressStore: store,
 	})
+}
+
+func (h *ItemsHandler) optionalPlayableTargets(ctx context.Context, query catalog.PlayableTargetQuery) map[string]catalog.PlayableTarget {
+	targets, err := h.playableTargets.ResolveTargets(ctx, query)
 	if err != nil {
 		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "resolving playable poster targets", "component", "api", "error", err)
 		return map[string]catalog.PlayableTarget{}
@@ -1193,38 +1173,35 @@ func (h *ItemsHandler) toItemListResponseWithOverlay(ctx context.Context, v Item
 
 func itemListResponseShell(item *models.MediaItem, overlaySummary *models.OverlaySummary, userState *itemUserStateResponse) itemListResponse {
 	resp := itemListResponse{
-		posterPath:             item.PosterPath,
-		backdropPath:           item.BackdropPath,
-		ContentID:              item.ContentID,
-		PlayContentID:          item.PlayContentID,
-		Type:                   item.Type,
-		Title:                  item.Title,
-		Year:                   item.Year,
-		Runtime:                item.Runtime,
-		Genres:                 item.Genres,
-		Keywords:               item.Keywords,
-		Studios:                item.Studios,
-		Networks:               item.Networks,
-		ContentRating:          item.ContentRating,
-		AdvisoryAge:            item.AdvisoryAge,
-		AdvisorySource:         item.AdvisorySource,
-		Status:                 item.Status,
-		ShowStatus:             item.ShowStatus,
-		RatingIMDB:             item.RatingIMDB,
-		RatingTMDB:             item.RatingTMDB,
-		RatingRTCritic:         item.RatingRTCritic,
-		RatingRTAudience:       item.RatingRTAudience,
-		ImdbID:                 item.ImdbID,
-		TmdbID:                 item.TmdbID,
-		TvdbID:                 item.TvdbID,
-		OriginalLanguage:       item.OriginalLanguage,
-		Overview:               item.Overview,
-		PosterThumbhash:        item.PosterThumbhash,
-		BackdropThumbhash:      item.BackdropThumbhash,
-		OverlaySummary:         overlaySummary,
-		UserState:              userState,
-		PosterIsEpisodeStill:   item.PosterIsEpisodeStill,
-		BackdropIsEpisodeStill: item.BackdropIsEpisodeStill,
+		posterPath:        item.PosterPath,
+		backdropPath:      item.BackdropPath,
+		ContentID:         item.ContentID,
+		PlayContentID:     item.PlayContentID,
+		Type:              item.Type,
+		Title:             item.Title,
+		Year:              item.Year,
+		Runtime:           item.Runtime,
+		Genres:            item.Genres,
+		Studios:           item.Studios,
+		Networks:          item.Networks,
+		ContentRating:     item.ContentRating,
+		AdvisoryAge:       item.AdvisoryAge,
+		AdvisorySource:    item.AdvisorySource,
+		Status:            item.Status,
+		ShowStatus:        item.ShowStatus,
+		RatingIMDB:        item.RatingIMDB,
+		RatingTMDB:        item.RatingTMDB,
+		RatingRTCritic:    item.RatingRTCritic,
+		RatingRTAudience:  item.RatingRTAudience,
+		ImdbID:            item.ImdbID,
+		TmdbID:            item.TmdbID,
+		TvdbID:            item.TvdbID,
+		OriginalLanguage:  item.OriginalLanguage,
+		Overview:          item.Overview,
+		PosterThumbhash:   item.PosterThumbhash,
+		BackdropThumbhash: item.BackdropThumbhash,
+		OverlaySummary:    overlaySummary,
+		UserState:         userState,
 	}
 
 	resp.AddedAt = item.AddedAt
@@ -1234,9 +1211,6 @@ func itemListResponseShell(item *models.MediaItem, overlaySummary *models.Overla
 	resp.LastAirDate = item.LastAirDate
 	if resp.Genres == nil {
 		resp.Genres = []string{}
-	}
-	if resp.Keywords == nil {
-		resp.Keywords = []string{}
 	}
 
 	return resp
@@ -2321,6 +2295,8 @@ func leafUserDataFromProgress(progress *userstore.WatchProgress) *catalog.Season
 		LastHDR:         progress.LastHDR,
 		LastCodecVideo:  progress.LastCodecVideo,
 		LastEditionKey:  progress.LastEditionKey,
+
+		FilePositionSeconds: progress.FilePositionSeconds,
 	}
 }
 
@@ -2622,73 +2598,6 @@ func (h *ItemsHandler) presignURLCtx(ctx context.Context, path string, variant s
 		return h.detailSvc.PresignURL(ctx, path, variant)
 	}
 	return ""
-}
-
-// HandleFilterItems handles POST /items/filter with a full rule-group filter body.
-func (h *ItemsHandler) HandleFilterItems(w http.ResponseWriter, r *http.Request) {
-	writeDeprecatedReadHeaders(w, "/api/v1/catalog/query")
-	h.catalogHandler().HandlePostCatalogQuery(w, r)
-}
-
-type filterItemsRequest struct {
-	sections.FilterConfig
-	LibraryID int `json:"library_id"`
-	Limit     int `json:"limit"`
-	Offset    int `json:"offset"`
-}
-
-func filterItemColumns(alias string) string {
-	cols := []string{
-		"content_id", "type", "title", "sort_title", "original_title", "year", "genres",
-		"content_rating", "runtime", "overview", "tagline",
-		"rating_imdb", "rating_tmdb", "rating_rt_critic", "rating_rt_audience",
-		"imdb_id", "tmdb_id", "tvdb_id",
-		"poster_path", "poster_thumbhash", "backdrop_path", "backdrop_thumbhash", "logo_path",
-		"metadata_s3_path", "metadata_etag", "season_count",
-		"studios", "networks", "countries", "first_air_date", "last_air_date",
-		"matched_at", "status", "created_at", "updated_at",
-	}
-	prefixed := make([]string, len(cols))
-	for i, c := range cols {
-		prefixed[i] = alias + "." + c
-	}
-	return strings.Join(prefixed, ", ")
-}
-
-func filterSortClause(sort, order string) string {
-	dir := "DESC"
-	if order == "asc" {
-		dir = "ASC"
-	}
-	switch sort {
-	case "rating":
-		return fmt.Sprintf("ORDER BY mi.rating_imdb %s NULLS LAST", dir)
-	case "year":
-		return fmt.Sprintf("ORDER BY mi.year %s", dir)
-	case "title":
-		return fmt.Sprintf("ORDER BY LOWER(COALESCE(NULLIF(BTRIM(mi.sort_title), ''), mi.title)) %s, LOWER(mi.title) %s, mi.content_id ASC", dir, dir)
-	default:
-		return fmt.Sprintf("ORDER BY mi.created_at %s", dir)
-	}
-}
-
-// accessFilter resolves the viewer's catalog access filter. It returns an
-// error when the account's policy cannot be resolved; callers must fail closed
-// rather than fall back to an unrestricted filter (see accessFilterOrError and
-// accessFilterOrDeny).
-func (h *ItemsHandler) accessFilter(r *http.Request) (catalog.AccessFilter, error) {
-	opts := AccessFilterOptions{DeviceID: deviceMetadataFromRequest(r).DeviceID}
-	if fileIDRaw := strings.TrimSpace(r.URL.Query().Get("fileId")); fileIDRaw != "" {
-		if fileID, err := strconv.Atoi(fileIDRaw); err == nil && fileID > 0 {
-			opts.SelectedFileID = fileID
-		}
-	}
-	if libraryIDRaw := strings.TrimSpace(r.URL.Query().Get("library_id")); libraryIDRaw != "" {
-		if libraryID, err := strconv.Atoi(libraryIDRaw); err == nil && libraryID > 0 {
-			opts.PresentationLibraryID = &libraryID
-		}
-	}
-	return h.ContextAccessFilter(r.Context(), opts)
 }
 
 // AccessFilterOptions is what a caller adds to the viewer identity on the
@@ -3124,16 +3033,18 @@ func isNotFound(err error) bool {
 		errors.Is(err, catalog.ErrSeasonNotFound)
 }
 
-func (h *ItemsHandler) requestCanViewFilePaths(r *http.Request) bool {
-	return h.canViewFilePaths(r.Context())
-}
-
-// canViewFilePaths reports whether the caller may see on-disk paths: the
-// acting admin always, any other caller when the account's effective
-// permissions, after the access group's mask, include metadata curation.
-func (h *ItemsHandler) canViewFilePaths(ctx context.Context) bool {
+// CanViewFilePaths reports whether the caller may see on-disk paths and file
+// names: the acting admin always, any other caller when the account's
+// effective permissions, after the access group's mask, include metadata
+// curation. A session another app's key opened never does: a permission
+// the account holds counts for such a session only while an operation it
+// gates is open to it (apiv2's permittedPermissions), and every metadata
+// curation operation is refused to it. This must agree with that rule;
+// apiv2's TestFilePathsFollowTheGrantedAppPermissionRule fails if a metadata
+// curation operation is opened to such a session without changing this.
+func (h *ItemsHandler) CanViewFilePaths(ctx context.Context) bool {
 	claims := apimw.GetClaims(ctx)
-	if claims == nil {
+	if claims == nil || claims.IsGrantedApp() {
 		return false
 	}
 	if claims.Role == "admin" {
@@ -3153,11 +3064,11 @@ func (h *ItemsHandler) canViewFilePaths(ctx context.Context) bool {
 		return false
 	}
 	// The viewer gate read the same account and group for this request.
-	if account, ok := access.GetResolvedAccount(ctx, claims.UserID); ok {
+	if account, ok := access.GetResolvedAccount(ctx, userID); ok {
 		return account.Enabled && slices.Contains(account.Permissions, string(auth.PermissionMetadataCuration)) &&
 			slices.Contains(auth.PolicyPermissions(account.Policy), string(auth.PermissionMetadataCuration))
 	}
-	user, err := h.UserRepo.GetByID(ctx, claims.UserID)
+	user, err := h.UserRepo.GetByID(ctx, userID)
 	if err != nil {
 		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "checking file path visibility permissions", "component", "api", "user_id", claims.UserID, "error", err)
 		return false

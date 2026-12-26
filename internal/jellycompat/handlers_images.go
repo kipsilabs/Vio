@@ -78,8 +78,11 @@ type extraBackdropSource interface {
 	ExtraBackdropPaths(ctx context.Context, contentIDs []string) (map[string][]string, error)
 }
 
+// The image routes read only artwork, so the catalog repositories serve them
+// the narrow GetArtworkByID projection: slot paths, lock flags, the metadata
+// language, and the IDs needed for access checks.
 type imageItemRepository interface {
-	GetByID(ctx context.Context, contentID string) (*models.MediaItem, error)
+	GetArtworkByID(ctx context.Context, contentID string) (*models.MediaItem, error)
 	EnsureAccessible(ctx context.Context, contentID string, filter catalog.AccessFilter) error
 }
 
@@ -89,15 +92,15 @@ type imagePersonRepository interface {
 }
 
 type imageSeasonRepository interface {
-	GetByID(ctx context.Context, contentID string) (*models.Season, error)
+	GetArtworkByID(ctx context.Context, contentID string) (*models.Season, error)
 }
 
 type imageEpisodeRepository interface {
-	GetByID(ctx context.Context, contentID string) (*models.Episode, error)
+	GetArtworkByID(ctx context.Context, contentID string) (*models.Episode, error)
 }
 
 type imageExtraRepository interface {
-	GetByID(ctx context.Context, contentID string) (*models.MediaExtra, error)
+	GetArtworkByID(ctx context.Context, contentID string) (*models.MediaExtra, error)
 }
 
 type imageFolderRepository interface {
@@ -372,7 +375,7 @@ func (h *ImagesHandler) resolveCatalogImageURL(ctx context.Context, contentID, i
 	}
 
 	if h.itemRepo != nil {
-		if item, err := h.itemRepo.GetByID(ctx, contentID); err == nil {
+		if item, err := h.itemRepo.GetArtworkByID(ctx, contentID); err == nil {
 			if err := ensureAccessible(item); err != nil {
 				return catalog.ResolvedImageURL{}, false, err
 			}
@@ -385,8 +388,8 @@ func (h *ImagesHandler) resolveCatalogImageURL(ctx context.Context, contentID, i
 	}
 
 	if h.episodeRepo != nil && h.itemRepo != nil {
-		if episode, err := h.episodeRepo.GetByID(ctx, contentID); err == nil {
-			series, seriesErr := h.itemRepo.GetByID(ctx, episode.SeriesID)
+		if episode, err := h.episodeRepo.GetArtworkByID(ctx, contentID); err == nil {
+			series, seriesErr := h.itemRepo.GetArtworkByID(ctx, episode.SeriesID)
 			if seriesErr != nil {
 				if !errors.Is(seriesErr, catalog.ErrItemNotFound) {
 					return catalog.ResolvedImageURL{}, false, wrapCatalogError(seriesErr)
@@ -405,8 +408,8 @@ func (h *ImagesHandler) resolveCatalogImageURL(ctx context.Context, contentID, i
 	}
 
 	if h.seasonRepo != nil && h.itemRepo != nil {
-		if season, err := h.seasonRepo.GetByID(ctx, contentID); err == nil {
-			series, seriesErr := h.itemRepo.GetByID(ctx, season.SeriesID)
+		if season, err := h.seasonRepo.GetArtworkByID(ctx, contentID); err == nil {
+			series, seriesErr := h.itemRepo.GetArtworkByID(ctx, season.SeriesID)
 			if seriesErr != nil {
 				if errors.Is(seriesErr, catalog.ErrItemNotFound) {
 					return catalog.ResolvedImageURL{}, false, nil
@@ -436,14 +439,14 @@ func (h *ImagesHandler) resolveExtraImageURL(ctx context.Context, contentID, ima
 	if h.extraRepo == nil || h.itemRepo == nil {
 		return catalog.ResolvedImageURL{}, false, nil
 	}
-	extra, err := h.extraRepo.GetByID(ctx, contentID)
+	extra, err := h.extraRepo.GetArtworkByID(ctx, req.contentID)
 	if err != nil {
 		if errors.Is(err, catalog.ErrExtraNotFound) {
 			return catalog.ResolvedImageURL{}, false, nil
 		}
 		return catalog.ResolvedImageURL{}, false, wrapCatalogError(err)
 	}
-	parent, err := h.itemRepo.GetByID(ctx, extra.ParentID)
+	parent, err := h.itemRepo.GetArtworkByID(ctx, extra.ParentID)
 	if err != nil {
 		if errors.Is(err, catalog.ErrItemNotFound) {
 			return catalog.ResolvedImageURL{}, false, nil
@@ -679,20 +682,20 @@ func (h *ImagesHandler) serveGeneratedPoster(w http.ResponseWriter, caption stri
 // serveLibraryImage serves a library's poster. A tag that names the library's
 // current poster authorizes the request on its own. A stale or missing tag
 // gets the current poster only from a session that sees the library, as list
-// responses show it. Failed poster reads return an upstream error before the
-// handler checks the tag or session. It reports whether it handled the request.
-func (h *ImagesHandler) serveLibraryImage(w http.ResponseWriter, r *http.Request, session *Session, routeID string, libraryID int, imageType, tag, imageSize string) bool {
-	if imageType != compatImagePrimary || h.folderRepo == nil || h.posterSigner == nil {
-		return false
+// responses show it. Failed poster reads return an upstream error before
+// the handler checks the tag or session.
+func (h *ImagesHandler) serveLibraryImage(w http.ResponseWriter, r *http.Request, routeID string, libraryID int, imageType, tag string) {
+	if imageType != compatImagePrimary || h.folderRepo == nil || h.libraryArtwork == nil {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return
 	}
 	poster, err := h.folderRepo.GetPosterPath(r.Context(), libraryID)
 	if err != nil && !errors.Is(err, catalog.ErrFolderNotFound) {
 		writeCompatUpstreamError(w, err)
-		return true
+		return
 	}
 	matched := poster != "" && tag != "" && h.imageTags != nil && h.imageTags.Equal(
-		imageTagSeed(routeID, compatImagePrimary, compatCardImageSize, poster, "", time.Time{}),
-		"",
+		imageTagSeed(routeID, compatImagePrimary, poster),
 		tag,
 	)
 	if !matched {
@@ -714,7 +717,12 @@ func (h *ImagesHandler) serveLibraryImage(w http.ResponseWriter, r *http.Request
 	// or not the library exists.
 	if poster == "" {
 		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
-		return true
+		return
+	}
+	resolved := h.resolveLibraryArtwork(r.Context(), poster)
+	if resolved.URL == "" {
+		writeError(w, http.StatusNotFound, "NotFound", "Image not found")
+		return
 	}
 	if imageURL := h.presignLibraryPosterURL(r.Context(), poster); imageURL != "" {
 		h.images.RememberSizedUntil(routeID, imageType, imageURL, imageSize, nil)

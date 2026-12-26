@@ -27,7 +27,9 @@ var (
 	ErrSubtitleWarmCanceled      = errors.New("subtitle warm canceled by playback")
 	ErrManifestNotReady          = errors.New("manifest not ready")
 	// ErrManifestQueryTooLong rejects a playlist request whose query is longer
-	// than maxManifestQueryBytes.
+	// than maxManifestQueryBytes, or would make the playlist larger than
+	// maxManifestBytes. Retrying the request or moving the transcode cannot
+	// help: answer a 400.
 	ErrManifestQueryTooLong = errors.New("playlist request query too long")
 	// ErrAdmissionDeciderTimeout reports that the optional policy hook exceeded its deadline.
 	ErrAdmissionDeciderTimeout = errors.New("admission decider timed out")

@@ -1,3 +1,4 @@
+import type { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   Info,
@@ -57,6 +58,8 @@ interface PlayerControlsProps {
   // Seek bar markers
   chapters?: PlayerChapter[];
   regions?: MarkerRegionView[];
+  /** Where a tuned channel is, in seconds; marked on the seek bar. */
+  liveEdge?: number;
   // Seek bar previews
   trickplay?: PlayerTrickplay | null;
   trickplayUpdatedAt?: number;
@@ -153,6 +156,16 @@ interface PlayerControlsProps {
   // Title strip
   title?: string;
   subtitleLabel?: string;
+  /**
+   * A tuned channel's own header: drawn at the head of the bottom controls,
+   * in place of the title wherever a layout would draw one.
+   */
+  liveHeader?: ReactNode;
+  liveAction?: ReactNode;
+  /** The IANA zone clock times are shown in; the device's when not given. */
+  clockTimeZone?: string;
+  /** That zone in a few letters, written after a clock time. */
+  clockTimeZoneLabel?: string;
   // Callbacks
   onPlayPause: () => void;
   onSeek: (seconds: number) => void;
@@ -161,9 +174,33 @@ interface PlayerControlsProps {
   /** Absent when fullscreen cannot work, such as engine playback on iPhone. */
   onFullscreenToggle?: () => void;
   onSurfaceTap?: (event: MouseEvent<HTMLElement>) => void;
+  /** The Watch Companion button; absent when the companion is not available. */
+  companionButton?: ReactNode;
 }
 
-/** Skip amount for the ±seconds buttons, matching keyboard shortcuts. */
+/**
+ * Below this width (in rem, so large text counts) the utility rail no longer
+ * fits beside the transport: secondary controls move into More and the
+ * transport moves over the picture.
+ */
+const FULL_LAYOUT_MIN_REM = 64;
+
+/**
+ * Below this width (in rem) a bottom row holding the Companion button has no
+ * room for the transport, which then moves over the picture. Without the button
+ * player-hud.css makes that move below 48rem.
+ */
+const COMPANION_ROW_MIN_REM = 56;
+
+/** .hud-transport-btn's width. */
+const TRANSPORT_BUTTON_REM = 3;
+/** The docked transport's sizings, largest first; play is .hud-play-btn(--large). */
+const DOCK_TRANSPORT_SIZINGS = [
+  { large: true, playRem: 4.5, gapRem: 1.25, gapClass: "gap-5" },
+  { large: false, playRem: 3.75, gapRem: 0.75, gapClass: "gap-3" },
+  { large: false, playRem: 3.75, gapRem: 0.375, gapClass: "gap-1.5" },
+] as const;
+
 export function PlayerControls({
   skipSeconds,
   onSkip,
@@ -174,6 +211,7 @@ export function PlayerControls({
   buffered,
   chapters,
   regions,
+  liveEdge,
   trickplay,
   trickplayUpdatedAt,
   onTrickplayError,
@@ -238,21 +276,34 @@ export function PlayerControls({
   onNextEpisode,
   title,
   subtitleLabel,
+  liveHeader,
+  liveAction,
+  clockTimeZone,
+  clockTimeZoneLabel,
   onPlayPause,
   onSeek,
   onVolumeChange,
   onMutedChange,
   onFullscreenToggle,
   onSurfaceTap,
+  companionButton,
 }: PlayerControlsProps) {
   const isCoarsePointer = useCoarsePointer();
   const controlsRef = useRef<HTMLDivElement>(null);
   const [narrowPlayer, setNarrowPlayer] = useState(false);
   const compactControls = isCoarsePointer || narrowPlayer;
-  // Defensive normalization for callers that still carry the -1 marker: the
-  // menu's contract is "a row, or null", and -1 is not a row.
-  const appliedAudioIndex =
-    activeAudioIndex != null && activeAudioIndex >= 0 ? activeAudioIndex : null;
+  const companionCrowded =
+    Boolean(companionButton) && size.width > 0 && size.width < COMPANION_ROW_MIN_REM * size.rem;
+  // The finish time follows the bar while it is dragged.
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const endsAt = usePlayerEndTime(
+    scrubTime ?? currentTime,
+    duration,
+    playbackSpeed ?? 1,
+    visible,
+    clockTimeZone,
+    clockTimeZoneLabel,
+  );
 
   useLayoutEffect(() => {
     const element = controlsRef.current;
@@ -279,13 +330,164 @@ export function PlayerControls({
   // both prev/next slots so the cluster remains symmetric around the play
   // button. Movies (no episode nav at all) skip the slots entirely.
   const showEpisodeSlots = hasPrevEpisode || hasNextEpisode;
+  // The upright-phone dock's transport row cannot wrap or shrink, so it takes
+  // the largest sizing that fits across the player (less the dock's 1rem
+  // sides): the large play button with wide gaps, then standard sizes, then
+  // tight gaps.
+  const dockSlots = showEpisodeSlots ? 5 : 3;
+  const dockSizing =
+    DOCK_TRANSPORT_SIZINGS.find(
+      ({ playRem, gapRem }) =>
+        ((dockSlots - 1) * (TRANSPORT_BUTTON_REM + gapRem) + playRem + 2) * size.rem <= size.width,
+    ) ?? DOCK_TRANSPORT_SIZINGS[DOCK_TRANSPORT_SIZINGS.length - 1]!;
+  const pipAvailable = Boolean(onTogglePiP) && document.pictureInPictureEnabled;
+
+  const activeChapterIndex = findActiveChapterIndex(chapters ?? [], currentTime);
+  const chapterTitle =
+    chapters && chapters.length > 1 && activeChapterIndex >= 0
+      ? chapters[activeChapterIndex]?.title
+      : undefined;
+  // A channel's header says what is playing; the title block keeps the times.
+  const titleProps = liveHeader ? { endsAt } : { title, subtitleLabel, chapterTitle, endsAt };
+  const remaining = Math.max(0, duration - currentTime);
+
+  // A phone held upright letterboxes the picture into a band mid-screen. The
+  // HUD then gathers around that band: the title just above it and the
+  // controls, transport included, just below it.
+  const dock =
+    isCoarsePointer && videoFit === "contain"
+      ? portraitDock(size.width, size.height, videoAspect, size.rem)
+      : null;
+  const dockTop = dock ? dock.pictureBottom + 0.75 * size.rem : null;
+  const portraitTitleBottom = dock ? size.height - dock.pictureTop + 0.75 * size.rem : null;
+
+  // A phone on its side: the title shares the control row, so the dock stays
+  // short enough for the transport to sit at the screen's vertical centre.
+  const landscapeTouch = isCoarsePointer && dockTop === null && size.width > size.height;
+
+  // A short touch player (landscape phone, large text) has no room above the
+  // dock for the floating transport; it joins the dock's control row instead.
+  const inlineTransport =
+    isCoarsePointer &&
+    dockTop === null &&
+    size.dock > 0 &&
+    size.height - 4 * size.rem - size.dock < 5.5 * size.rem;
+
+  // The floating touch transport centres on the screen when it clears both
+  // the top bar (4rem) and the dock; otherwise it centres in the gap between.
+  const halfTransport = 1.875 * size.rem;
+  const transportCentred =
+    size.height / 2 - halfTransport >= 4 * size.rem &&
+    size.height / 2 + halfTransport + 0.5 * size.rem <= size.height - size.dock;
+
+  // A centred cluster reserves both episode slots so play stays on the
+  // centreline; a left-aligned row shows only the buttons that apply.
+  const transport = (large: boolean, reserveSlots = true) => (
+    <>
+      {showEpisodeSlots ? (
+        hasPrevEpisode ? (
+          <TransportButton label={t("web.player.controls.previousEpisode")} onClick={onPrevEpisode}>
+            <SkipBack fill="currentColor" strokeWidth={0} />
+          </TransportButton>
+        ) : reserveSlots ? (
+          <span aria-hidden="true" className="hud-transport-btn" />
+        ) : null
+      ) : null}
+      <TransportButton
+        label={t("web.player.controls.skipBack", { count: skipSeconds.back })}
+        onClick={onSkip.back}
+      >
+        <SkipGlyph direction="back" seconds={skipSeconds.back} />
+      </TransportButton>
+      <button
+        type="button"
+        className={`hud-play-btn ${large ? "hud-play-btn--large" : ""}`}
+        aria-label={playing ? t("web.player.controls.pause") : t("web.player.controls.play")}
+        onClick={onPlayPause}
+      >
+        {playing ? (
+          <Pause fill="currentColor" strokeWidth={0} />
+        ) : (
+          <Play className="translate-x-[0.0625rem]" fill="currentColor" strokeWidth={0} />
+        )}
+      </button>
+      <TransportButton
+        label={t("web.player.controls.skipForward", { count: skipSeconds.forward })}
+        onClick={onSkip.forward}
+      >
+        <SkipGlyph direction="forward" seconds={skipSeconds.forward} />
+      </TransportButton>
+      {showEpisodeSlots ? (
+        hasNextEpisode ? (
+          <TransportButton label={t("web.player.controls.nextEpisode")} onClick={onNextEpisode}>
+            <SkipForward fill="currentColor" strokeWidth={0} />
+          </TransportButton>
+        ) : reserveSlots ? (
+          <span aria-hidden="true" className="hud-transport-btn" />
+        ) : null
+      ) : null}
+    </>
+  );
+
+  const subtitleMenu = (
+    <SubtitleMenu
+      tracks={subtitleTracks}
+      activeDynamicRange={activeDynamicRange}
+      preferredSubtitleLanguage={preferredSubtitleLanguage}
+      activeIndex={activeSubtitleIndex}
+      onSelect={onSubtitleSelect}
+      delayMs={subtitleDelayMs}
+      onDelayChange={onSubtitleDelayChange}
+      mediaFileId={mediaFileId}
+      playerConfig={playerConfig}
+      onRefreshSubtitles={onRefreshSubtitles}
+      onSubtitleJobAccepted={onSubtitleJobAccepted}
+      sessionId={sessionId}
+      getSubtitleStartPosition={getSubtitleStartPosition}
+      subtitleSync={subtitleSync}
+      audioTracks={audioTracks}
+    />
+  );
+  const qualityMenu = (
+    <QualityMenu
+      options={qualityOptions}
+      activeId={activeQualityId}
+      activeQuality={activeQuality}
+      isTranscoding={isTranscoding}
+      error={qualityError}
+      onSelect={onQualitySelect}
+      versions={versions}
+      versionLocked={versionLocked}
+      onSwitchVersion={onSwitchVersion}
+      playbackSpeed={playbackSpeed}
+      onPlaybackSpeedChange={onPlaybackSpeedChange}
+    />
+  );
+  const fullscreenButton = onFullscreenToggle ? (
+    <button
+      type="button"
+      className="hud-icon-btn"
+      onClick={onFullscreenToggle}
+      aria-label={
+        isFullscreen ? t("web.player.controls.exitFullscreen") : t("web.player.controls.fullscreen")
+      }
+      title={
+        isFullscreen
+          ? t("web.player.controls.exitFullscreenShortcut")
+          : t("web.player.controls.fullscreenShortcut")
+      }
+    >
+      {isFullscreen ? <Minimize /> : <Maximize />}
+    </button>
+  ) : null;
 
   return (
     <div
       ref={controlsRef}
       data-compact={compactControls}
       data-touch={isCoarsePointer}
-      className={`player-controls absolute inset-0 z-10 transition-opacity duration-300 ${
+      data-companion-crowded={companionCrowded}
+      className={`player-controls hud absolute inset-0 z-10 transition-opacity duration-300 ${
         visible ? "opacity-100" : "pointer-events-none opacity-0"
       }`}
       onClick={onSurfaceTap ?? onPlayPause}
@@ -363,26 +565,70 @@ export function PlayerControls({
         </div>
       )}
 
-      {/* Narrow players use centered transport and a compact bottom utility row. */}
+      {portraitTitleBottom !== null && !liveHeader ? (
+        <div
+          className="hud-portrait-title pointer-events-none absolute inset-x-0 z-10 flex px-[max(1.25rem,env(safe-area-inset-left))]"
+          style={{ bottom: portraitTitleBottom }}
+        >
+          <TitleBlock {...titleProps} />
+        </div>
+      ) : null}
+
       <div
         className="player-hud player-rise absolute inset-x-0 bottom-0 z-10 px-[max(0.75rem,env(safe-area-inset-left))] pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pb-[max(1.25rem,env(safe-area-inset-bottom))]"
         onClick={(e) => e.stopPropagation()}
       >
-        <SeekBar
-          currentTime={currentTime}
-          duration={duration}
-          buffered={buffered}
-          chapters={chapters}
-          regions={regions}
-          trickplay={trickplay}
-          trickplayUpdatedAt={trickplayUpdatedAt}
-          onTrickplayError={onTrickplayError}
-          editing={editing}
-          activeEditKind={activeEditKind}
-          onRegionEdgeChange={onRegionEdgeChange}
-          onSeek={onSeek}
-          onSkip={onSkip}
-        />
+        {liveHeader ? <div className="mb-2 min-w-0 px-1">{liveHeader}</div> : null}
+        {/* On touch the title gets its own line; the row below is all controls. */}
+        {isCoarsePointer && dockTop === null && !landscapeTouch && !liveHeader ? (
+          <div className="hud-touch-title mb-1 flex px-1">
+            <TitleBlock {...titleProps} />
+          </div>
+        ) : null}
+        {/* Timeline, left to right in every language. Compact layouts flank the
+            bar with elapsed and remaining time; the full layout's times sit
+            with the title under it. */}
+        <div dir="ltr" className="flex items-center gap-2 sm:gap-3">
+          {compactControls ? (
+            <span className="hud-time text-end">{formatTime(currentTime)}</span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <SeekBar
+              currentTime={currentTime}
+              duration={duration}
+              buffered={buffered}
+              chapters={chapters}
+              regions={regions}
+              liveEdge={liveEdge}
+              trickplay={trickplay}
+              trickplayUpdatedAt={trickplayUpdatedAt}
+              onTrickplayError={onTrickplayError}
+              editing={editing}
+              activeEditKind={activeEditKind}
+              onRegionEdgeChange={onRegionEdgeChange}
+              onSeek={onSeek}
+              onSkip={onSkip}
+              onScrubTimeChange={setScrubTime}
+            />
+          </div>
+          {compactControls && !liveAction ? (
+            <span className="hud-time">
+              <span className="sr-only">
+                {t("web.player.controls.remainingTimeLabel", { time: formatTime(remaining) })}
+              </span>
+              <span aria-hidden="true">
+                {t("web.player.controls.remainingTime", { time: formatTime(remaining) })}
+              </span>
+            </span>
+          ) : null}
+          {liveAction}
+        </div>
+
+        {dockTop !== null ? (
+          <div dir="ltr" className={`mt-2 flex items-center justify-center ${dockSizing.gapClass}`}>
+            {transport(dockSizing.large)}
+          </div>
+        ) : null}
 
         {compactControls ? (
           <div className="player-compact-row mt-2 flex min-w-0 items-center gap-2">
@@ -400,80 +646,16 @@ export function PlayerControls({
                 <span className="mx-1 text-white/30">/</span>
                 {formatTime(duration)}
               </div>
-            </div>
-            <SubtitleMenu
-              tracks={subtitleTracks}
-              preferredSubtitleLanguage={preferredSubtitleLanguage}
-              activeIndex={activeSubtitleIndex}
-              onSelect={onSubtitleSelect}
-              delayMs={subtitleDelayMs}
-              onDelayChange={onSubtitleDelayChange}
-              provisional={subtitleInventoryProvisional}
-              pending={inventoryPending}
-              failed={inventoryFailed}
-              onRetryDiscovery={onRetryInventory}
-              mediaFileId={mediaFileId}
-              playerConfig={playerConfig}
-              onRefreshSubtitles={onRefreshSubtitles}
-              onSubtitleJobAccepted={onSubtitleJobAccepted}
-              sessionId={sessionId}
-              getSubtitleStartPosition={getSubtitleStartPosition}
-              subtitleSync={subtitleSync}
-              audioTracks={audioTracks}
-              locked={trackMenusLocked}
-            />
-            {onAudioSelect &&
-              (audioTracks.length > 0 ||
-                audioInventoryProvisional ||
-                inventoryPending ||
-                inventoryFailed) && (
-                // The narrow layout used to open the audio menu only from the
-                // overflow sheet, so a viewer on a laptop-width window reported
-                // "the player has no audio selector". The same control the wide
-                // rail shows now sits beside captions, with the menu it controls
-                // rendered below (hideTrigger).
-                <button
-                  type="button"
-                  className="player-utility-btn"
-                  aria-label="Audio"
-                  aria-expanded={audioOpen}
-                  aria-haspopup="menu"
-                  aria-disabled={trackMenusLocked || undefined}
-                  disabled={trackMenusLocked}
-                  onClick={(event) => {
-                    // The row sits over the seek/progress surface: a click that
-                    // reached it would seek the playhead instead of opening the
-                    // menu.
-                    event.stopPropagation();
-                    setOverflowOpen(false);
-                    setAudioOpen(true);
-                  }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                >
-                  <AudioLines className="h-5 w-5" />
-                </button>
-              )}
-            <QualityMenu
-              options={qualityOptions}
-              activeId={activeQualityId}
-              activeQuality={activeQuality}
-              deliveredRecipe={deliveredRecipe}
-              source={playbackSource}
-              isTranscoding={isTranscoding}
-              error={qualityError}
-              onSelect={onQualitySelect}
-              versions={versions}
-              indexerReleases={indexerReleases}
-              contentId={contentId}
-              versionLocked={versionLocked}
-              onSwitchVersion={onSwitchVersion}
-              onSelectAutoVersion={onSelectAutoVersion}
-              autoFallback={autoFallback}
-              onRefreshVersions={onRefreshVersions}
-              onCancelRefresh={onCancelRefresh}
-              playbackSpeed={playbackSpeed}
-              onPlaybackSpeedChange={onPlaybackSpeedChange}
-            />
+            ) : isCoarsePointer && !landscapeTouch ? (
+              dockTop === null ? (
+                <span className="flex-1" />
+              ) : null
+            ) : (
+              <TitleBlock {...titleProps} />
+            )}
+            {subtitleMenu}
+            {companionButton}
+            {qualityMenu}
             <button
               type="button"
               className="player-utility-btn"
@@ -630,27 +812,22 @@ export function PlayerControls({
               )}
 
               <ChaptersMenu chapters={chapters ?? []} currentTime={currentTime} onSeek={onSeek} />
-
-              <SubtitleMenu
-                tracks={subtitleTracks}
-                preferredSubtitleLanguage={preferredSubtitleLanguage}
-                activeIndex={activeSubtitleIndex}
-                onSelect={onSubtitleSelect}
-                delayMs={subtitleDelayMs}
-                onDelayChange={onSubtitleDelayChange}
-                provisional={subtitleInventoryProvisional}
-                pending={inventoryPending}
-                failed={inventoryFailed}
-                onRetryDiscovery={onRetryInventory}
-                mediaFileId={mediaFileId}
-                playerConfig={playerConfig}
-                onRefreshSubtitles={onRefreshSubtitles}
-                onSubtitleJobAccepted={onSubtitleJobAccepted}
-                sessionId={sessionId}
-                getSubtitleStartPosition={getSubtitleStartPosition}
-                subtitleSync={subtitleSync}
-                audioTracks={audioTracks}
-                locked={trackMenusLocked}
+              {companionButton}
+              <span aria-hidden="true" className="mx-1.5 h-6 w-px bg-white/15" />
+              {qualityMenu}
+              <MoreMenu
+                open={overflowOpen}
+                onOpenChange={setOverflowOpen}
+                pipAvailable={pipAvailable}
+                onTogglePiP={onTogglePiP}
+                videoFit={videoFit}
+                onVideoFitToggle={onVideoFitToggle}
+                showPlaybackInfo={showPlaybackInfo}
+                onTogglePlaybackInfo={onTogglePlaybackInfo}
+                markerEditAvailable={markerEditAvailable}
+                markerEditActive={markerEditActive}
+                onToggleMarkerEdit={onToggleMarkerEdit}
+                onReportProblem={onReportProblem}
               />
 
               <QualityMenu

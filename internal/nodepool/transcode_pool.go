@@ -49,38 +49,46 @@ type TranscodePool struct {
 	own ownHealth
 }
 
-// suppressedNode is one cooldown entry: the recovery epoch observed when it
-// tripped, and its expiry.
-type suppressedNode struct {
-	epoch     uint64
-	expiresAt time.Time
-}
-
-// transcodeSuppressCooldown bounds how long one failed remote start keeps a
-// node out of selection. One failure already cost the full readiness timeout
-// (~35s, or ~8s observed on fast 500s); the next start must not re-pay it.
-// The sweep (30s) clears suppression early on a healthy result, so the
-// cooldown only binds a node the sweep has not yet re-validated. Jitter is
-// applied per trip at the call site so replicas do not reopen in lockstep.
-const transcodeSuppressCooldown = 15 * time.Second
-
-// transcodeSuppressEpoch is the process-wide monotonic recovery epoch for
-// suppression entries. ApplyHealth bumps it on every healthy result and
-// records it per URL; SuppressNode refuses completions admitted before the
-// latest recovery for that URL, so a stale in-flight failure cannot
-// re-suppress a node the sweep just cleared.
-var transcodeSuppressEpoch atomic.Uint64
-
-func (p *TranscodePool) poolClock() time.Time {
-	if p != nil && p.now != nil {
-		return p.now()
-	}
-	return time.Now()
-}
-
 // NewTranscodePool creates an empty transcode pool.
 func NewTranscodePool() *TranscodePool {
 	return &TranscodePool{}
+}
+
+// SetNodes replaces the node list. The rows carry whichever API server's health
+// verdict was stored last; a node this process has checked keeps this process's
+// own (see ownHealth). Node URLs are normalized (trailing slashes
+// trimmed) at the storage boundary so every consumer compares them
+// consistently, including TranscodeNodeHealthy and remote-start adoption.
+// Physical GPU identities are derived here too, so the planner's shared-GPU
+// accounting works from the stored capability report immediately after a
+// restart, before any node has advertised a changed hash.
+func (p *TranscodePool) SetNodes(nodes []*Node) {
+	recheck, contested := p.setNodes(nodes)
+	recheckContested(recheck, contested)
+}
+
+func (p *TranscodePool) setNodes(nodes []*Node) (func(contestedNode), []contestedNode) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	contested := p.own.keep(p.nodes, nodes)
+	present := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		if n != nil {
+			n.URL = normalizeNodeURL(n.URL)
+			applyPhysicalGPUKeys(n)
+			present[n.URL] = struct{}{}
+			if _, marked := p.unreachable[n.URL]; marked {
+				n.Healthy = false
+			}
+		}
+	}
+	for url := range p.unreachable {
+		if _, ok := present[url]; !ok {
+			delete(p.unreachable, url)
+		}
+	}
+	p.nodes = nodes
+	return p.own.recheck, contested
 }
 
 // SetKeyCheck makes the pool ask hasKey whether a node can be signed for.

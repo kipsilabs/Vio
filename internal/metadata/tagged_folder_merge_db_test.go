@@ -43,14 +43,13 @@ func (m catalogMovie) ids() map[string]string {
 // Its title search is loose the way TMDB's is: every title of the year that
 // shares a word with the query comes back.
 type stubTMDB struct {
-	mu     sync.Mutex
-	movies []catalogMovie
+	mu       sync.Mutex
+	movies   []catalogMovie
+	searches int
 }
 
-func (p *stubTMDB) Slug() string       { return "tmdb" }
-func (p *stubTMDB) Name() string       { return "The Movie Database" }
-func (p *stubTMDB) ForTypes() []string { return []string{"movie"} }
-
+func (p *stubTMDB) Slug() string { return "tmdb" }
+func (p *stubTMDB) Name() string { return "The Movie Database" }
 func (p *stubTMDB) find(ids map[string]string) (catalogMovie, bool) {
 	for _, key := range []string{"tmdb", "imdb", "tvdb"} {
 		value := ids[key]
@@ -70,6 +69,7 @@ func (p *stubTMDB) find(ids map[string]string) (catalogMovie, bool) {
 func (p *stubTMDB) Search(_ context.Context, query metadata.SearchQuery) ([]metadata.SearchResult, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.searches++
 	result := func(m catalogMovie) metadata.SearchResult {
 		return metadata.SearchResult{Name: m.title, Year: m.year, ProviderIDs: m.ids(), Provider: "tmdb"}
 	}
@@ -120,6 +120,7 @@ type ingestHarness struct {
 	service  *metadata.MetadataService
 	folders  *catalog.FolderRepository
 	executor *libraryingest.Executor
+	service  *metadata.MetadataService
 }
 
 func newIngestHarness(t *testing.T, providers ...metadata.Provider) *ingestHarness {
@@ -149,7 +150,7 @@ func newMovieIngestHarness(t *testing.T, concurrent bool, providers ...metadata.
 	files := scanner.NewFileRepository(pool)
 	folders := catalog.NewFolderRepository(pool)
 	skipped := metadata.NewSkippedRootRepository(pool)
-	service := metadata.NewMetadataService(nil, nil, nil,
+	service := metadata.NewMetadataService(metadata.NewChainRepository(pool), nil, nil,
 		catalog.NewItemRepository(pool), catalog.NewProviderIDRepository(pool),
 		catalog.NewEpisodeRepository(pool), catalog.NewSeasonRepository(pool),
 		catalog.NewLibraryItemRepository(pool), folders,

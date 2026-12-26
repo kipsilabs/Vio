@@ -39,13 +39,6 @@ type mkvCue struct {
 	pos  matroska.CueTrackPosition
 }
 
-// ProbeMatroska uses the seek index and verifies the blocks it points to.
-// When tailSeek is present, only verify reachability at that timestamp.
-func ProbeMatroska(source io.ReaderAt, size int64, tailSeconds float64, tailSeek *float64) (*ContainerProbe, bool) {
-	res := probeMatroskaResult(context.Background(), source, size, tailSeconds, tailSeek)
-	return res.Probe, res.Whole
-}
-
 func probeMatroskaResult(ctx context.Context, source io.ReaderAt, size int64, tailSeconds float64, tailSeek *float64) ContainerProbeResult {
 	r := newProbeReader(source, size)
 	defer r.release()
@@ -118,12 +111,9 @@ func (f *mkvProbeFile) canFullProbe() bool {
 // packet list would have already hit its 4 MiB output limit. Estimate
 // packet volume from the track headers before offering that seek.
 func (f *mkvProbeFile) boundedPacketSeek(distance float64) bool {
-	// Subtract in ticks can leave a tiny negative remainder for a cue at
-	// the seek timestamp; treat that as the same instant.
-	if distance < -1e-6 || distance > 30 {
+	if distance < 0 || distance > 30 {
 		return false
 	}
-	distance = max(distance, 0)
 	var rate float64
 	for _, t := range f.tracks {
 		// Allow for high frame rates when no duration is recorded.

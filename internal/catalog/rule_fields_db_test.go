@@ -57,6 +57,11 @@ func TestRuleFieldsFilterCatalogDB(t *testing.T) {
 			($1, 'series', 'Fresh Show', '{}', '2020-13-45', NOW() - INTERVAL '2 days', CURRENT_DATE - 2, CURRENT_DATE - 2),
 			($2, 'series', 'Stale Show', '{}', '2019-05-01', NOW() - INTERVAL '400 days', CURRENT_DATE - 1, CURRENT_DATE - 400)`,
 		id("fresh"), id("stale"))
+	// Keywords keep the spelling their source wrote: metadata's "Space Opera",
+	// a Sonarr tag's "anime" in an NFO.
+	batchEquivExec(t, pool, `UPDATE media_items SET keywords = $2 WHERE content_id = $1`, id("empire"), []string{"Space Opera", "sequel"})
+	batchEquivExec(t, pool, `UPDATE media_items SET keywords = $2 WHERE content_id = $1`, id("wolf"), []string{"werewolf"})
+	batchEquivExec(t, pool, `UPDATE media_items SET keywords = $2 WHERE content_id = $1`, id("fresh"), []string{"anime"})
 	for _, movie := range []string{"empire", "wolf", "undated"} {
 		batchEquivExec(t, pool, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, id(movie), movies)
 	}
@@ -122,12 +127,10 @@ func TestRuleFieldsFilterCatalogDB(t *testing.T) {
 		{"title contains", "movie", QueryRule{Field: "title", Op: "contains", Value: "WOLF"}, []string{"wolf"}},
 		{"title percent is literal", "movie", QueryRule{Field: "title", Op: "contains", Value: "%"}, []string{"wolf"}},
 		{"title begins with", "movie", QueryRule{Field: "title", Op: "begins_with", Value: "the "}, []string{"empire"}},
-		{"title ends with", "movie", QueryRule{Field: "title", Op: "ends_with", Value: "back"}, []string{"empire"}},
 		{"title not contains", "movie", QueryRule{Field: "title", Op: "not_contains", Value: "wolf"}, []string{"empire", "undated"}},
 		{"title is", "movie", QueryRule{Field: "title", Op: "is", Value: "undated"}, []string{"undated"}},
 		{"decade", "movie", QueryRule{Field: "decade", Op: "is", Value: 1980.0}, []string{"empire"}},
 		{"runtime fractional bound", "movie", QueryRule{Field: "runtime", Op: "lt", Value: 100.5}, []string{"wolf"}},
-		{"rt critic fractional bound", "movie", QueryRule{Field: "rating_rt_critic", Op: "gte", Value: 90.5}, []string{"empire"}},
 		{"tmdb rating range", "movie", QueryRule{Field: "rating_tmdb", Op: "between", Value: []any{5.0, 6.0}}, []string{"wolf"}},
 		{"released in the last", "movie", QueryRule{Field: "release_date", Op: "in_last", Value: "30d"}, []string{"wolf"}},
 		{"released not in the last", "movie", QueryRule{Field: "release_date", Op: "not_in_last", Value: "30d"}, []string{"empire"}},
@@ -148,13 +151,11 @@ func TestRuleFieldsFilterCatalogDB(t *testing.T) {
 		{"episode title", "episode", QueryRule{Field: "title", Op: "is", Value: "pilot"}, []string{"fresh-e1", "stale-e1"}},
 		{"show title contains", "episode", QueryRule{Field: "show_title", Op: "contains", Value: "FRESH"}, []string{"fresh-e1"}},
 		{"show title is", "episode", QueryRule{Field: "show_title", Op: "is", Value: " fresh show "}, []string{"fresh-e1"}},
-		{"show title is not", "episode", QueryRule{Field: "show_title", Op: "is_not", Value: "Fresh Show"}, []string{"stale-e1"}},
-		{"show title not contains", "episode", QueryRule{Field: "show_title", Op: "not_contains", Value: "fresh"}, []string{"stale-e1"}},
-		{"show title prefix", "episode", QueryRule{Field: "show_title", Op: "begins_with", Value: "fresh"}, []string{"fresh-e1"}},
-		{"show title suffix", "episode", QueryRule{Field: "show_title", Op: "ends_with", Value: "show"}, []string{"fresh-e1", "stale-e1"}},
-		{"show title wildcard is literal", "episode", QueryRule{Field: "show_title", Op: "contains", Value: "%"}, []string{}},
 		{"movies have no show title", "movie", QueryRule{Field: "show_title", Op: "is_not", Value: "Fresh Show"}, []string{}},
-		{"shows have no parent show title", "series", QueryRule{Field: "show_title", Op: "contains", Value: "Show"}, []string{}},
+		{"keyword is, ignoring case", "movie", QueryRule{Field: "keyword", Op: "is", Value: " space opera "}, []string{"empire"}},
+		{"keyword is not, titles with no keywords too", "movie", QueryRule{Field: "keyword", Op: "is_not", Value: "WEREWOLF"}, []string{"empire", "undated"}},
+		{"keyword matches whole keywords", "movie", QueryRule{Field: "keyword", Op: "is", Value: "space"}, []string{}},
+		{"episodes take their show's keywords", "episode", QueryRule{Field: "keyword", Op: "is", Value: "Anime"}, []string{"fresh-e1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

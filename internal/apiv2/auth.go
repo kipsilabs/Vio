@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/auth"
@@ -70,6 +71,8 @@ type OAuthCompletion struct {
 	ExpiresIn    int     `json:"expires_in" doc:"Access token lifetime in seconds" example:"3600"`
 	Next         string  `json:"next" doc:"Site-relative path the login started from; / when none was given" example:"/"`
 	User         Account `json:"user" doc:"The account the tokens authenticate"`
+	// AccountCreatedAt is TokenPair's (tokenPairFromView).
+	AccountCreatedAt *time.Time `json:"account_created_at,omitempty" doc:"When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant" example:"2026-03-14T09:26:53.589793Z"`
 }
 
 // CompleteOAuthLoginOutput is the completeOAuthLogin response.
@@ -88,7 +91,7 @@ func registerAuth(reg *Registry) {
 	// anyone; on v2 that is a 409 conflict with the session's state, and a
 	// refused return is 403.
 	end.Errors = []int{http.StatusForbidden, http.StatusConflict}
-	Register(reg, Operation{Operation: end, RetrySafety: RetrySafetyNaturalIdempotent, Class: ClassAuthenticated, ServiceBacked: true, Audited: true}, reg.endImpersonation)
+	Register(reg, Operation{Operation: end, RetrySafety: RetrySafetyNaturalIdempotent, Class: ClassAuthenticated, ServiceBacked: true, Audited: true, Origins: grantedRefusedImpersonationEnd}, reg.endImpersonation)
 	login := humaOp(http.MethodPost, Prefix+"/auth/login", "login", "auth",
 		"Authenticate with a username and password and open a login session.")
 	// Wrong credentials are 401 invalid_token; a disabled account, turned-off
@@ -105,6 +108,20 @@ func registerAuth(reg *Registry) {
 		RetrySafety: RetrySafetyNonRetryable,
 		Class:       ClassPublic, ServiceBacked: true, RateLimitBucket: loginDomain,
 	}, reg.login)
+	demo := humaOp(http.MethodPost, Prefix+"/auth/demo", "demoLogin", "auth",
+		"Sign in to the public demo account of a server run as a public demo.")
+	demo.Description = "Only a server whose operator runs it as a public demo offers this: demo mode (the demo.enabled setting) is on and the demo.username setting names an account that is not an administrator. Every other server answers 409 capability_disabled, or capability_not_configured on a demo server with no usable demo account; getDemoLoginCapability tells a client which before it offers the action. The session opened is a demo session: demo mode restricts it as it restricts a visitor who typed the demo account's password, and it can never create lasting access to the account, with demo mode on or after it is turned off. It may not read or manage app keys and waiting devices, approve a device sign-in in advance, make an app code, create an API key, link a sign-in provider account or change the password. On a demo server demo mode answers first, as it does a password session of the demo account: the key and approval lists answer an empty list, getAppKeySessionAccess answers list true and the rest false, the operations behind auth.app_key_sign_in answer 409 capability_disabled and the demo-restricted ones 403 permission_denied with the demo refusal. With demo mode off each is refused with 403 permission_denied for how the session was opened, except that while auth.app_key_sign_in is off the operations behind it answer 409 capability_disabled first, and getAppKeySessionAccess answers every member false. A process that has never read the demo setting answers such a session 500 internal_error on those operations instead, as it answers any caller the demo gate reads the setting for. Among the account's sessions it sees and ends only itself, with demo mode on or off (a session limited to itself; see listSessions and deleteSession). It may approve a device sign-in that is waiting now; the device then collects a demo session too. Send an empty JSON object as the body."
+	demo.Errors = []int{http.StatusConflict, http.StatusTooManyRequests}
+	Register(reg, Operation{
+		Operation:   demo,
+		RetrySafety: RetrySafetyNonRetryable,
+		Class:       ClassPublic, ServiceBacked: true, RateLimitBucket: demoLoginBucket,
+	}, reg.demoLogin)
+	Register(reg, Operation{
+		Operation: humaOp(http.MethodGet, Prefix+"/auth/demo/capability", "getDemoLoginCapability", "auth",
+			"Describe whether this server offers demo sign-in: available only on a public demo, disabled when demo mode is off, not_configured when no demo account is named."),
+		Class: ClassPublic,
+	}, reg.getDemoLoginCapability)
 	complete := humaOp(http.MethodPost, Prefix+"/auth/oauth/complete", "completeOAuthLogin", "auth",
 		"Redeem the one-time code an OAuth callback issued for the token pair.")
 	complete.Description = "A code is valid for 60 seconds and redeems once. The login session opens at redemption, so a code that is never redeemed leaves no session. Redeeming a used code again revokes the session its redemption opened. A native code needs the code_verifier of its S256 challenge. A web code takes none and redeems only in the browser the callback answered, which holds the silo_oauth_complete cookie, so a code passed to another browser cannot sign that browser in."
@@ -126,7 +143,7 @@ func registerAuth(reg *Registry) {
 	// An API key passes the gate but owns no login session: 403 (v1: 401,
 	// because its logout only accepts a JWT).
 	logout.Errors = []int{http.StatusForbidden}
-	Register(reg, Operation{Operation: logout, RetrySafety: RetrySafetyNaturalIdempotent, Class: ClassAuthenticated, ServiceBacked: true}, reg.logout)
+	Register(reg, Operation{Operation: logout, RetrySafety: RetrySafetyNaturalIdempotent, Class: ClassAuthenticated, ServiceBacked: true, Origins: grantedOwnSession}, reg.logout)
 }
 
 func (reg *Registry) login(ctx context.Context, in *LoginInput) (*LoginOutput, error) {
@@ -242,7 +259,8 @@ func (reg *Registry) completeOAuthLogin(ctx context.Context, in *CompleteOAuthLo
 		return nil, NewProblem(TypeInvalidToken, "The completion code is invalid, used, or expired.")
 	}
 	view := reg.deps.Accounts.OAuthUserView(ctx, c.User)
-	return &CompleteOAuthLoginOutput{Body: OAuthCompletion{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, ExpiresIn: c.ExpiresIn, Next: c.NextURL, User: accountFromView(view)}}, nil
+	return &CompleteOAuthLoginOutput{Body: OAuthCompletion{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, ExpiresIn: c.ExpiresIn, Next: c.NextURL, User: accountFromView(view),
+		AccountCreatedAt: accountCreatedAt(view.CreatedAt)}}, nil
 }
 
 // loginProblem renders a login failure: v1's 401 invalid_credentials is the

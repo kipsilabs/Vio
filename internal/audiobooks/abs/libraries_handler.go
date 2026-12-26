@@ -70,6 +70,11 @@ func (h *Handler) handleLibraryDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSONTagged(w, r, library)
 		return
 	}
+	fd, err := h.libraryFilterData(r, lib, access)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "filter data", err)
+		return
+	}
 	// numUserPlaylists drives the bottom-nav "Playlists" tab visibility on the
 	// ABS mobile client (BookshelfNavBar.vue gates the tab on it being truthy).
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -157,13 +162,27 @@ func (h *Handler) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 		fetchOffset = page * limit
 	}
 	baseURL := h.absBaseURL(r)
-	var pageSlice []LibraryItem
-	var total int
-	if collapseSeries {
-		entries, n, err := h.deps.MediaStore.ListAudiobooksCollapsed(r.Context(), lib.ID, limit, fetchOffset, access, query)
-		if err != nil {
-			http.Error(w, "list audiobooks: "+err.Error(), http.StatusInternalServerError)
-			return
+	results, total, err := h.fetchLibraryItemsPage(r.Context(), lib, limit, page, collapse, inSeries, access, query, baseURL)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "list audiobooks", err)
+		return
+	}
+	h.annotateListedItems(r.Context(), a, q.Get("include"), results)
+	envelope.Results, envelope.Total = results, total
+	writeSortedJSON(w, r, query.Sort, envelope)
+}
+
+func (h *Handler) fetchLibraryItemsPage(ctx context.Context, lib AudiobookLibrary, limit, page int, collapse, inSeries bool, access catalog.AccessFilter, query ItemsQuery, baseURL string) ([]MinifiedLibraryItem, int, error) {
+	offset, okOffset := pageOffset(page, limit)
+	queryLimit := limit
+	if !okOffset {
+		queryLimit, offset = 1, math.MaxInt32
+	}
+	results := []MinifiedLibraryItem{}
+	if collapse {
+		entries, total, err := h.deps.MediaStore.ListAudiobooksCollapsed(ctx, lib.ID, queryLimit, offset, access, query)
+		if err != nil || !okOffset {
+			return results, total, err
 		}
 		total = n
 		pageSlice = make([]LibraryItem, 0, len(entries))
@@ -880,30 +899,6 @@ func siloItemToLibraryItemDetail(item *models.MediaItem, files []*models.MediaFi
 	base.LibraryFiles = libraryFiles
 	base.Size = totalSize
 	return base
-}
-
-// slugify produces a stable ID-from-name, identical to the plugin's translate.go
-// implementation so derived IDs round-trip consistently.
-func slugify(name string) string {
-	var b strings.Builder
-	prevDash := true
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case isLetterOrDigit(r):
-			b.WriteRune(r)
-			prevDash = false
-		default:
-			if !prevDash && b.Len() > 0 {
-				b.WriteRune('-')
-				prevDash = true
-			}
-		}
-	}
-	return strings.TrimRight(b.String(), "-")
-}
-
-func isLetterOrDigit(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
 }
 
 // includeHas tests whether an "include" comma-separated query value contains

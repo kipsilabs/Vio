@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import { SaveBar } from "@/components/SaveBar";
 
 import { providerOptions } from "@/lib/aiProviders";
+import { useWatchCompanionCapability } from "@/player/companion/useWatchCompanion";
 import { AIProvidersList } from "./AIProviders";
 import { ModelField } from "./AIModelField";
 import { FieldGroup } from "./FieldGroup";
@@ -296,6 +297,8 @@ function TextModelTile({
   onCollapse: () => void;
 }) {
   const t = useT();
+  // With the companion on offer, the text model writes recaps and answers questions too.
+  const writesRecaps = useWatchCompanionCapability(true).data?.state === "available";
   const failed = test != null && !test.ok;
   const state: ProviderTileState = expanded
     ? "editing"
@@ -312,7 +315,11 @@ function TextModelTile({
   return (
     <ProviderTile
       name={t("web.admin.settings.ai.jobs.text")}
-      tagline={t("web.admin.settings.ai.text.tagline")}
+      tagline={
+        writesRecaps
+          ? t("web.admin.settings.ai.text.taglineWithRecapsAndQuestions")
+          : t("web.admin.settings.ai.text.tagline")
+      }
       logo={<Languages className="text-muted-foreground size-4" aria-hidden="true" />}
       state={state}
       statePill={
@@ -682,7 +689,7 @@ export default function AISettings() {
     return (
       <div className="space-y-4">
         <SettingsPageHeader title={t("web.admin.settings.ai.page.title")} />
-        <p role="alert">{t("web.common.ui.loadError.generic")}</p>
+        <p role="alert">{t("web.admin.settings.ai.page.loadError")}</p>
         <Button
           variant="outline"
           onClick={() => {

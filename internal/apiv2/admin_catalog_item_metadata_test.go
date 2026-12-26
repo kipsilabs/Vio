@@ -2,9 +2,6 @@ package apiv2
 
 import (
 	"context"
-	"slices"
-	"strings"
-	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
@@ -14,23 +11,17 @@ import (
 )
 
 type fakeAdminItemMetadata struct {
-	calls, userID int
-	id            string
-	mode          adminjob.ItemRefreshMode
-	update        handlers.UpdateItemMetadataRequest
-	// resultType shapes the detail the fake answers, so tests can exercise
-	// leaf and non-leaf documents. Empty means movie.
-	resultType string
-	clear      []string
+	calls, userID, libraryID int
+	id                       string
+	mode                     adminjob.ItemRefreshMode
+	update                   handlers.UpdateItemMetadataRequest
+	clear                    []string
+	queued                   int
 }
 
-func (f *fakeAdminItemMetadata) CreateItemMetadataRefresh(_ context.Context, id string, mode adminjob.ItemRefreshMode, userID int) (*models.AdminJob, error) {
+func (f *fakeAdminItemMetadata) ResolveItemMetadataRefresh(_ context.Context, id string, libraryID int, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error) {
 	f.calls++
-	f.id, f.mode, f.userID = id, mode, userID
-	return &models.AdminJob{ID: "item-refresh-1", JobType: adminjob.JobTypeItemRefresh, Status: adminjob.StatusQueued, CreatedByUserID: userID, RequestedAt: fixedTime()}, nil
-}
-func (f *fakeAdminItemMetadata) ResolveItemMetadataRefresh(_ context.Context, id string, mode adminjob.ItemRefreshMode) (*adminjob.ItemRefreshRequest, error) {
-	f.id, f.mode = id, mode
+	f.id, f.libraryID, f.mode = id, libraryID, mode
 	return &adminjob.ItemRefreshRequest{RequestedContentID: id, Mode: mode}, nil
 }
 func (f *fakeAdminItemMetadata) QueueItemMetadataRefresh(_ context.Context, payload *adminjob.ItemRefreshRequest, userID int) (*models.AdminJob, error) {
@@ -175,6 +166,10 @@ func TestAdminItemMetadataRejectsMalformedDates(t *testing.T) {
 	if rec.Code != 200 || f.calls != 1 || !slices.Equal(f.clear, []string{"air_date"}) {
 		t.Fatalf("valid date: %d %s clear=%v", rec.Code, rec.Body, f.clear)
 	}
+}
+
+func (f *fakeAdminItemMetadata) PatchAdminItemsCustomTags(_ context.Context, itemIDs, add, remove []string) (handlers.AdminCustomTagsBatchResult, error) {
+	panic("unused")
 }
 func adminCatalogItemMetadataFixtureCases() []fixtureCase {
 	return []fixtureCase{

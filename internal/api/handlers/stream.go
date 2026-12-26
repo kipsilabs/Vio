@@ -22,11 +22,10 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/activitylog"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/config"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
-	"github.com/Silo-Server/silo-server/internal/lang"
-	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -77,22 +76,24 @@ type StreamHandler struct {
 	// is the reconstruction descriptor for direct/remux after a restart. Empty
 	// disables token-based reconstruct (tests / minimal setups).
 	JWTSecret string
+	// StreamTokens verifies the token in both formats; nil verifies the
+	// shared-secret one under JWTSecret.
+	StreamTokens *auth.StreamTokens
 	// StreamDeny is the shared session-deny marker (same instance as the
 	// PlaybackHandler's). A denied session is answered 410 and never
 	// reconstructed. Nil-safe: without Redis nothing is ever denied.
 	StreamDeny *playback.StreamDeny
+	// OpenStreams is the server's registry of media responses in flight. A
+	// direct-play or progressive response registers there, so a deny or a
+	// revoked login session ends it mid-write. Nil ends none.
+	OpenStreams *playback.OpenStreams
 	// PlanStoreV3 is the shared attempt store (same instance as the
 	// PlaybackHandler's); an aborted session's attempt row is marked stopped
 	// through it. May be nil (tests / minimal setups).
 	PlanStoreV3 playback.PlanStoreV3
-	// SourceCommittedNotifier publishes the effective version a serve-layer
-	// rotation just committed to, with its declared inventory, so a playing
-	// client can follow the streamed release before any replan. Optional: a nil
-	// notifier keeps the rotation commit but sends no event.
-	SourceCommittedNotifier sourceCommittedNotifier
-	// SessionRecipeStore is the PlaybackHandler's store of header-authenticated
-	// session recipes (same instance), the only reconstruction source for a
-	// session whose URLs carry no stream token. May be nil.
+	// SessionRecipeStore is the PlaybackHandler's store of session recipes
+	// (same instance), the only reconstruction source here for a session whose
+	// URLs carry no stream token. May be nil.
 	SessionRecipeStore sessionRecipeStoreV3
 	// FinishOtherEnd is the PlaybackHandler's finisher for a stop an abort
 	// here took over (same instance). May be nil; the finish hook then
@@ -1598,9 +1599,23 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setPlaybackSessionLogContext(r, sessionID)
-	if h.StreamDeny.Denied(r.Context(), sessionID) {
-		writePlaybackSessionEnded(w)
+	// Before the deny answer, which tells the attempt's owner how it ended,
+	// and before the session is looked up or reconstructed from its recipe.
+	if !requireGrantedAppOwnStream(w, r, h.PlanStoreV3, sessionID) {
 		return
+	}
+
+	// Fast path for live sessions in memory: check GetSession once and overlap
+	// the Redis deny check with the Postgres media file lookup instead of
+	// running them serially or calling GetSession twice.
+	var (
+		session *playback.Session
+		claims  *streamtoken.Claims
+		file    *models.MediaFile
+		fileErr error
+	)
+	if rawToken := r.URL.Query().Get(streamTokenParam); rawToken != "" && h.JWTSecret != "" {
+		_, claims = h.verifiedStreamCard(rawToken, sessionID)
 	}
 
 	// Look up the session, reconstructing it from the recipe card on a not-found
@@ -1693,6 +1708,13 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attachPlaybackSession(r.Context(), session, claims)
+	w = httpstream.NotifyDelivery(w, r, func() {
+		h.sessionMgr.TouchPlayback(sessionID, playback.WholeStream)
+	})
+	// Both branches below can be one response for the rest of the title, which
+	// no later entry check reaches.
+	revoked, releaseRevoked := h.OpenStreams.Watch(openStreamForRequest(r, sessionID))
+	defer releaseRevoked()
 
 	if reconstructed && session.PlayMethod == playback.PlayRemux &&
 		videoCopyRevivalRefused(r.Context(), h.CopySafetyRacer, file, sessionID) {
@@ -1834,323 +1856,7 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 				_ = h.sessionMgr.EndTransport(sessionID)
 			}()
 		}
-		if isVirtualPlaybackFile(file) {
-			streamWriter := httpstream.NewRollingDeadlineWriter(w)
-			targetURL, err := url.Parse(inputPath)
-			if err == nil && targetURL.Scheme != "http" {
-				err = fmt.Errorf("unsupported virtual stream scheme %q", targetURL.Scheme)
-			}
-			if err != nil {
-				logVirtualStreamFailure(r.Context(), sessionID, file, err)
-				h.handleTransportStartFailure(r.Context(), session, file, err)
-				writeErrorCause(streamWriter, http.StatusBadGateway, "virtual_stream_unavailable", "Failed to stream virtual media source", err)
-				return
-			}
-			// This proxy forwards client headers to the target by design; that
-			// is only safe because virtual inputs always resolve to the local
-			// relay. Assert the invariant rather than trusting every caller.
-			host := targetURL.Hostname()
-			if host != "127.0.0.1" && host != "::1" && host != "[::1]" {
-				err := fmt.Errorf("virtual direct-play proxy target %q is not the local relay", targetURL.Host)
-				logVirtualStreamFailure(r.Context(), sessionID, file, err)
-				h.handleTransportStartFailure(r.Context(), session, file, err)
-				writeErrorCause(streamWriter, http.StatusBadGateway, "virtual_stream_unavailable", "Failed to stream virtual media source", err)
-				return
-			}
-			var lastProxyErr error
-			// relayNotFound captures a relay-own 404 (unknown/expired token —
-			// upstream 404s arrive collapsed as 502, so a 404 here always
-			// means our registration lapsed, never a dead release).
-			relayNotFound := false
-			// relayTemporary captures a relay error response that marks the
-			// upstream failure as transport-temporary (5xx after the relay's
-			// open retry, or an unreachable upstream). Such a failure is
-			// availability-shaped, so it must not stamp a durable
-			// dead-candidate verdict; the pinned release may still rotate for
-			// this attempt when a sibling exists.
-			relayTemporary := false
-			// recoveryExhaustedCandidateID names the pinned candidate whose
-			// initial serve and bounded rotation both failed without bytes.
-			// Recording it remembers the exhausted recovery for this session;
-			// an empty value means there is nothing to remember.
-			recoveryExhaustedCandidateID := ""
-			proxy := &httputil.ReverseProxy{
-				Rewrite: func(pr *httputil.ProxyRequest) {
-					pr.Out.URL = targetURL
-					pr.Out.Host = targetURL.Host
-				},
-				ModifyResponse: func(res *http.Response) error {
-					if res.StatusCode == http.StatusNotFound {
-						relayNotFound = true
-						return fmt.Errorf("relay token not found")
-					}
-					if res.StatusCode >= http.StatusInternalServerError {
-						relayTemporary = remotestream.RelayTemporaryFailure(res)
-						return fmt.Errorf("relay returned HTTP %d", res.StatusCode)
-					}
-					return nil
-				},
-				ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
-					lastProxyErr = proxyErr
-				},
-			}
-			proxy.ServeHTTP(streamWriter, r)
-			if lastProxyErr != nil {
-				// Log the first-attempt serve verdict while the recovery state
-				// is still observable: which candidate the attempt served and
-				// how that attempt ended. This is first-attempt
-				// classification, not the final recovery outcome — a later
-				// heal or rotation can still serve the request. A later 503
-				// names only the status; this line names the release and the
-				// path taken, so the next virtual_stream_unavailable is a
-				// join, not forensics. Client cancellation stays debug (see
-				// logVirtualStreamFailure); a genuine failure keeps its WARN.
-				disposition := virtualProxyDisposition(r.Context(), lastProxyErr, streamWriter.StatusCode(), relayNotFound, relayTemporary)
-				logVirtualProxyVerdict(r.Context(), sessionID, file, deliveredPath, disposition, lastProxyErr)
-				// A client that navigated away is not a candidate failure:
-				// never stamp the pinned release known-bad or spend a failover
-				// resolve on it. The upstream request already aborted with the
-				// canceled request context.
-				if !isClientCancellation(r.Context(), lastProxyErr) && streamWriter.StatusCode() == 0 && (h.VirtualMediaDetailedResolver != nil || h.VirtualMediaRefreshResolver != nil) {
-					if releaseInput != nil {
-						releaseInput()
-						releaseInput = nil
-					}
-					// A pinned release that already has a cached copy heals by
-					// handing off to it: the failed fetch was the remote
-					// provider, not the release, so the release is never
-					// indicted. This runs before the sibling-rotation path so a
-					// cache-aware heal never silently switches releases; when no
-					// cached copy exists the existing rotation is unchanged.
-					handoffAttempted := false
-					if healedResolved, healCleanup, healedOK, _ := h.handoffVirtualSessionToCached(r.Context(), session, file, false); healedOK {
-						healed := false
-						if healedURL, parseErr := url.Parse(healedResolved.URL); parseErr == nil && healedURL.Scheme == "http" {
-							healedHost := healedURL.Hostname()
-							if healedHost == "127.0.0.1" || healedHost == "::1" || healedHost == "[::1]" {
-								targetURL = healedURL
-								deliveredPath = resolvedVirtualCandidatePath(healedResolved)
-								releaseInput = healCleanup
-								lastProxyErr = nil
-								relayTemporary = false
-								proxy.ServeHTTP(streamWriter, r)
-								// The heal is a handoff only when the retried
-								// stream actually delivered. A non-loopback
-								// target, a parse failure, or a second proxy
-								// error must fall through to failure marking and
-								// sibling rotation rather than answer 5xx/502/503
-								// while a live sibling exists.
-								healed = lastProxyErr == nil
-							}
-						}
-						if healed {
-							handoffAttempted = true
-						} else if healCleanup != nil {
-							healCleanup()
-						}
-					}
-					if !handoffAttempted {
-						// The pinned candidate served no bytes. Before
-						// indicting it, one same-release retry covers a
-						// lapsed relay registration: re-resolve mints a
-						// fresh token (no backoff needed — the token, not
-						// time, is the fix). Serving bytes heals without
-						// indictment; anything else falls through to the
-						// existing mark-and-rotate path unchanged.
-						// (Transient 5xx flaps are already retried once at
-						// the relay open phase; retrying them again here
-						// would break the pinned single-relist and
-						// rotation-declaration contracts, so they proceed
-						// to bounded rotation with the durable stamp
-						// suppressed below.)
-						if relayNotFound {
-							sameRetryCtx := withVirtualRelayFreshRegistration(r.Context())
-							sameMedia, sameCleanup, sameErr := h.resolveVirtualInputURIExcluding(sameRetryCtx, file, session.UserID, session.ProfileID, true, nil, false)
-							sameID := ""
-							if sameErr == nil {
-								sameID = sameMedia.CandidateID
-								if sameID == "" {
-									if parsed, err := url.Parse(sameMedia.URI); err == nil {
-										sameID = parsed.Query().Get("result")
-									}
-								}
-							}
-							var expectedID string
-							if parsed, err := url.Parse(file.FilePath); err == nil {
-								expectedID = parsed.Query().Get("result")
-							}
-							if sameErr == nil && (expectedID == "" || sameID == expectedID) {
-								if sameURL, parseErr := url.Parse(sameMedia.URL); parseErr == nil && sameURL.Scheme == "http" {
-									if sameHost := sameURL.Hostname(); sameHost == "127.0.0.1" || sameHost == "::1" || sameHost == "[::1]" {
-										targetURL = sameURL
-										deliveredPath = resolvedVirtualCandidatePath(sameMedia)
-										releaseInput = sameCleanup
-										sameCleanup = nil
-										lastProxyErr = nil
-										relayNotFound = false
-										relayTemporary = false
-										proxy.ServeHTTP(streamWriter, r)
-									}
-								}
-							}
-							if sameCleanup != nil {
-								sameCleanup()
-							}
-						}
-						if lastProxyErr == nil {
-							// The same-release retry healed: skip indictment
-							// and sibling rotation entirely — the pin just
-							// served bytes. Mirrors the success tail below.
-							if virtualCandidateDeliveryEvidence(streamWriter.StatusCode(), streamWriter.BytesWritten()) {
-								h.clearVirtualCandidateRecovered(r.Context(), file, deliveredPath, virtualObservedFailedAt)
-								h.virtualStreamRecoveryTerminals.clearSession(sessionID)
-							}
-							return
-						}
-						// The pinned candidate served no bytes (corrupted NZB, dead
-						// provider URL), or a transport-temporary upstream failure
-						// exhausted both attempts. Re-resolve with the failed
-						// candidate excluded so the next-ranked release is tried.
-						//
-						// A transport-temporary relay failure (upstream 5xx after
-						// the relay's own open retry, or an unreachable upstream)
-						// is a provider-availability event, not a verdict about
-						// the release: two 503s half a second apart cannot
-						// distinguish an outage from a dead release, so the
-						// durable dead-candidate stamp is suppressed. The
-						// bounded rotation below still runs — the exclusion and
-						// relist let a same-release sibling serve this attempt —
-						// but nothing is persisted, so the pin stays eligible
-						// for the next auto-pick.
-						failedID := virtualResultCandidateID(deliveredPath)
-						if failedID != "" {
-							// The initial serve failed; the rotation below is
-							// the only remaining recovery for this request.
-							// Remember the candidate so an exhausted rotation
-							// can fail later retries fast. A transport-
-							// temporary failure is still remembered here: it
-							// is not a durable dead-candidate verdict, but the
-							// exhausted request is just as expensive to
-							// replay.
-							recoveryExhaustedCandidateID = failedID
-							if !relayTemporary {
-								h.markVirtualCandidateFailed(r.Context(), file, failedID)
-							}
-						}
-						excluded := []string{failedID}
-						if failedID == "" {
-							excluded = nil
-						}
-						// Re-resolve with the failed candidate excluded so the
-						// next-ranked release can serve this attempt. The
-						// exclusion is normally the serve layer's own
-						// indictment of the delivered candidate; for a
-						// transport-temporary failure it is a bounded,
-						// non-durable rotation (the stamp above was skipped),
-						// so the resolver may serve a same-release sibling
-						// without anything being persisted. Declare
-						// substitution in either case: a retry with no
-						// identified candidate (failedID empty) keeps
-						// refusing, so a live pin is never swapped blindly.
-						// The retry re-resolves with a forced relist and,
-						// because the edge just failed, a fresh relay
-						// registration: a reused token would replay the
-						// registration whose upstream returned 5xx/502/503
-						// instead of presenting newly resolved bytes, mirroring
-						// the remux seek-anchor retry.
-						retryCtx := withVirtualRelayFreshRegistration(r.Context())
-						refreshedMedia, refreshCleanup, refreshErr := h.resolveVirtualInputURIExcluding(retryCtx, file, session.UserID, session.ProfileID, true, excluded, failedID != "")
-						if refreshErr == nil {
-							expectedCandidateID := ""
-							if parsed, err := url.Parse(file.FilePath); err == nil {
-								expectedCandidateID = parsed.Query().Get("result")
-							}
-							// A failed pin this serve layer just marked is an
-							// intended substitution: the retry excluded that id, so
-							// it can only return a sibling. The guard exists to stop
-							// a *silent* swap of a live candidate, so it only applies
-							// when no failed candidate was identified.
-							if failedID == "" && expectedCandidateID != "" && refreshedMedia.CandidateID != "" && refreshedMedia.CandidateID != expectedCandidateID {
-								if refreshCleanup != nil {
-									refreshCleanup()
-								}
-								lastProxyErr = fmt.Errorf("refreshed candidate %q does not match pinned candidate %q", refreshedMedia.CandidateID, expectedCandidateID)
-								logVirtualRotationOutcome(r.Context(), sessionID, file, failedID, refreshedMedia, nil, false, lastProxyErr)
-							} else {
-								// Release any adopted registration first: the
-								// same-release retry above may hold one, and
-								// overwriting it would leak it until LRU/24h
-								// expiry. The original flow always arrives
-								// with nil here (released at failure entry),
-								// so this is a no-op there.
-								if releaseInput != nil {
-									releaseInput()
-									releaseInput = nil
-								}
-								releaseInput = refreshCleanup
-								refreshedURL, parseErr := url.Parse(refreshedMedia.URL)
-								if parseErr == nil && refreshedURL.Scheme == "http" {
-									refreshedHost := refreshedURL.Hostname()
-									if refreshedHost == "127.0.0.1" || refreshedHost == "::1" || refreshedHost == "[::1]" {
-										targetURL = refreshedURL
-										deliveredPath = resolvedVirtualCandidatePath(refreshedMedia)
-										lastProxyErr = nil
-										// The rotated attempt has its own
-										// disposition: the first attempt's
-										// temporary/not-found marker must not
-										// decide whether this sibling's own
-										// verdict is stamped.
-										relayTemporary = false
-										relayNotFound = false
-										proxy.ServeHTTP(streamWriter, r)
-										// Name the recovery: which sibling the
-										// retry resolved and whether it
-										// delivered. Without this the
-										// first-attempt verdict is the only
-										// evidence and a sibling that also
-										// failed is indistinguishable from a
-										// rotation that never ran.
-										logVirtualRotationOutcome(r.Context(), sessionID, file, failedID, refreshedMedia, nil,
-											lastProxyErr == nil && virtualCandidateDeliveryEvidence(streamWriter.StatusCode(), streamWriter.BytesWritten()), lastProxyErr)
-									} else {
-										logVirtualRotationOutcome(r.Context(), sessionID, file, failedID, refreshedMedia, nil, false,
-											fmt.Errorf("refreshed candidate target %q is not the local relay", refreshedURL.Host))
-									}
-								} else {
-									logVirtualRotationOutcome(r.Context(), sessionID, file, failedID, refreshedMedia, nil, false, parseErr)
-								}
-							}
-						} else {
-							logVirtualRotationOutcome(r.Context(), sessionID, file, failedID, ResolvedVirtualMedia{}, refreshErr, false, nil)
-						}
-					}
-				}
-				if lastProxyErr != nil {
-					// Both the pinned candidate and its one bounded rotation
-					// failed without delivering bytes. Remember that for this
-					// session and candidate so segment retries inside the
-					// short terminal window fail fast instead of re-running
-					// the same resolve and rotation. A successful serve, a
-					// different binding, or expiry clears the way.
-					if streamWriter.StatusCode() == 0 && recoveryExhaustedCandidateID != "" &&
-						!isClientCancellation(r.Context(), lastProxyErr) {
-						h.virtualStreamRecoveryTerminals.record(sessionID, recoveryExhaustedCandidateID)
-					}
-					h.handleTransportStartFailure(r.Context(), session, file, lastProxyErr)
-					if streamWriter.StatusCode() == 0 {
-						logVirtualStreamFailure(r.Context(), sessionID, file, lastProxyErr, deliveredPath)
-						status, code, message := virtualProxyFailureStatus(r.Context(), lastProxyErr)
-						writeErrorCause(streamWriter, status, code, message, lastProxyErr)
-					}
-				}
-			}
-			if lastProxyErr == nil && virtualCandidateDeliveryEvidence(streamWriter.StatusCode(), streamWriter.BytesWritten()) {
-				h.clearVirtualCandidateRecovered(r.Context(), file, deliveredPath, virtualObservedFailedAt)
-				h.virtualStreamRecoveryTerminals.clearSession(sessionID)
-			}
-			return
-		}
-		if err := playback.ServeDirectPlay(w, r, inputPath); err != nil {
+		if err := playback.ServeDirectPlayWithOptions(w, r, file.FilePath, playback.DirectPlayOptions{Abort: revoked}); err != nil {
 			h.handleTransportStartFailure(r.Context(), session, file, err)
 		}
 
@@ -2165,22 +1871,16 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 				_ = h.sessionMgr.EndTransport(sessionID)
 			}()
 		}
-		// A progressive remux is one long response whose FFmpeg is canceled only
-		// by this request's context. A server-initiated stop — StopSession, an
-		// admin kill, an idle reap — would otherwise leave it streaming a route
-		// the session manager has already withdrawn, so feed the session's
-		// transport-stop watch, together with the request context, into the
-		// remux abort. The request context also interrupts a response write
-		// blocked on a client that stopped reading.
-		remuxAbort, releaseRemuxAbort := watchProgressiveRemuxAbort(r.Context(), h.sessionMgr, sessionID)
-		defer releaseRemuxAbort()
-		// A server-initiated stop ends this remux through remuxAbort, and the
-		// request context is not canceled, so the resulting failure is not a
-		// client cancellation. Before the first media byte it surfaces as
-		// errRemuxNoOutput, which the virtual failure branch below would read as
-		// a provider release that served nothing — retiring a healthy release
-		// because of a stop the operator asked for. Record that the transport was
-		// stopped so the branch can tell the two apart.
+		// A progressive remux runs for the length of the title behind a single
+		// response, so a stop decided while it is playing — a copy-safety
+		// verdict withdrawing the route, an admin kill — has to reach the
+		// stream itself. Nothing else can: the ffmpeg belongs to this request.
+		stopped, releaseStopped := h.sessionMgr.WatchTransportStop(sessionID)
+		defer releaseStopped()
+		// That reaches the replica that stopped the session. A deny another
+		// server wrote, or a revoked login, arrives through the registry.
+		abort, releaseAbort := playback.FirstClosed(stopped, revoked)
+		defer releaseAbort()
 		seekSeconds := 0.0
 		if seekStr := r.URL.Query().Get("seek"); seekStr != "" {
 			if s, err := strconv.ParseFloat(seekStr, 64); err == nil && s >= 0 {
@@ -2385,22 +2085,16 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeRemuxStartFailure answers a remux that produced no media byte. It keeps
-// the v1 502 a byte-delivery adapter maps to a retryable dependency_unavailable
-// — the failure says nothing about the file — and carries the same Retry-After
-// the virtual resolve refusal sends, so a client that retries the stream has a
-// delay to back off by. A 503 delivery answer used to arrive without one.
-//
-// The body is the standard v1 error envelope with a machine-readable code. A
-// plain-text body left the byte-delivery adapter with nothing to name the
-// failure by, so its request log recorded code=internal_error for a provider or
-// relay refusal and made a dependency outage look like a server defect. The code
-// is additive: the 502 and its dependency_unavailable problem type are
-// unchanged.
-func writeRemuxStartFailure(w http.ResponseWriter) {
-	w.Header().Set("Retry-After", strconv.Itoa(virtualServeResolveRetryAfterSeconds))
-	writeError(w, http.StatusBadGateway, "remux_start_failed",
-		"Failed to start the remux; the stream produced no media. Retry after the advertised delay.")
+// openStreamForRequest names what can revoke the media response to r: the
+// playback session, and the login session whose access token authenticated
+// the request. An API key or a signed stream reference is no login session,
+// so a request that carries one binds only the first.
+func openStreamForRequest(r *http.Request, sessionID string) playback.OpenStream {
+	stream := playback.OpenStream{SessionID: sessionID}
+	if claims := apimw.GetClaims(r.Context()); claims != nil && claims.TokenType == auth.TokenTypeAccess && claims.SessionID != "" {
+		stream.UserID, stream.LoginSessionID = claims.UserID, claims.SessionID
+	}
+	return stream
 }
 
 // loadSidecarSession resolves the session a subtitle or font request names.
@@ -2408,7 +2102,11 @@ func writeRemuxStartFailure(w http.ResponseWriter) {
 // replica that never served the media, and checks account and selected-profile
 // ownership before exposing a sidecar.
 func (h *StreamHandler) loadSidecarSession(ctx context.Context, reference, sessionID string, userID int) (*playback.Session, *streamtoken.Claims, error) {
-	card, claims := verifiedStreamCardFromToken(reference, sessionID, h.JWTSecret)
+	// Before the session is looked up or reconstructed from its recipe.
+	if err := grantedAppStreamError(ctx, h.PlanStoreV3, sessionID); err != nil {
+		return nil, nil, err
+	}
+	card, claims := h.verifiedStreamCard(reference, sessionID)
 	loadCard := card
 	if _, err := h.sessionMgr.GetSession(sessionID); err == nil {
 		loadCard = nil
@@ -2457,6 +2155,10 @@ func (h *StreamHandler) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setPlaybackSessionLogContext(r, sessionID)
+	// Before the deny answer, which tells the attempt's owner how it ended.
+	if !requireGrantedAppOwnStream(w, r, h.PlanStoreV3, sessionID) {
+		return
+	}
 	if h.StreamDeny.Denied(r.Context(), sessionID) {
 		writePlaybackSessionEnded(w)
 		return
@@ -2983,6 +2685,10 @@ func (h *StreamHandler) SubtitleFontsWithFallback(ctx context.Context, in Subtit
 	if lc := activitylog.GetPlaybackLogContext(ctx); lc != nil {
 		lc.PlaybackSessionID = in.SessionID
 	}
+	// Before the deny answer, which tells the attempt's owner how it ended.
+	if err := grantedAppStreamError(ctx, h.PlanStoreV3, in.SessionID); err != nil {
+		return nil, err
+	}
 	if h.StreamDeny.Denied(ctx, in.SessionID) {
 		return nil, false, "", apiError(http.StatusGone, playbackSessionEndedErrorCode, "Playback session has ended")
 	}
@@ -3006,7 +2712,16 @@ func (h *StreamHandler) SubtitleFontsWithFallback(ctx context.Context, in Subtit
 	}
 	file, err := h.fileResolver.GetByID(ctx, fileID)
 	if err != nil || file == nil {
-		return nil, false, "", apiError(http.StatusNotFound, "not_found", "Media file not found")
+		return nil, apiError(http.StatusNotFound, "not_found", "Media file not found")
+	}
+	// As for a subtitle, a missing file fails this request and not the play:
+	// the file may be back in a moment or be a version the session is not
+	// playing, and a running transcode can still have it open.
+	if err := preflightPlaybackFile(ctx, file, h.MissingMarker, h.EventsHub); err != nil {
+		if isPlaybackFileMissing(err) {
+			return nil, apiError(http.StatusNotFound, "not_found", playbackFileMissingMessage(err))
+		}
+		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to access source media file")
 	}
 
 	trackIndex, _, err := playback.ParseSubtitleTrackParam(in.Track)
@@ -3643,7 +3358,7 @@ func (h *StreamHandler) abortPlaybackSession(ctx context.Context, session *playb
 	}
 	// The play ends even if its client hangs up: a teardown without a recorded
 	// end would leave other servers an attempt whose transcode is gone.
-	ctx, cancel := teardownContext(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pausedTimeoutTeardownTimeout)
 	defer cancel()
 	claim := claimNativeEnd(ctx, h.PlanStoreV3, h.StreamDeny, session.ID, abortStopID(session.ID))
 	// StopSession removed the only record of the session's transcode that a

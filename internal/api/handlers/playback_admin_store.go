@@ -63,15 +63,75 @@ type AdminPlaybackHistoryEntry struct {
 	// Watch is the session's measured watch time. WatchedSeconds is where the
 	// play ended, not how much of it was watched.
 	Watch playback.WatchTime
-	// DeviceID, DevicePlatform, ClientName, ClientVersion, VideoDecision and
-	// AudioDecision describe the play itself, so the first finalization that
+	// DeviceID, DevicePlatform, ClientName, ClientVersion, ClientBuild,
+	// VideoDecision and AudioDecision describe the play itself, so the first finalization that
 	// knows one records it and later ones never change it. Empty is unknown.
 	DeviceID, DevicePlatform     string
 	ClientName, ClientVersion    string
+	ClientBuild                  string
 	VideoDecision, AudioDecision string
+	// Origin is what the client said the play came from: "tv", or empty for
+	// the library, which is stored as NULL. Recorded like the device: once,
+	// by the first finalization that knows it.
+	Origin string
 	// EndReason is why this finalization ended the attempt; empty records
 	// none.
 	EndReason PlaybackEndReason
+	// Subtitle is the subtitle the session's plan delivered when the play
+	// ended; nil when it showed none. The one known later (SubtitleAt)
+	// decides it, whatever position the play ended at: a play can seek
+	// back, switch subtitles and stop before where an earlier end left it.
+	Subtitle *playback.SessionSubtitle
+	// Delivered route facts captured from the session when it finalized.
+	// RouteFactsRecorded distinguishes post-upgrade direct-play rows (whose
+	// transcode columns are legitimately NULL) from pre-upgrade rows.
+	TargetVideoCodec    string
+	TargetResolution    string
+	TargetAudioCodec    string
+	TargetAudioChannels int
+	OutputContainer     string
+	OutputProtocol      string
+	TargetBitrateKbps   int
+	TranscodeHWAccel    string
+	ToneMapMode         string
+	AdaptationReasons   []string
+	ReportingNode       string
+	StreamLocation      string
+	// MediaTransport is the path the play's last plan used for media, regular
+	// or direct; empty when unknown.
+	MediaTransport           string
+	CompatOrigin             bool
+	RoutingExecution         string
+	RoutingExecutionNodeID   int
+	RoutingExecutionNodeName string
+	RoutingEgress            string
+	RoutingEgressNodeID      int
+	RoutingEgressNodeName    string
+	RouteFactsRecorded       bool
+	// SubtitleAt is when Subtitle was last known to be showing, when that
+	// is before EndedAt: a sweep ending a play whose attempt is gone only
+	// knows the subtitle its live or start row last synced. Zero is EndedAt.
+	SubtitleAt time.Time
+	// RouteFactsAt is when the route facts were last known, when that is
+	// before EndedAt; a sweep reads them from the same row as the subtitle.
+	// Zero is EndedAt.
+	RouteFactsAt time.Time
+}
+
+// subtitleAt is when the entry's subtitle was last known to be showing.
+func (entry AdminPlaybackHistoryEntry) subtitleAt() string {
+	if entry.SubtitleAt.IsZero() {
+		return entry.EndedAt
+	}
+	return entry.SubtitleAt.UTC().Format(time.RFC3339Nano)
+}
+
+// routeFactsAt is when the entry's route facts were last known.
+func (entry AdminPlaybackHistoryEntry) routeFactsAt() string {
+	if entry.RouteFactsAt.IsZero() {
+		return entry.EndedAt
+	}
+	return entry.RouteFactsAt.UTC().Format(time.RFC3339Nano)
 }
 
 // PlaybackAdminStore persists finalized playback history and manages the
@@ -138,9 +198,21 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 			 play_method, started_at, ended_at, watched_seconds, duration_seconds, completed, client_ip,
 			 start_position_seconds, played_seconds, paused_seconds, measured, measured_since, measured_until,
 			 device_id, device_platform, client_name, client_version, video_decision, audio_decision,
-			 end_reason, end_reason_at)
+			 end_reason, end_reason_at, subtitle,
+			 target_video_codec, target_resolution, target_audio_codec, target_audio_channels,
+			 output_container, output_protocol, target_bitrate_kbps, transcode_hw_accel, tone_map_mode,
+			 adaptation_reasons, reporting_node, stream_location, compat_origin,
+			 routing_execution, routing_execution_node_id, routing_egress, routing_egress_node_id,
+			 route_facts_recorded, effective_media_file_id, audio_track_index,
+			 routing_execution_node_name, routing_egress_node_name, subtitle_at, route_facts_at, client_build,
+			 media_transport)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15, $16, $17, $18, $19,
-			$20, $21, $22, $23, $24, $25, $26::text, CASE WHEN $26::text IS NOT NULL THEN $9::timestamptz END)
+			$20, $21, $22, $23, $24, $25, $26::text, CASE WHEN $26::text IS NOT NULL THEN $9::timestamptz END, $27,
+			$28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45,
+			$46, $47,
+			COALESCE(NULLIF(BTRIM($48::text), ''), (SELECT NULLIF(BTRIM(name), '') FROM stream_nodes WHERE id = $42)),
+			COALESCE(NULLIF(BTRIM($49::text), ''), (SELECT NULLIF(BTRIM(name), '') FROM stream_nodes WHERE id = $44)),
+			$50::timestamptz, CASE WHEN $45 THEN $51::timestamptz END, $52, $53)
 		ON CONFLICT (session_id) DO UPDATE SET
 			watched_seconds = GREATEST(admin_playback_history.watched_seconds, EXCLUDED.watched_seconds),
 			duration_seconds = CASE WHEN EXCLUDED.watched_seconds > admin_playback_history.watched_seconds
@@ -160,13 +232,34 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 				ELSE GREATEST(admin_playback_history.paused_seconds, EXCLUDED.paused_seconds) END,
 			measured = admin_playback_history.measured OR EXCLUDED.measured,
 			measured_since = LEAST(admin_playback_history.measured_since, EXCLUDED.measured_since),
-			measured_until = GREATEST(admin_playback_history.measured_until, EXCLUDED.measured_until)
-		WHERE EXCLUDED.watched_seconds > admin_playback_history.watched_seconds
-			OR EXCLUDED.played_seconds > admin_playback_history.played_seconds
-			OR EXCLUDED.paused_seconds > admin_playback_history.paused_seconds
-			OR (EXCLUDED.measured AND NOT admin_playback_history.measured)
-			OR (EXCLUDED.completed AND NOT admin_playback_history.completed)
-			OR `+laterStretch+`
+			measured_until = GREATEST(admin_playback_history.measured_until, EXCLUDED.measured_until),
+			target_video_codec = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.target_video_codec ELSE admin_playback_history.target_video_codec END,
+			target_resolution = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.target_resolution ELSE admin_playback_history.target_resolution END,
+			target_audio_codec = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.target_audio_codec ELSE admin_playback_history.target_audio_codec END,
+			target_audio_channels = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.target_audio_channels ELSE admin_playback_history.target_audio_channels END,
+			output_container = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.output_container ELSE admin_playback_history.output_container END,
+			output_protocol = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.output_protocol ELSE admin_playback_history.output_protocol END,
+			target_bitrate_kbps = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.target_bitrate_kbps ELSE admin_playback_history.target_bitrate_kbps END,
+			transcode_hw_accel = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.transcode_hw_accel ELSE admin_playback_history.transcode_hw_accel END,
+			tone_map_mode = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.tone_map_mode ELSE admin_playback_history.tone_map_mode END,
+			adaptation_reasons = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.adaptation_reasons ELSE admin_playback_history.adaptation_reasons END,
+			reporting_node = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.reporting_node ELSE admin_playback_history.reporting_node END,
+			stream_location = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.stream_location ELSE admin_playback_history.stream_location END,
+			media_transport = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.media_transport ELSE admin_playback_history.media_transport END,
+			compat_origin = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.compat_origin ELSE admin_playback_history.compat_origin END,
+			routing_execution = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_execution ELSE admin_playback_history.routing_execution END,
+			routing_execution_node_id = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_execution_node_id ELSE admin_playback_history.routing_execution_node_id END,
+			routing_execution_node_name = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_execution_node_name ELSE admin_playback_history.routing_execution_node_name END,
+			routing_egress = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_egress ELSE admin_playback_history.routing_egress END,
+			routing_egress_node_id = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_egress_node_id ELSE admin_playback_history.routing_egress_node_id END,
+			routing_egress_node_name = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.routing_egress_node_name ELSE admin_playback_history.routing_egress_node_name END,
+			route_facts_at = CASE WHEN `+routeSnapshotReplace+` THEN EXCLUDED.route_facts_at ELSE admin_playback_history.route_facts_at END,
+			route_facts_recorded = admin_playback_history.route_facts_recorded OR EXCLUDED.route_facts_recorded
+		WHERE `+watchAdvanced+`
+			OR (EXCLUDED.route_facts_recorded AND NOT admin_playback_history.route_facts_recorded)
+			-- Newer route facts, even unchanged ones, so route_facts_at keeps
+			-- up and a delayed older copy can't take their place.
+			OR (EXCLUDED.route_facts_recorded AND EXCLUDED.route_facts_at > `+rowRouteFactsAt+`)
 	`,
 		entry.SessionID,
 		entry.UserID,
@@ -194,6 +287,33 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 		nullableString(entry.VideoDecision),
 		nullableString(entry.AudioDecision),
 		nullableString(string(entry.EndReason)),
+		entry.Subtitle,
+		nullableString(entry.TargetVideoCodec),
+		nullableString(entry.TargetResolution),
+		nullableString(entry.TargetAudioCodec),
+		nullablePositiveInt(entry.TargetAudioChannels),
+		nullableString(entry.OutputContainer),
+		nullableString(entry.OutputProtocol),
+		nullablePositiveInt(entry.TargetBitrateKbps),
+		nullableString(entry.TranscodeHWAccel),
+		nullableString(entry.ToneMapMode),
+		nullableStringSlice(entry.AdaptationReasons),
+		nullableString(entry.ReportingNode),
+		nullableString(entry.StreamLocation),
+		nullableTrueBool(entry.CompatOrigin),
+		nullableString(entry.RoutingExecution),
+		nullablePositiveInt(entry.RoutingExecutionNodeID),
+		nullableString(entry.RoutingEgress),
+		nullablePositiveInt(entry.RoutingEgressNodeID),
+		entry.RouteFactsRecorded,
+		nullablePositiveInt(entry.EffectiveMediaFileID),
+		nullableNonNegIntPtr(entry.AudioTrackIndex),
+		nullableString(entry.RoutingExecutionNodeName),
+		nullableString(entry.RoutingEgressNodeName),
+		entry.subtitleAt(),
+		entry.routeFactsAt(),
+		nullableString(entry.ClientBuild),
+		nullableString(entry.MediaTransport),
 	)
 	queueHistoryFacts(batch, entry)
 	return batch
@@ -215,9 +335,17 @@ func (s *PGPlaybackAdminStore) LiveSession(ctx context.Context, sessionID string
 			COALESCE(play_method, ''), started_at, COALESCE(HOST(client_ip), ''),
 			COALESCE(client_name, ''), COALESCE(client_version, ''), COALESCE(client_build, ''),
 			COALESCE(client_channel, ''), COALESCE(client_user_agent, ''),
-			COALESCE(device_id, ''), COALESCE(device_platform, ''),
+			COALESCE(device_id, ''), COALESCE(device_platform, ''), COALESCE(origin, ''),
 			COALESCE(transcode_audio, FALSE), COALESCE(target_video_codec, ''),
-			COALESCE(position_seconds, 0), COALESCE(compat_origin, FALSE)
+			COALESCE(target_resolution, ''), COALESCE(target_audio_codec, ''),
+			COALESCE(target_audio_channels, 0), COALESCE(output_container, ''), COALESCE(output_protocol, ''),
+			COALESCE(target_bitrate_kbps, 0), COALESCE(transcode_hw_accel, ''), COALESCE(tone_map_mode, ''),
+			COALESCE(reporting_node, ''), COALESCE(stream_location, ''), COALESCE(media_transport, ''),
+			COALESCE(routing_execution, ''), COALESCE(routing_execution_node_id, 0),
+			COALESCE(routing_egress, ''), COALESCE(routing_egress_node_id, 0),
+			COALESCE(position_seconds, 0), COALESCE(compat_origin, FALSE),
+			COALESCE(timeline_duration_seconds, 0), adaptation_reasons, subtitle,
+			COALESCE(plan_id, ''), last_sync_at
 		FROM (
 			SELECT 0 AS source, live.* FROM playback_sessions_sync live WHERE live.session_id = $1
 			UNION ALL
@@ -232,8 +360,14 @@ func (s *PGPlaybackAdminStore) LiveSession(ctx context.Context, sessionID string
 		&playMethod, &startedAt, &live.ClientIP,
 		&live.ClientName, &live.ClientVersion, &live.ClientBuild,
 		&live.ClientChannel, &live.ClientUserAgent,
-		&live.DeviceID, &live.DevicePlatform,
+		&live.DeviceID, &live.DevicePlatform, &live.Origin,
 		&live.TranscodeAudio, &live.TargetVideoCodec,
+		&live.TargetResolution, &live.TargetAudioCodec,
+		&live.TargetAudioChannels, &live.OutputContainer, &live.OutputProtocol,
+		&live.TargetBitrateKbps, &live.TranscodeHWAccel, &toneMapMode,
+		&live.ReportingNode, &live.StreamLocation, &live.MediaTransport,
+		&live.RoutingExecution, &live.RoutingExecutionNodeID,
+		&live.RoutingEgress, &live.RoutingEgressNodeID,
 		&live.Position, &live.IsJellyfinCompat,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -341,17 +475,47 @@ func queueHistoryFacts(batch *pgx.Batch, entry AdminPlaybackHistoryEntry) {
 		UPDATE admin_playback_history SET
 			device_id = COALESCE(device_id, $2),
 			device_platform = COALESCE(device_platform, $3),
+			origin = COALESCE(origin, $35),
 			client_name = COALESCE(client_name, $4),
 			client_version = COALESCE(client_version, $5),
-			video_decision = COALESCE(video_decision, $6),
-			audio_decision = COALESCE(audio_decision, $7),
+			client_build = COALESCE(client_build, $36),
+			video_decision = CASE WHEN `+backfillRoute+` THEN $6 ELSE COALESCE(video_decision, $6) END,
+			audio_decision = CASE WHEN `+backfillRoute+` THEN $7 ELSE COALESCE(audio_decision, $7) END,
 			end_reason = CASE WHEN `+laterReason+` THEN $8 ELSE end_reason END,
-			end_reason_at = CASE WHEN `+laterReason+` THEN $9::timestamptz ELSE end_reason_at END
+			end_reason_at = CASE WHEN `+laterReason+` THEN $9::timestamptz ELSE end_reason_at END,
+			target_video_codec = CASE WHEN `+backfillRoute+` THEN $10 ELSE target_video_codec END,
+			target_resolution = CASE WHEN `+backfillRoute+` THEN $11 ELSE target_resolution END,
+			target_audio_codec = CASE WHEN `+backfillRoute+` THEN $12 ELSE target_audio_codec END,
+			target_audio_channels = CASE WHEN `+backfillRoute+` THEN $13 ELSE target_audio_channels END,
+			output_container = CASE WHEN `+backfillRoute+` THEN $14 ELSE output_container END,
+			output_protocol = CASE WHEN `+backfillRoute+` THEN $15 ELSE output_protocol END,
+			target_bitrate_kbps = CASE WHEN `+backfillRoute+` THEN $16 ELSE target_bitrate_kbps END,
+			transcode_hw_accel = CASE WHEN `+backfillRoute+` THEN $17 ELSE transcode_hw_accel END,
+			tone_map_mode = CASE WHEN `+backfillRoute+` THEN $18 ELSE tone_map_mode END,
+			adaptation_reasons = CASE WHEN `+backfillRoute+` THEN $19 ELSE adaptation_reasons END,
+			reporting_node = CASE WHEN `+backfillRoute+` THEN $20 ELSE reporting_node END,
+			stream_location = CASE WHEN `+backfillRoute+` THEN $21 ELSE stream_location END,
+			media_transport = CASE WHEN `+backfillRoute+` THEN $37 ELSE media_transport END,
+			compat_origin = CASE WHEN `+backfillRoute+` THEN $22 ELSE compat_origin END,
+			routing_execution = CASE WHEN `+backfillRoute+` THEN $23 ELSE routing_execution END,
+			routing_execution_node_id = CASE WHEN `+backfillRoute+` THEN $24 ELSE routing_execution_node_id END,
+			routing_egress = CASE WHEN `+backfillRoute+` THEN $25 ELSE routing_egress END,
+			routing_egress_node_id = CASE WHEN `+backfillRoute+` THEN $26 ELSE routing_egress_node_id END,
+			effective_media_file_id = CASE WHEN `+backfillRoute+` THEN $28 ELSE effective_media_file_id END,
+			audio_track_index = CASE WHEN `+backfillRoute+` THEN $29 ELSE audio_track_index END,
+			routing_execution_node_name = CASE WHEN `+backfillRoute+` THEN COALESCE(NULLIF(BTRIM($30::text), ''), (SELECT NULLIF(BTRIM(name), '') FROM stream_nodes WHERE id = $24)) ELSE routing_execution_node_name END,
+			routing_egress_node_name = CASE WHEN `+backfillRoute+` THEN COALESCE(NULLIF(BTRIM($31::text), ''), (SELECT NULLIF(BTRIM(name), '') FROM stream_nodes WHERE id = $26)) ELSE routing_egress_node_name END,
+			route_facts_at = CASE WHEN `+backfillRoute+` THEN $34::timestamptz ELSE route_facts_at END,
+			route_facts_recorded = route_facts_recorded OR $27,
+			subtitle = CASE WHEN `+laterSubtitle+` THEN $32::jsonb ELSE subtitle END,
+			subtitle_at = CASE WHEN `+laterSubtitle+` THEN $33::timestamptz ELSE subtitle_at END
 		WHERE session_id = $1 AND (
 			(device_id IS NULL AND $2::text IS NOT NULL)
 			OR (device_platform IS NULL AND $3::text IS NOT NULL)
+			OR (origin IS NULL AND $35::text IS NOT NULL)
 			OR (client_name IS NULL AND $4::text IS NOT NULL)
 			OR (client_version IS NULL AND $5::text IS NOT NULL)
+			OR (client_build IS NULL AND $36::text IS NOT NULL)
 			OR (video_decision IS NULL AND $6::text IS NOT NULL)
 			OR (audio_decision IS NULL AND $7::text IS NOT NULL)
 			OR (`+laterReason+` AND (end_reason IS DISTINCT FROM $8 OR end_reason_at IS DISTINCT FROM $9::timestamptz)))
@@ -365,5 +529,33 @@ func queueHistoryFacts(batch *pgx.Batch, entry AdminPlaybackHistoryEntry) {
 		nullableString(entry.AudioDecision),
 		nullableString(string(entry.EndReason)),
 		entry.EndedAt,
+		nullableString(entry.TargetVideoCodec),
+		nullableString(entry.TargetResolution),
+		nullableString(entry.TargetAudioCodec),
+		nullablePositiveInt(entry.TargetAudioChannels),
+		nullableString(entry.OutputContainer),
+		nullableString(entry.OutputProtocol),
+		nullablePositiveInt(entry.TargetBitrateKbps),
+		nullableString(entry.TranscodeHWAccel),
+		nullableString(entry.ToneMapMode),
+		nullableStringSlice(entry.AdaptationReasons),
+		nullableString(entry.ReportingNode),
+		nullableString(entry.StreamLocation),
+		nullableTrueBool(entry.CompatOrigin),
+		nullableString(entry.RoutingExecution),
+		nullablePositiveInt(entry.RoutingExecutionNodeID),
+		nullableString(entry.RoutingEgress),
+		nullablePositiveInt(entry.RoutingEgressNodeID),
+		entry.RouteFactsRecorded,
+		nullablePositiveInt(entry.EffectiveMediaFileID),
+		nullableNonNegIntPtr(entry.AudioTrackIndex),
+		nullableString(entry.RoutingExecutionNodeName),
+		nullableString(entry.RoutingEgressNodeName),
+		entry.Subtitle,
+		entry.subtitleAt(),
+		entry.routeFactsAt(),
+		nullableString(entry.Origin),
+		nullableString(entry.ClientBuild),
+		nullableString(entry.MediaTransport),
 	)
 }

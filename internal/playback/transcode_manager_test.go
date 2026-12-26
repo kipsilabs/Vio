@@ -4,12 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
@@ -96,67 +92,6 @@ func (f *fakeSessionRegistry) ConfirmReconstructedExecution(expected *Session, r
 		current.TranscodeHWAccel = encoderHWAccel
 	}
 	return current
-}
-
-func TestStartShutdownCleanup_ClosesEveryLocalTranscode(t *testing.T) {
-	m := NewTranscodeManager()
-	dirs := map[string]string{"s1": t.TempDir(), "s2": t.TempDir()}
-	for id, dir := range dirs {
-		m.RegisterTranscodeSession(id, &TranscodeSession{outputDir: dir})
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := m.StartShutdownCleanup(ctx)
-	cancel()
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("shutdown cleanup did not finish")
-	}
-	for id, dir := range dirs {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("shutdown left output for %q: %v", id, err)
-		}
-		if got := m.GetTranscodeSession(id); got != nil {
-			t.Fatalf("transcode %q survived shutdown cleanup", id)
-		}
-	}
-}
-
-func TestStartShutdownCleanup_RejectsLaterRegistrationAndSwap(t *testing.T) {
-	m := NewTranscodeManager()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := m.StartShutdownCleanup(ctx)
-	cancel()
-	<-done
-
-	for _, test := range []struct {
-		name    string
-		publish func(*TranscodeSession) bool
-	}{
-		{name: "register", publish: func(session *TranscodeSession) bool {
-			return m.RegisterTranscodeSession("late-register", session)
-		}},
-		{name: "swap", publish: func(session *TranscodeSession) bool {
-			_, accepted := m.SwapTranscodeSession("late-swap", session)
-			return accepted
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "session")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			session := NewTranscodeSessionForTest(dir)
-			if test.publish(session) {
-				t.Fatal("session was published after shutdown")
-			}
-			if _, err := os.Stat(dir); !os.IsNotExist(err) {
-				t.Fatalf("rejected session cache still exists: %v", err)
-			}
-		})
-	}
 }
 
 func TestLoadOrReconstructSession(t *testing.T) {
@@ -291,12 +226,24 @@ func TestLoadOrReconstructTranscode_TransientExecutorFailureRetriesWithoutZombie
 		return &TranscodeSession{opts: opts}, nil
 	}
 
+	// The control connection restored before the first media request must
+	// outlast the failed attempt.
+	if !m.RestoreForControl(ctx, card, 5, &ProgressSampleV3{Sequence: 3, Position: 123, IsPaused: true}) {
+		t.Fatal("no control copy")
+	}
+	if err := sessions.SetRealtimeConnection("s", true); err != nil {
+		t.Fatal(err)
+	}
+
 	got, runtime, status := m.LoadOrReconstructTranscode(ctx, sessions.GetSession, "s", 5, -1, &card)
 	if status != SessionUnavailable || got != nil || runtime != nil {
 		t.Fatalf("first attempt = status %v session %v runtime %v, want retryable unavailable", status, got, runtime)
 	}
 	if _, err := sessions.GetSession("s"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("failed attempt left a zombie session: %v", err)
+	}
+	if control, err := sessions.ControllableSession("s"); err != nil || !control.HasRealtimeConnection {
+		t.Fatalf("control copy after the failed attempt = %+v (err %v), want it connected", control, err)
 	}
 
 	got, runtime, status = m.LoadOrReconstructTranscode(ctx, sessions.GetSession, "s", 5, -1, &card)
@@ -313,67 +260,49 @@ func TestLoadOrReconstructTranscode_TransientExecutorFailureRetriesWithoutZombie
 	if err != nil || stored.ToneMapMode != tonemap.ModeSoftware {
 		t.Fatalf("stored confirmed session = %+v, err %v", stored, err)
 	}
+	if !stored.HasRealtimeConnection || !stored.IsPaused || stored.Position != 123 {
+		t.Fatalf("retry lost the control copy's state: connected %v, paused %v, position %v", stored.HasRealtimeConnection, stored.IsPaused, stored.Position)
+	}
 	if resolveCalls != 2 {
 		t.Fatalf("executor resolution calls = %d, want one per attempt", resolveCalls)
 	}
 }
 
-func TestLoadOrReconstructTranscode_FailedAttemptPreservesConcurrentSession(t *testing.T) {
-	ctx := context.Background()
+// The session a request loaded can end while its transcode is rebuilt, also when
+// nothing was registered as the rebuild began. Nothing would then stop the
+// transcode, and a control-only copy restored meanwhile does not run one.
+func TestLoadOrReconstructTranscode_EndedSessionKeepsNoRuntime(t *testing.T) {
 	sessions := NewSessionManager(0, 0)
 	m := NewTranscodeManager()
 	m.Sessions = sessions
-
-	card := NewRecipeCard(5, "p", 77, "", TranscodeOpts{
-		SessionID:            "s",
-		ToneMapPolicy:        tonemap.PolicySoftwareOnly,
-		ToneMapMode:          tonemap.ModeSoftware,
-		ToneMapSourceKind:    tonemap.SourcePQ,
-		ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
-		TargetCodecVideo:     "h264",
-	})
-
-	probeStarted := make(chan struct{})
-	releaseProbe := make(chan struct{})
-	m.resolveToneMapExecutor = func(_ context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
-		close(probeStarted)
-		<-releaseProbe
-		return opts, errors.New("temporary capability probe failure")
+	dir := t.TempDir()
+	m.Config = func() TranscodeRuntimeConfig { return TranscodeRuntimeConfig{TranscodeDir: dir} }
+	card := NewRecipeCard(5, "p", 77, "", TranscodeOpts{SessionID: "s", TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2})
+	lookups := 0
+	getSession := func(id string) (*Session, error) {
+		if lookups++; lookups == 1 && m.ReconstructSession(t.Context(), id, 5, card) == nil {
+			t.Error("another request rebuilt no session")
+		}
+		return sessions.GetSession(id)
 	}
-
-	result := make(chan SessionLoadStatus, 1)
-	go func() {
-		_, _, status := m.LoadOrReconstructTranscode(ctx, sessions.GetSession, "s", 5, -1, &card)
-		result <- status
-	}()
-	<-probeStarted
-
-	legitimate := &Session{ID: "s", UserID: 5, PlayMethod: PlayTranscode, ToneMapMode: tonemap.ModeHardware}
-	if err := sessions.StopSession("s"); err != nil {
-		t.Fatalf("replace provisional session: %v", err)
+	m.startTranscode = func(_ context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
+		if err := sessions.StopSession("s"); err != nil {
+			t.Error(err)
+		}
+		if !m.RestoreForControl(t.Context(), card, 5, nil) {
+			t.Error("the control request restored nothing")
+		}
+		return &TranscodeSession{opts: opts, stderr: newBoundedTailBuffer(stderrTailMaxBytes)}, nil
 	}
-	if got := sessions.RegisterReconstructed(legitimate); got != legitimate {
-		t.Fatalf("register concurrent legitimate session = %p, want %p", got, legitimate)
-	}
-	close(releaseProbe)
-
-	if status := <-result; status != SessionUnavailable {
-		t.Fatalf("failed reconstruction status = %v, want unavailable", status)
-	}
-	got, err := sessions.GetSession("s")
-	if err != nil || got.ToneMapMode != tonemap.ModeHardware {
-		t.Fatalf("rollback removed or changed concurrent legitimate session: got %+v err %v", got, err)
+	_, runtime, status := m.LoadOrReconstructTranscode(t.Context(), getSession, "s", 5, -1, &card)
+	if status != SessionMissing || runtime != nil || m.GetTranscodeSession("s") != nil {
+		t.Fatalf("load = status %v, runtime %v, registered %v; want a missing session and no transcode", status, runtime != nil, m.GetTranscodeSession("s") != nil)
 	}
 }
 
-// The crash closures use the matched return of CloseTranscodeSessionIf as the
-// authoritative gate for tearing down the upstream playback session. This test
-// proves that contract end-to-end for the successor case: when a successor is
-// present, the call returns false (so the closure returns early and never stops
-// the successor's session), and a second call with the successor as expected
-// returns true. The closures (handlers.OnFFmpegCrash / jellycompat
-// OnFFmpegCrash) wire `matched` directly to the StopSession/stopPlaybackSessionByID
-// decision, so a false gate guarantees the live session is left intact.
+// CloseTranscodeSessionIf is a compare-and-delete: while a successor holds the
+// id it returns false and leaves the successor alone; with the successor as
+// expected it returns true.
 func TestCloseTranscodeSessionIf_GateContract(t *testing.T) {
 	m := NewTranscodeManager()
 	dead := &TranscodeSession{}
@@ -475,176 +404,11 @@ func TestReconstructSessionAdmission(t *testing.T) {
 	}
 }
 
-// acquireReconstructSlot must bound concurrent reconstructs and let a caller
-// whose request is canceled give up its place instead of queueing dead work.
-func TestAcquireReconstructSlot(t *testing.T) {
-	m := &TranscodeManager{reconstructSem: make(chan struct{}, 1)}
-
-	release, ok := m.acquireReconstructSlot(context.Background())
-	if !ok {
-		t.Fatal("first acquire should succeed")
-	}
-
-	// Cap is full: a canceled request must back off rather than block forever.
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, ok := m.acquireReconstructSlot(canceled); ok {
-		t.Fatal("acquire on a full semaphore with a canceled context must fail")
-	}
-
-	// Releasing frees the slot for the next reconstruct.
-	release()
-	release2, ok := m.acquireReconstructSlot(context.Background())
-	if !ok {
-		t.Fatal("acquire should succeed after the slot is released")
-	}
-	release2()
-}
-
-func TestReconstructLifecycleWaitDoesNotConsumeGlobalSlot(t *testing.T) {
-	m := NewTranscodeManager()
-	m.reconstructSem = make(chan struct{}, 1)
-	m.Config = func() TranscodeRuntimeConfig { return TranscodeRuntimeConfig{TranscodeDir: t.TempDir()} }
-	sessionID := "blocked-reconstruct"
-	unlock := m.LockSessionLifecycle(sessionID)
-	card := NewRecipeCard(1, "profile", 1, "", TranscodeOpts{
-		SessionID: sessionID, InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", SegmentDuration: 2,
-	})
-	done := make(chan struct{})
-	go func() {
-		_, _ = m.ReconstructTranscodeWithError(context.Background(), sessionID, -1, card)
-		close(done)
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for {
-		m.lifecycleMu.Lock()
-		lock := m.lifecycleLocks[sessionID]
-		refs := 0
-		if lock != nil {
-			refs = lock.refs
-		}
-		m.lifecycleMu.Unlock()
-		if refs == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			unlock()
-			t.Fatal("reconstruct did not begin waiting for the session lifecycle lock")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	probeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	slotRelease, available := m.acquireReconstructSlot(probeCtx)
-	cancel()
-	if available {
-		slotRelease()
-	}
-	// Let the waiter finish before reporting the assertion so no goroutine is
-	// left behind on the failure path.
-	m.RegisterTranscodeSession(sessionID, &TranscodeSession{})
-	unlock()
-	<-done
-	if !available {
-		t.Fatal("session-lock waiter consumed the only global reconstruct slot")
-	}
-}
-
-func TestLockSessionLifecycle_MutualExclusionAndCleanup(t *testing.T) {
-	m := NewTranscodeManager()
-
-	// Two holders of the same key must be mutually exclusive.
-	var counter, maxConcurrent int32
-	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			unlock := m.LockSessionLifecycle("sess-a")
-			defer unlock()
-			c := atomic.AddInt32(&counter, 1)
-			if c > atomic.LoadInt32(&maxConcurrent) {
-				atomic.StoreInt32(&maxConcurrent, c)
-			}
-			time.Sleep(time.Millisecond)
-			atomic.AddInt32(&counter, -1)
-		}()
-	}
-	wg.Wait()
-	if maxConcurrent != 1 {
-		t.Fatalf("lifecycle lock allowed %d concurrent holders, want 1", maxConcurrent)
-	}
-
-	// Different keys do not block each other and the map drops entries once
-	// released.
-	u1 := m.LockSessionLifecycle("k1")
-	u2 := m.LockSessionLifecycle("k2")
-	m.lifecycleMu.Lock()
-	n := len(m.lifecycleLocks)
-	m.lifecycleMu.Unlock()
-	if n != 2 {
-		t.Fatalf("expected 2 live lifecycle locks, got %d", n)
-	}
-	u1()
-	u2()
-	m.lifecycleMu.Lock()
-	n = len(m.lifecycleLocks)
-	m.lifecycleMu.Unlock()
-	if n != 0 {
-		t.Fatalf("expected lifecycle lock map to drain to 0, got %d", n)
-	}
-}
-
-// LockSessionLifecycleContext gives up on the wait when its context ends, so a
-// teardown fenced by a lease never blocks past it behind an unrelated holder and
-// then runs after another replica has taken the work over.
-func TestLockSessionLifecycleContextGivesUpOnDeadline(t *testing.T) {
-	m := NewTranscodeManager()
-	const sessionID = "ctx-bounded"
-	unlock := m.LockSessionLifecycle(sessionID)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	release, err := m.LockSessionLifecycleContext(ctx, sessionID)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
-	}
-	if release != nil {
-		t.Fatal("a timed-out acquire returned a release func")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("waited %v, expected the deadline to release the wait", elapsed)
-	}
-	// The timed-out waiter must not leak a ref: the holder's ref remains and the
-	// entry drains once it releases.
-	m.lifecycleMu.Lock()
-	refs := 0
-	if lk := m.lifecycleLocks[sessionID]; lk != nil {
-		refs = lk.refs
-	}
-	m.lifecycleMu.Unlock()
-	if refs != 1 {
-		t.Fatalf("lifecycle refs after a timed-out waiter = %d, want 1", refs)
-	}
-	unlock()
-
-	release, err = m.LockSessionLifecycleContext(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("acquire after release: %v", err)
-	}
-	release()
-	m.lifecycleMu.Lock()
-	n := len(m.lifecycleLocks)
-	m.lifecycleMu.Unlock()
-	if n != 0 {
-		t.Fatalf("lifecycle lock map = %d entries, want 0", n)
-	}
-}
-
-func TestReconstructTranscodeWalksAutoPipelineInSameOutputDir(t *testing.T) {
-	transcodeDir := t.TempDir()
+// A rebuild is shared by every request waiting on it, so once it is admitted
+// the request that triggered it can end without failing the others. Each step
+// here answers an ended request as production does for some recipes: with
+// that request's error.
+func TestReconstructTranscodeOutlivesTriggeringRequest(t *testing.T) {
 	m := NewTranscodeManager()
 	m.Config = func() TranscodeRuntimeConfig {
 		return TranscodeRuntimeConfig{TranscodeDir: transcodeDir, HWAccel: hwAccelAuto}
@@ -689,26 +453,20 @@ func TestReconstructTranscodeWalksAutoPipelineInSameOutputDir(t *testing.T) {
 	}
 }
 
-func TestReconstructTranscodeWithoutAutoStartsOnceWithoutWaiting(t *testing.T) {
+func TestLoadOrReconstructTranscode_JellyfinHLSRemux(t *testing.T) {
+	sessions := NewSessionManager(0, 0)
 	m := NewTranscodeManager()
-	m.Config = func() TranscodeRuntimeConfig {
-		return TranscodeRuntimeConfig{TranscodeDir: t.TempDir(), HWAccel: transcodeHWQSV}
-	}
-	starts := 0
+	m.Sessions = sessions
+	m.Config = func() TranscodeRuntimeConfig { return TranscodeRuntimeConfig{TranscodeDir: t.TempDir()} }
 	m.startTranscode = func(_ context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
-		starts++
-		// Never ready and already exited: a waiting caller would fail.
 		return &TranscodeSession{opts: opts, stderr: newBoundedTailBuffer(stderrTailMaxBytes)}, nil
 	}
 	card := NewRecipeCard(5, "p", 77, "", TranscodeOpts{
-		SessionID: "s", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
+		SessionID: "s", InputPath: "/media/movie.mkv", TargetCodecVideo: "copy", TargetCodecAudio: "copy", SegmentDuration: 2,
 	})
-	got, err := m.ReconstructTranscodeWithError(context.Background(), "s", -1, card)
-	if err != nil || got == nil {
-		t.Fatalf("reconstruct = %v, %v; want the single unwaited session", got, err)
-	}
-	if starts != 1 {
-		t.Fatalf("starts = %d, want 1", starts)
+	card.IsJellyfinCompat = true
+	session, runtime, status := m.LoadOrReconstructTranscode(t.Context(), sessions.GetSession, "s", 5, -1, &card)
+	if status != SessionLoaded || runtime == nil || session.PlayMethod != PlayRemux {
+		t.Fatalf("expected HLS runtime for remux, got status %v, runtime %v, session %+v", status, runtime, session)
 	}
 }

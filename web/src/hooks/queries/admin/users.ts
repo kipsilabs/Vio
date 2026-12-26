@@ -13,7 +13,7 @@ import { readableErrorText, V2ProblemError } from "@/api/v2/request";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { captureProfileRequestContext } from "@/api/client";
-import type { AdminUser, CreateUserRequest, UpdateUserRequest } from "@/api/types";
+import type { CreateUserRequest, UpdateUserRequest } from "@/api/types";
 import {
   adminUserScope,
   captureAdminUserAuthority,
@@ -33,7 +33,21 @@ import {
 export { adminUserFromV2 } from "@/api/v2/adminUsers";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { adminKeys } from "../keys";
-import { settingWriteOptions, toastSettingWriteError } from "../settingWriteOffline";
+import {
+  ACCOUNT_DEVICES_QUERY,
+  ACCOUNT_SETTINGS_QUERY,
+  adminUsersKey,
+  invalidateAdminDeviceOverrideCounts,
+} from "./userKeys";
+import { useAdminUserDevices } from "./userActivity";
+import { refusedOffline, toastSettingWriteError } from "../settingWriteOffline";
+import {
+  adminDeviceSettingDeleteKey,
+  adminSettingWriteOptions,
+  deleteAdminSettingValue,
+  setAdminSettingValue,
+  type AdminDeviceSettingTarget,
+} from "./adminSettingWrites";
 import { useAdminUserProfiles } from "./history";
 import { toast } from "sonner";
 import { t } from "@/i18n";
@@ -174,16 +188,28 @@ function invalidateAdminDeviceCaches(
   queryClient.invalidateQueries({ queryKey: adminKeys.devices() });
 }
 
-export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users(), scope];
-export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
-  return listAdminUsers(captureAdminUserAuthority(), signal);
+/** Takes reset device overrides out of the cached settings list. */
+function dropAdminDeviceOverrideRows(
+  queryClient: ReturnType<typeof useQueryClient>,
+  authority: ReturnType<typeof captureAdminSettingAuthority>,
+  target: AdminDeviceSettingTarget & { keys: readonly string[] },
+) {
+  return dropAdminSettingRows(
+    queryClient,
+    authority,
+    target.userId,
+    { scope: "profile_device", profileId: target.profileId, deviceId: target.deviceId },
+    target.keys,
+  );
 }
-export function useAdminUsers() {
+
+export { ACCOUNT_DEVICES_QUERY, adminUsersKey };
+export function useAdminUsers({ enabled = true }: { enabled?: boolean } = {}) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: adminUsersKey(adminUserScope(context)),
     queryFn: ({ signal }) => listAdminUsers(context ?? captureAdminUserAuthority(), signal),
-    enabled: context !== null,
+    enabled: enabled && context !== null,
     retry: false,
     staleTime: ADMIN_STALE_TIME,
   });
@@ -274,7 +300,7 @@ export function useDeleteUser() {
 /**
  * How many settings the account stores, split into account/profile scopes and
  * per-device overrides. Reads only this account's values, unlike
- * useAdminUserDeviceSettings, which also loads every device to name them.
+ * useAdminUserDeviceSettings, which also loads the account's devices to name them.
  */
 export function useAdminUserSettingCounts(userId: number) {
   const values = useAdminUserSettingValues(userId);
@@ -382,23 +408,21 @@ export function useDeleteAdminUserSetting() {
 /**
  * The target user's device overrides, enriched with device and profile names
  * the way the removed /device-settings endpoint reported them: the canonical
- * rows carry only ids, so names come from the devices list and the profile
+ * rows carry only ids, so names come from the account's devices and the profile
  * list and degrade to the raw id when a registration is gone.
  */
 export function useAdminUserDeviceSettings(userId: number) {
   const values = useAdminUserSettingValues(userId);
-  const devices = useAdminDevices();
+  const devices = useAdminUserDevices(userId);
   const profiles = useAdminUserProfiles(userId);
 
   const data = useMemo<AdminDeviceSetting[]>(() => {
     const deviceMeta = new Map<string, { name: string; platform: string }>();
     for (const device of devices.data ?? []) {
-      if (device.user_id === userId) {
-        deviceMeta.set(device.device_id, {
-          name: device.device_name,
-          platform: device.device_platform,
-        });
-      }
+      deviceMeta.set(device.device_id, {
+        name: device.device_name,
+        platform: device.device_platform,
+      });
     }
     const profileNames = new Map(
       (profiles.data ?? []).map((profile) => [profile.id, profile.name]),
@@ -584,15 +608,17 @@ export function useDeleteAllAdminUserDeviceSettingsForDevice() {
   });
 }
 
-export function useAdminDevices() {
+/** Every device of every account: many requests on a large server. */
+export function useAdminDevices(enabled = true) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: [...adminKeys.devices(), adminUserScope(context)],
     queryFn: () => listAdminDevices(context ?? captureAdminUserAuthority()),
-    enabled: context !== null,
+    enabled: enabled && context !== null,
     staleTime: ADMIN_STALE_TIME,
   });
 }
+
 export function useAdminDeviceDetail(userId: number, deviceId: string, enabled = true) {
   const context = captureProfileRequestContext();
   return useQuery({

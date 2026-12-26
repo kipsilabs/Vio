@@ -16,7 +16,6 @@ import (
 type fakeAdminAccountDevices struct {
 	calls int
 	user  int
-	rows  []handlers.AdminUserDeviceView
 	err   error
 }
 
@@ -43,10 +42,26 @@ func (f *fakeAdminAccountDevices) ReadAdminUserDevices(_ context.Context, user i
 	if f.err != nil {
 		return nil, f.err
 	}
-	if f.rows != nil {
-		return f.rows, nil
-	}
 	return fixtureAdminUserDevices(), nil
+}
+
+// ReadAdminPeerNames reads each account through ReadAdminUserDevices, as the
+// handler's SQLite path does, so calls counts one read per account. The
+// username is the one on the account's rows, else the one in usernames.
+func (f *fakeAdminAccountDevices) ReadAdminPeerNames(ctx context.Context, users []int) (map[int]handlers.AdminAccountPeerNames, error) {
+	names := make(map[int]handlers.AdminAccountPeerNames, len(users))
+	for _, user := range users {
+		rows, err := f.ReadAdminUserDevices(ctx, user)
+		if err != nil {
+			continue
+		}
+		entry := handlers.AdminAccountPeerNames{Username: f.usernames[user], DeviceNames: map[string]string{}}
+		for _, row := range rows {
+			entry.DeviceNames[row.DeviceID] = row.DeviceName
+		}
+		names[user] = entry
+	}
+	return names, nil
 }
 
 // fakeAdminWatchSummary echoes a fixed window so fixtures stay stable; the
@@ -96,7 +111,6 @@ type fakeAdminAccountDownloads struct {
 	subs     []downloads.AdminSubscriptionRow
 	summary  downloads.AdminDownloadSummary
 	err      error
-	subsErr  error
 	lastCall string
 }
 
@@ -171,9 +185,6 @@ func (f *fakeAdminAccountDownloads) AdminUserDownloadSummary(_ context.Context, 
 func (f *fakeAdminAccountDownloads) AdminListUserSubscriptionsPage(_ context.Context, user int, filter downloads.AdminDownloadFilter, after *downloads.RegistryPosition, limit int) ([]downloads.AdminSubscriptionRow, error) {
 	f.calls++
 	f.lastCall, f.user, f.filter, f.after, f.limit = "subscriptions", user, filter, after, limit
-	if f.subsErr != nil {
-		return nil, f.subsErr
-	}
 	return fakeDownloadPage(f.subs, func(r downloads.AdminSubscriptionRow) downloads.RegistryPosition {
 		return downloads.RegistryPosition{CreatedAt: r.CreatedAt, ID: r.ID}
 	}, after, limit), nil

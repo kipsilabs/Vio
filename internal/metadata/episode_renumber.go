@@ -543,6 +543,9 @@ func (s *MetadataService) renumberSeriesEpisodes(ctx context.Context, seriesID s
 	if !changed {
 		return nil
 	}
+	if len(plan.Merges) > 0 || relinked > 0 {
+		s.enqueueOwnedEpisodeStills(ctx, seriesID)
+	}
 	slog.InfoContext(ctx, "metadata: renumbered episodes", "component", "metadata",
 		"series_id", seriesID, "provider", structureKey, "moved", len(plan.Moves), "merged", len(plan.Merges),
 		"files_relinked", relinked, "fallbacks_retired", retired, "seasons_pruned", pruned)
@@ -605,8 +608,7 @@ func applyEpisodeMerges(ctx context.Context, tx pgx.Tx, seriesID string, merges 
 			return fmt.Errorf("renumber merge: delete duplicate %s: %w", merge.From, err)
 		}
 	}
-	// Deleting episodes can lower the series' last air date (see
-	// TestNoEpisodeDeletePath_ProtectsLastAirDateDenorm).
+	// Deleting episodes can lower the series' last air date.
 	if err := catalog.RefreshSeriesAirDates(ctx, tx, []string{seriesID}); err != nil {
 		return fmt.Errorf("renumber merge: %w", err)
 	}
@@ -932,7 +934,6 @@ func clearPreviousShowChildren(ctx context.Context, tx pgx.Tx, seriesID string) 
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	// Deleting episodes can lower the series' last air date (see
-	// TestNoEpisodeDeletePath_ProtectsLastAirDateDenorm).
+	// Deleting episodes can lower the series' last air date.
 	return catalog.RecomputeSeriesEpisodeMembershipDenorms(ctx, tx, []string{seriesID})
 }

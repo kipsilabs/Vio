@@ -101,6 +101,13 @@ const (
 	CommandPlanInvalidated CommandName = "plan_invalidated"
 )
 
+// NeedsReadyPlayer reports whether the command is refused until the player said
+// hello. Its deadline can end the play, and a player that has not said hello
+// may not act on it.
+func (n CommandName) NeedsReadyPlayer() bool {
+	return n == CommandPause || n == CommandUnpause
+}
+
 var supportedCommandNames = []CommandName{
 	CommandPause,
 	CommandUnpause,
@@ -507,129 +514,6 @@ func NewSubtitleTranslationFailedEvent(sessionID string, fileID int, jobID int64
 	return NewEventEnvelope(sessionID, RealtimeEventSubtitleTranslationFail, payload)
 }
 
-// NewSourceCommittedEvent creates a validated effective-source event. The
-// session id must be non-empty; a missing identity is allowed (the client then
-// only refreshes its inventory) but a nil audio list is normalized to an empty
-// one so the payload shape is stable.
-func NewSourceCommittedEvent(sessionID string, payload SourceCommittedPayload) (EventEnvelope, error) {
-	if sessionID == "" {
-		return EventEnvelope{}, ErrInvalidRealtimePayload
-	}
-	payload.SessionID = sessionID
-	if payload.AudioTracks == nil {
-		payload.AudioTracks = []AudioInventoryItemV3{}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return EventEnvelope{}, err
-	}
-	return NewEventEnvelope(sessionID, RealtimeEventSourceCommitted, raw)
-}
-
-// NewInventoryUpdatedEvent creates a validated inventory_updated event. The
-// session id must be non-empty; nil audio and subtitle slices are normalized to
-// empty arrays so the payload matches the inventory endpoint's shape and a
-// client can tell "this release has no such tracks" from a missing field.
-func NewInventoryUpdatedEvent(sessionID string, inventory PlaybackInventoryV3) (EventEnvelope, error) {
-	if sessionID == "" {
-		return EventEnvelope{}, ErrInvalidRealtimePayload
-	}
-	inventory.SessionID = sessionID
-	if inventory.AudioTracks == nil {
-		inventory.AudioTracks = []AudioInventoryItemV3{}
-	}
-	if inventory.SubtitleInventory == nil {
-		inventory.SubtitleInventory = []SubtitleInventoryItemV3{}
-	}
-	raw, err := json.Marshal(InventoryUpdatedPayload{PlaybackInventoryV3: inventory})
-	if err != nil {
-		return EventEnvelope{}, err
-	}
-	return NewEventEnvelope(sessionID, RealtimeEventInventoryUpdated, raw)
-}
-
-// DownloadProgressState is the lifecycle stage a download.progress event
-// reports for one cache fill.
-type DownloadProgressState string
-
-const (
-	// DownloadProgressStateQueued means the provider accepted the fill but has
-	// not reported bytes yet.
-	DownloadProgressStateQueued DownloadProgressState = "queued"
-	// DownloadProgressStateDownloading means the provider is fetching the
-	// release and reported byte progress.
-	DownloadProgressStateDownloading DownloadProgressState = "downloading"
-	// DownloadProgressStateCompleted means the provider finished the fill and
-	// the cached copy is servable.
-	DownloadProgressStateCompleted DownloadProgressState = "completed"
-	// DownloadProgressStateFailed means the fill could not start or aborted.
-	// It is retryable: the session keeps streaming the remote source.
-	DownloadProgressStateFailed DownloadProgressState = "failed"
-)
-
-// DownloadProgressPayload describes the cache-fill progress of one release a
-// playback session is pinned to. Bytes, TotalBytes and Percent are the
-// provider's reported counts; Percent is clamped to [0,100] and derived from
-// the byte counts when the caller leaves it zero. Message is an operator-safe
-// reason on a failed fill and never carries a provider URL.
-type DownloadProgressPayload struct {
-	SessionID  string                `json:"session_id"`
-	FileID     int                   `json:"file_id,omitempty"`
-	ReleaseID  string                `json:"release_id,omitempty"`
-	State      DownloadProgressState `json:"state"`
-	Percent    float64               `json:"percent"`
-	Bytes      int64                 `json:"bytes,omitempty"`
-	TotalBytes int64                 `json:"total_bytes,omitempty"`
-	Message    string                `json:"message,omitempty"`
-}
-
-// NewDownloadProgressEvent creates a validated download.progress event. An
-// empty state defaults to queued; a negative or over-100 percent is clamped,
-// and a zero percent with a known total is derived from the byte counts so
-// clients never have to duplicate the arithmetic.
-func NewDownloadProgressEvent(sessionID string, payload DownloadProgressPayload) (EventEnvelope, error) {
-	if sessionID == "" {
-		return EventEnvelope{}, ErrInvalidRealtimePayload
-	}
-	payload.SessionID = sessionID
-	if payload.State == "" {
-		payload.State = DownloadProgressStateQueued
-	}
-	if payload.Percent == 0 && payload.TotalBytes > 0 && payload.Bytes > 0 {
-		payload.Percent = float64(payload.Bytes) / float64(payload.TotalBytes) * 100
-	}
-	if payload.Percent < 0 {
-		payload.Percent = 0
-	} else if payload.Percent > 100 {
-		payload.Percent = 100
-	}
-	if payload.State == DownloadProgressStateCompleted {
-		payload.Percent = 100
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return EventEnvelope{}, err
-	}
-	return NewEventEnvelope(sessionID, RealtimeEventDownloadProgress, raw)
-}
-
-// ParseEventEnvelope decodes and validates a realtime event envelope.
-func ParseEventEnvelope(data []byte) (EventEnvelope, error) {
-	var env EventEnvelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		return EventEnvelope{}, err
-	}
-	normalizedPayload, err := normalizeJSONPayload(env.Payload)
-	if err != nil {
-		return EventEnvelope{}, err
-	}
-	env.Payload = normalizedPayload
-	if err := env.Validate(); err != nil {
-		return EventEnvelope{}, err
-	}
-	return env, nil
-}
-
 // Validate checks the event envelope shape.
 func (e *EventEnvelope) Validate() error {
 	if e == nil {
@@ -760,23 +644,6 @@ func NewCommandEnvelope(sessionID, commandID string, name CommandName, payload j
 	return env, nil
 }
 
-// ParseCommandEnvelope decodes and validates a command envelope.
-func ParseCommandEnvelope(data []byte) (CommandEnvelope, error) {
-	var env CommandEnvelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		return CommandEnvelope{}, err
-	}
-	normalizedPayload, err := normalizeJSONPayload(env.Payload)
-	if err != nil {
-		return CommandEnvelope{}, err
-	}
-	env.Payload = normalizedPayload
-	if err := env.Validate(); err != nil {
-		return CommandEnvelope{}, err
-	}
-	return env, nil
-}
-
 // Validate checks the envelope for required fields and supported command names.
 func (e *CommandEnvelope) Validate() error {
 	if e == nil {
@@ -805,13 +672,6 @@ func ValidateCommandName(name CommandName) error {
 		return ErrUnsupportedCommandName
 	}
 	return nil
-}
-
-// SupportedCommandNames returns a copy of the supported command names.
-func SupportedCommandNames() []CommandName {
-	out := make([]CommandName, len(supportedCommandNames))
-	copy(out, supportedCommandNames)
-	return out
 }
 
 // HelloEnvelope is the client hello message.

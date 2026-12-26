@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"net"
@@ -23,6 +24,8 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
+	"github.com/Silo-Server/silo-server/internal/mediacontainer"
+	"github.com/Silo-Server/silo-server/internal/playback/keyframes"
 	"github.com/Silo-Server/silo-server/internal/processmetrics"
 
 	"github.com/Silo-Server/silo-server/internal/procgroup"
@@ -114,28 +117,47 @@ func MacOSFFmpegPaths() []string {
 // advertised at planning time is guaranteed present in the binary that later
 // runs.
 func ResolveFFmpegPath(configured string) string {
-	return resolveFFmpegPath(configured, exec.LookPath, ffmpegBinary)
+	return resolveFFmpegPath(configured, exec.LookPath, ffmpegBinary, func(stored, used string) {
+		warnFFmpegFallback(slog.Default(), &ffmpegFallbackWarned, stored, used)
+	})
 }
 
 func resolveFFmpegPath(
 	configured string,
 	lookPath func(string) (string, error),
 	discover func() string,
+	fellBack func(stored, used string),
 ) string {
 	configured = strings.TrimSpace(configured)
 	if configured == "" {
 		return discover()
 	}
-	// Older and container-oriented settings use Silo's or Jellyfin's default
-	// install path. Treat those conventional defaults as discovery only when
-	// absent on this host so upgrades and mixed macOS/Linux clusters switch
-	// cleanly; genuinely custom invalid paths must still fail loudly.
+	// An image upgrade or a different node may lack the stored default.
+	// Keep explicit custom paths so a configuration error stays visible.
 	if configured == siloFFmpegPath || configured == jellyfinFFmpegPath {
-		if _, err := lookPath(configured); err != nil {
-			return discover()
+		// Only a missing file falls back: one that exists but cannot run is
+		// kept, so its failure is reported rather than hidden.
+		if _, err := lookPath(configured); errors.Is(err, fs.ErrNotExist) {
+			used := discover()
+			fellBack(configured, used)
+			return used
 		}
 	}
 	return configured
+}
+
+// ffmpegFallbackWarned latches warnFFmpegFallback per stored and used path.
+var ffmpegFallbackWarned sync.Map
+
+// warnFFmpegFallback says once per process and pair of paths that the stored
+// FFmpeg path is not installed and which binary runs instead: the resolver
+// runs on every playback start.
+func warnFFmpegFallback(logger *slog.Logger, warned *sync.Map, stored, used string) {
+	if _, seen := warned.LoadOrStore(stored+"\x00"+used, struct{}{}); seen {
+		return
+	}
+	logger.Warn("Using the discovered FFmpeg because the configured default is missing",
+		"stored", stored, "using", used)
 }
 
 // supportsDoviRPUFilter reports whether the given FFmpeg binary can run
@@ -187,7 +209,7 @@ func supportsLeadingPictureDropFilter(bin string) bool {
 
 // remuxDVProfile neutralizes a Dolby Vision profile the local ffmpeg cannot
 // handle. Profile 7 is the only profile that triggers an RPU strip in
-// buildRemuxArgs; when the strip is unavailable — the dovi_rpu filter is
+// the remux arguments; when the strip is unavailable — the dovi_rpu filter is
 // missing, or this source's RPU cannot be parsed — the remux must still start
 // (an unknown bitstream filter aborts ffmpeg immediately, and a filter that
 // rejects every packet hangs the session), so fall back to the pre-strip
@@ -245,6 +267,10 @@ func (t *remuxStderrTail) String() string {
 	return strings.TrimSpace(string(t.buf))
 }
 
+// errRemuxSourceEndedEarly reports an FFmpeg run whose demuxer failed, so its
+// output ends before the source does, even when FFmpeg exits 0.
+var errRemuxSourceEndedEarly = errors.New("ffmpeg stopped reading the source on a demux error")
+
 // RemuxDVMode makes Profile 7 handling an explicit byte-level recipe choice.
 // The empty/legacy mode exists only for pre-v3 callers and old stream tokens.
 type RemuxDVMode string
@@ -256,25 +282,154 @@ const (
 	RemuxDVRejectP7V3     RemuxDVMode = "reject_profile_7"
 )
 
-// buildRemuxArgs constructs the ffmpeg argument list for a remux operation.
-// The args perform codec copy (-c copy) into the target container format,
-// using fragmented output for streaming (frag_keyframe+delay_moov+default_base_moof) and
-// pipe:1 for stdout output.
-// When transcodeAudio is true, video is copied but audio is transcoded to
-// stereo AAC (handles cases like DTS/TrueHD that browsers cannot decode).
-// dvProfile is the file's Dolby Vision profile (0 = none). Profile 7 remuxes
-// run DV7ToHDR10BitstreamFilter: the video map drops a separate
-// enhancement-layer track, but a single-track source interleaves it as NAL
-// unit type 63, and its RPUs would dangle either way. The result is a clean
-// HDR10 base layer (the Apple-parity fallback for devices without a P7
-// decoder). Profile 8 RPUs stay: the base layer is self-contained and DV
-// clients can render it.
-func buildRemuxArgs(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool) []string {
-	return buildRemuxArgsWithAudioV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, tagSampleEntry, audioOnly, 0, 0, 0)
+// remuxIDRPrimer puts the source's first frame ahead of a seeked HEVC copy.
+// The copy starts on the keyframe before the seek, and in an open-GOP encode
+// that is a CRA; macOS Firefox shows nothing from a stream that does not
+// start on an IDR. The first frame of most encodes is an IDR, and it shares
+// the parameter sets of the rest of the file, so the decoder starts on it and
+// then takes the CRA as an ordinary keyframe.
+//
+// shortcut: the primer holds the screen for 1 ms and shifts the stream that
+// much behind the plan's origin, under a frame, so the timeline ignores it.
+type remuxIDRPrimer struct {
+	// fileURL names the source in the concat list.
+	fileURL string
+	// firstPTS and anchorPTS are the Matroska cue times of the first
+	// keyframe and of the one the copy starts on, the raw timestamps the
+	// concat demuxer seeks by. anchorSeconds is the plan's origin: that
+	// keyframe relative to the source start.
+	firstPTS, anchorPTS, anchorSeconds float64
 }
 
-func buildRemuxArgsWithAudioV3(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int) []string {
-	return buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, tagSampleEntry, audioOnly, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps, false, "")
+const (
+	// remuxIDRPrimerBudget bounds how long a remux start waits for the
+	// primer lookup. A warm lookup is a few small reads; a cold one also
+	// reads the file's Cues, and keeps running past the budget, and past
+	// its caller, for up to remuxIDRPrimerLookupTimeout to cache them for
+	// the next start.
+	remuxIDRPrimerBudget        = 300 * time.Millisecond
+	remuxIDRPrimerLookupTimeout = 10 * time.Second
+	// maxRemuxIDRPrimerLookups bounds the lookups in flight. When storage
+	// stalls they all wait on it, and later starts skip the primer at once
+	// rather than queue.
+	maxRemuxIDRPrimerLookups = 8
+	// remuxIDRPrimerOriginTolerance is how far the plan's origin may sit from
+	// its keyframe's cue time. The origin counts from the source's start
+	// time and the cue from zero; in a file whose first keyframe is at
+	// remuxIDRPrimerMaxFirstKeyframe or earlier they differ by a few
+	// milliseconds. A file that starts later could put a cue a whole GOP
+	// away within the tolerance, so it gets no primer.
+	remuxIDRPrimerOriginTolerance  = 0.03
+	remuxIDRPrimerMaxFirstKeyframe = 0.1
+)
+
+var remuxIDRPrimerLookups = make(chan struct{}, maxRemuxIDRPrimerLookups)
+
+// lookupRemuxIDRPrimer finds the primer for a copy starting at the plan's
+// origin; tests replace it.
+var lookupRemuxIDRPrimer = findRemuxIDRPrimer
+
+// resolveRemuxIDRPrimer returns the primer for a copy whose plan starts it
+// on the keyframe at origin, or nil so the remux serves the plain seeked
+// copy. It runs no FFmpeg and waits at most remuxIDRPrimerBudget.
+func resolveRemuxIDRPrimer(ctx context.Context, filePath string, origin float64) *remuxIDRPrimer {
+	if ctx.Err() != nil {
+		return nil
+	}
+	select {
+	case remuxIDRPrimerLookups <- struct{}{}:
+	default:
+		return nil
+	}
+	lookup := lookupRemuxIDRPrimer
+	// A seek ends the stream that asked; the lookup carries on so the next
+	// start finds the index cached.
+	lookupCtx, cancelLookup := context.WithTimeout(context.WithoutCancel(ctx), remuxIDRPrimerLookupTimeout)
+	result := make(chan *remuxIDRPrimer, 1)
+	go func() {
+		defer cancelLookup()
+		defer func() { <-remuxIDRPrimerLookups }()
+		result <- lookup(lookupCtx, filePath, origin)
+	}()
+	budget := time.NewTimer(remuxIDRPrimerBudget)
+	defer budget.Stop()
+	select {
+	case primer := <-result:
+		return primer
+	case <-budget.C:
+		slog.WarnContext(ctx, "remux IDR primer lookup exceeded its budget; serving the seeked copy without it", "budget", remuxIDRPrimerBudget)
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// findRemuxIDRPrimer reads a primer from the source's Matroska Cues
+// (keyframes.Load, cached per file version) and the headers of two keyframe
+// blocks: the first keyframe must be an IDR, and the one at the plan's origin
+// must not be. A source without usable Cues, such as any MP4 or MPEG-TS
+// file, gets no primer, and neither does a relayed input (a transcode node
+// reading through the core): the concat list would name it outside the
+// restrictions fspath.CommandContext gives it, so fspath.FFConcatFileURL
+// refuses it before any read.
+func findRemuxIDRPrimer(ctx context.Context, filePath string, origin float64) *remuxIDRPrimer {
+	fileURL, err := fspath.FFConcatFileURL(filePath)
+	if err != nil {
+		return nil
+	}
+	idx, err := keyframes.Load(ctx, filePath)
+	if err != nil || len(idx.Keyframes) < 2 || idx.Keyframes[0] > remuxIDRPrimerMaxFirstKeyframe {
+		return nil
+	}
+	cues := idx.Keyframes
+	k := sort.SearchFloat64s(cues, origin)
+	if k == len(cues) || (k > 0 && origin-cues[k-1] < cues[k]-origin) {
+		k--
+	}
+	if k == 0 {
+		return nil // the copy starts on the first keyframe, the IDR itself
+	}
+	// The origin must name one cue unmistakably.
+	near := func(j int, within float64) bool { return j >= 0 && j < len(cues) && math.Abs(cues[j]-origin) <= within }
+	tolerance := remuxIDRPrimerOriginTolerance
+	if !near(k, tolerance) || near(k-1, 2*tolerance) || near(k+1, 2*tolerance) {
+		return nil
+	}
+	if firstIDR, err := idx.HEVCKeyframeIsIDR(ctx, 0); err != nil || !firstIDR {
+		return nil
+	}
+	if anchorIDR, err := idx.HEVCKeyframeIsIDR(ctx, k); err != nil || anchorIDR {
+		return nil
+	}
+	return &remuxIDRPrimer{fileURL: fileURL, firstPTS: cues[0], anchorPTS: cues[k], anchorSeconds: origin}
+}
+
+// concatList is the ffconcat script for the primed video: the source's first
+// frame, then the source from the seek's keyframe. The outpoint still lets
+// more than one frame through; primedResumeLeadingPictureDropBitstreamFilter
+// keeps only the first. Inpoints round up to the microsecond the demuxer
+// parses, so they never fall just before the keyframe they name.
+func (p *remuxIDRPrimer) concatList() string {
+	format := func(seconds float64) string { return strconv.FormatFloat(math.Ceil(seconds*1e6)/1e6, 'f', 6, 64) }
+	entryOpts := mediacontainer.LocalConcatEntryOptions()
+	return "ffconcat version 1.0\n" +
+		"file " + p.fileURL + "\n" + entryOpts + "inpoint " + format(p.firstPTS) + "\noutpoint " + format(p.firstPTS+remuxIDRPrimerSeconds) + "\n" +
+		"file " + p.fileURL + "\n" + entryOpts + "inpoint " + format(p.anchorPTS) + "\n"
+}
+
+// RemuxStreamOriginQueryParam is the query parameter a seeked progressive
+// remux URL carries when its plan asked for the resume leading-picture drop:
+// the plan's stream origin in seconds (RemuxServeOptions.StreamOriginSeconds).
+const RemuxStreamOriginQueryParam = "origin"
+
+// RemuxStreamOrigin returns the stream origin a progressive remux URL
+// carries, or nil when it has none or it isn't a finite, non-negative number.
+func RemuxStreamOrigin(query url.Values) *float64 {
+	origin, err := strconv.ParseFloat(query.Get(RemuxStreamOriginQueryParam), 64)
+	if err != nil || origin < 0 || math.IsInf(origin, 0) || math.IsNaN(origin) {
+		return nil
+	}
+	return &origin
 }
 
 // buildRemuxArgsWithLeadingPictureDropV3 adds the resume leading-picture drop
@@ -295,6 +450,16 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		"-analyzeduration", "3000000",
 		"-probesize", "5000000",
 	}
+	// Cap the input probe where the container allows it (mirrors transcode).
+	analyzeDuration, probeSize := inputProbeBudget(filePath, false)
+	inputFlags := []string{"-fflags", "+genpts+fastseek", "-analyzeduration", analyzeDuration, "-probesize", probeSize}
+	audioInput := 0
+	if primer != nil {
+		args = append(args, inputFlags...)
+		args = append(args, ffmpegProtocolWhitelistArg, "file,pipe", ffmpegFormatWhitelistArg, ffmpegConcatDemuxer, "-f", ffmpegConcatDemuxer, "-safe", "0", "-i", "pipe:0")
+		audioInput = 1
+	}
+	args = append(args, inputFlags...)
 
 	// Add seek if requested (before input for fast seek).
 	if seekSeconds > 0 {
@@ -309,6 +474,9 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		}
 	}
 
+	if !fspath.IsRelayed(filePath) {
+		args = append(args, localMediaInputRestrictions()...)
+	}
 	args = append(args, "-i", filePath)
 
 	// Strip metadata/chapters and skip subtitle/data streams — the remux
@@ -411,17 +579,6 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 	return args
 }
 
-// StartRemux starts an ffmpeg process that copies codecs to a new container.
-// When transcodeAudio is false the command is:
-//
-//	ffmpeg -i {input} -c copy -f {format} -movflags frag_keyframe+delay_moov+default_base_moof pipe:1
-//
-// When transcodeAudio is true video is copied but audio is transcoded to AAC.
-// The caller must call Close() when done to clean up resources.
-func StartRemux(ctx context.Context, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int) (*RemuxSession, error) {
-	return StartRemuxWithDVMode(ctx, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxDVLegacyAutoV3, "")
-}
-
 // StartRemuxWithDVMode starts a remux with explicit Dolby Vision behavior.
 // ffmpegPath selects the binary to execute (empty = process-global discovery);
 // v3 callers must pass the configured playback path so the strip capability
@@ -460,7 +617,7 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 			cancel()
 			return nil, fmt.Errorf("this source's Dolby Vision RPU cannot be stripped to HDR10")
 		}
-		// buildRemuxArgs uses profile 7 as the explicit strip sentinel; the
+		// The remux arguments use profile 7 as the explicit strip sentinel; the
 		// filter is equally required for a compatible profile 8 base layer.
 		// The explicit recipe also labels the output hvc1: the web HDR10
 		// probe collects evidence for that sample entry, and the plan must
@@ -926,62 +1083,6 @@ func RemuxContentType(audioOnly bool) string {
 		return AudioOnlyRemuxMIMEV3
 	}
 	return ""
-}
-
-// logRemuxSeekTiming emits one structured line per progressive remux seek so a
-// client-side time-to-first-byte can be attributed to handler setup, FFmpeg
-// spawn, and FFmpeg's own first output. It is deliberately silent for seek 0
-// (an ordinary start) to keep the log to the user-visible seek path.
-// logKeyComponent names the slog attribute every playback log line carries.
-const logKeyComponent = "component"
-
-// logValuePlayback is the component value for playback log lines, shared so
-// repeated slog attribute lists do not duplicate the string literal.
-const logValuePlayback = "playback"
-
-func logRemuxSeekTiming(ctx context.Context, seekSeconds float64, filePath, outputFormat string, timingStart, spawnStart, spawnDone, firstByte time.Time) {
-	if seekSeconds <= 0 {
-		return
-	}
-	attrs := []any{
-		logKeyComponent, "playback",
-		"seek_seconds", seekSeconds,
-		"output_format", outputFormat,
-		"remote_input", isRemoteRemuxInput(filePath),
-		"spawn_ms", spawnDone.Sub(spawnStart).Milliseconds(),
-	}
-	if !timingStart.IsZero() {
-		attrs = append(attrs, "handler_ms", spawnStart.Sub(timingStart).Milliseconds())
-	}
-	if !firstByte.IsZero() {
-		attrs = append(attrs,
-			"first_byte_ms", firstByte.Sub(spawnDone).Milliseconds(),
-			"total_ms", firstByte.Sub(spawnStart).Milliseconds())
-		if !timingStart.IsZero() {
-			attrs = append(attrs, "request_to_first_byte_ms", firstByte.Sub(timingStart).Milliseconds())
-		}
-	}
-	slog.InfoContext(ctx, "progressive remux seek started", attrs...)
-}
-
-func isRemoteRemuxInput(filePath string) bool {
-	lower := strings.ToLower(strings.TrimSpace(filePath))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "virtual://")
-}
-
-// ServeRemux streams a remuxed file to the HTTP response.
-// It starts an ffmpeg remux session and copies the output directly to the
-// response writer. The response is streamed (chunked transfer) since the
-// total size is not known in advance.
-// When transcodeAudio is true, audio is transcoded to AAC while video is copied.
-func ServeRemux(w http.ResponseWriter, r *http.Request, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int) error {
-	return ServeRemuxWithOptions(w, r, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxServeOptions{})
-}
-
-// ServeRemuxWithDVMode streams an explicitly declared Dolby Vision recipe.
-// ffmpegPath selects the binary to execute (empty = process-global discovery).
-func ServeRemuxWithDVMode(w http.ResponseWriter, r *http.Request, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, mode RemuxDVMode, ffmpegPath string) error {
-	return ServeRemuxWithOptions(w, r, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxServeOptions{DVMode: mode, FFmpegPath: ffmpegPath})
 }
 
 // ServeRemuxWithOptions is the full remux transport, taking its optional

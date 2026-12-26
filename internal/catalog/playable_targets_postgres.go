@@ -14,17 +14,40 @@ import (
 // anchor avoids reading the rest of a long-running series entirely.
 func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, args []any, fileConditions, keysByOrd []string, progress string) (map[string]PlayableTarget, error) {
 	fileSQL := strings.Join(fileConditions, " AND ")
+	availableSQL := fmt.Sprintf(`EXISTS (SELECT 1 FROM media_files mf WHERE mf.episode_id = episode.content_id AND %s)`, fileSQL)
+	// An episode whose ID carries its series' prefix finds a completed row in
+	// completed_progress. Any other episode, such as one of a local series,
+	// keeps the single-row lookup. CASE tests completion before the file
+	// lookup, so a long-running series skips the file lookups for every
+	// episode the profile has finished.
+	//
+	// The set is unnested from an array because PostgreSQL estimates a few rows
+	// for unnest of a computed array whatever the profile's history, so it
+	// plans a hashed subplan; a large estimate for the set itself turns
+	// membership into a rescan of the whole set for every episode. A hashed
+	// subplan is not held to work_mem at run time, so the set is hashed only
+	// while it fits the memory PostgreSQL grants a hash node; a larger set
+	// falls back to the single-row lookup. completedSetBytesPerID is a generous
+	// estimate of what one ID costs across the array and the hash table.
+	//
 	// The single-row lookup says completed IS TRUE (the column is NOT NULL, so
 	// the rows match) because a plain completed filter matches the partial
 	// index idx_uwp_profile_completed_cursor. Its leading updated_at keeps it
 	// from seeking the episode, so a generic plan that chose it read through
-	// the profile's completed history for each walked episode.
-	completedSQL := fmt.Sprintf(`AND NOT EXISTS (
-		SELECT 1 FROM %s progress
-		WHERE progress.media_item_id = episode.content_id AND progress.completed IS TRUE
-		-- Keep the unique-key lookup when profile statistics lag a bulk import.
-		OFFSET 0
-	)`, progress)
+	// the profile's completed history for each walked episode: about 9 s for a
+	// synthetic card that walked 20,000 episodes, against 50 ms by primary key.
+	unwatchedSQL := fmt.Sprintf(`CASE WHEN
+			CASE WHEN scope.series_id LIKE 'series-%%' AND starts_with(episode.content_id, `+seriesEpisodePrefixSQL+` || '-')
+				AND (SELECT count(*) FROM completed_progress completed WHERE completed.completed) * %d
+					<= pg_size_bytes(current_setting('work_mem')) * current_setting('hash_mem_multiplier')::float8
+			THEN episode.content_id = ANY (SELECT unnest((SELECT array_agg(completed.media_item_id) FROM completed_progress completed WHERE completed.completed)))
+			ELSE EXISTS (
+				SELECT 1 FROM %s progress
+				WHERE progress.media_item_id = episode.content_id AND progress.completed IS TRUE
+				-- Keep the unique-key lookup when profile statistics lag a bulk import.
+				OFFSET 0
+			) END
+			THEN false ELSE %s END`, completedSetBytesPerID, progress, availableSQL)
 	query := fmt.Sprintf(`
 		WITH requested AS (
 			SELECT content_id, media_type, series_id, season_number, preferred_content_id, ord

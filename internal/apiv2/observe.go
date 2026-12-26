@@ -23,6 +23,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/database/queryattr"
 	"github.com/Silo-Server/silo-server/internal/httpheader"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
+	"github.com/Silo-Server/silo-server/internal/logredact"
+	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -117,18 +119,15 @@ type observation struct {
 	pathPattern string
 	errorCode   string
 	authClass   string
-	userID      *int
+	// quiet writes the access line at debug level (RawOperation.QuietLog).
+	quiet  bool
+	userID *int
 	// untimed keeps the request out of requestDuration (metaUntimed).
 	untimed bool
-	// operationError is the application error a handler returned, captured
-	// before Huma converts it to a problem envelope. It is what the request log
-	// reports, so a 500 names its underlying cause under the same request_id
-	// instead of discarding it.
-	operationError error
-	// clientName and clientVersion are the clamped X-Silo-Client identity,
-	// read once when the request arrives.
-	clientName    string
-	clientVersion string
+	// clientNamedByGate marks a request whose client name the origin gate set
+	// (a session another app's key opened); only then is the reserved name
+	// logged.
+	clientNamedByGate bool
 }
 
 type observationKey struct{}
@@ -183,7 +182,6 @@ func observe(next http.Handler) http.Handler {
 		ctx, db := queryattr.StartRequest(ctx)
 		r = r.WithContext(ctx)
 		o := &observation{db: db, operationID: labelNone, errorCode: labelNone, authClass: authClassAnonymous}
-		o.clientName, o.clientVersion = clientIdentity(r)
 		r = r.WithContext(context.WithValue(r.Context(), observationKey{}, o))
 		sw := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
@@ -283,16 +281,21 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
-func report(r *http.Request, o *observation, status int, hijacked bool, bodyBytes int64, elapsed time.Duration) {
-	name, version := o.clientName, o.clientVersion
+func report(r *http.Request, o *observation, status int, aborted, hijacked bool, bodyBytes int64, elapsed time.Duration) {
+	// Read when the line is written, not when the request arrives: the origin
+	// gate names the client of a session another app's key opened, and drops
+	// that name from every other caller, on the request's shared headers.
+	name, version := clientIdentity(r, o.clientNamedByGate)
 	major := strconv.Itoa(APIMajor)
 	method := methodLabel(r.Method)
 	class := statusClass(status)
 	if status == 0 && hijacked {
 		class = "hijacked"
 	}
-	requestsTotal.WithLabelValues(major, o.operationID, method, class, o.errorCode, o.authClass, clientLabel(name)).Inc()
-	requestDuration.WithLabelValues(major, o.operationID, method).Observe(elapsed.Seconds())
+	requestsTotal.WithLabelValues(major, o.operationID, method, class, o.errorCode, o.authClass, telemetry.ClientLabel(name)).Inc()
+	if !o.untimed {
+		requestDuration.WithLabelValues(major, o.operationID, method).Observe(elapsed.Seconds())
+	}
 	if o.errorCode == TypeValidationFailed.ID {
 		validationFailures.WithLabelValues(o.operationID).Inc()
 	}
@@ -318,21 +321,18 @@ func report(r *http.Request, o *observation, status int, hijacked bool, bodyByte
 	if version != "" {
 		attrs = append(attrs, "client_version", version)
 	}
+	if build := clampLabel(r.Header.Get("X-Silo-Client-Build"), maxClientVersionLen); build != "" {
+		attrs = append(attrs, "client_build", build)
+	}
 	if o.userID != nil {
 		attrs = append(attrs, "user_id", *o.userID)
 	}
 	attrs = append(attrs, o.db.LogAttrs()...)
-	if o.operationError != nil {
-		// The underlying application error is logged under the same request_id
-		// as the response, so a 500 (or a converted 408) names its cause
-		// instead of leaving only the generic problem code.
-		attrs = append(attrs, "error", o.operationError.Error())
+	level := slog.LevelInfo
+	if o.quiet && status != http.StatusTooManyRequests && (status < http.StatusInternalServerError || status == http.StatusServiceUnavailable) {
+		level = slog.LevelDebug
 	}
-	if status >= 500 {
-		slog.ErrorContext(r.Context(), "apiv2 request", attrs...)
-		return
-	}
-	slog.InfoContext(r.Context(), "apiv2 request", attrs...)
+	slog.Log(r.Context(), level, "apiv2 request", attrs...)
 }
 
 // methodLabel folds the request method into a bounded label. The observe
@@ -361,10 +361,21 @@ func statusClass(status int) string {
 
 // clientIdentity reads the client's self-reported name and version, clamped
 // to a printable bounded string. The values are opaque: trimmed, length
-// limited, control characters dropped, never parsed or validated.
-func clientIdentity(r *http.Request) (name, version string) {
-	return clampLabel(httpheader.Get(r.Header, httpheader.Client, httpheader.LegacyClient), maxClientNameLen),
-		clampLabel(httpheader.Get(r.Header, httpheader.ClientVersion, httpheader.LegacyClientVersion), maxClientVersionLen)
+// limited, control characters dropped, never parsed or validated. The
+// reserved client name is logged only for a request the origin gate named
+// (namedByGate); any other request whose logged name is the reserved name is
+// logged with none, whether it never reached the gate (a public operation, a
+// refused credential, an unknown route) or the log's shorter cut left only
+// the reserved name.
+func clientIdentity(r *http.Request, namedByGate bool) (name, version string) {
+	name = clampLabel(r.Header.Get("X-Silo-Client"), maxClientNameLen)
+	switch {
+	case namedByGate:
+		name = playback.GrantedAppClientName
+	case playback.IsGrantedAppClientName(name):
+		name = ""
+	}
+	return name, clampLabel(r.Header.Get("X-Silo-Client-Version"), maxClientVersionLen)
 }
 
 func clampLabel(v string, limit int) string {
@@ -416,6 +427,7 @@ func observeOperation(ctx huma.Context, next func(huma.Context)) {
 		if class, _ := op.Metadata[metaClass].(Class); class == ClassPublic {
 			o.authClass = authClassPublic
 		}
+		o.quiet, _ = op.Metadata[metaQuietLog].(bool)
 	}
 	next(ctx)
 }

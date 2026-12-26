@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,58 +75,6 @@ func postProgressReport(handler *PlaybackHandler, body string) *httptest.Respons
 	rec := httptest.NewRecorder()
 	handler.HandleSessionPlayingProgress(rec, req)
 	return rec
-}
-
-// TestHandlePlaybackReport_ClientPlaySessionIDFallsBackToItemRoute proves a
-// progress report whose PlaySessionId is unknown to the server (the client
-// generated it because Static=true direct play skipped PlaybackInfo) still
-// reaches the upstream session via the item-route fallback — the same
-// route-scoped reuse the stream path performs in resolvePlaybackRoute.
-// Without the fallback the report is a silent 204 no-op, the Activity View
-// position freezes, and stale cleanup later drops the live session.
-func TestHandlePlaybackReport_ClientPlaySessionIDFallsBackToItemRoute(t *testing.T) {
-	handler, mgr, encodedItemID, sourceID := newReportLivenessHandler("upstream-1", true)
-
-	rec := postProgressReport(handler,
-		`{"PlaySessionId":"infuse-client-psid","ItemId":"`+encodedItemID+`","MediaSourceId":"`+sourceID+`","PositionTicks":1234500000}`)
-
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(mgr.progressUpdates) != 1 {
-		t.Fatalf("UpdateProgress calls = %d, want 1 (client-generated PlaySessionId must fall back to the item route)", len(mgr.progressUpdates))
-	}
-	got := mgr.progressUpdates[0]
-	if got.sessionID != "upstream-1" {
-		t.Fatalf("UpdateProgress session = %q, want upstream-1", got.sessionID)
-	}
-	if got.position != 123.45 {
-		t.Fatalf("UpdateProgress position = %v, want 123.45", got.position)
-	}
-}
-
-// TestHandlePlaybackReport_BodySizeCap pins that a report body is read up to
-// maxSessionReportBodyBytes, so a large NowPlayingQueue still reports progress
-// while an endless body is refused instead of buffered.
-func TestHandlePlaybackReport_BodySizeCap(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		padding     int
-		wantStatus  int
-		wantUpdates int
-	}{
-		{name: "large queue under the cap", padding: maxSessionReportBodyBytes / 2, wantStatus: http.StatusNoContent, wantUpdates: 1},
-		{name: "body over the cap", padding: maxSessionReportBodyBytes, wantStatus: http.StatusBadRequest},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler, mgr, encodedItemID, sourceID := newReportLivenessHandler("upstream-1", true)
-			rec := postProgressReport(handler, `{"PlaySessionId":"play-1","ItemId":"`+encodedItemID+`","MediaSourceId":"`+sourceID+
-				`","PositionTicks":1234500000,"NowPlayingQueue":[{"Id":"`+strings.Repeat("a", tc.padding)+`"}]}`)
-			if rec.Code != tc.wantStatus || len(mgr.progressUpdates) != tc.wantUpdates {
-				t.Fatalf("status = %d, progress updates = %d; want %d and %d", rec.Code, len(mgr.progressUpdates), tc.wantStatus, tc.wantUpdates)
-			}
-		})
-	}
 }
 
 // TestHandlePlaybackReport_MediaSourceIDFallbackWhenItemUnknown covers clients
@@ -219,102 +168,6 @@ func TestHandlePlaybackReport_StoppedDoesNotReviveUpstream(t *testing.T) {
 	}
 	if _, ok := handler.playbackStore.Get("play-1"); ok {
 		t.Fatal("expected Stopped report to tear down the play session")
-	}
-}
-
-// TestHandlePlaybackReport_AliasBindsDeterministicallyAmongDuplicates proves
-// that when two play sessions for the same item live under one compat token,
-// a report carrying the client's own PlaySessionId binds the session that
-// recorded it as an alias — not whichever the route scan happens to hit first.
-func TestHandlePlaybackReport_AliasBindsDeterministicallyAmongDuplicates(t *testing.T) {
-	handler, mgr, encodedItemID, sourceID := newReportLivenessHandler("upstream-1", true)
-	// A second live play of the same item under the same token, no alias.
-	other, _ := handler.playbackStore.Get("play-1")
-	sibling := *other
-	sibling.ID = "play-2"
-	sibling.UpstreamSessionID = "upstream-2"
-	handler.playbackStore.Put(sibling)
-	mgr.sessions["upstream-2"] = &playback.Session{ID: "upstream-2", PlayMethod: playback.PlayDirect}
-	// The stream path recorded the client's PlaySessionId on play-1.
-	if err := handler.playbackStore.Update("play-1", func(current *PlaybackSession) error {
-		current.ClientPlaySessionID = "infuse-client-psid"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := postProgressReport(handler,
-		`{"PlaySessionId":"infuse-client-psid","ItemId":"`+encodedItemID+`","MediaSourceId":"`+sourceID+`","PositionTicks":1234500000}`)
-
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(mgr.progressUpdates) != 1 {
-		t.Fatalf("UpdateProgress calls = %d, want 1", len(mgr.progressUpdates))
-	}
-	if got := mgr.progressUpdates[0].sessionID; got != "upstream-1" {
-		t.Fatalf("UpdateProgress session = %q, want upstream-1 (the aliased session)", got)
-	}
-}
-
-// TestHandleVideoStream_StaticRecordsClientPlaySessionAlias proves the stream
-// path records the client-generated PlaySessionId so subsequent playback
-// reports resolve the session without relying on ItemId/route matching.
-func TestHandleVideoStream_StaticRecordsClientPlaySessionAlias(t *testing.T) {
-	handler, encodedID, _ := newStaticDirectPlayHandler(t)
-
-	rec := serveStaticStream(handler, encodedID, "Static=true&PlaySessionId=infuse-client-psid")
-	if rec.Code != 200 {
-		t.Fatalf("expected status 200; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-
-	playSession, ok := handler.playbackStore.FindByClientPlaySessionID("token-1", "infuse-client-psid")
-	if !ok {
-		t.Fatal("expected the static play session to record the client PlaySessionId alias")
-	}
-	if playSession.UpstreamSessionID != "upstream-started" {
-		t.Fatalf("UpstreamSessionID = %q, want upstream-started", playSession.UpstreamSessionID)
-	}
-
-	// The full Infuse loop: a progress report carrying only the client id
-	// (no ItemId) must reach the upstream session via the alias.
-	mgr := handler.sessionMgr.(*testCompatSessionManager)
-	rep := postProgressReport(handler, `{"PlaySessionId":"infuse-client-psid","PositionTicks":600000000}`)
-	if rep.Code != http.StatusNoContent {
-		t.Fatalf("report status = %d", rep.Code)
-	}
-	if len(mgr.progressUpdates) != 1 || mgr.progressUpdates[0].sessionID != "upstream-started" {
-		t.Fatalf("progress updates = %+v, want one update on upstream-started", mgr.progressUpdates)
-	}
-}
-
-// TestHandlePlaybackReport_StopViaAliasTearsDown proves a Stopped report
-// resolved through the recorded alias still tears the play session down —
-// the alias is an exact, caller-owned match.
-func TestHandlePlaybackReport_StopViaAliasTearsDown(t *testing.T) {
-	handler, mgr, _, sourceID := newReportLivenessHandler("upstream-1", true)
-	if err := handler.playbackStore.Update("play-1", func(current *PlaybackSession) error {
-		current.ClientPlaySessionID = "infuse-client-psid"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Stopped", strings.NewReader(
-		`{"PlaySessionId":"infuse-client-psid","MediaSourceId":"`+sourceID+`","PositionTicks":9000000000}`))
-	req = req.WithContext(context.WithValue(req.Context(), compatSessionKey,
-		&Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"}))
-	rec := httptest.NewRecorder()
-	handler.HandleSessionPlayingStopped(rec, req)
-
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(mgr.stopCalls) != 1 || mgr.stopCalls[0] != "upstream-1" {
-		t.Fatalf("StopSession calls = %v, want exactly one for upstream-1", mgr.stopCalls)
-	}
-	if _, ok := handler.playbackStore.Get("play-1"); ok {
-		t.Fatal("expected alias-matched Stopped report to tear down the play session")
 	}
 }
 
@@ -510,77 +363,34 @@ func (m *racingStartSessionManager) StartSession(userID int, profileID string, f
 	return m.testCompatSessionManager.StartSession(userID, profileID, fileID, method, transcodeAudio)
 }
 
-// TestEnsureUpstreamPlayback_CASLoser proves the loser of a concurrent attach
-// race stops its own freshly created session. It adopts a same-method winner
-// whose native session this process holds, and otherwise surfaces a conflict:
-// a method switch would leave mismatched transcode bookkeeping, and serving a
-// winner attached on another replica would start a second transcode here.
-func TestEnsureUpstreamPlayback_CASLoser(t *testing.T) {
-	tests := []struct {
-		name         string
-		winnerMethod string
-		winnerLocal  bool
-		wantAdopt    bool
-	}{
-		{name: "adopts same-method winner", winnerMethod: "direct", winnerLocal: true, wantAdopt: true},
-		{name: "rejects method switch", winnerMethod: "transcode", winnerLocal: true},
-		{name: "rejects winner on another replica", winnerMethod: "direct"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			handler, _, _, _ := newReportLivenessHandler("", false)
-			base := handler.sessionMgr.(*testCompatSessionManager)
-			racer := &racingStartSessionManager{
-				testCompatSessionManager: *base,
-				store:                    handler.playbackStore,
-				winnerMethod:             tt.winnerMethod,
-				winnerLocal:              tt.winnerLocal,
+// A Jellyfin player that has the whole file only sends reports, so those of a
+// play sent as one response count as playback progress, measured against the
+// version it streams. An HLS play's do not.
+func TestReportsOfSingleResponsePlaysArePlaybackProgress(t *testing.T) {
+	for method, want := range map[string]bool{
+		string(playback.PlayDirect):    true,
+		string(playback.PlayRemux):     true,
+		string(playback.PlayTranscode): false,
+	} {
+		t.Run(method, func(t *testing.T) {
+			h, mgr, item, source := newReportLivenessHandler("upstream-1", true)
+			stored, _ := h.playbackStore.Get("play-1")
+			play := *stored
+			play.UpstreamPlayMethod = method
+			play.MediaSources[0].Version.Duration = 3600
+			play.UpstreamMediaFileID = play.MediaSources[0].FileID
+			h.playbackStore.Put(play)
+			rec := postProgressReport(h, `{"PlaySessionId":"play-1","ItemId":"`+item+`","MediaSourceId":"`+source+`","PositionTicks":1200000000}`)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 			}
-			handler.sessionMgr = racer
-			playSession, _ := handler.playbackStore.Get("play-1")
-			source := playSession.MediaSources[0]
-
-			got, err := handler.ensureUpstreamPlayback(context.Background(),
-				&Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"},
-				"play-1", source, "direct")
-			if tt.wantAdopt {
-				if err != nil {
-					t.Fatalf("ensureUpstreamPlayback: %v", err)
-				}
-				if got.UpstreamSessionID != "upstream-winner" {
-					t.Fatalf("UpstreamSessionID = %q, want the concurrent winner", got.UpstreamSessionID)
-				}
-			} else if !errors.Is(err, errUpstreamReplaced) {
-				t.Fatalf("error = %v, want errUpstreamReplaced", err)
+			var wantReports []playback.PositionReport
+			if want {
+				wantReports = []playback.PositionReport{{Position: 120, Runtime: 3600}}
 			}
-			if len(racer.stopCalls) != 1 || racer.stopCalls[0] != "upstream-started" {
-				t.Fatalf("StopSession calls = %v, want rollback of the loser's session", racer.stopCalls)
+			if !slices.Equal(mgr.positionReports, wantReports) {
+				t.Fatalf("counted %+v, want %+v", mgr.positionReports, wantReports)
 			}
 		})
-	}
-}
-
-// TestHandleVideoStream_DirectPlayMarksTransport proves the compat stream
-// handler marks an in-flight media transport on the upstream session while
-// serving, mirroring the native stream handler. Without it, a long-lived
-// direct-play range transfer emits no activity and stale cleanup reaps the
-// session mid-transfer.
-func TestHandleVideoStream_DirectPlayMarksTransport(t *testing.T) {
-	handler, encodedID, body := newStaticDirectPlayHandler(t)
-	mgr := handler.sessionMgr.(*testCompatSessionManager)
-
-	rec := serveStaticStream(handler, encodedID, "Static=true")
-	if rec.Code != 200 {
-		t.Fatalf("expected status 200; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Body.String(); got != body {
-		t.Fatalf("expected file content %q; got %q", body, got)
-	}
-
-	if len(mgr.beginTransportCalls) != 1 || mgr.beginTransportCalls[0] != "upstream-started" {
-		t.Fatalf("BeginTransport calls = %v, want exactly one for upstream-started", mgr.beginTransportCalls)
-	}
-	if len(mgr.endTransportCalls) != 1 || mgr.endTransportCalls[0] != "upstream-started" {
-		t.Fatalf("EndTransport calls = %v, want exactly one for upstream-started", mgr.endTransportCalls)
 	}
 }

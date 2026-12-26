@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +55,55 @@ func defaultOrderListingFor(structures *providerStructures, preferred string) (d
 		listing.shownSeasons = targetSeasonNumbers(seasons, listing.listed)
 	}
 	return listing, true
+}
+
+// DefaultEpisodeProvider uses only the rows captured with the catalog order.
+// Do not use the refresh cache or skip a provider on a resolution failure.
+func (s *MetadataService) DefaultEpisodeProvider(rows []catalog.EpisodeProvider) (string, error) {
+	if len(s.staticProviders) != 0 {
+		return firstRemoteEpisodeProvider(s.staticProviders), nil
+	}
+	rows = slices.DeleteFunc(rows, func(row catalog.EpisodeProvider) bool {
+		return row.Fallback && !providerEligibleForFallback(row.Metadata, "episode")
+	})
+	for i, row := range rows {
+		if row.Fallback {
+			rows[i].Priority = extractDefaultPriority(row.Metadata, "episode")
+		}
+	}
+	// Local tier first, then library ID order. A fallback priority of zero
+	// ranks last. Equal priorities keep installation and capability order.
+	slices.SortStableFunc(rows, func(a, b catalog.EpisodeProvider) int {
+		if a.Builtin != b.Builtin {
+			if a.Builtin {
+				return -1
+			}
+			return 1
+		}
+		if a.Folder != b.Folder {
+			return cmp.Compare(a.Folder, b.Folder)
+		}
+		if a.Fallback && (a.Priority == 0) != (b.Priority == 0) {
+			if a.Priority == 0 {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Priority, b.Priority)
+	})
+	for _, row := range rows {
+		if !row.Builtin {
+			return row.Slug, nil
+		}
+		provider, ok := builtinProvider(row.Slug)
+		if !ok {
+			return "", fmt.Errorf("unknown built-in episode provider %q", row.Slug)
+		}
+		if slug := firstRemoteEpisodeProvider([]Provider{provider}); slug != "" {
+			return slug, nil
+		}
+	}
+	return "", nil
 }
 
 // artworkOnly reports whether p's seasons and episodes, if any, are only
@@ -280,8 +330,9 @@ func (s *MetadataService) seriesDefaultStructureChain(ctx context.Context, conte
 
 // scopedDefaultOrder is what a season or episode refresh needs to mark the
 // listing of a series without an explicit order: the series' order (for
-// checkEpisodeOrderCurrent) and its numbering provider. ok is false for a
-// series with an explicit order.
+// checkEpisodeOrderCurrent) and its numbering provider. ok is false when the
+// refresh can't mark the listing. preferred is empty for a series with an
+// explicit order.
 type scopedDefaultOrder struct {
 	order     episodeOrderSettings
 	preferred string
@@ -317,7 +368,7 @@ func (s *MetadataService) scopedDefaultOrderFor(ctx context.Context, seriesID st
 		return scopedDefaultOrder{}, err
 	}
 	if !slices.ContainsFunc(seasonChain, func(p Provider) bool { return p != nil && p.Slug() == preferred }) {
-		return scopedDefaultOrder{}, nil
+		return scopedDefaultOrder{preferred: preferred}, nil
 	}
 	return scopedDefaultOrder{order: order, preferred: preferred, ok: true}, nil
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/Silo-Server/silo-server/internal/nodepool"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -16,13 +17,15 @@ type AdminNodeConfigurationService interface {
 	DeleteAdminNode(context.Context, int, func(int64) error) error
 }
 type AdminNodeCreateBody struct {
-	Name             string `json:"name" minLength:"1" maxLength:"1024"`
-	Type             string `json:"type" enum:"proxy,transcode"`
-	URL              string `json:"url" format:"uri-reference" minLength:"1" maxLength:"8192"`
-	PublicURL        string `json:"public_url,omitempty" format:"uri-reference" maxLength:"8192"`
-	Group            string `json:"group,omitempty" maxLength:"1024"`
-	MaxJobs          *int   `json:"max_jobs,omitempty" nullable:"true" maximum:"2147483647" minimum:"-2147483648"`
-	MaxBandwidthKbps *int   `json:"max_bandwidth_kbps,omitempty" nullable:"true" maximum:"2147483647" minimum:"-2147483648"`
+	Name             string                   `json:"name" minLength:"1" maxLength:"1024"`
+	Type             string                   `json:"type" enum:"proxy,transcode"`
+	URL              string                   `json:"url" format:"uri-reference" minLength:"1" maxLength:"8192"`
+	PublicURL        string                   `json:"public_url,omitempty" format:"uri-reference" maxLength:"8192"`
+	Group            string                   `json:"group,omitempty" maxLength:"1024"`
+	MaxJobs          *int                     `json:"max_jobs,omitempty" nullable:"true" maximum:"2147483647" minimum:"-2147483648"`
+	MaxBandwidthKbps *int                     `json:"max_bandwidth_kbps,omitempty" nullable:"true" maximum:"2147483647" minimum:"-2147483648"`
+	SourceAccess     string                   `json:"source_access,omitempty" enum:"local,core" doc:"How a transcode node reads source media: local through its own library mount at the API servers' paths, or core over HTTP from the API servers, so the node needs no library mount. Absent means local. A proxy accepts only local. Requires the source_access node capability."`
+	PathMappings     []nodesource.PathMapping `json:"path_mappings,omitempty" maxItems:"32" doc:"Where this transcode node reads folders of the API servers' library paths, for a node with local source access whose library mount sits elsewhere, such as a Mac that mounts the library's SMB share under /Volumes. The longest server_path that covers a file's path is replaced by its node_path; a path no mapping covers is read as it is. Ignored while the node reads through the API servers (source_access core). At most 32; a proxy accepts none. Requires the path_mappings node capability."`
 }
 type AdminNodeUpdateBody struct {
 	Name             *string `json:"name,omitempty" minLength:"1" maxLength:"1024"`
@@ -38,7 +41,11 @@ type AdminNodeUpdateBody struct {
 	// when it restarts.
 	DownloadArtifactDirOverride      *string `json:"download_artifact_dir_override,omitempty" nullable:"true" maxLength:"4096" doc:"Absolute directory for this transcode node's prepared download files. Null or empty restores the inherited directory: download.artifact_dir, or when that is blank, download-artifacts inside the node's transcode directory. Applies when the node restarts."`
 	DownloadArtifactMaxBytesOverride *int64  `json:"download_artifact_max_bytes_override,omitempty" nullable:"true" minimum:"-1" doc:"Storage budget in bytes for this node's prepared download files; 0 means no budget. Null or -1 restores download.artifact_max_bytes."`
-	SourceAccess                     *string `json:"source_access,omitempty" enum:"local,core" doc:"How a transcode node reaches its source media. A proxy is always local."`
+	// Jobs started after a change use the new mode; running jobs keep theirs.
+	SourceAccess *string `json:"source_access,omitempty" enum:"local,core" doc:"How this transcode node reads source media: local or core (see the create body). Applies to jobs the node starts after the change; running jobs keep their mode. A proxy accepts only local. Requires the source_access node capability."`
+	// Jobs started after a change use the new mappings; running jobs keep
+	// the file they opened.
+	PathMappings *[]nodesource.PathMapping `json:"path_mappings,omitempty" nullable:"true" maxItems:"32" doc:"Replaces this transcode node's path mappings (see the create body); an empty list or null removes them. Applies to jobs the node starts after the change. Requires the path_mappings node capability."`
 }
 
 func (b *AdminNodeUpdateBody) UnmarshalJSON(data []byte) error {
@@ -115,7 +122,7 @@ func registerAdminNodeConfiguration(reg *Registry) {
 			return nil, unavailable("administrator nodes")
 		}
 		b := in.Body
-		node, err := reg.deps.AdminNodeConfiguration.CreateAdminNode(ctx, nodepool.CreateNodeInput{Name: b.Name, Type: b.Type, URL: b.URL, PublicURL: b.PublicURL, Group: b.Group, MaxJobs: b.MaxJobs, MaxBandwidthKbps: b.MaxBandwidthKbps})
+		node, err := reg.deps.AdminNodeConfiguration.CreateAdminNode(ctx, nodepool.CreateNodeInput{Name: b.Name, Type: b.Type, URL: b.URL, PublicURL: b.PublicURL, Group: b.Group, MaxJobs: b.MaxJobs, MaxBandwidthKbps: b.MaxBandwidthKbps, SourceAccess: b.SourceAccess, PathMappings: b.PathMappings})
 		return adminNodeConfigurationOutput(ctx, node, err)
 	})
 	update := Operation{Operation: humaOp("PUT", Prefix+"/admin/nodes/{id}", "updateAdminNode", "admin-nodes", "Update stored node configuration under the original If-Match revision. Configuration changes advance ETag and persist pool invalidation; a no-change PUT retains ETag. Disabling alone removes new placement and routine health sampling after reconciliation, preserves the last health sample, leaves existing streams serving and does not contact the worker. The response acknowledges stored configuration, not worker reload, replica completion or session teardown."), Class: ClassActingAdmin, DemoRestricted: true, ServiceBacked: true, Guarded: true, RetrySafety: RetrySafetyNaturalIdempotent}

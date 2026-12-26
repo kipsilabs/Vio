@@ -52,15 +52,11 @@ type AdminHistoryImportMapping struct {
 	SourceID         ID     `json:"source_id"`
 	ExternalUserID   string `json:"external_user_id"`
 	ExternalUserName string `json:"external_user_name"`
-	// Keep the fork's legacy vio_* response names and expose the newer
-	// silo_* names alongside them for existing and updated clients.
-	SiloUserID          ID     `json:"vio_user_id"`
-	SiloProfileID       ID     `json:"vio_profile_id"`
-	CompatSiloUserID    ID     `json:"silo_user_id"`
-	CompatSiloProfileID ID     `json:"silo_profile_id"`
-	SiloUsername        string `json:"silo_username,omitempty"`
-	SiloProfileName     string `json:"silo_profile_name,omitempty"`
-	ETag                string `json:"etag,omitempty" doc:"Strong validator for this mapping. Send it unchanged in If-Match for updates and deletes."`
+	SiloUserID       ID     `json:"silo_user_id"`
+	SiloProfileID    ID     `json:"silo_profile_id"`
+	SiloUsername     string `json:"silo_username,omitempty"`
+	SiloProfileName  string `json:"silo_profile_name,omitempty"`
+	ETag             string `json:"etag,omitempty" doc:"Strong validator for this mapping. Send it unchanged in If-Match for updates and deletes."`
 }
 type AdminHistoryImportIDInput struct {
 	ID ID `path:"id" pattern:"^[1-9][0-9]*$"`
@@ -97,7 +93,6 @@ func adminHistoryMappingOf(ctx context.Context, m *historyimport.UserMapping) Ad
 		ID: ID(strconv.Itoa(m.ID)), SourceID: ID(strconv.Itoa(m.SourceID)),
 		ExternalUserID: m.ExternalUserID, ExternalUserName: m.ExternalUserName,
 		SiloUserID: ID(strconv.Itoa(m.SiloUserID)), SiloProfileID: ID(m.SiloProfileID),
-		CompatSiloUserID: ID(strconv.Itoa(m.SiloUserID)), CompatSiloProfileID: ID(m.SiloProfileID),
 		SiloUsername: m.SiloUsername, SiloProfileName: m.SiloProfileName,
 		ETag: adminHistoryMappingTag(ctx, m).String(),
 	}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useAdminUsers } from "@/hooks/queries/admin/users";
-import { useAdminPlaybackHistory, useAdminUserProfiles } from "@/hooks/queries/admin/history";
+import { Cable, Flame, History, RefreshCw, Search, X } from "lucide-react";
+
 import { PageHeader } from "@/components/page/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -53,19 +53,93 @@ export default function AdminPlaybackHistory() {
   const manualRefreshStartedAtRef = useRef<number | null>(null);
   const [isManualRefreshPending, setIsManualRefreshPending] = useState(false);
 
-  const selectedUser = searchParams.get("user_id") ?? ALL_USERS;
-  const selectedProfile = searchParams.get("profile_id") ?? ALL_PROFILES;
-  const selectedCompleted = searchParams.get("completed") ?? ALL_COMPLETION;
+  const selectedUser = searchParams.get("user_id") ?? ALL_VALUE;
+  const selectedProfile = searchParams.get("profile_id") ?? ALL_VALUE;
+  const selectedLibrary = searchParams.get("library_id") ?? ALL_VALUE;
+  const selectedMethod = searchParams.get("play_method") ?? ALL_VALUE;
+  const selectedCompleted = searchParams.get("completed") ?? ALL_VALUE;
+  const selectedLocation = searchParams.get("stream_location") ?? ALL_VALUE;
+  const selectedSiloDirect = searchParams.get("media_transport") === "direct";
+  const selectedBurnIn = searchParams.get("subtitle_burn_in") === "true";
   const selectedMediaItemId = searchParams.get("media_item_id")?.trim() ?? "";
 
-  const selectedUserId = selectedUser !== ALL_USERS ? Number(selectedUser) : undefined;
-  const history = useAdminPlaybackHistory({
+  // Bind the cursor stack to the effective filter fingerprint so any URL
+  // navigation (profile link clicks, Back/Forward, filter edits, page size)
+  // immediately starts from page 1 rather than sending a mismatched cursor.
+  const filterKey = JSON.stringify([
+    selectedUser,
+    selectedProfile,
+    selectedLibrary,
+    selectedMethod,
+    selectedCompleted,
+    selectedLocation,
+    selectedSiloDirect,
+    selectedBurnIn,
+    selectedMediaItemId,
+    selectedSeriesId,
+    selectedClientName,
+    selectedPlatform,
+    selectedCodec,
+    selectedReason,
+    selectedStartedAfter,
+    selectedStartedBefore,
+    urlSearch,
+    pageSize,
+  ]);
+  const [cursorState, setCursorState] = useState<{ key: string; stack: string[] }>({
+    key: filterKey,
+    stack: [],
+  });
+  const cursorStack = useMemo(
+    () => (cursorState.key === filterKey ? cursorState.stack : []),
+    [cursorState, filterKey],
+  );
+
+  const [searchDraft, setSearchDraft] = useState(urlSearch);
+  const [syncedUrlSearch, setSyncedUrlSearch] = useState(urlSearch);
+  if (syncedUrlSearch !== urlSearch) {
+    setSyncedUrlSearch(urlSearch);
+    setSearchDraft(urlSearch);
+  }
+
+  useEffect(() => {
+    const trimmed = searchDraft.trim();
+    if (trimmed === urlSearch) return;
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams(searchParams);
+      if (trimmed) {
+        next.set("search", trimmed);
+      } else {
+        next.delete("search");
+      }
+      setSearchParams(next, { replace: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, urlSearch, searchParams, setSearchParams]);
+
+  const selectedUserId = selectedUser !== ALL_VALUE ? Number(selectedUser) : undefined;
+  const selectedLibraryId = selectedLibrary !== ALL_VALUE ? Number(selectedLibrary) : undefined;
+  const activeCursor = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
+
+  const history = useAdminPlaybackHistoryPage({
     userId: selectedUserId,
     profileId: selectedProfile !== ALL_PROFILES ? selectedProfile : undefined,
     mediaItemId: selectedMediaItemId || undefined,
     completed:
       selectedCompleted === "true" || selectedCompleted === "false" ? selectedCompleted : "all",
-    limit: 100,
+    streamLocation:
+      selectedLocation === "local" || selectedLocation === "remote" ? selectedLocation : "all",
+    mediaTransport: selectedSiloDirect ? "direct" : "all",
+    subtitleBurnIn: selectedBurnIn ? "true" : "all",
+    clientName: selectedClientName || undefined,
+    devicePlatform: selectedPlatform || undefined,
+    sourceVideoCodec: selectedCodec || undefined,
+    adaptationReason: selectedReason || undefined,
+    startedAfter: selectedStartedAfter || undefined,
+    startedBefore: selectedStartedBefore || undefined,
+    search: urlSearch || undefined,
+    cursor: activeCursor,
+    limit: pageSize,
   });
   const profiles = useAdminUserProfiles(selectedUserId);
   const { refetch: refetchHistory } = history;
@@ -233,6 +307,199 @@ export default function AdminPlaybackHistory() {
           </div>
         }
       />
+
+      {/* Multi-facet Filter Bar */}
+      <div className="surface-panel space-y-3 rounded-2xl border-0 p-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="text-muted-foreground pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2" />
+            <Input
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              placeholder={t("web.admin.history.filter.searchPlaceholder")}
+              className="h-9 ps-8 text-xs"
+            />
+          </div>
+
+          <Select value={selectedUser} onValueChange={(value) => updateFilter("user_id", value)}>
+            <SelectTrigger className="h-9 max-w-[14rem] min-w-[8.5rem] text-xs">
+              <SelectValue placeholder={t("web.admin.history.filter.allUsers")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>{t("web.admin.history.filter.allUsers")}</SelectItem>
+              {users.map((user) => (
+                <SelectItem key={user.id} value={String(user.id)}>
+                  {user.username}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={selectedProfile}
+            onValueChange={(value) => updateFilter("profile_id", value)}
+            disabled={selectedUser === ALL_VALUE}
+          >
+            <SelectTrigger className="h-9 max-w-[16rem] min-w-[9.5rem] text-xs">
+              <SelectValue
+                placeholder={
+                  selectedUser === ALL_VALUE
+                    ? t("web.admin.history.filter.chooseUserFirst")
+                    : t("web.admin.history.filter.allProfiles")
+                }
+              />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>{t("web.admin.history.filter.allProfiles")}</SelectItem>
+              {missingProfileFallbackLabel ? (
+                <SelectItem value={selectedProfile}>{missingProfileFallbackLabel}</SelectItem>
+              ) : null}
+              {(profiles.data ?? []).map((profile) => (
+                <SelectItem key={profile.id} value={profile.id}>
+                  {profile.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={selectedLibrary}
+            onValueChange={(value) => updateFilter("library_id", value)}
+          >
+            <SelectTrigger className="h-9 max-w-[14rem] min-w-[8.5rem] text-xs">
+              <SelectValue placeholder={t("web.admin.history.filter.allLibraries")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>
+                {t("web.admin.history.filter.allLibraries")}
+              </SelectItem>
+              {libraries.map((lib) => (
+                <SelectItem key={lib.id} value={String(lib.id)}>
+                  {lib.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={selectedMethod}
+            onValueChange={(value) => updateFilter("play_method", value)}
+          >
+            <SelectTrigger className="h-9 max-w-[12rem] min-w-[8rem] text-xs">
+              <SelectValue placeholder={t("web.admin.history.filter.allMethods")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>{t("web.admin.history.filter.allMethods")}</SelectItem>
+              <SelectItem value="direct">{t("web.admin.activity.decision.direct")}</SelectItem>
+              <SelectItem value="remux">{t("web.admin.activity.decision.remux")}</SelectItem>
+              <SelectItem value="transcode">
+                {t("web.admin.activity.decision.transcode")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={selectedCompleted}
+            onValueChange={(value) => updateFilter("completed", value)}
+          >
+            <SelectTrigger className="h-9 max-w-[12rem] min-w-[8rem] text-xs">
+              <SelectValue placeholder={t("web.admin.history.filter.allAttempts")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>{t("web.admin.history.filter.allAttempts")}</SelectItem>
+              <SelectItem value="true">{t("web.admin.history.filter.completed")}</SelectItem>
+              <SelectItem value="false">{t("web.admin.history.filter.partial")}</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={selectedLocation}
+            onValueChange={(value) => updateFilter("stream_location", value)}
+          >
+            <SelectTrigger className="h-9 max-w-[12rem] min-w-[8rem] text-xs">
+              <SelectValue placeholder={t("web.admin.history.filter.allLocations")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>
+                {t("web.admin.history.filter.allLocations")}
+              </SelectItem>
+              <SelectItem value="local">{t("web.admin.history.filter.locationLocal")}</SelectItem>
+              <SelectItem value="remote">{t("web.admin.history.filter.locationRemote")}</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Button
+            type="button"
+            variant={selectedSiloDirect ? "secondary" : "outline"}
+            size="sm"
+            title={t("web.player.routeBadge.siloDirectTitle")}
+            aria-pressed={selectedSiloDirect}
+            onClick={() =>
+              updateFilter("media_transport", selectedSiloDirect ? ALL_VALUE : "direct")
+            }
+            className="h-9 gap-1.5 text-xs"
+          >
+            <Cable className="h-3.5 w-3.5" />
+            {t("web.player.routeBadge.siloDirect")}
+          </Button>
+
+          <Button
+            type="button"
+            variant={selectedBurnIn ? "secondary" : "outline"}
+            size="sm"
+            aria-pressed={selectedBurnIn}
+            onClick={() => updateFilter("subtitle_burn_in", selectedBurnIn ? ALL_VALUE : "true")}
+            className="h-9 gap-1.5 text-xs"
+          >
+            <Flame className="h-3.5 w-3.5" />
+            {t("web.admin.history.filter.burnInOnly")}
+          </Button>
+        </div>
+
+        {(selectedTitleId || activeChips.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {selectedTitleId ? (
+              <div className="border-border bg-muted/40 inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs">
+                <span className="text-muted-foreground font-medium">
+                  {t("web.admin.history.itemFilterActive")}
+                </span>
+                <Link
+                  to={`/item/${encodeURIComponent(selectedTitleId)}`}
+                  className="hover:text-primary font-semibold transition-colors hover:underline"
+                >
+                  {activeMediaItemLabel}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => removeFilterKeys(["media_item_id", "series_id"])}
+                  aria-label={t("web.admin.history.filter.removeChip", {
+                    label: activeMediaItemLabel,
+                  })}
+                  className="text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
+            {activeChips.map((chip) => (
+              <span
+                key={chip.key}
+                className="border-border bg-muted/40 inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs"
+              >
+                <span>{chip.label}</span>
+                <button
+                  type="button"
+                  onClick={() => removeFilterKeys(chip.removeKeys)}
+                  aria-label={t("web.admin.history.filter.removeChip", { label: chip.label })}
+                  className="text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <InfoCard label={t("web.admin.history.stats.visibleRows")} value={String(allRows.length)} />

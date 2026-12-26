@@ -16,13 +16,9 @@ import (
 )
 
 type fakeAdminImages struct {
-	calls      int
-	rows       []handlers.AdminImageEntryView
-	current    handlers.AdminCurrentImagesView
-	request    handlers.AdminItemImageRequest
-	uploadType string
-	upload     []byte
-	uploadErr  error
+	calls   int
+	rows    []handlers.AdminImageEntryView
+	request handlers.AdminItemImageRequest
 }
 
 func (f *fakeAdminImages) GetAdminItemImages(context.Context, string) (handlers.AdminItemImagesView, error) {
@@ -35,12 +31,7 @@ func (f *fakeAdminImages) ApplyAdminItemImage(_ context.Context, id string, r ha
 	return handlers.AdminItemImageResult{ContentID: id, StoredPath: "immutable-artwork", Revision: "revision", Thumbhash: "hash"}, nil
 }
 func (f *fakeAdminImages) UploadAdminItemImage(_ context.Context, id, imageType string, data []byte) (handlers.AdminItemImageResult, error) {
-	f.calls++
-	f.uploadType, f.upload = imageType, data
-	if f.uploadErr != nil {
-		return handlers.AdminItemImageResult{}, f.uploadErr
-	}
-	return handlers.AdminItemImageResult{ContentID: id, StoredPath: "uploaded-artwork", Revision: "revision", Thumbhash: "hash"}, nil
+	panic("unused")
 }
 func TestAdminImageListLeadsWithLocalArtwork(t *testing.T) {
 	deps := pilotDeps(nil, nil)

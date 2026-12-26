@@ -1,5 +1,6 @@
 {
-  "revision": "c575ec39494ab66e0671e54f3d96c2de3797cc6efc2c135a3f23be13905ecc70",
+  "party_upgrades": true,
+  "revision": "bc9679ad3c5c6f8c076fa48a7ef387fa214ef3cb14ea656e0f794dd3c5bb094c",
   "state": "available",
   "allowed": false,
   "staged_selection": true,

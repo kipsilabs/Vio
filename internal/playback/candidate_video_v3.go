@@ -277,11 +277,42 @@ func (p *candidatePlannerV3) remuxAudioFacts() {
 	}
 }
 
+// The browser engine discards Dolby Vision metadata. Prefer a remux that
+// keeps it, even when that takes an audio conversion. For HDR10, prefer
+// native presentation on an HDR display only if both tracks are copied.
+// Native HLS can also keep E-AC-3 object metadata on an SDR display.
+func (p *candidatePlannerV3) preferNativeWebRemux(c candidateV3) bool {
+	if c.route != candidateRemuxV3 {
+		return false
+	}
+	if p.source.DynamicRange == DynamicRangeDolbyVisionV3 {
+		return c.video != candidateServerStripV3
+	}
+	if c.audio != candidateAudioCopyV3 || !p.video.base.Claims.Video.HDR10 || p.source.VideoCodec != transcodeCodecHEVC {
+		return false
+	}
+	class := DeliveryClassProgressiveV3
+	if c.delivery == candidateHLSV3 {
+		class = DeliveryClassHLSV3
+	}
+	req := p.input.Request
+	delivery := req.ClientPlaybackContext.Deliveries[class]
+	if !HasFeatureV3(delivery.Features, FeatureExplicitCodecListsV3) || delivery.HDRDetails == nil || !delivery.HDRDetails.HDR10 {
+		return false
+	}
+	return req.Capabilities.HDR || c.delivery == candidateHLSV3 && p.source.AudioCodec == audioCodecEAC3 &&
+		HasFeatureV3(delivery.Features, ClientNativeHLSPlaybackV3)
+}
+
 // videoCandidates lists every candidate the facts allow, then sorts them.
 func (p *candidatePlannerV3) videoCandidates() []candidateV3 {
 	f, source, request := &p.video, p.source, p.input.Request
 	var candidates []candidateV3
+	webManaged := f.clientManagedRange && webPlaybackV3(request)
 	add := func(c candidateV3, ok bool, subtitles ...candidateSubtitleV3) {
+		if webManaged && (c.video == candidateClientManagedV3 || p.preferNativeWebRemux(c)) {
+			c.route = candidateWebHDRV3
+		}
 		for _, subtitle := range subtitles {
 			if c.subtitle = subtitle; ok {
 				candidates = append(candidates, c)
@@ -356,7 +387,7 @@ func (p *candidatePlannerV3) evaluateVideo(c candidateV3) (*PlannerResultV3, *Pl
 	switch {
 	case c.route == candidateTranscodeV3:
 		return p.transcodeCandidate(c)
-	case c.route == candidateOriginalV3:
+	case c.delivery == candidateOriginalHTTPV3:
 		return p.originalCandidate(c), nil
 	case c.delivery == candidateHLSV3:
 		return p.hlsRemuxCandidate(c), nil

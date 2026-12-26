@@ -1,347 +1,174 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { queryClient } from "@/lib/query-client";
 
-vi.mock("@/api/v2/request", () => ({
-  V2_CLIENT_HEADERS: {},
-  v2: vi.fn(async () => ({ features: [] })),
+const v2Mock = vi.fn();
+const measureBandwidthMock = vi.fn();
+
+vi.mock("@/api/v2/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/v2/request")>()),
+  v2: (...args: unknown[]) => v2Mock(...args),
 }));
-vi.mock("@/api/client", () => ({ fetchWithSession: vi.fn() }));
+
+vi.mock("./bandwidth-measure", () => ({
+  DEFAULT_PROBE_URL: "/api/v2/playback/bandwidth-probe",
+  measureBandwidth: (...args: unknown[]) => measureBandwidthMock(...args),
+  ProbeRateLimited: class ProbeRateLimited extends Error {
+    constructor(public retryAfter: number) {
+      super("rate limited");
+    }
+  },
+}));
+
+vi.mock("./stream-url", () => ({
+  preconnectToStreamOrigin: vi.fn(),
+}));
 
 import {
-  testConnectionSpeed,
-  cancelBandwidthProbe,
-  mediaElementReleased,
-  playbackStartEnded,
-  ProbeNotSaved,
+  currentConnectionSource,
+  notePlaybackRecovery,
   readMeasuredBandwidthKbps,
+  resetBandwidthProbesForTests,
   scheduleBandwidthProbe,
-  sourceLoadStarted,
-  stopBandwidthProbes,
 } from "./bandwidth-probe";
-import { v2 } from "@/api/v2/request";
-import { storage } from "@/utils/storage";
-import {
-  DAY,
-  PROBE_URL,
-  timedBody,
-  hangingProbe,
-  server,
-  serverAnswer,
-  setVisibility,
-  TEST_DELAY_MS,
-  fakeLocks,
-  pageVideo,
-  keptReading,
-  fetchWithSession,
-  installProbeTestHooks,
-} from "./bandwidth-probe.test-support";
+import { keepOwnResult, replaceOutgrownSettledProbe } from "./bandwidth-readings";
 
-installProbeTestHooks();
-
-describe("kept reading", () => {
-  it("lasts its own lifetime", () => {
-    const now = 1_000_000_000;
-    storage.set(storage.KEYS.BANDWIDTH_ESTIMATE, keptReading(250_000, now, 7 * DAY));
-    expect(readMeasuredBandwidthKbps(now + 6 * DAY)).toBe(250_000);
-    expect(readMeasuredBandwidthKbps(now + 7 * DAY + 1)).toBeUndefined();
+function setVisibilityState(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: state,
   });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
 
-  it("ignores malformed entries and an older build's", () => {
-    storage.set(storage.KEYS.BANDWIDTH_ESTIMATE, "{not json");
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
-    storage.set(
-      storage.KEYS.BANDWIDTH_ESTIMATE,
-      JSON.stringify({
-        readings: [{ kbps: "fast", measuredAt: Date.now(), maxAgeMs: DAY, network: "unknown" }],
-        writtenAt: Date.now(),
-      }),
-    );
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
-    // A single reading from before the reading list is replaced by the next look.
-    storage.set(
-      storage.KEYS.BANDWIDTH_ESTIMATE,
-      JSON.stringify({ kbps: 250_000, measuredAt: Date.now(), maxAgeMs: DAY }),
-    );
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
+function setConnectionType(type: string | undefined): void {
+  Object.defineProperty(navigator, "connection", {
+    configurable: true,
+    value: type === undefined ? undefined : { type },
   });
+}
 
-  // WEB-SCHEDULE-12: against a server that keeps nothing, a result describes
-  // the connection type it was measured on.
-  it("keeps a result this device measured for the connection type it was taken on", () => {
-    const now = Date.now();
-    vi.stubGlobal("navigator", { ...navigator, connection: { type: "wifi" } });
-    storage.set(storage.KEYS.BANDWIDTH_ESTIMATE, keptReading(250_000, now, DAY, "ethernet"));
-    expect(readMeasuredBandwidthKbps(now)).toBeUndefined();
-    storage.set(storage.KEYS.BANDWIDTH_ESTIMATE, keptReading(250_000, now, DAY, "wifi"));
-    expect(readMeasuredBandwidthKbps(now)).toBe(250_000);
-  });
-
-  // WEB-SCHEDULE-3 and -11: a server's reading from an earlier session may
-  // belong to another network or account.
-  it("does not send a server's reading kept from before this page read the server", () => {
-    storage.set(
-      storage.KEYS.BANDWIDTH_ESTIMATE,
-      JSON.stringify({
-        readings: [{ kbps: 250_000, measuredAt: Date.now(), maxAgeMs: DAY }],
-        writtenAt: Date.now(),
-      }),
-    );
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
-  });
-});
-
-describe("Test speed", () => {
-  it("runs the accurate test, even with a current reading, and reports it", async () => {
-    const { posted } = server({
-      target: 115_000,
-      reading: { probe: { kbps: 48_000, lower_bound: false, ageMs: 0 } },
-    });
-    // The schedule's first look keeps the server's reading for starts.
-    scheduleBandwidthProbe();
-    await vi.waitFor(() => expect(readMeasuredBandwidthKbps()).toBe(48_000));
-    const body = timedBody(1000, 1_000_000, 10);
-    fetchWithSession.mockResolvedValue({ res: body.res });
-    const clock = vi.spyOn(performance, "now").mockImplementation(body.clock);
-    try {
-      expect(await testConnectionSpeed()).toMatchObject({ kbps: 800_000, lower_bound: false });
-    } finally {
-      clock.mockRestore();
-    }
-    expect(fetchWithSession.mock.calls[0]?.[0]).toBe(`${PROBE_URL}&size=1000000000`);
-    expect(posted[0]).toMatchObject({
-      kbps: 800_000,
-      lower_bound: false,
-      transport: "other",
-      duration_ms: 3000,
-      manual: true,
-    });
-    expect(readMeasuredBandwidthKbps()).toBe(800_000);
-    stopBandwidthProbes();
-  });
-
-  it("keeps the reading for this page when localStorage refuses the write", async () => {
-    server({});
-    const body = timedBody(1000, 1_000_000, 10);
-    fetchWithSession.mockResolvedValue({ res: body.res });
-    const clock = vi.spyOn(performance, "now").mockImplementation(body.clock);
-    const set = vi.spyOn(storage, "set").mockImplementation(() => undefined);
-    try {
-      await testConnectionSpeed();
-      expect(readMeasuredBandwidthKbps()).toBe(800_000);
-    } finally {
-      set.mockRestore();
-      clock.mockRestore();
-    }
-  });
-
-  // The server kept the result, so it is the viewer's even if reading it back
-  // fails. The result replaced the server's playback sample, so the next start
-  // must not send the higher sample kept before the test.
-  it("reports a saved result whose read-back fails, and drops the kept sample", async () => {
-    server({ reading: { sample: { kbps: 900_000, ageMs: 0 } } });
-    scheduleBandwidthProbe();
-    await vi.waitFor(() => expect(readMeasuredBandwidthKbps()).toBe(900_000));
-    const answer = serverAnswer();
-    vi.mocked(v2).mockImplementation((async (operation: string, init?: unknown) => {
-      if (operation === "GET /api/v2/playback/connection") throw new Error("offline");
-      return answer(operation, init);
-    }) as never);
-    const body = timedBody(1000, 1_000_000, 10);
-    fetchWithSession.mockResolvedValue({ res: body.res });
-    const clock = vi.spyOn(performance, "now").mockImplementation(body.clock);
-    try {
-      expect(await testConnectionSpeed()).toMatchObject({ kbps: 800_000 });
-    } finally {
-      clock.mockRestore();
-    }
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
-    stopBandwidthProbes();
-  });
-
-  it("rejects a test that ran and measured nothing", async () => {
-    server({});
-    fetchWithSession.mockResolvedValue({ res: { ok: false, status: 503, body: null } });
-    await expect(testConnectionSpeed()).rejects.toThrow("could not be measured");
-  });
-
-  // WEB-SCHEDULE-9: a second tap joins the test in progress.
-  it("joins a running Test speed", async () => {
-    server({});
-    hangingProbe();
-    const first = testConnectionSpeed();
-    const second = testConnectionSpeed();
-    expect(second).toBe(first);
-    await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalledTimes(1));
-    cancelBandwidthProbe();
-    await expect(first).resolves.toBe("playing");
-  });
-
-  // WEB-SCHEDULE-10: only playback is the viewer's to stop.
-  it("says why it stopped: playback, a metered link, or nothing measured", async () => {
-    server({});
-    hangingProbe();
-    const connection = Object.assign(new EventTarget(), { type: "wifi", saveData: false });
-    vi.stubGlobal("navigator", { ...navigator, connection });
-    scheduleBandwidthProbe();
-
-    const hidden = testConnectionSpeed();
-    await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalled());
-    setVisibility("hidden");
-    await expect(hidden).rejects.toThrow("could not be measured");
-    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
-
-    const metered = testConnectionSpeed();
-    await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalledTimes(2));
-    connection.saveData = true;
-    connection.dispatchEvent(new Event("change"));
-    await expect(metered).resolves.toBe("metered");
-    expect(await testConnectionSpeed()).toBe("metered");
-    stopBandwidthProbes();
-  });
-
-  // D27: a result the server did not keep is not this device's to keep.
-  it("rejects with ProbeNotSaved when the server refuses the result", async () => {
-    server({});
-    const body = timedBody(1000, 1_000_000, 10);
-    fetchWithSession.mockResolvedValue({ res: body.res });
-    const clock = vi.spyOn(performance, "now").mockImplementation(body.clock);
-    const read = serverAnswer();
-    vi.mocked(v2).mockImplementation((async (operation: string, init?: unknown) => {
-      if (operation === "POST /api/v2/playback/bandwidth-probe/results")
-        throw new Error("validation failed");
-      return read(operation as never, init as never);
-    }) as never);
-    try {
-      await expect(testConnectionSpeed()).rejects.toBeInstanceOf(ProbeNotSaved);
-    } finally {
-      clock.mockRestore();
-    }
-    expect(readMeasuredBandwidthKbps()).toBeUndefined();
-  });
-});
-
-describe("media holds", () => {
-  // H7: a removed element's own events never reach the document.
-  it("releases the hold of a player removed while it played", async () => {
-    server({});
-    const locks = fakeLocks();
-    scheduleBandwidthProbe();
-    const media = pageVideo();
-    media.play();
-    expect(locks.held.map((lock) => lock.name)).toEqual(["silo-media-active"]);
-
-    media.video.remove();
-    mediaElementReleased(media.video);
-    await vi.waitFor(() => expect(locks.held).toEqual([]));
-  });
-
-  // Both exit paths release a start that never loaded media: its player going
-  // away, and a refused start or one the viewer left before it loaded.
-  it.each([
-    [
-      "its player goes away",
-      (_endStart: () => void) => mediaElementReleased(document.createElement("video")),
-    ],
-    ["it ends without loading media", (endStart: () => void) => endStart()],
-  ])("lets Test speed run once %s", async (_reason, releaseStart) => {
-    server({});
-    const locks = fakeLocks();
-    hangingProbe();
-    const endStart = cancelBandwidthProbe();
-    expect(locks.held.map((lock) => lock.name)).toEqual(["silo-media-active"]);
-    expect(await testConnectionSpeed()).toBe("playing");
-
-    releaseStart(endStart);
-    await vi.waitFor(() => expect(locks.held).toEqual([]));
-    const result = testConnectionSpeed();
-    await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalledTimes(1));
-    stopBandwidthProbes();
-    await expect(result).rejects.toThrow("could not be measured");
-  });
-
-  // A start the viewer replaced may fail after its replacement began.
-  it("keeps the hold of the start that replaced one that failed", async () => {
-    server({});
-    fakeLocks();
-    hangingProbe();
-    const endFirst = cancelBandwidthProbe();
-    cancelBandwidthProbe();
-    endFirst();
-    expect(await testConnectionSpeed()).toBe("playing");
-  });
-
-  it("ends every start's hold when the player goes away", async () => {
-    server({});
-    const locks = fakeLocks();
-    hangingProbe();
-    cancelBandwidthProbe();
-    expect(locks.held.map((lock) => lock.name)).toEqual(["silo-media-active"]);
-    playbackStartEnded();
-    await vi.waitFor(() => expect(locks.held).toEqual([]));
-  });
-
-  // A source that loaded and stays paused no longer loads anything.
-  it("lets Test speed run here and in other tabs once a paused source has loaded", async () => {
+describe("bandwidth-probe recovery scheduling", () => {
+  beforeEach(() => {
     vi.useFakeTimers();
-    try {
-      server({});
-      const locks = fakeLocks();
-      hangingProbe();
-      scheduleBandwidthProbe();
-      await vi.advanceTimersByTimeAsync(0);
-      pageVideo();
-      const sourceLoaded = sourceLoadStarted();
-      expect(await testConnectionSpeed()).toBe("playing");
-
-      sourceLoaded();
-      await vi.waitFor(() => expect(locks.held).toEqual([]));
-      // An automatic test still waits out the quiet period.
-      await vi.advanceTimersByTimeAsync(TEST_DELAY_MS);
-      expect(fetchWithSession).not.toHaveBeenCalled();
-      const result = testConnectionSpeed();
-      await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalledTimes(1));
-      stopBandwidthProbes();
-      await expect(result).rejects.toThrow("could not be measured");
-    } finally {
-      vi.useRealTimers();
-    }
+    vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
+    v2Mock.mockReset();
+    measureBandwidthMock.mockReset();
+    queryClient.clear();
+    setVisibilityState("visible");
+    setConnectionType(undefined);
   });
 
-  it("keeps the hold of a start that followed a source that loaded paused", async () => {
-    server({});
-    const locks = fakeLocks();
-    hangingProbe();
-    const sourceLoaded = sourceLoadStarted();
-    cancelBandwidthProbe();
-    sourceLoaded();
-    // A released lock is gone by the next task.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(locks.held.map((lock) => lock.name)).toEqual(["silo-media-active"]);
-    expect(await testConnectionSpeed()).toBe("playing");
+  afterEach(() => {
+    resetBandwidthProbesForTests();
+    setVisibilityState("visible");
+    setConnectionType(undefined);
+    vi.useRealTimers();
   });
 
-  it("holds only automatic tests in the quiet period after a start that played", async () => {
-    vi.useFakeTimers();
-    try {
-      server({});
-      fakeLocks();
-      hangingProbe();
-      scheduleBandwidthProbe();
-      await vi.advanceTimersByTimeAsync(0);
-      cancelBandwidthProbe();
-      const media = pageVideo();
-      media.play();
-      media.pause();
+  function stubCapabilities() {
+    return {
+      features: ["connection_speed_v1", "connection_recovery_v1"],
+      bandwidth_probe_url: "/api/v2/playback/bandwidth-probe",
+      bandwidth_probe_target_kbps: 50_000,
+      bandwidth_probe_automatic: true,
+      bandwidth_probe_max_age_seconds: 604_800,
+    };
+  }
 
-      // An automatic test still waits out the quiet period.
-      await vi.advanceTimersByTimeAsync(TEST_DELAY_MS);
-      expect(fetchWithSession).not.toHaveBeenCalled();
-      // Test speed does not: nothing plays or loads.
-      const result = testConnectionSpeed();
-      await vi.waitFor(() => expect(fetchWithSession).toHaveBeenCalledTimes(1));
-      stopBandwidthProbes();
-      await expect(result).rejects.toThrow("could not be measured");
-    } finally {
-      vi.useRealTimers();
-    }
+  // A first-strike learned limit: the only state the server sends retest_after with.
+  function firstStrikeLimit(observedAt: string, expiresAt: string) {
+    return { kbps: 8_000, observed_at: observedAt, expires_at: expiresAt };
+  }
+
+  it("defers automatic re-probing until retest_after and wakes up once the deadline arrives", async () => {
+    let connectionCalls = 0;
+    v2Mock.mockImplementation(async (endpoint: string) => {
+      if (endpoint === "GET /api/v2/playback/capabilities") return stubCapabilities();
+      if (endpoint === "GET /api/v2/playback/connection") {
+        connectionCalls += 1;
+        return {
+          connection: "remote",
+          probe: {
+            kbps: 10_000,
+            lower_bound: false,
+            measured_at: "2026-12-10T11:45:00Z",
+            transport: "wifi",
+          },
+          learned_limit: firstStrikeLimit("2026-12-10T12:05:00Z", "2026-12-10T12:25:00Z"),
+          // 15 minutes in the future from 12:00:00Z.
+          retest_after: "2026-12-10T12:15:00Z",
+        };
+      }
+      if (endpoint === "POST /api/v2/playback/bandwidth-probe/results") return undefined;
+      throw new Error(`unexpected ${endpoint}`);
+    });
+    measureBandwidthMock.mockResolvedValue({
+      kbps: 80_000,
+      lower_bound: true,
+      bytes: 10_000_000,
+      duration_ms: 1_000,
+    });
+
+    scheduleBandwidthProbe(1_000);
+    // Initial look runs immediately, sees retest_after 15m ahead, and must NOT probe early.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(connectionCalls).toBe(1);
+    expect(measureBandwidthMock).not.toHaveBeenCalled();
+
+    // Advance past the 15-minute deadline; wakeup fires, re-reads connection, sees retest_after <= now, and probes.
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000 + 2_000);
+    expect(measureBandwidthMock).toHaveBeenCalledTimes(1);
+    expect(connectionCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("scopes playback recovery invalidation to the source network and connection epoch", async () => {
+    // Store own-measured settled probes on two different networks (server without connection_speed_v1).
+    const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
+    setConnectionType("ethernet");
+    keepOwnResult(10_000, maxAgeMs);
+    setConnectionType("wifi");
+    keepOwnResult(10_000, maxAgeMs);
+
+    // Advance 10 minutes so both probes predate a 3-minute clean window.
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+    // Recovery measured on wifi replaces wifi's settled probe, preserving ethernet's probe.
+    replaceOutgrownSettledProbe(40_000, 180_000, "wifi", undefined);
+    expect(readMeasuredBandwidthKbps()).toBe(40_000);
+
+    setConnectionType("ethernet");
+    expect(readMeasuredBandwidthKbps()).toBe(10_000);
+
+    // A stale recovery measured on wifi must not touch ethernet's probe after switching networks.
+    replaceOutgrownSettledProbe(80_000, 180_000, "wifi", undefined);
+    expect(readMeasuredBandwidthKbps()).toBe(10_000);
+
+    // A ConnectionSource captured before a network change (online event) cannot invalidate the new connection.
+    v2Mock.mockImplementation(async (endpoint: string) => {
+      if (endpoint === "GET /api/v2/playback/capabilities") return stubCapabilities();
+      if (endpoint === "GET /api/v2/playback/connection") {
+        return {
+          connection: "remote",
+          probe: {
+            kbps: 10_000,
+            lower_bound: false,
+            measured_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            transport: "ethernet",
+          },
+          learned_limit: null,
+          retest_after: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
+        };
+      }
+      throw new Error(`unexpected ${endpoint}`);
+    });
+    scheduleBandwidthProbe(1_000);
+    await vi.advanceTimersByTimeAsync(500);
+    const staleSource = currentConnectionSource();
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(readMeasuredBandwidthKbps()).toBe(10_000);
+
+    notePlaybackRecovery(40_000, 180_000, staleSource);
+    expect(readMeasuredBandwidthKbps()).toBe(10_000);
   });
 });

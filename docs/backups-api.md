@@ -317,7 +317,10 @@ settings page whose every differing setting would widen access),
 outside services, in a backup this server cannot verify), and
 `managed_by_environment` (a settings page whose every differing setting is
 kept because this server's environment sets it or the connection it belongs
-to).
+to). A settings page kept back for more than one of `needs_another_key`,
+`kept_stricter`, `unverified_backup`, and `managed_by_environment` carries the
+first that applies, in that order; its `settings` say which applies to each
+setting, and `message` names them all.
 
 `requires` lists items (`libraries:<id>`, `collections:<item id>`) that must
 be restored with this one: a collection or template collection whose library
@@ -443,8 +446,16 @@ kept with the job when it completes, fails, is canceled, or is interrupted:
   added.
 - `library_map`: each backup library and the library it is on this server.
 - `items`: `{section, id, kind, label, outcome, reason, message, error,
-  restart_required, restart_keys, notes, missing_blobs, account}` for each
-  item that ran. `account` (users items) has `local_id`, `created`,
+  restart_required, restart_keys, notes, missing_blobs, account, settings}` for
+  each item that ran. `settings` (settings pages) lists `{key, status}` for each
+  setting restored, cleared or left out, by key: `restored`, `cleared`, or the
+  preview status it was left out with (`needs_another_key`, `kept_stricter`,
+  `unverified_backup`, `managed_by_environment`). A setting known to be unchanged
+  is not listed. A client can word the outcome from it in its own language;
+  `message` and `notes` summarize it in English. It is absent when there are
+  none, when the item failed or was left out because it changed
+  during the restore, and in reports from before the field existed.
+  `account` (users items) has `local_id`, `created`,
   `unmatched` (titles of items not in this catalog, left out), `hidden`
   (titles a restored profile's libraries, content rating, or advisory limits
   hide here, left out), and
@@ -587,6 +598,20 @@ attachment (`silo-profile.json`): watch history and progress, ratings,
 favorites and watchlist, personal collections, dismissals, preferences, and
 notification preferences, leaving out titles the profile may not see now.
 It holds no account fields, password or PIN hashes, or access fields.
+
+`GET /api/v2/profile/export` checks catalog access for the acting account and
+profile before adding item metadata. For a removed movie or episode, a profile
+with progress but no visible play keeps its own progress and content ID and
+omits catalog details. A profile with a visible play in History keeps those
+details when other limits allow, and episodes follow their series. Libraries a
+profile hides itself still participate in personal record transfer. Catalog
+access still controls exported metadata even if the profile hid its last
+allowed library.
+
+Interactive `POST /api/v2/profile/import` matches only current library items
+for catalog IDs and provider IDs. Episodes follow their series, library and
+maturity limits still apply, and removed titles appear in `unmatched` alongside
+missing titles. Admin backup restores still match retained titles.
 
 `POST /profile/import` takes that document (at most 64 MiB) and merges it
 into the acting profile in one transaction: newer progress wins, plays,

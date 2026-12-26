@@ -23,9 +23,17 @@ type MediaFolder struct {
 	AutoTranslateMetadata    bool   // AI-translate descriptions when providers lack this language
 	ChapterThumbnailsEnabled bool
 	IntroDetectionEnabled    bool
-	// TrickplayEnabled generates seek-bar previews for the library's video
+	// DialogueProcessingEnabled opts the library into Watch Companion: its
+	// subtitle dialogue may be sent to the server's AI provider to write
+	// recaps and answer viewers' questions. Off by default.
+	DialogueProcessingEnabled bool
+	// TrickplayEnabled turns on seek-bar previews for the library's video
 	// files (internal/trickplay). Off by default.
 	TrickplayEnabled bool
+	// TrickplayGenerate makes previews with FFmpeg for files without a usable
+	// sidecar (a .trickplay folder or .bif file) beside them. On by default;
+	// off imports sidecars only.
+	TrickplayGenerate bool
 	// BoxSetsEnabled browses the movies TMDB lists in one collection as a
 	// single box set card once at least BoxSetMinMovies of them are in the
 	// library. BoxSetsInSearch also lists matching box sets in search.
@@ -991,13 +999,6 @@ type MediaItemGroup struct {
 // MediaItemLibrary represents a row in the media_item_libraries junction table.
 type MediaItemLibrary struct {
 	ContentID     string
-	MediaFolderID int
-	FirstSeenAt   time.Time
-}
-
-// EpisodeLibrary represents a row in the episode_libraries junction table.
-type EpisodeLibrary struct {
-	EpisodeID     string
 	MediaFolderID int
 	FirstSeenAt   time.Time
 }

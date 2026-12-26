@@ -20,9 +20,6 @@ type fakeAdminCatalogItems struct {
 func (f *fakeAdminCatalogItems) ListAdminCatalogItems(_ context.Context, filter catalogpkg.AdminCatalogItemFilter, after string, _ int) (catalogpkg.AdminCatalogItemPage, error) {
 	f.calls++
 	f.filter, f.after = filter, after
-	if after != "" {
-		return catalogpkg.AdminCatalogItemPage{Items: []catalogpkg.AdminCatalogItem{}}, nil
-	}
 	season, episode := 1, 2
 	return catalogpkg.AdminCatalogItemPage{HasMore: true, Items: []catalogpkg.AdminCatalogItem{
 		{ContentID: "episode-tvdb-81189-1-2", Type: "episode", Title: "Cat's in the Bag", Year: 2008, TvdbID: "349232",

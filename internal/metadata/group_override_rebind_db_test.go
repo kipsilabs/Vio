@@ -178,7 +178,7 @@ func TestSeriesQueueGroupOverrideKeepsTheMatchedShowPostgres(t *testing.T) {
 	pool := chainBuiltinTestPool(t)
 	ctx := t.Context()
 	nonce := time.Now().UnixNano() % 100_000_000
-	tvdbID := strconv.FormatInt(700_000_000+nonce, 10)
+	tvdbID := fmt.Sprintf("%d", 700_000_000+nonce)
 	libraryRoot := fmt.Sprintf("/group-override-first-link-%d/tv", nonce)
 	root, show := libraryRoot+"/Example Show Extras", "series-tvdb-"+tvdbID
 

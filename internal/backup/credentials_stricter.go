@@ -53,6 +53,10 @@ const whyAccountsRollBack = "accounts roll back whole, as the restore reports be
 // columnEnabled is the switch column most flagged tables name.
 const columnEnabled = "enabled"
 
+// columnDialogueProcessing is the library switch that lets the library's
+// subtitle text go to the server's text provider.
+const columnDialogueProcessing = "dialogue_processing_enabled"
+
 // Tables more than one flag names.
 const (
 	tableLibraries           = "media_folders"
@@ -115,6 +119,10 @@ var stricterFlags = func() []stricterFlag {
 		{table: tableLibraries, column: columnEnabled, stricter: false, key: noKey, scope: everyRow,
 			describe: `format('library %s kept disabled', t.name)`, absentOff: true,
 			describeAbsent: `format('library %s restored disabled: removed after the backup', t.name)`},
+		// A library sends its subtitle text to the text provider when this is
+		// on: one an admin turned off since stays off.
+		{table: tableLibraries, column: columnDialogueProcessing, stricter: false, key: noKey, scope: everyRow,
+			describe: `format('library %s kept without dialogue processing', t.name)`},
 		// Autoscan accepts webhooks with a carried token: off, globally or
 		// for one source, stays off.
 		{table: "autoscan_settings", column: columnEnabled, stricter: false, key: noKey, scope: everyRow,
@@ -150,6 +158,10 @@ var stricterFlags = func() []stricterFlag {
 		{table: tableUserProfiles, column: "requests_blocked", stricter: true, key: profileKey, scope: everyRow,
 			describe:   `format('profile %s kept its block from requests', t.name)`,
 			addMissing: "boolean NOT NULL DEFAULT false"},
+		// A host who revoked guest seeking keeps control after a restore.
+		{table: "watch_party_host_options", column: "guests_can_seek", stricter: false,
+			id: `t.user_id::text || ':' || t.profile_id`, key: noKey, scope: everyRow,
+			describe: `format('guest seeking for profile %s kept off', t.profile_id)`},
 		// A collection its owner stopped sharing stays private, and one
 		// deleted since comes back unshared.
 		{table: tablePersonalCollections, column: "is_shared", stricter: false, key: noKey, scope: everyRow,
@@ -212,6 +224,7 @@ var restoredFlagColumns = map[string]string{
 	"admin_playback_history.measured":                         whyHistory,
 	"admin_playback_history.route_facts_recorded":             whyHistory,
 	"autoscan_settings.id":                                    whyKey,
+	"custom_overlays.default_enabled":                         whyShown,
 	"download_artifacts.progress_unavailable":                 whyFacts,
 	"download_artifacts.tone_map_dv_bl_compat_id_present":     whyFacts,
 	"download_artifacts.tone_map_dv_bl_present":               whyFacts,
@@ -230,6 +243,7 @@ var restoredFlagColumns = map[string]string{
 	"episodes.unlisted":                                       whyFacts,
 	"item_videos.is_official":                                 whyFacts,
 	"library_collections.featured":                            whyShown,
+	"library_collections.hide_watched":                        whyShown,
 	"library_collections.poster_auto_generated":               whyShown,
 	"library_collections.poster_from_template":                whyShown,
 	"library_provider_chains.enabled":                         "orders metadata providers; each provider's plugin switch and credentials gate it",
@@ -248,6 +262,7 @@ var restoredFlagColumns = map[string]string{
 	"media_folders.intro_detection_enabled":                   whyProcessing,
 	"media_folders.realtime_monitoring":                       whyProcessing,
 	"media_folders.trickplay_enabled":                         whyProcessing,
+	"media_folders.trickplay_generate":                        whyProcessing,
 	"media_group_locations.is_primary":                        whyFacts,
 	"media_items.episode_metadata_incomplete":                 whyFacts,
 	"media_request_targets.is_anime":                          whyFacts,
@@ -257,7 +272,12 @@ var restoredFlagColumns = map[string]string{
 	"page_sections.enabled":                                   whyShown,
 	"page_sections.featured":                                  whyShown,
 	"page_sections.web_only":                                  whyShown,
+	"playback_start_refusals.settings_dependent":              whyHistory,
+	"playback_plan_outcomes.failed":                           whyHistory,
+	"playback_plan_outcomes.first_frame":                      whyHistory,
+	"playback_plan_outcomes.route_conflict":                   whyHistory,
 	"profile_series_interest.next_up_candidate":               whyDerived,
+	"profile_set_edits.replaced_owner":                        "a record that the person ended an owner's override; it grants nothing",
 	"request_routes.is_fallback":                              whyRouting,
 	"request_routes.skip_uhd":                                 whyRouting,
 	"request_routing.id":                                      whyKey,
@@ -271,8 +291,18 @@ var restoredFlagColumns = map[string]string{
 	"media_issues.tracker_create_attempted":                   "whether a tracker may hold a copy, which keeps the issue from being dropped",
 	"series_root_match_queue.lease_forced_rerun":              whyQueue,
 	"series_root_match_queue.rerun_requested":                 whyQueue,
-	"user_device_profiles.dolby_vision":                       whyFacts,
-	"user_device_profiles.hdr":                                whyFacts,
+	"tv_channels.enabled":                                     "a scheduled channel plays library files, and library, rating and title policy decide each play",
+	"tv_channels.present":                                     "whether the source still lists the channel",
+	"tv_collections.default_visible":                          "whether a collection is listed for a profile by default; it grants nothing: a child profile needs a grant (profileLimits.looserThan compares those) and library policy decides each scheduled slot",
+	"tv_sources.changes_heavily":                              "a source's refresh setting: whether a refresh that shrinks it is applied, not held; it reaches nothing and grants nothing",
+	"tv_sources.infer_program_kinds":                          "whether guides name a kind the guide data does not state; it colors a guide, reaches nothing and grants nothing",
+	"tv_sources.enabled":                                      "the built-in scheduled source connects nowhere; a live source connects only to the address the live server holds for it, and one the live server lacks is restored turned off (secretTables)",
+	"tv_epg_sources.enabled":                                  "a guide source fetches only from the address the live server holds for it, and one the live server lacks is restored turned off (secretTables)",
+	"tv_channels.name_overridden":                             "whether an administrator named the channel; it decides what a source refresh writes, not who may watch",
+	"tv_channels.number_overridden":                           "whether an administrator numbered the channel; it decides what a source refresh writes, not who may watch",
+	"tv_home_rows.enabled":                                    "whether a profile shows its own On Now row; it grants nothing, the channels in it are filtered by the profile's live TV access on every read",
+	"tv_home_row_choices.hidden":                              "whether a profile hides an administrator's On Now row; it grants nothing",
+	"tv_home_row_choices.placed":                              "whether a profile moved an administrator's On Now row; it grants nothing",
 	"user_downloads.transcoded":                               whyFacts,
 	"user_library_playback_preferences.show_forced_subtitles": whyPlayback,
 	"user_login_identifiers.legacy_duplicate":                 whyMigration,
@@ -290,6 +320,9 @@ var restoredFlagColumns = map[string]string{
 	"user_watch_progress.completed":                           whyHistory,
 	"user_watch_progress.hide_from_continue":                  "a Home preference",
 	"user_watch_progress.last_hdr":                            whyHistory,
+	"watch_party_host_options.auto_advance":                   whyPlayback,
+	"watch_together_history.completed":                        whyHistory,
+	"watch_together_history.hidden":                           "a Watch Party picker preference",
 	"users.access_group_assignment_pending":                   "a retry marker for the provider access-group sweep, which acts only while a mapping is on, and every mapping is restored turned off (pauseGroupMappings)",
 	"users.is_owner":                                          "exactly one owner; the credential carry refuses keys of an account with more authority",
 }
@@ -370,6 +403,25 @@ func keepStricterFlags(ctx context.Context, tx pgx.Tx, live []liveFlags, result 
 			result.pluginProvisionRestricted = true
 		}
 	}
+	return nil
+}
+
+// turnOffDialogueProcessing turns the switch off on every restored library and
+// records which were on. It runs when no live server's flags are kept
+// (stricterFlags): a foreign full restore or a separate restore keeps the
+// destination's own AI settings, so a library's consent to the backed-up
+// server's text provider does not move with it.
+func turnOffDialogueProcessing(ctx context.Context, tx pgx.Tx, result *CarriedCredentials) error {
+	// A backup taken before the column existed has nothing to turn off.
+	has, err := columnExists(ctx, tx, tableLibraries, columnDialogueProcessing)
+	if err != nil || !has {
+		return err
+	}
+	names, err := collectKept(ctx, tx, fmt.Sprintf(`UPDATE %[1]s SET %[2]s = false WHERE %[2]s RETURNING name`, tableLibraries, columnDialogueProcessing))
+	if err != nil {
+		return fmt.Errorf("%s.%s: %w", tableLibraries, columnDialogueProcessing, err)
+	}
+	result.DialogueOff = append(result.DialogueOff, names...)
 	return nil
 }
 

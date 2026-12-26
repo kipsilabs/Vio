@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
 import { buildPlaybackInfoSections, type RuntimePlaybackStats } from "../playback-info";
+import type { BrowserEngineOutput } from "../engine";
 import type { PlanV3 } from "../protocol-v3";
 import type { PlayerFileVersion } from "../types";
-import { useT } from "@/i18n";
+import { useAppLanguage } from "@/i18n";
+import { PlaybackInfoPanel } from "./PlaybackInfoPanel";
 
 interface PlaybackInfoOverlayProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -15,6 +16,7 @@ interface PlaybackInfoOverlayProps {
   requestedVersion?: PlayerFileVersion;
   /** True while the browser decode engine plays the stream. */
   browserEngine?: boolean;
+  browserOutput?: BrowserEngineOutput;
   onClose: () => void;
 }
 
@@ -26,9 +28,10 @@ export function PlaybackInfoOverlay({
   currentSourceVersion,
   requestedVersion,
   browserEngine = false,
+  browserOutput,
   onClose,
 }: PlaybackInfoOverlayProps) {
-  const t = useT();
+  useAppLanguage();
   const [runtimeStats, setRuntimeStats] = useState<RuntimePlaybackStats>({});
 
   // Poll runtime stats every second.
@@ -58,7 +61,7 @@ export function PlaybackInfoOverlay({
   }, [videoRef, containerRef]);
 
   // Rebuilt on every render: the stats change every second anyway, and the
-  // rows follow a language change through `t()`.
+  // rows follow a language change.
   const sections = buildPlaybackInfoSections({
     streamUrl,
     plan,
@@ -66,37 +69,14 @@ export function PlaybackInfoOverlay({
     requestedVersion,
     runtimeStats,
     browserEngine,
+    browserOutput,
   });
 
   return (
-    <div className="absolute start-4 top-12 z-50 max-h-[calc(100%-6rem)] w-80 overflow-y-auto rounded-lg bg-black/85 text-sm text-white shadow-lg backdrop-blur-sm">
-      <div className="flex items-center justify-between px-4 pt-3 pb-2">
-        <span className="font-medium text-white/90">{t("web.player.info.title")}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
-          aria-label={t("web.player.info.close")}
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      <div className="px-4 pb-3">
-        {sections.map((section) => (
-          <div key={section.title} className="mt-3 first:mt-0">
-            <div className="mb-1 text-xs font-semibold tracking-wider text-white/50 uppercase">
-              {section.title}
-            </div>
-            {section.rows.map((row) => (
-              <div key={row.label} className="flex justify-between gap-4 py-0.5">
-                <span className="shrink-0 text-white/60">{row.label}</span>
-                <span className="truncate text-end text-white/90">{row.value}</span>
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
+    <PlaybackInfoPanel
+      sections={sections}
+      onClose={onClose}
+      className="max-h-[max(10rem,calc(100%-14rem))] w-[min(20rem,calc(100vw-2rem))]"
+    />
   );
 }

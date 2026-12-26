@@ -385,6 +385,10 @@ func (s *TranscodeSession) subtitleSegmentSource(segNum int) (file string, ready
 	sampledLive := s.liveSubtitleFileLocked()
 	s.mu.Unlock()
 	liveHead, liveOK := s.liveProducedHead()
+	prefetch := false
+	if !liveOK || segNum > liveHead+maxSequentialMissingSegments+1 {
+		prefetch, _ = s.videoPrefetchWaits(segNum)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.liveSubtitleFileLocked() != sampledLive {
@@ -885,13 +889,23 @@ func (s *TranscodeSession) HasSubtitleRendition() bool {
 // buildSubtitleRenditionPlaylist answers master.m3u8 for a session with a
 // subtitle rendition: the multivariant playlist, or the variant or subtitle
 // media playlist it points at.
-func (s *TranscodeSession) buildSubtitleRenditionPlaylist(segPrefix, rawQuery string) []byte {
+func (s *TranscodeSession) buildSubtitleRenditionPlaylist(ctx context.Context, segPrefix, rawQuery string) ([]byte, error) {
 	rendition, query := splitSubtitleRenditionQuery(rawQuery)
-	switch rendition {
-	case subtitleRenditionVideo:
-		video, err := s.buildVideoPlaylist(segPrefix, query)
-		if err != nil {
-			return nil
+	track, query := splitQueryParam(query, SubtitleRenditionTrackQueryParam)
+	opts := s.Opts()
+	switch {
+	case rendition == subtitleRenditionVideo:
+		return s.buildVideoPlaylist(ctx, segPrefix, query)
+	case rendition == "":
+		return subtitleRenditionMultivariantPlaylist(opts, query), nil
+	case rendition != subtitleRenditionSubtitles:
+		return nil, ErrSubtitleRenditionNotFound
+	case !subtitleRenditionsOnDemand(opts) && track == "":
+		return s.buildSubtitlePlaylist(ctx, segPrefix, query, subtitleSegmentPrefix)
+	}
+	if number, ok := parseSubtitleRenditionTrack(track); ok && subtitleRenditionsOnDemand(opts) {
+		if _, listed := renditionTrack(opts, number); listed {
+			return s.buildSubtitlePlaylist(ctx, segPrefix, query, subtitleTrackSegmentPrefix(number))
 		}
 		return video
 	case subtitleRenditionSubtitles:
@@ -926,13 +940,27 @@ func (s *TranscodeSession) buildSubtitleRenditionPlaylist(segPrefix, rawQuery st
 	}
 }
 
-// subtitlePlaylistFromVideo turns a copy remux's video media playlist into its
-// subtitle playlist: every segment URI names the subtitle segment of the same
-// number (seg_00012.m4s?q becomes sub_00012.vtt?q for namePrefix sub_) and the
-// initialization map goes. Every other line stays, so the two playlists list
-// the same segments with the same durations, media sequence, playlist type,
-// start, and end tag, whether the video playlist is the complete keyframe plan
-// or FFmpeg's growing EVENT playlist.
+// buildSubtitlePlaylist is a subtitle media playlist whose segments are named
+// namePrefix and their number: the synthetic grid for an encode, the video
+// playlist's segments for a copy remux.
+func (s *TranscodeSession) buildSubtitlePlaylist(ctx context.Context, segPrefix, query, namePrefix string) ([]byte, error) {
+	if !strings.EqualFold(s.Opts().TargetCodecVideo, "copy") {
+		return s.generateSyntheticPlaylist(segPrefix, query, namePrefix, subtitleSegmentExt, false)
+	}
+	video, err := s.buildVideoPlaylist(ctx, segPrefix, query)
+	if err != nil {
+		return nil, err
+	}
+	return subtitlePlaylistFromVideo(video, namePrefix), nil
+}
+
+// subtitlePlaylistFromVideo turns a copy remux's video media playlist into
+// its subtitle playlist: every segment URI names the subtitle segment of the
+// same number (seg_00012.m4s?q becomes sub_00012.vtt?q for namePrefix sub_)
+// and the initialization map goes. Every other line stays, so the two
+// playlists list the same segments with the same durations, media sequence,
+// playlist type, start, and end tag, whether the video playlist is the
+// complete keyframe plan or FFmpeg's growing EVENT playlist.
 func subtitlePlaylistFromVideo(video []byte, namePrefix string) []byte {
 	lines := bytes.Split(video, []byte("\n"))
 	out := make([][]byte, 0, len(lines))
@@ -1098,27 +1126,16 @@ func (s *TranscodeSession) hasSubtitleTrack(value string) bool {
 	return false
 }
 
-func subtitleTrackQueryRemoved(rawQuery string) string {
-	parts := strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' })
-	kept := parts[:0]
-	for _, part := range parts {
-		if key, _, _ := strings.Cut(part, "="); key != SubtitleRenditionTrackQueryParam {
-			kept = append(kept, part)
-		}
-	}
-	return strings.Join(kept, "&")
+// WithoutQueryParam removes parameter key from a raw query, keeping every
+// other parameter byte-for-byte.
+func WithoutQueryParam(rawQuery, key string) string {
+	_, rest := splitQueryParam(rawQuery, key)
+	return rest
 }
 
-func subtitleTrackQuery(rawQuery string) string {
-	for part := range strings.SplitSeq(rawQuery, "&") {
-		if key, value, _ := strings.Cut(part, "="); key == SubtitleRenditionTrackQueryParam && value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func splitSubtitleRenditionQuery(rawQuery string) (rendition, rest string) {
+// splitQueryParam removes parameter key from a raw query, keeping every other
+// parameter byte-for-byte, and returns its value.
+func splitQueryParam(rawQuery, key string) (value, rest string) {
 	if rawQuery == "" {
 		return "", ""
 	}

@@ -1,106 +1,364 @@
 # Silo Server
 
-The Go server starts in `cmd/silo`. Domain packages live in `internal/`, the React app in
-`web/src/`. Fix behavior in the owning package, reuse existing logic, and report unrelated
-problems separately. For plugins, distinguish the host runtime here from the SDK, catalog and
-individual plugin repositories. Library kinds are core. Plugins implement provider
-interfaces such as metadata, subtitles and watch tracking.
+Go backend for Silo: API contracts, auth/session, catalog/scanner/playback services, database
+migrations, Jellyfin compatibility, and the host-side plugin runtime. `cmd/silo` is the
+entrypoint, backend code is under `internal/` by domain, the React frontend is `web/src/`.
+
+Silo is pre-1.0, with the current focus on QA, correctness, and UX polish.
+Architectural changes are welcome when they serve the requested outcome and improve
+long-term maintainability; keep unrelated redesign out of a bounded fix.
 
 ## What Silo is
 
-Silo serves read-only media libraries from a single node or a cluster. Design for large
-libraries, retries, partial streams and node loss. Movies and Series are the 1.0 focus. Keep
-audiobooks, ebooks and Audiobookshelf compatibility available as beta. Preserve their current
-scope through 1.0. See
+A modern, open-source media server built from the ground up on current infrastructure —
+Postgres, S3, Redis — rather than SQLite and local disk. The foundational bet is horizontal
+scale: Silo deploys as a cluster (Kubernetes, remote transcode nodes) and stays fast on large
+libraries, whether it's one node serving a household or a deployment streaming to thousands of
+users. Weigh every design against that full spectrum; treat a node dying mid-stream as a normal
+event, not an edge case.
+
+It is an open platform, not a walled garden: third-party clients are encouraged, and other
+people's clients will depend on the native API once `/api/v2` locks with 1.0 — see "API contract
+rules" below for the current pre-1.0 posture. Jellyfin-protocol compatibility is a long-term
+commitment as an on-ramp for the existing ecosystem.
+
+The core/plugin line is about implementation multiplicity: library types (movies, TV,
+audiobooks, ebooks, podcasts) are core; plugins are for interfaces where many implementations
+will plausibly exist (metadata, subtitle, and watch providers). Plugins are never a loophole
+for the non-goals below.
+
+For 1.0, supported library scope is Movies and Series. Audiobooks, ebooks,
+and Audiobookshelf compatibility stay available as labeled **beta** features
+in their current state, outside the 1.0 support promise, until a consolidated
+Books effort replaces them (no assigned release date). Do not gate, remove, or
+rework them for 1.0. Existing code and protocol documentation describe beta
+behavior, not release acceptance promises. See
 [scope](docs/architecture/v1-scope.md#library-scope-books-deferred).
+
+Taste: KISS and YAGNI win — the simple design beats the clever one, provided it survives both
+the single-node and the multi-node deployment. Current posture: the 1.0 feature set is
+essentially complete; the present era is QA, UX polish, and verifying everything does what it
+says. Prefer correctness and polish over new feature sprawl.
+
+## How it fits together
+
+Media enters through the scanner (`internal/scanner`, fed by `scanqueue`/`autoscan`), is
+classified by library kind (`librarykind`), ingested (`libraryingest`), and enriched by
+metadata plugins into the catalog: `media_items` keyed by deterministic content IDs
+(`contentid`), with `media_files` for the actual on-disk files. The catalog serves the v1 API
+and the home-screen sections (`sections`); `jellycompat` is a separate Jellyfin-protocol view
+over the same catalog. Playback resolves a play method (`internal/playback`) — direct play,
+direct stream, or transcode on a node from `nodepool` — and stream URLs are authorized by
+short-lived `streamtoken` JWTs. Per-user state (watch progress, settings) is stored
+server-side (`watchstate`, `userdb`, `settingsresolve`).
+
+## Glossary
+
+- **Account vs profile** — an account is a `users` row (login); a profile is a household
+  member on an account. Several profiles share one `user_id`. See the gotcha below.
+- **Library** — a media folder with a kind (movies, TV, audiobooks, ebooks, podcasts).
+- **Item vs file** — a `MediaItem` is a catalog entry (movie/series, `content_id` PK); a
+  `MediaFile` is one real file. One item can own many files (versions, extras, episodes).
+- **Section** — a home-screen row (Continue Watching, Recently Added…), not a library.
+- **Node** — a remote transcode/streaming worker in `nodepool`, not the API server.
+- **Session** — ambiguous; always say which: playback session (`internal/playback`) or login
+  session (`internal/auth`).
+- **jellycompat vs the native API** — jellycompat is the Jellyfin-protocol surface for ecosystem
+  clients; "the API" means Silo's native surface, `/api/v2`. The alpha `/api/v1` contract is
+  retired. See "API contract rules" below.
 
 ## Priorities
 
-Prefer simple changes that preserve correctness, performance and recovery across nodes. A
-catalog item can have multiple files. Distinguish login sessions from playback sessions and
-libraries from Home sections.
+Performance and reliability first. Keep behavior predictable under load and during failures —
+session restarts, reconnects, partial streams. When a tradeoff is forced, choose correctness and
+robustness over short-term convenience.
+
+Put new code in the package that owns the behavior rather than in a catch-all helper. Prefer
+extracting shared logic over duplicating it, and prefer changing existing code over bolting a
+local workaround onto it.
 
 ## Non-goals
 
-Read [non-goals](docs/non-goals.md) before work near these boundaries. Exclude live TV,
-tuners, IPTV, EPG/XMLTV guide feeds, DVR, `.strm` and equivalent remote shortcuts across core,
-plugins and clients. Silo reads media. Leave deletion, moves and renames to other tools.
+Most of this codebase's scope is open; a short list is permanently closed. Read
+[docs/non-goals.md](docs/non-goals.md) before proposing or implementing in those areas.
+
+**Live TV, OTA/DVB tuners, IPTV, EPG/XMLTV, DVR, and `.strm` remote-URL shortcuts will not be
+accepted** — not in core, not as a plugin, not in a client. The first-party clients ship on the
+Apple and Google stores, and a server that plays arbitrary remote stream URLs puts the whole
+client suite at risk. This is settled product direction, not a design problem to solve; do not
+write code for it, and say so plainly if asked.
+
+**Deleting, moving, renaming, or otherwise managing media files will not be accepted** either.
+Silo is a media server, not a media manager: it reads libraries (the shipped Compose file mounts
+them read-only) and leaves file management to other tools.
 
 ## Gotchas
 
-- Use `make migrate-create NAME=...` for Goose SQL in `migrations/sql/`. Preserve all shipped
-  versions. Never run `goose fix`, renumber migrations or create paired up/down files.
-- Encrypted settings bind ciphertext to the key name. Never rename those rows in SQL.
-- Profiles share a login account. A primary household profile does not imply server admin
-  rights.
-- Keep secrets and deployment details in ignored local configuration. Use `.silo-dev.env` and
-  `scripts/silo-dev doctor` for a selected dev deployment. Set `VITE_API_PROXY_TARGET` in
-  `web/.env.local` before running Vite against a remote backend.
-- Put durable engineering decisions in `docs/architecture/` and keep plans in ignored scratch.
-  Use paths relative to the repository. Operator guidance belongs on siloserver.org except the
-  existing `docs/update-to-1.0.md` draft.
+The first two are irreversible — data loss, not inconvenience. Treat them as absolute.
+
+**Migrations.** New DB changes are Goose SQL migrations in `migrations/sql/`, created with
+`make migrate-create NAME=add_thing` so they get timestamped filenames. Never run `goose fix`,
+and never create paired `.up.sql` / `.down.sql` files. Legacy converted migrations deliberately
+keep their original numeric versions so existing `schema_versions` rows bootstrap cleanly — do
+not renumber them.
+
+**Encrypted settings.** Encrypted `server_settings` rows are GCM-bound to their key name.
+Renaming a row in SQL makes its value undecryptable.
+
+**Profiles vs accounts.** Login accounts (`users`) are separate from household profiles; several
+profiles on one account share a `user_id`. A profile's `is_primary` marks the household parent,
+which is *not* the server-wide `admin` role on the account.
+
+**Docs hygiene.** Implementation plans and specs are ephemeral working artifacts, not
+documentation. `docs/superpowers/` is gitignored: write plans there (or in any scratch dir)
+while working, but never commit them — put the plan in the PR description instead. Before a
+branch merges, distill anything durable (invariants, protocols, security rules) into
+`docs/architecture/` and let the plan die. The code is the source of truth; a doc that
+disagrees with the code is wrong. Any committed doc must not contain local absolute
+filesystem paths or transient worktree IDs — use repository-relative paths and wording like
+"Commands assume the repository root is the cwd." `make verify-local-paths` enforces this.
+
+**Docs audience.** Docs in this repo are for people and agents changing the code:
+architecture, invariants, API contracts, development setup. Guides for installing, configuring,
+operating, or troubleshooting Silo belong in the user manual (`siloserver.org`, see Multi-repo).
+Do not add operator or user guides here. The one exception is `docs/update-to-1.0.md`, a draft
+that moves to the manual when 1.0 ships. When a change affects the manual, follow "Update the
+user manual" in CONTRIBUTING.md.
+
+**Dev frontend against a remote backend.** Set `VITE_API_PROXY_TARGET` in `web/.env.local` before
+`make dev-frontend`; the frontend calls relative `/api` URLs that Vite proxies.
+
+**Working from a plan.** When implementing from an attached plan, don't edit the plan file.
+
+## Multi-repo
+
+Sibling repos are usually checked out side-by-side in the same parent directory.
+
+- `silo-android` — Android phone and TV clients.
+- `silo-apple` — iOS, tvOS, and macOS clients.
+- `silo-plugin-sdk` — public plugin SDK, protobuf contracts, generated plugin API, manifest
+  helpers, runtime bootstrap.
+- `silo-plugins` — central plugin catalog / repository manifest.
+- `siloserver.org` — project website and user manual.
+- First-party plugins (`silo-plugin-metadata-tmdb`, `silo-plugin-metadata-tvdb`, …) each have
+  their own repo.
+
+When a task mentions plugins, work out first whether it belongs here, in the SDK, in the
+catalog, or in a specific plugin repo.
+
+A client-visible change (API, auth, playback, session, library, or metadata behavior) is not
+done until each of these has been handled or ruled out:
+
+- The API change fits the current contract posture (see "API contract rules" below); new
+  features still expose a capability endpoint.
+- Follow-up work is done or filed for both `silo-apple` and `silo-android` — prefer
+  coordinated multi-repo changes over leaving a platform behind.
+- jellycompat parity was considered (does the Jellyfin surface need the same behavior?).
+- The relevant `docs/*-api.md` is updated when the contract changes.
+
+## Merging upstream
+
+This fork tracks Silo-Server/silo-server with deliberate divergences inventoried in
+[docs/architecture/fork-divergence.md](docs/architecture/fork-divergence.md) — read it before
+merging upstream, and apply it when an upstream change touches a listed area. Merge with a
+merge commit (never rebase pushed history), then run `scripts/check-fork-invariants.sh` plus
+the verification list in that doc before pushing.
+
+Separately, any change that leaves the user manual on siloserver.org wrong or incomplete (a
+setting, default, label, setup step, or feature behavior it describes) is not done until an
+issue is open on `Silo-Server/siloserver.org`.
+[Update the user manual](CONTRIBUTING.md#update-the-user-manual) covers when to open one and
+what goes in it.
 
 ## Building and verifying
 
-Run focused tests while iterating, e.g. `go test ./internal/<pkg>/...`. Use
-`make lint-changed` for Go. Allow lint runs to queue. Never use `--allow-parallel-runners`. Format
-touched Go files with gofmt or goimports and web files per `web/.prettierrc`. See the Makefile
-for build and dev commands.
+`make build`, `make dev-backend`, `make dev-frontend`, `make lint`, `make test`, `make migrate-status`
+/ `make migrate-up` — read the `Makefile` for the rest. Local services:
+`docker compose -f dev/compose.yml up -d postgres redis`.
 
-New or extended regression tests must fail before the fix and pass after it. Before adding
-tests, read [Decide what to test](CONTRIBUTING.md#decide-what-to-test). Cover unique,
-consequential failures. Wait on observable state. Explain necessary Go skips with `t.Skip` and
-keep `WEBTEST_KNOWN_FAILURES` empty. Before a PR, run [validation](CONTRIBUTING.md#validate-your-change)
-and get independent review for nontrivial changes.
+While iterating, run the focused tests for the packages you touched (`go test ./internal/<pkg>/...`)
+rather than the whole suite; the full gate below is for pre-PR. In tests, wait on observable
+state — job status, health endpoints, channel receipts — not fixed sleeps.
 
-## API contract rules
+`make test-go` runs the whole Go suite. A Go test that cannot pass yet carries a `t.Skip` and the
+reason in its own source, not an entry in a Makefile variable. `make test-web` runs every web
+test file: `WEBTEST_KNOWN_FAILURES` in the Makefile is empty and must stay empty, so never add to
+it to make a new change pass.
 
-Use [the native API contract](docs/architecture/api-contract.md). Target `/api/v2`, which
-locks at 1.0. Design for additive changes, expose capability endpoints for new features and update the
-relevant `docs/*-api.md`. On the main listener, retired v1 routes return 410 except for
-`GET /api/v1/health` and `GET /api/v1/ready`. Never add v1 routes. Check Jellyfin compatibility for
-shared behavior.
+Before opening a pull request, run the full gate listed once in
+[CONTRIBUTING.md](CONTRIBUTING.md#validate-your-change). Note that `make lint` runs
+`golangci-lint` over the whole tree while CI runs it through `scripts/lint-changed.sh` (the script
+behind `make lint-changed`) with `--new-from-patch`, so only the lines a branch touched have to be
+clean. The repo does not pass a full run today; expect local output to include findings that are
+not yours and that CI will not fail on. Do not add to them.
 
-## Cross-client parity
+Lint Go with `make lint-changed`, not `golangci-lint run ... ./...`: it reports the same
+changed-line findings as CI while usually analysing only the packages the branch touched. A cold
+run over `./...` saturates every core for minutes, and parallel agents make that worse.
+`make lint-changed` still analyses the whole tree for a branch that deletes or renames a file in a
+Go package, or touches shared Go inputs such as `go.mod`, `go.sum`, the `Makefile`, a workflow, or
+the lint config. Never pass `--allow-parallel-runners`; concurrent runs queue behind one another
+on purpose.
 
-For behavior users notice, check Apple, Android, Roku and Web. Record gaps
-[in the PR](CONTRIBUTING.md#cross-client-parity). If the manual becomes inaccurate,
-[describe the correction in the PR](CONTRIBUTING.md#update-the-user-manual).
+Format Go files as touched with `gofmt`/`goimports`; the frontend follows `web/.prettierrc`.
 
-## Translations
+## Tests
 
-For interface text and server labels, follow [Adding a string](docs/architecture/i18n.md#adding-a-string)
-and the [web guide](web/src/i18n/README.md). Follow the
-[catalog PR and release process](https://github.com/Silo-Server/silo-translations/blob/main/CONTRIBUTING.md#adding-or-changing-english).
-Preserve stored data and reuse a key only if meaning and English match. Never edit
-generated locales or handwrite translations. Use `--local` during development, then
-sync the released catalog with `--version` and commit generated files and both pins.
-Check web text under `en-XA`.
+A test belongs here only if it would catch a regression that matters and that no other test, type
+check, or lint would catch. Most changes need no new test, and some should delete one. Read
+[Decide what to test](CONTRIBUTING.md#decide-what-to-test) before adding a test. In short:
 
-## 1.0 validation
+- Add or extend a test for security and authority checks, data integrity, public contracts
+  (`/api/v2`, jellycompat, the plugin protocol), failure handling, and logic with real edge cases,
+  and when fixing a bug in one of those.
+- Don't test small changes, UI layout or copy, pass-through wiring, constants and defaults, or
+  the retired `/api/v1` tombstones beyond `internal/api/v1_tombstone_test.go`.
+- Test each behavior once, in the package that owns it. Prefer a new table row to a new test, and a
+  new test to a new file. Delete tests your change makes redundant.
+- Don't write tests that match strings in source, CSS, or docs files, or that only check a fake
+  received the test's own inputs.
+- A new test that needs Postgres goes in `scripts/ci/db-contracts.txt` (or `db-pins.txt` for a
+  query budget) in the same change, or isn't written; CI skips database tests no list or job
+  selects. CI has no Redis, so don't add tests that need one.
 
-When fixing a named validation case, walk its steps. Before PR submission check affected
-passed cases and fill `Validation tasks:`. Report missing coverage. A regression blocks merge.
-Preserve validators’ issue bodies, results, checkboxes and board status.
+## Development environment
+
+Copy `.silo-dev.env.example` to `.silo-dev.env` and fill in how to
+reach your Silo deployment — URL, SSH target, database, an account to debug with. That file is
+gitignored and is the only place hosts, passwords, and tokens belong. `scripts/silo-dev doctor`
+checks it end to end.
 
 ## Writing
 
-Check public content before applying the [repository unslop skill](.agents/skills/unslop/SKILL.md)
-to issue and PR titles and bodies, including updates.
+A pull request body is written in two passes. First decide what goes in, using
+[Write the description](CONTRIBUTING.md#write-the-description): plain summary
+first, no restated diff, no working history. There is no word limit; do not
+count words. Unslop only fixes sentences; it will not shorten a body that says
+too much.
+
+Before creating or updating an issue or pull request, agents must read and apply
+the repository's [unslop skill](.agents/skills/unslop/SKILL.md) to the title and body.
+Use this checked-in copy even when a personal copy is installed. If the harness
+does not discover repository skills, read the file and its referenced patterns
+directly. Apply the public-content rules below before the prose pass; unslop does
+not replace privacy checks or change required disclosures.
+
+Run a final readability pass on other human-facing documents and status updates.
+
+- Lead with the outcome.
+- Use concrete, plain language and active voice.
+- Cut filler, stock framing, repetition, and promotional claims.
+- Preserve meaning, evidence, citations, uncertainty, and established
+  terminology.
+- Never rewrite exact quotations, commands, logs, identifiers, API names, or
+  contractual language.
+- Match the tone to the audience and use only formatting that improves
+  readability.
+
+## API contract rules
+
+`/api/v2` is Silo's native API and locks with Silo 1.0. The alpha `/api/v1` contract is retired:
+on the main API listener every `/api/v1` route answers a `410 Gone` tombstone carrying
+`client_upgrade_required`, except the retained `GET /api/v1/health` and `GET /api/v1/ready`
+probes. Do not add routes under `/api/v1`. The shared wire conventions and the release gates live
+in [docs/architecture/api-contract.md](docs/architecture/api-contract.md); that document is the
+authority and this section is only the summary. Program tracking: issue #135.
+
+What that means for a change today:
+
+- New contract work targets `/api/v2`, and a client-visible change still needs coordination with
+  `silo-apple` and `silo-android`.
+- [docs/architecture/v1-scope.md](docs/architecture/v1-scope.md) stays the historical record of
+  the alpha contract and its removals.
+
+At the 1.0 lock the additive-only rules bind `/api/v2`:
+
+- Never rename or remove an operation, parameter, response field, error code, operation ID, or
+  schema name; never change a field's type or meaning or repurpose a status code.
+- New functionality adds fields, enum values, or operations. Removals go through the
+  Deprecation/Sunset header flow only.
+- New features expose capability endpoints for feature detection rather than relying on version
+  sniffing.
+
+Design new endpoints today so they can live under that regime tomorrow.
+
+## 1.0 validation
+
+Until 1.0 ships, maintainers check each 1.0 feature by hand on the
+[Silo v1.0.0 board](https://github.com/orgs/Silo-Server/projects/5). A `[v1] <Feature>` issue
+holds the acceptance criteria. Each `<Feature> — <Surface>` task (label `Validation`, in the repo
+that owns the surface) lists cases `C1…` and records a result for each case with the build it was
+tested on. A passed case is a person's evidence that the feature works; a later change can
+silently invalidate it.
+
+- Validation issues are the validators' record. Do not edit their bodies, results, or checkboxes,
+  or change their board status. Comment on the task instead, or file a new issue that names the
+  affected case.
+- Before opening a pull request, work out which passed cases the change could reach, and list the
+  affected tasks and cases on a `Validation tasks:` line under `Related issue:`, for example
+  `Validation tasks: unblocks #1144 C3; changes #1200 C1`.
+- Breaking a passed case unintentionally is a regression and blocks merge. A deliberate change to
+  validated behavior must say why and still meet the published criterion; changing the criterion
+  itself needs a maintainer decision.
+- When a change fixes an issue that a task names, walk that case's steps as part of verification.
+- After merge, a maintainer tells the validator which build to re-test and which cases, and moves
+  a Done task back to Ready when its validated behavior changed materially.
 
 ## Pull requests
 
-For bug fixes, proceed without asking to open an issue. Link an existing
-report when relevant. Apply submission rules to the pull request author.
-For a feature, check [eligibility and issue requirements](CONTRIBUTING.md#contributor-eligibility) before
-implementation. Check for competing work in issue comments and linked PRs.
-Open a PR only at the developer’s request or through an authorized workflow. Follow
-[submission](CONTRIBUTING.md#open-the-pull-request) and the
-[template](.github/PULL_REQUEST_TEMPLATE.md), including evidence and AI disclosure.
+Never create a pull request unless the developer explicitly asks for one.
 
-For visible changes, check [evidence requirements](CONTRIBUTING.md#show-visible-changes)
-before editing so you can capture the original state. Treat commits, posts and
-attachments as public. Exclude secrets, personal data, private infrastructure,
-local paths, raw output and private media. Agents keep PR media off GitHub and
-out of git. The only private link allowed is one `Evidence:` line to
-evidence.siloserver.org in a PR or validation handoff.
+Use a Conventional Commit title in plain language
+(`feat(playback): add realtime session hub`). Fill in the PR template following
+[Write the description](CONTRIBUTING.md#write-the-description), and end with the
+required AI disclosure, including the exact model identifier, agent harness, and
+any other AI tooling. Omit session history, full command output, and private
+working reports.
+
+Treat PR bodies, comments, commit messages, and attachments as public. Exclude
+private deployment domains, hostnames, IP addresses, Tailscale names and URLs,
+Report Shelf links, local paths, and private infrastructure identifiers. Use
+neutral placeholders where context is needed. Never publish credentials, tokens,
+personal data, or private media details. Check text and attachments before posting;
+authorization to open a PR does not authorize publishing private evidence.
+
+The one private link allowed is a maintainer's evidence page on
+`evidence.siloserver.org`, which only Silo-Server organization members can open
+after GitHub sign-in. Put it on one line at the end of a PR body's Validation
+section or a validation hand-off comment:
+`Evidence: https://evidence.siloserver.org/r/<repo>/<topic>/`. Link the page;
+never attach or embed its media.
+
+- Keep one concern per pull request. Split changes that solve independent
+  problems or can be reviewed and shipped separately.
+- Do not capture screenshots or record videos just to prepare a PR. Attach media
+  only when the user explicitly requests it. Verify UI behavior as needed without
+  turning verification into a media deliverable. Do not explain omitted media.
+- When the user requests PR media, check it for private information and upload it
+  to GitHub. Never commit PR-only assets such as `.github/pr-assets/`.
+- Put a `Closes #NNN` line in the body for every issue the pull request fully
+  resolves (`Closes Silo-Server/<repo>#NNN` across repositories), so GitHub closes
+  it on merge to `main`. `Related issue:` does not close anything; use it for the
+  capability epic, sub-issue, or partly addressed issue the work serves, and write
+  `Related issue: N/A` when none applies. Keep both lines accurate when the pull
+  request's scope changes.
+- An open issue is not a precondition for a pull request. Either way, the Problem
+  section must state the problem on its own: what breaks or is missing, who it
+  affects, and why this change is the right answer.
+- Do not open a pull request against an issue someone else is working on. Read the
+  issue's comments and linked pull requests first, and raise a likely collision
+  with the user instead of racing the author.
+- When babysitting a pull request, poll checks and review comments created
+  after the last push. Verify bot findings against the source, fix real issues,
+  and dismiss false positives with a written reason. Remain quiet when nothing
+  new has appeared. Stop when the latest commit is green.
+
+Pull requests are welcome from contributors who have had one merged in a Silo
+repository, or when a maintainer asks for one; others are closed without review.
+When working for someone in neither group, write an issue instead of opening a
+pull request.
+
+AI-use disclosure is required in the pull request body. If you are an AI agent
+contributing on behalf of a non-maintainer, follow
+[docs/ai-contributions.md](docs/ai-contributions.md) for the required disclosure
+block and evidence standard.

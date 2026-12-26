@@ -111,7 +111,6 @@ func TestPlanPlaybackV3DV10BaseLayerClaim(t *testing.T) {
 		name     string
 		file     *models.MediaFile
 		claims   []string
-		profile  int
 		wantBase bool
 	}{
 		{name: "profile 10.1 plays original as HDR10", file: dv10BaseLayerFixtureV3(1), claims: []string{ClaimClientDV10BaseLayerFallbackV3}, wantBase: true},
@@ -119,14 +118,9 @@ func TestPlanPlaybackV3DV10BaseLayerClaim(t *testing.T) {
 		{name: "profile 8 claim does not cover profile 10", file: dv10BaseLayerFixtureV3(1), claims: []string{ClaimClientDV8BaseLayerFallbackV3}},
 		{name: "profile 10.0 has no compatible base layer", file: dv10BaseLayerFixtureV3(0), claims: []string{ClaimClientDV10BaseLayerFallbackV3}},
 		{name: "profile 10 claim does not cover profile 8", file: dv8BaseLayerFixtureV3(1), claims: []string{ClaimClientDV10BaseLayerFallbackV3}},
-		// Profile 10 is only defined for AV1; an HEVC stream tagged 10 fails closed.
-		{name: "profile 10 needs an AV1 stream", file: dv8BaseLayerFixtureV3(1), claims: []string{ClaimClientDV10BaseLayerFallbackV3}, profile: 10},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.profile != 0 {
-				tc.file.VideoTracks[0].DVProfile = tc.profile
-			}
 			req := dv10BaseLayerRequestV3(tc.claims...)
 			req.Capabilities.VideoDecode = append(req.Capabilities.VideoDecode, hevcMain10DecodeV3()...)
 			result := planDV8V3(t, tc.file, req)
@@ -149,20 +143,5 @@ func TestPlanPlaybackV3DV10BaseLayerClaim(t *testing.T) {
 				t.Fatalf("transformations = %#v, warnings = %#v", plan.Transformations, plan.DegradationWarnings)
 			}
 		})
-	}
-}
-
-func TestStartRequestV3RejectsInvalidDisplayEvidence(t *testing.T) {
-	req := validStartRequestV3()
-	req.ClientPlaybackContext.Output.Display = &OutputDisplayV3{HDREvidence: "maybe"}
-	if _, err := req.NormalizeAndValidate(); err == nil {
-		t.Fatal("expected an invalid hdr_evidence value to be rejected")
-	}
-	req.ClientPlaybackContext.Output.Display = &OutputDisplayV3{HDREvidence: " Exact "}
-	if _, err := req.NormalizeAndValidate(); err != nil {
-		t.Fatalf("expected a case-insensitive evidence value to validate: %v", err)
-	}
-	if req.ClientPlaybackContext.Output.Display.HDREvidence != OutputHDREvidenceExactV3 {
-		t.Fatalf("evidence was not normalized: %q", req.ClientPlaybackContext.Output.Display.HDREvidence)
 	}
 }

@@ -74,29 +74,6 @@ it("opens only installation-bound v2 control without a URL credential", async ()
     "silo.ticket.ticket",
   ]);
 });
-it.each([503, 403])("never opens bridge control after ticket failure %s", async (status) => {
-  vi.useFakeTimers();
-  mocks.mint.mockRejectedValue(
-    new V2ProblemError("createPlaybackControlSocketTicket", {
-      type: `https://siloserver.org/docs/api/v2/problems/${status === 403 ? "permission_denied" : "unavailable"}`,
-      title: "Refused",
-      status,
-      detail: "Refused.",
-      instance: "/api/v2/playback/sessions/session/control/ws-ticket",
-    }),
-  );
-  const onCommand = vi.fn();
-  const { result } = renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand }), {
-    wrapper,
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(510);
-  });
-  expect(mocks.mint).toHaveBeenCalledTimes(2);
-  expect(Socket.instances).toHaveLength(0);
-  expect(result.current.connectionState).toBe("disconnected");
-  expect(onCommand).not.toHaveBeenCalled();
-});
 
 function notFoundProblem() {
   return new V2ProblemError("createPlaybackControlSocketTicket", {
@@ -157,10 +134,25 @@ it("degrades the control lane after the bounded mint 404s without reporting the 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1_600);
   });
-  expect(mocks.mint).toHaveBeenCalledTimes(SESSION_GONE_MINT_RETRY_LIMIT);
-  expect(result.current.connectionState).toBe("disconnected");
+  expect(onSessionEnded.mock.calls).toEqual(ends.map((reason) => [reason]));
+});
 
-  // No further mint and no reconnect timer left armed.
+it("waits at least the Retry-After a rebuilding session's refusal names", async () => {
+  vi.useFakeTimers();
+  mocks.mint.mockRejectedValue(
+    new V2ProblemError(
+      "createPlaybackControlSocketTicket",
+      {
+        type: "https://example.invalid/problems/dependency_unavailable",
+        title: "Unavailable",
+        status: 503,
+        detail: "Playback session is not active on this replica yet",
+        instance: "test",
+      },
+      5,
+    ),
+  );
+  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(60_000);
   });
@@ -182,35 +174,12 @@ it("degrades the control lane after the bounded mint 404s without reporting the 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("ignores a gone answer for a session the player replaced before it landed", async () => {
+it("backs off to one mint every 30 seconds while minting keeps failing", async () => {
   vi.useFakeTimers();
-  const pending = new Map<string, { reject: (error: unknown) => void }>();
-  mocks.mint.mockImplementation((sessionId: string) => {
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<never>((_resolve, rej) => {
-      reject = rej;
-    });
-    pending.set(sessionId, { reject });
-    return promise;
+  mocks.mint.mockRejectedValue(new Error("404"));
+  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), {
+    wrapper,
   });
-  const { rerender } = renderHook(
-    ({ id }: { id: string }) => usePlaybackRealtime({ sessionId: id, onCommand: vi.fn() }),
-    { wrapper, initialProps: { id: "session-a" } },
-  );
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(mocks.mint).toHaveBeenNthCalledWith(1, "session-a", "install", authority);
-
-  // The player moves on to a new session; session A's loop is disposed.
-  rerender({ id: "session-b" });
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(mocks.mint).toHaveBeenCalledTimes(2);
-
-  // Session A answers 404 only after B replaced it. It belongs to the old id
-  // and must not schedule a retry behind B, nor mint for A again.
   await act(async () => {
     pending.get("session-a")?.reject(notFoundProblem());
     await Promise.resolve();
@@ -262,18 +231,6 @@ it.each(["stop", "terminate", "server_restarting"])(
     expect(onCommand).toHaveBeenCalledTimes(1);
   },
 );
-it("mints without an installation for a bridge-started session", async () => {
-  mocks.installation.mockReturnValue(undefined);
-  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });
-  await waitFor(() => expect(Socket.instances).toHaveLength(1));
-  expect(mocks.mint).toHaveBeenCalledWith("session", undefined, authority);
-});
-it("does not mint without profile authority", () => {
-  mocks.capture.mockReturnValue(null);
-  renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });
-  expect(mocks.mint).not.toHaveBeenCalled();
-  expect(Socket.instances).toHaveLength(0);
-});
 it("does not reconnect an old session under a replacement account", async () => {
   vi.useFakeTimers();
   renderHook(() => usePlaybackRealtime({ sessionId: "session", onCommand: vi.fn() }), { wrapper });

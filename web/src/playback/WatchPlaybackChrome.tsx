@@ -1,7 +1,19 @@
-import { usePlaybackBarHeight } from "@/hooks/usePlaybackBarHeight";
+import { usePartyPlaybackGuard } from "@/pages/watchtogether/hooks/usePartyPlaybackGuard";
+import {
+  LiveRoomContext,
+  useLiveRoomPresence,
+} from "@/pages/watchtogether/hooks/useLiveRoomPresence";
+import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
+import { indexOfEpisodeRow } from "@/lib/episodeRange";
+import { airDateWithTitle, episodeAirDateLabel } from "@/lib/episodeCardLabels";
+import {
+  consumeAutomaticStart,
+  expectAutomaticStart,
+  recordAutoAdvance,
+  resetStillWatchingStreak,
+} from "@/player/stillWatching";
 import { useSeekPreferences } from "@/hooks/queries/seekPreferences";
 import {
-  lazy,
   Suspense,
   useCallback,
   useContext,
@@ -19,12 +31,11 @@ import { Pause, PictureInPicture2, Play, SkipBack, SkipForward, Tv, X } from "lu
 import { useLocation } from "react-router";
 import type { WatchDetail } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
-
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { codeNumber, numberText, useT, type Translate } from "@/i18n";
+import { codeNumber, lazyWithExtraMessages, numberText, useT, type Translate } from "@/i18n";
 import { fetchCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useContinueWatching } from "@/hooks/queries/progress";
 import {
@@ -44,8 +55,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { lastBufferingMode, rememberBufferingMode } from "@/player/buffering-mode-memory";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
-import { AudioTrackMenu } from "@/player/components/AudioTrackMenu";
-
+import { WatchIssueReport } from "./WatchIssueReport";
 import type { BufferingMode } from "@/player/buffering-quality";
 import type {
   EpisodeRef,
@@ -78,25 +88,27 @@ import {
 } from "@/pages/watchRouteHelpers";
 import { canEditMarkers as canEditMarkersForUser } from "@/lib/permissions";
 import { markPlaybackIntent } from "@/player/first-frame";
-import { onMeteredConnection } from "@/player/bandwidth-probe";
+import { mayPlayAPart, multipartItemPosition } from "@/player/utils/multipartTimeline";
+import { usePlaybackNetworkTier } from "@/hooks/queries/qualityPreference";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
 
-const WatchPage = lazy(() =>
-  import("@/player/components/WatchPage").then((module) => ({ default: module.WatchPage })),
+const importWatchPage = () => import("@/player/components/WatchPage");
+const WatchPage = lazyWithExtraMessages(() =>
+  importWatchPage().then((module) => ({ default: module.WatchPage })),
 );
 
-// The post-roll screen animates with framer-motion, which is too large to load
-// on every launch for a screen that only appears at the end of an episode. The
-// host fetches it once an episode is playing, well before post-roll can begin.
+// The post-roll screen only appears at the end of an episode, so keep it out of
+// the launch bundle. The host fetches it once an episode is playing, well before
+// post-roll can begin.
 const importPlayingNextScreen = () => import("@/player/components/PlayingNextScreen");
-const PlayingNextScreen = lazy(() =>
+const PlayingNextScreen = lazyWithExtraMessages(() =>
   importPlayingNextScreen().then((module) => ({ default: module.PlayingNextScreen })),
 );
 
 // A shuffle's post-roll wraps the same screen; it loads only during shuffles.
 const importShufflePlayingNext = () => import("./ShufflePlayingNext");
-const ShufflePlayingNext = lazy(importShufflePlayingNext);
+const ShufflePlayingNext = lazyWithExtraMessages(importShufflePlayingNext);
 
 let playingNextScreenPrefetched = false;
 let shufflePlayingNextPrefetched = false;
@@ -245,24 +257,24 @@ function buildWatchLocationState(request: WatchRouteRequest) {
 }
 
 /**
- * How long the preparing gate may hold the screen. The watch read it waits on
- * answers in a couple of seconds even on a cold catalog; twenty is the same
- * order as the server's own selection-probe bound, and past it the viewer gets
- * the unavailable screen with Try Again rather than an unbounded spinner.
+ * `sameCover` is for a play that started from a line: the stages after this one
+ * show the player's black cover with its spinner, so this one does too, and the
+ * viewer sees one loading view, not three. It is drawn here, not with
+ * PlayerLoadingCover, which would load the player's stylesheet on every page.
  */
-export const PREPARING_DEADLINE_MS = 20_000;
-
-function PlaybackPreparingScreen({ onDeadline }: { onDeadline?: () => void }) {
+function PlaybackPreparingScreen({ sameCover = false }: { sameCover?: boolean }) {
   const t = useT();
-  useEffect(() => {
-    if (!onDeadline) return;
-    // No gate in front of the player may wait forever. Every waiting path this
-    // screen covers normally answers in seconds; a read that does not is a dead
-    // end, and its deadline hands the viewer the unavailable screen instead of
-    // a spinner.
-    const timer = setTimeout(onDeadline, PREPARING_DEADLINE_MS);
-    return () => clearTimeout(timer);
-  }, [onDeadline]);
+  if (sameCover) {
+    return (
+      <div
+        role="status"
+        aria-label={t("web.player.watch.preparing")}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black"
+      >
+        <div className="size-9 animate-spin rounded-full border-3 border-white/20 border-t-white" />
+      </div>
+    );
+  }
   return (
     <div
       className="bg-background fixed inset-0 z-50 flex items-center justify-center px-6"
@@ -570,6 +582,12 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const location = useLocation();
+  // Resolve the profile's current room once for all catalog menus.
+  const live = useLiveRoomPresence(
+    !state.request?.roomId && !location.pathname.startsWith("/rooms"),
+  );
+  const guard = usePartyPlaybackGuard({ startPlayback, syncRouteRequest });
   const value = useMemo<WatchPlaybackControllerValue>(
     () => ({
       state,
@@ -577,13 +595,13 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
         !!state.request && state.mode !== "foreground" && state.mode !== "post-roll",
       isBackgroundBarVisible:
         !!state.request && state.mode !== "foreground" && state.mode !== "post-roll",
-      startPlayback,
+      startPlayback: guard.startPlayback,
       minimizePlayback,
       exitPlayback,
       stopPlayback,
       enterPostRoll,
       returnToWatch,
-      syncRouteRequest,
+      syncRouteRequest: guard.syncRouteRequest,
       handleRouteExit,
       setPictureInPictureActive,
       clearPendingReturnNavigation,
@@ -592,13 +610,13 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
-      startPlayback,
+      guard.startPlayback,
       minimizePlayback,
       exitPlayback,
       stopPlayback,
       enterPostRoll,
       returnToWatch,
-      syncRouteRequest,
+      guard.syncRouteRequest,
       handleRouteExit,
       setPictureInPictureActive,
       clearPendingReturnNavigation,
@@ -610,7 +628,8 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
   return (
     <WatchPlaybackSnapshotStoreContext.Provider value={snapshotStore}>
       <WatchPlaybackControllerContext.Provider value={value}>
-        {children}
+        <LiveRoomContext.Provider value={live}>{children}</LiveRoomContext.Provider>
+        {guard.dialog}
       </WatchPlaybackControllerContext.Provider>
     </WatchPlaybackSnapshotStoreContext.Provider>
   );
@@ -711,7 +730,6 @@ function WatchPlaybackHostContent() {
         ? SETTING_KEYS.PLAYBACK_INTRO_SKIP_MODE
         : SETTING_KEYS.PLAYBACK_AUTO_SKIP_INTRO,
       SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP,
-      SETTING_KEYS.PLAYBACK_AUTO_PLAY_NEXT_PREVIEW,
       // How long before the end of the file Next Up opens, and whether it
       // opens at all.
       SETTING_KEYS.PLAYBACK_NEXT_UP_PROMPT_SECONDS,
@@ -796,18 +814,10 @@ function WatchPlaybackHostContent() {
   const isForeground = activeRequest != null && state.mode === "foreground";
   const requestKey = activeRequest?.requestKey ?? null;
 
-  // The watch detail carries the versions but not their liveness, so probe the
-  // server's catalog check here and stamp the verdict onto the rows the player
-  // menu renders. The check is a one-shot query cached for VERSION_LIVENESS_STALE_MS
-  // (the same read the item page already makes), not a poll: the server still
-  // drives any automatic re-listing after a dead source.
-  const versionLiveness = useVersionLiveness(activeItem?.versions ?? [], !!activeItem);
-  const stampedVersions = useStampedVersions(activeItem?.versions, versionLiveness);
-
   // Leaving the player marks these surfaces stale at once (below), but the
   // stop is still in flight then. Read them again once it lands.
   const handleSessionStopped = useCallback(
-    () => void invalidatePlaybackSurfaceQueries(queryClient),
+    () => void refreshPlaybackSurfaceQueries(queryClient),
     [queryClient],
   );
 
@@ -927,13 +937,18 @@ function WatchPlaybackHostContent() {
         return;
       }
 
+      // The item keeps one position for all of its parts.
+      const variants = activeItem?.playback_variants;
+      const isPart = mayPlayAPart(variants, exitState.lastFileId);
+      const itemPosition = isPart
+        ? multipartItemPosition(variants, exitState.lastFileId, exitState.positionSeconds)
+        : { position: exitState.positionSeconds, duration: exitState.durationSeconds };
+      if (!itemPosition) return;
       applyPlaybackProgressToCache(queryClient, {
         contentId,
-        positionSeconds: exitState.positionSeconds,
-        durationSeconds: exitState.durationSeconds,
-        // Persist the viewer's chosen row, not the server's substitution: the
-        // next mount must not present the substituted file as if they picked it.
-        lastFileId: exitState.selectedFileId ?? exitState.lastFileId,
+        positionSeconds: itemPosition.position,
+        durationSeconds: itemPosition.duration,
+        lastFileId: exitState.lastFileId,
         lastResolution: exitState.lastResolution,
         lastHDR: exitState.lastHDR,
         lastCodecVideo: exitState.lastCodecVideo,
@@ -944,7 +959,7 @@ function WatchPlaybackHostContent() {
   );
 
   const handleExit = useCallback(
-    async (exitState?: PlaybackExitState) => {
+    async (exitState?: PlaybackExitState, roomAction?: "changeTitle") => {
       applyExitStateToCache(exitState);
 
       if (state.mode !== "foreground" && state.mode !== "post-roll") {
@@ -969,7 +984,11 @@ function WatchPlaybackHostContent() {
         if (activeRequest.roomId && activeRequest.roomToken) {
           exitPlayback();
           const roomReturn = buildRoomReturnNavigation(activeRequest);
-          navigate(roomReturn.href, { up: true, replace: true, state: roomReturn.state });
+          navigate(roomReturn.href, {
+            up: true,
+            replace: true,
+            state: { ...roomReturn.state, openPartyPicker: roomAction === "changeTitle" },
+          });
           return;
         }
 
@@ -1027,6 +1046,22 @@ function WatchPlaybackHostContent() {
     [activeRequest, controller, navigate],
   );
 
+  // A start the player asks for: the file of a cited line, or the way back from one. It stays in
+  // the library and leaves to the same page as the title it starts from.
+  const handleStartFromPlayer = useCallback(
+    (start: WatchPlaybackStartInput) => {
+      if (!activeRequest) return;
+      controller.startPlayback(
+        { libraryId: activeRequest.libraryId, returnHref: activeRequest.returnHref, ...start },
+        "viewer",
+      );
+    },
+    [activeRequest, controller],
+  );
+  // The return target the viewer dismissed. Every start carries its own, so only this one stays
+  // gone, through a player that mounts again.
+  const [droppedReturn, setDroppedReturn] = useState<WatchRouteRequest["returnTarget"]>();
+
   // -- Shuffle: the server picks what plays next --
   const shuffleId = activeRequest?.shuffleId;
 
@@ -1076,9 +1111,9 @@ function WatchPlaybackHostContent() {
   const choiceKnown =
     capabilitiesKnown &&
     (!supportsNextUpEnabled ||
-      playbackSettings.data?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
+      effectivePlaybackSettings?.[SETTING_KEYS.PLAYBACK_NEXT_UP_ENABLED] !== undefined);
   const nextUp = resolveNextUp({
-    settings: choiceKnown ? playbackSettings.data : undefined,
+    settings: choiceKnown ? effectivePlaybackSettings : undefined,
     readFailed:
       playbackSettings.isError ||
       playbackSettings.isPaused ||
@@ -1166,6 +1201,8 @@ function WatchPlaybackHostContent() {
           {
             contentId: activeRequest.contentId,
             fileId: nextPartFileId,
+            // Force zero for this handoff without making reload restart the part.
+            startNextPart: true,
             // The next part of a version the viewer picked, before Play or
             // in the player, is still the viewer's pick.
             versionPicked: activeRequest.versionPicked || exitState?.versionPinned,
@@ -1373,20 +1410,7 @@ function WatchPlaybackHostContent() {
       return <PlaybackUnavailableScreen error={error} onBack={() => navigate(-1)} />;
     }
 
-    // The read is still in flight past the gate's deadline. Hand the viewer the
-    // unavailable screen and a retry instead of a spinner that no answer will
-    // ever end.
-    if (preparingExpired) {
-      return (
-        <PlaybackUnavailableScreen
-          error={new Error(t("web.player.watch.startFailed"))}
-          onBack={() => navigate(-1)}
-          onRetry={handlePreparingRetry}
-        />
-      );
-    }
-
-    return <PlaybackPreparingScreen onDeadline={handlePreparingDeadline} />;
+    return <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />;
   }
 
   // The player has its title's detail from here on, and `error` may still be
@@ -1505,32 +1529,50 @@ function WatchPlaybackHostContent() {
   return (
     <PlaybackConfigProvider onSessionStopped={handleSessionStopped}>
       {(isForeground || isPostRoll) && <WatchPlaybackTitle title={activeItem.title} />}
-      <Suspense fallback={isForeground || isPostRoll ? <PlaybackPreparingScreen /> : null}>
-        <WatchPage
-          {...watchPageProps}
-          versionLiveness={versionLiveness}
-          maxBitrateKbps={maxBitrateKbps ?? null}
-          introSkipMode={introSkipMode}
-          showMarkerConfidence={showMarkerConfidence}
-          showMarkerSource={showMarkerSource}
-          bufferingMode={bufferingMode}
-          autoSkipRecap={autoSkipRecap}
-          autoPlayNextPreview={autoPlayNextPreview}
-          canEditMarkers={canEditMarkers}
-          playbackRequestKey={requestKeyValue}
-          onNavigateEpisode={handleNavigateEpisode}
-          onEnded={handleEnded}
-          onRequestedVersionChange={handleRequestedVersionChange}
-          onExit={handleExit}
-          onMinimize={handleMinimize}
-          displayMode={playerDisplayMode}
-          autoEnterPictureInPicture={state.autoEnterPictureInPicture}
-          onPictureInPictureChange={handlePictureInPictureChange}
-          onPlaybackStateChange={handlePlaybackStateChange}
-          onPlaybackTransportReady={handlePlaybackTransportReady}
-          seekIntervals={{ back: seekPreferences.skipBack, forward: seekPreferences.skipForward }}
-          onReturnFromPostRoll={isPostRoll ? handleReturnFromPostRoll : undefined}
-        />
+      <Suspense
+        fallback={
+          isForeground || isPostRoll ? (
+            <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />
+          ) : null
+        }
+      >
+        <WatchIssueReport
+          kind={watchPageProps.reportKind}
+          contentId={watchPageProps.contentId}
+          title={watchPageProps.title}
+          seriesContext={watchPageProps.seriesContext}
+        >
+          <WatchPage
+            {...watchPageProps}
+            maxBitrateKbps={maxBitrateKbps ?? null}
+            networkTier={networkTier}
+            introSkipMode={introSkipMode}
+            showMarkerConfidence={showMarkerConfidence}
+            showMarkerSource={showMarkerSource}
+            bufferingMode={bufferingMode}
+            autoSkipRecap={autoSkipRecap}
+            canEditMarkers={canEditMarkers}
+            playbackRequestKey={requestKeyValue}
+            returnTarget={
+              watchPageProps.returnTarget === droppedReturn
+                ? undefined
+                : watchPageProps.returnTarget
+            }
+            onDropReturnTarget={() => setDroppedReturn(activeRequest.returnTarget)}
+            onStartPlayback={handleStartFromPlayer}
+            onNavigateEpisode={handleNavigateEpisode}
+            onEnded={handleEnded}
+            onExit={handleExit}
+            onMinimize={handleMinimize}
+            displayMode={playerDisplayMode}
+            autoEnterPictureInPicture={state.autoEnterPictureInPicture}
+            onPictureInPictureChange={handlePictureInPictureChange}
+            onPlaybackStateChange={handlePlaybackStateChange}
+            onPlaybackTransportReady={handlePlaybackTransportReady}
+            seekIntervals={{ back: seekPreferences.skipBack, forward: seekPreferences.skipForward }}
+            onReturnFromPostRoll={isPostRoll ? handleReturnFromPostRoll : undefined}
+          />
+        </WatchIssueReport>
       </Suspense>
       {isPostRoll && nextUp.atEnd === "post-roll" && (
         <LocalErrorBoundary onError={handlePostRollUnavailable}>

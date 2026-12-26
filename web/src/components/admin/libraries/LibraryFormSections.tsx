@@ -29,6 +29,7 @@ import { Switch } from "@/components/ui/switch";
 import { useLibraryRealtimeMonitoring } from "@/hooks/queries/admin/libraries";
 import { numberText, useAppLanguage, useT, type Translate } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { asProvider, otherProvider, providerLabel, PROVIDERS } from "@/lib/seriesOrdering";
 import { extraKindGroupLabel, PROVIDER_TRAILER_KINDS } from "@/lib/extraKinds";
 import { languageOptions } from "@/player/utils/languageNames";
 
@@ -41,6 +42,8 @@ import {
 import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
+import { LibraryDialogueCard } from "./LibraryDialogueCard";
+import { SettingCard, SWITCH_TOUCH_TARGET } from "./SettingCard";
 
 // An example folder path, which is data in every language.
 const FOLDER_PATH_PLACEHOLDER = "/mnt/media/movies";
@@ -51,39 +54,8 @@ function libraryMetadataLanguages() {
   return languageOptions().filter((lang) => /^[a-z]{2}$/.test(lang.code));
 }
 
-// Widens a switch's hit area to 44px on a phone without changing how it looks.
-const SWITCH_TOUCH_TARGET =
-  "relative max-sm:after:absolute max-sm:after:-inset-x-2 max-sm:after:-inset-y-3.5";
-
 // Grows a native checkbox to a comfortable tap size on a phone.
 const CHECKBOX_SIZE = "size-5 shrink-0 sm:size-3.5";
-
-function SettingCard({
-  htmlFor,
-  title,
-  description,
-  children,
-  footer,
-}: {
-  htmlFor?: string;
-  title: string;
-  description: string;
-  children: ReactNode;
-  footer?: ReactNode;
-}) {
-  return (
-    <div className="border-border bg-surface rounded-xl border p-3.5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <Label htmlFor={htmlFor}>{title}</Label>
-          <p className="text-muted-foreground text-xs leading-relaxed">{description}</p>
-          {footer}
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 export function GeneralFields({
   form,
@@ -616,11 +588,14 @@ export function AdvancedFields({
   form,
   chapterThumbnailsSupported,
   trickplaySupported,
+  trickplaySidecarsSupported,
 }: {
   form: LibraryFormController;
   chapterThumbnailsSupported: boolean;
   /** Undefined when the server does not offer seek previews. */
   trickplaySupported?: boolean;
+  /** The server imports sidecar previews and takes trickplay_generate. */
+  trickplaySidecarsSupported?: boolean;
 }) {
   const t = useT();
   return (
@@ -669,6 +644,20 @@ export function AdvancedFields({
           />
         </SettingCard>
       )}
+      {form.settingSupport.trickplay && form.trickplayEnabled && trickplaySidecarsSupported && (
+        <SettingCard
+          htmlFor="trickplay-generate-switch"
+          title={t("web.admin.common.libraryEditor.advanced.trickplayGenerate")}
+          description={t("web.admin.common.libraryEditor.advanced.trickplayGenerateDescription")}
+        >
+          <Switch
+            id="trickplay-generate-switch"
+            className={SWITCH_TOUCH_TARGET}
+            checked={form.trickplayGenerate}
+            onCheckedChange={form.setTrickplayGenerate}
+          />
+        </SettingCard>
+      )}
       {form.settingSupport.introDetection && (
         <SettingCard
           htmlFor="intro-detection-switch"
@@ -682,6 +671,7 @@ export function AdvancedFields({
           />
         </SettingCard>
       )}
+      <LibraryDialogueCard form={form} />
     </div>
   );
 }

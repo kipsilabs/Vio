@@ -541,21 +541,11 @@ func streamExtractArgs(opts StreamExtractOpts) []string {
 	// timeline.
 	trackIndex := opts.TrackIndex
 	switch {
-	case pipeInput:
-		args = append(args, opts.Packets.inputArgs()...)
-		trackIndex = 0
 	case opts.InputIsExtractedSup:
-		args = append(args, "-f", "sup", "-i", opts.InputPath)
+		args = append(args, ffmpegProtocolWhitelistArg, ffmpegProtocolFile, ffmpegFormatWhitelistArg, "sup", "-f", "sup")
 		trackIndex = 0
-	case opts.InputIsExtractedText != "":
-		inputFormat := opts.InputIsExtractedText
-		if inputFormat == SubtitleFormatVTTV3 {
-			inputFormat = subtitleMuxerWebVTT
-		}
-		args = append(args, "-f", inputFormat, "-i", opts.InputPath)
-		trackIndex = 0
-	default:
-		args = append(args, "-i", opts.InputPath)
+	case !fspath.IsRelayed(opts.InputPath):
+		args = append(args, localMediaInputRestrictions()...)
 	}
 	args = append(args,
 		"-map", fmt.Sprintf("0:s:%d", trackIndex),

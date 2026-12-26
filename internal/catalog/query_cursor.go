@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -58,6 +59,11 @@ type QueryCursorPage struct {
 	TotalExact bool
 	HasMore    bool
 	Next       *QueryCursor
+}
+type QueryCursorIDPage struct {
+	IDs     []string
+	HasMore bool
+	Next    *QueryCursor
 }
 type queryCursorTerm struct {
 	expression string
@@ -177,16 +183,54 @@ func cursorSeekSQL(terms []queryCursorTerm, after *QueryCursor, start int) (stri
 // cursorPageMax is the most items PreviewCursorPage answers at once.
 const cursorPageMax = 200
 
-// Only the cursor page reader can skip the count and run the stream with JIT
-// off. Opt in on a copy so seeks, membership queries and previews sharing the
-// executor keep the general plan.
+// Only the cursor page reader can skip the count, run the stream with JIT off
+// and give a date-added episode page its own form. Opt in on a copy so counts,
+// seeks, membership queries and previews sharing the executor keep the general
+// plan.
 func (e *QueryExecutor) forCursorPage() *QueryExecutor {
 	if e == nil {
 		return nil
 	}
 	page := *e
-	page.allowDateViewedStream = true
+	page.cursorPage = true
 	return &page
+}
+
+func (e *QueryExecutor) prepareCursorPagePlan(ctx context.Context, def QueryDefinition, access AccessFilter, limit int, after *QueryCursor) (previewPagePlan, int, bool, error) {
+	if e == nil || e.Pool == nil {
+		return previewPagePlan{}, 0, false, errors.New("query executor requires a database pool")
+	}
+	if limit < 1 || limit > cursorPageMax {
+		return previewPagePlan{}, 0, false, fmt.Errorf("cursor limit must be between 1 and %d", cursorPageMax)
+	}
+	consumed := 0
+	if after != nil {
+		consumed = after.Consumed
+		if consumed < 0 {
+			return previewPagePlan{}, 0, false, errors.New("invalid cursor consumed count")
+		}
+	}
+	if def.Limit != nil && !e.GroupByWork {
+		if *def.Limit <= 0 {
+			return previewPagePlan{}, 0, false, errors.New("query limit must be positive")
+		}
+		if consumed >= *def.Limit {
+			return previewPagePlan{}, consumed, true, nil
+		}
+		limit = min(limit, *def.Limit-consumed)
+	}
+	e, err := e.listingMatches(ctx, def, access, limit+1, 0)
+	if err != nil {
+		return previewPagePlan{}, 0, false, err
+	}
+	plan, err := e.buildPreviewPagePlan(def, access, limit, 0)
+	if err != nil {
+		return previewPagePlan{}, 0, false, err
+	}
+	if def.Limit != nil && !e.GroupByWork {
+		plan.maxResults = *def.Limit - consumed
+	}
+	return plan, consumed, false, nil
 }
 
 // PreviewCursorPage uses a SQL keyset, including the identity tie breaker. Its
@@ -196,34 +240,12 @@ func (e *QueryExecutor) forCursorPage() *QueryExecutor {
 // when the first page holds the whole result. Page rows and optional count share
 // one database snapshot; later pages observe live updates, not a retained snapshot.
 func (e *QueryExecutor) PreviewCursorPage(ctx context.Context, def QueryDefinition, access AccessFilter, limit int, after *QueryCursor, includeTotal bool) (QueryCursorPage, error) {
-	if e == nil || e.Pool == nil {
-		return QueryCursorPage{}, fmt.Errorf("query executor requires a database pool")
-	}
-	if limit < 1 || limit > cursorPageMax {
-		return QueryCursorPage{}, fmt.Errorf("cursor limit must be between 1 and %d", cursorPageMax)
-	}
-	consumed := 0
-	if after != nil {
-		consumed = after.Consumed
-		if consumed < 0 {
-			return QueryCursorPage{}, fmt.Errorf("invalid cursor consumed count")
-		}
-	}
-	if def.Limit != nil && !e.GroupByWork {
-		if *def.Limit <= 0 {
-			return QueryCursorPage{}, fmt.Errorf("query limit must be positive")
-		}
-		if consumed >= *def.Limit {
-			return QueryCursorPage{Items: []*models.MediaItem{}}, nil
-		}
-		limit = min(limit, *def.Limit-consumed)
-	}
-	plan, err := e.forCursorPage().buildPreviewPagePlan(def, access, limit, 0)
+	plan, consumed, empty, err := e.forCursorPage().prepareCursorPagePlan(ctx, def, access, limit, after)
 	if err != nil {
 		return QueryCursorPage{}, err
 	}
-	if def.Limit != nil && !e.GroupByWork {
-		plan.maxResults = *def.Limit - consumed
+	if empty {
+		return QueryCursorPage{Items: []*models.MediaItem{}}, nil
 	}
 	sql, args, err := plan.cursorSQL(after)
 	if err != nil {
@@ -322,13 +344,64 @@ func (e *QueryExecutor) queryCursorPageRows(ctx context.Context, q rowQuerier, p
 	return items, wrapped.keys, nil
 }
 
+// PreviewCursorIDs is PreviewCursorPage projecting only content_id (plus the
+// keyset cursor tuple) under the exact same filter, access, grouping, and
+// ordering predicates. Callers that only need ordered content IDs avoid
+// transferring the full 65-column item projection and manga count subqueries.
+func (e *QueryExecutor) PreviewCursorIDs(ctx context.Context, def QueryDefinition, access AccessFilter, limit int, after *QueryCursor) (QueryCursorIDPage, error) {
+	plan, consumed, empty, err := e.prepareCursorPagePlan(ctx, def, access, limit, after)
+	if err != nil {
+		return QueryCursorIDPage{}, err
+	}
+	if empty {
+		return QueryCursorIDPage{IDs: []string{}}, nil
+	}
+	sql, args, err := plan.cursorIDsSQL(after)
+	if err != nil {
+		return QueryCursorIDPage{}, err
+	}
+	rows, err := e.query(ctx, e.Pool, sql, args)
+	if err != nil {
+		return QueryCursorIDPage{}, fmt.Errorf("querying cursor id page: %w", err)
+	}
+	defer rows.Close()
+	wrapped := &cursorRows{Rows: rows, terms: plan.cursorTerms}
+	ids := make([]string, 0, min(plan.limit+1, cursorPageMax+1))
+	for wrapped.Next() {
+		var id string
+		if err := wrapped.Scan(&id); err != nil {
+			return QueryCursorIDPage{}, fmt.Errorf("scanning cursor page id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return QueryCursorIDPage{}, fmt.Errorf("iterating cursor page ids: %w", err)
+	}
+	result := QueryCursorIDPage{IDs: ids, HasMore: len(ids) > plan.limit}
+	if result.HasMore {
+		result.IDs = ids[:plan.limit]
+	}
+	if result.HasMore && len(result.IDs) > 0 {
+		result.Next = &wrapped.keys[len(result.IDs)-1]
+		result.Next.Consumed = consumed + len(result.IDs)
+	}
+	return result, nil
+}
+
 func (p previewPagePlan) cursorSQL(after *QueryCursor) (string, []any, error) {
-	where, args, err := p.whereAfter(after)
+	return p.cursorSQLWithColumns(after, qualifiedListItemColumns("mi")+", "+mangaCountColumns("mi"))
+}
+
+func (p previewPagePlan) cursorIDsSQL(after *QueryCursor) (string, []any, error) {
+	return p.cursorSQLWithColumns(after, cursorContentIDExpression)
+}
+
+func (p previewPagePlan) cursorSQLWithColumns(after *QueryCursor, baseColumns string) (string, []any, error) {
+	seek, args, err := p.seekAfter(after)
 	if err != nil {
 		return "", nil, err
 	}
-	columns := qualifiedListItemColumns("mi") + ", " + mangaCountColumns("mi")
-	var columnsSb257 strings.Builder
+	columns := baseColumns
 	for _, term := range p.cursorTerms {
 		columnsSb257.WriteString(", (" + term.expression + ")::text")
 	}
@@ -338,7 +411,28 @@ func (p previewPagePlan) cursorSQL(after *QueryCursor) (string, []any, error) {
 		queryLimit = min(queryLimit, p.maxResults)
 	}
 	args = append(args, queryLimit)
-	return fmt.Sprintf("%sSELECT %s %s %s %s LIMIT $%d", p.withClause(), columns, p.fromClausePaged, where, p.orderBy, len(args)), args, nil
+	if p.shows != nil {
+		dateSeek := ""
+		if after != nil {
+			// The date is the first key, so its argument is seek's first.
+			if dateSeek, _, err = cursorSeekSQL(p.cursorTerms[:1], &QueryCursor{Keys: after.Keys[:1]}, p.limitArgIdx); err != nil {
+				return "", nil, err
+			}
+		}
+		return p.shows.sql(p, columns, seek, dateSeek, len(args)), args, nil
+	}
+	from, where := p.fromClausePaged, andWhere(p.whereClause, seek)
+	if len(p.typeWheres) > 0 {
+		// The types are disjoint and each arm keeps its type's first rows in
+		// the page's order, so the merged arms hold the page's rows.
+		arms := make([]string, len(p.typeWheres))
+		for i, typeWhere := range p.typeWheres {
+			arms[i] = fmt.Sprintf("(SELECT mi.content_id %s %s %s LIMIT $%d)", p.fromClausePaged, andWhere(typeWhere, seek), p.orderBy, len(args))
+		}
+		from = fmt.Sprintf("FROM (%s) typed_page JOIN %s ON mi.content_id = typed_page.content_id", strings.Join(arms, " UNION ALL "), mediaItemsBaseRelation)
+		where = ""
+	}
+	return fmt.Sprintf("%sSELECT %s %s %s %s LIMIT $%d", p.withClause(), columns, from, where, p.orderBy, len(args)), args, nil
 }
 
 // whereAfter is the plan's WHERE clause narrowed to the rows after the
@@ -407,6 +501,10 @@ func (e *QueryExecutor) SeekCursor(ctx context.Context, def QueryDefinition, acc
 	if def.Limit != nil && *def.Limit > 0 && index >= *def.Limit {
 		return nil, pgx.ErrNoRows
 	}
+	e, err := e.listingMatches(ctx, def, access, 1, index)
+	if err != nil {
+		return nil, err
+	}
 	plan, err := e.buildPreviewPagePlan(def, access, 1, 0)
 	if err != nil {
 		return nil, err
@@ -466,8 +564,7 @@ func (e *QueryExecutor) scanTuple(ctx context.Context, plan previewPagePlan, tai
 		dest[i] = &key.Keys[i].Value
 	}
 	sql := fmt.Sprintf("%sSELECT %s %s %s", plan.withClause(), strings.Join(columns, ", "), plan.fromClausePaged, tail)
-	if err := e.queryRow(ctx, e.Pool, sql, args).Scan(dest...); err != nil {
-
+	if err := e.queryRow(ctx, q, sql, args).Scan(dest...); err != nil {
 		return nil, err
 	}
 	return key, nil

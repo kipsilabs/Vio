@@ -76,6 +76,53 @@ var (
 		"12.3":     "c06cb17b274c10f9015412305edb0afdc010ae7a",
 		"12.4":     "0a580ce8df89282dfd120b6d5efb8e106da23bd5",
 	}
+
+	// webInstallEnvNames are the server environment variables forwarded to the
+	// Jellyfin Web installer's git and npm subprocesses. Everything else,
+	// including DATABASE_URL, SECRET_KEY, REDIS_URL, and storage or API
+	// tokens, is omitted from the child's environment. Filtering cmd.Env
+	// prevents accidental exposure to child processes and build logs; OS-level
+	// isolation against same-UID inspection (such as /proc/<pid>/environ or
+	// host files under HOME) is outside what environment filtering provides.
+	// The list covers locating executables, user/temp/home directories, time
+	// zone and locale, CA certificates, outbound proxies, and non-secret npm
+	// and git transport configuration.
+	webInstallEnvNames = map[string]bool{
+		"PATH":                   true,
+		"HOME":                   true,
+		"USER":                   true,
+		"LOGNAME":                true,
+		"TMPDIR":                 true,
+		"TEMP":                   true,
+		"TMP":                    true,
+		"TZ":                     true,
+		"LANG":                   true,
+		"SSL_CERT_FILE":          true,
+		"SSL_CERT_DIR":           true,
+		"NODE_EXTRA_CA_CERTS":    true,
+		"GIT_SSL_CAINFO":         true,
+		"GIT_SSL_CAPATH":         true,
+		"HTTP_PROXY":             true,
+		"HTTPS_PROXY":            true,
+		"ALL_PROXY":              true,
+		"NO_PROXY":               true,
+		"http_proxy":             true,
+		"https_proxy":            true,
+		"all_proxy":              true,
+		"no_proxy":               true,
+		"npm_config_registry":    true,
+		"NPM_CONFIG_REGISTRY":    true,
+		"npm_config_proxy":       true,
+		"NPM_CONFIG_PROXY":       true,
+		"npm_config_https_proxy": true,
+		"NPM_CONFIG_HTTPS_PROXY": true,
+		"npm_config_noproxy":     true,
+		"NPM_CONFIG_NOPROXY":     true,
+		"npm_config_cafile":      true,
+		"NPM_CONFIG_CAFILE":      true,
+		"npm_config_strict_ssl":  true,
+		"NPM_CONFIG_STRICT_SSL":  true,
+	}
 )
 
 type WebComponentState string
@@ -913,7 +960,7 @@ func webReleasePaths(root, version string) (destination, previous string, err er
 }
 
 func ensureCanReplaceWebRelease(path string) error {
-	info, err := os.Lstat(path) //nolint:gosec // G703: path is a managed release directory under the normalized install root
+	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -1350,15 +1397,6 @@ func finishWebOperation(root, id string, err error) *WebComponentOperationStatus
 	return copied
 }
 
-// CurrentWebOperation reports the install or remove operation in progress for
-// an install root, or nil when none is. Exported so a caller that has to
-// outlive an asynchronous operation — a test cleaning up the root it handed to
-// StartWebComponentRemove, for one — can wait for a terminal state rather than
-// deleting the directory out from under the goroutine still writing to it.
-func CurrentWebOperation(root string) *WebComponentOperationStatus {
-	return currentWebOperation(root)
-}
-
 func currentWebOperation(root string) *WebComponentOperationStatus {
 	webOperationsMu.Lock()
 	op := copyWebOperation(webOperations[root])
@@ -1602,31 +1640,12 @@ func verifyPinnedWebCommit(version, commitSHA string) error {
 	return nil
 }
 
-// webInstallEnvNames are the server environment variables forwarded to the
-// Jellyfin Web installer's git and npm subprocesses. Everything else,
-// including DATABASE_URL, SECRET_KEY, REDIS_URL and storage or API tokens, is
-// omitted so a build plugin or package lifecycle script cannot read it. The
-// list covers locating executables, user and temp directories, time zone and
-// locale, CA certificates, outbound proxies, and npm and git transport config.
-var webInstallEnvNames = map[string]bool{
-	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true,
-	"TMPDIR": true, "TEMP": true, "TMP": true, "TZ": true, "LANG": true,
-	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
-	"GIT_SSL_CAINFO": true, "GIT_SSL_CAPATH": true,
-	"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true,
-	"http_proxy": true, "https_proxy": true, "all_proxy": true, "no_proxy": true,
-	"npm_config_registry": true, "NPM_CONFIG_REGISTRY": true,
-	"npm_config_proxy": true, "NPM_CONFIG_PROXY": true,
-	"npm_config_https_proxy": true, "NPM_CONFIG_HTTPS_PROXY": true,
-	"npm_config_noproxy": true, "NPM_CONFIG_NOPROXY": true,
-	"npm_config_cafile": true, "NPM_CONFIG_CAFILE": true,
-	"npm_config_strict_ssl": true, "NPM_CONFIG_STRICT_SSL": true,
-}
-
-// webInstallBaseEnv keeps only the installer's allowlisted variables and any
-// LC_* locale, and disables git's terminal prompt.
+// webInstallBaseEnv returns the allowlisted subset of environ for Jellyfin Web
+// installer subprocesses, plus GIT_TERMINAL_PROMPT=0 so git never blocks on
+// interactive credential prompts. It never returns nil because a nil
+// exec.Cmd.Env inherits the parent's whole environment.
 func webInstallBaseEnv(environ []string) []string {
-	env := make([]string, 0, len(environ))
+	env := []string{}
 	for _, kv := range environ {
 		name, _, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -1662,7 +1681,7 @@ func webInstallCommandRunner(cacheDir string) func(context.Context, string, []st
 		}
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: argv is the installer's own git and npm commands
 		cmd.Dir = dir
-		cmd.Env = append(webInstallBaseEnv(os.Environ()), "npm_config_cache="+cacheDir)
+		cmd.Env = append(webInstallBaseEnv(os.Environ()), "npm_config_cache="+cacheDir, "NODE_OPTIONS="+nodeOptions)
 		if stdin != "" {
 			cmd.Stdin = strings.NewReader(stdin)
 		}

@@ -23,10 +23,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
-	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
+	"github.com/Silo-Server/silo-server/internal/librarymonitor"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/plugins"
@@ -64,7 +64,6 @@ type LibraryHandler struct {
 	ArtworkStore          blobstore.Store
 	ArtworkResolver       artworkurl.Resolver
 	appCtx                context.Context
-	EventBus              cache.EventBus
 	EventsHub             *evt.Hub
 	ScanRegistry          *evt.ScanRegistry
 	ScanQueue             libraryScanQueuer
@@ -143,7 +142,6 @@ type libraryMovieMatchQueue interface {
 	EnqueueMovieFile(ctx context.Context, fileID int) error
 	SyncForFolder(ctx context.Context, folderID int) error
 	DeleteByFolder(ctx context.Context, folderID int) (int, error)
-	CountStatesByFolder(ctx context.Context, folderID int) (pending int, parked int, err error)
 	CountStatesByFolders(ctx context.Context, folderIDs []int) (map[int]metadata.MatchQueueStateCounts, error)
 	ListByFolder(ctx context.Context, folderID int, limit int, offset int) ([]models.MovieMatchQueueEntry, int, error)
 	RetryNowByFolder(ctx context.Context, folderID int) (int, error)
@@ -154,7 +152,6 @@ type librarySeriesMatchQueue interface {
 	WakeRoot(ctx context.Context, folderID int, observedRootPath string) error
 	SyncForFolder(ctx context.Context, folderID int) error
 	DeleteByFolder(ctx context.Context, folderID int) (int, error)
-	CountStatesByFolder(ctx context.Context, folderID int) (pending int, parked int, err error)
 	CountStatesByFolders(ctx context.Context, folderIDs []int) (map[int]metadata.MatchQueueStateCounts, error)
 	ListByFolder(ctx context.Context, folderID int, limit int, offset int) ([]models.SeriesRootMatchQueueEntry, int, error)
 	RetryNowByFolder(ctx context.Context, folderID int) (int, error)
@@ -226,6 +223,8 @@ var validMetadataLanguages = map[string]bool{
 
 // createLibraryRequest represents the JSON body for POST /libraries.
 type createLibraryRequest struct {
+	Providers map[string][]ProviderChainEntryInput `json:"-"`
+
 	Paths                    []string `json:"paths"`
 	Type                     string   `json:"type"`
 	Name                     string   `json:"name"`
@@ -238,12 +237,16 @@ type createLibraryRequest struct {
 	// RealtimeMonitoring is set only by the v2 createLibrary operation; the
 	// frozen /api/v1 body never carries it. nil means on.
 	RealtimeMonitoring *bool `json:"-"`
-	// TrickplayEnabled is set only by the v2 createLibrary operation.
-	TrickplayEnabled bool `json:"-"`
+	// TrickplayEnabled and TrickplayGenerate are set only by the v2
+	// createLibrary operation. TrickplayGenerate nil means on.
+	TrickplayEnabled  bool  `json:"-"`
+	TrickplayGenerate *bool `json:"-"`
 	// The box set settings are set only by the v2 createLibrary operation.
 	BoxSetsEnabled  bool  `json:"-"`
 	BoxSetMinMovies int   `json:"-"`
 	BoxSetsInSearch *bool `json:"-"`
+	// DialogueProcessingEnabled is set only by the v2 createLibrary operation.
+	DialogueProcessingEnabled bool `json:"-"`
 }
 
 // updateLibraryRequest represents the JSON body for PUT /libraries/{id}.
@@ -262,19 +265,25 @@ type updateLibraryRequest struct {
 	// RealtimeMonitoring is set only by the v2 updateLibrary operation; the
 	// frozen /api/v1 body never carries it, so v1 updates leave it unchanged.
 	RealtimeMonitoring *bool `json:"-"`
-	// TrickplayEnabled is set only by the v2 updateLibrary operation.
-	TrickplayEnabled *bool `json:"-"`
+	// TrickplayEnabled and TrickplayGenerate are set only by the v2
+	// updateLibrary operation.
+	TrickplayEnabled  *bool `json:"-"`
+	TrickplayGenerate *bool `json:"-"`
 	// The box set settings are set only by the v2 updateLibrary operation.
 	BoxSetsEnabled  *bool `json:"-"`
 	BoxSetMinMovies *int  `json:"-"`
 	BoxSetsInSearch *bool `json:"-"`
+	// EpisodeOrderProvider is set only by the v2 updateLibrary operation.
+	EpisodeOrderProvider *string `json:"-"`
+	// DialogueProcessingEnabled is set only by the v2 updateLibrary operation.
+	DialogueProcessingEnabled *bool `json:"-"`
 }
 
 // affectsTrickplay reports whether the update can change which of the
 // library's files get seek previews: the setting itself, the library type,
 // or whether the library is enabled.
 func (r updateLibraryRequest) affectsTrickplay() bool {
-	return r.TrickplayEnabled != nil || r.Type != nil || r.Enabled != nil
+	return r.TrickplayEnabled != nil || r.TrickplayGenerate != nil || r.Type != nil || r.Enabled != nil
 }
 
 // scanRequest represents the JSON body for POST /scan.
@@ -327,14 +336,19 @@ type libraryResponse struct {
 	// RealtimeMonitoring is read by the v2 library view only; the frozen
 	// /api/v1 response does not carry it.
 	RealtimeMonitoring bool `json:"-"`
-	// TrickplayEnabled and TrickplaySupported are read by the v2 library
+	// TrickplayEnabled, TrickplayGenerate, and TrickplaySupported are read by the v2 library
 	// view only.
 	TrickplayEnabled   bool `json:"-"`
+	TrickplayGenerate  bool `json:"-"`
 	TrickplaySupported bool `json:"-"`
 	// The box set settings are read by the v2 library view only.
 	BoxSetsEnabled  bool `json:"-"`
 	BoxSetMinMovies int  `json:"-"`
 	BoxSetsInSearch bool `json:"-"`
+	// EpisodeOrderProvider is read by the v2 library view only.
+	EpisodeOrderProvider string `json:"-"`
+	// DialogueProcessingEnabled is read by the v2 library view only.
+	DialogueProcessingEnabled bool `json:"-"`
 }
 
 type libraryMountCheckRootResponse struct {
@@ -476,9 +490,12 @@ func toLibraryResponse(f *models.MediaFolder) libraryResponse {
 		ScanWarningAt:              f.ScanWarningAt,
 		RealtimeMonitoring:         f.RealtimeMonitoring,
 		TrickplayEnabled:           f.TrickplayEnabled,
+		TrickplayGenerate:          f.TrickplayGenerate,
 		BoxSetsEnabled:             f.BoxSetsEnabled,
 		BoxSetMinMovies:            f.BoxSetMinMovies,
 		BoxSetsInSearch:            f.BoxSetsInSearch,
+		EpisodeOrderProvider:       f.EpisodeOrderProvider,
+		DialogueProcessingEnabled:  f.DialogueProcessingEnabled,
 	}
 }
 
@@ -639,18 +656,41 @@ func (h *LibraryHandler) HandleScan(w http.ResponseWriter, r *http.Request) {
 
 // StartLibraryScan resolves the existing scan target and preserves queue/local dispatch.
 func (h *LibraryHandler) StartLibraryScan(ctx context.Context, libraryID *int, path string) (ScanAdmission, error) {
-	target, err := scantrigger.NewResolver(h.folderRepo).Resolve(ctx, scantrigger.Request{
-		LibraryID: libraryID,
-		Path:      path,
-	})
+	return h.startLibraryScan(ctx, scantrigger.Request{LibraryID: libraryID, Path: path})
+}
+
+// StartWatchedLibraryScan handles a file event like the real-time monitor.
+// Even if a removed file is already back, it must respect the library's exclusions.
+func (h *LibraryHandler) StartWatchedLibraryScan(ctx context.Context, libraryID int, path string, vanished bool) (ScanAdmission, error) {
+	req := scantrigger.Request{LibraryID: &libraryID, Path: path, Trigger: librarymonitor.Trigger}
+	if !vanished {
+		return h.startLibraryScan(ctx, req)
+	}
+	target, err := scantrigger.NewResolver(h.folderRepo).ResolveVanishedPath(ctx, path, req.Trigger)
+	if reqErr, ok := errors.AsType[*scantrigger.RequestError](err); ok && reqErr.Reason == scantrigger.ReasonPathStillExists {
+		return h.startLibraryScan(ctx, req)
+	}
+	if err == nil && (target.Folder == nil || target.Folder.ID != libraryID) {
+		return ScanAdmission{}, &APIError{Status: http.StatusBadRequest, Code: scanControlBadRequestCode, Message: "Path is not within the requested library"}
+	}
+	return h.admitLibraryScan(ctx, target, err)
+}
+
+func (h *LibraryHandler) startLibraryScan(ctx context.Context, req scantrigger.Request) (ScanAdmission, error) {
+	target, err := scantrigger.NewResolver(h.folderRepo).Resolve(ctx, req)
+	return h.admitLibraryScan(ctx, target, err)
+}
+
+func (h *LibraryHandler) admitLibraryScan(ctx context.Context, target *scantrigger.Target, err error) (ScanAdmission, error) {
 	if err != nil {
 		if reqErr, ok := errors.AsType[*scantrigger.RequestError](err); ok {
-			return ScanAdmission{}, &APIError{Status: reqErr.Status, Code: reqErr.Code, Message: reqErr.Message}
+			return ScanAdmission{}, (&APIError{Status: reqErr.Status, Code: reqErr.Code, Message: reqErr.Message}).WithCause(reqErr)
 		}
 		slog.ErrorContext(ctx, "resolving scan target", "component", "api", "error", err)
 		return ScanAdmission{}, &APIError{Status: http.StatusInternalServerError, Code: scanControlInternalCode, Message: "Failed to resolve scan target"}
 	}
 
+func (h *LibraryHandler) dispatchLibraryScanTarget(ctx context.Context, target *scantrigger.Target) (ScanAdmission, error) {
 	if h.ScanQueue != nil {
 		if _, err := h.ScanQueue.EnqueueScan(ctx, target.Folder.ID, target.Mode, target.Path, target.Trigger); err != nil {
 			slog.ErrorContext(ctx, "queueing library scan", "component", "api", "library_id", target.Folder.ID, "error", err)
@@ -1068,17 +1108,9 @@ func (h *LibraryHandler) checkLibraryMount(ctx context.Context, folder *models.M
 	// still listing when this runs out reports a probe timeout.
 	probeCtx, cancel := context.WithTimeout(ctx, mountCheckTimeout)
 	defer cancel()
-	probes := rootcheck.ProbeRoots(probeCtx, fsPaths)
-	probeByPath := make(map[string]rootcheck.Result, len(fsPaths))
-	for i, path := range fsPaths {
-		probeByPath[path] = probes[i]
-	}
-	for _, path := range folder.Paths {
-		if rootcheck.IsVirtualRoot(path) {
-			resp.Roots = append(resp.Roots, libraryMountCheckRootResponse{Path: path, Reachable: true})
-			continue
-		}
-		probe := probeByPath[path]
+	probes := rootcheck.ProbeRoots(probeCtx, folder.Paths)
+	for i, path := range folder.Paths {
+		probe := probes[i]
 		root := libraryMountCheckRootResponse{
 			Path:      path,
 			Reachable: probe.Reachable,
@@ -1145,24 +1177,6 @@ func stringPtr(v string) *string {
 
 func boolPtr(v bool) *bool {
 	return &v
-}
-
-//nolint:unused // Retained for compatibility with dormant integration paths.
-func (h *LibraryHandler) publishCatalogStatsInvalidation(eventType, payload string) {
-	if h.EventBus == nil {
-		return
-	}
-	if err := h.EventBus.Publish(h.appCtx, cache.ChannelCatalog, cache.Event{Type: eventType, Payload: payload}); err != nil {
-		slog.Warn("scan: failed to publish catalog invalidation event",
-			"type", eventType,
-			"payload", payload,
-			"error", err,
-		)
-	}
-}
-
-type refreshLibraryMetadataRequest struct {
-	Mode string `json:"mode"`
 }
 
 type libraryMetadataMatchQueueStatusResponse struct {

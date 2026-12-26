@@ -520,25 +520,36 @@ export function SubtitleMenu({
 
       <SubtitleAppearancePanel open={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
 
-      {searchOpen &&
-        mediaFileId &&
-        playerConfig &&
-        createPortal(
-          <SubtitleSearchModal
-            mediaFileId={mediaFileId}
-            playerConfig={playerConfig}
-            isOpen={searchOpen}
-            onlineSearchEnabled={onlineSearchEnabled}
-            preferredLanguage={preferredSubtitleLanguage}
-            onClose={() => setSearchOpen(false)}
-            onSubtitleDownloaded={(subtitle) => {
-              setSearchOpen(false);
-              if (subtitle) subtitleSync?.remember(subtitle);
-              onRefreshSubtitles?.();
-            }}
-          />,
-          document.body,
-        )}
+      {searchOpen && mediaFileId && playerConfig && (
+        <SubtitleSearchModal
+          key={sessionId}
+          mediaFileId={mediaFileId}
+          playerConfig={playerConfig}
+          isOpen={searchOpen}
+          onlineSearchEnabled={onlineSearchEnabled}
+          preferredLanguage={preferredSubtitleLanguage}
+          onClose={() => setSearchOpen(false)}
+          onDownloadStarted={() => {
+            downloadSelectionGeneration.current = downloadGeneration.current;
+          }}
+          onSubtitleDownloaded={(subtitle, source) => {
+            setSearchOpen(false);
+            if (subtitle) {
+              subtitleSync?.remember(subtitle);
+              if (
+                source === "download" &&
+                downloadSelectionGeneration.current === downloadGeneration.current
+              ) {
+                setPendingDownload({
+                  id: subtitle.id,
+                  generation: downloadSelectionGeneration.current,
+                });
+              }
+            }
+            onRefreshSubtitles?.();
+          }}
+        />
+      )}
 
       {translateOpen && mediaFileId && playerConfig && (
         <SubtitleTranslateModal

@@ -17,6 +17,13 @@ export interface PlayerConfig {
   getProfileId: () => string | null;
   /** Sync getter for that profile's verified token, when one exists. */
   getProfileToken?: () => string | null;
+  /**
+   * Sync getter for the profile this player acts for. A host that can switch
+   * profiles must keep answering with the one that started playback.
+   */
+  getProfileId: () => string | null;
+  /** Sync getter for that profile's verified token, when one exists. */
+  getProfileToken?: () => string | null;
   /** Stable device identity used for device-scoped playback settings. */
   getDeviceId: () => string;
   /** Optional callback after the player's session stop request settles. */

@@ -26,6 +26,9 @@ type User struct {
 	MaxPlaybackQuality         *string // nil = inherit; "" = explicit "no ceiling"
 	AccessPolicyRevision       int64
 	MaxStreams                 *int  // nil = inherit; 0 = explicit unlimited
+	ReservedLiveStreams        int   // 0 = none, never unlimited; no group sets it
+	ConditionalLiveStreams     *int  // nil = inherit; -1 = unlimited, 0 = none
+	LiveStreamPriority         int   // 0 to 100, the higher goes first
 	MaxTranscodes              *int  // nil = inherit; 0 = explicit unlimited
 	MaxRemoteStreamBitrateKbps *int  // nil = inherit; 0 = explicit unlimited
 	MaxLocalStreamBitrateKbps  *int  // nil = inherit; 0 = explicit unlimited
@@ -70,16 +73,24 @@ const (
 // Policy pointers: nil = inherit from the access group (stored as NULL);
 // non-nil = explicit override.
 type CreateUserInput struct {
-	Email                      string // required
-	Username                   string // required
-	Password                   string // plaintext, will be bcrypt-hashed
-	PasswordChangeRequired     bool   // Password is temporary; see User.PasswordChangeRequired
+	Email    string // required
+	Username string // required
+	Password string // plaintext, will be bcrypt-hashed
+	// NoPassword creates the account with no password: password_hash NULL
+	// and local password sign-in off. Password must be empty, and
+	// LocalPasswordLoginEnabled nil or false.
+	NoPassword                 bool
+	PasswordChangeRequired     bool  // Password is temporary; see User.PasswordChangeRequired
+	Enabled                    *bool // nil defaults to true (enabled)
 	LocalPasswordLoginEnabled  *bool
 	Role                       string // e.g. "admin", "user"
 	Permissions                []string
 	LibraryIDs                 []int
 	MaxPlaybackQuality         *string
 	MaxStreams                 *int
+	ReservedLiveStreams        *int
+	ConditionalLiveStreams     *int
+	LiveStreamPriority         *int // nil = DefaultLiveStreamPriority
 	MaxTranscodes              *int
 	MaxRemoteStreamBitrateKbps *int
 	MaxLocalStreamBitrateKbps  *int
@@ -129,6 +140,9 @@ type UpdateUserInput struct {
 	LibraryIDs                 Optional[[]int]
 	MaxPlaybackQuality         Optional[string]
 	MaxStreams                 Optional[int]
+	ReservedLiveStreams        *int // nil = leave as it is
+	ConditionalLiveStreams     Optional[int]
+	LiveStreamPriority         *int
 	MaxTranscodes              Optional[int]
 	MaxRemoteStreamBitrateKbps Optional[int]
 	MaxLocalStreamBitrateKbps  Optional[int]
@@ -146,3 +160,13 @@ type UpdateUserInput struct {
 	// from admin always clears it.
 	BreakGlass *bool
 }
+
+// UnlimitedLiveStreams is a conditional live stream count without a limit, 0
+// being none. A reserved count always has one, as every source does.
+const UnlimitedLiveStreams = -1
+
+// Bounds and default of an account's live stream priority.
+const (
+	DefaultLiveStreamPriority = 50
+	MaxLiveStreamPriority     = 100
+)

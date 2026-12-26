@@ -74,6 +74,10 @@ type ProgressReceiptV3 struct {
 	// caller's sample when applied or replayed, the newer stored sample when
 	// stale, nil when nothing has been applied yet.
 	Accepted *ProgressSampleV3
+	// PauseChanged is whether an applied sample's pause state differs from the
+	// accepted sample before it, or from playing when it is the first. The store
+	// orders the samples of every server, so each change is reported once.
+	PauseChanged bool
 	// Lifecycle is the pause or resume the applied sample made to the
 	// session's announced lifecycle state, committed with the sample; nil
 	// when the state did not change or the store keeps no lifecycle.
@@ -91,7 +95,10 @@ type LifecycleChangeV3 struct {
 // StopReceiptV3 is what a stop returns, and what every later stop of the same
 // attempt replays. It is stored on the attempt row as JSON.
 type StopReceiptV3 struct {
-	StopID string `json:"stop_id"`
+	// Unplayed is fixed when the stop wins the attempt row, including when a
+	// concurrent first frame or a stop on another replica raced the caller.
+	Unplayed bool   `json:"unplayed,omitempty"`
+	StopID   string `json:"stop_id"`
 	// Accepted is the final sample the stop settled on: the stop's own final
 	// sample when it was newer than the row, otherwise the last applied
 	// progress sample; nil when the attempt never reported progress.
@@ -111,6 +118,10 @@ type StopReceiptV3 struct {
 	// AcceptedSampleAt survives finalizer takeover. No timestamp is available
 	// for an attempt without a sample or one written before stamping began.
 	AcceptedSampleAt time.Time `json:"accepted_sample_at,omitzero"`
+	// PlayedAt is when an explicit stop's session last played before the stop,
+	// or its start. It orders the stop's position against other sessions, on
+	// whichever server finishes it. A stop an older server sealed has none.
+	PlayedAt time.Time `json:"played_at,omitzero"`
 }
 
 // ProgressStoreV3 is the durable per-attempt progress and stop sequencing.
@@ -304,6 +315,10 @@ func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, p
 }
 
 type AttemptRecordV3 struct {
+	// PartyPreparationRevision is nonzero only for a Watch Party selection
+	// that is still waiting for its first advancing frame.
+	PartyPreparationRevision int64
+
 	PlaybackAttemptID      string
 	SessionID              string
 	UserID                 int
@@ -374,6 +389,9 @@ type AttemptRecordV3 struct {
 	// A replica reaping a stale local copy compares it with its own activity
 	// clock, since requests can land on other replicas.
 	LastSampleAt time.Time
+	// PauseSequence is the sequence of the accepted sample that last changed the
+	// pause state, or 0 when none is known to have.
+	PauseSequence int64
 	// The memory store tracks sample acceptance separately because a replan
 	// advances LastSampleAt for recovery. Postgres keeps this in last_sample.
 	acceptedSampleAt time.Time
@@ -404,6 +422,39 @@ type AttemptIdentityV3 struct {
 	LoginSessionID string
 }
 
+// AttemptPlanIdentityV3 is an attempt's identity and what its plan
+// attribution says about one reported plan, along with the server timestamps
+// that bound when the plan could have been playing.
+type AttemptPlanIdentityV3 struct {
+	AttemptIdentityV3
+	// Entries are the reported plan's distinct entries in the stored value;
+	// empty when the plan is not in it or the value is not trusted.
+	Entries []PlanAttributionEntryV3
+	// Trusted reports that the value exists and its Rev equals the row's
+	// current_replan_request_id; see ReportedPlanAttribution.
+	Trusted bool
+	// CurrentPlanID is the attempt's latest committed plan_id.
+	CurrentPlanID string
+	// CreatedAt is when the attempt row was saved.
+	CreatedAt time.Time
+	// StoppedAt is when the attempt was stopped, or nil while it is live.
+	StoppedAt *time.Time
+	// UpdatedAt is when the attempt row last accepted a start, replan,
+	// progress sample, or stop.
+	UpdatedAt time.Time
+	// PausedAt is when the session entered its current paused state, or nil
+	// when it is not currently paused.
+	PausedAt *time.Time
+	// SupersededAt is when a completed replan first replaced the reported plan
+	// with a different plan, or nil when none is recorded. It is set even when
+	// the plan was adopted again later: a summary names only the plan_id, so the
+	// first replacement bounds every adoption of it.
+	SupersededAt *time.Time
+	// ReadAt is the store's clock when this identity was read, so freshness
+	// checks compare against the same clock that recorded the timestamps above.
+	ReadAt time.Time
+}
+
 type RouteEventRecordV3 struct {
 	ConnectionDeviceID string
 	ConnectionKey      string
@@ -412,6 +463,27 @@ type RouteEventRecordV3 struct {
 	// SampleLifetime is the speed reading lifetime when the event was
 	// received; a plan summary's throughput replaces an older sample.
 	SampleLifetime time.Duration
+	// EventPersisted reports that the handler already inserted the route event
+	// row for event_id deduplication, so the queued worker skips re-inserting it.
+	EventPersisted bool `json:"-"`
+	// ObservedAt is the plan store's clock when the summary arrived (the
+	// identity read's ReadAt). A sample write, synchronous or retried, yields
+	// to a Test speed that cleared the sample after it.
+	ObservedAt time.Time `json:"-"`
+	// SampleApplied reports that the synchronous plan_summary handler already
+	// persisted this event's playback sample, so the queued route-event writer
+	// must not write it a second time and overwrite a manual probe taken
+	// in between.
+	SampleApplied bool `json:"-"`
+	// RecoveryApplied reports that the synchronous plan_summary handler already
+	// applied any eligible post-stall recovery update. When false and
+	// RecoveryHeadroomKbps > 0, the queued worker retries the update once using
+	// the original server-anchored RecoveryCleanEndAt.
+	RecoveryApplied      bool          `json:"-"`
+	RecoveryHeadroomKbps int           `json:"-"`
+	RecoveryCleanPlayed  time.Duration `json:"-"`
+	RecoveryTargetKbps   int           `json:"-"`
+	RecoveryCleanEndAt   time.Time     `json:"-"`
 	RouteEventV3
 	// EventID is the client-minted identity of one report. Empty for legacy
 	// v1 reports; a v2 report always carries one so a retry after a lost 202
@@ -426,6 +498,15 @@ type RouteEventRecordV3 struct {
 	ClientBuild   string
 	ClientChannel string
 	ClientModel   string
+	// RouteSnapshot and OutcomeSessionID feed the plan outcome fold and are
+	// never read from a client: they sit on the record, not on the wire type
+	// RouteEventV3. The server's own start and replan emitters set
+	// RouteSnapshot to the route they just committed; ReportRouteEventV2 sets
+	// OutcomeSessionID to the session of the attempt identity it read, which
+	// is how a client that reports by attempt id alone reaches its session's
+	// row. The raw row keeps the event's own session_id.
+	RouteSnapshot    *PlanRouteSnapshotV3
+	OutcomeSessionID string
 }
 
 type ReplanLeaseStateV3 string
@@ -465,6 +546,11 @@ type PlanStoreV3 interface {
 	// repeats an event_id already stored for its attempt is a no-op and
 	// returns false, so derived metrics count a retried report once.
 	RecordRouteEvent(context.Context, RouteEventRecordV3) (inserted bool, err error)
+	// RecordPlanOutcome merges one stored route event's evidence into its
+	// plan's outcome row; RecordStartRefusal stores one refused start. Both
+	// feed the admin Problems view, which a DB-less deployment does not have.
+	RecordPlanOutcome(context.Context, PlanOutcomeV3) error
+	RecordStartRefusal(context.Context, StartRefusalV3) error
 	CleanupExpired(context.Context, time.Time) (int64, error)
 }
 
@@ -672,6 +758,8 @@ type memoryReplanV3 struct {
 	leaseToken string
 	completed  bool
 	response   json.RawMessage
+	planID     string
+	updatedAt  time.Time
 }
 
 type MemoryPlanStoreV3 struct {
@@ -679,11 +767,16 @@ type MemoryPlanStoreV3 struct {
 	attempts     map[string]AttemptRecordV3
 	replans      map[string]memoryReplanV3
 	stopReceipts map[string]StopReceiptV3
+	pausedAt     map[string]time.Time
 	events       []RouteEventRecordV3
 }
 
 func NewMemoryPlanStoreV3() *MemoryPlanStoreV3 {
-	return &MemoryPlanStoreV3{attempts: make(map[string]AttemptRecordV3), replans: make(map[string]memoryReplanV3)}
+	return &MemoryPlanStoreV3{
+		attempts: make(map[string]AttemptRecordV3),
+		replans:  make(map[string]memoryReplanV3),
+		pausedAt: make(map[string]time.Time),
+	}
 }
 
 // AcquireSessionLock is deliberately a no-op. The store lock exists to
@@ -710,6 +803,9 @@ func (s *MemoryPlanStoreV3) SaveAttempt(_ context.Context, record AttemptRecordV
 		}
 	}
 	for _, existing := range s.attempts {
+		if partyPreparationConflict(existing, record) && existing.ExpiresAt.After(now) {
+			return ErrPartyPreparationExists
+		}
 		if existing.PlaybackAttemptID != record.PlaybackAttemptID && (record.SessionID == "" || existing.SessionID != record.SessionID) {
 			continue
 		}
@@ -750,6 +846,7 @@ func (s *MemoryPlanStoreV3) deleteAttemptLocked(attemptID string) {
 		return
 	}
 	delete(s.stopReceipts, record.SessionID)
+	delete(s.pausedAt, record.SessionID)
 	for key := range s.replans {
 		if strings.HasPrefix(key, record.SessionID+":") {
 			delete(s.replans, key)
@@ -851,19 +948,19 @@ func (s *MemoryPlanStoreV3) CompleteReplan(_ context.Context, sessionID, request
 	if entry.completed || entry.leaseToken != leaseToken {
 		return ErrReplanSupersededV3
 	}
+	now := time.Now()
 	entry.completed = true
 	entry.response = append(json.RawMessage(nil), response...)
+	entry.planID = record.CurrentPlanID
+	entry.updatedAt = now
 	s.replans[key] = entry
-	// Recovery state is owned by AppendRecoveryExclusions, not by the plan
-	// write: the record here was read at replan start, so overwriting it would
-	// drop an exclusion a concurrent verdict appended mid-replan. Postgres
-	// updates only the plan columns; the memory store preserves the fields the
-	// same way.
-	now := time.Now()
-	record.RecoveryState, record.RecoveryRevision = existing.RecoveryState, existing.RecoveryRevision
+	record.CreatedAt = existing.CreatedAt
+	record.PartyPreparationRevision = existing.PartyPreparationRevision
 	record.LastSequence, record.LastSample, record.StoppedAt, record.StopID = existing.LastSequence, existing.LastSample, existing.StoppedAt, existing.StopID
+	record.PauseSequence = existing.PauseSequence
 	record.LastSampleAt = now
 	record.acceptedSampleAt = existing.acceptedSampleAt
+	record.PlanAttribution = AdvancePlanAttribution(existing.PlanAttribution, baseReplanRequestID, record.PlanAttribution)
 	s.attempts[attemptID] = record
 	return nil
 }
@@ -881,7 +978,91 @@ func (s *MemoryPlanStoreV3) GetAttemptIdentityByPlaybackAttemptID(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
-	return &AttemptIdentityV3{PlaybackAttemptID: record.PlaybackAttemptID, SessionID: record.SessionID, UserID: record.UserID, ProfileID: record.ProfileID, Stopped: record.StoppedAt != nil, LoginSessionID: record.LoginSessionID}, nil
+	return attemptIdentityFromRecordV3(record), nil
+}
+
+func attemptIdentityFromRecordV3(record *AttemptRecordV3) *AttemptIdentityV3 {
+	return &AttemptIdentityV3{PlaybackAttemptID: record.PlaybackAttemptID, SessionID: record.SessionID, UserID: record.UserID, ProfileID: record.ProfileID, Stopped: record.StoppedAt != nil, StopID: record.StopID, ClientFeatures: record.NormalizedRequest.ClientFeatures, LoginSessionID: record.LoginSessionID}
+}
+
+func (s *MemoryPlanStoreV3) earliestSupersedingReplanLocked(record *AttemptRecordV3, planID string) *time.Time {
+	if record.SessionID == "" {
+		return nil
+	}
+	var startPlanID string
+	if record.PlanAttribution != nil && len(record.PlanAttribution.Plans) > 0 {
+		startPlanID = record.PlanAttribution.Plans[0].PlanID
+	}
+	prefix := record.SessionID + ":"
+	var earliest time.Time
+	for key, entry := range s.replans {
+		if !strings.HasPrefix(key, prefix) || !entry.completed || entry.planID == planID {
+			continue
+		}
+		if !s.replanReplacesPlanLocked(prefix, startPlanID, entry, planID) {
+			continue
+		}
+		if earliest.IsZero() || entry.updatedAt.Before(earliest) {
+			earliest = entry.updatedAt
+		}
+	}
+	if earliest.IsZero() {
+		return nil
+	}
+	return &earliest
+}
+
+func (s *MemoryPlanStoreV3) replanReplacesPlanLocked(prefix, startPlanID string, entry memoryReplanV3, planID string) bool {
+	if entry.base == "" {
+		return startPlanID == planID
+	}
+	prev, ok := s.replans[prefix+entry.base]
+	return ok && prev.completed && prev.planID == planID
+}
+
+func (s *MemoryPlanStoreV3) attemptPlanIdentityLocked(record *AttemptRecordV3, planID string) *AttemptPlanIdentityV3 {
+	now := time.Now()
+	identity := &AttemptPlanIdentityV3{
+		AttemptIdentityV3: *attemptIdentityFromRecordV3(record),
+		CurrentPlanID:     record.CurrentPlanID,
+		CreatedAt:         record.CreatedAt,
+		UpdatedAt:         record.LastSampleAt,
+		ReadAt:            now,
+		SupersededAt:      s.earliestSupersedingReplanLocked(record, planID),
+	}
+	if record.StoppedAt != nil {
+		stopped := *record.StoppedAt
+		identity.StoppedAt = &stopped
+	}
+	if record.SessionID != "" {
+		if paused, ok := s.pausedAt[record.SessionID]; ok {
+			p := paused
+			identity.PausedAt = &p
+		}
+	}
+	identity.Entries, identity.Trusted = ReportedPlanAttribution(record.PlanAttribution, record.CurrentReplanRequestID, planID)
+	return identity
+}
+
+func (s *MemoryPlanStoreV3) GetAttemptPlanIdentity(_ context.Context, sessionID, planID string) (*AttemptPlanIdentityV3, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, record := s.findAttemptLocked(sessionID)
+	if record == nil {
+		return nil, ErrSessionNotFound
+	}
+	return s.attemptPlanIdentityLocked(record, planID), nil
+}
+
+func (s *MemoryPlanStoreV3) GetAttemptPlanIdentityByPlaybackAttemptID(_ context.Context, attemptID, planID string) (*AttemptPlanIdentityV3, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.attempts[attemptID]
+	if !ok || !record.ExpiresAt.After(time.Now()) {
+		return nil, ErrSessionNotFound
+	}
+	copyRecord := record
+	return s.attemptPlanIdentityLocked(&copyRecord, planID), nil
 }
 
 func (s *MemoryPlanStoreV3) RecordRouteEvent(_ context.Context, record RouteEventRecordV3) (bool, error) {
@@ -905,6 +1086,12 @@ func (s *MemoryPlanStoreV3) RecordRouteEvent(_ context.Context, record RouteEven
 	}
 	return true, nil
 }
+
+// RecordPlanOutcome and RecordStartRefusal store nothing: the Problems view
+// reads PostgreSQL, which the memory store's DB-less deployment does not have.
+func (s *MemoryPlanStoreV3) RecordPlanOutcome(context.Context, PlanOutcomeV3) error { return nil }
+
+func (s *MemoryPlanStoreV3) RecordStartRefusal(context.Context, StartRefusalV3) error { return nil }
 
 func (s *MemoryPlanStoreV3) CleanupExpired(_ context.Context, now time.Time) (int64, error) {
 	s.mu.Lock()
@@ -1036,16 +1223,33 @@ func (s *MemoryPlanStoreV3) ApplyProgress(_ context.Context, sessionID string, s
 	if record.StoppedAt != nil {
 		return ProgressReceiptV3{}, ErrAttemptStoppedV3
 	}
-	if sample.Sequence <= record.LastSequence {
+	if record.PartyPreparationRevision != 0 || sample.Sequence <= record.LastSequence {
 		return ResolveUnappliedProgressV3(record.LastSequence, record.LastSample, sample, record.acceptedSampleAt)
 	}
 	now := time.Now()
 	applied := sample
+	wasPaused := record.LastSample != nil && record.LastSample.IsPaused
+	// A paused client that only repeats its position has not played since.
+	if last := record.LastSample; last == nil || !last.IsPaused || !sample.IsPaused || last.Position != sample.Position || record.acceptedSampleAt.IsZero() {
+		record.acceptedSampleAt = now
+	}
 	record.LastSequence, record.LastSample = sample.Sequence, &applied
 	record.LastSampleAt = now
-	record.acceptedSampleAt = now
+	if sample.IsPaused != wasPaused {
+		record.PauseSequence = sample.Sequence
+	}
+	if s.pausedAt == nil {
+		s.pausedAt = make(map[string]time.Time)
+	}
+	if sample.IsPaused {
+		if _, alreadyPaused := s.pausedAt[sessionID]; !alreadyPaused {
+			s.pausedAt[sessionID] = now
+		}
+	} else {
+		delete(s.pausedAt, sessionID)
+	}
 	s.attempts[attemptID] = *record
-	return ProgressReceiptV3{Outcome: ProgressAppliedV3, Accepted: &sample, AcceptedAt: now}, nil
+	return ProgressReceiptV3{Outcome: ProgressAppliedV3, Accepted: &sample, AcceptedAt: record.acceptedSampleAt, PauseChanged: sample.IsPaused != wasPaused}, nil
 }
 
 // ResolveUnappliedProgressV3 classifies a sample the compare-and-set rejected
@@ -1063,6 +1267,21 @@ func ResolveUnappliedProgressV3(lastSequence int64, last *ProgressSampleV3, samp
 		return ProgressReceiptV3{}, ErrProgressConflictV3
 	}
 	return ProgressReceiptV3{Outcome: ProgressStaleSampleV3, Accepted: accepted, AcceptedAt: acceptedAt}, nil
+}
+
+// ReleaseMultipartHold drops the attempt's hold (MultipartStartV3).
+func (s *MemoryPlanStoreV3) ReleaseMultipartHold(_ context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attemptID, record := s.findAttemptLocked(sessionID)
+	if record == nil || record.NormalizedRequest.MultipartStart == nil {
+		return nil
+	}
+	released := *record.NormalizedRequest.MultipartStart
+	released.HoldUntilSeconds = 0
+	record.NormalizedRequest.MultipartStart = &released
+	s.attempts[attemptID] = *record
+	return nil
 }
 
 func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID string, final *ProgressSampleV3) (StopReceiptV3, bool, error) {
@@ -1083,8 +1302,11 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 		return receipt, false, nil
 	}
 	now := time.Now()
-	receipt := StopReceiptV3{StopID: stopID, AcceptedSampleAt: record.acceptedSampleAt}
-	if final != nil && final.Sequence > record.LastSequence {
+	receipt := StopReceiptV3{StopID: stopID, Unplayed: record.PartyPreparationRevision != 0, AcceptedSampleAt: record.acceptedSampleAt, PlayedAt: record.acceptedSampleAt}
+	if receipt.PlayedAt.IsZero() {
+		receipt.PlayedAt = record.CreatedAt
+	}
+	if record.PartyPreparationRevision == 0 && final != nil && final.Sequence > record.LastSequence {
 		applied := *final
 		record.LastSequence, record.LastSample = final.Sequence, &applied
 		receipt.AcceptedSampleAt = now
@@ -1092,6 +1314,7 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 	record.StoppedAt = &now
 	record.StopID = stopID
 	record.LastSampleAt = now
+	delete(s.pausedAt, sessionID)
 	s.attempts[attemptID] = *record
 	if record.LastSample != nil {
 		accepted := *record.LastSample

@@ -21,8 +21,8 @@ import (
 //	users/<account id>.json           version 2 and later
 //	blobs/<object key>
 //
-// Readers accept every format version up to restoreSetVersion and refuse a
-// newer one with ErrRestoreSetTooNew. Version 2 added the users section;
+// Readers refuse unsupported formats with ErrRestoreSetTooNew.
+// Version 2 added the users section;
 // version 3 the home_sections section, template-bundle collections in
 // collections.json, and an omitted item's cause and error; version 4 a home
 // section's web_only; version 5 changed no field: a server smart
@@ -31,13 +31,12 @@ import (
 // section's title_key and title_args; version 7 a rating's score (1 to 10)
 // in place of its whole stars; version 8 a library's episode_order_provider,
 // and an episode's season and episode numbers in the provider's default
-// order rather than the ones a series shown in another order shows. A
-// reader refuses an
-// unknown section and an unknown field, so any of those is a new version,
-// and an older set never holds them.
+// order. Version 9 added library trickplay generation. Version 10
+// adds the account's Live TV targets. Readers refuse unknown fields and
+// sections, so each addition requires a new version.
 const (
 	restoreSetFormat  = "silo-restore-set"
-	restoreSetVersion = 8
+	restoreSetVersion = 10
 	// restoreSetSmartRulesOwnLibraries is the first version whose smart
 	// collection rules keep their own libraries.
 	restoreSetSmartRulesOwnLibraries = 5
@@ -47,6 +46,12 @@ const (
 	// restoreSetEpisodeOrder is the first version whose libraries may carry
 	// an episode order and whose episodes carry their provider numbers.
 	restoreSetEpisodeOrder = 8
+	// restoreSetTrickplayGenerate is the first version whose libraries may
+	// carry trickplay_generate.
+	restoreSetTrickplayGenerate = 9
+	// An empty list in version 10 means no Live TV targets. Only older
+	// accounts may omit the field and inherit unrestricted access.
+	restoreSetLiveTVTargets = 10
 
 	restoreSetIndexName = "restore-set.json"
 	restoreSetBlobDir   = "blobs/"
@@ -261,17 +266,20 @@ type LibrariesDocument struct {
 
 // LibraryEntry is one media_folders row with its paths and options.
 type LibraryEntry struct {
-	ID                           int      `json:"id"`
-	Name                         string   `json:"name"`
-	Type                         string   `json:"type"`
-	Paths                        []string `json:"paths"`
-	Enabled                      bool     `json:"enabled"`
-	MetadataLanguage             string   `json:"metadata_language"`
-	ChapterThumbnailsEnabled     bool     `json:"chapter_thumbnails_enabled"`
-	IntroDetectionEnabled        bool     `json:"intro_detection_enabled"`
-	AutoTranslateMetadata        bool     `json:"auto_translate_metadata"`
-	RealtimeMonitoring           bool     `json:"realtime_monitoring"`
-	TrickplayEnabled             bool     `json:"trickplay_enabled"`
+	ID                       int      `json:"id"`
+	Name                     string   `json:"name"`
+	Type                     string   `json:"type"`
+	Paths                    []string `json:"paths"`
+	Enabled                  bool     `json:"enabled"`
+	MetadataLanguage         string   `json:"metadata_language"`
+	ChapterThumbnailsEnabled bool     `json:"chapter_thumbnails_enabled"`
+	IntroDetectionEnabled    bool     `json:"intro_detection_enabled"`
+	AutoTranslateMetadata    bool     `json:"auto_translate_metadata"`
+	RealtimeMonitoring       bool     `json:"realtime_monitoring"`
+	TrickplayEnabled         bool     `json:"trickplay_enabled"`
+	// TrickplayGenerate is whether FFmpeg makes previews no sidecar provides.
+	// A restore set written before version 9 has none: on.
+	TrickplayGenerate            *bool    `json:"trickplay_generate,omitempty"`
 	TrailerKinds                 []string `json:"trailer_kinds"`
 	CollectionUngroupedSortOrder int      `json:"collection_ungrouped_sort_order"`
 	// The box set settings. A restore set written before box sets has none:
@@ -445,6 +453,9 @@ type CollectionEntry struct {
 	SortConfig          json.RawMessage `json:"sort_config"`
 	SourceConfig        json.RawMessage `json:"source_config"`
 	SyncSchedule        *string         `json:"sync_schedule"`
+	// HideWatched is absent from backups made before the setting existed,
+	// which restores it off, as those collections were.
+	HideWatched bool `json:"hide_watched,omitempty"`
 	// Items are content ids in collection order.
 	Items []string `json:"items"`
 }

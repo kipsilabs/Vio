@@ -33,9 +33,6 @@ func (s *fakeThemeSongs) Discover(_ context.Context, item themesongs.Item, _ boo
 // mp3-capable client gets the original, an mp4/aac-only client the conversion.
 func (s *fakeThemeSongs) Authorize(_ context.Context, identity themesongs.Identity, _, _ string, _ catalogpkg.AccessFilter, accepted []themesongs.Format, _ time.Time) (themesongs.Authorization, error) {
 	s.identity, s.accepted = identity, accepted
-	if s.fail != nil {
-		return themesongs.Authorization{}, s.fail
-	}
 	file := themesongs.File{Song: themesongs.Song{Container: "mp3"}, AudioCodec: "mp3"}
 	delivery, ok := themesongs.Negotiate(file, accepted)
 	if !ok {
@@ -46,7 +43,7 @@ func (s *fakeThemeSongs) Authorize(_ context.Context, identity themesongs.Identi
 }
 
 func (s *fakeThemeSongs) OpenGrant(context.Context, string, string, string) (themesongs.File, themesongs.Delivery, *os.File, error) {
-	return themesongs.File{}, "", nil, themesongs.ErrGrant
+	panic("unused")
 }
 
 func (s *fakeThemeSongs) ServeConverted(http.ResponseWriter, *http.Request, themesongs.File) {}

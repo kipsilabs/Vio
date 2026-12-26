@@ -20,6 +20,27 @@ func (fakeAdminLoginSessionStore) RevokeAsAdmin(context.Context, int, int, *stri
 	return 1, nil
 }
 
+type recordedDirectRevocation struct {
+	userID    int
+	sessionID string
+}
+
+type recordingDirectRevoker struct{ sessions []recordedDirectRevocation }
+
+func (r *recordingDirectRevoker) RevokeSession(_ context.Context, userID int, sessionID string) {
+	r.sessions = append(r.sessions, recordedDirectRevocation{userID, sessionID})
+}
+
+func (r *recordingDirectRevoker) RevokeSessions(_ context.Context, userID int, sessionIDs []string) {
+	for _, id := range sessionIDs {
+		r.sessions = append(r.sessions, recordedDirectRevocation{userID, id})
+	}
+}
+
+func (r *recordingDirectRevoker) RevokeProfileDevice(context.Context, int, string, string) {}
+
+func (r *recordingDirectRevoker) RevokeProfile(context.Context, int, string) {}
+
 // Signing an account out everywhere ends its Jellyfin-compatible sessions
 // too, as a password reset or disable does; signing out one login session
 // leaves them alone, since they are not tied to a login session.
@@ -42,5 +63,52 @@ func TestRevokeAdminLoginSessionsEndsCompatSessionsOnlyEverywhere(t *testing.T) 
 	}
 	if !slices.Equal(notified, []int{42}) {
 		t.Fatalf("notified = %v, want [42]", notified)
+	}
+}
+
+// An administrator ending one login session withdraws the direct-connection
+// entries that session issued, as the account's own session delete does, and
+// announces the end, so the media responses the session is being sent end.
+// A session of another account, a refused revocation and a sign-out of every
+// session (the account-wide hook covers that one) do neither here.
+func TestRevokeAdminLoginSessionWithdrawsEntriesTheSessionIssued(t *testing.T) {
+	const sessionID = "00000000-0000-0000-0000-000000000001"
+	tests := []struct {
+		name      string
+		session   models.AuthSession
+		sessionID *string
+		revokeErr error
+		want      []recordedDirectRevocation
+		wantErr   bool
+	}{
+		{name: "login session", session: models.AuthSession{ID: sessionID, UserID: 42}, sessionID: new(sessionID), want: []recordedDirectRevocation{{42, sessionID}}},
+		{name: "another account's session", session: models.AuthSession{ID: sessionID, UserID: 43}, sessionID: new(sessionID), wantErr: true},
+		{name: "revocation fails", session: models.AuthSession{ID: sessionID, UserID: 42}, sessionID: new(sessionID), revokeErr: errors.New("connection reset"), wantErr: true},
+		{name: "every session of the account", session: models.AuthSession{ID: sessionID, UserID: 42}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, _ := newScopedKeyAdminHandler(models.RoleUser)
+			var revokes int
+			h.loginSessions = fakeAdminLoginSessionStore{session: &tt.session, revokeErr: tt.revokeErr, revokes: &revokes}
+			revoker := &recordingDirectRevoker{}
+			h.DirectRevoker = revoker
+			var announced []int
+			h.OnLoginSessionEnded = func(_ context.Context, userID int) { announced = append(announced, userID) }
+
+			_, err := h.RevokeAdminLoginSessions(apimw.SetClaims(context.Background(), jwtAdminClaims()), 42, tt.sessionID)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tt.wantErr)
+			}
+			if revokes != 1 {
+				t.Fatalf("revocations = %d, want 1", revokes)
+			}
+			if !slices.Equal(revoker.sessions, tt.want) {
+				t.Fatalf("withdrawn sessions = %v, want %v", revoker.sessions, tt.want)
+			}
+			if wantAnnounced := len(tt.want) > 0; (len(announced) == 1 && announced[0] == 42) != wantAnnounced {
+				t.Fatalf("announced the end of login sessions for %v, want an announcement for account 42: %v", announced, wantAnnounced)
+			}
+		})
 	}
 }

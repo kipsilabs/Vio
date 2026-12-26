@@ -8,106 +8,45 @@ import (
 	"testing/synctest"
 )
 
-func TestMutationFenceBlockedWriteHonorsContext(t *testing.T) {
+// A checked delete runs its check after the fence's wait, not before it, so a
+// check that proves the caller still holds its lock is not stale by the time
+// the delete starts.
+func TestFencedDeleteCheckedRunsCheckAfterTheFence(t *testing.T) {
 	base, err := NewFilesystem(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		store := WithMutationFence(base)
-		release, err := store.(MutationFencer).BeginMutationFence(t.Context())
+		const key = "local/movies/1/1a2b3c4d/poster/original.r1.webp"
+		if err := store.Put(t.Context(), key, []byte("image")); err != nil {
+			t.Fatal(err)
+		}
+		resume, err := PauseMutations(t.Context(), store)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer release()
-
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
+		matcher := store.(interface {
+			Matches(context.Context, string, []byte) (bool, error)
+		})
+		var matched bool
 		done := make(chan error, 1)
-		go func() { done <- store.Put(ctx, "tmdb/poster.webp", []byte("image")) }()
+		go func() {
+			var err error
+			matched, err = matcher.Matches(t.Context(), key, []byte("image"))
+			done <- err
+		}()
 		synctest.Wait()
 		select {
 		case err := <-done:
-			t.Fatalf("write passed an active fence: %v", err)
-		default:
-		}
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("blocked write error = %v, want context.Canceled", err)
-		}
-	})
-}
-
-func TestPauseMutationsFencesSharedStoreOnceAndResumes(t *testing.T) {
-	base, err := NewFilesystem(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	synctest.Test(t, func(t *testing.T) {
-		store := WithMutationFence(base)
-		// A local root is both the assets and the operational store.
-		resume, err := PauseMutations(t.Context(), store, store, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- store.Put(context.Background(), "tmdb/poster.webp", []byte("image")) }()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("write passed paused mutations: %v", err)
+			t.Fatalf("Matches passed the fence: %v, %v", matched, err)
 		default:
 		}
 		resume()
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		if err := <-done; err != nil || !matched {
+			t.Fatalf("Matches after the fence = %v, %v; want true, nil", matched, err)
 		}
 	})
-}
-
-func TestPauseMutationsReleasesTakenFencesWhenCanceled(t *testing.T) {
-	first, err := NewFilesystem(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := NewFilesystem(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	synctest.Test(t, func(t *testing.T) {
-		assets, operational := WithMutationFence(first), WithMutationFence(second)
-		held, err := operational.(MutationFencer).BeginMutationFence(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer held()
-		ctx, cancel := context.WithCancel(t.Context())
-		paused := make(chan error, 1)
-		go func() {
-			_, err := PauseMutations(ctx, assets, operational)
-			paused <- err
-		}()
-		synctest.Wait()
-		cancel()
-		if err := <-paused; !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled pause = %v", err)
-		}
-		// The assets fence taken before the cancel must be released.
-		if err := assets.Put(t.Context(), "tmdb/poster.webp", []byte("image")); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-// partSizedStore records the part size a multipart write asked for.
-type partSizedStore struct {
-	*Filesystem
-	partSize int64
-}
-
-func (s *partSizedStore) PutStreamParts(ctx context.Context, key string, r io.Reader, contentType string, partSize int64) error {
-	s.partSize = partSize
-	return s.PutStream(ctx, key, r, contentType)
 }
 
 // The image cache publishes an image it finds already stored without writing

@@ -10,6 +10,7 @@ import (
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	evt "github.com/Silo-Server/silo-server/internal/events"
+	"github.com/Silo-Server/silo-server/internal/mediatrack"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/settingskeys"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -47,42 +48,13 @@ type audioPrefResponse struct {
 
 // --- Handler methods ---
 
-// HandleGetAudioPref handles GET /audio-prefs/{series_id}.
-func (h *AudioPrefHandler) HandleGetAudioPref(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	profileID := apimw.GetProfileID(r.Context())
-	seriesID := chi.URLParam(r, "series_id")
-
-	if seriesID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Series ID is required")
-		return
+// Preference endpoints use empty to clear an override. Represent a stored
+// null with the equivalent tag so clients can send the value back unchanged.
+func audioOverrideTag(value string) string {
+	if value == "" {
+		return mediatrack.OriginalLanguageTag
 	}
-
-	pref, err := h.GetAudioPreference(r.Context(), userID, profileID, seriesID)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toAudioPrefResponse(pref))
-}
-
-// GetAudioPreference reads the legacy preference used by v1. A missing
-// series preference returns a 404 APIError.
-func (h *AudioPrefHandler) GetAudioPreference(ctx context.Context, userID int, profileID, seriesID string) (userstore.AudioPreference, error) {
-	var none userstore.AudioPreference
-	store, err := h.storeProvider.ForUser(ctx, userID)
-	if err != nil {
-		return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to access user store")
-	}
-	pref, err := store.GetAudioPreference(ctx, profileID, seriesID)
-	if err != nil {
-		return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to get audio preference")
-	}
-	if pref == nil {
-		return none, apiError(http.StatusNotFound, "not_found", "Audio preference not found")
-	}
-	return *pref, nil
+	return value
 }
 
 // GetAudioPreferenceCanonical keeps the legacy track identity and overlays the
@@ -116,7 +88,7 @@ func (h *AudioPrefHandler) GetAudioPreferenceCanonical(ctx context.Context, user
 		}
 		pref.AudioLanguage = ""
 		if language != nil {
-			pref.AudioLanguage = *language
+			pref.AudioLanguage = audioOverrideTag(*language)
 		}
 		pref.UpdatedAt = newestUpdatedAt(pref.UpdatedAt, languageAt)
 

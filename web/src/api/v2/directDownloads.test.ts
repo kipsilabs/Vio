@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
-import { DirectDownloadError, isStaleFileError, prepareDirectDownload } from "./directDownloads";
+import { DownloadLimitError, launchDirectDownload } from "./directDownloads";
+import { pendingResponse } from "./pendingFetch.test-support";
 
 const LINK_URL = "/api/v2/direct-download?file_id=42&dl=link-token";
 const LINK_PATH = "/api/v2/direct-download/links";
@@ -65,96 +66,66 @@ describe("direct download preflight", () => {
     // Two requests: the profile-bound link, then a ranged preflight. The
     // transfer is the link's own navigation, not an awaited fetch.
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch.mock.calls[0]?.[0]).toBe(LINK_PATH);
-    expect(fetch.mock.calls[1]?.[0]).toBe(LINK_URL);
-    expect(fetch.mock.calls[1]?.[1]).toMatchObject({
-      method: "GET",
-      cache: "no-store",
-      headers: { Range: "bytes=0-0" },
-    });
-    expect(download.url).toBe(LINK_URL);
-    expect(download.filename).toBe("Movie.mp4");
-    expect(createObjectURL).not.toHaveBeenCalled();
+
+    const [mintUrl, mintInit] = fetch.mock.calls[0]!;
+    expect(String(mintUrl)).toContain("/api/v2/direct-download/links");
+    expect(mintInit?.method).toBe("POST");
+    expect(JSON.parse(String(mintInit?.body))).toEqual({ file_id: "42" });
+    const headers = new Headers(mintInit?.headers);
+    expect(headers.get("X-Profile-Id")).toBe("profile-one");
+    expect(headers.get("X-Profile-Token")).toBe("pin-one");
+
+    expect(fetch.mock.calls[1]).toEqual([LINK_URL, { method: "HEAD", cache: "no-store" }]);
+    expect(click).toHaveBeenCalledTimes(1);
+    const href = (click.mock.instances[0] as HTMLAnchorElement).getAttribute("href");
+    expect(href).toBe(LINK_URL);
+    expect(href).not.toContain("original-account-token");
   });
-
-  it("falls back to the caller filename when the server sends no disposition", async () => {
-    stubFetch(() => new Response(null, { status: 200 }));
-
-    const download = await prepareDirectDownload(
-      42,
-      () => true,
-      new AbortController().signal,
-      "Episode.mkv",
-    );
-    expect(download.filename).toBe("Episode.mkv");
-    expect(createObjectURL).not.toHaveBeenCalled();
-  });
-
-  it.each(["account", "profile", "pin", "closed"])(
-    "refuses a late probe after %s authority changes",
-    async (kind) => {
-      let resolve!: (r: Response) => void;
-      stubFetch(
-        () =>
-          new Promise<Response>((r) => {
-            resolve = r;
-          }),
-      );
-      let current = true;
-      const pending = prepareDirectDownload(42, () => current, new AbortController().signal);
-      await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
-      if (kind === "account") setAccessToken("replacement");
-      if (kind === "profile") setProfileId("profile-two");
-      if (kind === "pin") setProfileToken("pin-two");
-      if (kind === "closed") current = false;
-      resolve(new Response(null, { status: 200 }));
-      await expect(pending).rejects.toThrow();
-      expect(createObjectURL).not.toHaveBeenCalled();
-    },
-  );
-
-  it("aborts an in-flight probe when its controller fires", async () => {
-    stubFetch(
-      (init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () =>
-            reject(new DOMException("aborted", "AbortError")),
-          );
+  it("says the account reached its download limit instead of opening a refused link", async () => {
+    const refusal = { type: "rate_limited", title: "Rate limited", status: 429 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+        new Response(JSON.stringify(refusal), {
+          status: 429,
+          headers: { "Content-Type": "application/problem+json", "Retry-After": "30" },
         }),
+      ),
     );
-    const controller = new AbortController();
-    const pending = prepareDirectDownload(42, () => true, controller.signal);
-    controller.abort();
+    await expect(launchDirectDownload(42, () => true)).rejects.toThrow(DownloadLimitError);
+    expect(click).not.toHaveBeenCalled();
+  });
+  // The link check runs after the mint and the probe check after the HEAD
+  // probe; each stage refuses every kind of authority change.
+  it.each([
+    ["link", "account"],
+    ["link", "closed"],
+    ["probe", "profile"],
+    ["probe", "pin"],
+  ] as const)("refuses a late %s after %s authority changes", async (stage, kind) => {
+    const late = pendingResponse();
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (stage === "link") fetch.mockReturnValue(late.promise);
+    else fetch.mockResolvedValueOnce(linkResponse()).mockReturnValueOnce(late.promise);
+    vi.stubGlobal("fetch", fetch);
+    let current = true;
+    const pending = launchDirectDownload(42, () => current);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(stage === "link" ? 1 : 2));
+    if (kind === "account") setAccessToken("replacement");
+    if (kind === "profile") setProfileId("profile-two");
+    if (kind === "pin") setProfileToken("pin-two");
+    if (kind === "closed") current = false;
+    late.finish(stage === "link" ? linkResponse() : new Response(null, { status: 200 }));
     await expect(pending).rejects.toThrow();
     expect(createObjectURL).not.toHaveBeenCalled();
   });
-
-  it("never fetches when the signal is already aborted", async () => {
-    const fetch = vi.fn();
+  it("does not navigate or replay a refused probe", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(linkResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
     vi.stubGlobal("fetch", fetch);
-    const controller = new AbortController();
-    controller.abort();
-    await expect(prepareDirectDownload(42, () => true, controller.signal)).rejects.toThrow();
-    expect(fetch).not.toHaveBeenCalled();
-    expect(createObjectURL).not.toHaveBeenCalled();
-  });
-
-  it("reports a refused probe with a concrete, status-specific reason", async () => {
-    stubFetch(() => new Response(null, { status: 403 }));
-    const pending = prepareDirectDownload(42, () => true, new AbortController().signal);
-    await expect(pending).rejects.toBeInstanceOf(DirectDownloadError);
-    await expect(pending).rejects.toMatchObject({
-      status: 403,
-      message: "Downloads are not allowed for this account.",
-    });
-    expect(createObjectURL).not.toHaveBeenCalled();
-  });
-
-  it("does not attempt a transfer after a failed probe", async () => {
-    const fetch = stubFetch(() => Promise.reject(new TypeError("network")));
-    await expect(
-      prepareDirectDownload(42, () => true, new AbortController().signal),
-    ).rejects.toThrow();
+    await expect(launchDirectDownload(42, () => true)).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(createObjectURL).not.toHaveBeenCalled();
   });

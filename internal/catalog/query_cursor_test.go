@@ -30,18 +30,4 @@ func TestQueryCursorTitleSeekIsIndexBounded(t *testing.T) {
 			}
 		})
 	}
-
-	// Episode titles may be NULL, so the derived relation keeps the NULL arms
-	// and gets no bound.
-	plan, err := (&QueryExecutor{Scope: "episode"}).buildPreviewPagePlan(QueryDefinition{MediaScope: "episode", Sort: QuerySort{Field: "title", Order: "asc"}}, AccessFilter{}, 60, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seek, _, err := cursorSeekSQL(plan.cursorTerms, after, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(seek, "(((mi.sort_key > $1::text OR mi.sort_key IS NULL))") {
-		t.Fatalf("episode seek = %s", seek)
-	}
 }

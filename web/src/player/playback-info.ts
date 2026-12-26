@@ -10,7 +10,8 @@ import {
   mentionsAtmos,
 } from "@/lib/mediaFormat";
 import { videoRangeLabel } from "@/lib/videoRange";
-import type { DeliveryV3, EffectiveRecipeV3, PlanV3, SourceDescriptorV3 } from "./protocol-v3";
+import type { BrowserEngineOutput } from "./engine";
+import type { DeliveryV3, PlanV3 } from "./protocol-v3";
 import {
   QUALITY_ORIGINAL_V3,
   normalizeQualityPreferenceV3,
@@ -46,6 +47,7 @@ interface BuildPlaybackInfoSectionsInput {
   runtimeStats: RuntimePlaybackStats;
   /** True while the browser decode engine plays the stream instead of the media element. */
   browserEngine?: boolean;
+  browserOutput?: BrowserEngineOutput;
 }
 
 export function buildPlaybackInfoSections({
@@ -55,9 +57,12 @@ export function buildPlaybackInfoSections({
   requestedVersion,
   runtimeStats,
   browserEngine = false,
+  browserOutput,
 }: BuildPlaybackInfoSectionsInput): PlaybackInfoSection[] {
   const videoTrack = currentSourceVersion ? pickVideoTrack(currentSourceVersion) : undefined;
-  const audioTrack = currentSourceVersion ? pickAudioTrack(currentSourceVersion) : undefined;
+  const audioTrack = currentSourceVersion
+    ? pickAudioTrack(currentSourceVersion, plan.selected_tracks.audio?.index)
+    : undefined;
   const requestedSource =
     requestedVersion &&
     currentSourceVersion &&
@@ -69,11 +74,34 @@ export function buildPlaybackInfoSections({
     {
       title: "Player",
       rows: [
-        { label: "Player", value: browserEngine ? "Browser decoder" : "HTML Video Player" },
-        { label: "Play method", value: formatDelivery(plan.delivery) },
-        { label: "Protocol", value: formatProtocol(streamUrl) },
-        { label: "Stream type", value: formatStreamType(plan) },
-        ...(requestedSource ? [{ label: "Auto-switched from", value: requestedSource }] : []),
+        {
+          label: t("web.player.info.player"),
+          value: browserEngine
+            ? t("web.player.info.playerBrowserDecoder")
+            : t("web.player.info.playerHtmlVideo"),
+        },
+        ...(browserOutput
+          ? [
+              {
+                label: t("web.player.info.videoRangeType"),
+                value: browserOutput.dynamicRange.toUpperCase(),
+              },
+              ...(browserOutput.audioChannels
+                ? [
+                    {
+                      label: t("web.player.info.audioCodec"),
+                      value: `PCM ${browserOutput.audioChannels === 8 ? "7.1" : browserOutput.audioChannels === 6 ? "5.1" : "2.0"}`,
+                    },
+                  ]
+                : []),
+            ]
+          : []),
+        { label: t("web.player.info.playMethod"), value: formatDelivery(plan.delivery) },
+        { label: t("web.player.info.protocol"), value: formatProtocol(streamUrl) },
+        { label: t("web.player.info.streamType"), value: formatStreamType(plan) },
+        ...(requestedSource
+          ? [{ label: t("web.player.info.autoSwitchedFrom"), value: requestedSource }]
+          : []),
       ],
     },
     {
@@ -536,8 +564,15 @@ function pickVideoTrack(version: PlayerFileVersion): PlayerVideoTrack | undefine
   return version.video_tracks?.[0];
 }
 
-function pickAudioTrack(version: PlayerFileVersion): PlayerAudioTrack | undefined {
-  return version.audio_tracks?.find((track) => track.default) ?? version.audio_tracks?.[0];
+// The track the plan plays, which is often not the file's default (an
+// original-language track over a default dub, say).
+function pickAudioTrack(
+  version: PlayerFileVersion,
+  selectedIndex?: number,
+): PlayerAudioTrack | undefined {
+  const tracks = version.audio_tracks;
+  if (selectedIndex != null && tracks?.[selectedIndex]) return tracks[selectedIndex];
+  return tracks?.find((track) => track.default) ?? tracks?.[0];
 }
 
 function displayValue(value?: string): string {

@@ -2,6 +2,7 @@ package apiv2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -51,6 +52,7 @@ var classes = map[Class]bool{
 // read the declaration at request time.
 const (
 	metaClass           = "silo.class"
+	metaQuietLog        = "silo.quiet_log"
 	metaPermission      = "silo.permission"
 	metaDemoRestricted  = "silo.demo_restricted"
 	metaProfileOptional = "silo.profile_optional"
@@ -63,10 +65,14 @@ const (
 	metaRetrySafety     = "silo.retry_safety"
 	metaDeprecation     = "silo.deprecation"
 	metaBlankBodyAbsent = "silo.blank_body_absent"
-	// metaIdentityOnly marks an operation whose output declares an ETag: its
-	// responses are served identity-encoded (IdentityEncoded), so a request
-	// that forbids identity is refused up front (encodingGuard).
+	metaBodyNoMediaType = "silo.body_no_media_type"
+	// metaIdentityOnly marks an operation whose output declares a strong ETag:
+	// its responses are served identity-encoded (IdentityEncoded), so a
+	// request that forbids identity is refused up front (encodingGuard).
 	metaIdentityOnly = "silo.identity_only"
+	// metaWeakValidator marks a WeakValidator read, whose 304 encodingGuard
+	// gives the Vary its compressed 200 carries.
+	metaWeakValidator = "silo.weak_validator"
 	// metaFormSchema names the multipart form type of an operation whose
 	// RawBody is a huma.MultipartFormFiles[T]; the document hook registers
 	// the form under that name so the request schema is not anonymous.
@@ -147,6 +153,26 @@ type Operation struct {
 	// DemoRestricted marks a mutation that demo mode refuses to non-admins.
 	// It is refused on reads and on ClassPublic, where no gate runs.
 	DemoRestricted bool
+	// Origins is what a login session opened a given way may do with the
+	// operation (origin_decisions.go). Every operation of class
+	// authenticated, profile scoped or permission gated states a decision
+	// for a session another app's key opened, reads included; the origin
+	// gate enforces a refusal right after authentication. It is refused on
+	// ClassPublic and ClassActingAdmin.
+	Origins OriginDecisions
+	// CapabilityFor, on a capability read, names the operations whose
+	// action its permission answer (allowed) describes. The answer is false
+	// for a session of a judged kind every one of those operations refuses;
+	// documented as x-silo-capability-for.
+	CapabilityFor []string
+	// SameOrigin is for an operation that acts on what the request itself is
+	// rather than on a credential it carries: its network identity, or a
+	// server with no administrator yet. Its preflight is not granted and its
+	// answers carry no CORS (cors.go), so a page on another origin can neither
+	// send it JSON nor read the answer, and its gate refuses a request whose
+	// Fetch Metadata names another site before any other gate, the rate
+	// limiter included.
+	SameOrigin bool
 	// ProfileOptional, on a ClassProfileScoped operation, accepts an absent
 	// X-Profile-Id: viewer access still resolves and judges a present header,
 	// but the profile-required gate is not run, as on the v1 routes whose
@@ -210,6 +236,12 @@ type Operation struct {
 	// binds `header:"If-None-Match"`, the output carries `header:"ETag"` and
 	// an int Status so the handler can answer 304 through NotModified.
 	Conditional bool
+	// WeakValidator marks a Conditional read whose ETag is weak (`W/"..."`).
+	// A weak tag names the representation in every content coding (RFC 9110
+	// 8.8.1), so the response compresses instead of going out
+	// identity-encoded. If-Match is still evaluated first, and its strong
+	// comparison never passes a weak tag, so only `If-Match: *` gets past it.
+	WeakValidator bool
 	// CreateOnly marks a PUT with a client-selected resource ID that honors
 	// `If-None-Match: *` as a create-only request: the input binds
 	// `header:"If-None-Match"` as a string, the output carries
@@ -260,6 +292,9 @@ type Registry struct {
 
 	mu                      sync.Mutex
 	ops                     []Declared
+	origins                 map[string]OriginDecisions
+	permissionOps           map[string][]string
+	sameOriginPaths         []string
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
 
@@ -319,25 +354,30 @@ func (reg *Registry) Declared() []Declared {
 // forbids: registration runs at startup, where a panic is a build failure,
 // not a request failure.
 func Register[I, O any](reg *Registry, op Operation, handler func(context.Context, *I) (*O, error)) {
-	handler = prepareCapabilityOperation(&op, handler)
+	if op.CapabilityFor == nil {
+		op.CapabilityFor = capabilityMembers[op.OperationID+" allowed"].governs
+	}
+	handler = prepareCapabilityOperation(&op, handler, reg.capabilityPermitted(op.CapabilityFor))
+	reg.recordOrigins(op.OperationID, op.Origins)
+	reg.recordPermission(op.Permission, op.OperationID)
 	if op.Audited {
 		audited := handler
 		handler = func(ctx context.Context, in *I) (*O, error) {
 			return audited(auditmutation.WithDomainAudit(ctx), in)
 		}
 	}
-	wrapped := handler
-	handler = func(ctx context.Context, in *I) (*O, error) {
-		out, err := wrapped(ctx, in)
-		noteOperationError(ctx, err)
-		return out, err
-	}
-	var in I
-	var out O
-	inType := reflect.TypeOf(in)
-	outType := reflect.TypeOf(out)
+	inType, outType := reflect.TypeFor[I](), reflect.TypeFor[O]()
+	descriptions := reg.prepareOperation(&op, inType, outType)
+	huma.Register(reg.api, op.Operation, handler)
+	reg.documentOperation(op, outType, descriptions)
+}
+
+// prepareOperation checks and completes a declaration before Huma reads it. It
+// and documentOperation are not generic because the compiler copies Register
+// for every operation, and there are more than a thousand.
+func (reg *Registry) prepareOperation(op *Operation, inType, outType reflect.Type) map[string]string {
 	if !reg.fromSnapshot {
-		validateRegistration(op, inType, outType)
+		validateRegistration(*op, inType, outType)
 	}
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
@@ -345,6 +385,8 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	op.Metadata[metaClass] = op.Class
 	op.Metadata[metaPermission] = op.Permission
 	op.Metadata[metaDemoRestricted] = op.DemoRestricted
+	recordOriginDecisions(op)
+	op.Metadata[metaSameOrigin] = op.SameOrigin
 	op.Metadata[metaProfileOptional] = op.ProfileOptional
 	op.Metadata[metaHouseholdGate] = op.HouseholdProfileGate
 	op.Metadata[metaRateLimitBucket] = op.RateLimitBucket
@@ -353,11 +395,14 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	op.Metadata[metaCreateOnly] = op.CreateOnly
 	op.Metadata[metaRetrySafety] = string(op.RetrySafety)
 	op.Metadata[metaBlankBodyAbsent] = op.BlankBodyIsAbsent
+	op.Metadata[metaBodyNoMediaType] = op.BodyMayLackMediaType
+	op.Metadata[metaUntimed] = op.Untimed
 	if op.Deprecation != nil {
 		op.Metadata[metaDeprecation] = op.Deprecation
 	}
-	op.Metadata[metaIdentityOnly] = op.GuardedReceipt || declaresHeader(outType, etagField)
-	documentDeclaration(&op, inType)
+	op.Metadata[metaIdentityOnly] = op.GuardedReceipt || (declaresHeader(outType, etagField) && !op.WeakValidator)
+	op.Metadata[metaWeakValidator] = op.WeakValidator
+	documentDeclaration(op, inType)
 	limit := op.MaxBodyBytes
 	if limit == 0 {
 		limit = MaxJSONBodyBytes
@@ -384,9 +429,13 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	// restored after.
 	var descriptions map[string]string
 	if !reg.fromSnapshot {
-		descriptions = declaredResponseDescriptions(op)
+		descriptions = declaredResponseDescriptions(*op)
 	}
-	huma.Register(reg.api, op.Operation, handler)
+	return descriptions
+}
+
+// documentOperation completes the OpenAPI document after Huma registered op.
+func (reg *Registry) documentOperation(op Operation, outType reflect.Type, descriptions map[string]string) {
 	if !reg.fromSnapshot {
 		documentCapabilityScope(reg, op, outType)
 		documentDeclaredResponseDescriptions(reg.api.OpenAPI(), op, descriptions)
@@ -478,6 +527,9 @@ func checkOperation(op Operation) error {
 	if op.DemoRestricted && !isMutatingMethod(op.Method) {
 		return fmt.Errorf("demo restriction is inert on %s: only mutations are restricted", op.Method)
 	}
+	if err := checkOriginDecisions(op); err != nil {
+		return err
+	}
 	if op.ProfileOptional && op.Class != ClassProfileScoped {
 		return fmt.Errorf("profile optional is only meaningful on class %s", ClassProfileScoped)
 	}
@@ -498,6 +550,9 @@ func checkOperation(op Operation) error {
 	}
 	if op.Conditional && op.Method != http.MethodGet && op.Method != http.MethodHead {
 		return fmt.Errorf("conditional is for GET and HEAD; %s has no If-None-Match read to answer 304", op.Method)
+	}
+	if op.WeakValidator && !op.Conditional {
+		return errors.New("weak validator is for conditional reads; guarded and create-only writes need a strong ETag")
 	}
 	if op.CreateOnly && op.Method != http.MethodPut {
 		return fmt.Errorf("create-only is for PUT with a client-selected id; %s has no If-None-Match: * create to refuse", op.Method)

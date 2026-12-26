@@ -10,6 +10,7 @@ import {
   type ClientPlaybackContextV3,
   type FailureV3,
   type PlanV3,
+  type PlayOriginV3,
   type ProgressPersistenceV3,
   type ReplanOperationV3,
   type ReplanRequestV3,
@@ -36,27 +37,15 @@ const BASE_CLIENT_FEATURES_V3 = [FEATURE_PLAYBACK_PLAN_V3];
 /**
  * The features the video watch page adds: it executes the realtime
  * `plan_invalidated` command (see `VideoPlayer`) and replans off the plan the
- * server names, follows the realtime `source_committed` event to re-key its
- * version menu to the streamed release, and folds the realtime
- * `inventory_updated` push into its track menus.
- *
- * `plan_invalidated_v1` stays on its own promise and is not sufficient for the
- * audio reconciliation: the server gates that withdrawal on
- * `default_audio_reconcile_response_v1`, which this surface also advertises
- * because it answers the withdrawal as a non-failure `track_change` and names
- * the reason on the replan.
+ * server names, it leaves with its own notice when the server ends a session
+ * paused too long (410 `playback_session_paused_timeout`), and it leaves out
+ * the start position of a multipart item so the server opens the right part.
  */
 export const VIDEO_CLIENT_FEATURES_V3 = [
   FEATURE_PLAN_INVALIDATED_V3,
   "marker_thumbnails_v1",
-  FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3,
-  FEATURE_SOURCE_COMMITTED_V3,
-  FEATURE_INVENTORY_UPDATED_V3,
-  // A deferred plan marks tracks_pending and promises a follow-up: the menus
-  // must stay in their loading state until inventory_updated (or the inventory
-  // poll) replaces the provisional list. Without this token the server keeps
-  // the synchronous path and never marks a plan pending.
-  FEATURE_DEFERRED_TRACK_INVENTORY_V3,
+  "paused_timeout_v1",
+  "multipart_item_timeline_v1",
 ];
 
 /**
@@ -149,6 +138,8 @@ export interface StartRequestInput {
   forceStartPosition: boolean;
   /** Omitted means the server owns durable item progress. */
   progressPersistence?: ProgressPersistenceV3;
+  /** `tv` for a tuned channel; the server refuses it without client-owned progress. */
+  origin?: PlayOriginV3;
   explicitAudioTrackIndex?: number | null;
   subtitleTrackIndex?: number | null;
   /** File-bound subtitle identity carried into a replacement start, so a
@@ -206,6 +197,7 @@ export function buildStartRequestV3(input: StartRequestInput): StartRequestV3 {
       ? { start_position: clampPosition(input.position) }
       : {}),
     ...(input.progressPersistence ? { progress_persistence: input.progressPersistence } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
     ...(input.explicitAudioTrackIndex != null && input.explicitAudioTrackIndex >= 0
       ? { audio_track_index: input.explicitAudioTrackIndex }
       : {}),

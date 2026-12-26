@@ -14,6 +14,8 @@ import (
 
 // memPlaylistStore is an in-memory PlaylistStore for handler tests.
 type memPlaylistStore struct {
+	PlaylistStore
+
 	mu    sync.Mutex
 	rows  map[string]Playlist       // id -> row
 	items map[string][]PlaylistItem // playlist_id -> items
@@ -53,22 +55,6 @@ func (m *memPlaylistStore) CreatePlaylist(_ context.Context, p Playlist) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rows[p.ID] = p
-	return nil
-}
-
-func (m *memPlaylistStore) UpdatePlaylist(_ context.Context, p Playlist) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	existing, ok := m.rows[p.ID]
-	if !ok {
-		return ErrNotFound
-	}
-	existing.Name = p.Name
-	existing.Description = p.Description
-	existing.CoverItem = p.CoverItem
-	existing.IsPublic = p.IsPublic
-	existing.UpdatedAt = time.Now()
-	m.rows[p.ID] = existing
 	return nil
 }
 

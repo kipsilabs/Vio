@@ -45,6 +45,14 @@ const (
 	copySeekAnchorProbeLatencyScale = 2
 )
 
+type copySeekAnchorCacheKey struct {
+	ffmpegPath      string
+	inputPath       string
+	revision        string
+	seekMillis      int64
+	segmentDuration int
+}
+
 var (
 	copySeekProbeGroup singleflight.Group
 	copySeekProbeSlots = make(chan struct{}, maxConcurrentCopySeekProbes)
@@ -70,449 +78,18 @@ type copySeekAnchor struct {
 	segment int
 }
 
-// ErrTransientProvider marks an ffmpeg failure whose cause is the upstream
-// provider answering an HTTP 5xx, as opposed to the source bytes being
-// undecodable or the request being canceled. Callers retry it with a bounded
-// backoff instead of treating the candidate as dead or hammering the provider.
-var ErrTransientProvider = errors.New("transient provider error")
-
-// IsTransientProviderError reports whether err is (or wraps) a transient
-// provider failure, so a retry path can back off before re-probing the same
-// candidate.
-func IsTransientProviderError(err error) bool {
-	return errors.Is(err, ErrTransientProvider)
-}
-
-// upstream5xxMarkers are the ffmpeg stderr fragments that mean the upstream
-// answered 5xx. ffmpeg's HTTP protocol logs "Server returned 5XX Server Error
-// reply" (and the concrete 5xx codes) before "Error opening input file"; the
-// status-class phrase is the stable part. Only 5xx counts here: 4xx is a
-// configuration/authentication problem the provider will keep refusing, so a
-// retry would not help and it is left as an ordinary failure.
-var upstream5xxMarkers = []string{
-	"Server returned 5XX",
-	"Server returned 500",
-	"Server returned 501",
-	"Server returned 502",
-	"Server returned 503",
-	"Server returned 504",
-	"Server returned 505",
-}
-
-// upstream5xxMarker returns the first marker proving the probe's stderr tail
-// names an upstream 5xx, or the empty string when none does.
-func upstream5xxMarker(stderrTail string) string {
-	for _, marker := range upstream5xxMarkers {
-		if strings.Contains(stderrTail, marker) {
-			return marker
-		}
+// A local file can be replaced without changing its size or mtime. Relays
+// identify each granted revision by URL and expose its size and mtime,
+// without a local file handle.
+func copySeekRevision(ctx context.Context, path string) (string, error) {
+	if !fspath.IsRelayed(path) {
+		return fspath.CurrentFileRevision(ctx, path)
 	}
-	return ""
-}
-
-// transientProviderCause wraps the command error with ErrTransientProvider when
-// the probe's stderr tail names an upstream 5xx. The original error is kept so
-// the exit status and message still reach the caller.
-func transientProviderCause(err error, stderrTail string) error {
-	if upstream5xxMarker(stderrTail) != "" {
-		return fmt.Errorf("%w: %w", ErrTransientProvider, err)
+	info, err := fspath.StatContext(ctx, path)
+	if err != nil || info == nil {
+		return "", err
 	}
-	return err
-}
-
-// externalProbeKillSignals are the signals that mean the probe process was
-// terminated from outside instead of exiting with a status of its own. SIGKILL
-// is the OOM killer or an operator's kill -9; SIGTERM is an orderly external
-// stop. Either one says nothing about the source bytes, so the probe is retried
-// once. Other signals (for example a repeatable FFmpeg crash) stay ordinary
-// failures, because a second probe would die the same way.
-var externalProbeKillSignals = []syscall.Signal{syscall.SIGKILL, syscall.SIGTERM}
-
-// copySeekProbeKill reports the external termination signal that ended the probe
-// process, if any. A decoder rejection, an invalid configuration, or a 4xx
-// refusal exits with a status instead, so only a signal match is treated as an
-// external kill rather than a verdict about the release.
-func copySeekProbeKill(err error) (syscall.Signal, bool) {
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil {
-		return 0, false
-	}
-	status, ok := exitErr.Sys().(syscall.WaitStatus)
-	if !ok || !status.Signaled() {
-		return 0, false
-	}
-	sig := status.Signal()
-	for _, external := range externalProbeKillSignals {
-		if sig == external {
-			return sig, true
-		}
-	}
-	return 0, false
-}
-
-// classifyCopySeekProbeFailure turns one FFmpeg probe failure into the error a
-// caller classifies for retry, and logs why. The probe context is checked first:
-// context cancellation, including the probe's own budget expiring, kills the
-// process with SIGKILL, and that kill is our own doing rather than evidence
-// about the release, so it is not transient (a caller cancellation must never be
-// retried and a timeout keeps its existing single immediate retry). An external
-// SIGKILL/SIGTERM with the probe context still live is also not evidence about
-// the release, so it is transient and the caller's bounded retry applies. An
-// upstream 5xx marker is transient too, but the caller backs off before
-// re-probing a provider that is already failing. Everything else, such as a
-// decoder rejection or a 4xx configuration refusal, stays an ordinary failure.
-func classifyCopySeekProbeFailure(ctx context.Context, err error, stderr string) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		// Our own budget ended, so the caller that wanted this anchor has already
-		// answered its own attempt deadline (the probe runs detached from it and
-		// only reaches this point when the killed process is reaped). This is a
-		// DEBUG record of that reap, not a second warning: the attempt that owned
-		// the budget logs the operator-facing verdict (retry or degrade) itself,
-		// and logging it here too made a draining first attempt read as if the
-		// retry had died on arrival.
-		slog.DebugContext(ctx, "copy seek anchor probe ended at its attempt budget; not a provider verdict",
-			"component", "playback",
-			"cause", ctxErr,
-			"error", err,
-		)
-		return fmt.Errorf("resolve copy seek anchor: probe interrupted: %w", ctxErr)
-	}
-	if sig, ok := copySeekProbeKill(err); ok {
-		slog.WarnContext(ctx, "copy seek anchor probe killed by an external signal; treating the probe as transient",
-			"component", "playback",
-			"signal", sig.String(),
-			"error", err,
-		)
-		return fmt.Errorf("%w: %w", ErrTransientProvider, err)
-	}
-	if marker := upstream5xxMarker(stderr); marker != "" {
-		slog.WarnContext(ctx, "copy seek anchor probe hit a transient upstream provider response",
-			"component", "playback",
-			"marker", marker,
-			"error", err,
-		)
-		return fmt.Errorf("%w: %w", ErrTransientProvider, err)
-	}
-	return err
-}
-
-// anchorProbeRunner runs the FFmpeg observation that produces an anchor. It is
-// a seam so tests can exercise caching without spawning a process.
-type anchorProbeRunner func(
-	ctx context.Context,
-	ffmpegPath string,
-	inputPath string,
-	requestedSeekSeconds float64,
-	segmentDuration int,
-) (float64, int, error)
-
-type copySeekAnchorCacheEntry struct {
-	anchor copySeekAnchor
-	// maxRequested is the highest requested position a probe covered for
-	// anchor, kept as an inclusive upper bound: every position in
-	// (anchor, maxRequested] resolves to anchor. The probed request
-	// position itself was observed by FFmpeg to yield anchor, so an exact
-	// repeat is proven — unlike a request exactly on the anchor keyframe,
-	// which stays unproven (Matroska pre-roll) and always re-probes. A
-	// probe returns one packet and cannot prove the GOP continues past it.
-	maxRequested float64
-	expiresAt    time.Time
-}
-
-// copySeekAnchorCache memoizes anchors by stable source identity, segment
-// duration, and FFmpeg build, keyed by the GOP (resolved keyframe) each anchor
-// starts. A resolved keyframe serves positions in its GOP, so a repeat or
-// random seek into an already-probed GOP does not pay for a fresh FFmpeg probe.
-// now and probe are injectable for tests and default to time.Now and the real
-// probe.
-type copySeekAnchorCache struct {
-	mu         sync.Mutex
-	entries    map[string]copySeekAnchorCacheEntry
-	ttl        time.Duration
-	maxEntries int
-	now        func() time.Time
-	probe      anchorProbeRunner
-}
-
-func (c *copySeekAnchorCache) clock() time.Time {
-	if c != nil && c.now != nil {
-		return c.now()
-	}
-	return time.Now()
-}
-
-// lookup returns the cached anchor for a requested position. It finds the
-// latest observed keyframe at or before requested and serves it only when the
-// request lies inside the interval a probe has proven: requested is greater
-// than anchor and at most maxRequested. Reuse never extends past that proven
-// interval, because an unobserved keyframe between the anchor and a later
-// request would otherwise be served the wrong anchor. The lower bound remains
-// exclusive: FFmpeg can emit the preceding packet for an exact keyframe seek
-// (Matroska pre-roll), so a request on the anchor keyframe re-probes.
-func (c *copySeekAnchorCache) lookup(sourceKey string, requested float64) (copySeekAnchor, bool) {
-	if c == nil || sourceKey == "" {
-		return copySeekAnchor{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.clock()
-	prefix := sourceKey + "\x00kf="
-	var best copySeekAnchorCacheEntry
-	found := false
-	for key, entry := range c.entries {
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		if !now.Before(entry.expiresAt) {
-			delete(c.entries, key)
-			continue
-		}
-		if entry.anchor.seconds > requested {
-			continue
-		}
-		if !found || entry.anchor.seconds > best.anchor.seconds {
-			best, found = entry, true
-		}
-	}
-	if !found {
-		return copySeekAnchor{}, false
-	}
-	if requested <= best.anchor.seconds {
-		// The request sits on the keyframe boundary; the probe may resolve the
-		// preceding packet, so this entry cannot answer it.
-		return copySeekAnchor{}, false
-	}
-	if requested <= best.maxRequested {
-		return best.anchor, true
-	}
-	// Past the interval this probe proved, a later keyframe may already have
-	// started the next GOP; re-probe rather than assume the GOP continues.
-	return copySeekAnchor{}, false
-}
-
-// store records a resolved anchor under its GOP key. A repeat observation at a
-// higher position extends the proven interval for that keyframe; reuse is
-// bounded to that interval, because one probe cannot prove where the GOP ends.
-// The stored position is an inclusive upper bound: the exact probed request
-// was observed to yield anchor, so it reuses (see lookup). Only a request
-// exactly on the anchor keyframe stays unproven (Matroska pre-roll).
-func (c *copySeekAnchorCache) store(sourceKey string, requested float64, anchor copySeekAnchor) {
-	if c == nil || sourceKey == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[string]copySeekAnchorCacheEntry)
-	}
-	now := c.clock()
-	// Drop expired entries first so a bounded cache is not crowded by entries
-	// that will never be served again.
-	for k, entry := range c.entries {
-		if !now.Before(entry.expiresAt) {
-			delete(c.entries, k)
-		}
-	}
-	key := copySeekAnchorGOPKey(sourceKey, anchor.seconds)
-	entry, ok := c.entries[key]
-	if ok {
-		if requested > entry.maxRequested {
-			entry.maxRequested = requested
-		}
-		entry.expiresAt = now.Add(c.ttl)
-	} else {
-		entry = copySeekAnchorCacheEntry{anchor: anchor, maxRequested: requested, expiresAt: now.Add(c.ttl)}
-	}
-	c.entries[key] = entry
-	for len(c.entries) > c.maxEntries {
-		oldestKey := ""
-		var oldest time.Time
-		for k, e := range c.entries {
-			if oldestKey == "" || e.expiresAt.Before(oldest) {
-				oldestKey, oldest = k, e.expiresAt
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(c.entries, oldestKey)
-	}
-}
-
-// copySeekAnchorSourceKey identifies one (source, segment duration, FFmpeg
-// build) observation space. sourceIdentity — not inputPath — is used so
-// concurrent resume starts that resolve to different pinned relay URLs still
-// share one probe. The resolved FFmpeg path and the segment duration stay in the
-// key because both change the resolved anchor or the segment index derived from
-// it, so anchors are never reused across sources or segment durations.
-func copySeekAnchorSourceKey(ffmpegPath, sourceIdentity string, segmentDuration int) string {
-	return strings.Join([]string{
-		ffmpegPath,
-		sourceIdentity,
-		strconv.Itoa(segmentDuration),
-	}, "\x00")
-}
-
-// copySeekAnchorGOPKey identifies one observed GOP by the keyframe that starts
-// it. Anchors are stored under this key rather than the requested position so a
-// probe serves the rest of its GOP.
-func copySeekAnchorGOPKey(sourceKey string, keyframe float64) string {
-	return sourceKey + "\x00kf=" + strconv.FormatFloat(keyframe, 'g', -1, 64)
-}
-
-// copySeekAnchorProbeNeedMark is the slowest cost one source's anchor probe
-// recently proved it needs, stamped when it was observed.
-type copySeekAnchorProbeNeedMark struct {
-	need       time.Duration
-	observedAt time.Time
-}
-
-// copySeekAnchorProbeNeedTracker remembers, per source, how long the anchor
-// probe itself needed. The link's provider-listing latency is not that number: a
-// probe pays a byte seek into the release and a frame read on top of the open,
-// so a link that lists in 3.6s can need 11.6s to anchor a deep position. Sizing
-// the first attempt from the link's listing therefore keeps handing a slow probe
-// a budget it already proved too small. The mark is keyed like the anchor cache
-// (source identity, segment duration, FFmpeg build) so one release's cost never
-// sizes another's, and it lives as long as an anchor so the next seek in the
-// same session starts from evidence rather than from the floor.
-type copySeekAnchorProbeNeedTracker struct {
-	mu    sync.Mutex
-	marks map[string]copySeekAnchorProbeNeedMark
-	now   func() time.Time
-}
-
-func (t *copySeekAnchorProbeNeedTracker) clock() time.Time {
-	if t != nil && t.now != nil {
-		return t.now()
-	}
-	return time.Now()
-}
-
-// record keeps the slowest need observed for sourceKey inside the window. A
-// budget that expired records that budget as a lower bound: the probe needed at
-// least that much. An observation only replaces the mark when it is slower, and
-// the mark's timestamp stays with the measurement that set it, so a fast probe
-// after a slow one cannot retract the room the slow one proved necessary.
-func (t *copySeekAnchorProbeNeedTracker) record(sourceKey string, need time.Duration) {
-	if t == nil || sourceKey == "" || need <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.marks == nil {
-		t.marks = make(map[string]copySeekAnchorProbeNeedMark)
-	}
-	now := t.clock()
-	mark, ok := t.marks[sourceKey]
-	if ok && now.Sub(mark.observedAt) < copySeekAnchorCacheTTL && mark.need >= need {
-		return
-	}
-	if !ok && len(t.marks) >= copySeekAnchorCacheMax {
-		for key, entry := range t.marks {
-			if now.Sub(entry.observedAt) >= copySeekAnchorCacheTTL {
-				delete(t.marks, key)
-			}
-		}
-	}
-	t.marks[sourceKey] = copySeekAnchorProbeNeedMark{need: need, observedAt: now}
-}
-
-// lookup returns the slowest recent need for sourceKey, or 0 when nothing was
-// measured inside the window. A lapsed mark is dropped on read so the map stays
-// bounded.
-func (t *copySeekAnchorProbeNeedTracker) lookup(sourceKey string) time.Duration {
-	if t == nil || sourceKey == "" {
-		return 0
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	mark, ok := t.marks[sourceKey]
-	if !ok {
-		return 0
-	}
-	if t.clock().Sub(mark.observedAt) >= copySeekAnchorCacheTTL {
-		delete(t.marks, sourceKey)
-		return 0
-	}
-	return mark.need
-}
-
-// copySeekAnchorProbeNeeds is the process-wide probe-cost tracker. Tests replace
-// it to inject a clock.
-var copySeekAnchorProbeNeeds = &copySeekAnchorProbeNeedTracker{marks: make(map[string]copySeekAnchorProbeNeedMark)}
-
-// CopySeekAnchorProbeBudgetHint returns the per-attempt budget this source's
-// recent anchor probes imply, or 0 when the source is unmeasured. It is twice
-// the slowest cost a probe paid (or the smallest budget a probe already
-// exhausted), bounded by the per-probe cap: a budget larger than the probe can
-// ever use would only hold the attempt window open on paper. Callers take the
-// larger of this and their link-derived budget, so a fast source keeps exactly
-// the budget it had.
-func CopySeekAnchorProbeBudgetHint(ffmpegPath, sourceIdentity string, segmentDuration int) time.Duration {
-	identity := strings.TrimSpace(sourceIdentity)
-	if identity == "" {
-		return 0
-	}
-	if segmentDuration <= 0 {
-		segmentDuration = DefaultSegmentDuration
-	}
-	sourceKey := copySeekAnchorSourceKey(ResolveFFmpegPath(ffmpegPath), identity, segmentDuration)
-	need := copySeekAnchorProbeNeeds.lookup(sourceKey)
-	if need <= 0 {
-		return 0
-	}
-	budget := copySeekAnchorProbeLatencyScale * need
-	if budget > CopySeekProbeTimeout {
-		budget = CopySeekProbeTimeout
-	}
-	return budget
-}
-
-// copySeekAnchorRetryFlightKey marks a probe launched by a caller's retry
-// attempt. It is a context key, read only when the flight key is built.
-type copySeekAnchorRetryFlightKey struct{}
-
-// WithCopySeekAnchorRetryFlight returns ctx marked as a retry attempt's probe.
-//
-// A retry must not join the flight its own first attempt may still be
-// draining. The first caller returns as soon as its attempt budget ends, but
-// the flight it started keeps running (see the WithoutCancel probe context) to
-// finish the killed probe and populate the cache. A retry that calls in during
-// that drain window used to join the spent flight and receive the first
-// attempt's timeout a few milliseconds later — with its own fresh budget
-// untouched — so the reserved retry never opened the provider and the start
-// answered a non-retryable terminal. Giving the retry its own flight makes it
-// spend the budget the caller reserved for it.
-func WithCopySeekAnchorRetryFlight(ctx context.Context) context.Context {
-	if ctx == nil {
-		return nil
-	}
-	return context.WithValue(ctx, copySeekAnchorRetryFlightKey{}, true)
-}
-
-// copySeekAnchorFlightKey identifies one in-flight probe for singleflight
-// coalescing. It keeps the exact requested position because two positions in
-// one GOP cannot be known to share a keyframe until the probe returns; only an
-// identical concurrent request joins the flight. Retries carry their own
-// namespace so they never coalesce onto a first attempt's draining flight.
-func copySeekAnchorFlightKey(ctx context.Context, sourceKey string, requestedSeekSeconds float64) string {
-	key := sourceKey + "\x00ss=" + strconv.FormatFloat(requestedSeekSeconds, 'g', -1, 64)
-	if ctx != nil {
-		if retry, _ := ctx.Value(copySeekAnchorRetryFlightKey{}).(bool); retry {
-			key += "\x00retry"
-		}
-	}
-	return key
-}
-
-// copySeekAnchorProbe returns the configured probe runner, falling back to the
-// real FFmpeg probe when a test has not installed one.
-func (c *copySeekAnchorCache) probeRunner() anchorProbeRunner {
-	if c != nil && c.probe != nil {
-		return c.probe
-	}
-	return resolveCopySeekAnchor
+	return fmt.Sprintf("relay:%d:%d", info.Size(), info.ModTime().UnixNano()), nil
 }
 
 // ResolveCopySeekAnchor returns the keyframe timestamp FFmpeg's input seek will
@@ -583,42 +160,32 @@ func ResolveCopySeekAnchorForSource(
 	}
 
 	resolvedFFmpegPath := ResolveFFmpegPath(ffmpegPath)
-	identity := strings.TrimSpace(sourceIdentity)
-	if identity == "" {
-		identity = inputPath
+	var cacheKey copySeekAnchorCacheKey
+	revision, _ := copySeekRevision(ctx, inputPath)
+	if revision != "" {
+		cacheKey = copySeekAnchorCacheKey{
+			ffmpegPath:      resolvedFFmpegPath,
+			inputPath:       inputPath,
+			revision:        revision,
+			seekMillis:      int64(math.Round(requestedSeekSeconds * 1000)),
+			segmentDuration: segmentDuration,
+		}
+		copySeekAnchorCacheMu.RLock()
+		if cached, ok := copySeekAnchorCache[cacheKey]; ok {
+			copySeekAnchorCacheMu.RUnlock()
+			return cached.seconds, cached.segment, nil
+		}
+		copySeekAnchorCacheMu.RUnlock()
 	}
-	sourceKey := copySeekAnchorSourceKey(resolvedFFmpegPath, identity, segmentDuration)
-
-	// Fast path: a previous probe already proved this position resolves to its
-	// keyframe. This is what turns a repeat or nearby seek into a zero-probe
-	// start.
-	if anchor, ok := copySeekAnchors.lookup(sourceKey, requestedSeekSeconds); ok {
-		return anchor.seconds, anchor.segment, nil
-	}
-
-	flightKey := copySeekAnchorFlightKey(ctx, sourceKey, requestedSeekSeconds)
-	resultCh := copySeekProbeGroup.DoChan(flightKey, func() (any, error) {
-		// Another caller may have populated the cache between the fast-path
-		// check and this closure starting.
-		if anchor, ok := copySeekAnchors.lookup(sourceKey, requestedSeekSeconds); ok {
-			return anchor, nil
-		}
-		budget, shortened := copySeekProbeTimeoutFor(ctx)
-		if budget <= 0 {
-			return copySeekAnchor{}, context.DeadlineExceeded
-		}
-		if shortened {
-			slog.InfoContext(ctx, "copy seek anchor probe bounded below its per-probe cap by the attempt budget",
-				"component", "playback",
-				"budget", budget,
-				"cap", CopySeekProbeTimeout,
-			)
-		}
-		// WithoutCancel keeps the probe alive across a client disconnect so a
-		// completed observation can still populate the cache, but the derived
-		// deadline is the caller's remaining budget: the probe can no longer
-		// outlive the request by a full probe timeout.
-		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	key := strings.Join([]string{
+		resolvedFFmpegPath,
+		inputPath,
+		revision,
+		strconv.FormatFloat(requestedSeekSeconds, 'f', 6, 64),
+		strconv.Itoa(segmentDuration),
+	}, "\x00")
+	resultCh := copySeekProbeGroup.DoChan(key, func() (any, error) {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copySeekProbeTimeout)
 		defer cancel()
 		select {
 		case copySeekProbeSlots <- struct{}{}:
@@ -630,16 +197,28 @@ func ResolveCopySeekAnchorForSource(
 			)
 			return copySeekAnchor{}, probeCtx.Err()
 		}
-		probeStarted := time.Now()
-		seconds, segment, err := copySeekAnchors.probeRunner()(probeCtx, resolvedFFmpegPath, inputPath, requestedSeekSeconds, segmentDuration)
-		if err != nil {
-			// Our own budget ending is evidence about the link: this probe needed
-			// at least that long. Recording it (as a lower bound) is what lets the
-			// next start size its first attempt so a slow link is not rediscovered
-			// from the floor on every seek. Other failures say nothing about cost
-			// and are not recorded.
-			if probeCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-				copySeekAnchorProbeNeeds.record(sourceKey, budget)
+		anchor, err := rereadCopySource(func() (copySeekAnchor, error) {
+			seconds, segment, err := resolveCopySeekAnchor(probeCtx, resolvedFFmpegPath, inputPath, requestedSeekSeconds, segmentDuration)
+			anchor := copySeekAnchor{seconds: seconds, segment: segment}
+			if err != nil || revision == "" {
+				return anchor, err
+			}
+			// A replacement can finish while FFmpeg opens or reads the input.
+			current, err := copySeekRevision(probeCtx, inputPath)
+			if err != nil {
+				return copySeekAnchor{}, fmt.Errorf("resolve copy seek anchor: recheck source: %w", err)
+			}
+			if current != cacheKey.revision {
+				// Probe again against the revision now on disk and cache under it.
+				cacheKey.revision = current
+				return copySeekAnchor{}, fmt.Errorf("resolve copy seek anchor: %w during the probe", errCopySourceChanged)
+			}
+			return anchor, nil
+		})
+		if err == nil && revision != "" {
+			copySeekAnchorCacheMu.Lock()
+			if len(copySeekAnchorCache) >= maxCopySeekAnchorCacheEntries {
+				clear(copySeekAnchorCache)
 			}
 			// Probe failures are not cached: a transient upstream timeout must
 			// be retried by the next caller rather than pinned for the TTL.

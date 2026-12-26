@@ -1,5 +1,5 @@
 {
-  "revision": "f964b9eaaff83f8c3a3733dbdabcdef6a20aa30e79ea9de0088b16c5b121cb0c",
+  "revision": "4c5aaeae6e24e5b89ecc4b49ab282f3e6f32c871e0549c388baaf6ed072ffcb6",
   "state": "available",
   "allowed": true,
   "available": true,
@@ -26,5 +26,17 @@
   "settings_effective": false,
   "settings_batch": false,
   "navigation_shortcuts": true,
-  "plugin_settings": false
+  "plugin_settings": false,
+  "profile_section_preview": true,
+  "profile_section_baseline": true,
+  "profile_section_visibility": true,
+  "profile_section_validation": true,
+  "profile_avatar_writes": true,
+  "title_allowances": false,
+  "server_collection_allowances": false,
+  "home_dismissals": false,
+  "sign_in_links": true,
+  "sign_in_link_email": true,
+  "app_keys": true,
+  "profile_set_edits": true
 }

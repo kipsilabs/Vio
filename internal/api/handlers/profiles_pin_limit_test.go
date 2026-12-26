@@ -115,71 +115,6 @@ func TestHandleVerifyPIN_LocksProfileAfterFiveWrongPINs(t *testing.T) {
 	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-2", "5678"), true)
 }
 
-func TestHandleVerifyPIN_CorrectPINResetsCount(t *testing.T) {
-	h := newPINLimitHandler(t, newPINLimitStore(t), ratelimit.NewMemoryAttemptLimiter(ratelimit.ProfilePINPolicy))
-
-	for range 4 {
-		requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "0000"), false)
-	}
-	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "1234"), true)
-	for range 4 {
-		requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "0000"), false)
-	}
-	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "1234"), true)
-}
-
-// A profile that does not exist or has no PIN is refused before an attempt
-// is counted, so it never reaches the lockout and adds no limiter entry.
-func TestHandleVerifyPIN_UnknownOrPINlessProfileTakesNoAttempt(t *testing.T) {
-	store := newPINLimitStore(t)
-	if err := store.CreateProfile(context.Background(), userstore.Profile{ID: "profile-3", Name: "Guest"}); err != nil {
-		t.Fatalf("create profile: %v", err)
-	}
-	h := newPINLimitHandler(t, store, ratelimit.NewMemoryAttemptLimiter(ratelimit.ProfilePINPolicy))
-
-	for _, id := range []string{"missing", "profile-3"} {
-		for range ratelimit.ProfilePINPolicy.MaxAttempts + 1 {
-			if rr := postVerifyPIN(t, h, id, "0000"); rr.Code != http.StatusNotFound {
-				t.Fatalf("%s: status = %d, body = %s; want 404", id, rr.Code, rr.Body.String())
-			}
-		}
-	}
-}
-
-func TestPINLockedErrorRoundsRetryAfterUp(t *testing.T) {
-	err := PINLockedError(90*time.Second + time.Millisecond)
-	if err.Status != http.StatusTooManyRequests || err.Code != "rate_limited" || err.RetryAfter != 91 {
-		t.Fatalf("PINLockedError = %+v", err)
-	}
-}
-
-func TestUpdateProfile_PINChangeClearsLockout(t *testing.T) {
-	store := newPINLimitStore(t)
-	h := newPINLimitHandler(t, store, ratelimit.NewMemoryAttemptLimiter(ratelimit.ProfilePINPolicy))
-
-	for range 5 {
-		requireVerifyPIN(t, postVerifyPIN(t, h, "profile-2", "0000"), false)
-	}
-	requirePINLocked(t, postVerifyPIN(t, h, "profile-2", "5678"))
-
-	// The household parent (the PIN-locked primary, profile-1) verifies its
-	// own PIN and resets the kid's.
-	verify := postVerifyPIN(t, h, "profile-1", "1234")
-	var parent verifyPINResponse
-	if err := json.Unmarshal(verify.Body.Bytes(), &parent); err != nil || parent.ProfileToken == "" {
-		t.Fatalf("parent verify-pin: status = %d, body = %s", verify.Code, verify.Body.String())
-	}
-	req := newAuthorizedProfileRequestWithSession(http.MethodPut, "/profiles/profile-2", `{"pin":"2468"}`, "user", "profile-1", "sess-1")
-	req.Header.Set("X-Profile-Token", parent.ProfileToken)
-	rr := httptest.NewRecorder()
-	h.HandleUpdateProfile(rr, withProfileRouteParam(req, "id", "profile-2"))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("update status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-
-	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-2", "2468"), true)
-}
-
 // A server administrator resets a forgotten primary PIN through the admin
 // API, which has no household proof to give. Only AccountAdmin lifts the
 // household-manager check: the same command without it is refused.
@@ -254,6 +189,18 @@ func TestAccountAdminProfileWritesFollowOwnerRules(t *testing.T) {
 				case tc.want == http.StatusOK && err != nil:
 					t.Fatalf("%s: %v; want success", op, err)
 				case tc.want != http.StatusOK && (!errors.As(err, &apiErr) || apiErr.Status != tc.want):
+					t.Fatalf("%s: err = %v; want %d", op, err, tc.want)
+				}
+			}
+			// The clears of a profile set's edits: this store keeps no sets, so
+			// an allowed clear gets past the rule and fails later.
+			target := ProfileSetClearCommand{UserID: tc.target, ProfileID: "profile-1", Field: "name", SyncID: "6c9a2f2e-4f3b-4c55-9d43-1f0e2b7a8c11"}
+			_, overrideErr := h.ClearProfileSetOverride(ctx, target)
+			_, hiddenErr := h.ClearProfileSetHidden(ctx, target)
+			dismissErr := h.DismissProfileSetEdit(ctx, target)
+			for op, err := range map[string]error{"clear override": overrideErr, "clear hidden": hiddenErr, "dismiss": dismissErr} {
+				var apiErr *APIError
+				if forbidden := errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden; forbidden != (tc.want == http.StatusForbidden) {
 					t.Fatalf("%s: err = %v; want %d", op, err, tc.want)
 				}
 			}

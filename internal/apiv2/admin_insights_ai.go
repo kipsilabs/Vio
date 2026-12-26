@@ -37,8 +37,7 @@ type AdminInsightsAIModel struct {
 
 type AdminInsightsAIFeature struct {
 	AdminInsightsAIUsage
-	//nolint:misspell // API contract value retained
-	Feature string   `json:"feature" enum:"subtitle_translation,metadata_translation,transcription,embeddings,dialogue_recap,other" doc:"The Silo feature that made the requests."`
+	Feature string   `json:"feature" enum:"subtitle_translation,metadata_translation,transcription,embeddings,dialogue_recap,dialogue_ask,other" doc:"The Silo feature that made the requests."`
 	Models  []string `json:"models" doc:"Models that served the feature, most tokens first."`
 }
 

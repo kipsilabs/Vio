@@ -204,29 +204,7 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	if _, err := tx.Exec(ctx, updateSQL, args...); err != nil {
 		return fmt.Errorf("catalog: publish artwork pointer: %w", err)
 	}
-
-	lockContentID := selection.TargetContentID
-	if selection.TargetType == artworkTargetSeason || selection.TargetType == artworkTargetEpisode {
-		lockContentID = selection.ParentContentID
-	}
-	if lockContentID == "" {
-		return fmt.Errorf("catalog: parent content ID is required for %s artwork", selection.TargetType)
-	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE media_items
-		SET locked_fields = CASE
-				WHEN $2 = ANY(COALESCE(locked_fields, '{}'::integer[])) THEN COALESCE(locked_fields, '{}'::integer[])
-				ELSE array_append(COALESCE(locked_fields, '{}'::integer[]), $2)
-			END,
-			updated_at = NOW()
-		WHERE content_id = $1`, lockContentID, selection.LockField)
-	if err != nil {
-		return fmt.Errorf("catalog: lock manual artwork: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrItemNotFound
-	}
-	if err := dropReplacedArtworkCacheJob(ctx, tx, artworkCacheTarget(selection.TargetType), selection); err != nil {
+	if err := dropReplacedArtworkCacheJob(ctx, tx, slot, selection); err != nil {
 		return err
 	}
 	// The selected revision is referenced by construction once this transaction
@@ -244,18 +222,6 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	return nil
 }
 
-// artworkCacheTarget names the image cache job target_type for a selection target.
-func artworkCacheTarget(targetType string) string {
-	switch targetType {
-	case artworkTargetSeason:
-		return artworkTargetSeason
-	case artworkTargetEpisode:
-		return artworkTargetEpisode
-	default:
-		return artworkCacheTargetItem
-	}
-}
-
 // dropReplacedArtworkCacheJob deletes the slot's image cache job when it is for
 // a source other than the one just published. The queue keeps one job per slot,
 // and one that succeeded tells a later enqueue of the same source that the slot
@@ -264,12 +230,12 @@ func artworkCacheTarget(targetType string) string {
 // finished job would keep the picked image on screen. Deleting a running job
 // also keeps its worker, which finishes only a job it still holds, from
 // recording that success after this transaction.
-func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, cacheTarget string, selection ArtworkSelection) error {
+func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, slot artworkSlot, selection ArtworkSelection) error {
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM metadata_image_cache_jobs
 		WHERE target_type = $1 AND target_content_id = $2 AND image_type = $3 AND target_language = ''
 		  AND source_path <> $4`,
-		cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
+		slot.cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
 		return fmt.Errorf("catalog: drop replaced artwork cache job: %w", err)
 	}
 	return nil
@@ -445,7 +411,16 @@ func compactArtworkObjectKeys(keys []string) []string {
 	return result
 }
 
-// artworkTargetColumns maps a selection target to its artwork columns. Season
+// artworkSlot is the table, columns and lock of one artwork slot, and the
+// target type its image cache jobs carry.
+type artworkSlot struct {
+	cacheTarget                                      string
+	table, pathColumn, sourceColumn, thumbhashColumn string
+	lockField                                        int
+	notFound                                         error
+}
+
+// artworkTargetColumns maps a selection target to its artwork slot. Season
 // and episode rows have dedicated tables; every other catalog item type
 // (movie, series, audiobook, ebook, manga, ...) stores artwork on its
 // media_items row.
@@ -454,24 +429,24 @@ func artworkTargetColumns(targetType, imageType string) (table, pathColumn, sour
 	case artworkTargetSeason:
 		switch imageType {
 		case artworkImagePoster:
-			return "seasons", artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, ErrSeasonNotFound, nil
+			return artworkSlot{artworkTargetSeason, "seasons", artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, fieldPosterLocked, ErrSeasonNotFound}, nil
 		case artworkImageBackdrop:
-			return "seasons", artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, ErrSeasonNotFound, nil
+			return artworkSlot{artworkTargetSeason, "seasons", artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, fieldBackdropLocked, ErrSeasonNotFound}, nil
 		}
 	case artworkTargetEpisode:
 		if imageType == artworkImageStill {
-			return "episodes", "still_path", "still_source_path", "still_thumbhash", ErrEpisodeNotFound, nil
+			return artworkSlot{artworkTargetEpisode, "episodes", "still_path", "still_source_path", "still_thumbhash", fieldStillLocked, ErrEpisodeNotFound}, nil
 		}
 	default:
 		table = "media_items"
 		notFound = ErrItemNotFound
 		switch imageType {
 		case artworkImagePoster:
-			return table, artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, notFound, nil
+			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, fieldPosterLocked, ErrItemNotFound}, nil
 		case artworkImageBackdrop:
-			return table, artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, notFound, nil
+			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, fieldBackdropLocked, ErrItemNotFound}, nil
 		case artworkImageLogo:
-			return table, artworkLogoPathColumn, artworkLogoSourceColumn, "", notFound, nil
+			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkLogoPathColumn, artworkLogoSourceColumn, "", fieldLogoLocked, ErrItemNotFound}, nil
 		}
 	}
 	return "", "", "", "", nil, fmt.Errorf("%w: %s does not accept %q images", ErrUnsupportedArtworkSelection, targetType, imageType)

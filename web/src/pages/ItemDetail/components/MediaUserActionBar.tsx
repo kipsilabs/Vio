@@ -17,6 +17,9 @@ import {
 import { useT } from "@/i18n";
 
 import ActionBar, { type ActionBarProps } from "./ActionBar";
+import { issueTargetOfItem } from "@/lib/issueText";
+import { useCatchUpAction } from "./useCatchUpAction";
+import { useDetailWatchedActions } from "./useDetailWatchedActions";
 
 type UserActionProps =
   | "isWatched"
@@ -83,6 +86,7 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
   const allowedNames = (allowanceProfiles ?? [])
     .filter((p) => p.state === "allowed" || p.state === "allowed_by_collection")
     .map((p) => p.name);
+  const catchUp = useCatchUpAction(item, props);
   const handleRatingChange = useCallback(
     (rating: number | null) => {
       if (rating === null) {
@@ -121,7 +125,9 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
         }
         rating={item.user_rating ?? null}
         onRatingChange={handleRatingChange}
+        {...catchUp.actions}
       />
+      {catchUp.dialog}
       {showAllowFor && (
         <AllowTitleDialog
           open={allowDialogOpen}

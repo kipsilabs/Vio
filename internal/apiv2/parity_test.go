@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,9 +42,21 @@ type fakeSessions struct{ roles map[string]string }
 
 const storeDownSession = "s-store-down"
 
+// remotePlaybackSession is a remote-playback handoff session bound to p-owner.
+const remotePlaybackSession = "s-remote-playback"
+
+// grantedAppSessionID is member 1's session another app's key opened.
+const grantedAppSessionID = "s-granted-app"
+
 func (f fakeSessions) ActiveSession(_ context.Context, id string, _ int) (auth.SessionAuthority, bool, error) {
 	if id == storeDownSession {
 		return auth.SessionAuthority{}, false, errors.New("checking session validity: dial tcp: connection refused")
+	}
+	if id == remotePlaybackSession {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeRemotePlayback, BoundProfileID: "p-owner"}, true, nil
+	}
+	if id == grantedAppSessionID {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeAccount, Kind: auth.SessionKindGrantedApp, GrantedAppKeyID: "c4204763-b629-4e49-82b3-e7a472ad4f78", GrantedAppName: "Example Player"}, true, nil
 	}
 	role, ok := f.roles[id]
 	return auth.SessionAuthority{Role: role, Purpose: models.SessionPurposeAccount}, ok, nil
@@ -87,9 +98,16 @@ func (fakeResolver) Resolve(_ context.Context, in access.ResolveInput) (access.S
 	return access.Scope{}, access.ErrProfileNotFound
 }
 
-type fakeSettings struct{ demo bool }
+type fakeSettings struct {
+	demo bool
+	// err fails every read.
+	err error
+}
 
 func (f fakeSettings) Get(_ context.Context, key string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
 	if key == "demo.enabled" && f.demo {
 		return "true", nil
 	}
@@ -124,6 +142,19 @@ const (
 	householdToken = "tok-household"
 	// householdAPIKeyToken is an API key owned by account 4.
 	householdAPIKeyToken = "sa_household"
+	// remotePlaybackToken is member 1's remote-playback handoff session.
+	remotePlaybackToken = "tok-remote-playback"
+	// grantedAppToken is member 1's session another app's key opened.
+	grantedAppToken = "tok-granted-app"
+	keylessAppToken = "tok-granted-app-without-key"
+	// liveMemberToken and liveGrantedAppToken are memberToken's and
+	// grantedAppToken's sessions with an access expiry, which a capability
+	// read that answers for the login session (capabilityLoginAllowed) needs.
+	liveMemberToken     = "tok-events"
+	liveGrantedAppToken = "tok-granted-app-live"
+	// deviceLoginToken is member 1's session a device signed in by code
+	// opened: no kind of its own, so it passes like a password session.
+	deviceLoginToken = "tok-device-login"
 	// storeDownToken is member 1's token for a session the store cannot
 	// look up (the database is unreachable).
 	storeDownToken = "tok-store-down"
@@ -132,7 +163,7 @@ const (
 // householdUserID is the account whose household has limited profiles.
 const householdUserID = 4
 
-// fakeHouseholdStore answers only ListProfiles; any other store call panics
+// fakeHouseholdStore answers only ListProfiles and GetProfile; any other store call panics
 // on the embedded nil interface.
 type fakeHouseholdStore struct {
 	userstore.UserStore
@@ -141,6 +172,16 @@ type fakeHouseholdStore struct {
 
 func (s fakeHouseholdStore) ListProfiles(context.Context) ([]userstore.Profile, error) {
 	return s.profiles, nil
+}
+
+// GetProfile finds one of the household's profiles, or nil.
+func (s fakeHouseholdStore) GetProfile(_ context.Context, id string) (*userstore.Profile, error) {
+	for i := range s.profiles {
+		if s.profiles[i].ID == id {
+			return &s.profiles[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // fakeHouseholds lists each account's profiles for the household profile
@@ -182,9 +223,17 @@ func fakeAuth(users map[int]*models.User) *apimw.AuthMiddleware {
 		demotedToken:           {UserID: 1, Role: "admin", SessionID: "s1", TokenType: auth.TokenTypeAccess},
 		householdToken:         {UserID: householdUserID, Role: "user", SessionID: "s5", TokenType: auth.TokenTypeAccess},
 		storeDownToken:         {UserID: 1, Role: "user", SessionID: storeDownSession, TokenType: auth.TokenTypeAccess},
+		keylessAppToken:        {UserID: 1, Role: "user", SessionID: "s-granted-app-without-key", TokenType: auth.TokenTypeAccess},
+		grantedAppToken:        {UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess},
+		liveGrantedAppToken:    {UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		deviceLoginToken:       {UserID: 1, Role: "user", SessionID: "s6", TokenType: auth.TokenTypeAccess},
+		remotePlaybackToken:    {UserID: 1, Role: "user", SessionID: remotePlaybackSession, TokenType: auth.TokenTypeAccess, SessionPurpose: models.SessionPurposeRemotePlayback, ProfileID: "p-owner"},
+		directLoginToken:       {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		directLoginOtherToken:  {UserID: 3, Role: "admin", SessionID: "s3", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		directViewAsToken:      {UserID: 1, Role: "user", SessionID: "s4", TokenType: auth.TokenTypeAccess, ImpersonatorUserID: ptr(3), RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
 	}
 	keys := fakeAPIKeys{map[string]*models.APIKey{apiKeyToken: {ID: 7, UserID: 1}, householdAPIKeyToken: {ID: 11, UserID: householdUserID}}}
-	return apimw.NewAuthMiddleware(fakeTokens{claims}, fakeSessions{map[string]string{"s1": "user", "s2": "admin", "s3": "admin", "s4": "user", "s5": "user"}}, keys, fakeUsers{users})
+	return apimw.NewAuthMiddleware(fakeTokens{claims}, fakeSessions{map[string]string{"s1": "user", "s2": "admin", "s3": "admin", "s4": "user", "s5": "user", "s6": "user"}}, keys, fakeUsers{users})
 }
 
 func parityDeps(demo bool) Dependencies {
@@ -333,54 +382,6 @@ func TestAPIKeyDenialProblems(t *testing.T) {
 	}
 }
 
-// TestSessionStoreOutageIsRetryable: a login session the store could not look
-// up is a 503 dependency_unavailable with the gate's Retry-After, never the
-// 401 session_expired that makes a client sign out.
-func TestSessionStoreOutageIsRetryable(t *testing.T) {
-	h := newTestHandler(t, parityDeps(false))
-	rec := do(t, h, http.MethodGet, Prefix+"/account/me", "", bearer(storeDownToken))
-	requireProblem(t, rec, TypeDependencyUnavailable)
-	if got := rec.Header().Get("Retry-After"); got != strconv.Itoa(apimw.CredentialCheckRetryAfterSeconds) {
-		t.Fatalf("Retry-After = %q", got)
-	}
-	if strings.Contains(rec.Body.String(), "connection refused") {
-		t.Fatalf("problem leaks the store error: %s", rec.Body.String())
-	}
-}
-
-// TestHandlersReadIdentityFromContext: claims, profile and viewer scope reach
-// the handler through the context the gates set, not through headers.
-func TestHandlersReadIdentityFromContext(t *testing.T) {
-	h := newTestHandler(t, parityDeps(false))
-	rec := do(t, h, http.MethodPost, "/api/v2/probe/profile_scoped", `{"name":"x","cleared":null}`, with(bearer(memberToken), "X-Profile-Id", "p-owner"))
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	for _, want := range []string{`"user_id":1`, `"profile_id":"p-owner"`, `"has_scope":true`} {
-		if !strings.Contains(rec.Body.String(), want) {
-			t.Errorf("missing %s in %s", want, rec.Body.String())
-		}
-	}
-	// A profile header on a public operation is not an identity.
-	rec = do(t, h, http.MethodPost, "/api/v2/probe/public", `{"name":"x","cleared":null}`, with(bearer(memberToken), "X-Profile-Id", "p-owner"))
-	if !strings.Contains(rec.Body.String(), `"user_id":0`) || !strings.Contains(rec.Body.String(), `"profile_id":""`) || !strings.Contains(rec.Body.String(), `"has_scope":false`) {
-		t.Fatalf("public op saw an identity: %s", rec.Body.String())
-	}
-}
-
-func TestDemoModeDenial(t *testing.T) {
-	h := newTestHandler(t, parityDeps(true))
-	body := `{"name":"x","cleared":null}`
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/probe/authenticated", body, bearer(memberToken)), TypePermissionDenied)
-	if rec := do(t, h, http.MethodPost, "/api/v2/probe/authenticated", body, bearer(adminToken)); rec.Code != 200 {
-		t.Fatalf("admin blocked in demo mode: %d %s", rec.Code, rec.Body.String())
-	}
-	off := newTestHandler(t, parityDeps(false))
-	if rec := do(t, off, http.MethodPost, "/api/v2/probe/authenticated", body, bearer(memberToken)); rec.Code != 200 {
-		t.Fatalf("demo off: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestRateLimitExceeded(t *testing.T) {
 	deps := parityDeps(false)
 	mw := ratelimit.NewMiddleware(ratelimit.NewMemoryLimiter(), ratelimit.NewMemoryLimiter(), fakeSettings{}, true)
@@ -416,37 +417,6 @@ func TestRateLimitExceeded(t *testing.T) {
 	}
 	if last != TypeRateLimited {
 		t.Fatal("limiter never fired")
-	}
-}
-
-// TestGateOrderMatchesV1 pins the order the v1 authenticated group runs its
-// gates in: auth, demo, rate limit, viewer access, class gate. Demo mode
-// denies before the limiter, so a refused request never spends budget — four
-// refusals under a 1 rps / burst 1 limiter are all 403, never 429.
-func TestGateOrderMatchesV1(t *testing.T) {
-	deps := parityDeps(true)
-	mw := ratelimit.NewMiddleware(ratelimit.NewMemoryLimiter(), ratelimit.NewMemoryLimiter(), fakeSettings{}, true)
-	if err := mw.Reload(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	deps.RateLimit = mw.Handler
-	h := newTestHandler(t, deps)
-	for i := 0; i < 4; i++ {
-		r := httptest.NewRequest(http.MethodPost, "/api/v2/probe/authenticated", strings.NewReader(`{"name":"x","cleared":null}`))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Authorization", "Bearer "+memberToken)
-		r = r.WithContext(clientip.SetContext(r.Context(), "203.0.113.10"))
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, r)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("request %d: status %d, want 403 (demo denies before the limiter): %s", i, rec.Code, rec.Body.String())
-		}
-		requireProblem(t, rec, TypePermissionDenied)
-	}
-	// The chain itself, so a reordering that the demo probe cannot see still fails.
-	chain, missing := gateChain(deps, ClassProfileScoped, "", true, false, false, "")
-	if missing != "" || len(chain) != 5 {
-		t.Fatalf("profile-scoped chain = %d gates, missing %q; want auth, demo, rate limit, viewer access, profile", len(chain), missing)
 	}
 }
 

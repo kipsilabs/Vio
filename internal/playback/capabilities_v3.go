@@ -235,15 +235,16 @@ func decoderEnvelopeFitsV3(source SourceDescriptorV3, capability VideoDecodeCapa
 // otherwise the entry's rate is absolute. hevcLevelFromStream lets an HEVC
 // level tag exceed the entry's levels as hevcLevelFitsDecoderV3 describes.
 func videoDecodeTakesSourceV3(capability VideoDecodeCapabilityV3, source SourceDescriptorV3, skipProfileLevel, rateAtMaxSize, hevcLevelFromStream bool) bool {
-	if !skipProfileLevel && len(capability.Profiles) > 0 &&
-		!videoProfileSupportedV3(source.VideoCodec, source.VideoProfile, capability.Profiles) {
-		return false
-	}
-	if !skipProfileLevel && len(capability.Levels) > 0 {
-		levelFits := (source.VideoLevel > 0 && containsAtLeastV3(capability.Levels, source.VideoLevel)) ||
-			(hevcLevelFromStream && hevcLevelFitsDecoderV3(source, slices.Max(capability.Levels)))
-		if !levelFits {
+	if !skipProfileLevel {
+		if len(capability.Profiles) > 0 && !videoProfileSupportedV3(source.VideoCodec, source.VideoProfile, capability.Profiles) {
 			return false
+		}
+		if len(capability.Levels) > 0 {
+			levelFits := (source.VideoLevel > 0 && containsAtLeastV3(capability.Levels, source.VideoLevel)) ||
+				(hevcLevelFromStream && hevcLevelFitsDecoderV3(source, slices.Max(capability.Levels)))
+			if !levelFits {
+				return false
+			}
 		}
 	}
 	if len(capability.BitDepths) > 0 && !containsIntV3(capability.BitDepths, source.BitDepth) {
@@ -703,64 +704,46 @@ func clientManagesOriginalDynamicRangeV3(source SourceDescriptorV3, request Star
 		return false
 	}
 	delivery, ok := request.ClientPlaybackContext.Deliveries[DeliveryClassOriginalHTTPV3]
-	return ok && delivery.Enabled && delivery.SupportedOnDevice &&
-		deliveryManagesOriginalDynamicRangeV3(delivery, source)
-}
-
-// deliveryManagesOriginalDynamicRangeV3 is the single rule for the per-delivery
-// managed-range bypass. Planning and the finished-plan check in
-// deliverySupportsPlanV3 share it so a Dolby Vision source cannot reach direct
-// play on the generic claim alone.
-func deliveryManagesOriginalDynamicRangeV3(delivery DeliveryCapabilityV3, source SourceDescriptorV3) bool {
-	if source.DynamicRange == DynamicRangeDolbyVisionV3 {
-		return deliveryManagedDVBaseLayerV3(delivery, source)
-	}
-	return containsFoldV3(delivery.ValidatedClaims, ClaimClientManagedDynamicRangeV3)
-}
-
-// deliveryManagedDVBaseLayerV3 reports whether the executor claims the base
-// layer for this source's compatibility id. Profiles 7 and 8 are the composite
-// Dolby Vision profiles whose standard base layer an ordinary decoder can
-// present; profiles without a base layer, an unproven base-layer record, or an
-// id the client never claimed are all refused rather than assumed.
-func deliveryManagedDVBaseLayerV3(delivery DeliveryCapabilityV3, source SourceDescriptorV3) bool {
-	if !source.DVBaseLayerProven || (source.DVProfile != 7 && source.DVProfile != 8) {
+	if !ok || !delivery.Enabled || !delivery.SupportedOnDevice ||
+		!claimsManagedRangeV3(delivery.ValidatedClaims, source.VideoCodec) {
 		return false
 	}
-	claim := ClientManagedDVBaseLayerClaimV3(source.DVBLCompatID)
-	return claim != "" && containsFoldV3(delivery.ValidatedClaims, claim)
-}
-
-// clientDeclaresRangePresentationV3 reports whether the client advertises any
-// way to present a non-SDR source itself: a native HDR output that carries at
-// least one range, a client-managed dynamic-range claim, or one of the Dolby
-// Vision base-layer claims whose usability depends on a compatibility id the
-// row may not have probed yet. Planning must not treat a row as terminally
-// HDR-unplayable for such a client while its metadata is incomplete, because
-// the probe can still reveal the fact the claim depends on.
-//
-// A detailed output record whose every range flag is false is not a route: the
-// production browser client sends exactly that shape, and it can present
-// neither HDR10, HLG, nor any Dolby Vision profile.
-func clientDeclaresRangePresentationV3(request StartRequestV3) bool {
-	if hdr := nativeOutputHDRV3(request); hdr != nil {
-		if hdr.HDR10 || hdr.HDR10Plus || hdr.HLG || len(hdr.DolbyVisionProfiles) > 0 {
-			return true
-		}
+	if source.DynamicRange != DynamicRangeDolbyVisionV3 || !webPlaybackV3(request) {
+		return true
 	}
-	delivery, ok := request.ClientPlaybackContext.Deliveries[DeliveryClassOriginalHTTPV3]
-	if !ok {
+	// The browser engine removes HEVC RPUs and enhancement layers. It can
+	// present only a proven, standards-compatible base layer. Other clients
+	// can apply the RPU themselves, including for Profile 5.
+	if source.VideoCodec != transcodeCodecHEVC || !source.DVBaseLayerProven {
 		return false
 	}
-	for _, claim := range delivery.ValidatedClaims {
-		if strings.EqualFold(claim, ClaimClientManagedDynamicRangeV3) ||
-			strings.EqualFold(claim, ClaimClientDV8BaseLayerFallbackV3) ||
-			strings.EqualFold(claim, ClaimClientDV10BaseLayerFallbackV3) ||
-			strings.HasPrefix(strings.ToLower(claim), ClaimClientManagedDVBaseLayerV3Prefix) {
-			return true
-		}
+	switch source.DVProfile {
+	case 7:
+		return source.DVBLCompatID == 6
+	case 8:
+		_, compatible := dolbyVisionBaseLayerRangeV3(source.DVBLCompatID)
+		return source.DVEnhancementLayer == EnhancementNoneV3 && compatible
+	default:
+		return false
 	}
-	return false
+}
+
+// Older clients claim every decoder they list. A browser can instead name
+// just the codecs whose ten-bit configurations its own decoder accepts.
+func claimsManagedRangeV3(claims []string, codec string) bool {
+	if containsFoldV3(claims, ClaimClientManagedDynamicRangeV3) {
+		return true
+	}
+	switch codec {
+	case transcodeCodecHEVC, codecVP9, codecAV1, transcodeCodecH264:
+		return containsFoldV3(claims, "client_managed_dynamic_range_"+codec+"_v1")
+	default:
+		return false
+	}
+}
+
+func webPlaybackV3(request StartRequestV3) bool {
+	return strings.EqualFold(strings.TrimSpace(request.ClientPlaybackContext.Device.Platform), "web")
 }
 
 // clientSelectsOriginalAudioTrackV3 is delivery-scoped because original HTTP
@@ -809,9 +792,10 @@ var dvBaseLayerRoutesV3 = map[int]dvBaseLayerRouteV3{
 // the other original_http claims and, unlike
 // clientManagesOriginalDynamicRangeV3, the server keeps every other gate: an
 // eligible profile and enhancement layer, a compatibility id whose base range
-// is standards-defined, that range supported by the active output, and a
-// decode entry that fits the source (checked by videoEligibleV3 on the
-// caller's side).
+// is standards-defined and, for Profile 8, that the delivery names when it
+// names any (DV8BaseLayerCompatibilityIDs), that range supported by the active
+// output, and a decode entry that fits the source (checked by videoEligibleV3
+// on the caller's side).
 func clientDVBaseLayerFallbackV3(source SourceDescriptorV3, request StartRequestV3) (*dvBaseLayerRouteV3, string) {
 	if source.DynamicRange != DynamicRangeDolbyVisionV3 ||
 		source.DVEnhancementLayer != EnhancementNoneV3 || !source.DVBaseLayerProven {
@@ -824,6 +808,12 @@ func clientDVBaseLayerFallbackV3(source SourceDescriptorV3, request StartRequest
 	delivery, ok := request.ClientPlaybackContext.Deliveries[DeliveryClassOriginalHTTPV3]
 	if !ok || !delivery.Enabled || !delivery.SupportedOnDevice ||
 		!containsFoldV3(delivery.ValidatedClaims, route.claim) {
+		return nil, ""
+	}
+	// The list narrows the Profile 8 claim only: it says nothing about what the
+	// AV1 decoder presents.
+	if source.DVProfile == 8 && len(delivery.DV8BaseLayerCompatibilityIDs) > 0 &&
+		!containsIntV3(delivery.DV8BaseLayerCompatibilityIDs, source.DVBLCompatID) {
 		return nil, ""
 	}
 	baseRange, ok := dolbyVisionBaseLayerRangeV3(source.DVBLCompatID)

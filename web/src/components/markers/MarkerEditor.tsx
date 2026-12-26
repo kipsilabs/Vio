@@ -109,6 +109,105 @@ export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEdito
   );
 }
 
+/**
+ * The dialog's contents. They mount with each opening and unmount on close, so
+ * each opening starts on the title page's version, and a save still running
+ * from an earlier opening can't close or lock this one.
+ */
+function MarkerEditorBody({
+  itemId,
+  versions,
+  playbackVariants,
+  defaultFileId,
+  onClose,
+}: Omit<MarkerEditorProps, "open" | "onOpenChange"> & { onClose: () => void }) {
+  const t = useT();
+  const isAdmin = useIsActingAdmin();
+  const options = useMemo(
+    () => markerVersionOptions(t, versions, playbackVariants),
+    [t, versions, playbackVariants],
+  );
+  // Starts on the version the title page played when the dialog opened, so a
+  // title refresh that moves the page's default doesn't swap the file mid-edit.
+  const [pickedFileId, setPickedFileId] = useState(defaultFileId);
+  // The picked version, else the one the title page plays, else the first.
+  const offered = (id: number | undefined) => options.find((o) => o.fileId === id);
+  const selected = offered(pickedFileId) ?? offered(defaultFileId) ?? options[0];
+  const fileId = selected?.fileId;
+  const byFile = fileId != null;
+
+  const itemMarkers = useItemMarkers(itemId, { enabled: !byFile });
+  const fileMarkers = useFileMarkers(itemId, fileId, { enabled: byFile });
+  const itemHistory = useItemMarkerHistory(itemId, { enabled: isAdmin && !byFile, limit: 25 });
+  const fileHistory = useFileMarkerHistory(fileId, { enabled: isAdmin && byFile, limit: 25 });
+  const setFileMarkers = useSetFileMarkers(itemId);
+  const saving = setFileMarkers.isPending;
+  const { data, isLoading, isError } = byFile ? fileMarkers : itemMarkers;
+  const history = byFile ? fileHistory : itemHistory;
+
+  return (
+    <>
+      {options.length > 1 && selected && (
+        <div className="grid grid-cols-[5.5rem_1fr] items-center gap-x-2 gap-y-1">
+          <span className="text-sm font-medium">{t("web.detail.versions.versionButton")}</span>
+          <Select
+            value={String(selected.fileId)}
+            disabled={saving}
+            onValueChange={(v) => setPickedFileId(Number(v))}
+          >
+            <SelectTrigger
+              aria-label={t("web.detail.versions.versionButton")}
+              className="w-full min-w-0 *:data-[slot=select-value]:min-w-0 [&_[data-slot=select-value]>span]:truncate"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {options.map((option) => (
+                <SelectItem key={option.fileId} value={String(option.fileId)}>
+                  <VersionOptionText option={option} />
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {selected.fileName && (
+            <span
+              dir="auto"
+              className="text-muted-foreground col-start-2 w-fit max-w-full truncate text-xs"
+            >
+              {selected.fileName}
+            </span>
+          )}
+        </div>
+      )}
+
+      {isLoading ? (
+        <div className="text-muted-foreground flex items-center justify-center py-8">
+          <Loader2 className="size-5 animate-spin" />
+        </div>
+      ) : isError || !data ? (
+        <p className="text-destructive py-6 text-center text-sm">
+          {t("web.markers.dialog.loadFailed")}
+        </p>
+      ) : (
+        // Keyed by file id so the form re-initializes from fresh data without
+        // a state-syncing effect.
+        <MarkerEditorForm
+          key={data.file_id}
+          data={data}
+          save={(body, onSaved) =>
+            setFileMarkers.mutate({ fileId: data.file_id, body }, { onSuccess: onSaved })
+          }
+          saving={saving}
+          history={isAdmin ? (history.data ?? []) : []}
+          historyLoading={isAdmin && history.isLoading}
+          showHistory={isAdmin}
+          onClose={onClose}
+        />
+      )}
+    </>
+  );
+}
+
 function MarkerEditorForm({
   data,
   save,

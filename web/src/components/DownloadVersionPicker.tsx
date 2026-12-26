@@ -14,42 +14,8 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatFileSize } from "@/lib/mediaFormat";
 import { StaleApiRequestContextError } from "@/api/client";
-import {
-  DirectDownloadError,
-  isStaleFileError,
-  prepareDirectDownload,
-  type PreparedDirectDownload,
-} from "@/api/v2/directDownloads";
-import {
-  BUFFERED_SAVE_TOO_LARGE_MESSAGE,
-  canSavePreparedDownload,
-  createPreparedDownload,
-  DownloadPreparationError,
-  downloadPreparationErrorMessage,
-  getPreparedDownload,
-  getPreparedDownloadFile,
-  isDownloadPreparing,
-  isDownloadRefused,
-  savePreparedDownload,
-  SaveCancelledError,
-  type PreparedDownloadEntry,
-  type PreparedDownloadQuality,
-} from "@/api/v2/downloadPreparation";
-import { deleteDownloadEntry } from "@/api/v2/downloadRegistry";
-import { useDownloadCapability, type DownloadQualityOption } from "@/hooks/queries/downloads";
-import { isVersionUnavailable } from "@/pages/ItemDetail/components/versionAvailability";
-import { isVirtualFileVersion } from "@/pages/ItemDetail/components/versionFormatUtils";
-import {
-  buildDetailLine,
-  buildQualitySummary,
-  sortByResolution,
-} from "@/pages/ItemDetail/components/VersionFlyout";
-
-// A ready row whose HEAD preflight keeps failing transiently is retried on the
-// poll cadence for about a minute before the picker reports that it could not
-// verify the file. Permanent refusals stop on the first response.
-const MAX_PREPARED_FILE_ATTEMPTS = 30;
-const PREPARED_FILE_RETRY_MS = 2000;
+import { DownloadLimitError, launchDirectDownload } from "@/api/v2/directDownloads";
+import { buildQualitySummary, sortByResolution } from "@/pages/ItemDetail/components/VersionFlyout";
 
 interface DownloadVersionPickerProps {
   open: boolean;
@@ -321,18 +287,12 @@ export default function DownloadVersionPicker({
       );
       if (isCurrent()) setPrepared({ version, download });
     } catch (error) {
-      // A superseded attempt (profile switch, closed dialog, replaced selection)
-      // must not report into the replacement authority; every other failure
-      // surfaces a concrete reason. A stale file_id also asks the caller to
-      // re-fetch the item's versions instead of leaving the user at a dead end.
-      if (isCurrent() && !(error instanceof StaleApiRequestContextError)) {
-        const message = downloadFailureMessage(error);
-        setRefusalMessage(message);
-        if (isStaleFileError(error)) {
-          onStaleVersion?.(version.file_id);
-        }
-        toast.error(message);
-      }
+      if (isCurrent() && !(error instanceof StaleApiRequestContextError))
+        toast.error(
+          error instanceof DownloadLimitError
+            ? error.message
+            : t("web.downloads.versionPicker.startFailed"),
+        );
     } finally {
       if (isCurrent()) {
         active.current = null;

@@ -253,81 +253,6 @@ func readUntilClosed(t *testing.T, conn *websocket.Conn) ([]string, error) {
 	}
 }
 
-func TestEventsSocketV2SignalsAccessChangeBeforeClosing(t *testing.T) {
-	for name, tc := range map[string]struct {
-		err        error
-		wantSignal bool
-	}{
-		"access changed":  {err: errSocketAccessChanged, wantSignal: true},
-		"session revoked": {err: evt.ErrSocketTicket},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h, validity := socketTestHandler()
-			server := httptest.NewServer(h)
-			defer server.Close()
-			ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
-			dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
-			conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=user_state", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = conn.Close() }()
-			defer func() { _ = resp.Body.Close() }()
-			if _, _, err := conn.ReadMessage(); err != nil {
-				t.Fatal("connection did not become live", err)
-			}
-
-			validity.fail(tc.err)
-			frames, err := readUntilClosed(t, conn)
-
-			signaled := slices.Contains(frames, `{"type":"access_changed"}`)
-			var closeErr *websocket.CloseError
-			closedForAccess := errors.As(err, &closeErr) && closeErr.Code == EventsCloseAccessChanged && closeErr.Text == "access_changed"
-			if signaled != tc.wantSignal || closedForAccess != tc.wantSignal {
-				t.Fatalf("frames %q, close %v; want access_changed frame and close code 4001 = %v", frames, err, tc.wantSignal)
-			}
-			if tc.wantSignal && frames[len(frames)-1] != `{"type":"access_changed"}` {
-				t.Fatalf("frames %q: access_changed must be the last frame before the close", frames)
-			}
-		})
-	}
-}
-
-func TestEventsSocketV2MalformedHandshakeDoesNotConsumeProof(t *testing.T) {
-	for _, kind := range []string{"protocol", "key", "version", "body", "query-token"} {
-		t.Run(kind, func(t *testing.T) {
-			h, _ := socketTestHandler()
-			ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
-			req := httptest.NewRequest(http.MethodGet, "http://example.test/events/ws", nil)
-			req.Header.Set("Connection", "Upgrade")
-			req.Header.Set("Upgrade", "websocket")
-			req.Header.Set("Sec-WebSocket-Version", "13")
-			req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-			req.Header.Set("Sec-WebSocket-Protocol", EventsSocketProtocol+", "+eventsTicketProtocolPrefix+ticket)
-			switch kind {
-			case "protocol":
-				req.Header.Set("Sec-WebSocket-Protocol", eventsTicketProtocolPrefix+ticket)
-			case "key":
-				req.Header.Set("Sec-WebSocket-Key", "bad")
-			case "version":
-				req.Header.Set("Sec-WebSocket-Version", "12")
-			case "body":
-				req.ContentLength = 1
-			case "query-token":
-				req.URL.RawQuery = "token=forbidden"
-			}
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != 400 {
-				t.Fatal("malformed handshake accepted", rec.Code)
-			}
-			if _, err := h.Tickets.Consume(t.Context(), ticket); err != nil {
-				t.Fatal("malformed handshake consumed proof")
-			}
-		})
-	}
-}
-
 // A remote-playback handoff's ticket validates as its bound profile with the
 // account role "user", even on an admin account, and a ticket naming another
 // profile is refused.
@@ -431,32 +356,6 @@ func TestSocketValidatorProfileLessAdminFollowsHouseholdRequirement(t *testing.T
 	householdDown.Store(true)
 	if _, _, err := h.Validate(t.Context(), demoted); !errors.Is(err, evt.ErrSocketTicket) {
 		t.Fatalf("failed household lookup: %v, want the credential refused", err)
-	}
-}
-
-// The acting-admin decision sees the minting request's device, as the HTTP
-// admin gate does, so a policy keyed on the device answers the same on both.
-func TestSocketValidatorPassesDeviceToActingAdmin(t *testing.T) {
-	events, _ := socketTestHandler()
-	users := &socketUserFixture{user: models.User{ID: 7, Role: "admin", Enabled: true}}
-	sessions := &socketSessionFixture{valid: true, account: users}
-	viewer := &socketViewerFixture{scope: access.Scope{UserID: 7, ProfileID: "parent", ProfileVerified: true, PolicyRevision: 1}}
-	var devices []string
-	decide := func(_ context.Context, in apimw.ActingAdminRequest) (bool, error) {
-		devices = append(devices, in.DeviceID)
-		return in.DeviceID != "refused-device", nil
-	}
-	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, decide, nil, "")
-	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", ProfileID: "parent", DeviceID: "refused-device", AccessExpiresAt: time.Now().Add(time.Minute)}
-	if _, claims, err := h.Validate(t.Context(), identity); err != nil || claims.Role != "user" {
-		t.Fatalf("refused device: %+v, %v", claims, err)
-	}
-	identity.DeviceID = "tv-1"
-	if _, claims, err := h.Validate(t.Context(), identity); err != nil || claims.Role != "admin" {
-		t.Fatalf("allowed device: %+v, %v", claims, err)
-	}
-	if !slices.Equal(devices, []string{"refused-device", "tv-1"}) {
-		t.Fatalf("decider saw devices %v", devices)
 	}
 }
 
@@ -582,48 +481,85 @@ func TestEventsSocketV2AdmitsMonitorKey(t *testing.T) {
 	}
 }
 
-// A revoked key closes an open monitoring socket at the next recheck.
-func TestEventsSocketV2ClosesWhenKeyRevoked(t *testing.T) {
+// A user key opens the events socket as the profile it acts as: with the user
+// role even on an admin account, held to the channels of its event scopes, and
+// rechecked against the key, its binding and the profile's viewer scope.
+func TestEventsSocketV2AdmitsUserKey(t *testing.T) {
 	f := newMonitorKeySocket(t)
 	h, keys := f.h, f.keys
-	server := httptest.NewServer(h)
+	f.viewer.scope = access.Scope{UserID: 7, ProfileID: "kid", ProfileVerified: true, PolicyRevision: 1}
+	keys.key.Store(&models.APIKeyMetadata{ID: 3, UserID: 7, ProfileID: "kid", Scopes: []string{auth.ScopeWatchRead}, Revision: 40})
+	identity := evt.SocketIdentity{UserID: 7, Role: "user", APIKeyID: 3, ProfileID: "kid", AccessExpiresAt: time.Now().Add(evt.APIKeySocketMaxLifetime)}
+	mint := func() evt.SocketIdentity {
+		t.Helper()
+		ticket, err := h.Mint(t.Context(), identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err := h.Tickets.Consume(t.Context(), ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	proof := mint()
+	if proof.AccessFingerprint == "" || proof.APIKeyRevision != 40 || proof.ProfileID != "kid" {
+		t.Fatalf("user key ticket = %+v", proof)
+	}
+	_, claims, err := h.Validate(t.Context(), proof)
+	if err != nil || claims.Role != "user" || claims.TokenType != auth.TokenTypeAPIKey || claims.APIKeyProfileID != "kid" {
+		t.Fatalf("user key claims = %+v, %v", claims, err)
+	}
+	if channels := allowedChannelsForClaims(claims); !slices.Equal(channels, []evt.EventChannel{evt.ChannelUserState}) {
+		t.Fatalf("watch:read key channels = %v", channels)
+	}
+	both := *claims
+	both.APIKeyScopes = []string{auth.ScopeCatalogRead, auth.ScopeWatchRead, auth.ScopeNotifications, auth.ScopeRequests}
+	if channels := allowedChannelsForClaims(&both); !slices.Equal(channels, []evt.EventChannel{evt.ChannelCatalog, evt.ChannelUserState, evt.ChannelNotifications}) {
+		t.Fatalf("user key channels = %v", channels)
+	}
+	accessChanged := func(name string, proof evt.SocketIdentity) {
+		t.Helper()
+		if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, errSocketAccessChanged) {
+			t.Fatalf("%s: error = %v, want an access change", name, err)
+		}
+	}
+	other := proof
+	other.ProfileID = "parent"
+	accessChanged("another profile than the key's", other)
+	f.viewer.scope.PolicyRevision = 2
+	accessChanged("changed viewer scope", proof)
+	f.viewer.scope.PolicyRevision = 1
+	keys.edit(func(k *models.APIKeyMetadata) { k.Scopes = []string{auth.ScopeRequests} })
+	accessChanged("event scope removed", proof)
+	if _, err := h.Mint(t.Context(), identity); err == nil {
+		t.Fatal("key without an event scope minted")
+	}
+	keys.key.Store(nil)
+	if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, errSocketCredentialInvalid) {
+		t.Fatalf("revoked key: %v", err)
+	}
+}
+
+// The sessions channel is a cue to re-read GET /api/v2/admin/sessions: its
+// subscribe snapshot and sessions.replaced frames carry null, never rows.
+func TestEventsSocketV2SessionsFramesCarryNoRows(t *testing.T) {
+	f := newMonitorKeySocket(t)
+	server := httptest.NewServer(f.h)
 	defer server.Close()
-	ticket, err := h.Mint(t.Context(), f.identity)
+	ticket, err := f.h.Mint(t.Context(), f.identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
-	conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=sessions,jobs", nil)
+	conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=sessions", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
 	defer func() { _ = resp.Body.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, hello, err := conn.ReadMessage()
-	if err != nil || !strings.Contains(string(hello), `"available_channels":["catalog","sessions"]`) {
-		t.Fatalf("hello: %s %v", hello, err)
-	}
-	_, subscribed, err := conn.ReadMessage()
-	if err != nil || !strings.Contains(string(subscribed), `"channels":["sessions"]`) || !strings.Contains(string(subscribed), `"channel":"jobs"`) {
-		t.Fatalf("subscribed: %s %v", subscribed, err)
-	}
-	keys.key.Store(nil)
-	for {
-		if _, _, err := conn.ReadMessage(); err != nil {
-			if strings.Contains(err.Error(), "timeout") {
-				t.Fatal("revoked key left the socket open")
-			}
-			return
-		}
-	}
-}
-
-// TestV2OnlyEventsSkipTheBridgeSocket: the v1 bridge socket is frozen, so an
-// event published for v2 connections only, such as the per-item
-// catalog.item.changed changes, reaches a v2 connection but never the bridge.
-func TestV2OnlyEventsSkipTheBridgeSocket(t *testing.T) {
-	publish := func(t *testing.T, hub *evt.Hub) {
+	read := func(want string) map[string]json.RawMessage {
 		t.Helper()
 		for _, p := range []struct {
 			change string

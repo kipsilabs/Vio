@@ -37,17 +37,6 @@ type Server struct {
 	// maxPart is the largest multipart part received.
 	maxPart int64
 	parts   int
-	// partsInFlight and maxPartsInFlight count part uploads being served at
-	// once (see MaxPartsInFlight).
-	partsInFlight    int
-	maxPartsInFlight int
-	// holdFor, when set, holds each part upload until holdFor of them are
-	// in flight at once (closing peersArrived) or holdTimeout passes.
-	holdFor      int
-	holdTimeout  time.Duration
-	peersArrived chan struct{}
-	// listRequests counts ListObjectsV2 requests.
-	listRequests atomic.Int64
 	// getRequests and headRequests count object reads; bodyBytesSent counts
 	// object payload bytes (see BodyBytesSent).
 	getRequests   atomic.Int64
@@ -113,8 +102,23 @@ func (s *Server) Put(bucket, key string, data []byte) {
 	s.buckets[bucket][key] = object{data: append([]byte(nil), data...), modified: time.Now()}
 }
 
-// ListRequests is the number of listing requests served so far.
-func (s *Server) ListRequests() int64 { return s.listRequests.Load() }
+// GetRequests is the number of object GET requests served so far.
+func (s *Server) GetRequests() int64 { return s.getRequests.Load() }
+
+// HeadRequests is the number of object HEAD requests served so far.
+func (s *Server) HeadRequests() int64 { return s.headRequests.Load() }
+
+// BodyBytesSent is the object payload bytes written in 200 and 206 answers to
+// object GETs. It leaves out error bodies, such as a 416's, which a client
+// still reads.
+func (s *Server) BodyBytesSent() int64 { return s.bodyBytesSent.Load() }
+
+// ResetCounters zeroes the request and body-byte counters for test phases.
+func (s *Server) ResetCounters() {
+	s.getRequests.Store(0)
+	s.headRequests.Store(0)
+	s.bodyBytesSent.Store(0)
+}
 
 // GetRequests is the number of object GET requests served so far.
 func (s *Server) GetRequests() int64 { return s.getRequests.Load() }
@@ -374,7 +378,6 @@ func (s *Server) list(w http.ResponseWriter, bucket, prefix, token, startAfter, 
 	if n, err := strconv.Atoi(maxKeys); err == nil && n > 0 && n < pageSize {
 		pageSize = n
 	}
-	s.listRequests.Add(1)
 	end := min(start+pageSize, len(keys))
 	type content struct {
 		Key          string `xml:"Key"`

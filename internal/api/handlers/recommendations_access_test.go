@@ -310,6 +310,21 @@ func TestV1RecentlyAddedDropsInaccessibleItemsPostgres(t *testing.T) {
 	if got := decodeScoredItems(t, rec); !slices.Equal(got, want[:2]) {
 		t.Fatalf("recently added with limit 2 = %v, want %v", got, want[:2])
 	}
+
+	// Removing the newer titles' last library leaves their metadata for
+	// history. They must not take a place for an unrestricted viewer either.
+	exec(`DELETE FROM media_item_libraries WHERE media_folder_id = $1`, adults)
+	cached, err := recommendations.NewRepo(pool).GetRecentlyAddedItems(t.Context(), 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scoredIDs(cached); !slices.Equal(got, want[:2]) {
+		t.Errorf("global recently added = %v, want %v", got, want[:2])
+	}
+	filter.AllowedLibraryIDs = nil
+	if got := read(2); !slices.Equal(got, want[:2]) {
+		t.Fatalf("recently added after removal = %v, want %v", got, want[:2])
+	}
 }
 
 // insertTestLibrary adds a library and removes it when the test ends.
@@ -389,4 +404,38 @@ func TestAnchoredRecommendationsHonorTheViewerScope(t *testing.T) {
 	if got := engine.becauseWith; !slices.Equal(got.AllowedLibraryIDs, []int{4}) || got.UserID != 7 || got.ProfileID != "profile-1" {
 		t.Fatalf("engine filter = %+v, want the viewer's scope", got)
 	}
+}
+
+type stubDiscoverFetcher struct {
+	items, episodes []*models.MediaItem
+}
+
+func (s stubDiscoverFetcher) FetchItemsByContentIDs(
+	context.Context,
+	[]string,
+	catalog.AccessFilter,
+) ([]*models.MediaItem, error) {
+	return s.items, nil
+}
+
+func (s stubDiscoverFetcher) FetchPresentEpisodesByContentIDs(
+	_ context.Context,
+	ids []string,
+	_ catalog.AccessFilter,
+) ([]*models.MediaItem, map[string]sections.SectionItemMeta, error) {
+	var episodes []*models.MediaItem
+	for _, episode := range s.episodes {
+		if slices.Contains(ids, episode.ContentID) {
+			episodes = append(episodes, episode)
+		}
+	}
+	return episodes, map[string]sections.SectionItemMeta{}, nil
+}
+
+func (s stubDiscoverFetcher) ListOverlaySummaries(
+	context.Context,
+	[]string,
+	catalog.AccessFilter,
+) (map[string]*models.OverlaySummary, error) {
+	return map[string]*models.OverlaySummary{}, nil
 }

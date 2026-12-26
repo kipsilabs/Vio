@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,52 +45,29 @@ func probePolicyContext(egress config.PlaybackEgressPreference) context.Context 
 	return withPlaybackRoutingPolicySnapshotV3(context.Background(), policy)
 }
 
-func assertProbeUnavailable(t *testing.T, target string, err error) {
-	t.Helper()
-	if operationErr, ok := errors.AsType[*PlaybackOperationError](err); !ok || operationErr.Status != http.StatusServiceUnavailable {
-		t.Fatalf("probe redirect = %q, %v; want a 503", target, err)
-	}
-}
-
-// During a rolling upgrade one proxy may predate probes while another serves
-// them. The probe must measure the one that serves them, every time.
-func TestPlaybackProbeRedirectPicksTheProxyThatServesProbes(t *testing.T) {
-	older := probeProxyStub(t)
-	current := probeProxyStub(t, playback.TransportFeatureBandwidthProbeV1)
-	for _, egress := range []config.PlaybackEgressPreference{config.PlaybackEgressProxyOnly, config.PlaybackEgressPreferProxy} {
-		t.Run(string(egress), func(t *testing.T) {
-			handler := probeHandler(older, current)
-			for range 3 {
-				target, err := handler.PlaybackProbeRedirect(probePolicyContext(egress), 7, 1024)
-				if err != nil {
-					t.Fatalf("probe redirect: %v", err)
-				}
-				if !strings.HasPrefix(target, current.URL+"/stream/bandwidth-probe/") {
-					t.Fatalf("probe target = %q, want the proxy at %s", target, current.URL)
-				}
+// A direct_only device is never sent to a proxy: with a proxy that serves
+// probes and an egress that allows the API path, its probe measures the API
+// path. An automatic device on the same pool is sent to the proxy, so the check
+// can fail.
+func TestPlaybackProbeRedirectKeepsDirectOnlyDevicesOffProxies(t *testing.T) {
+	proxy := probeProxyStub(t, playback.TransportFeatureBandwidthProbeV1, playback.TransportFeatureConnectionReceiptV1)
+	for _, tc := range []struct {
+		policy    string
+		wantProxy bool
+	}{
+		{"automatic", true},
+		{directPolicyDirectOnlyV3, false},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			handler := probeHandler(proxy)
+			handler.DirectState = &directStateV3{enrolled: true, device: directconn.DeviceDirect{Policy: tc.policy}}
+			target, err := handler.PlaybackProbeRedirect(probePolicyContext(config.PlaybackEgressPreferProxy), 7, 1024, "tv-1", playback.MediaTransportDirectV3)
+			if err != nil {
+				t.Fatalf("probe redirect: %v", err)
+			}
+			if onProxy := strings.HasPrefix(target, proxy.URL+"/stream/bandwidth-probe/"); onProxy != tc.wantProxy {
+				t.Fatalf("probe target %q: on the proxy = %v, want %v", urlOriginV3(target), onProxy, tc.wantProxy)
 			}
 		})
 	}
-}
-
-// With no proxy that serves probes the API path is not measured in its place:
-// playback would use the older proxy, not the API server.
-func TestPlaybackProbeRedirectRefusesWhenNoProxyServesProbes(t *testing.T) {
-	for _, egress := range []config.PlaybackEgressPreference{config.PlaybackEgressProxyOnly, config.PlaybackEgressPreferProxy} {
-		t.Run(string(egress), func(t *testing.T) {
-			handler := probeHandler(probeProxyStub(t))
-			target, err := handler.PlaybackProbeRedirect(probePolicyContext(egress), 7, 1024)
-			assertProbeUnavailable(t, target, err)
-		})
-	}
-}
-
-func TestPlaybackProbeRedirectMeasuresTheAPIPathWithoutProxies(t *testing.T) {
-	handler := probeHandler()
-	target, err := handler.PlaybackProbeRedirect(probePolicyContext(config.PlaybackEgressPreferProxy), 7, 1024)
-	if err != nil || target != "" {
-		t.Fatalf("probe redirect = %q, %v; want the API path", target, err)
-	}
-	target, err = handler.PlaybackProbeRedirect(probePolicyContext(config.PlaybackEgressProxyOnly), 7, 1024)
-	assertProbeUnavailable(t, target, err)
 }

@@ -23,6 +23,22 @@ type RawOperation struct {
 	// WildcardParam names a terminal path parameter that captures nested paths.
 	// OpenAPI retains {name}; Chi receives its corresponding /* route.
 	WildcardParam string
+	// TimingAllowOrigin lets a player page on another origin read the
+	// connection's protocol from Resource Timing, so it does not send parallel
+	// ranges over HTTP/2 or HTTP/3. CORS itself covers every route (cors.go).
+	TimingAllowOrigin bool
+	// QuietLog writes the request's access line at debug level unless the
+	// answer is a refusal for the rate limit (429) or a server fault (5xx
+	// other than 503). For images a page asks for by the dozen, which the
+	// request metrics still count.
+	QuietLog bool
+}
+
+// exposeTiming runs outside the authorization gate, so a refusal carries the
+// header too.
+func exposeTiming(ctx huma.Context, next func(huma.Context)) {
+	ctx.SetHeader("Timing-Allow-Origin", "*")
+	next(ctx)
 }
 
 // RawImpliedStatuses lists only failures of the shared authorization gates.
@@ -76,7 +92,7 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if strings.TrimSpace(raw.Protocol) == "" || strings.TrimSpace(raw.Reason) == "" {
 		fail("raw protocol and exclusion reason are required")
 	}
-	if op.MaxBodyBytes != 0 || op.BodyReadTimeout != 0 || op.RequestBody != nil || op.Guarded || op.CreateOnly || op.Conditional || op.Deprecation != nil || len(op.Errors) != 0 {
+	if op.MaxBodyBytes != 0 || op.BodyReadTimeout != 0 || op.RequestBody != nil || op.Guarded || op.CreateOnly || op.Conditional || op.WeakValidator || op.Deprecation != nil || len(op.Errors) != 0 {
 		fail("raw handlers must explicitly document and enforce protocol controls; structured body/concurrency/deprecation options are unsupported")
 	}
 	if len(op.Responses) == 0 {
@@ -138,13 +154,16 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
+	reg.recordOrigins(op.OperationID, op.Origins)
 	op.Metadata[metaClass] = op.Class
 	op.Metadata[metaPermission] = op.Permission
 	op.Metadata[metaDemoRestricted] = op.DemoRestricted
+	recordOriginDecisions(&op)
 	op.Metadata[metaProfileOptional] = op.ProfileOptional
 	op.Metadata[metaHouseholdGate] = op.HouseholdProfileGate
 	op.Metadata[metaRateLimitBucket] = op.RateLimitBucket
 	op.Metadata[metaRetrySafety] = string(op.RetrySafety)
+	op.Metadata[metaQuietLog] = raw.QuietLog
 	// A WebSocket lasts as long as the client stays connected. A HEAD sends no
 	// body, so its duration is the server's own.
 	op.Metadata[metaUntimed] = raw.Protocol == eventsRawProtocol || (op.Untimed && op.Method != http.MethodHead)

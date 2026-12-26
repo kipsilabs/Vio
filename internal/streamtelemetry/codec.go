@@ -34,6 +34,16 @@ type wireClientVariant struct {
 	Channel string `json:"c,omitempty"`
 }
 
+type wireTransport struct {
+	PathKind       PathKind `json:"k,omitempty"`
+	Class          string   `json:"c,omitempty"`
+	HostID         string   `json:"h,omitempty"`
+	AddressFamily  string   `json:"f,omitempty"`
+	LocalPort      int      `json:"lp,omitempty"`
+	PeerPort       int      `json:"pp,omitempty"`
+	PathGeneration uint64   `json:"g,omitempty"`
+}
+
 type wireRouteActivity struct {
 	Method             string `json:"m,omitempty"`
 	Pattern            string `json:"p,omitempty"`
@@ -74,14 +84,16 @@ type wireSession struct {
 	OpenObservations            int                                `json:"oo,omitempty"`
 	RealtimeConnectionAlive     bool                               `json:"rt,omitempty"`
 	RequestCount                int64                              `json:"rc,omitempty"`
-	Routes                      []wireRouteActivity                `json:"routes,omitzero"`
+	Routes                      []wireRouteActivity                `json:"routes,omitempty"`
 	RoutesOverflowed            bool                               `json:"ro,omitempty"`
 	ViewerIPs                   []string                           `json:"ips,omitempty"`
 	ViewerIPsOverflowed         bool                               `json:"ipso,omitempty"`
 	DeviceIDs                   []string                           `json:"dids,omitempty"`
 	DeviceIDsOverflowed         bool                               `json:"didso,omitempty"`
-	ClientVariants              []wireClientVariant                `json:"clients,omitzero"`
+	ClientVariants              []wireClientVariant                `json:"clients,omitempty"`
 	ClientVariantsOverflowed    bool                               `json:"clientso,omitempty"`
+	Transports                  []wireTransport                    `json:"tps,omitempty"`
+	TransportsOverflowed        bool                               `json:"tpso,omitempty"`
 	UserAgents                  []string                           `json:"uas,omitempty"`
 	UserAgentsOverflowed        bool                               `json:"uaso,omitempty"`
 	TokenIssuedAts              []int64                            `json:"tiats,omitempty"`
@@ -89,7 +101,7 @@ type wireSession struct {
 	TokenIssuedAtSources        map[TokenIssuedAtSource]int64      `json:"tis,omitempty"`
 	Outcomes                    map[httpstream.StreamOutcome]int64 `json:"out,omitempty"`
 	HasIdentityConflict         bool                               `json:"hic,omitempty"`
-	IdentityConflicts           []wireIdentityConflict             `json:"ics,omitzero"`
+	IdentityConflicts           []wireIdentityConflict             `json:"ics,omitempty"`
 	IdentityConflictsOverflowed bool                               `json:"icso,omitempty"`
 }
 
@@ -102,6 +114,7 @@ type wireTransfer struct {
 	Method             string                             `json:"m,omitempty"`
 	Pattern            string                             `json:"p,omitempty"`
 	Role               Role                               `json:"r,omitempty"`
+	StartedAt          int64                              `json:"sa,omitempty"`
 	BytesAccepted      int64                              `json:"ba,omitempty"`
 	LastByteAccepted   int64                              `json:"lb,omitempty"`
 	LastObservationEnd int64                              `json:"le,omitempty"`
@@ -286,7 +299,7 @@ func encodeTransfer(value TransferView) ([]byte, error) {
 		return nil, errRecordBounds
 	}
 	w := wireTransfer{V: codecVersion, ID: value.ID, Subject: wireSubject{Kind: value.Subject.Kind, ID: value.Subject.ID}, ProfileID: value.ProfileID, MediaFileID: value.MediaFileID,
-		Method: value.Method, Pattern: value.Pattern, Role: value.Role, BytesAccepted: value.BytesAccepted, LastByteAccepted: timeToUnixNano(value.LastByteAccepted), LastObservationEnd: timeToUnixNano(value.LastObservationEnd),
+		Method: value.Method, Pattern: value.Pattern, Role: value.Role, StartedAt: timeToUnixNano(value.StartedAt), BytesAccepted: value.BytesAccepted, LastByteAccepted: timeToUnixNano(value.LastByteAccepted), LastObservationEnd: timeToUnixNano(value.LastObservationEnd),
 		OpenObservations: value.OpenObservations, RequestCount: value.RequestCount, ViewerIP: value.ViewerIP, DeviceID: value.DeviceID,
 		Client: wireClientVariant(value.Client), UserAgent: value.UserAgent, Outcomes: value.Outcomes}
 	if err := validateTransferWire(w); err != nil {
@@ -313,7 +326,7 @@ func decodeTransfer(data []byte) (TransferView, error) {
 		w.Outcomes = make(map[httpstream.StreamOutcome]int64)
 	}
 	return TransferView{ID: w.ID, Subject: Subject{Kind: w.Subject.Kind, ID: w.Subject.ID}, ProfileID: w.ProfileID, MediaFileID: w.MediaFileID, Method: w.Method, Pattern: w.Pattern, Role: w.Role,
-		BytesAccepted: w.BytesAccepted, LastByteAccepted: timeFromUnixNano(w.LastByteAccepted), LastObservationEnd: timeFromUnixNano(w.LastObservationEnd), OpenObservations: w.OpenObservations,
+		StartedAt: timeFromUnixNano(w.StartedAt), BytesAccepted: w.BytesAccepted, LastByteAccepted: timeFromUnixNano(w.LastByteAccepted), LastObservationEnd: timeFromUnixNano(w.LastObservationEnd), OpenObservations: w.OpenObservations,
 		RequestCount: w.RequestCount, ViewerIP: w.ViewerIP, DeviceID: w.DeviceID, Client: ClientVariant(w.Client), UserAgent: w.UserAgent, Outcomes: w.Outcomes}, nil
 }
 

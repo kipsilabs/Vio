@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/auth"
-	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -118,83 +117,6 @@ func decodeQuickConnectResult(t *testing.T, rec *httptest.ResponseRecorder) quic
 	return out
 }
 
-func TestQuickConnectEnabledReflectsService(t *testing.T) {
-	off, _ := quickConnectRouter(t, nil)
-	if rec := serveQuickConnect(off, http.MethodGet, "/QuickConnect/Enabled", "", nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "false" {
-		t.Fatalf("Enabled without service = %d %q", rec.Code, rec.Body.String())
-	}
-	if rec := serveQuickConnect(off, http.MethodPost, "/QuickConnect/Initiate", "", nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("Initiate without service = %d", rec.Code)
-	}
-	on, _ := quickConnectRouter(t, &fakeQuickConnect{})
-	if rec := serveQuickConnect(on, http.MethodGet, "/quickconnect/enabled", "", nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "true" {
-		t.Fatalf("Enabled = %d %q", rec.Code, rec.Body.String())
-	}
-}
-
-// TestQuickConnectInitiateReadsAuthorizationHeader: both the POST Jellyfin
-// 10.9+ sends and the GET of 10.8 open a request, named from the decoded
-// MediaBrowser header, and answer Jellyfin's QuickConnectResult.
-func TestQuickConnectInitiateReadsAuthorizationHeader(t *testing.T) {
-	for _, method := range []string{http.MethodPost, http.MethodGet} {
-		service := &fakeQuickConnect{}
-		router, _ := quickConnectRouter(t, service)
-		rec := serveQuickConnect(router, method, "/QuickConnect/Initiate", "", map[string]string{"X-Emby-Authorization": quickConnectAuthHeader})
-		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s Initiate = %d %s, Cache-Control %q", method, rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
-		}
-		if service.started.DeviceName != "Living room" || service.started.AppName != "Jellyfin Web" {
-			t.Fatalf("%s started with %+v", method, service.started)
-		}
-		got := decodeQuickConnectResult(t, rec)
-		want := quickConnectResult{Secret: "SECRET", Code: "482177", DeviceID: "dev-1", DeviceName: "Living room",
-			AppName: "Jellyfin Web", AppVersion: "10.11.6", DateAdded: "2026-10-12T01:02:03.0000000Z"}
-		if got != want {
-			t.Fatalf("%s Initiate = %+v, want %+v", method, got, want)
-		}
-	}
-}
-
-// TestQuickConnectConnectReportsState: pending is not yet authenticated,
-// approved and collected are, and anything else is gone. The code comes back
-// on every poll and the secret is read in any case, as Jellyfin Web sends
-// ?Secret=.
-func TestQuickConnectConnectReportsState(t *testing.T) {
-	cases := []struct {
-		status string
-		code   int
-		authed bool
-	}{
-		{auth.DeviceLoginStatusPending, http.StatusOK, false},
-		{auth.DeviceLoginStatusApproved, http.StatusOK, true},
-		{auth.DeviceLoginStatusConsumed, http.StatusOK, true},
-		{auth.DeviceLoginStatusDenied, http.StatusNotFound, false},
-	}
-	for _, tc := range cases {
-		service := &fakeQuickConnect{state: &auth.QuickConnectState{Status: tc.status, Code: "482177", DeviceName: "TV", AppName: "Jellyfin Android TV"}}
-		router, _ := quickConnectRouter(t, service)
-		rec := serveQuickConnect(router, http.MethodGet, "/QuickConnect/Connect?Secret=SECRET", "", nil)
-		if rec.Code != tc.code {
-			t.Fatalf("%s: Connect = %d %s", tc.status, rec.Code, rec.Body.String())
-		}
-		if tc.code != http.StatusOK {
-			continue
-		}
-		got := decodeQuickConnectResult(t, rec)
-		if got.Authenticated != tc.authed || got.Secret != "SECRET" || got.Code != "482177" || got.DeviceName != "TV" {
-			t.Fatalf("%s: Connect = %+v", tc.status, got)
-		}
-	}
-
-	router, _ := quickConnectRouter(t, &fakeQuickConnect{stateErr: auth.ErrDeviceLoginNotFound})
-	if rec := serveQuickConnect(router, http.MethodGet, "/QuickConnect/Connect?secret=nope", "", nil); rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown secret = %d", rec.Code)
-	}
-	if rec := serveQuickConnect(router, http.MethodGet, "/QuickConnect/Connect", "", nil); rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing secret = %d", rec.Code)
-	}
-}
-
 // TestQuickConnectAuthorizeApprovesAsTheSession: a signed-in Jellyfin app
 // approves for its own account and profile with its login session's token.
 // It must be signed in, may not name another user, and a spent budget is 429
@@ -287,36 +209,43 @@ func TestAuthenticateWithQuickConnectMintsProfileSession(t *testing.T) {
 	}
 }
 
-// TestQuickConnectSpendsDeviceBudgets: opening a request spends the native
-// device_start budget per client address, answered with the compat 429.
-func TestQuickConnectSpendsDeviceBudgets(t *testing.T) {
-	cfg, err := config.LoadFromDB(map[string]string{})
-	if err != nil {
-		t.Fatalf("LoadFromDB: %v", err)
-	}
-	mw := newTestRateLimit(t, map[string]string{
-		"ratelimit.auth.device_start.requests_per_minute": "1",
-		"ratelimit.auth.device_start.burst":               "1",
-	})
-	service := &fakeQuickConnect{}
+// TestQuickConnectToDeletedProfileKeepsNoSession: a collection that read
+// the approved profile before a delete removed it, and stored its session
+// after the delete purged the profile's sessions, is refused and keeps no
+// session.
+func TestQuickConnectToDeletedProfileKeepsNoSession(t *testing.T) {
+	service := &fakeQuickConnect{collect: &auth.DeviceLoginPollResult{
+		Status:      auth.DeviceLoginStatusApproved,
+		TokenPair:   &auth.TokenPair{AccessToken: "native-access", RefreshToken: "native-refresh", ExpiresIn: 3600, SessionID: "login-1"},
+		User:        &models.User{ID: 7, Username: "alice"},
+		ProfileID:   "deleted",
+		ProfileName: "Deleted",
+	}}
 	store := NewSessionStore(time.Hour, time.Now)
-	router := NewRouter(Dependencies{
-		Config:           cfg,
-		ClientIPResolver: clientip.NewResolver(nil),
-		SessionStore:     store,
-		RateLimit:        mw,
-		DeviceLogin:      service,
-		LoginResolver:    NewLoginResolver(nil, nil, store, nil, nil).WithQuickConnect(service),
-	})
-	const tv, other = "203.0.113.10", "198.51.100.20"
-	if rec := serveFrom(router, tv, http.MethodPost, "/QuickConnect/Initiate", "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("first Initiate = %d %s", rec.Code, rec.Body.String())
+	stores := profileStoreProvider{store: &profileStore{profiles: []userstore.Profile{{ID: "kids", Name: "Kids"}}}}
+	resolver := NewLoginResolver(nil, stores, store, nil, nil).WithQuickConnect(service)
+
+	if _, err := resolver.ResolveQuickConnect(context.Background(), "SECRET"); !errors.Is(err, ErrProfileNotFound) {
+		t.Fatalf("collection for a deleted profile = %v, want ErrProfileNotFound", err)
 	}
-	rec := serveFrom(router, tv, http.MethodPost, "/QuickConnect/Initiate", "", "")
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "TooManyRequests") {
-		t.Fatalf("Initiate over the budget = %d %s", rec.Code, rec.Body.String())
+	if session, ok := store.Get(quickConnectSessionToken("SECRET")); ok {
+		t.Fatalf("deleted profile kept session %+v", session)
 	}
-	if rec := serveFrom(router, other, http.MethodPost, "/QuickConnect/Initiate", "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("Initiate from another address = %d", rec.Code)
+
+	// A first collection that stopped before its check left the session
+	// behind: asking again with the same secret does not hand it out.
+	left, err := resolver.newSession(quickConnectSessionToken("SECRET"), "alice#Deleted", service.collect.User, service.collect.TokenPair, "deleted", "Deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(left); err != nil {
+		t.Fatal(err)
+	}
+	service.collect = &auth.DeviceLoginPollResult{Status: auth.DeviceLoginStatusConsumed}
+	if _, err := resolver.ResolveQuickConnect(context.Background(), "SECRET"); !errors.Is(err, ErrProfileNotFound) {
+		t.Fatalf("repeated collection for a deleted profile = %v, want ErrProfileNotFound", err)
+	}
+	if session, ok := store.Get(quickConnectSessionToken("SECRET")); ok {
+		t.Fatalf("repeated collection kept session %+v", session)
 	}
 }

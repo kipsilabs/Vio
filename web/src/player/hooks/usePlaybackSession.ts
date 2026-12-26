@@ -1,8 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BufferingMode, BufferingReplan } from "../buffering-quality";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
 import { inventoryPublicationTargets, publishPlaybackInventory } from "../playbackInventoryMirror";
 import type { PlayerConfig } from "../context/PlayerConfigContext";
 import { startPlaybackV2 } from "../start-v2";
+import { keepsOriginalStream } from "../utils/planTransport";
+import { settleTrackPreferenceWrites } from "../utils/trackPreferenceWrites";
+import {
+  currentConnectionSource,
+  matchesConnectionSource,
+  notePlaybackRecovery,
+  playbackStartEnded,
+  type ConnectionSource,
+  type PlaybackNetworkTier,
+} from "../bandwidth-probe";
 import { hasSequencedProgress, stopSequencedSession } from "../session-mutations";
 import {
   CONNECTION_LOST_ERROR,
@@ -210,6 +221,14 @@ interface PlaybackSessionState {
    */
   autoFallback: boolean;
   errorTitle: string | null;
+  errorReason?: string | null;
+  /**
+   * Whether the failure in `error` may pass by itself: the server could not be
+   * reached or failed, or it said the refusal is worth repeating.
+   */
+  errorTransient?: boolean;
+  /** How long the server asked to wait before the failed start is tried again. */
+  errorRetryAfterSeconds?: number;
   error: string | null;
   /**
    * The v3 terminal reason behind `errorTitle`/`error`, when the error came
@@ -715,9 +734,12 @@ export interface UsePlaybackSessionResult extends PlaybackSessionState {
    *
    * A stream that already played lost its connection to the server. Retries
    * with backoff until the server answers, then resumes at `positionSeconds`,
-   * playing again only when `resume` is set.
+   * playing again only when `resume` is set. With `lostSessionId`, only while
+   * that is still the current session and no start or replan is in flight:
+   * a late answer about a session already being replaced changes nothing.
+   * Returns whether it took the loss on.
    */
-  recoverConnection: (positionSeconds: number, resume: boolean) => void;
+  recoverConnection: (positionSeconds: number, resume: boolean, lostSessionId?: string) => boolean;
   /** Starts a fresh reconnect cycle after the previous one gave up. */
   retryConnection: () => void;
   /**
@@ -867,6 +889,12 @@ export interface UsePlaybackSessionResult extends PlaybackSessionState {
    * request when one timed it; later transports of the attempt are ignored.
    */
   reportFirstFrame: () => void;
+  /**
+   * The player sets it to a function that sends the playing plan's
+   * `plan_summary` at once. Every start calls it first, so the summary that
+   * may lift a learned limit reaches the server before the start.
+   */
+  planSummaryFlushRef: RefObject<(() => void) | undefined>;
   /** Reports a playback route event as a diagnostic. Never affects playback. */
   reportEvent: (
     event: RouteEventNameV3,
@@ -1552,6 +1580,52 @@ const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
  *    answers with a whole new plan, never a patch.
  * 3. On unmount: DELETE `/playback/{session_id}` with a keepalive fallback.
  */
+interface ReplanFailurePolicy {
+  /** Retire the active session on a server refusal (e.g. output_change). */
+  retireOnRefusal?: boolean;
+  /**
+   * Predicate for a cap-tightening replan: while true on a refusal or request
+   * failure, retire the over-cap session; when false, ignore the stale
+   * tightening failure unless `retireOnRefusal` independently applies.
+   */
+  retireWhileTightened?: () => boolean;
+  /**
+   * The recovery replaces a stream whose connection dropped, so the server or
+   * node that held the session may be gone with it: a failed request (a 404
+   * after a restart, `installation_changed`, an unreachable server) goes back
+   * to the reconnect, which starts a new session for any answer that is not a
+   * plan, instead of showing an error. The stream showed a frame, so this
+   * holds even when it never played.
+   */
+  reconnectOnRequestFailure?: boolean;
+}
+
+const NO_RETIRE_POLICY: ReplanFailurePolicy = {};
+
+function mergeReplanFailurePolicy(
+  existing: ReplanFailurePolicy,
+  incoming: ReplanFailurePolicy,
+): ReplanFailurePolicy {
+  const retireOnRefusal = existing.retireOnRefusal || incoming.retireOnRefusal || undefined;
+  const retireWhileTightened =
+    existing.retireWhileTightened && incoming.retireWhileTightened
+      ? () => existing.retireWhileTightened!() || incoming.retireWhileTightened!()
+      : (existing.retireWhileTightened ?? incoming.retireWhileTightened);
+  return retireOnRefusal || retireWhileTightened
+    ? { retireOnRefusal, retireWhileTightened }
+    : NO_RETIRE_POLICY;
+}
+
+/**
+ * A play started from a TV channel. Every start of it is sent with
+ * `origin: "tv"` and client-owned progress, so it writes no resume point and
+ * no history, and stays on the tuned file.
+ */
+export interface LivePlaybackSource {
+  /** Seconds into the file where the channel is at the moment of the call. */
+  livePosition: () => number;
+}
+
 export function usePlaybackSession(
   requestKey: string,
   versions: PlayerFileVersion[],
@@ -1573,14 +1647,19 @@ export function usePlaybackSession(
    *  unavailable version. */
   forceRelink = false,
   allowAlternateVersions = true,
-  /** The profile's subtitle mode. `auto`/`always` make a version that owns a
-   *  subtitle inventory preferable to one that does not when the start has no
-   *  explicit file. */
-  subtitleMode?: SubtitleMode | null,
+  /** Effective profile mode, seeded by the host without waiting for settings. */
+  bufferingMode: BufferingMode = "always",
+  /** The viewer chose `fileId`; see `versionPinnedRef`. */
+  versionPicked = false,
+  /** Current network tier (`unmetered`, `metered`, `low_data`) for mid-session cap replans. */
+  networkTier?: PlaybackNetworkTier,
+  /** Set for a tuned TV channel; see {@link LivePlaybackSource}. */
+  live?: LivePlaybackSource,
+  partyPreparation?: { room_id: string; transition_id: string },
 ): UsePlaybackSessionResult {
   const config = usePlayerConfig();
   const probe = useCodecDetection();
-  const browserEngine = useBrowserEngineCapabilities();
+  const browserEngine = useBrowserEngineCapabilities(probe.graphicsHDR);
   const capabilitiesSettled = probe.settled && browserEngine.settled;
   const clientCapabilities = useMemo(
     () => buildClientCapabilitiesV3(probe, browserEngine.capabilities),
@@ -1595,8 +1674,9 @@ export function usePlaybackSession(
       containers: probe.containers,
       videoCodecs: probe.codecsVideo,
       audioCodecs: probe.codecsAudio,
+      h264High10: probe.h264High10,
     }),
-    [probe.codecsAudio, probe.codecsVideo, probe.containers],
+    [probe.codecsAudio, probe.codecsVideo, probe.containers, probe.h264High10],
   );
   const capabilityRequestKey = useMemo(
     () => JSON.stringify([clientCapabilities, clientPlaybackContext]),
@@ -1647,29 +1727,61 @@ export function usePlaybackSession(
 
   const sessionIdRef = useRef<string | null>(null);
   const planRef = useRef<PlanV3 | null>(null);
-  // The version list moves on every catalog projection of the title: the
-  // inventory poll's merged rows, a restamp, the version-liveness check's
-  // verdicts. Every callback below reads it through this ref so a new list
-  // never changes their identity — the player's transport effect depends on
-  // `onPlanFailure`, which is built from them, and a versions-only change must
-  // not tear the media element down mid-play.
-  const versionsRef = useRef(versions);
-  versionsRef.current = versions;
-  // The same goes for the other two file-selection inputs. A caller that
-  // rebuilds them per render (WatchPage falls back to fresh arrays) would
-  // otherwise churn `selectFileId`, and with it every start and replan path.
-  const playbackVariantsRef = useRef(playbackVariants);
-  playbackVariantsRef.current = playbackVariants;
-  const resumeHintsRef = useRef(resumeHints);
-  resumeHintsRef.current = resumeHints;
-  // The pre-play subtitle picks are read the same way. The watch route builds
-  // them fresh on every host render, and as direct `loadSession` dependencies
-  // they ran through `replan` -> `onPlanFailure` into the player's transport
-  // effect, reloading the media element while it was already playing.
-  const initialSubtitleTrackIndexRef = useRef(initialSubtitleTrackIndexByFileId);
-  initialSubtitleTrackIndexRef.current = initialSubtitleTrackIndexByFileId;
-  const initialBitmapSubtitleTrackIndexRef = useRef(initialBitmapSubtitleTrackIndexByFileId);
-  initialBitmapSubtitleTrackIndexRef.current = initialBitmapSubtitleTrackIndexByFileId;
+  // What a `plan_summary` reports against, by adoption: the plan may have been
+  // replaced, and its session ended, by the time the summary is sent.
+  const summaryIdentitiesRef = useRef(
+    new Map<
+      string,
+      {
+        route: Pick<
+          RouteEventInput,
+          "playbackAttemptId" | "sessionId" | "planId" | "planAttemptId" | "planAttemptKey"
+        >;
+        /** The estimate the plan was requested with. */
+        bandwidthEstimateKbps: number | null | undefined;
+        /** Connection and network active when this stream opened. */
+        connectionSource: ConnectionSource;
+      }
+    >(),
+  );
+  // The adoptions already summarized, so a second report of one is dropped.
+  const summarizedAdoptionsRef = useRef(new Set<string>());
+  const planSummaryFlushRef = useRef<(() => void) | undefined>(undefined);
+  // The estimate, bandwidth cap, and network tier on the start or replan in
+  // flight; requests are serialized, so the next adoption answers them. Only
+  // start and quality_change replans apply quality policy (including version
+  // reselection); frozen seeks and track changes keep the prior adopted cap
+  // and tier so a waiting tier transition still issues its quality_change.
+  const requestedEstimateRef = useRef<number | null | undefined>(undefined);
+  const requestedCapRef = useRef<number | null>(maxBitrateKbps ?? null);
+  const requestedTierRef = useRef<PlaybackNetworkTier | undefined>(networkTier);
+  const requestedQualityRef = useRef(normalizeQualityPreferenceV3(qualityPreference));
+  const requestedAppliesCapRef = useRef(true);
+  const requestedAppliesQualityPolicyRef = useRef(true);
+  const activeBandwidthCapRef = useRef<number | null>(maxBitrateKbps ?? null);
+  const activeQualityCapRef = useRef<number | null>(maxBitrateKbps ?? null);
+  const activePlanTierRef = useRef<PlaybackNetworkTier | undefined>(networkTier);
+  const activeNetworkTierRef = useRef<PlaybackNetworkTier | undefined>(networkTier);
+  const latestNetworkTierRef = useRef<PlaybackNetworkTier | undefined>(networkTier);
+  latestNetworkTierRef.current = networkTier;
+  const tierChangeSeqRef = useRef(0);
+  const qualitySelectionSeqRef = useRef(0);
+  const activeQualityOwnerSeqRef = useRef(0);
+  const userPickedQualityRef = useRef(false);
+  const pendingManualQualityRef = useRef(false);
+  const inFlightQualityRef = useRef<{ quality: string; manual: boolean; seq: number } | null>(null);
+  const latestQualitySettingsRef = useRef({
+    qualityPreference: normalizeQualityPreferenceV3(qualityPreference),
+    maxBitrateKbps: maxBitrateKbps ?? null,
+  });
+  latestQualitySettingsRef.current = {
+    qualityPreference: normalizeQualityPreferenceV3(qualityPreference),
+    maxBitrateKbps: maxBitrateKbps ?? null,
+  };
+  const keptEstimateRef = useRef<number | undefined>(undefined);
+  const setKeptEstimate = useCallback((kbps: number | undefined) => {
+    keptEstimateRef.current = kbps;
+  }, []);
   const planRevisionRef = useRef(0);
   const transportRevisionRef = useRef(0);
   const replayRevisionRef = useRef(0);
@@ -2107,14 +2219,59 @@ export function usePlaybackSession(
     ) => {
       const attemptId = playbackAttemptIdRef.current;
       if (!attemptId) return;
-      const plan = planRef.current;
-      const input = {
-        event,
-        playbackAttemptId: attemptId,
-        ...routeEventPlanIdentityV3(plan, sessionIdRef.current, planAttemptIdRef.current),
-        ...extra,
-      };
-      const sessionId = sessionIdRef.current;
+      let input: RouteEventInput;
+      if (event === "plan_summary") {
+        if (!serverFeaturesRef.current.includes("playback_plan_summary_v1")) return;
+        // Each adoption is summarized once, against its own plan and session.
+        // A plan the page adopted again after the back-forward cache
+        // ("<revision>.<n>") is summarized against the plan it adopted again.
+        const adoptionId = extra?.adoptionId;
+        if (!adoptionId || summarizedAdoptionsRef.current.has(adoptionId)) return;
+        const identity = summaryIdentitiesRef.current.get(adoptionId.split(".")[0]!);
+        if (!identity) return;
+        summarizedAdoptionsRef.current.add(adoptionId);
+        if (summarizedAdoptionsRef.current.size > 100) {
+          const oldest = summarizedAdoptionsRef.current.values().next().value;
+          if (oldest) summarizedAdoptionsRef.current.delete(oldest);
+        }
+        const diagnostics: Record<string, string | number | boolean | undefined | null> = {
+          ...extra.diagnostics,
+          bandwidth_estimate_kbps: identity.bandwidthEstimateKbps,
+        };
+        if (
+          !serverFeaturesRef.current.includes("connection_recovery_v1") ||
+          !matchesConnectionSource(identity.connectionSource)
+        ) {
+          delete diagnostics.headroom_kbps;
+          delete diagnostics.clean_played_ms;
+        } else if (
+          typeof diagnostics.headroom_kbps === "number" &&
+          typeof diagnostics.clean_played_ms === "number"
+        ) {
+          notePlaybackRecovery(
+            diagnostics.headroom_kbps,
+            diagnostics.clean_played_ms,
+            identity.connectionSource,
+          );
+        }
+        input = {
+          event,
+          ...identity.route,
+          diagnostics,
+        };
+      } else {
+        input = {
+          event,
+          playbackAttemptId: attemptId,
+          ...routeEventPlanIdentityV3(
+            planRef.current,
+            sessionIdRef.current,
+            planAttemptIdRef.current,
+          ),
+          ...fields,
+        };
+      }
+      const sessionId = input.sessionId;
       if (sessionId && hasSequencedProgress(sessionId)) {
         void reportSessionRouteEventV2(config, sessionId, buildRouteEventV3(input));
       }
@@ -2158,6 +2315,8 @@ export function usePlaybackSession(
           replanningQuality: false,
           pendingSwitchFileId: null,
           errorTitle: failure.title,
+          errorReason: decision.terminal?.reason ?? null,
+          errorTransient: decision.terminal?.retryable ?? false,
           error: failure.message,
           errorReason: failure.reason ?? null,
           errorRetryable: failure.retryable ?? false,
@@ -2209,47 +2368,29 @@ export function usePlaybackSession(
       // verdict from an earlier replica miss no longer applies.
       sessionGoneRef.current = false;
       sessionIdRef.current = sessionId ?? null;
-      // The adopted plan is the new live source; a rotation deferred before it
-      // landed is superseded by what the plan itself names.
-      transitionSourceIdentity(plan.effective_media_file_id, plan.effective_virtual_uri ?? null);
-      // A plan adopted with verified inventory seeds the verified-identity
-      // anchor that same-source declared pushes must not downgrade. A plan
-      // that still carries tracks_pending is provisional by definition, even
-      // if its stamp or provenance reads confident.
-      if (
-        plan.tracks_pending !== true &&
-        isInventoryProvisional(plan.inventory_status, plan.inventory_provenance) === false
-      ) {
-        lastVerifiedIdentityRef.current = {
-          fileId: plan.effective_media_file_id,
-          uri: plan.effective_virtual_uri ?? null,
-        };
-      } else if (keepVerifiedInventory) {
-        // Re-seed the anchor `transitionSourceIdentity` just cleared, so the
-        // preserved verified list also keeps suppressing later same-source
-        // declared pushes.
-        lastVerifiedIdentityRef.current = verifiedAnchor;
-      }
-      if (plan.inventory_revision != null) {
-        inventoryRevisionRef.current = plan.inventory_revision;
-        syncRevisionScope().revisions.add(plan.inventory_revision);
-      }
-      // A live plan means the dead session that forced a rebuild is behind us;
-      // a replacement that landed on a new id clears the one-recovery guard so
-      // that session can recover once in its turn.
-      if (
-        recoveredDeadSessionRef.current !== null &&
-        recoveredDeadSessionRef.current !== sessionId
-      ) {
-        recoveredDeadSessionRef.current = null;
-      }
-      planRevisionRef.current += 1;
-      // A failure recovery always prepares a fresh server generation, even when
-      // the replacement plan reuses the same session-scoped URL and transport
-      // shape; the A/V-byte heuristic cannot see that regeneration. Force a
-      // transport revision bump so the player reloads and re-fetches the stream.
-      if (forceTransportBump || !isSameAVTransport(prevPlan, plan)) {
-        transportRevisionRef.current += 1;
+      if (!inPlace) planRevisionRef.current += 1;
+      // Taken in place, the stream's summary, sent when it stops, names the
+      // plan the server now holds for it rather than the one it opened with,
+      // while preserving the connection identity from when the stream opened.
+      const openedOn = inPlace
+        ? summaryIdentitiesRef.current.get(String(planRevisionRef.current))?.connectionSource
+        : undefined;
+      summaryIdentitiesRef.current.set(String(planRevisionRef.current), {
+        route: {
+          playbackAttemptId: playbackAttemptIdRef.current ?? "",
+          sessionId: sessionId ?? null,
+          planId: plan.plan_id,
+          planAttemptId: planAttemptIdRef.current,
+          planAttemptKey: plan.plan_attempt_key,
+        },
+        bandwidthEstimateKbps: requestedEstimateRef.current,
+        connectionSource: openedOn ?? currentConnectionSource(),
+      });
+      // An identity outlives its summary, since a plan adopted again after the
+      // back-forward cache reports against it; only the newest are kept.
+      if (summaryIdentitiesRef.current.size > 100) {
+        const oldest = summaryIdentitiesRef.current.keys().next().value;
+        if (oldest) summaryIdentitiesRef.current.delete(oldest);
       }
       hasAdoptedPlanRef.current = true;
       if (
@@ -2341,6 +2482,9 @@ export function usePlaybackSession(
     [config, endReconnect, reportEvent, syncRevisionScope, transitionSourceIdentity],
   );
 
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
   const requestStart = useCallback(
     async (
       targetFileId: number,
@@ -2355,25 +2499,35 @@ export function usePlaybackSession(
       forceRelink?: boolean,
       audioTrackIndex: number | null | undefined = explicitAudioTrackIndex,
     ): Promise<DecisionResponseV3> => {
-      const body: StartRequestWithForceRelinkV3 = buildStartRequestV3({
+      // The playing plan's summary goes first: the server applies its
+      // recovery before it plans this start, and the kept readings take it
+      // before the estimate below is read.
+      planSummaryFlushRef.current?.();
+      const bandwidthEstimateKbps = detectBandwidthEstimateKbpsV3();
+      requestedEstimateRef.current = bandwidthEstimateKbps;
+      requestedCapRef.current = maxBitrateKbps ?? null;
+      requestedTierRef.current = latestNetworkTierRef.current;
+      requestedQualityRef.current = startQuality;
+      requestedAppliesCapRef.current = true;
+      requestedAppliesQualityPolicyRef.current = true;
+      // An owed Restore's `clear` goes out once, on this start.
+      const clearOwed = clearOwedRef.current;
+      clearOwedRef.current = false;
+      const body = buildStartRequestV3({
         extraClientFeatures: VIDEO_CLIENT_FEATURES_V3,
         fileId: targetFileId,
         profileId: config.getProfileId() ?? "",
         playbackAttemptId,
-        qualityPreference: qualityRef.current,
-        allowAlternateVersions,
+        qualityPreference: startQuality,
+        allowAlternateVersions:
+          !liveRef.current && allowAlternateVersions && !versionPinnedRef.current,
         position,
-        forceStartPosition,
-        // A carried audio track (version switch) names the file-bound identity
-        // explicitly; the mount-time ordinal is meaningless for the new file
-        // and must not be sent alongside it. An explicit per-call ordinal
-        // overrides the mount-time default when no carried identity is given.
-        explicitAudioTrackIndex:
-          carriedAudioTrackID != null ? null : (audioTrackIndex ?? explicitAudioTrackIndex),
-        carriedAudioTrackID,
-        fileSelection,
-        offeredVirtualURI,
-        forceRelink,
+        // A channel's position is never a resume point the server may replace.
+        forceStartPosition: forceStartPosition || !!liveRef.current,
+        ...(liveRef.current
+          ? { origin: "tv" as const, progressPersistence: "client" as const }
+          : {}),
+        explicitAudioTrackIndex: audioTrackIndex,
         subtitleTrackIndex,
         subtitleTrackID,
         bandwidthEstimateKbps: detectBandwidthEstimateKbpsV3(),
@@ -2387,12 +2541,18 @@ export function usePlaybackSession(
         body.force_relink = true;
       }
 
+      if (partyPreparation) body.watch_party_preparation = partyPreparation;
+
+      // The server resolves this start's tracks from the saved series
+      // choices, so a pick or an Auto made just before Play has to land first.
+      await settleTrackPreferenceWrites();
       return await startPlaybackV2(config, body);
       // carriedAudioTrackID is a per-call argument, not render-scope state, so
       // it is intentionally absent from the deps array.
     },
     [
       allowAlternateVersions,
+      partyPreparation,
       clientCapabilities,
       clientPlaybackContext,
       config,
@@ -2680,6 +2840,9 @@ export function usePlaybackSession(
         replanning: false,
         replanningQuality: false,
         errorTitle: hasExistingSession ? current.errorTitle : null,
+        errorReason: null,
+        errorTransient: false,
+        errorRetryAfterSeconds: undefined,
         error: hasExistingSession ? current.error : null,
         errorReason: hasExistingSession ? current.errorReason : null,
         errorRetryable: hasExistingSession ? current.errorRetryable : false,
@@ -2700,7 +2863,11 @@ export function usePlaybackSession(
       attemptedPlanKeysRef.current = [];
       attemptCountRef.current = 1;
 
-      const retirePreviousSession = (nextError?: PlaybackPolicyErrorDescription) => {
+      const retirePreviousSession = (
+        nextError?: { title: string; message: string },
+        transient?: boolean,
+        retryAfterSeconds?: number,
+      ) => {
         if (previousSessionId) {
           void stopSession(previousSessionId).catch(() => {
             // Best effort — stale session will time out server-side.
@@ -2738,8 +2905,8 @@ export function usePlaybackSession(
           pendingSwitchFileId: null,
           errorTitle: nextError?.title ?? current.errorTitle,
           error: nextError?.message ?? current.error,
-          errorReason: nextError ? (nextError.reason ?? null) : current.errorReason,
-          errorRetryable: nextError?.retryable ?? current.errorRetryable,
+          ...(transient === undefined ? {} : { errorTransient: transient }),
+          ...(retryAfterSeconds === undefined ? {} : { errorRetryAfterSeconds: retryAfterSeconds }),
         }));
       };
 
@@ -2921,7 +3088,11 @@ export function usePlaybackSession(
         }
 
         const nextError = describePlaybackSessionError(err, initialErrorMessage);
-        retirePreviousSession(nextError);
+        retirePreviousSession(
+          nextError,
+          isRetryableReconnectError(err, "start"),
+          err instanceof PlayerFetchError ? err.retryAfterSeconds : undefined,
+        );
         return { kind: "failed", error: err };
       } finally {
         endAdoption(loadSequence);
@@ -2953,12 +3124,28 @@ export function usePlaybackSession(
     }
     activeRequestKeyRef.current = requestKey;
     activeCapabilityRequestKeyRef.current = capabilityRequestKey;
-    qualityRef.current = qualityPreference?.trim() || QUALITY_ORIGINAL_V3;
-    playbackPositionRef.current = initialPosition;
+    activeNetworkTierRef.current = networkTier;
+    activePlanTierRef.current = networkTier;
+    activeBandwidthCapRef.current = maxBitrateKbps ?? null;
+    activeQualityCapRef.current = maxBitrateKbps ?? null;
+    tierChangeSeqRef.current += 1;
+    const resetQualitySeq = ++qualitySelectionSeqRef.current;
+    activeQualityOwnerSeqRef.current = resetQualitySeq;
+    userPickedQualityRef.current = false;
+    pendingManualQualityRef.current = false;
+    inFlightQualityRef.current = null;
+    versionPinnedRef.current = versionPicked;
+    const initialQuality = normalizeQualityPreferenceV3(qualityPreference);
+    qualityRef.current = initialQuality;
+    adoptedQualityRef.current = initialQuality;
+    // A channel starts where it is now, not where it was when the page rendered.
+    const startPosition = liveRef.current ? liveRef.current.livePosition() : initialPosition;
+    const forceStart = forceInitialPosition || !!liveRef.current;
+    playbackPositionRef.current = startPosition;
     const intentAt = takePlaybackIntent(requestKey);
     startIntentRef.current = {
-      position: initialPosition,
-      forceStartPosition: forceInitialPosition,
+      position: startPosition,
+      forceStartPosition: forceStart,
       intentAt,
     };
     hasAdoptedPlanRef.current = false;
@@ -2993,8 +3180,8 @@ export function usePlaybackSession(
 
     void loadSession({
       preferredFileId: fileId,
-      position: initialPosition,
-      forceStartPosition: forceInitialPosition,
+      position: startPosition,
+      forceStartPosition: forceStart,
       allowPreserveExistingSessionOnError: false,
       replacementErrorMessage: "Failed to replace playback request",
       initialErrorMessage: "Failed to start playback",
@@ -3471,6 +3658,8 @@ export function usePlaybackSession(
           replanning: false,
           replanningQuality: false,
           errorTitle: nextError.title,
+          errorReason: null,
+          errorTransient: isRetryableReconnectError(err, "replan"),
           error: nextError.message,
           errorReason: nextError.reason ?? null,
           errorRetryable: nextError.retryable ?? false,
@@ -4079,12 +4268,49 @@ export function usePlaybackSession(
   };
 
   const recoverConnection = useCallback(
-    (positionSeconds: number, resume: boolean) => {
-      // Only a stream that exists can lose its connection, and a session the
-      // server ended or answered gone stays that way.
-      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return;
-      if (sessionGoneRef.current) return;
+    (positionSeconds: number, resume: boolean, lostSessionId?: string): boolean => {
+      // Only a stream that exists can lose its connection, and a session an
+      // administrator ended stays ended.
+      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return false;
+      if (lostSessionId !== undefined) {
+        // A request found the session gone. It changes nothing once another
+        // session replaced it, or while a start or replan already in flight
+        // decides: a version switch, for one, retires the old session first.
+        // The next report asks again if the session is still gone.
+        if (lostSessionId !== sessionIdRef.current) return false;
+        if (
+          replanInFlightRef.current ||
+          adoptionsInFlightRef.current.has(loadSequenceRef.current)
+        ) {
+          return false;
+        }
+      }
+      const reconnect = reconnectRef.current;
+      const reopened = reconnect.reopened;
+      // A session the server no longer has says nothing about the route, even
+      // right after a reopened remux: it reconnects, which starts a new one.
+      if (
+        lostSessionId === undefined &&
+        !reconnect.active &&
+        reopened !== null &&
+        reopened.planRevision === planRevisionRef.current &&
+        positionSeconds < reopened.positionSeconds + PROGRESSIVE_REPEAT_DROP_SECONDS &&
+        Date.now() - reconnect.recoveredAt < RECONNECT_STABLE_MS
+      ) {
+        // The pause the failed transport forces is not the viewer's. Until the
+        // replacement shows a frame, the player keeps the intent at the drop,
+        // also for the reconnect a failed recovery request starts.
+        playbackPlayingRef.current = resume;
+        planAutoPlayRef.current = resume;
+        planTransportShownRef.current = false;
+        // A server restart or a dead node can also drop the stream there.
+        recoverFromFailure(PROGRESSIVE_DROP_REPEATED_FAILURE, positionSeconds, {
+          reconnectOnRequestFailure: true,
+        });
+        return true;
+      }
       beginReconnect(positionSeconds, resume, false);
+      return true;
     },
     [beginReconnect],
   );
@@ -5698,6 +5924,7 @@ export function usePlaybackSession(
     updatePlaybackState,
     reportFirstFrame,
     reportEvent,
+    planSummaryFlushRef,
   };
 }
 

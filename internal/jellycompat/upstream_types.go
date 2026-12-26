@@ -87,53 +87,56 @@ type upstreamBrowseResponse struct {
 }
 
 type upstreamItemDetail struct {
-	ContentID         string                  `json:"content_id"`
-	Type              string                  `json:"type"`
-	Title             string                  `json:"title"`
-	SortTitle         string                  `json:"sort_title,omitempty"`
-	OriginalLanguage  string                  `json:"original_language,omitempty"`
-	OriginalTitle     string                  `json:"original_title"`
-	Year              int                     `json:"year"`
-	Overview          string                  `json:"overview"`
-	Tagline           string                  `json:"tagline"`
-	Runtime           int                     `json:"runtime"`
-	ContentRating     string                  `json:"content_rating"`
-	Genres            []string                `json:"genres"`
-	RatingIMDB        *float64                `json:"rating_imdb"`
-	RatingTMDB        *float64                `json:"rating_tmdb"`
-	ImdbID            string                  `json:"imdb_id,omitempty"`
-	TmdbID            string                  `json:"tmdb_id,omitempty"`
-	TvdbID            string                  `json:"tvdb_id,omitempty"`
-	PosterURL         string                  `json:"poster_url"`
-	BackdropURL       string                  `json:"backdrop_url"`
-	LogoURL           string                  `json:"logo_url"`
-	PosterPath        string                  `json:"-"`
-	PosterThumbhash   string                  `json:"-"`
-	BackdropPath      string                  `json:"-"`
-	BackdropThumbhash string                  `json:"-"`
-	LogoPath          string                  `json:"-"`
-	BannerURL         string                  `json:"-"`
-	ThumbURL          string                  `json:"-"`
-	ClearArtURL       string                  `json:"-"`
-	DiscURL           string                  `json:"-"`
-	BackdropURLs      []string                `json:"-"` // every backdrop, BackdropURL first
-	UpdatedAt         time.Time               `json:"-"`
-	Studios           []string                `json:"studios"`
-	Countries         []string                `json:"countries"`
-	SeasonCount       *int                    `json:"season_count,omitempty"`
-	SeriesID          string                  `json:"series_id,omitempty"`
-	SeriesTitle       string                  `json:"series_title,omitempty"`
-	SeasonNumber      *int                    `json:"season_number,omitempty"`
-	EpisodeNumber     *int                    `json:"episode_number,omitempty"`
-	EpisodeCount      *int                    `json:"episode_count,omitempty"`
-	AirDate           *string                 `json:"air_date,omitempty"`
-	IsSpecials        bool                    `json:"is_specials,omitempty"`
-	UserData          *catalog.SeasonUserData `json:"user_data,omitempty"`
-	Versions          []catalog.FileVersion   `json:"versions,omitempty"`
-	Cast              []catalog.CastCredit    `json:"cast,omitempty"`
-	Crew              []catalog.CrewCredit    `json:"crew,omitempty"`
-	Videos            []catalog.ItemVideoInfo `json:"videos,omitempty"`
-	Extras            []catalog.ItemExtraInfo `json:"extras,omitempty"`
+	ContentID        string                  `json:"content_id"`
+	Type             string                  `json:"type"`
+	Title            string                  `json:"title"`
+	SortTitle        string                  `json:"sort_title,omitempty"`
+	OriginalLanguage string                  `json:"original_language,omitempty"`
+	OriginalTitle    string                  `json:"original_title"`
+	Year             int                     `json:"year"`
+	Overview         string                  `json:"overview"`
+	Tagline          string                  `json:"tagline"`
+	Runtime          int                     `json:"runtime"`
+	ContentRating    string                  `json:"content_rating"`
+	Genres           []string                `json:"genres"`
+	RatingIMDB       *float64                `json:"rating_imdb"`
+	RatingTMDB       *float64                `json:"rating_tmdb"`
+	RatingRTCritic   *int                    `json:"rating_rt_critic"`
+	ImdbID           string                  `json:"imdb_id,omitempty"`
+	TmdbID           string                  `json:"tmdb_id,omitempty"`
+	TvdbID           string                  `json:"tvdb_id,omitempty"`
+	PosterURL        string                  `json:"poster_url"`
+	BackdropURL      string                  `json:"backdrop_url"`
+	LogoURL          string                  `json:"logo_url"`
+	PosterPath       string                  `json:"-"`
+	BackdropPath     string                  `json:"-"`
+	LogoPath         string                  `json:"-"`
+	BannerURL        string                  `json:"-"`
+	ThumbURL         string                  `json:"-"`
+	ClearArtURL      string                  `json:"-"`
+	DiscURL          string                  `json:"-"`
+	BackdropURLs     []string                `json:"-"` // every backdrop, BackdropURL first
+	UpdatedAt        time.Time               `json:"-"`
+	Studios          []string                `json:"studios"`
+	Countries        []string                `json:"countries"`
+	SeasonCount      *int                    `json:"season_count,omitempty"`
+	SeriesID         string                  `json:"series_id,omitempty"`
+	SeriesTitle      string                  `json:"series_title,omitempty"`
+	SeasonNumber     *int                    `json:"season_number,omitempty"`
+	EpisodeNumber    *int                    `json:"episode_number,omitempty"`
+	EpisodeCount     *int                    `json:"episode_count,omitempty"`
+	AirDate          *string                 `json:"air_date,omitempty"`
+	IsSpecials       bool                    `json:"is_specials,omitempty"`
+	UserData         *catalog.SeasonUserData `json:"user_data,omitempty"`
+	Versions         []catalog.FileVersion   `json:"versions,omitempty"`
+	Cast             []catalog.CastCredit    `json:"cast,omitempty"`
+	Crew             []catalog.CrewCredit    `json:"crew,omitempty"`
+	Videos           []catalog.ItemVideoInfo `json:"videos,omitempty"`
+	Extras           []catalog.ItemExtraInfo `json:"extras,omitempty"`
+	// DownloadFileID is the version a download that names none gets, when a
+	// resumed part is listed before it. Zero means the first version. Resuming
+	// moves with every play, and a download must not change files partway.
+	DownloadFileID int `json:"-"`
 	// Effective subtitle defaults for this viewer (profile, library and series
 	// scopes). ModeSet is false when no scope stores a subtitle mode.
 	SubtitleLanguage    string `json:"-"`
@@ -213,6 +216,10 @@ type upstreamProgress struct {
 	DurationSeconds float64 `json:"duration_seconds"`
 	Completed       bool    `json:"completed"`
 	UpdatedAt       string  `json:"updated_at"`
+	// LastFileID and FilePositionSeconds place a multipart item's position
+	// inside the part last played (see userstore.WatchProgress).
+	LastFileID          *int     `json:"last_file_id,omitempty"`
+	FilePositionSeconds *float64 `json:"file_position_seconds,omitempty"`
 }
 
 type upstreamItemFiltersResponse struct {

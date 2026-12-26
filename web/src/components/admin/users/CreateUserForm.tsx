@@ -37,7 +37,9 @@ import {
   useViewerIsOwner,
 } from "@/hooks/queries/admin/users";
 import { useAuth } from "@/hooks/useAuth";
-import { useT } from "@/i18n";
+import { usePasswordPolicy } from "@/hooks/queries/account";
+import { newPasswordHint, newPasswordPolicyProblem, passwordErrorMessage } from "@/lib/newPassword";
+import { numberText, useT } from "@/i18n";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
 import {
   PERMISSION_MARKER_EDIT,
@@ -441,6 +443,16 @@ function CreateUserForm({
 
           <TabsContent value="limits" className="mt-0 space-y-4">
             <PolicyLimitFields
+              streamLabels={{
+                total: t("web.admin.streamLimits.total"),
+                live: t("web.admin.streamLimits.headingLive"),
+                conditional: t("web.admin.streamLimits.conditional"),
+                conditionalHelp: t("web.admin.streamLimits.conditionalHelp"),
+                video: t("web.admin.streamLimits.video"),
+                zero: t("web.admin.streamLimits.zeroTotal"),
+                above: (total) =>
+                  t("web.admin.streamLimits.aboveTotal", { total_text: numberText(total) }),
+              }}
               state={policy}
               onChange={setPolicy}
               source={hintSource}

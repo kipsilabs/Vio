@@ -42,11 +42,7 @@ func TestStreamExtractArgs_CachedSupWindowsRealFFmpeg(t *testing.T) {
 		seek float64
 	}{
 		{name: "from the start", seek: 0},
-		{name: "before the first cue", seek: 35},
-		{name: "onto the first cue", seek: 40},
 		{name: "after a seek", seek: 95},
-		{name: "a seek onto a cue", seek: 100},
-		{name: "an extend window", seek: 355},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -136,105 +132,4 @@ func testSupPresentationTimes(data []byte) []float64 {
 		offset += 13 + size
 	}
 	return times
-}
-
-// Every track of a release converts through the index's packet pipe, not just
-// the first. The pipe holds the one track the index selected, so a window of
-// either ordinal must convert with the pipe's sole stream mapped, on the
-// playback timeline.
-func TestStreamExtractSubtitle_PacketWindowConvertsEveryTrackRealFFmpeg(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	indexedStarts.Lock()
-	indexedStarts.values = map[indexedStartKey]time.Duration{}
-	indexedStarts.Unlock()
-	source := NewIndexedSubtitleSource(nil)
-	for _, tc := range []struct {
-		ordinal int
-		codec   string
-		cue     string
-		// at is the cue's first timing line on the playback timeline.
-		at string
-	}{
-		{ordinal: 0, codec: "subrip", cue: "Hello", at: "00:00.007 -->"},
-		{ordinal: 1, codec: "ass", cue: "Dialogue:", at: "0:00:00.01,"}, //nolint:misspell // the ASS event keyword
-	} {
-		t.Run(tc.codec, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			in, err := source.Window(ctx, scannedFixture, EmbeddedSubtitleRef{
-				MediaFileID: 1, Ordinal: tc.ordinal, Codec: tc.codec,
-			}, 0, time.Second)
-			if err != nil {
-				t.Fatalf("window: %v", err)
-			}
-			var out bytes.Buffer
-			if err := StreamExtractSubtitle(ctx, StreamExtractOpts{
-				Packets:         in,
-				TrackIndex:      tc.ordinal,
-				SourceCodec:     tc.codec,
-				DurationSeconds: 1,
-				WindowRequested: true,
-				FFmpegPath:      ffmpeg,
-				Writer:          &out,
-			}); err != nil {
-				t.Fatalf("convert track %d: %v", tc.ordinal, err)
-			}
-			if !strings.Contains(out.String(), tc.cue) {
-				t.Fatalf("track %d converted no cue: %q", tc.ordinal, out.String())
-			}
-			if !strings.Contains(out.String(), tc.at) {
-				t.Fatalf("track %d cue is not on the playback timeline (%q): %q", tc.ordinal, tc.at, out.String())
-			}
-		})
-	}
-}
-
-// A cache made from a Blu-ray transport stream keeps each segment's own
-// timestamps, and a display set is decoded ahead of the time it shows. A
-// window starting at or just before a cue must still read that whole set.
-func TestStreamExtractArgs_CachedSupDecodedAheadRealFFmpeg(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	var cues []float64
-	for at := 40.0; at <= 400; at += 10 {
-		cues = append(cues, at)
-	}
-	cached := filepath.Join(t.TempDir(), "track.sup")
-	if err := os.WriteFile(cached, testSupStream(cues, 0.6), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, seek := range []float64{100, 99.7} {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		args := streamExtractArgs(StreamExtractOpts{
-			InputPath:           cached,
-			SourceCodec:         "hdmv_pgs_subtitle",
-			SeekSeconds:         seek,
-			DurationSeconds:     60,
-			AllowWindow:         true,
-			InputIsExtractedSup: true,
-		})
-		var stdout, stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, ffmpeg, args...)
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
-		cancel()
-		if err != nil {
-			t.Fatalf("ffmpeg %v: %v\n%s", args, err, stderr.String())
-		}
-		got := testSupPresentationTimes(stdout.Bytes())
-		if len(got) == 0 || got[0] > 100 {
-			t.Fatalf("window at %gs held cues %v, want them to start with the 100 s cue; args %v", seek, got, args)
-		}
-	}
 }

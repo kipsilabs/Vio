@@ -101,6 +101,16 @@ type AdminCatalogCapabilities struct {
 	ItemChangeEvents      bool `json:"item_change_events" doc:"catalog.item.changed on the v2 events socket also carries change added, removed and files_changed to administrators"`
 	ItemMatchHints        bool `json:"item_match_hints" doc:"getAdminItemMatchHints is served: the title, year and provider IDs the scanner parsed from an item's folder and file names"`
 	ItemMetadata          bool `json:"item_metadata" doc:"listAdminCatalogItems returns genres, content_rating, studios, networks, ratings and dates on movies and series and air_date on episodes, and accepts include_people"`
+	ItemMetadataReset     bool `json:"item_metadata_reset" doc:"refreshAdminItemMetadata accepts mode reset, which resets an item, season or episode to its providers"`
+	ItemFilePaths         bool `json:"item_file_paths" doc:"listAdminCatalogItems accepts include_file_paths from this caller: a login session, an unscoped key, or a key holding admin:catalog:paths"`
+	ItemPosters           bool `json:"item_posters" doc:"listAdminCatalogItems returns poster_url, and admin poster URLs (here and on session rows) are always paths on this server"`
+	MetadataListing       bool `json:"metadata_listing" doc:"listAdminMetadataItems is served: movies and series with lock counts and missing-artwork flags, filterable by locked and missing_artwork"`
+	ImageSlotLocks        bool `json:"image_slot_locks" doc:"locked_fields accepts one lock per image (14 poster, 15 backdrop, 16 logo, 17 episode still), and choosing or uploading an image locks only that image on its own item, season or episode"`
+	EpisodeStills         bool `json:"episode_stills" doc:"listAdminItemImages lists an episode's still choices and current still_url, and uploadAdminItemImage accepts type still for an episode"`
+	CustomTags            bool `json:"custom_tags" doc:"updateAdminItemMetadata accepts custom_tags on a movie or series, item detail returns them to a metadata curator, and listCatalogCustomTags is served"`
+	ItemLookup            bool `json:"item_lookup" required:"false" doc:"lookupAdminCatalogItems (POST /api/v2/admin/catalog/items/lookup) resolves internal and external provider references in request order; servers that predate it omit this"`
+	ItemLookupMaxItems    int  `json:"item_lookup_max_items" required:"false" doc:"Most references one lookupAdminCatalogItems request accepts; servers that predate it omit this"`
+	BatchCustomTags       bool `json:"batch_custom_tags,omitempty" required:"false" doc:"patchAdminItemsCustomTags (PATCH /api/v2/admin/items/custom-tags) is served to atomically add and/or remove custom tags across up to 100 movies or series"`
 }
 type AdminCatalogCapabilitiesOutput struct {
 	Status       int
@@ -114,6 +124,7 @@ const opListAdminCatalogItems = "listAdminCatalogItems"
 func registerAdminCatalogItems(reg *Registry) {
 	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/catalog/capabilities", "getAdminCatalogCapabilities", "admin-catalog", "Discover the administrator catalog reads this server offers."), Class: ClassActingAdmin}, func(context.Context, *CapabilityInput) (*AdminCatalogCapabilitiesOutput, error) {
 		served := reg.deps.AdminCatalogItems != nil
+		_, hasLookup := reg.deps.AdminCatalogItems.(adminCatalogLookupService)
 		return &AdminCatalogCapabilitiesOutput{Body: AdminCatalogCapabilities{
 			Capability:            Capability{State: configuredCapabilityState(served)},
 			ItemListing:           served,
@@ -121,8 +132,19 @@ func registerAdminCatalogItems(reg *Registry) {
 			ItemChangeEvents:      served,
 			ItemMatchHints:        reg.deps.AdminCatalogMatch != nil,
 			ItemMetadata:          served,
+			ItemMetadataReset:     reg.deps.AdminItemMetadata != nil,
+			CustomTags:            reg.deps.AdminItemMetadata != nil && reg.deps.CatalogCustomTags != nil,
+			BatchCustomTags:       reg.deps.AdminItemMetadata != nil && reg.deps.CatalogCustomTags != nil,
+			ItemFilePaths:         served && adminCatalogFilePathsAllowed(ctx),
+			ItemPosters:           served && reg.deps.ItemPosters != nil,
+			MetadataListing:       reg.deps.AdminMetadataItems != nil,
+			ImageSlotLocks:        reg.deps.AdminItemMetadata != nil,
+			EpisodeStills:         reg.deps.AdminCatalogImages != nil,
+			ItemLookup:            hasLookup,
+			ItemLookupMaxItems:    catalogpkg.AdminCatalogLookupMaxItems,
 		}}, nil
 	})
+	registerAdminCatalogLookup(reg)
 
 	cursors := NewCursors(reg.deps.CursorSecret)
 	op := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/catalog/items", opListAdminCatalogItems, "admin-catalog", "List the movies, series and episodes present in enabled libraries, with their files, in content_id order. Each page is one consistent read; later pages read the live catalog."), Class: ClassActingAdmin, ServiceBacked: true}

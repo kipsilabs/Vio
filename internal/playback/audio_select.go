@@ -1,10 +1,7 @@
 package playback
 
 import (
-	"slices"
-	"strings"
-
-	"github.com/Silo-Server/silo-server/internal/lang"
+	"github.com/Silo-Server/silo-server/internal/mediatrack"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -135,6 +132,13 @@ func TrackCarriesLanguage(track models.AudioTrack, preferred string) bool {
 // regional variant (4) > conflicting script (5).
 func langMatchRank(candidate, preferred string) int {
 	return lang.MatchRank(candidate, preferred)
+}
+
+// ResolveAudioLanguage returns the language SelectAudioTrack should prefer for
+// a resolved playback.audio_language: the item's original language when it is
+// unset or an original-language alias.
+func ResolveAudioLanguage(preference string, original func() string) (language string, usesOriginal bool) {
+	return mediatrack.ResolveAudioLanguage(preference, original)
 }
 
 // SelectAudioTrack determines which audio track to use based on preferences.
@@ -451,15 +455,4 @@ func (s audioMatchScore) better(other audioMatchScore) bool {
 
 func isCommentaryTrack(track models.AudioTrack) bool {
 	return strings.Contains(strings.ToLower(track.Title+" "+track.EmbeddedTitle), "comment")
-}
-
-// BrowserSupportsAudioCodec returns true if the given audio codec can be
-// played natively by web browsers without transcoding.
-func BrowserSupportsAudioCodec(codec string) bool {
-	switch strings.ToLower(codec) {
-	case "aac", "mp3", "opus", "vorbis", "flac":
-		return true
-	default:
-		return false
-	}
 }

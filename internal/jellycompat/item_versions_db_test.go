@@ -10,6 +10,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/scanner"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 // Seek previews and skip buttons read an item's versions without its detail.
@@ -57,12 +58,17 @@ func TestItemVersionsMatchTheDetailDB(t *testing.T) {
 	split, splitFiles := add("split", "movie", "multipart_movie")
 	audiobook, _ := add("audiobook", "Audiobook", "")
 
-	content := &directContentService{
+	store := newJellycompatUserStore(t)
+	if _, err := userstore.SavePlaybackReport(ctx, store, userstore.PlaybackReport{ProfileID: "profile-1", MediaItemID: split, Position: 155, Duration: 240,
+		Hints: &userstore.VersionHints{FileID: splitFiles[1], FilePositionSeconds: new(35.0)}, Session: userstore.PlaybackSample{SessionID: "app"}}); err != nil {
+		t.Fatal(err)
+	}
+	content := &directContentService{storeProvider: compatTestUserStoreProvider{store: store},
 		detailSvc: catalog.NewDetailService(catalog.NewItemRepository(pool), catalog.NewEpisodeRepository(pool),
 			catalog.NewSeasonRepository(pool), catalog.NewPersonRepository(pool), scanner.NewFileRepository(pool))}
 	session := &Session{StreamAppUserID: 1, ProfileID: "profile-1"}
 
-	for id, first := range map[string]int{movie: movieFiles[0], split: splitFiles[0]} {
+	for id, first := range map[string]int{movie: movieFiles[0], split: splitFiles[1]} {
 		detail, err := content.GetItemDetail(ctx, session, id, nil)
 		if err != nil || len(detail.Versions) != 2 || detail.Versions[0].FileID != first {
 			t.Fatalf("%s: detail %+v, %v; want file %d first", id, detail, err, first)

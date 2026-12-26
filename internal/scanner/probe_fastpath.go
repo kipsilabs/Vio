@@ -70,6 +70,33 @@ func (t preverifiedTail) sameFile(ctx context.Context, path string) bool {
 	return err == nil && t.matches(info)
 }
 
+// changed reports a different size or modification time. A failed stat or
+// another inode is not proof: a mount can be busy, and SMB, FUSE and mergerfs
+// can renumber an unchanged file. Those only make the hint unusable.
+func (t preverifiedTail) changed(ctx context.Context, path string) bool {
+	info, err := probeFileInfo(ctx, path)
+	return err == nil && t.differs(info)
+}
+
+// recheck returns errMP4Changed for a changed file, and errContainerProbe when
+// the hint can no longer be trusted and FFprobe has to read the file itself.
+func (t preverifiedTail) recheck(ctx context.Context, path string) error {
+	info, err := probeFileInfo(ctx, path)
+	switch {
+	case err == nil && t.matches(info):
+		return nil
+	case err == nil && t.differs(info):
+		return errMP4Changed
+	default:
+		return errContainerProbe
+	}
+}
+
+func (t preverifiedTail) differs(info os.FileInfo) bool {
+	return t.info != nil && info != nil &&
+		(info.Size() != t.info.Size() || !info.ModTime().Equal(t.info.ModTime()))
+}
+
 func readProbeContainer(ctx context.Context, path, format string) (mediaprobe.ContainerProbeResult, os.FileInfo, error) {
 	// The bounded reader can time out while the worker is still running.
 	// Cancel parser work as soon as that happens or the caller gives up.
@@ -80,9 +107,9 @@ func readProbeContainer(ctx context.Context, path, format string) (mediaprobe.Co
 	}, true)
 }
 
-// A supported MP4 can use FFprobe just for its tail when the native reader
-// cannot verify it within its byte budget. errContainerProbe requests the
-// full FFprobe fallback, optionally carrying a native tail verdict.
+// A supported MP4 can use FFprobe for a PQ frame or a tail that exceeds
+// the native reader's byte budget. errContainerProbe requests the full
+// FFprobe fallback, optionally carrying a native tail verdict.
 func tryContainerProbeWithTail(ctx context.Context, ffprobePath, path string, limits probeLimits, readFrameSideData bool) (*ProbeData, preverifiedTail, error) {
 	format := containerProbeFormat(path)
 	if format == "" || ctx.Err() != nil {
@@ -131,8 +158,8 @@ func tryContainerProbeWithTail(ctx context.Context, ffprobePath, path string, li
 			if err != nil {
 				return nil, preverifiedTail{}, err
 			}
-			if !tail.sameFile(ctx, path) {
-				return nil, preverifiedTail{}, errMP4Changed
+			if err := tail.recheck(ctx, path); err != nil {
+				return nil, preverifiedTail{}, err
 			}
 			if deep == nil || !sameVideoTrack(*s, deep.Streams[0]) {
 				// Keep the opening identity across the fallback, but require
@@ -313,12 +340,14 @@ func (t preverifiedTail) verifyMarkedMP4(ctx context.Context, ffprobePath, path 
 	}
 	result, info, err := readProbeContainer(ctx, path, mediaprobe.MP4Format)
 	if err != nil {
-		return false, err
+		// This read is optional. Keep FFprobe's metadata unless the scan
+		// itself is over.
+		return false, ctx.Err()
 	}
-	if !t.matches(info) {
+	if t.differs(info) {
 		return false, errMP4Changed
 	}
-	return result.Whole, nil
+	return result.Whole && t.matches(info), nil
 }
 
 func sameVideoTrack(s, v ffprobeStream) bool {
@@ -407,7 +436,7 @@ func readFFprobeRevision(ctx context.Context, path string) (*ffprobeRevision, bo
 		revision := &ffprobeRevision{path: resolved, info: info}
 		if nativeFFprobeBinary(resolved, info) {
 			out := &cappedBuffer{limit: 16 << 10}
-			cmd := fspath.CommandContext(checkCtx, fspath.Encode(resolved), "-v", "error", "-of", ffprobeJSONFormat,
+			cmd := fspath.CommandContext(checkCtx, fspath.Encode(resolved), "-v", "error", "-of", "json",
 				"-show_entries", "program_version=version,silo_metadata_first,silo_pq_frame,silo_tail_packet")
 			cmd.Stdout, cmd.WaitDelay = out, 100*time.Millisecond
 			err := cmd.Run()

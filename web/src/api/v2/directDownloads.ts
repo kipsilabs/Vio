@@ -5,8 +5,10 @@ import {
   isSessionIdentityCurrent,
   StaleApiRequestContextError,
 } from "@/api/client";
-import { problemId } from "./problemId";
-import { V2ProblemError, v2 } from "./request";
+import { v2, V2ProblemError } from "./request";
+
+/** The account has as many downloads as it may; the message says so to the user. */
+export class DownloadLimitError extends Error {}
 
 /** A direct-download attempt the user must be told about, with a concrete reason. */
 export class DirectDownloadError extends Error {
@@ -179,6 +181,8 @@ export async function prepareDirectDownload(
   } catch (error) {
     // A rejected or aborted probe must not report into a replacement authority.
     requireCurrent();
+    if (error instanceof V2ProblemError && error.status === 429)
+      throw new DownloadLimitError(t("web.common.errors.downloadLimit"));
     throw error;
   }
   requireCurrent();

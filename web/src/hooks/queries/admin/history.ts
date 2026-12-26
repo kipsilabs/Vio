@@ -21,6 +21,20 @@ export interface AdminPlaybackHistoryParams {
   profileId?: string;
   mediaItemId?: string;
   completed?: "all" | "true" | "false";
+  search?: string;
+  playMethod?: string;
+  devicePlatform?: string;
+  clientName?: string;
+  sourceVideoCodec?: string;
+  subtitleBurnIn?: "all" | "true" | "false";
+  streamLocation?: "all" | "local" | "remote";
+  /** `direct` lists only plays that used Silo Direct. */
+  mediaTransport?: "all" | "direct";
+  adaptationReason?: string;
+  libraryId?: number;
+  startedAfter?: string;
+  startedBefore?: string;
+  cursor?: string;
   limit?: number;
 }
 
@@ -44,6 +58,29 @@ function buildAdminPlaybackHistoryQuery(
   if (params.completed === "true" || params.completed === "false") {
     query.completed = params.completed;
   }
+  if (params.search?.trim()) query.search = params.search.trim();
+  if (
+    params.playMethod === "direct" ||
+    params.playMethod === "remux" ||
+    params.playMethod === "transcode"
+  ) {
+    query.play_method = params.playMethod;
+  }
+  if (params.devicePlatform?.trim()) query.device_platform = params.devicePlatform.trim();
+  if (params.clientName?.trim()) query.client_name = params.clientName.trim();
+  if (params.sourceVideoCodec?.trim()) query.source_video_codec = params.sourceVideoCodec.trim();
+  if (params.subtitleBurnIn === "true" || params.subtitleBurnIn === "false") {
+    query.subtitle_burn_in = params.subtitleBurnIn;
+  }
+  if (params.streamLocation === "local" || params.streamLocation === "remote") {
+    query.stream_location = params.streamLocation;
+  }
+  if (params.mediaTransport === "direct") query.media_transport = params.mediaTransport;
+  if (params.adaptationReason?.trim()) query.adaptation_reason = params.adaptationReason.trim();
+  if (params.libraryId) query.library_id = String(params.libraryId);
+  if (params.startedAfter?.trim()) query.started_after = params.startedAfter.trim();
+  if (params.startedBefore?.trim()) query.started_before = params.startedBefore.trim();
+  if (params.cursor) query.cursor = params.cursor;
   return query;
 }
 

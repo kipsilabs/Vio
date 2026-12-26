@@ -30,70 +30,66 @@ type WatchedStateView = watchedStateResponse
 // playable (400 invalid_watch_target); an unknown or inaccessible target is
 // 404. The v1 handler and the v2 operation share it.
 func (h *ItemsHandler) WatchDetail(ctx context.Context, userID int, profileID, contentID string, filter catalog.AccessFilter) (*catalog.WatchDetail, error) {
-	detail, err := h.detailSvc.GetWatchDetail(ctx, contentID, filter)
+	detail, err := h.watchDetailRead(ctx, contentID, filter)
 	if err != nil {
-		switch {
-		case catalog.IsWatchTargetNotPlayable(err):
-			return nil, apiError(http.StatusBadRequest, "invalid_watch_target", "Content is not directly playable")
-		case isNotFound(err):
-			return nil, apiError(http.StatusNotFound, "not_found", "Watch target not found")
-		default:
-			return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to get watch detail")
-		}
+		return nil, err
 	}
 
 	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
 		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
 	}
 	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode || detail.Type == itemTypeEbook || detail.Type == itemTypeAudiobook {
-		detail.UserData = h.leafUserData(ctx, userID, profileID, detail.ContentID, detail.Type)
-		applyEffectiveEditionPreference(detail.UserData, &detail.EffectiveVersionEditionKey)
+		h.orderWatchVariants(ctx, userID, profileID, detail, filter)
+		detail.Intro, detail.Credits, detail.Recap, detail.Preview = catalog.SelectPlaybackMarkers(
+			detail.Versions, detail.PlaybackVariants, filter.SelectedFileID,
+			detail.Intro, detail.Credits, detail.Recap, detail.Preview,
+		)
+	}
+	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
+		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
 	}
 	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, filter)
 	return detail, nil
 }
 
-// scheduleSelectedVirtualProbe schedules the pre-play work for an explicitly
-// selected virtual version: the probe chain when its track inventory has not
-// been enumerated yet, and the provider fetch warm-up in every case. The
-// versions are the access-filtered rows the caller is about to answer with; the
-// selection is filter.SelectedFileID.
-//
-// Probe-on-select exists because selecting a non-default row previously left
-// its audio/subtitle menus unknown until the row played. Warm-on-select exists
-// because probe evidence does not mean the provider has fetched the bytes: a
-// cold release (AltMount's NZB download, for example) still blocks the first
-// play even when the row was probed long ago, so the explicit pick starts the
-// same fill a play would. The warm-up is fire-and-forget and re-reads the row
-// under the same access filter, so a bare listing or polling read (no explicit
-// selection) schedules neither.
-func (h *ItemsHandler) scheduleSelectedVirtualProbe(contentID, itemType string, versions []catalog.FileVersion, filter catalog.AccessFilter) {
-	if h == nil || h.virtualSelectionProber == nil || contentID == "" || filter.SelectedFileID <= 0 {
-		return
+// PlayDetail is WatchDetail for a read that only needs which version Play
+// starts and where it resumes, of a movie or episode: the profile's progress
+// folded in and the variants ordered for it. It prepares no file, queues no
+// work and resolves no marker, which a play does and a read of a title page, on
+// every view, must not.
+func (h *ItemsHandler) PlayDetail(ctx context.Context, userID int, profileID, contentID string, filter catalog.AccessFilter) (*catalog.WatchDetail, error) {
+	filter.OmitWatchPreparation = true
+	detail, err := h.watchDetailRead(ctx, contentID, filter)
+	if err != nil {
+		return nil, err
 	}
-	if itemType != itemTypeMovie && itemType != itemTypeEpisode {
-		return
+	h.orderWatchVariants(ctx, userID, profileID, detail, filter)
+	return detail, nil
+}
+
+// watchDetailRead reads the watch detail of contentID, answering the errors
+// WatchDetail does.
+func (h *ItemsHandler) watchDetailRead(ctx context.Context, contentID string, filter catalog.AccessFilter) (*catalog.WatchDetail, error) {
+	detail, err := h.detailSvc.GetWatchDetail(ctx, contentID, filter)
+	switch {
+	case err == nil:
+		return detail, nil
+	case catalog.IsWatchTargetNotPlayable(err):
+		return nil, apiError(http.StatusBadRequest, "invalid_watch_target", "Content is not directly playable")
+	case isNotFound(err):
+		return nil, apiError(http.StatusNotFound, "not_found", "Watch target not found")
+	default:
+		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to get watch detail").WithCause(err)
 	}
-	for i := range versions {
-		version := &versions[i]
-		if version.FileID != filter.SelectedFileID {
-			continue
-		}
-		// Only a virtual row has provider bytes to enumerate and warm. A local
-		// row leaves both entry points nothing to do.
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(version.FilePath)), virtualPlaybackPrefix) {
-			return
-		}
-		// A detail read is not a Play: the client always sends a ?file_id= for
-		// the row it resolved to open the page, and that id can differ from the
-		// row the Play press later selects. Opening a page must not open the
-		// provider's play URL and queue a release; the warm-up below only
-		// re-lists the provider, which does not queue. The Play path probes the
-		// release the viewer actually chose, and a user-opened version inventory
-		// check can preprobe one selected row on demand.
-		h.virtualSelectionProber.ScheduleSelectedFileWarm(contentID, version.FileID, filter)
-		return
-	}
+}
+
+// orderWatchVariants folds the profile's progress on a leaf item into detail
+// and orders its playback variants for the profile.
+func (h *ItemsHandler) orderWatchVariants(ctx context.Context, userID int, profileID string, detail *catalog.WatchDetail, filter catalog.AccessFilter) {
+	detail.UserData = h.leafUserData(ctx, userID, profileID, detail.ContentID, detail.Type)
+	applyEffectiveEditionPreference(detail.UserData, &detail.EffectiveVersionEditionKey)
+	projectEditionPreference(detail.EditionAliases, detail.UserData, &detail.EffectiveVersionEditionKey)
+	catalog.OrderPlaybackVariants(detail.PlaybackVariants, filter.SelectedFileID, detail.EffectiveVersionEditionKey, detail.UserData)
 }
 
 func (h *ItemsHandler) populateWatchMarkers(ctx context.Context, detail *catalog.WatchDetail, selectedFileID int) {

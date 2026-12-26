@@ -230,10 +230,14 @@ func (w failingPreferenceSettingsWriter) UpsertSettingValue(
 	return nil, errors.New("settings storage unavailable")
 }
 
-// TestCreateProfileRollsBackWhenSettingsSyncFails pins the atomic profile and
-// canonical-settings transaction. A failed canonical write must leave no
-// half-configured profile and the client's retry must not hit a name conflict.
-func TestCreateProfileRollsBackWhenSettingsSyncFails(t *testing.T) {
+func updateOwnProfile(handler *ProfileHandler, profileID string, req ProfileUpdateRequest) (ProfileView, error) {
+	return handler.UpdateProfile(profileServiceContext(profileID), ProfileUpdateCommand{
+		UserID: 1, ProfileID: profileID, ActiveProfileID: profileID, Request: req,
+		VerifyProfile: noProfileVerification,
+	})
+}
+
+func TestProfileWritesRollBackWhenSettingsSyncFails(t *testing.T) {
 	base := newProfileTestStore(t)
 	store := failingSettingsWriteStore{UserStore: base}
 	handler := NewProfileHandler(testUserStoreProvider{store: store})

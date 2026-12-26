@@ -249,8 +249,6 @@ func seedSearchRelevanceFixture(t *testing.T, pool *pgxpool.Pool) (int, func(str
 // included, over every page. Each case applies the prefix in a different place:
 // the ranked rows, the sorted query, the typo matches, work groups, and
 // Meilisearch's ranking window. A rule must leave it out of the matching.
-//
-//nolint:funlen // upstream search matrix coverage
 func TestSearchNamePrefixNarrowsTextSearchDB(t *testing.T) {
 	pool := searchOptimizationPool(t, nil)
 	marker := fmt.Sprintf("search-letter-%d", time.Now().UnixNano())

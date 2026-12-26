@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Silo-Server/silo-server/internal/clientip"
+	"github.com/Silo-Server/silo-server/internal/clientmetadata"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
@@ -36,6 +37,7 @@ type TranscodeRuntimeConfig struct {
 	HWAccel                 string
 	HWDevice                string
 	SegmentRetentionSeconds int
+	TranscodePreset         string
 }
 
 // sessionReconstructor is the SessionManager capability used to re-register a
@@ -93,11 +95,22 @@ type TranscodeManager struct {
 	// StartThrottler optionally starts the segment throttler for a (re)started
 	// transcode, reading the embedding handler's settings. No-op when nil.
 	StartThrottler func(ctx context.Context, ts *TranscodeSession)
-	// ResolveInput turns a durable canonical source into the concrete,
-	// short-lived input used by FFmpeg during reconstruction. The returned
-	// cleanup function lives with the transcode session. This keeps provider
-	// credentials out of recipe cards while still allowing restart/resume.
-	ResolveInput func(ctx context.Context, mediaFileID int, ownerInstallationID int, userID int, profileID string, canonicalPath string) (resolvedPath string, cleanup func(), err error)
+	// RestoreReconstructedClient fills in the client metadata of a card that
+	// carries none (a stream token's card never does) from what the embedding
+	// handler stored for the session, so a session rebuilt after a restart
+	// keeps its client. No-op when nil.
+	RestoreReconstructedClient func(ctx context.Context, card *RecipeCard)
+	// TrackPartyPreparation makes a recovered stream follow the same durable
+	// first frame or cancellation as the node which admitted it.
+	TrackPartyPreparation func(sessionID string)
+	// RestoreReconstructedWatch returns the watch-time measurement the
+	// embedding handler saved for a session, so a session rebuilt after a
+	// restart or on another server keeps measuring the same play. ok is false
+	// when none was saved. No-op when nil.
+	RestoreReconstructedWatch func(ctx context.Context, sessionID string) (watch WatchTime, ok bool)
+	// StreamEndsFn returns the recorder that stores where a transcode found a
+	// file's media ends. Nil, or a nil result, stores nothing.
+	StreamEndsFn func() *StreamEndRecorder
 
 	// Package-private execution seams keep reconstruction lifecycle tests
 	// deterministic without invoking a host FFmpeg binary. Production always
@@ -1057,7 +1070,9 @@ func (m *TranscodeManager) doLoadOrReconstructTranscode(
 		}
 		return transcodeLoadResult{session: session, status: SessionLoaded}
 	}
-	if session.PlayMethod != PlayTranscode {
+	// An HLS remux still needs FFmpeg to package the copied video.
+	hlsRemux := session.PlayMethod == PlayRemux && card != nil && card.isJellyfinHLSRemux()
+	if session.PlayMethod != PlayTranscode && !hlsRemux {
 		if inserted != nil {
 			atomicSessions.ConfirmReconstructedExecution(inserted, 0, card.ToneMapMode, card.EffectiveEncoderHWAccel())
 		}
@@ -1092,6 +1107,14 @@ func (m *TranscodeManager) completeTranscodeLoad(
 			return transcodeLoadResult{status: SessionMissing}
 		}
 	}
+	// The session can be gone although nothing above expected one. No other
+	// request would then close the runtime.
+	if m.CloseTranscodeSessionIfSessionGone(session.ID, runtime, func() bool {
+		_, err := getSession(session.ID)
+		return !errors.Is(err, ErrSessionNotFound)
+	}) {
+		return transcodeLoadResult{status: SessionMissing}
+	}
 	if current, err := getSession(session.ID); err == nil {
 		session = current
 	}
@@ -1111,19 +1134,60 @@ func (m *TranscodeManager) ReconstructSession(ctx context.Context, sessionID str
 	return session
 }
 
-func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, bool) {
+// ReconstructSessionWithError is ReconstructSession that also returns the
+// admission error (ErrTooManyStreams, ErrTooManyTranscodes,
+// ErrTranscodingDisabled or ErrAudioTranscodingDisabled) when the user's
+// limits refused the rebuild. Every other refusal returns a nil session and a
+// nil error.
+func (m *TranscodeManager) ReconstructSessionWithError(ctx context.Context, sessionID string, requestUserID int, card RecipeCard) (*Session, error) {
+	session, _, err := m.reconstructSession(ctx, sessionID, requestUserID, card, false)
+	return session, err
+}
+
+// The versioned copy recipe selects the HLS runtime. Jellyfin admission
+// counts it as a remux only when the recipe explicitly copies video.
+func (c RecipeCard) isJellyfinHLSRemux() bool {
+	return c.IsJellyfinCompat && c.PlayMethod == playMethodCopyFMP4V1 && c.VideoStreamCopy()
+}
+
+// reconstructSession returns a nil session when it cannot rebuild, with the
+// admission error when the user's limits refused it.
+func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, error) {
+	s := m.rebuiltSession(ctx, sessionID, requestUserID, card, deferToneMapConfirmation)
+	if s == nil {
+		return nil, nil, nil
+	}
+	session, err := m.registerReconstructedSession(ctx, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.InfoContext(ctx, "playback session reconstructed from recipe card", "component", "playback",
+		"session", sessionID, "playback_session_id", sessionID, "user", card.UserID, "method", s.PlayMethod)
+	var inserted *Session
+	if session == s {
+		inserted = s
+		if card.PreparingParty && m.TrackPartyPreparation != nil {
+			m.TrackPartyPreparation(sessionID)
+		}
+	}
+	return session, inserted, nil
+}
+
+// rebuiltSession returns the unregistered playback Session a recipe card
+// describes, or nil when the card is unusable for sessionID and the caller.
+func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) *Session {
 	if m == nil || m.Sessions == nil {
-		return nil, nil, false
+		return nil
 	}
 	if card.SessionID == "" || card.SessionID != sessionID {
 		// The token's recipe must be for the session id in the URL; a mismatch is
 		// a forged or stale request.
-		return nil, nil, false
+		return nil
 	}
 	if err := ValidateCopyFMP4RecipeCard(card); err != nil {
 		slog.WarnContext(ctx, "transcode reconstruct copy recipe rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID, "error", err)
-		return nil, nil, false
+		return nil
 	}
 	// Re-bind ownership to the card owner. A zero caller is allowed (the authless
 	// transcode delivery routes — HLS master.m3u8 / segment — treat the session
@@ -1134,13 +1198,15 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 		slog.WarnContext(ctx, "transcode reconstruct ownership rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID,
 			"request_user", requestUserID, "card_user", card.UserID)
-		return nil, nil, false
+		return nil
 	}
 
 	// An empty PlayMethod is a card written before direct/remux were
 	// reconstructable; treat it as a transcode (the only kind then persisted).
 	method := card.PlayMethod
-	if method == "" || method == playMethodCopyFMP4V1 {
+	if card.isJellyfinHLSRemux() {
+		method = PlayRemux
+	} else if method == "" || method == playMethodCopyFMP4V1 {
 		method = PlayTranscode
 	}
 
@@ -1149,6 +1215,8 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 		toneMapMode = ""
 	}
 	s := &Session{
+		PreparingParty:                card.PreparingParty,
+		IsPaused:                      card.PreparingParty,
 		ID:                            card.SessionID,
 		UserID:                        card.UserID,
 		ProfileID:                     card.ProfileID,
@@ -1180,12 +1248,14 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 		ToneMapMode:                   toneMapMode,
 		// Client metadata survives the restart so the admin views keep the
 		// client label and Jellyfin identification for the session's lifetime.
-		ClientName:       normalizeClientMetadataValue(card.ClientName, 128),
+		ClientName:       clientmetadata.NormalizeName(card.ClientName),
 		ClientVersion:    normalizeClientMetadataValue(card.ClientVersion, 64),
 		ClientBuild:      normalizeClientMetadataValue(card.ClientBuild, 64),
 		ClientChannel:    normalizeClientMetadataValue(card.ClientChannel, 32),
 		ClientUserAgent:  normalizeClientMetadataValue(card.ClientUserAgent, 512),
 		DeviceID:         normalizeClientMetadataValue(card.DeviceID, 128),
+		DevicePlatform:   normalizeClientMetadataValue(card.DevicePlatform, 40),
+		Origin:           storedPlayOrigin(card.Origin),
 		IsJellyfinCompat: card.IsJellyfinCompat,
 		// The card carries no address; the media request rebuilding the
 		// session comes from the viewer's player.
@@ -1211,38 +1281,46 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 	} else if method == PlayRemux {
 		s.OutputContainer, s.OutputProtocol = OutputContainerFMP4, OutputProtocolHTTP
 	}
-	// Enforce the same per-user concurrency caps a fresh StartSession would, so a
-	// replayed token cannot reconstruct past the user's limit. Reconstructing the
-	// user's own surviving sessions still succeeds up to the cap; only the over-cap
-	// replay is rejected.
-	session, err := m.Sessions.RegisterReconstructedWithLimits(ctx, s)
-	if err != nil {
-		// Admission denials must still refuse: a replayed token cannot reconstruct
-		// past a current cap or after transcoding has been disabled for the user.
-		if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
-			slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
-				"session", sessionID, "playback_session_id", sessionID,
-				"user", card.UserID, "method", method, "error", err)
-			return nil, nil, false
+	if m.RestoreReconstructedWatch != nil {
+		if watch, ok := m.RestoreReconstructedWatch(ctx, sessionID); ok {
+			s.Watch = watch
 		}
-		// Otherwise the limit provider itself could not be evaluated (e.g. a
-		// transient Postgres error during a post-restart reconstruct wave). Fail
-		// open and admit the session WITHOUT the limit gate: denying here would
-		// collapse a recoverable dependency error into a permanent 404 and stop
-		// playback for a user who is within their limits. The cap will re-apply on
-		// the next fresh StartSession once the provider recovers.
-		slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
-			"session", sessionID, "playback_session_id", sessionID,
-			"user", card.UserID, "method", method, "error", err)
-		session = m.Sessions.RegisterReconstructed(s)
 	}
-	slog.InfoContext(ctx, "playback session reconstructed from recipe card", "component", "playback",
-		"session", sessionID, "playback_session_id", sessionID, "user", card.UserID, "method", method)
-	var inserted *Session
-	if session == s {
-		inserted = s
+	if shared, ok := m.Sessions.(interface {
+		SharedProgressAt(ctx context.Context, sessionID string) time.Time
+	}); ok {
+		s.LastPlaybackAt = shared.SharedProgressAt(ctx, sessionID)
 	}
-	return session, inserted, true
+	return s
+}
+
+// registerReconstructedSession enforces the same per-user concurrency caps a
+// fresh StartSession would, so a replayed token cannot reconstruct past the
+// user's limit. Reconstructing the user's own surviving sessions still succeeds
+// up to the cap; only the over-cap replay is rejected, with its admission error.
+func (m *TranscodeManager) registerReconstructedSession(ctx context.Context, s *Session) (*Session, error) {
+	session, err := m.Sessions.RegisterReconstructedWithLimits(ctx, s)
+	if err == nil {
+		return session, nil
+	}
+	// Admission denials must still refuse: a replayed token cannot reconstruct
+	// past a current cap or after transcoding has been disabled for the user.
+	if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
+		slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
+			"session", s.ID, "playback_session_id", s.ID,
+			"user", s.UserID, "method", s.PlayMethod, "error", err)
+		return nil, err
+	}
+	// Otherwise the limit provider itself could not be evaluated (e.g. a
+	// transient Postgres error during a post-restart reconstruct wave). Fail
+	// open and admit the session WITHOUT the limit gate: denying here would
+	// collapse a recoverable dependency error into a permanent 404 and stop
+	// playback for a user who is within their limits. The cap will re-apply on
+	// the next fresh StartSession once the provider recovers.
+	slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
+		"session", s.ID, "playback_session_id", s.ID,
+		"user", s.UserID, "method", s.PlayMethod, "error", err)
+	return m.Sessions.RegisterReconstructed(s), nil
 }
 
 // ReconstructTranscode rebuilds the in-memory TranscodeSession (and, if
@@ -1399,6 +1477,7 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 	opts.HWAccel = cfg.HWAccel
 	opts.HWDevice = cfg.HWDevice
 	opts.SegmentRetentionSeconds = cfg.SegmentRetentionSeconds
+	opts.TranscodePreset = NormalizeTranscodePreset(opts.TranscodePreset)
 
 	// Serialize before taking a global pacing slot. A reconstruct stalled behind
 	// another start for this session must not consume capacity needed by unrelated

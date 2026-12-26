@@ -312,6 +312,24 @@ export default function HeroBanner({
 
   const current = slides[activeIndex] ?? slides[0];
   useAmbientColor(current?.backdrop_thumbhash);
+  // An episode's logo names the series. Use it only when the same name
+  // is available as text for screen readers and failed artwork.
+  const usableLogo = (slide: SectionItem | undefined) =>
+    slide?.logo_url &&
+    (slide.type !== "episode" || seriesHeading(slide)) &&
+    !failedLogos.has(slide.logo_url)
+      ? slide.logo_url
+      : undefined;
+  // The slide is named by its logo, as on the item page.
+  const { titleLogoUrl, holdTitle } = useTitleLogo(usableLogo(current));
+  // Fetch the next slide's logo along with its backdrop, so its title is
+  // ready when the slide changes.
+  const nextIndex = (activeIndex + 1) % Math.max(slides.length, 1);
+  const nextSlide = shown && slides.length > 1 ? slides[nextIndex] : undefined;
+  const nextLogoUrl = useTitleLogo(usableLogo(nextSlide)).titleLogoUrl;
+  useEffect(() => {
+    if (nextLogoUrl) new Image().src = nextLogoUrl;
+  }, [nextLogoUrl]);
   if (slides.length === 0) return null;
   if (!current) return null;
   const overviewShown =
@@ -457,17 +475,39 @@ export default function HeroBanner({
       >
         <div className="w-full max-w-[1380px]">
           <div className="max-w-3xl">
-            <h1
-              key={current.content_id}
-              className={cn(
-                "bidi-text font-display max-w-4xl text-4xl font-extrabold tracking-[-0.04em] text-balance wrap-anywhere sm:text-5xl lg:text-6xl xl:text-7xl",
-                episodeTitle ? "mb-2" : "mb-4",
-              )}
-              data-cursive={hasArabicScript(heading) || undefined}
-              style={{ textShadow: "var(--hero-text-shadow, none)" }}
-            >
-              {heading}
-            </h1>
+            {titleLogoUrl || holdTitle ? (
+              // A fixed box, so the details below do not move while the logo loads.
+              <div
+                key={current.content_id}
+                className={cn(
+                  "h-20 w-full max-w-[420px] sm:h-24 lg:h-28 lg:max-w-[480px]",
+                  episodeTitle ? "mb-2" : "mb-5",
+                )}
+              >
+                <h1 className="sr-only">{heading}</h1>
+                {titleLogoUrl && (
+                  <img
+                    src={titleLogoUrl}
+                    alt=""
+                    decoding="async"
+                    className="h-full w-full object-contain object-left rtl:object-right"
+                    onError={() => setFailedLogos((failed) => new Set(failed).add(titleLogoUrl))}
+                  />
+                )}
+              </div>
+            ) : (
+              <h1
+                key={current.content_id}
+                className={cn(
+                  "bidi-text font-display max-w-4xl text-4xl font-extrabold tracking-[-0.04em] text-balance wrap-anywhere sm:text-5xl lg:text-6xl xl:text-7xl",
+                  episodeTitle ? "mb-2" : "mb-4",
+                )}
+                data-cursive={hasArabicScript(heading) || undefined}
+                style={{ textShadow: "var(--hero-text-shadow, none)" }}
+              >
+                {heading}
+              </h1>
+            )}
             {episodeTitle && (
               <p
                 className="bidi-text mb-4 text-lg font-semibold text-balance wrap-anywhere text-white/90 sm:text-xl lg:text-2xl"
@@ -516,6 +556,7 @@ export default function HeroBanner({
               </Link>
               <ViewTransitionLink
                 to={buildItemHref({ contentId: current.content_id, libraryId })}
+                itemType={current.type}
                 className="pill pill-glass transition-colors duration-(--duration-fast)"
               >
                 <Info className="h-4 w-4" />

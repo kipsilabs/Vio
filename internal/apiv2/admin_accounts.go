@@ -52,37 +52,53 @@ type AdminAccountCapabilitiesOutput struct {
 
 type AdminAccountCapabilitiesOutputBody struct {
 	Capability
-	Available            bool `json:"available"`
-	GuardedConfiguration bool `json:"guarded_configuration"`
-	DefaultProfile       bool `json:"default_profile"`
-	ExactIdentityFilter  bool `json:"exact_identity_filter"`
-	AccessGroups         bool `json:"access_groups"`
-	ProfileLimits        bool `json:"profile_limits" doc:"Whether access groups and account policy overrides take max_profiles, the household profile limit; null on an account inherits its group's limit"`
-	PasswordResetLink    bool `json:"password_reset_link" doc:"Whether createAdminUserPasswordReset can return a link to share; needs the server's public URL"`
-	PasswordResetEmail   bool `json:"password_reset_email" doc:"Whether createAdminUserPasswordReset can email the link; needs the public URL and a configured mail server"`
-	OwnershipTransfer    bool `json:"ownership_transfer" doc:"Whether transferAdminUserOwnership can make another enabled admin the server Owner"`
-	AccountDevices       bool `json:"account_devices" doc:"Whether listAdminUserDevices can list an account's registered devices"`
-	LoginSessions        bool `json:"login_sessions" doc:"Whether administrators can inspect and revoke a user's login sessions; separate from playback sessions and device registrations"`
-	WatchSummary         bool `json:"watch_summary" doc:"Whether getAdminUserWatchSummary can total an account's finalized plays"`
-	AccountDownloads     bool `json:"account_downloads" doc:"Whether listAdminUserDownloads, getAdminUserDownloadSummary and listAdminUserDownloadSubscriptions are available"`
-	RequestUsage         bool `json:"request_usage" doc:"Whether getAdminRequestUserUsage can report an account's request quota use"`
-	PolicyDefaults       bool `json:"policy_defaults" doc:"Whether getAdminUserPolicyDefaults reports the policy an admin or a regular account with no access group uses for fields it does not override"`
-	ProfileAvatars       bool `json:"profile_avatars" doc:"Whether listAdminUserProfiles returns each profile's avatar, avatar_url and avatar_source as listProfiles does"`
-	ProfileSections      bool `json:"profile_sections" doc:"Whether listAdminUserProfileSectionOverrides, getAdminUserProfileSectionSettings, replaceAdminUserProfileSectionOverrides and resetAdminUserProfileSectionOverrides can read and change one profile's page layout"`
-	ProfileManagement    bool `json:"profile_management" doc:"Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child"`
-	HomeDismissals       bool `json:"home_dismissals" doc:"Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem can read and change one profile's home dismissals"`
-	TitleAllowances      bool `json:"title_allowances" doc:"Whether the admin-on-profile title allowance operations can read and change one profile's allowed titles and collections"`
-	ProfileAvatarWrites  bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar can change one profile's avatar"`
-	SettingsEffective    bool `json:"settings_effective" doc:"Whether listAdminUserEffectiveSettings can resolve an account's or one of its profiles' effective settings under the target's access policy"`
-	SettingsBatch        bool `json:"settings_batch" doc:"Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction"`
-	NavigationShortcuts  bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut"`
-	PluginSettings       bool `json:"plugin_settings" doc:"Whether the admin plugin-settings operations can read and replace an account's plugin values"`
+	Available                  bool `json:"available"`
+	GuardedConfiguration       bool `json:"guarded_configuration"`
+	DefaultProfile             bool `json:"default_profile"`
+	ExactIdentityFilter        bool `json:"exact_identity_filter"`
+	AccessGroups               bool `json:"access_groups"`
+	ProfileLimits              bool `json:"profile_limits" doc:"Whether access groups and account policy overrides take max_profiles, the household profile limit; null on an account inherits its group's limit"`
+	PasswordResetLink          bool `json:"password_reset_link" doc:"Whether createAdminUserPasswordReset can return a link to share; needs the server's public URL"`
+	PasswordResetEmail         bool `json:"password_reset_email" doc:"Whether createAdminUserPasswordReset can email the link; needs the public URL and a configured mail server"`
+	OwnershipTransfer          bool `json:"ownership_transfer" doc:"Whether transferAdminUserOwnership can make another enabled admin the server Owner"`
+	AccountDevices             bool `json:"account_devices" doc:"Whether listAdminUserDevices can list an account's registered devices"`
+	LoginSessions              bool `json:"login_sessions" doc:"Whether administrators can inspect and revoke a user's login sessions; separate from playback sessions and device registrations"`
+	WatchSummary               bool `json:"watch_summary" doc:"Whether getAdminUserWatchSummary can total an account's finalized plays"`
+	AccountDownloads           bool `json:"account_downloads" doc:"Whether listAdminUserDownloads, getAdminUserDownloadSummary and listAdminUserDownloadSubscriptions are available"`
+	RequestUsage               bool `json:"request_usage" doc:"Whether getAdminRequestUserUsage can report an account's request quota use"`
+	PolicyDefaults             bool `json:"policy_defaults" doc:"Whether getAdminUserPolicyDefaults reports the policy an admin or a regular account with no access group uses for fields it does not override"`
+	ProfileAvatars             bool `json:"profile_avatars" doc:"Whether listAdminUserProfiles returns each profile's avatar, avatar_url and avatar_source as listProfiles does"`
+	ProfileSections            bool `json:"profile_sections" doc:"Whether listAdminUserProfileSectionOverrides, getAdminUserProfileSectionSettings, replaceAdminUserProfileSectionOverrides and resetAdminUserProfileSectionOverrides can read and change one profile's page layout"`
+	ProfileManagement          bool `json:"profile_management" doc:"Whether getAdminUserProfile, createAdminUserProfile, updateAdminUserProfile and deleteAdminUserProfile can read and change an account's profiles, including setting or removing a local profile's PIN, and whether listAdminUserProfiles reports has_pin, is_primary and is_child"`
+	ProfileCollections         bool `json:"profile_collections" doc:"Whether the operations under /admin/users/{id}/profiles/{profile_id}/collections (listAdminUserProfileCollections and the rest) can read and change one profile's personal collections, their items, posters, imports and sort preferences, and list the server collections that profile can see"`
+	ProfileCatalog             bool `json:"profile_catalog" doc:"Whether listAdminUserProfileCatalogItems, queryAdminUserProfileCatalogItems, getAdminUserProfileCatalogFilters and getAdminUserProfileCatalogItem can search and read the catalog as one profile of an account sees it, with that profile's access and watch state. False without a pagination signing secret, which the catalog pages need; the filters and item reads work without one"`
+	ProfileLibraries           bool `json:"profile_libraries" doc:"Whether listAdminUserProfileLibraries lists the libraries one profile of an account sees, resolved by the server, with include_hidden and hidden_by_profile"`
+	SettingsEffective          bool `json:"settings_effective" doc:"Whether listAdminUserEffectiveSettings and resolveAdminUserEffectiveSettings resolve an account's or profile's effective settings, with server policy constraints"`
+	SettingsBatch              bool `json:"settings_batch" doc:"Whether updateAdminUserSettingValues stores and clears up to 200 setting values in one all-or-nothing request"`
+	SettingsFilters            bool `json:"settings_filters" doc:"Whether listAdminUserSettingValues takes the scope, profile_id and keys filters"`
+	NavigationShortcuts        bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut adds or removes one navigation shortcut of a profile"`
+	PluginSettings             bool `json:"plugin_settings" doc:"Whether listAdminUserPluginSettings, getAdminUserPluginSettings and updateAdminUserPluginSettings read and replace an account's plugin settings; secret values are withheld"`
+	ProfileSectionPreview      bool `json:"profile_section_preview" doc:"Whether previewAdminUserProfileSection previews a section definition as one profile of an account would see it"`
+	ProfileSectionBaseline     bool `json:"profile_section_baseline" doc:"Whether getAdminUserProfileSectionBaseline answers one profile's pre-override section baseline, with tokens bound to that profile; false when layout baseline signing is not configured"`
+	ProfileSectionVisibility   bool `json:"profile_section_visibility" doc:"Whether getAdminUserProfileSectionSettings rows carry visible_to_profile"`
+	ProfileSectionValidation   bool `json:"profile_section_validation" doc:"Whether replaceAdminUserProfileSectionOverrides refuses a row naming a collection the profile cannot see with 422 at that reference"`
+	ProfileAvatarWrites        bool `json:"profile_avatar_writes" doc:"Whether uploadAdminUserProfileAvatar and deleteAdminUserProfileAvatar upload and remove a profile's avatar"`
+	TitleAllowances            bool `json:"title_allowances" doc:"Whether the /admin/users/{id}/profiles/{profile_id}/allowed-titles and allowed-collections operations and listAdminUserTitleAllowanceProfiles read and change the titles and personal collections a profile is allowed above its limits. False on a server whose user store cannot keep allowances, where those operations answer 503"`
+	ServerCollectionAllowances bool `json:"server_collection_allowances" doc:"Whether the /admin/users/{id}/profiles/{profile_id}/allowed-server-collections operations read and change the server collections a profile is allowed live above its limits. False on a server whose user store cannot keep allowances, where those operations answer 503"`
+	HomeDismissals             bool `json:"home_dismissals" doc:"Whether listAdminUserProfileHomeDismissals, dismissAdminUserProfileHomeItem and undismissAdminUserProfileHomeItem list, dismiss and restore a profile's Continue Watching and Next Up cards"`
+	SignInLinks                bool `json:"sign_in_links" doc:"Whether createAdminUserSignInLink can make sign-in links: the server's public URL is set. For one account, read its local_password_allowed, which says whether the account passes the local-password rule a link needs; this member says whether the server has what every link needs besides"`
+	SignInLinkEmail            bool `json:"sign_in_link_email" doc:"Whether createAdminUserSignInLink can also email the link: sign_in_links, and a mail server is configured"`
+	AppKeys                    bool `json:"app_keys" doc:"Whether listAdminUserAppKeys, revokeAdminUserDeviceKey, revokeAdminUserPersonKey and denyAdminUserPendingKey are served. Read the app key capability (getAppKeyCapability) for whether keys sign in now"`
+	ProfileSetEdits            bool `json:"profile_set_edits" doc:"Whether listAdminUserProfileSetEdits, clearAdminUserProfileOverride, clearAdminUserHiddenProfile and dismissAdminUserSettledProfileEdit can show and clear the edits made on this server to profiles from an account's app"`
 }
 
 type AdminAccountPolicyInput struct {
 	LibraryIDs                 []ID    `json:"library_ids,omitempty" nullable:"true"`
 	MaxPlaybackQuality         *string `json:"max_playback_quality,omitempty" nullable:"true"`
 	MaxStreams                 *int    `json:"max_streams,omitempty" nullable:"true" minimum:"0"`
+	ReservedLiveStreams        *int    `json:"reserved_live_streams,omitempty" minimum:"0" maximum:"2147483647"`
+	ConditionalLiveStreams     *int    `json:"conditional_live_streams,omitempty" nullable:"true" minimum:"-1" maximum:"2147483647"`
+	LiveStreamPriority         *int    `json:"live_stream_priority,omitempty" minimum:"0" maximum:"100"`
 	MaxTranscodes              *int    `json:"max_transcodes,omitempty" nullable:"true" minimum:"0"`
 	MaxRemoteStreamBitrateKbps *int    `json:"max_remote_stream_bitrate_kbps,omitempty" nullable:"true" minimum:"0"`
 	MaxLocalStreamBitrateKbps  *int    `json:"max_local_stream_bitrate_kbps,omitempty" nullable:"true" minimum:"0"`
@@ -114,7 +130,7 @@ type AdminAccountUpdateBody struct {
 	Role                  *string      `json:"role,omitempty" enum:"admin,user"`
 	Permissions           []Permission `json:"permissions,omitempty"`
 	Enabled               *bool        `json:"enabled,omitempty"`
-	BreakGlass            *bool        `json:"break_glass,omitempty" doc:"Make the admin account a break-glass account, which keeps local password sign-in while the server turns it off, or clear it. Only admins may hold it, and only the server Owner may set or clear it (403 permission_denied otherwise); clearing the last usable one while local password sign-in is off is 409 break_glass_required"`
+	BreakGlass            *bool        `json:"break_glass,omitempty" doc:"Make the admin account a break-glass account, which keeps local password sign-in while the server turns it off, or clear it. Clearing it also turns off local password sign-in for an account with a usable OIDC or LDAP link unless the account must replace a temporary password or the same update sets a password. Only admins may hold it, and only the server Owner may set or clear it (403 permission_denied otherwise); clearing the last usable one while local password sign-in is off is 409 break_glass_required; setting it, while local password sign-in is off, on an account whose Silo app keys would then be its only way in (no usable password, no usable sign-in provider account) is 409 last_sign_in_method"`
 }
 type AdminAccountCreateInput struct {
 	Body    AdminAccountCreateBody
@@ -135,8 +151,9 @@ type AdminAccountImpersonateInput struct {
 	UserAgent string `header:"User-Agent"`
 }
 type AdminAccountProfile struct {
-	ID   ID     `json:"id"`
-	Name string `json:"name"`
+	ID     ID      `json:"id"`
+	SyncID *string `json:"sync_id" nullable:"true" format:"uuid" doc:"The profile's shared ID: a lower-case UUID that is the same for this profile on every server its person uses; null when the profile has none"`
+	Name   string  `json:"name"`
 	ProfileAvatar
 	HasPIN     bool            `json:"has_pin" doc:"Whether the profile is locked with a PIN"`
 	IsPrimary  bool            `json:"is_primary" doc:"The household parent (not the server admin role)"`
@@ -147,7 +164,7 @@ type AdminAccountProfilesOutput struct {
 	Body Collection[AdminAccountProfile]
 }
 
-var adminAccountNullable = map[string]bool{groupLibraryIDsField: true, "max_playback_quality": true, "max_streams": true, "max_transcodes": true, "max_remote_stream_bitrate_kbps": true, "max_local_stream_bitrate_kbps": true, "max_profiles": true, "transcode_allowed": true, "audio_transcode_allowed": true, "download_allowed": true, "download_transcode_allowed": true, "requests_allowed": true, "access_group_id": true}
+var adminAccountNullable = map[string]bool{groupLibraryIDsField: true, "max_playback_quality": true, "max_streams": true, "conditional_live_streams": true, "max_transcodes": true, "max_remote_stream_bitrate_kbps": true, "max_local_stream_bitrate_kbps": true, "max_profiles": true, "transcode_allowed": true, "audio_transcode_allowed": true, "download_allowed": true, "download_transcode_allowed": true, "requests_allowed": true, "access_group_id": true}
 
 func adminAccountID(id ID) (int, *Problem) {
 	n, err := strconv.Atoi(string(id))
@@ -241,6 +258,9 @@ func (b AdminAccountPolicyInput) model(raw []byte) (models.UpdateUserInput, *Pro
 		LibraryIDs:                 models.Optional[[]int]{Set: present(groupLibraryIDsField), Value: libraries},
 		MaxPlaybackQuality:         models.Optional[string]{Set: present("max_playback_quality"), Value: b.MaxPlaybackQuality},
 		MaxStreams:                 models.Optional[int]{Set: present("max_streams"), Value: b.MaxStreams},
+		ReservedLiveStreams:        b.ReservedLiveStreams,
+		ConditionalLiveStreams:     models.Optional[int]{Set: present("conditional_live_streams"), Value: b.ConditionalLiveStreams},
+		LiveStreamPriority:         b.LiveStreamPriority,
 		MaxTranscodes:              models.Optional[int]{Set: present("max_transcodes"), Value: b.MaxTranscodes},
 		MaxRemoteStreamBitrateKbps: models.Optional[int]{Set: present("max_remote_stream_bitrate_kbps"), Value: b.MaxRemoteStreamBitrateKbps},
 		MaxLocalStreamBitrateKbps:  models.Optional[int]{Set: present("max_local_stream_bitrate_kbps"), Value: b.MaxLocalStreamBitrateKbps},
@@ -266,6 +286,7 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.ExactIdentityFilter = reg.deps.AdminUsers != nil
 		out.Body.AccountDevices = reg.deps.AdminAccountDevices != nil
 		out.Body.LoginSessions = reg.deps.AdminLoginSessions != nil && reg.deps.AdminLoginSessions.AdminLoginSessionsAvailable()
+		out.Body.AppKeys = reg.deps.AdminAppKeys != nil
 		out.Body.WatchSummary = reg.deps.AdminWatchSummary != nil
 		out.Body.AccountDownloads = reg.deps.AdminAccountDownloads != nil
 		out.Body.RequestUsage = reg.deps.AdminRequestUsage != nil
@@ -273,18 +294,16 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.ProfileAvatars = reg.deps.AdminAccounts != nil
 		out.Body.ProfileSections = reg.deps.AdminAccounts != nil && reg.deps.AdminProfileSections != nil
 		out.Body.ProfileManagement = reg.deps.AdminAccounts != nil && reg.deps.Profiles != nil
-		_, dismissals := reg.deps.HomeDismissals.(AdminHomeDismissalLister)
-		out.Body.HomeDismissals = out.Body.Available && reg.deps.ViewerAccess != nil && dismissals
-		out.Body.TitleAllowances = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.TitleAllowances != nil
-		avatars, _ := reg.deps.Profiles.(interface{ AvatarUploadEnabled() bool })
-		out.Body.ProfileAvatarWrites = out.Body.Available && avatars != nil && avatars.AvatarUploadEnabled()
-		_, effective := reg.deps.AdminAccountSettings.(adminAccountSettingsEffective)
-		out.Body.SettingsEffective = out.Body.Available && reg.deps.ViewerAccess != nil && effective
-		_, batch := reg.deps.AdminAccountSettings.(adminAccountSettingsBatch)
-		out.Body.SettingsBatch = out.Body.Available && batch
-		out.Body.NavigationShortcuts = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.SettingValues != nil
-		_, plugins := reg.deps.PluginSettings.(adminPluginSettings)
-		out.Body.PluginSettings = out.Body.Available && plugins
+		out.Body.ProfileSetEdits = reg.deps.AdminAccounts != nil && reg.deps.ProfileSetEdits != nil &&
+			reg.deps.ProfileSet != nil && reg.deps.ProfileSet.ProfileSetSupported()
+		if links := reg.deps.SignInLinks; links != nil {
+			caps, err := links.SignInLinkCapabilities(ctx)
+			if err != nil {
+				return nil, serviceProblem(err)
+			}
+			out.Body.SignInLinks, out.Body.SignInLinkEmail = caps.Links, caps.Email
+		}
+		reg.adminProfileCapabilities(&out.Body)
 		if resets := reg.deps.PasswordResets; resets != nil {
 			caps := resets.PasswordResetCapabilities(ctx)
 			out.Body.PasswordResetLink, out.Body.PasswordResetEmail = caps.Link, caps.Email
@@ -399,7 +418,7 @@ func registerAdminAccounts(reg *Registry) {
 		}
 		items := make([]AdminAccountProfile, 0, len(rows))
 		for _, row := range rows {
-			items = append(items, AdminAccountProfile{ID: ID(row.ID), Name: row.Name, ProfileAvatar: profileAvatarOf(row.Avatar, row.AvatarURL, row.AvatarSource), HasPIN: row.HasPIN, IsPrimary: row.IsPrimary, IsChild: row.IsChild, LastSeenAt: nullableInstantOf(row.LastSeenAt)})
+			items = append(items, AdminAccountProfile{ID: ID(row.ID), SyncID: syncIDOf(row.SyncID), Name: row.Name, ProfileAvatar: profileAvatarOf(row.Avatar, row.AvatarURL, row.AvatarSource), HasPIN: row.HasPIN, IsPrimary: row.IsPrimary, IsChild: row.IsChild, LastSeenAt: nullableInstantOf(row.LastSeenAt)})
 		}
 		return &AdminAccountProfilesOutput{Body: Paginated(items, "")}, nil
 	})
@@ -434,7 +453,7 @@ func (reg *Registry) createAdminAccount(ctx context.Context, in *AdminAccountCre
 	if b.Permissions == nil {
 		permissions = nil
 	}
-	id, err := svc.CreateAdminAccount(ctx, auth.CreateAccountInput{User: models.CreateUserInput{Username: b.Username, Email: b.Email, Password: b.Password, PasswordChangeRequired: b.RequirePasswordChange, Role: b.Role, Permissions: permissions, MaxProfiles: b.MaxProfiles, LibraryIDs: libraries, AccessGroupID: policy.AccessGroupID.Value, MaxPlaybackQuality: b.MaxPlaybackQuality, MaxStreams: b.MaxStreams, MaxTranscodes: b.MaxTranscodes, MaxRemoteStreamBitrateKbps: b.MaxRemoteStreamBitrateKbps, MaxLocalStreamBitrateKbps: b.MaxLocalStreamBitrateKbps, TranscodeAllowed: b.TranscodeAllowed, AudioTranscodeAllowed: b.AudioTranscodeAllowed, DownloadAllowed: b.DownloadAllowed, DownloadTranscodeAllowed: b.DownloadTranscodeAllowed, RequestsAllowed: b.RequestsAllowed}, DefaultProfile: auth.DefaultProfileOptions{Enabled: b.CreateDefaultProfile, Name: b.DefaultProfileName}})
+	id, err := svc.CreateAdminAccount(ctx, auth.CreateAccountInput{User: models.CreateUserInput{Username: b.Username, Email: b.Email, Password: b.Password, PasswordChangeRequired: b.RequirePasswordChange, Role: b.Role, Permissions: permissions, MaxProfiles: b.MaxProfiles, LibraryIDs: libraries, AccessGroupID: policy.AccessGroupID.Value, MaxPlaybackQuality: b.MaxPlaybackQuality, MaxStreams: b.MaxStreams, ReservedLiveStreams: b.ReservedLiveStreams, ConditionalLiveStreams: b.ConditionalLiveStreams, LiveStreamPriority: b.LiveStreamPriority, MaxTranscodes: b.MaxTranscodes, MaxRemoteStreamBitrateKbps: b.MaxRemoteStreamBitrateKbps, MaxLocalStreamBitrateKbps: b.MaxLocalStreamBitrateKbps, TranscodeAllowed: b.TranscodeAllowed, AudioTranscodeAllowed: b.AudioTranscodeAllowed, DownloadAllowed: b.DownloadAllowed, DownloadTranscodeAllowed: b.DownloadTranscodeAllowed, RequestsAllowed: b.RequestsAllowed}, DefaultProfile: auth.DefaultProfileOptions{Enabled: b.CreateDefaultProfile, Name: b.DefaultProfileName}})
 	if err != nil {
 		return nil, adminAccountError(err)
 	}

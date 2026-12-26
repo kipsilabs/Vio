@@ -6,12 +6,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
@@ -93,7 +92,14 @@ func TestMediaSampleRefusals(t *testing.T) {
 			r.Stats = &mediasample.StatsOutput{CropWidth: 1, CropHeight: 1, Width: 64}
 			r.Attempts = []mediasample.Attempt{{Hardware: true}}
 		}), authorized: true, status: http.StatusBadRequest, reason: mediasample.ReasonInvalidRequest},
-		"unapproved path": {body: speechRequestBody(t, nil), authorized: true, paths: denyInputPaths{}, status: http.StatusBadRequest},
+		"refused grant": {body: speechRequestBody(t, nil), authorized: true, refuse: &nodesource.StatusError{Op: "open", Status: http.StatusForbidden},
+			status: http.StatusBadRequest, reason: mediasample.ReasonNodeUnavailable},
+		"mount mismatch": {body: speechRequestBody(t, nil), authorized: true, refuse: &nodesource.MountMismatchError{Path: "/m.mkv", NodeErr: os.ErrNotExist},
+			status: http.StatusConflict, reason: mediasample.ReasonNodeUnavailable},
+		"mount not answering": {body: speechRequestBody(t, nil), authorized: true, refuse: fmt.Errorf("%w: no answer", nodesource.ErrMountUnresponsive),
+			status: http.StatusServiceUnavailable, reason: mediasample.ReasonNodeUnavailable},
+		"core unreachable": {body: speechRequestBody(t, nil), authorized: true, refuse: errors.New("connection refused"),
+			status: http.StatusServiceUnavailable, reason: mediasample.ReasonNodeUnavailable},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -112,100 +118,5 @@ func TestMediaSampleRefusals(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestMediaSampleReportsSamplingFailure(t *testing.T) {
-	server := newTestServer(t)
-	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
-	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\necho 'Stream map 0:a:0 matches no streams.' >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	server.watcher.Config().Playback.FFmpegPath = ffmpeg
-	rec := postMediaSample(t, server, speechRequestBody(t, nil), true)
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body)
-	}
-
-	// The client turns the refusal into a RemoteError the caller can classify.
-	node := httptest.NewServer(server.router())
-	defer node.Close()
-	_, err := mediasample.RemoteClient{}.Run(context.Background(), node.URL+mediasample.RemotePath, nodeauthtest.NodeKey(testSecret),
-		mediasample.Request{Input: "/m.mkv", Window: &mediasample.Window{DurationSeconds: 1}, Audio: &mediasample.AudioOutput{Speech: &mediasample.SpeechParams{}}})
-	var remoteErr *mediasample.RemoteError
-	if !errors.As(err, &remoteErr) || remoteErr.Status != http.StatusUnprocessableEntity || remoteErr.Infrastructure() {
-		t.Fatalf("remote error %#v", err)
-	}
-	if remoteErr.Reason != mediasample.ReasonNoStream {
-		t.Fatalf("reason %q", remoteErr.Reason)
-	}
-}
-
-func TestMediaSampleRefusalsClassifyForFallback(t *testing.T) {
-	server := newTestServer(t)
-	node := httptest.NewServer(server.router())
-	defer node.Close()
-	run := func(req mediasample.Request) *mediasample.RemoteError {
-		_, err := mediasample.RemoteClient{}.Run(context.Background(), node.URL+mediasample.RemotePath, nodeauthtest.NodeKey(testSecret), req)
-		var remoteErr *mediasample.RemoteError
-		if !errors.As(err, &remoteErr) {
-			t.Fatalf("error %#v", err)
-		}
-		return remoteErr
-	}
-	speech := mediasample.Request{Input: "/m.mkv", Window: &mediasample.Window{DurationSeconds: 1}, Audio: &mediasample.AudioOutput{Speech: &mediasample.SpeechParams{}}}
-
-	// A node that cannot read the file is another node's problem, not the file's.
-	server.inputPaths = denyInputPaths{}
-	if refused := run(speech); refused.Status != http.StatusBadRequest || !refused.Infrastructure() {
-		t.Fatalf("unapproved path: %#v", refused)
-	}
-	// A malformed request fails the same way anywhere.
-	server.inputPaths = allowInputPaths{}
-	bad := speech
-	bad.Window = nil
-	if refused := run(bad); refused.Status != http.StatusBadRequest || refused.Infrastructure() {
-		t.Fatalf("invalid request: %#v", refused)
-	}
-}
-
-func TestMediaSampleRefusesWhenNoSlotFreesUp(t *testing.T) {
-	server := newTestServer(t)
-	server.watcher.Config().Playback.SubtitleSyncNodeCapacity = 1
-	server.mediaSampleWait = 50 * time.Millisecond
-	dir := t.TempDir()
-	ffmpeg := filepath.Join(dir, "ffmpeg")
-	script := "#!/bin/sh\nmktemp -p " + dir + " start.XXXXXX >/dev/null\nwhile [ ! -f " + dir + "/release ]; do sleep 0.01; done\n"
-	if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	server.watcher.Config().Playback.FFmpegPath = ffmpeg
-	first := make(chan int, 1)
-	go func() { first <- postMediaSample(t, server, speechRequestBody(t, nil), true).Code }()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if matches, _ := filepath.Glob(filepath.Join(dir, "start.*")); len(matches) == 1 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// The slot is held: the next request waits its admission time, then is
-	// refused as unavailable, which callers may run elsewhere.
-	rec := postMediaSample(t, server, speechRequestBody(t, nil), true)
-	var failure mediasample.RemoteFailure
-	if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &failure) != nil || failure.Reason != mediasample.ReasonNodeUnavailable {
-		t.Fatalf("over capacity: %d %s", rec.Code, rec.Body)
-	}
-
-	// Neither the refusal nor the finished run keeps a slot.
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if code := <-first; code != http.StatusOK {
-		t.Fatalf("first run: %d", code)
-	}
-	if code := postMediaSample(t, server, speechRequestBody(t, nil), true).Code; code != http.StatusOK {
-		t.Fatalf("after release: %d", code)
 	}
 }

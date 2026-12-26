@@ -26,7 +26,7 @@ var (
 		Help: "Number of original-file direct stream requests rejected with HTTP 416.",
 	})
 	directStreamBytesSent = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "vio_direct_stream_bytes_sent_total",
+		Name: "silo_direct_stream_bytes_sent_total",
 		Help: "Number of original-file direct stream response body bytes sent, counted as they are sent.",
 	})
 )

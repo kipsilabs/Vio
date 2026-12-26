@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1414,6 +1413,153 @@ func captureAuditLogs(t *testing.T) func() []map[string]any {
 			}
 		}
 		return records
+	}
+}
+
+func TestNavigationShortcutWholeDocumentDeleteCannotCreateRevisionABA(t *testing.T) {
+	handler, store := newValuesTestHandler(t)
+	if first, _ := mustSetShortcut(t, handler, `{"type":"library","library_id":42,"label":"Movies"}`, true); first.Revision != 1 {
+		t.Fatalf("seed revision = %d, want 1", first.Revision)
+	}
+	identity := navShortcutIdentity()
+	beforeDelete, err := store.GetSettingValue(context.Background(), identity)
+	if err != nil || beforeDelete == nil {
+		t.Fatalf("read shortcut before guarded delete: value=%+v err=%v", beforeDelete, err)
+	}
+
+	err = handler.DeleteSettingValue(seamCtx(t, "profile-1"), seamUserID,
+		seamReq(settingskeys.NavShortcuts, settingscontract.ScopeProfile))
+	if apiErr := requireSettingStatus(t, err, http.StatusBadRequest, "whole-document delete"); apiErr.Code != settingErrorAtomicRequired {
+		t.Fatalf("code = %q, want %q", apiErr.Code, settingErrorAtomicRequired)
+	}
+
+	if second, document := mustSetShortcut(t, handler, `{"type":"library","library_id":99,"label":"Shows"}`, true); second.Revision != 2 || len(document.Items) != 2 {
+		t.Fatalf("second shortcut = revision %d document %+v", second.Revision, document)
+	}
+
+	// Had the delete removed and recreated the row, its revision would return
+	// to one and this stale writer could pass an ABA-shaped precondition.
+	cas := store.(userstore.SettingValueCompareAndSetter)
+	if _, err := cas.CompareAndSetSettingValue(context.Background(), identity,
+		beforeDelete.Value, beforeDelete.Revision); !errors.Is(err, userstore.ErrSettingValueRevisionConflict) {
+		t.Fatalf("stale CAS after guarded delete error = %v, want revision conflict", err)
+	}
+}
+
+func TestNavigationShortcutConcurrentAddsMerge(t *testing.T) {
+	baseHandler, baseStore := newValuesTestHandler(t)
+	wrapped := &synchronizedShortcutStore{
+		UserStore: baseStore,
+		cas:       baseStore.(userstore.SettingValueCompareAndSetter),
+		ready:     make(chan struct{}),
+	}
+	handler := NewSettingValuesHandler(testUserStoreProvider{store: wrapped}, baseHandler.contract)
+	items := []string{
+		`{"type":"library","library_id":42,"label":"Movies"}`,
+		`{"type":"library","library_id":99,"label":"Shows"}`,
+	}
+
+	errs := make(chan error, len(items))
+	for _, item := range items {
+		go func() {
+			_, err := handler.SetNavigationShortcut(t.Context(), seamUserID, "profile-1", json.RawMessage(item), true)
+			errs <- err
+		}()
+	}
+	for range items {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent add: %v", err)
+		}
+	}
+
+	got, err := baseStore.GetSettingValue(context.Background(), navShortcutIdentity())
+	if err != nil || got == nil {
+		t.Fatalf("read merged catalog: value=%+v err=%v", got, err)
+	}
+	var document navigationShortcutDocument
+	if err := json.Unmarshal(got.Value, &document); err != nil {
+		t.Fatalf("decode merged catalog: %v", err)
+	}
+	if got.Revision != 2 || len(document.Items) != 2 {
+		t.Fatalf("merged catalog = revision %d items %+v, want both adds at revision 2", got.Revision, document.Items)
+	}
+}
+
+// TestSettingAuthorityForOtherProfilesAndDevices: a request may name another
+// profile only as the household parent, and another device only when it
+// belongs to the addressed profile. Unknown ids answer 404 so the caller
+// learns nothing about ids elsewhere.
+func TestSettingAuthorityForOtherProfilesAndDevices(t *testing.T) {
+	type call int
+	const (
+		set call = iota
+		clearValue
+		resolve
+	)
+	for name, tc := range map[string]struct {
+		pin        string
+		acting     string
+		admin      bool
+		profileID  string
+		deviceID   string
+		op         call
+		wantStatus int
+		wantMsg    string
+		// wantRow is the (profile, device) a successful write lands on.
+		wantRow [2]string
+	}{
+		"write to a device the profile does not own":    {acting: "profile-1", deviceID: "device-someone-else", wantStatus: http.StatusNotFound},
+		"clear on a device the profile does not own":    {acting: "profile-1", deviceID: "device-someone-else", op: clearValue, wantStatus: http.StatusNotFound},
+		"resolve a device the profile does not own":     {acting: "profile-1", deviceID: "not-mine", op: resolve, wantStatus: http.StatusNotFound},
+		"non-primary names a sibling":                   {acting: "profile-2", profileID: "profile-1", deviceID: "device-1", wantStatus: http.StatusForbidden},
+		"non-primary resolves a sibling":                {acting: "profile-2", profileID: "profile-1", op: resolve, wantStatus: http.StatusForbidden},
+		"non-primary on an admin account":               {acting: "profile-2", admin: true, profileID: "profile-1", deviceID: "device-1", wantStatus: http.StatusForbidden},
+		"primary with an unverified PIN":                {pin: "1234", acting: "profile-1", profileID: "profile-2", deviceID: "robin-ipad", wantStatus: http.StatusForbidden, wantMsg: "PIN"},
+		"profile from another account":                  {acting: "profile-1", profileID: "someone-elses-profile", deviceID: "device-1", wantStatus: http.StatusNotFound},
+		"primary names a sibling with a foreign device": {acting: "profile-1", profileID: "profile-2", deviceID: "not-robins-device", wantStatus: http.StatusNotFound},
+		"primary writes a sibling's device":             {acting: "profile-1", profileID: "profile-2", deviceID: "robin-ipad", wantRow: [2]string{"profile-2", "robin-ipad"}},
+		"anyone may name their own profile":             {acting: "profile-2", profileID: "profile-2", deviceID: "robin-ipad", wantRow: [2]string{"profile-2", "robin-ipad"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, store := newHouseholdValuesHandler(t, tc.pin)
+			ctx := seamCtx(t, tc.acting)
+			if tc.admin {
+				ctx = apimw.SetClaims(ctx, &auth.Claims{UserID: seamUserID, Role: "admin"})
+			}
+			const key = "player.hdr_enabled"
+			req := seamReq(key, settingscontract.ScopeProfileDevice)
+			req.ActiveProfileID, req.ProfileID, req.DeviceID = tc.acting, tc.profileID, tc.deviceID
+
+			var err error
+			switch tc.op {
+			case set:
+				_, err = handler.SetSettingValue(ctx, seamUserID, req, json.RawMessage(`false`))
+			case clearValue:
+				err = handler.DeleteSettingValue(ctx, seamUserID, req)
+			case resolve:
+				q := seamQuery("playback.subtitle_mode")
+				q.ActiveProfileID, q.ProfileID, q.DeviceID = tc.acting, tc.profileID, tc.deviceID
+				_, err = handler.ResolveEffectiveSettings(ctx, seamUserID, q)
+			}
+
+			if tc.wantStatus != 0 {
+				apiErr := requireSettingStatus(t, err, tc.wantStatus, "refused call")
+				if !strings.Contains(apiErr.Message, tc.wantMsg) {
+					t.Errorf("message %q does not mention %q", apiErr.Message, tc.wantMsg)
+				}
+				if got := storedDeviceIDFor(t, store, key); got != "" {
+					t.Errorf("refused call wrote a row on device %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			values, err := store.ListAllSettingValues(context.Background())
+			if err != nil || len(values) != 1 || values[0].ProfileID != tc.wantRow[0] || values[0].DeviceID != tc.wantRow[1] {
+				t.Fatalf("stored rows = %+v (%v), want one on %v", values, err, tc.wantRow)
+			}
+		})
 	}
 }
 

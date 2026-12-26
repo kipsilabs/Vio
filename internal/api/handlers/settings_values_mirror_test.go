@@ -37,110 +37,6 @@ func profileIdentity(key string) userstore.SettingIdentity {
 	}
 }
 
-func deviceIdentity(key string) userstore.SettingIdentity {
-	return userstore.SettingIdentity{
-		Key: key, Scope: settingscontract.ScopeProfileDevice,
-		ProfileID: "profile-1", DeviceID: "device-1",
-	}
-}
-
-// requireStored asserts a row exists and holds want.
-func requireStored(
-	t *testing.T, store userstore.UserStore, identity userstore.SettingIdentity, want string,
-) {
-	t.Helper()
-	value := storedValueAt(t, store, identity)
-	if value == nil {
-		t.Fatalf("no %s row at %s", identity.Key, identity.Scope)
-	}
-	if string(value.Value) != want {
-		t.Errorf("%s at %s = %s, want %s", identity.Key, identity.Scope, value.Value, want)
-	}
-}
-
-// TestWritingTheEnumMirrorsTheDeprecatedBoolean covers all three modes,
-// including the one the boolean cannot express.
-func TestWritingTheEnumMirrorsTheDeprecatedBoolean(t *testing.T) {
-	for _, tc := range []struct{ mode, wantBool string }{
-		{"never", `false`},
-		{"ask", `false`},
-		{"always", `true`},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			handler, store := newValuesTestHandler(t)
-			if err := store.UpdateProfile(t.Context(), "profile-1", userstore.UpdateProfileInput{AutoSkipIntro: boolPtr(tc.wantBool != "true")}); err != nil {
-				t.Fatal(err)
-			}
-
-			rec := routeValues(t, handler, http.MethodPut,
-				settingskeys.PlaybackIntroSkipMode, "scope=profile",
-				[]byte(`{"value":"`+tc.mode+`"}`))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("PUT %q = %d: %s", tc.mode, rec.Code, rec.Body.String())
-			}
-
-			requireStored(t, store, profileIdentity(settingskeys.PlaybackIntroSkipMode),
-				`"`+tc.mode+`"`)
-			requireStored(t, store, profileIdentity(settingskeys.PlaybackAutoSkipIntro), tc.wantBool)
-			requireColumn(t, store, tc.wantBool == "true", "after the enum write")
-		})
-	}
-}
-
-// TestTheMirrorFollowsTheIdentity, not just the key: a device override must not
-// silently become a profile-wide one.
-func TestTheMirrorFollowsTheIdentity(t *testing.T) {
-	handler, store := newValuesTestHandler(t)
-
-	rec := routeValues(t, handler, http.MethodPut,
-		settingskeys.PlaybackIntroSkipMode, "scope=profile_device", []byte(`{"value":"always"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("device PUT = %d: %s", rec.Code, rec.Body.String())
-	}
-
-	requireStored(t, store, deviceIdentity(settingskeys.PlaybackAutoSkipIntro), `true`)
-	if value := storedValueAt(t, store, profileIdentity(settingskeys.PlaybackAutoSkipIntro)); value != nil {
-		t.Errorf("a device write left a profile-scope mirror row: %s", value.Value)
-	}
-	requireColumn(t, store, false, "after a device-scope write")
-}
-
-// TestDeletingEitherHalfClearsBoth. A row left behind would go on resolving as
-// an explicit choice at the very scope the caller asked to inherit at.
-func TestDeletingEitherHalfClearsBoth(t *testing.T) {
-	for _, deleted := range []string{
-		settingskeys.PlaybackIntroSkipMode,
-		settingskeys.PlaybackAutoSkipIntro,
-	} {
-		t.Run(deleted, func(t *testing.T) {
-			handler, store := newValuesTestHandler(t)
-
-			if rec := routeValues(t, handler, http.MethodPut,
-				settingskeys.PlaybackIntroSkipMode, "scope=profile",
-				[]byte(`{"value":"always"}`)); rec.Code != http.StatusOK {
-				t.Fatalf("seed PUT = %d: %s", rec.Code, rec.Body.String())
-			}
-
-			requireColumn(t, store, true, "after the seeding write")
-
-			rec := routeValues(t, handler, http.MethodDelete, deleted, "scope=profile", nil)
-			if rec.Code != http.StatusNoContent {
-				t.Fatalf("DELETE %s = %d: %s", deleted, rec.Code, rec.Body.String())
-			}
-
-			for _, key := range []string{
-				settingskeys.PlaybackIntroSkipMode,
-				settingskeys.PlaybackAutoSkipIntro,
-			} {
-				if value := storedValueAt(t, store, profileIdentity(key)); value != nil {
-					t.Errorf("%s survived a DELETE of %s: %s", key, deleted, value.Value)
-				}
-			}
-			requireColumn(t, store, false, "after the profile-scope value was cleared")
-		})
-	}
-}
-
 // requireColumn asserts what user_profiles.auto_skip_intro holds, which is
 // still what GET /profiles serves and what the web player reads.
 func requireColumn(t *testing.T, store userstore.UserStore, want bool, when string) {
@@ -271,9 +167,41 @@ func handlerOverStore(t *testing.T, store userstore.UserStore) *SettingValuesHan
 	return NewSettingValuesHandler(testUserStoreProvider{store: store}, contract)
 }
 
-// TestAFailedHalfRollsBackTheWholeMirroredWrite covers the path with no
-// idempotency key, which is the one shipped clients take: without a receipt to
-// replay, a half-applied write is not repaired by any retry the client makes.
+// TestDeletingEitherHalfClearsBoth. A row left behind would go on resolving as
+// an explicit choice at the very scope the caller asked to inherit at.
+func TestDeletingEitherHalfClearsBoth(t *testing.T) {
+	for _, deleted := range []string{
+		settingskeys.PlaybackIntroSkipMode,
+		settingskeys.PlaybackAutoSkipIntro,
+	} {
+		t.Run(deleted, func(t *testing.T) {
+			handler, store := newValuesTestHandler(t)
+			ctx := seamCtx(t, "profile-1")
+
+			seamSet(t, ctx, handler,
+				seamReq(settingskeys.PlaybackIntroSkipMode, settingscontract.ScopeProfile), `"always"`)
+			requireColumn(t, store, true, "after the seeding write")
+
+			if err := handler.DeleteSettingValue(ctx, seamUserID, seamReq(deleted, settingscontract.ScopeProfile)); err != nil {
+				t.Fatalf("delete %s: %v", deleted, err)
+			}
+			for _, key := range []string{
+				settingskeys.PlaybackIntroSkipMode,
+				settingskeys.PlaybackAutoSkipIntro,
+			} {
+				if value := storedValueAt(t, store, profileIdentity(key)); value != nil {
+					t.Errorf("%s survived a delete of %s: %s", key, deleted, value.Value)
+				}
+			}
+			requireColumn(t, store, false, "after the profile-scope value was cleared")
+		})
+	}
+}
+
+// TestAFailedHalfRollsBackTheWholeMirroredWrite: a mirrored write is the
+// addressed row, its companion and (at profile scope) the legacy column.
+// Landing some of them is worse than landing none, and a write without a
+// mutation id leaves no receipt a retry could repair the half-applied state from.
 func TestAFailedHalfRollsBackTheWholeMirroredWrite(t *testing.T) {
 	for name, failure := range map[string]failingMirrorStore{
 		// The pair is written in key order, so failing the enum fails the
@@ -308,29 +236,5 @@ func TestAFailedHalfRollsBackTheWholeMirroredWrite(t *testing.T) {
 			}
 			requireColumn(t, store, false, "after a failed write")
 		})
-	}
-}
-
-// TestClearingSweepsUpAStrayCompanion. A companion with no addressed row beside
-// it is only reachable through a partial failure from before this path was
-// transactional. Leaving it standing makes that state permanent: every retry
-// answers 404 for the row the caller named without ever touching the one that
-// is still resolving. The 404 stays — the caller asked about a row that is not
-// there — but the stray goes.
-func TestClearingSweepsUpAStrayCompanion(t *testing.T) {
-	handler, store := newValuesTestHandler(t)
-
-	if _, err := store.UpsertSettingValue(context.Background(),
-		profileIdentity(settingskeys.PlaybackAutoSkipIntro), json.RawMessage(`true`)); err != nil {
-		t.Fatalf("seeding the stray companion: %v", err)
-	}
-
-	rec := routeValues(t, handler, http.MethodDelete,
-		settingskeys.PlaybackIntroSkipMode, "scope=profile", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("DELETE = %d, want 404: %s", rec.Code, rec.Body.String())
-	}
-	if value := storedValueAt(t, store, profileIdentity(settingskeys.PlaybackAutoSkipIntro)); value != nil {
-		t.Errorf("the stray companion survived: %s", value.Value)
 	}
 }

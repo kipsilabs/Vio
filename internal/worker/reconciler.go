@@ -43,15 +43,17 @@ type SessionSync struct {
 	ClientUserAgent      string
 	DeviceID             string
 	DevicePlatform       string
-	AudioTrackIndex      int
-	TranscodeAudio       bool
-	StreamBitrateKbps    int
-	TranscodeNodeURL     string
-	TargetResolution     string
-	TargetVideoCodec     string
-	OutputContainer      string
-	OutputProtocol       string
-	TargetAudioCodec     string
+	// Origin is "tv" for a play started from a TV channel, else empty.
+	Origin            string
+	AudioTrackIndex   int
+	TranscodeAudio    bool
+	StreamBitrateKbps int
+	TranscodeNodeURL  string
+	TargetResolution  string
+	TargetVideoCodec  string
+	OutputContainer   string
+	OutputProtocol    string
+	TargetAudioCodec  string
 	// TargetAudioChannels is the encoded output channel count when audio is
 	// re-encoded; 0 means the node did not report one. Admin views must not
 	// substitute the source count for it.
@@ -64,8 +66,11 @@ type SessionSync struct {
 	AdaptationReasons []string
 	// Subtitle is the subtitle the session's current plan delivers; nil when
 	// it shows none.
-	Subtitle                *playback.SessionSubtitle
-	RoutingNetworkProvider  *string
+	Subtitle               *playback.SessionSubtitle
+	RoutingNetworkProvider *string
+	// MediaTransport is the path the current plan's media uses, regular or
+	// direct; empty when the session's plan does not record one.
+	MediaTransport          string
 	RoutingWorkload         string
 	RoutingExecution        string
 	RoutingExecutionNodeID  int
@@ -126,11 +131,11 @@ type Reconciler struct {
 	// coalesced onto a single owner so the periodic tick and request-path
 	// triggers commit snapshots in capture order and request goroutines never
 	// queue behind a slow sync.
-	syncMu     sync.Mutex
-	syncCancel context.CancelFunc
-	// syncs counts the owner's sync, for Stop to wait on.
-	syncs       sync.WaitGroup
+	syncMu      sync.Mutex
+	syncCancel  context.CancelFunc
 	syncPending bool
+	// syncs counts the owner's sync, for Stop to wait on.
+	syncs sync.WaitGroup
 	// clearedAt is when a sync of an empty snapshot last committed; zero once
 	// a snapshot with sessions has been tried since. Only the periodic tick
 	// reads it, to skip clearing rows that are already gone.
@@ -243,8 +248,8 @@ func (r *Reconciler) ReconcileNodeSessions(ctx context.Context, reportingNode st
 				 routing_egress, routing_egress_node_id, routing_egress_node_url,
 				 position_seconds, is_paused, has_websocket, compat_origin, routing_network_provider,
 				 output_container, output_protocol, stream_location, device_id, device_platform, timeline_duration_seconds,
-				 adaptation_reasons, subtitle, plan_id, position_updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10::inet, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48)
+				 adaptation_reasons, subtitle, plan_id, origin, position_updated_at, media_transport)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10::inet, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50)
 			ON CONFLICT (session_id) DO UPDATE SET
 				user_id             = EXCLUDED.user_id,
 				profile_id          = EXCLUDED.profile_id,
@@ -292,7 +297,9 @@ func (r *Reconciler) ReconcileNodeSessions(ctx context.Context, reportingNode st
 				adaptation_reasons  = EXCLUDED.adaptation_reasons,
 				subtitle            = EXCLUDED.subtitle,
 				plan_id             = EXCLUDED.plan_id,
+				origin              = EXCLUDED.origin,
 				position_updated_at = EXCLUDED.position_updated_at,
+				media_transport     = EXCLUDED.media_transport,
 				last_sync_at        = NOW()
 		`
 	// Keep the account locks and all writes in this transaction. Send
@@ -388,7 +395,8 @@ func (r *Reconciler) ReconcileNodeSessions(ctx context.Context, reportingNode st
 // carries on from it. It runs outside the sync transaction and leaves
 // updated_at alone, which the idle sweep reads as activity. A measurement
 // older than the saved one, from a copy that stopped receiving reports,
-// never replaces it.
+// never replaces it. It locks the rows in session order, as the other
+// statements that lock several of them do, so two of them cannot deadlock.
 func (r *Reconciler) saveWatch(ctx context.Context, sessions []SessionSync) error {
 	type row struct {
 		SessionID string          `json:"session_id"`
@@ -415,6 +423,12 @@ func (r *Reconciler) saveWatch(ctx context.Context, sessions []SessionSync) erro
 	// of starts, stale statistics can otherwise make the update scan v
 	// once for every live session. State is never null.
 	_, err = r.pool.Exec(ctx, `
+		WITH v AS MATERIALIZED (
+			SELECT lc.session_id, v.watch FROM playback_session_lifecycle lc
+			JOIN jsonb_to_recordset($1::jsonb) AS v(session_id uuid, watch jsonb) ON lc.session_id = v.session_id
+			WHERE lc.state <> 'stopped' AND lc.watch IS DISTINCT FROM v.watch
+			ORDER BY lc.session_id FOR UPDATE OF lc
+		)
 		UPDATE playback_session_lifecycle lc SET watch = v.watch
 		FROM v WHERE lc.session_id = v.session_id AND lc.state IS DISTINCT FROM 'stopped'
 		  AND lc.watch IS DISTINCT FROM v.watch
@@ -481,7 +495,9 @@ const nodeSessionsSnapshotSQL = `
 			COALESCE(adaptation_reasons, '{}'),
 			subtitle,
 			COALESCE(plan_id, ''),
-			position_updated_at
+			COALESCE(origin, ''),
+			position_updated_at,
+			COALESCE(media_transport, '')
 		FROM playback_sessions_sync
 		WHERE COALESCE(reporting_node, '') = $1
 		ORDER BY session_id
@@ -498,7 +514,8 @@ func loadNodeSessionsSnapshot(ctx context.Context, tx pgx.Tx, reportingNode stri
 	// Most snapshots have about as many rows as the previous one.
 	sessions := make([]SessionSync, 0, expected)
 	for rows.Next() {
-		var s SessionSync
+		sessions = append(sessions, SessionSync{})
+		s := &sessions[len(sessions)-1]
 		var positionUpdatedAt *time.Time
 		if err := rows.Scan(
 			&s.SessionID,
@@ -548,14 +565,15 @@ func loadNodeSessionsSnapshot(ctx context.Context, tx pgx.Tx, reportingNode stri
 			&s.AdaptationReasons,
 			&s.Subtitle,
 			&s.PlanID,
+			&s.Origin,
 			&positionUpdatedAt,
+			&s.MediaTransport,
 		); err != nil {
 			return nil, err
 		}
 		if positionUpdatedAt != nil {
 			s.PositionUpdatedAt = *positionUpdatedAt
 		}
-		sessions = append(sessions, s)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -585,6 +603,7 @@ func sessionSnapshotsEqual(left, right []SessionSync) bool {
 			left[i].ClientUserAgent != right[i].ClientUserAgent ||
 			left[i].DeviceID != right[i].DeviceID ||
 			left[i].DevicePlatform != right[i].DevicePlatform ||
+			left[i].Origin != right[i].Origin ||
 			left[i].AudioTrackIndex != right[i].AudioTrackIndex ||
 			left[i].TranscodeAudio != right[i].TranscodeAudio ||
 			left[i].StreamBitrateKbps != right[i].StreamBitrateKbps ||
@@ -617,6 +636,7 @@ func sessionSnapshotsEqual(left, right []SessionSync) bool {
 	}
 	return slices.EqualFunc(left, right, func(l, r SessionSync) bool {
 		return l.PlanID == r.PlanID &&
+			l.MediaTransport == r.MediaTransport &&
 			l.TimelineDurationSeconds == r.TimelineDurationSeconds &&
 			l.PositionUpdatedAt.Equal(r.PositionUpdatedAt) &&
 			slices.Equal(nullableStrings(l.AdaptationReasons), nullableStrings(r.AdaptationReasons)) &&
@@ -655,7 +675,8 @@ var sessionSyncColumns = []string{
 	"routing_egress", "routing_egress_node_id", "routing_egress_node_url",
 	"position_seconds", "is_paused", "has_websocket", "compat_origin", "routing_network_provider",
 	"output_container", "output_protocol", "stream_location", "device_id", "device_platform",
-	"timeline_duration_seconds", "adaptation_reasons", "subtitle", "plan_id", "position_updated_at",
+	"timeline_duration_seconds", "adaptation_reasons", "subtitle", "plan_id", "origin", "position_updated_at",
+	"media_transport",
 }
 
 // sessionSyncValues is one session as a sync stores it, in
@@ -676,7 +697,7 @@ func sessionSyncValues(s SessionSync, sessionNode string) []any {
 		nullableString(s.OutputContainer), nullableString(s.OutputProtocol), s.StreamLocation,
 		nullableString(s.DeviceID), nullableString(s.DevicePlatform),
 		nullableTimelineDuration(s.TimelineDurationSeconds), nullableStrings(s.AdaptationReasons), s.Subtitle, nullableString(s.PlanID),
-		nullableTime(s.PositionUpdatedAt)}
+		nullableString(s.Origin), nullableTime(s.PositionUpdatedAt), nullableString(s.MediaTransport)}
 }
 
 // nullableStrings stores an empty list as NULL, as the other optional

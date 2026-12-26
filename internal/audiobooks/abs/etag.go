@@ -17,10 +17,6 @@ import (
 // author list of a big library, streams out untagged.
 const maxTaggedJSON = 512 << 10
 
-// SortRandom is the ABS sort value that asks for a random order. A random
-// list differs on every request, so its body is never tagged.
-const SortRandom = "random"
-
 var taggedJSONWriters = sync.Pool{New: func() any { return new(cappedJSONWriter) }}
 
 // writeJSONTagged sends v as a 200 with the bytes writeJSON would, plus a
@@ -45,7 +41,7 @@ func writeJSONTagged(w http.ResponseWriter, r *http.Request, v any) {
 		return
 	}
 	if err != nil {
-		http.Error(w, "encode response: "+err.Error(), http.StatusInternalServerError)
+		absError(w, r, http.StatusInternalServerError, "encode response", err)
 		return
 	}
 	body := out.buf.Bytes()

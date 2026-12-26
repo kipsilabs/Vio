@@ -284,14 +284,6 @@ func normalizedKey(ids map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-// NormalizeCandidates deduplicates raw search results into MatchCandidate
-// entries. Results with identical provider ID fingerprints are merged:
-// provider IDs are unioned, sources list every provider slug that returned
-// the result, and agreement_hints notes when multiple providers agree.
-func NormalizeCandidates(results []SearchResult, contentType string) []MatchCandidate {
-	return NormalizeCandidatesForLanguage(results, contentType, "")
-}
-
 // NormalizeCandidatesForLanguage deduplicates results while preferring an
 // explicitly localized provider title over a provider-marked fallback.
 func NormalizeCandidatesForLanguage(results []SearchResult, contentType, language string) []MatchCandidate {
@@ -612,11 +604,6 @@ func (s *MetadataService) SearchAndNormalize(ctx context.Context, query SearchQu
 	return candidates, nil
 }
 
-func scoreMatchCandidate(hints *MatchHints, candidate MatchCandidate) float64 {
-	score, _, _ := scoreMatchCandidateDetailed(hints, candidate)
-	return score
-}
-
 func scoreMatchCandidateDetailed(hints *MatchHints, candidate MatchCandidate) (float64, string, []string) {
 	if hints == nil {
 		return 0, "", nil
@@ -917,6 +904,23 @@ type candidateRejection struct {
 func selectInitialMatchCandidate(hints *MatchHints, candidates []MatchCandidate, providerPriority []string) (*MatchCandidate, bool) {
 	winner, ok, _ := selectInitialMatch(hints, candidates, providerPriority)
 	return winner, ok
+}
+
+// EvaluateInitialMatch scores and ranks candidates against hints using the
+// production automatic-selection rules, returning the accepted winner (if any),
+// whether it matched, the rejection rule when none was accepted, and the
+// annotated candidates ordered by descending score.
+func EvaluateInitialMatch(hints *MatchHints, candidates []MatchCandidate, providerPriority []string) (*MatchCandidate, bool, MatchRejection, []MatchCandidate) {
+	winner, ok, rejection := selectInitialMatch(hints, candidates, providerPriority)
+	annotated := make([]MatchCandidate, len(candidates))
+	for i, candidate := range candidates {
+		annotateCandidateMatch(&candidate, hints)
+		annotated[i] = candidate
+	}
+	sort.SliceStable(annotated, func(i, j int) bool {
+		return annotated[i].MatchScore > annotated[j].MatchScore
+	})
+	return winner, ok, rejection.rule, annotated
 }
 
 // selectInitialMatch chooses the automatic winner like

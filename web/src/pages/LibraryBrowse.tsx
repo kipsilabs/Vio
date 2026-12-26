@@ -449,7 +449,9 @@ export default function LibraryBrowse({
           sticky={browsePartlyFailed ? "library" : undefined}
           // Stay clear of the letter rail, as the grid below does; a stuck
           // notice would otherwise sit under it.
-          className={reservesLetterBar ? "me-6 sm:me-9" : undefined}
+          className={
+            reservesLetterBar ? (letterBarColumns === 1 ? "me-6 sm:me-9" : "me-14") : undefined
+          }
           // A retry while offline pauses and settles only on reconnect, so the
           // button is busy only while a read really runs.
           retrying={retrying && (catalogQuery.isFetching || lettersQuery.isFetching)}

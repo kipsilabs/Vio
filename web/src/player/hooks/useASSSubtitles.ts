@@ -875,6 +875,22 @@ export function useASSSubtitles(
       };
       fillRef.current = fill;
       instance._canvas.classList.toggle("player-ass-fill", videoFitRef.current === "cover");
+      // The layer of the other subtitles, over a channel's on-screen logo.
+      instance._canvas.style.zIndex = "5";
+      if (attachedFonts && attachedFontData === undefined) {
+        const isCurrent = () => !cancelled && !signal.aborted && jassubRef.current === instance;
+        void attachedFonts
+          .then(async (lateFonts) => {
+            if (lateFonts.length === 0) return;
+            await instance.ready;
+            if (!isCurrent()) return;
+            await instance.renderer.addFonts(lateFonts);
+            repaintASS(instance, isCurrent);
+          })
+          .catch((err) => {
+            if (isCurrent()) console.error("[useASSSubtitles] Unable to add attached fonts:", err);
+          });
+      }
       await instance.ready;
       if (cancelled || signal.aborted || jassubRef.current !== instance) return false;
       if (previous && previous !== instance) previous.destroy();

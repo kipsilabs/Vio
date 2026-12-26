@@ -264,6 +264,9 @@ func readProbeFile[T any](path string, read func(io.ReaderAt, int64) (T, error),
 		return zero, nil, errContainerProbe
 	}
 	value, err := read(f, info.Size())
+	// Stat again after the read: a file written while it was read reports its
+	// new size or mtime, so the caller sees it changed instead of trusting
+	// what was read from a revision that no longer exists.
 	after, statErr := f.Stat()
 	if statErr != nil {
 		return zero, nil, statErr
@@ -293,17 +296,7 @@ func applyMatroskaSubtitleTracksWithReader(ctx context.Context, filePath string,
 	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return
 	}
-	// A virtual source reaches the probe as its provider relay URL (or its
-	// canonical virtual:// URI). FFprobe reads it over HTTP, but this
-	// enrichment opens a local file, so the URL is not a path and there is
-	// nothing to read. The probe's own stream table is what the row keeps,
-	// and playback extraction fills in the rest.
-	if !isLocalMatroskaTrackPath(filePath) {
-		slog.DebugContext(ctx, "scanner: Matroska track enrichment skipped for a remote source",
-			"component", "scanner", "reason", "remote_source")
-		return
-	}
-	tracks, _, err := readTracks(ctx, filePath)
+	tracks, _, err := readMatroskaTracks(ctx, filePath)
 	if err == nil {
 		err = mergeMatroskaSubtitleTracks(tracks, probe)
 	}
@@ -314,7 +307,7 @@ func applyMatroskaSubtitleTracksWithReader(ctx context.Context, filePath string,
 }
 
 func mergeMatroskaSubtitleTracks(tracks []mediaprobe.MatroskaTrack, probe *ProbeData) error {
-	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
+	if probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return nil
 	}
 	subtitles := make([]matroskaSubtitleStream, len(probe.SubtitleTracks))
@@ -339,18 +332,4 @@ func mergeMatroskaSubtitleTracks(tracks []mediaprobe.MatroskaTrack, probe *Probe
 		}
 	}
 	return nil
-}
-
-// isLocalMatroskaTrackPath reports whether filePath names a file the local
-// opener in readMatroskaTracksFile can read. Virtual sources are probed over
-// HTTP through a provider relay URL, and their canonical URI is virtual://,
-// so neither can be passed to that opener.
-func isLocalMatroskaTrackPath(filePath string) bool {
-	path := strings.ToLower(strings.TrimSpace(filePath))
-	for _, scheme := range []string{"http://", "https://", "virtual://", "file://"} {
-		if strings.HasPrefix(path, scheme) {
-			return false
-		}
-	}
-	return true
 }

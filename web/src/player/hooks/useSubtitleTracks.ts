@@ -108,67 +108,17 @@ interface SubtitleTrackCarryover {
   sourceGeneration: number;
 }
 
-/** Copy the cue's placement onto the VTT cue when the implementation has it. */
-function applyCuePlacement(cue: VTTCue, placement: CuePlacement): void {
-  if (placement.align) {
-    try {
-      cue.align = placement.align;
-    } catch {
-      // Implementations without the cue-setting setters keep the placement in
-      // the display object instead.
-    }
-  }
-  if (placement.line) {
-    try {
-      // A VTT line is a line count while snapToLines is on and a percentage
-      // otherwise. Top cues snap to the first line; middle/bottom cues use a
-      // percentage of the viewport.
-      cue.snapToLines = placement.line === "top";
-      cue.line = placement.line === "top" ? 0 : placement.line === "middle" ? 50 : 100;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.position !== undefined) {
-    try {
-      cue.position = placement.position;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.size !== undefined) {
-    try {
-      cue.size = placement.size;
-    } catch {
-      // See above.
-    }
-  }
-  if (placement.vertical) {
-    try {
-      cue.vertical = placement.vertical;
-    } catch {
-      // See above.
-    }
-  }
-}
-
-/** Project a VTT cue onto the display object the overlay renders. */
-function toActiveSubtitleCue(
-  cue: VTTCue,
-  placements: WeakMap<VTTCue, CuePlacement>,
-): ActiveSubtitleCue {
-  // Parsed VTT text is already decoded. Live cues are normalized once when
-  // they enter the track, so do not strip again here: that would delete
-  // literal text that came from `&lt;i&gt;`.
-  const display: ActiveSubtitleCue = { text: cue.text };
-  const placement = placements.get(cue);
-  if (!placement) return display;
-  if (placement.align) display.align = placement.align;
-  if (placement.line) display.line = placement.line;
-  if (placement.position !== undefined) display.position = placement.position;
-  if (placement.size !== undefined) display.size = placement.size;
-  if (placement.vertical) display.vertical = placement.vertical;
-  return display;
+/**
+ * A cue's visible text: formatting tags removed, then character references such
+ * as `&amp;` and `&nbsp;` decoded, as WebVTT defines cue text.
+ */
+function stripVTTTags(text: string): string {
+  const stripped = text.replace(/<[^>]+>/g, "");
+  if (!stripped.includes("&")) return stripped;
+  // A "<" left over is text, not the start of an element. Without <body>, the
+  // parser drops spaces and line breaks before the first word.
+  const html = `<body>${stripped.replaceAll("<", "&lt;")}`;
+  return new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
 }
 
 /**

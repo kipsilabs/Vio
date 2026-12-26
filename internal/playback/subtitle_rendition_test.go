@@ -16,13 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/embeddedsub"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -384,55 +382,51 @@ func fakeSubtitleFFprobeRuns(t *testing.T, dir string) int {
 	return strings.Count(string(data), "run")
 }
 
-func subtitleOriginTestSession(t *testing.T, ffmpegPath string, start int) *TranscodeSession {
-	t.Helper()
+// A subtitle segment follows its video segment. One past the window the
+// running FFmpeg is about to write waits for its cues, rather than answering
+// an empty document the player keeps, when its video request would wait as
+// part of the player's prefetch, as it does behind a waiting request. One
+// with no video request near it doesn't read FFmpeg's playlist for that on
+// each poll, and one FFmpeg has passed is never part of a prefetch.
+func TestSubtitleSegmentFollowsVideoPrefetch(t *testing.T) {
 	dir := t.TempDir()
-	opts := subtitleRenditionTestOpts(dir)
-	opts.FFmpegPath = ffmpegPath
-	opts.StartSegmentNumber = start
-	opts.subtitleCueFile = subtitleCueFileName(0)
-	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("seg_%05d.ts", start)), []byte("ts"), 0o644); err != nil {
-		t.Fatal(err)
+	producedRun(0, 11, time.Second, 0)(t, dir, time.Now())
+	session := &TranscodeSession{
+		outputDir:     dir,
+		running:       true,
+		opts:          TranscodeOpts{TargetCodecVideo: "h264", SegmentDuration: 2},
+		subtitleSpans: []subtitleCueSpan{{file: subtitleCueFileName(0), start: 0, end: -1}},
 	}
-	session := &TranscodeSession{outputDir: dir, opts: opts, running: true}
-	session.startSubtitleSpanLocked(opts)
-	return session
-}
+	if _, _, _, imminent := session.subtitleSegmentSource(16); imminent {
+		t.Fatal("segment 16 is imminent with no video request near it")
+	}
+	if allocs := testing.AllocsPerRun(10, func() { session.videoPrefetchWaits(16) }); allocs != 0 {
+		t.Fatalf("checking segment 16 with no video request near it read the playlist (%v allocs)", allocs)
+	}
+	t.Cleanup(session.awaitSegment(15))
+	if _, _, _, imminent := session.subtitleSegmentSource(16); !imminent {
+		t.Fatal("segment 16 is not imminent while its video request would wait behind 15")
+	}
+	t.Cleanup(session.awaitSegment(9))
+	if waits, _ := session.videoPrefetchWaits(10); waits {
+		t.Fatal("segment 10, behind FFmpeg's head 11, counts as a prefetch")
+	}
 
-func TestSubtitleSpanOriginIsObservedOncePerGeneration(t *testing.T) {
-	ffmpegPath, fake := fakeSubtitleFFprobe(t, "27.000000", false)
-	session := subtitleOriginTestSession(t, ffmpegPath, 10)
-	opts := session.Opts()
-
-	results := make(chan float64, 8)
-	for range 8 {
-		go func() {
-			window := session.subtitleSegmentWindow(t.Context(), opts.subtitleCueFile, 12, renditionSegmentDuration(opts))
-			results <- window.origin + window.offset
-		}()
+	// If a slow prefetch stalls, the video can restart on the grid after
+	// the player already fetched its subtitles. Keep cues at that boundary.
+	producedRun(0, 11, 2*time.Second, 7*time.Second)(t, dir, time.Now())
+	t.Cleanup(session.awaitSegment(12))
+	if !session.segmentNeedsRestart(session.opts, session.subtitleSpans[0], 14) {
+		t.Fatal("subtitle segment 14 would omit cues at the restart boundary")
 	}
-	for range 8 {
-		// Segment 10 starts at source 17 s (27 s less the 10 s MPEG-TS shift).
-		if got := <-results; got != 21 {
-			t.Fatalf("window start = %v, want 21", got)
-		}
+	// The video request waits for that slow encoder rather than restart it,
+	// so its subtitle segment waits too instead of answering empty.
+	t.Cleanup(session.awaitSegment(15))
+	if d := session.SegmentRecoveryDecision(16, time.Now()); !d.Wait {
+		t.Fatalf("video segment 16 restarts a slow encoder: %+v", d)
 	}
-	if runs := fakeSubtitleFFprobeRuns(t, fake); runs != 1 {
-		t.Fatalf("ffprobe ran %d times for one generation", runs)
-	}
-}
-
-func TestSubtitleSpanOriginBacksOffAfterAFailure(t *testing.T) {
-	ffmpegPath, fake := fakeSubtitleFFprobe(t, "", false)
-	session := subtitleOriginTestSession(t, ffmpegPath, 0)
-	opts := session.Opts()
-	for range 3 {
-		if got := session.subtitleSegmentWindow(t.Context(), opts.subtitleCueFile, 3, renditionSegmentDuration(opts)); got.observed || got.offset != 6 {
-			t.Fatalf("unobserved origin must fall back to the fixed grid: %v", got)
-		}
-	}
-	if runs := fakeSubtitleFFprobeRuns(t, fake); runs != 1 {
-		t.Fatalf("a failed observation was retried %d times within the backoff", runs-1)
+	if _, _, _, imminent := session.subtitleSegmentSource(16); !imminent {
+		t.Fatal("segment 16 is not imminent while its video request waits for a slow encoder")
 	}
 }
 
@@ -862,137 +856,99 @@ func TestSubtitleRenditionAlignsWithRealFFmpegSegments(t *testing.T) { //nolint:
 	run(t, ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=12",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", srt, "-t", "26",
 		"-map", "0", "-map", "1", "-map", "2", "-c:v", "ffv1", "-c:a", "pcm_s16le", "-c:s", "srt", base)
-	// source shifts the video and the audio and subtitles of base.mkv.
-	source := func(t *testing.T, name string, videoStart, otherStart int) string {
-		t.Helper()
-		path := filepath.Join(work, name+".mkv")
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-		run(t, ffmpeg, "-v", "error",
-			"-itsoffset", strconv.Itoa(videoStart), "-i", base, "-itsoffset", strconv.Itoa(otherStart), "-i", base,
-			"-map", "0:v", "-map", "1:a", "-map", "1:s", "-c", "copy", path)
-		return path
-	}
-	encoders := string(run(t, ffmpeg, "-hide_banner", "-encoders"))
+	// The video starts 4 s after the audio and subtitles, which start 3 s into
+	// the container's clock.
+	const otherStart = 3
+	source := filepath.Join(work, "video-after-audio.mkv")
+	run(t, ffmpeg, "-v", "error", "-itsoffset", "7", "-i", base, "-itsoffset", strconv.Itoa(otherStart), "-i", base,
+		"-map", "0:v", "-map", "1:a", "-map", "1:s", "-c", "copy", source)
 
-	for _, container := range []struct {
-		name, video string
-		offset90k   int64
+	for _, generation := range []struct {
+		name  string
+		seek  float64
+		first int
 	}{
-		{"mpegts", transcodeCodecH264, HLSMPEGTSTimestampOffset90k},
-		{"fmp4", transcodeCodecHEVC, 0},
+		{"start", 0, 0},
+		{"seek", 20, 10},
 	} {
-		for _, src := range []struct {
-			name                   string
-			videoStart, otherStart int
-		}{
-			{"offset", 7, 7},
-			{"video-after-audio", 7, 3},
-		} {
-			// fMP4 differs only in its timestamp map; the offset source covers it.
-			if container.video == transcodeCodecHEVC && src.name != "offset" {
-				continue
+		t.Run(generation.name, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := TranscodeOpts{
+				InputPath: source, OutputDir: dir, FFmpegPath: ffmpeg, HWAccel: HWAccelNone,
+				SourceVideoCodec: "ffv1", TargetCodecVideo: transcodeCodecH264, TargetCodecAudio: "aac",
+				SeekSeconds: generation.seek, StartSegmentNumber: generation.first, SegmentDuration: 2, TotalDuration: 26,
+				SubtitleTrackIndex: 0, SubtitleCodec: "subrip", SubtitleRendition: true,
+				subtitleCueFile: subtitleCueFileName(0),
 			}
-			for _, generation := range []struct {
-				name  string
-				seek  float64
-				first int
+			// A cue file a dropped span left behind can carry the generation's
+			// name; ffmpeg must replace the file, not stop to ask.
+			if err := os.WriteFile(filepath.Join(dir, opts.subtitleCueFile), []byte("WEBVTT\n\n00:21.000 --> 00:22.000\nStale\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run(t, ffmpeg, buildFFmpegArgs(opts)...)
+
+			// The source time each produced video segment starts at: its first
+			// video frame, less the shift the timestamp map declares.
+			var starts []float64
+			for segment := generation.first; ; segment++ {
+				name := filepath.Join(dir, fmt.Sprintf("seg_%05d.ts", segment))
+				if _, err := os.Stat(name); err != nil {
+					break
+				}
+				var report struct {
+					Packets []struct {
+						PTS string `json:"pts_time"`
+					} `json:"packets"`
+				}
+				output := run(t, ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "json", "-i", name)
+				if err := json.Unmarshal(output, &report); err != nil {
+					t.Fatal(err)
+				}
+				first := math.Inf(1)
+				for _, packet := range report.Packets {
+					if pts, err := strconv.ParseFloat(packet.PTS, 64); err == nil {
+						first = math.Min(first, pts)
+					}
+				}
+				starts = append(starts, first-float64(HLSMPEGTSTimestampOffset90k)/90_000)
+			}
+			if len(starts) < 3 {
+				t.Fatalf("produced %d segments", len(starts))
+			}
+
+			session := &TranscodeSession{outputDir: dir, opts: opts}
+			session.startSubtitleSpanLocked(opts)
+			cues := []struct {
+				text     string
+				from, to float64
 			}{
-				{"start", 0, 0},
-				{"seek", 20, 10},
-			} {
-				t.Run(container.name+"/"+src.name+"/"+generation.name, func(t *testing.T) {
-					if container.video == transcodeCodecHEVC && !strings.Contains(encoders, "libx265") {
-						t.Skip("libx265 is unavailable")
-					}
-					dir := t.TempDir()
-					opts := TranscodeOpts{
-						InputPath: source(t, src.name, src.videoStart, src.otherStart), OutputDir: dir, FFmpegPath: ffmpeg, HWAccel: HWAccelNone,
-						SourceVideoCodec: "ffv1", TargetCodecVideo: container.video, TargetCodecAudio: "aac",
-						SeekSeconds: generation.seek, StartSegmentNumber: generation.first, SegmentDuration: 2, TotalDuration: 26,
-						SubtitleTrackIndex: 0, SubtitleCodec: "subrip", SubtitleRendition: true,
-						subtitleCueFile: subtitleCueFileName(0),
-					}
-					if container.video == transcodeCodecHEVC {
-						opts.VideoSampleEntry = VideoSampleEntryHVC1
-					}
-					// A cue file a dropped span left behind can carry the generation's
-					// name; ffmpeg must replace the file, not stop to ask.
-					if err := os.WriteFile(filepath.Join(dir, opts.subtitleCueFile), []byte("WEBVTT\n\n00:21.000 --> 00:22.000\nStale\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					run(t, ffmpeg, buildFFmpegArgs(opts)...)
-
-					// The source time each produced video segment starts at: its first
-					// video frame, less the shift the timestamp map declares.
-					var starts []float64
-					for segment := generation.first; ; segment++ {
-						name := filepath.Join(dir, fmt.Sprintf("seg_%05d.ts", segment))
-						input := []string{"-i", name}
-						if container.video == transcodeCodecHEVC {
-							name = filepath.Join(dir, fmt.Sprintf("seg_%05d.m4s", segment))
-							input = []string{"-i", "concat:" + filepath.Join(dir, "init.mp4") + "|" + name}
-						}
-						if _, err := os.Stat(name); err != nil {
-							break
-						}
-						var report struct {
-							Packets []struct {
-								PTS string `json:"pts_time"`
-							} `json:"packets"`
-						}
-						output := run(t, ffprobe, append([]string{"-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "json"}, input...)...)
-						if err := json.Unmarshal(output, &report); err != nil {
-							t.Fatal(err)
-						}
-						first := math.Inf(1)
-						for _, packet := range report.Packets {
-							if pts, err := strconv.ParseFloat(packet.PTS, 64); err == nil {
-								first = math.Min(first, pts)
-							}
-						}
-						starts = append(starts, first-float64(container.offset90k)/90_000)
-					}
-					if len(starts) < 3 {
-						t.Fatalf("produced %d segments", len(starts))
-					}
-
-					session := &TranscodeSession{outputDir: dir, opts: opts}
-					session.startSubtitleSpanLocked(opts)
-					cues := []struct {
-						text     string
-						from, to float64
-					}{
-						{"Early", float64(src.otherStart) + 1, float64(src.otherStart) + 2.5},
-						{"Across segments", float64(src.otherStart) + 21, float64(src.otherStart) + 25},
-					}
-					wantMap := fmt.Sprintf("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\n", container.offset90k)
-					for i, start := range starts {
-						segment := generation.first + i
-						end := start + 2
-						if i+1 < len(starts) {
-							end = starts[i+1]
-						}
-						document, err := session.SubtitleSegmentVTT(ctx, segment)
-						if err != nil {
-							t.Fatal(err)
-						}
-						text := string(document)
-						if !strings.HasPrefix(text, "WEBVTT\n"+wantMap) || strings.Contains(text, "Stale") {
-							t.Fatalf("segment %d:\n%s", segment, text)
-						}
-						for _, cue := range cues {
-							want := cue.from < end && cue.to > start
-							if got := strings.Contains(text, cue.text); got != want {
-								t.Errorf("segment %d covers source [%.3f, %.3f): cue %q [%.1f, %.1f) present=%v, want %v\n%s",
-									segment, start, end, cue.text, cue.from, cue.to, got, want, text)
-							}
-						}
-					}
-				})
+				{"Early", otherStart + 1, otherStart + 2.5},
+				{"Across segments", otherStart + 21, otherStart + 25},
 			}
-		}
+			wantMap := fmt.Sprintf("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\n", HLSMPEGTSTimestampOffset90k)
+			for i, start := range starts {
+				segment := generation.first + i
+				end := start + 2
+				if i+1 < len(starts) {
+					end = starts[i+1]
+				}
+				document, err := session.SubtitleSegmentVTT(ctx, segment)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := string(document)
+				if !strings.HasPrefix(text, "WEBVTT\n"+wantMap) || strings.Contains(text, "Stale") {
+					t.Fatalf("segment %d:\n%s", segment, text)
+				}
+				for _, cue := range cues {
+					want := cue.from < end && cue.to > start
+					if got := strings.Contains(text, cue.text); got != want {
+						t.Errorf("segment %d covers source [%.3f, %.3f): cue %q [%.1f, %.1f) present=%v, want %v\n%s",
+							segment, start, end, cue.text, cue.from, cue.to, got, want, text)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -1054,201 +1010,13 @@ func TestPlanPlaybackV3CarriesEmbeddedTextAsHLSSubtitleRendition(t *testing.T) {
 	}
 }
 
-func TestPlanPlaybackV3KeepsSidecarWithoutHLSSubtitleRendition(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		codec    string
-		fidelity SubtitleFidelityV3
-		mutate   func(*PlannerInputV3)
-	}{
-		{"client did not negotiate", "subrip", SubtitleFidelityCompatibleV3, func(in *PlannerInputV3) {
-			in.Request.ClientFeatures = WithoutFeatureV3(in.Request.ClientFeatures, FeatureHLSSubtitleRenditionsV3)
-		}},
-		{"no capable executor", "subrip", SubtitleFidelityCompatibleV3, func(in *PlannerInputV3) {
-			in.SubtitleRenditionExecutable = func() bool { return false }
-		}},
-		{"unknown duration", "subrip", SubtitleFidelityCompatibleV3, func(in *PlannerInputV3) { in.EffectiveFile.Duration = 0 }},
-		// The pipeline rendition demuxes the track with the stream's FFmpeg.
-		{"index-only track", "webvtt", SubtitleFidelityCompatibleV3, func(in *PlannerInputV3) { in.EffectiveFile.SubtitleTracks[0].IndexOnly = true }},
-		{"ASS keeps its styling", "ass", SubtitleFidelityPreserveV3, func(in *PlannerInputV3) {
-			hls := in.Request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3]
-			hls.Subtitles.ASSStyling, hls.Subtitles.FontAttachments = true, true
-			in.Request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3] = hls
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := subtitleRenditionPlannerInputV3(t, tc.codec, tc.fidelity)
-			tc.mutate(&input)
-			result := PlanPlaybackV3(input)
-			if result.Plan == nil || result.Plan.Delivery != DeliveryTranscodeHLSV3 {
-				t.Fatalf("want a transcode, got %s", ExplainPlannerResultV3(result))
-			}
-			if result.SubtitleRendition || result.Plan.Subtitle.HLSRendition != nil {
-				t.Fatalf("unexpected rendition: %#v", result.Plan.Subtitle)
-			}
-		})
-	}
-}
-
-func TestPlanPlaybackV3ConvertsASSIntoHLSSubtitleRendition(t *testing.T) {
-	result := PlanPlaybackV3(subtitleRenditionPlannerInputV3(t, "ass", SubtitleFidelityCompatibleV3))
-	if result.Plan == nil || !result.SubtitleRendition || result.Plan.Subtitle.HLSRendition == nil {
-		t.Fatalf("ASS that is converted anyway can use the rendition: %s", ExplainPlannerResultV3(result))
-	}
-}
-
-// A copy remux's rendition keeps its VIDEO-RANGE through a restart or a
-// session rebuilt from the stream token; losing it declares HDR as SDR.
-func TestRecipeCardCarriesSubtitleRendition(t *testing.T) {
-	opts := subtitleRenditionTestOpts(t.TempDir())
-	opts.TargetCodecVideo, opts.VideoRange = "copy", HLSVideoRangeHLG
-	card := NewRecipeCard(1, "profile", 42, "", opts)
-	claims := card.ToClaims()
-	fromClaims := RecipeCardFromClaims(&claims)
-	rebuilt := fromClaims.TranscodeOpts(opts.OutputDir, "", nil)
-	if !card.SubtitleRendition || !claims.SubtitleRendition || !fromClaims.SubtitleRendition || !rebuilt.SubtitleRendition {
-		t.Fatal("subtitle rendition lost between recipe card, claims, and options")
-	}
-	if rebuilt.VideoRange != HLSVideoRangeHLG {
-		t.Fatalf("video range = %q after the stream token, want HLG", rebuilt.VideoRange)
-	}
-}
-
-// subtitleRenditionRemuxInputV3 plans an HLS copy remux for a client that
-// opted into remux renditions: it plays the source's video but not its
-// Matroska container, and has no progressive route.
-func subtitleRenditionRemuxInputV3(t *testing.T, codec string) PlannerInputV3 {
-	t.Helper()
-	input := subtitleRenditionPlannerInputV3(t, codec, SubtitleFidelityCompatibleV3)
-	input.Request.ClientFeatures = append(input.Request.ClientFeatures, FeatureHLSRemuxSubtitleRenditionsV3)
-	input.Request.QualityPreference = "original"
-	input.Request.Capabilities.Containers = []string{"mp4"}
-	input.Request.ClientPlaybackContext.Deliveries[DeliveryClassProgressiveV3] = DeliveryCapabilityV3{}
-	input.SubtitleRenditionExecutable = nil
-	input.RemuxSubtitleRenditionExecutable = func() bool { return true }
-	return input
-}
-
-func TestPlanPlaybackV3CarriesEmbeddedTextAsRemuxHLSSubtitleRendition(t *testing.T) {
-	input := subtitleRenditionRemuxInputV3(t, "subrip")
-	result := PlanPlaybackV3(input)
-	if result.Plan == nil || result.Plan.Delivery != DeliveryRemuxHLSV3 || result.PlayMethod != PlayRemux || result.TargetVideoCodec != codecCopyV3 {
-		t.Fatalf("want an HLS copy remux, got %s", ExplainPlannerResultV3(result))
-	}
-	subtitle := result.Plan.Subtitle
-	if !result.SubtitleRendition || subtitle.HLSRendition == nil || subtitle.Artifact != nil || subtitle.Mode != SubtitleRenderV3 ||
-		result.SubtitleTransportTrackIndex != 0 || result.Plan.Claims.Subtitles.Reason != "server_hls_subtitle_rendition" {
-		t.Fatalf("subtitle decision = %#v (rendition %v)", subtitle, result.SubtitleRendition)
-	}
-	// The frozen recipe keeps version 4: every binary that reads it refuses a
-	// rendition outside a transcode, so an older one cannot drop it.
-	recipe := FreezeExecutableRecipeV3(result)
-	if !recipe.SubtitleRendition || recipe.Version != executableRecipeVersionSubtitleRenditionV3 || !recipe.ValidFor(*result.Plan) ||
-		!recipe.PlannerResult(result.Plan).SubtitleRendition {
-		t.Fatalf("frozen recipe lost the rendition: %#v", recipe)
-	}
-	progressive := recipe
-	progressive.TargetVideoCodec = ""
-	if progressive.Valid() {
-		t.Fatal("a progressive remux recipe must not carry a rendition")
-	}
-
-	retry := input
-	retry.AttemptedKeys = []string{result.Plan.PlanAttemptKey}
-	fallback := PlanPlaybackV3(retry)
-	if fallback.Plan == nil || fallback.SubtitleRendition || fallback.Plan.Subtitle.HLSRendition != nil ||
-		fallback.Plan.Delivery != DeliveryRemuxHLSV3 || fallback.Plan.PlanAttemptKey == result.Plan.PlanAttemptKey {
-		t.Fatalf("a failed remux rendition must fall back to the remux sidecar: %s", ExplainPlannerResultV3(fallback))
-	}
-}
-
-// A client that asks for MPEG-TS copies (hls_copy_mpegts_v1) and remux
-// renditions gets both on one plan: the rendition follows a TS remux's
-// segments as it does an fMP4 remux's, and the frozen recipe keeps both at
-// the MPEG-TS version.
-func TestPlanPlaybackV3CarriesRemuxSubtitleRenditionOnMPEGTSCopy(t *testing.T) {
-	input := subtitleRenditionRemuxInputV3(t, "subrip")
-	hls := input.Request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3]
-	hls.Features = append(hls.Features, FeatureHLSCopyMPEGTSV3)
-	input.Request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3] = hls
-	result := PlanPlaybackV3(input)
-	if result.Plan == nil || result.Plan.Delivery != DeliveryRemuxHLSV3 || !PlanCopiesVideoAsMPEGTSV3(*result.Plan) {
-		t.Fatalf("want an MPEG-TS HLS copy remux, got %s", ExplainPlannerResultV3(result))
-	}
-	if !result.SubtitleRendition || result.Plan.Subtitle.HLSRendition == nil || result.Plan.Subtitle.Artifact != nil {
-		t.Fatalf("subtitle decision = %#v (rendition %v)", result.Plan.Subtitle, result.SubtitleRendition)
-	}
-	recipe := FreezeExecutableRecipeV3(result)
-	if !recipe.SubtitleRendition || !recipe.CopyVideoMPEGTS || recipe.Version != executableRecipeVersionCopyMPEGTSV3 || !recipe.ValidFor(*result.Plan) {
-		t.Fatalf("frozen recipe = %#v", recipe)
-	}
-	if !recipe.PlannerResult(result.Plan).SubtitleRendition {
-		t.Fatal("the restored planner result lost the rendition")
-	}
-	opts := TranscodeOpts{TargetCodecVideo: "copy", SourceVideoCodec: result.Plan.Source.VideoCodec, CopyVideoMPEGTS: PlanCopiesVideoAsMPEGTSV3(*result.Plan)}
-	if HLSOutputContainer(opts) != OutputContainerMPEGTS || subtitleSegmentPTSOffset90k(opts) != HLSMPEGTSTimestampOffset90k {
-		t.Fatalf("a TS copy rendition must map cues onto the MPEG-TS offset: container %s", HLSOutputContainer(opts))
-	}
-
-	fmp4 := subtitleRenditionRemuxInputV3(t, "subrip")
-	if got := PlanPlaybackV3(fmp4); got.Plan == nil || got.Plan.PlanID == result.Plan.PlanID || got.Plan.PlanAttemptKey == result.Plan.PlanAttemptKey {
-		t.Fatal("the TS rendition plan must not share an identity with the fMP4 one")
-	}
-}
-
-// A client that negotiated only transcode renditions (the Apple and Android
-// feature sets) gets exactly the remux plan it got before remux renditions:
-// the same plan as a client that negotiated no rendition at all.
-func TestPlanPlaybackV3KeepsTheRemuxPlanForTranscodeRenditionsOnly(t *testing.T) {
-	transcodeOnly := subtitleRenditionRemuxInputV3(t, "subrip")
-	transcodeOnly.Request.ClientFeatures = WithoutFeatureV3(transcodeOnly.Request.ClientFeatures, FeatureHLSRemuxSubtitleRenditionsV3)
-	none := subtitleRenditionRemuxInputV3(t, "subrip")
-	none.Request.ClientFeatures = WithoutFeatureV3(WithoutFeatureV3(none.Request.ClientFeatures, FeatureHLSRemuxSubtitleRenditionsV3), FeatureHLSSubtitleRenditionsV3)
-	got, want := PlanPlaybackV3(transcodeOnly), PlanPlaybackV3(none)
-	if got.Plan == nil || got.Plan.Delivery != DeliveryRemuxHLSV3 || got.SubtitleRendition {
-		t.Fatalf("want the sidecar remux, got %s", ExplainPlannerResultV3(got))
-	}
-	gotJSON, err := json.Marshal(got.Plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantJSON, err := json.Marshal(want.Plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotJSON) != string(wantJSON) || !reflect.DeepEqual(FreezeExecutableRecipeV3(got), FreezeExecutableRecipeV3(want)) {
-		t.Fatalf("plan changed:\n%s\nwant:\n%s", gotJSON, wantJSON)
-	}
-}
-
-func TestPlanPlaybackV3KeepsRemuxSidecarWithoutHLSSubtitleRendition(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		codec  string
-		mutate func(*PlannerInputV3)
-	}{
-		{"remux renditions alone", "subrip", func(in *PlannerInputV3) {
-			in.Request.ClientFeatures = WithoutFeatureV3(in.Request.ClientFeatures, FeatureHLSSubtitleRenditionsV3)
-		}},
-		// A transcode executor's rendition says nothing about a remux's.
-		{"no remux executor", "subrip", func(in *PlannerInputV3) {
-			in.SubtitleRenditionExecutable = func() bool { return true }
-			in.RemuxSubtitleRenditionExecutable = func() bool { return false }
-		}},
-		{"CEA-608 captions", "eia_608", func(*PlannerInputV3) {}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := subtitleRenditionRemuxInputV3(t, tc.codec)
-			tc.mutate(&input)
-			result := PlanPlaybackV3(input)
-			if result.Plan == nil || result.Plan.Delivery != DeliveryRemuxHLSV3 {
-				t.Fatalf("want an HLS copy remux, got %s", ExplainPlannerResultV3(result))
-			}
-			if result.SubtitleRendition || result.Plan.Subtitle.HLSRendition != nil {
-				t.Fatalf("unexpected rendition: %#v", result.Plan.Subtitle)
-			}
-		})
-	}
+// copyRemuxRenditionOpts is a copy remux of a source whose embedded SubRip
+// track 3 is carried as the rendition.
+func copyRemuxRenditionOpts(dir string, mpegts bool) TranscodeOpts {
+	opts := subtitleRenditionTestOpts(dir)
+	opts.TargetCodecVideo, opts.SourceVideoCodec, opts.CopyVideoMPEGTS = "copy", transcodeCodecHEVC, mpegts
+	opts.TotalDuration = 12.5
+	return opts
 }
 
 // writeCopyRemuxPlaylist writes the playlist FFmpeg's HLS muxer keeps for a
@@ -1440,456 +1208,5 @@ func TestCopyRemuxSubtitleSegmentsFollowTheVideoSegments(t *testing.T) {
 				t.Fatalf("recorded spans = %#v, want the shift %v", spans, session.subtitleSpans[0].muxShift)
 			}
 		})
-	}
-}
-
-// A keyframe-planned copy's request for a subtitle segment FFmpeg has not
-// reached waits as its video request does, counting toward the throttle, then
-// fails as it does: an empty answer would be final, so after a long forward
-// seek that window would never show its cues.
-func TestPlannedCopySubtitleSegmentAheadOfFFmpegIsNotFound(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		opts := copyRemuxRenditionOpts(t.TempDir(), false)
-		opts.subtitleCueFile = subtitleCueFileName(0)
-		durations := []float64{2, 2, 2, 2, 2, 2}
-		writeCopyRemuxPlaylist(t, opts.OutputDir, opts, 0, durations[:2], false)
-		if err := os.WriteFile(filepath.Join(opts.OutputDir, opts.subtitleCueFile), []byte("WEBVTT\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts, copyPlan: &copySegmentPlan{durations: durations}, running: true}
-		session.startSubtitleSpanLocked(opts)
-
-		started := time.Now()
-		rr := httptest.NewRecorder()
-		session.ServeSubtitleSegment(rr, httptest.NewRequest(http.MethodGet, "/segment/sub_00005.vtt", nil), "sub_00005.vtt")
-		if rr.Code != http.StatusNotFound || time.Since(started) < subtitleSegmentProductionWait {
-			t.Fatalf("segment ahead of FFmpeg = %d after %v, want 404 after the planned wait", rr.Code, time.Since(started))
-		}
-		// The throttler would otherwise hold FFmpeg back from it.
-		if got := session.LastRequestedSegment(); got != 5 {
-			t.Fatalf("throttle position = %d, want the requested segment 5", got)
-		}
-	})
-}
-
-// A subtitle request past the copy plan never moves the throttle position:
-// the throttler would measure the buffer against a segment that will never
-// exist and stop pausing FFmpeg.
-func TestPlannedCopySubtitleSegmentPastThePlanLeavesTheThrottle(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		opts := copyRemuxRenditionOpts(t.TempDir(), false)
-		opts.subtitleCueFile = subtitleCueFileName(0)
-		durations := []float64{2, 2, 2, 2, 2, 2}
-		writeCopyRemuxPlaylist(t, opts.OutputDir, opts, 0, durations[:2], false)
-		if err := os.WriteFile(filepath.Join(opts.OutputDir, opts.subtitleCueFile), []byte("WEBVTT\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts, copyPlan: &copySegmentPlan{durations: durations}, running: true, lastRequestedSegment: 1}
-		session.startSubtitleSpanLocked(opts)
-
-		rr := httptest.NewRecorder()
-		session.ServeSubtitleSegment(rr, httptest.NewRequest(http.MethodGet, "/segment/sub_99999.vtt", nil), "sub_99999.vtt")
-		if rr.Code != http.StatusNotFound {
-			t.Fatalf("segment past the plan = %d, want 404", rr.Code)
-		}
-		if got := session.LastRequestedSegment(); got != 1 {
-			t.Fatalf("throttle position = %d, want 1", got)
-		}
-	})
-}
-
-// A seek restart replaces FFmpeg's playlist, so a closed generation keeps the
-// durations its own playlist listed: its segments' cues stay where they were,
-// in the running session and in one rebuilt from the span record.
-func TestCopyRemuxSubtitleSpansKeepTheirTimelineAcrossRestarts(t *testing.T) {
-	opts := copyRemuxRenditionOpts(t.TempDir(), true)
-	opts.TotalDuration = 600
-	opts.StartSegmentNumber, opts.StreamOriginSeconds, opts.CopySeekAnchorResolved = 10, 40, true
-	opts.subtitleCueFile = subtitleCueFileName(0)
-	cues := "WEBVTT\n\n00:45.500 --> 00:46.000\nSecond\n"
-	for _, name := range []string{subtitleCueFileName(0), subtitleCueFileName(1)} {
-		if err := os.WriteFile(filepath.Join(opts.OutputDir, name), []byte(cues), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeCopyRemuxPlaylist(t, opts.OutputDir, opts, 10, []float64{5, 2, 4}, false)
-	session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts}
-	session.startSubtitleSpanLocked(opts)
-	session.saveSubtitleSpans()
-
-	// A forward seek restarts at segment 30; FFmpeg replaces the playlist.
-	restartSubtitleGeneration(session, opts, 30)
-	writeCopyRemuxPlaylist(t, opts.OutputDir, opts, 30, []float64{3, 3}, false)
-	session.saveSubtitleSpans()
-
-	check := func(t *testing.T, session *TranscodeSession) {
-		t.Helper()
-		got, err := session.SubtitleSegmentVTT(t.Context(), 11)
-		if err != nil || !strings.Contains(string(got), "Second") {
-			t.Fatalf("the earlier generation's segment 11 [45 s, 47 s) lost its cue (%v):\n%s", err, got)
-		}
-		if window := session.subtitleSegmentWindow(t.Context(), subtitleCueFileName(0), 12); window.offset != 7 || window.duration != 4 {
-			t.Fatalf("segment 12 window = %+v, want offset 7 and duration 4", window)
-		}
-	}
-	check(t, session)
-
-	spans, next := loadSubtitleSpans(opts, nil)
-	if len(spans) != 2 || next != 2 || !slices.Equal(spans[0].durations, []float64{5, 2, 4}) || !slices.Equal(spans[1].durations, []float64{3, 3}) {
-		t.Fatalf("recorded spans = %#v, next %d", spans, next)
-	}
-	check(t, &TranscodeSession{outputDir: opts.OutputDir, opts: opts, subtitleSpans: spans})
-}
-
-// copyRemuxRealCues are the SubRip cues of the real copy remux sources, on
-// the copy's clock: -start_at_zero removes the shifted source's offset. They
-// sit off whole seconds so a frame-sized offset shows.
-var copyRemuxRealCues = []struct {
-	text     string
-	from, to float64
-}{{"Early", 1.37, 2.37}, {"Middle", 21.37, 24.8}, {"Late", 41.37, 42.37}}
-
-// TestCopyRemuxSubtitleRenditionRealFFmpeg runs a real copy remux of a
-// Matroska source whose 2.5 s keyframe interval gives segments off the 2 s
-// grid, fed through a FIFO so FFmpeg cannot finish: the cues of every segment
-// it has produced must be served while it still runs, each in the segments
-// whose video covers it, on fMP4 and MPEG-TS, from a zero clock and from a
-// source whose video starts after its subtitles. Its B-frames and re-encoded
-// AAC make the fMP4 mux delay the video, which the timestamp map must
-// declare to within a frame. Each subtest takes seconds of real FFmpeg work.
-func TestCopyRemuxSubtitleRenditionRealFFmpeg(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	if _, err := exec.LookPath(ffprobePathFromFFmpeg(ffmpeg)); err != nil {
-		t.Skip("ffprobe is not installed")
-	}
-	// The fixture's cue timing assumes FFmpeg 7's copy-remux seek behavior. On
-	// FFmpeg 6 the same inputs land cues on a different seek origin (reproduced
-	// outside Silo), so the assertions below would report an environment
-	// difference, not a server regression.
-	if out, err := exec.Command(ffmpeg, "-version").Output(); err == nil {
-		var major int
-		if _, scanErr := fmt.Sscanf(string(out), "ffmpeg version %d", &major); scanErr == nil && major < 7 {
-			t.Skipf("needs FFmpeg 7 copy-remux seek behavior; found FFmpeg %d", major)
-		}
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
-	defer cancel()
-	base, shifted := copyRemuxRealSources(ctx, t, ffmpeg)
-
-	for _, container := range []struct {
-		name      string
-		mpegts    bool
-		offset90k int64
-	}{{"fmp4", false, 0}, {"mpegts", true, HLSMPEGTSTimestampOffset90k}} {
-		for _, src := range []struct {
-			name, path string
-			videoStart float64 // on the copy's clock, which starts with the subtitles
-		}{{"zero", base, 0}, {"video-after-subtitles", shifted, 4}} {
-			t.Run(container.name+"/"+src.name, func(t *testing.T) {
-				fifo, release, written := feedSourceThroughFIFO(t, src.path)
-				session, err := StartTranscode(ctx, TranscodeOpts{
-					SessionID: "copy-rendition", InputPath: fifo, OutputDir: t.TempDir(), FFmpegPath: ffmpeg, HWAccel: HWAccelNone,
-					SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "aac", CopyVideoMPEGTS: container.mpegts,
-					CopySeekAnchorResolved: true, SegmentDuration: 2, TotalDuration: 48 + src.videoStart,
-					SubtitleTrackIndex: 0, SubtitleCodec: "subrip", SubtitleRendition: true,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = session.Close() })
-
-				// FFmpeg is blocked on the FIFO with a quarter of the source unread.
-				head := waitForProducedHead(ctx, t, session, 11)
-				served := checkCopyRemuxCues(ctx, t, session, container.offset90k, src.videoStart, head, false)
-				if !session.IsRunning() {
-					t.Fatal("the remux finished before the cues were checked")
-				}
-				if !served["Middle"] || served["Late"] {
-					t.Fatalf("cues served while the remux runs = %v, want Middle and not yet Late", served)
-				}
-				subtitles, err := session.BuildPlaybackManifest("segment/", "silo_rendition=subtitles")
-				if err != nil || !strings.Contains(string(subtitles), "#EXT-X-PLAYLIST-TYPE:EVENT\n") ||
-					!strings.Contains(string(subtitles), fmt.Sprintf("segment/sub_%05d.vtt", head)) {
-					t.Fatalf("subtitle playlist (%v):\n%s", err, subtitles)
-				}
-
-				release()
-				if err := <-written; err != nil {
-					t.Fatal(err)
-				}
-				<-session.Done()
-				if err := session.WaitError(); err != nil {
-					t.Fatalf("ffmpeg: %v", err)
-				}
-				head, _ = session.liveProducedHead()
-				if served := checkCopyRemuxCues(ctx, t, session, container.offset90k, src.videoStart, head+1, true); !served["Late"] {
-					t.Fatalf("the finished remux lost its last cues: %v", served)
-				}
-			})
-		}
-		// A seek generation starts at the keyframe at 20 s, numbered as the
-		// segment the seek resolved to.
-		t.Run(container.name+"/seek", func(t *testing.T) {
-			opts := TranscodeOpts{
-				InputPath: base, OutputDir: t.TempDir(), FFmpegPath: ffmpeg, HWAccel: HWAccelNone,
-				SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "aac", CopyVideoMPEGTS: container.mpegts,
-				SeekSeconds: 20.3, StreamOriginSeconds: 20, CopySeekAnchorResolved: true, StartSegmentNumber: 8,
-				SegmentDuration: 2, TotalDuration: 48, SubtitleTrackIndex: 0, SubtitleCodec: "subrip", SubtitleRendition: true,
-				subtitleCueFile: subtitleCueFileName(1),
-			}
-			if output, err := exec.CommandContext(ctx, ffmpeg, buildFFmpegArgs(opts)...).CombinedOutput(); err != nil {
-				t.Fatalf("ffmpeg: %v\n%s", err, output)
-			}
-			session := &TranscodeSession{outputDir: opts.OutputDir, opts: opts}
-			session.startSubtitleSpanLocked(opts)
-			head, ok := session.liveProducedHead()
-			if !ok || head < 12 {
-				t.Fatalf("seek generation produced through segment %d", head)
-			}
-			if served := checkCopyRemuxCues(ctx, t, session, container.offset90k, opts.StreamOriginSeconds, head+1, true); !served["Middle"] || !served["Late"] || served["Early"] {
-				t.Fatalf("seek generation served %v, want Middle and Late", served)
-			}
-		})
-	}
-}
-
-// copyRemuxRealSources writes a 48 s H.264 Matroska source with B-frames and
-// a SubRip track, and a copy of it whose video starts 4 s after its other
-// tracks.
-func copyRemuxRealSources(ctx context.Context, t *testing.T, ffmpeg string) (base, shifted string) {
-	t.Helper()
-	run := func(args ...string) []byte {
-		t.Helper()
-		output, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("ffmpeg: %v\n%s", err, output)
-		}
-		return output
-	}
-	if !strings.Contains(string(run("-hide_banner", "-encoders")), "libx264") {
-		t.Skip("libx264 is unavailable")
-	}
-	work := t.TempDir()
-	var srt strings.Builder
-	for i, cue := range copyRemuxRealCues {
-		at := func(seconds float64) string {
-			ms := int(math.Round(seconds * 1000))
-			return fmt.Sprintf("00:00:%02d,%03d", ms/1000, ms%1000)
-		}
-		fmt.Fprintf(&srt, "%d\n%s --> %s\n%s\n\n", i+1, at(cue.from), at(cue.to), cue.text)
-	}
-	subs := filepath.Join(work, "subs.srt")
-	if err := os.WriteFile(subs, []byte(srt.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	base = filepath.Join(work, "base.mkv")
-	run("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
-		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", subs, "-t", "48",
-		"-map", "0", "-map", "1", "-map", "2",
-		"-c:v", "libx264", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-		"-c:a", "aac", "-c:s", "srt", base)
-	shifted = filepath.Join(work, "video-after-subtitles.mkv")
-	run("-v", "error", "-itsoffset", "7", "-i", base, "-itsoffset", "3", "-i", base,
-		"-map", "0:v", "-map", "1:a", "-map", "1:s", "-c", "copy", shifted)
-	return base, shifted
-}
-
-// feedSourceThroughFIFO serves the first three quarters of a file through a
-// FIFO and the rest once release is called. written reports the writer's end.
-func feedSourceThroughFIFO(t *testing.T, path string) (fifo string, release func(), written <-chan error) {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pipe := filepath.Join(t.TempDir(), "source.mkv")
-	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	released := make(chan struct{})
-	var once sync.Once
-	release = func() { once.Do(func() { close(released) }) }
-	t.Cleanup(release)
-	done := make(chan error, 1)
-	go func() {
-		f, err := os.OpenFile(pipe, os.O_WRONLY, 0)
-		if err != nil {
-			done <- err
-			return
-		}
-		_, err = f.Write(data[:len(data)*3/4])
-		<-released
-		if err == nil {
-			_, err = f.Write(data[len(data)*3/4:])
-		}
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		done <- err
-	}()
-	return pipe, release, done
-}
-
-// waitForProducedHead waits until the live generation has listed segment
-// least and returns its head.
-func waitForProducedHead(ctx context.Context, t *testing.T, session *TranscodeSession, least int) int {
-	t.Helper()
-	deadline := time.Now().Add(time.Minute)
-	for {
-		if head, ok := session.liveProducedHead(); ok && head >= least {
-			return head
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("FFmpeg produced too few segments")
-		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-timer.C:
-		}
-	}
-}
-
-// checkCopyRemuxCues serves every segment of the generation before last and
-// checks its cues against the source time its video covers, read from the
-// segment itself. videoStart is where the generation's video starts on the
-// cues' clock: the muxed video's lead over it is the shift the timestamp map
-// must declare, within a frame, so each cue shows with its frame. open says
-// segment last-1 is the media's last, which runs on. It returns the cues
-// served.
-func checkCopyRemuxCues(ctx context.Context, t *testing.T, session *TranscodeSession, offset90k int64, videoStart float64, last int, open bool) map[string]bool {
-	t.Helper()
-	const frame90k = 90_000 / 24
-	served := map[string]bool{}
-	first := session.Opts().StartSegmentNumber
-	muxShift := realSegmentStart(ctx, t, session, offset90k, first) - videoStart
-	wantMap90k := offset90k + int64(math.Round(muxShift*90_000))
-	next := realSegmentStart(ctx, t, session, offset90k, first) - muxShift
-	for segment := first; segment < last; segment++ {
-		start, end := next, math.Inf(1)
-		if segment+1 < last || !open {
-			next = realSegmentStart(ctx, t, session, offset90k, segment+1) - muxShift
-			end = next
-		}
-		document, err := session.SubtitleSegmentVTT(ctx, segment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(document)
-		var map90k int64
-		if _, err := fmt.Sscanf(text, "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\n", &map90k); err != nil ||
-			map90k < wantMap90k-frame90k || map90k > wantMap90k+frame90k {
-			t.Fatalf("segment %d maps cues to MPEGTS %d, want %d (the mux shift %.3f s) within a frame:\n%s", segment, map90k, wantMap90k, muxShift, text)
-		}
-		for _, cue := range copyRemuxRealCues {
-			want, got := cue.from < end && cue.to > start, strings.Contains(text, cue.text)
-			if got != want {
-				t.Errorf("segment %d covers [%.3f, %.3f): cue %q [%.1f, %.1f) present=%v, want %v\n%s",
-					segment, start, end, cue.text, cue.from, cue.to, got, want, text)
-			}
-			served[cue.text] = served[cue.text] || got
-		}
-	}
-	return served
-}
-
-// realSegmentStart is the source time a produced video segment starts at: its
-// first video frame, less the shift the timestamp map declares.
-func realSegmentStart(ctx context.Context, t *testing.T, session *TranscodeSession, offset90k int64, segment int) float64 {
-	t.Helper()
-	opts := session.Opts()
-	name := filepath.Join(opts.OutputDir, segmentFilename(segment, opts))
-	if videoUsesFMP4(opts) {
-		name = "concat:" + filepath.Join(opts.OutputDir, hlsInitSegmentName) + "|" + name
-	}
-	output, err := exec.CommandContext(ctx, ffprobePathFromFFmpeg(opts.FFmpegPath), "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "packet=pts_time", "-of", "json", "-i", name).CombinedOutput()
-	if err != nil {
-		t.Fatalf("ffprobe: %v\n%s", err, output)
-	}
-	var report struct {
-		Packets []struct {
-			PTS string `json:"pts_time"`
-		} `json:"packets"`
-	}
-	if err := json.Unmarshal(output, &report); err != nil {
-		t.Fatal(err)
-	}
-	first := math.Inf(1)
-	for _, packet := range report.Packets {
-		if pts, err := strconv.ParseFloat(packet.PTS, 64); err == nil {
-			first = math.Min(first, pts)
-		}
-	}
-	return first - float64(offset90k)/90_000
-}
-
-func TestCanceledSubtitleSegmentHasErrorStatus(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	session := &TranscodeSession{running: true, opts: TranscodeOpts{
-		SubtitleRendition: true, SubtitleTrackIndex: -1,
-		SubtitleRenditionTracks: []SubtitleRenditionTrack{{TrackNumber: 3}},
-		TotalDuration:           120, SegmentDuration: 4, TargetCodecVideo: "h264",
-	}}
-	recorder := httptest.NewRecorder()
-	session.ServeSubtitleSegment(recorder, httptest.NewRequest(http.MethodGet, "/segment/sub_3_00000.vtt", nil).WithContext(ctx), "sub_3_00000.vtt")
-	if got := recorder.Result().StatusCode; got != http.StatusNotFound {
-		t.Fatalf("canceled subtitle segment returned status %d with %d body bytes; want 404", got, recorder.Body.Len())
-	}
-}
-
-func TestRenditionColdProbesExceedConversionLimit(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = listener.Close() }()
-	dir := t.TempDir()
-	script := fmt.Sprintf("#!/usr/bin/env python3\nimport socket\ns=socket.create_connection(('127.0.0.1', %d))\ns.recv(1)\nprint('0.000000')\n", listener.Addr().(*net.TCPAddr).Port)
-	if err := os.WriteFile(filepath.Join(dir, "ffprobe"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cache := newRenditionStartCache(1)
-	var wg sync.WaitGroup
-	results := make(chan error, renditionConversions+1)
-	const requests = renditionConversions + 1
-	for i := 0; i < requests; i++ {
-		wg.Go(func() {
-			_, err := cache.get(t.Context(), filepath.Join(dir, "ffmpeg"), fmt.Sprintf("source-%d", i), &embeddedsub.Index{Size: 1, ModTime: time.Unix(1, 0)})
-			results <- err
-		})
-	}
-	var connections []net.Conn
-	defer func() {
-		for _, conn := range connections {
-			_ = conn.Close()
-		}
-		wg.Wait()
-	}()
-	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	for range renditionConversions {
-		conn, err := listener.Accept()
-		if err != nil {
-			t.Fatalf("only %d probes started: %v", len(connections), err)
-		}
-		connections = append(connections, conn)
-	}
-	select {
-	case err := <-results:
-		if !errors.Is(err, ErrSegmentNotFound) {
-			t.Fatalf("overloaded probe: %v", err)
-		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("excess probe was not rejected while the slots were occupied")
 	}
 }

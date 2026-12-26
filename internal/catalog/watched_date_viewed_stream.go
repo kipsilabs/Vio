@@ -17,7 +17,7 @@ const (
 // leafCompletionScopes are the scopes whose watched rule userStateCompletionClause
 // answers with videoLeafCompletionSQL, and the only ones that take the array
 // form of userStateCompletedClause.
-var leafCompletionScopes = []string{playableTypeMovie, browseTypeEpisode, detailTypeAudiobook, mediaScopeManga}
+var leafCompletionScopes = []string{playableTypeMovie, detailTypeEpisode, detailTypeAudiobook, mediaScopeManga}
 
 // WithDateViewedStream renders a date_viewed sort as the play stream of
 // dateViewedStreamSource instead of joins onto the catalog.

@@ -23,7 +23,22 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
-const publicTrackSessionTTL = 24 * time.Hour
+const (
+	publicTrackSessionTTL = 24 * time.Hour
+	absMediaCacheControl  = "private, no-store"
+)
+
+// setABSMediaNoStore marks an authorized ABS byte response non-cacheable by
+// shared and private caches, adding any request headers that decide access to
+// Vary without overwriting existing fields such as Accept-Encoding or Origin.
+func setABSMediaNoStore(h http.Header, cacheControl string, varyHeaders ...string) {
+	h.Set("Cache-Control", cacheControl)
+	h.Set("CDN-Cache-Control", "no-store")
+	h.Set("Surrogate-Control", "no-store")
+	for _, field := range varyHeaders {
+		httpstream.AddVary(h, field)
+	}
+}
 
 // trackInoFor derives a stable, ABS-compatible inode string from a content ID
 // and a 0-based file index. Real ABS uses the filesystem inode (a large
@@ -64,6 +79,7 @@ func trackInoFor(contentID string, fileIdx int) string {
 //     permission: the bare route is a stream, which an account that may not
 //     download still plays, as on the native and Jellyfin-compatible APIs.
 func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -188,8 +204,27 @@ func (h *Handler) serveSidecarFile(w http.ResponseWriter, r *http.Request, a ctx
 	} else if ct := mime.TypeByExtension(filepath.Ext(name)); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if isDownload || isActiveWebContentType(ct) {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{dispositionFilename: fspath.Display(filepath.Base(entry.Path))}))
+	}
 	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(httpstream.NewRollingDeadlineWriter(w), r, fspath.Display(filepath.Base(entry.Path)), entry.ModTime, f)
+}
+
+func isActiveWebContentType(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(mt) {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+		"application/javascript", "text/javascript", "text/css":
+		return true
+	default:
+		return false
+	}
 }
 
 // serveFileDownload serves the /download variant through Silo's native direct
@@ -197,12 +232,13 @@ func (h *Handler) serveSidecarFile(w http.ResponseWriter, r *http.Request, a ctx
 // rules (see Downloads) and answers 403 when they refuse. The direct download
 // sets Content-Disposition: attachment and an audio Content-Type.
 func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ctxAuth, fileID int, access catalog.AccessFilter) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl)
 	userID, err := strconv.Atoi(a.UserID)
 	if h.downloads == nil || err != nil {
 		http.Error(w, "download not allowed", http.StatusForbidden)
 		return
 	}
-	ctx := downloads.WithServeAuthorized(r.Context(), func(target downloads.FileTarget) {
+	ctx := downloads.WithServeAuthorized(downloads.WithoutTransferLimits(r.Context()), func(target downloads.FileTarget) {
 		// §4.2b: a download has a user but no stable playback session, so it
 		// is a Transfer.
 		attachABSTransfer(r.Context(), a.UserID, a.ProfileID, target.MediaFileID)
@@ -283,6 +319,7 @@ func downloadRefused(err error) bool {
 // Mounted OUTSIDE bearerAuth: the client sends no Authorization header on
 // this endpoint, and the session ID alone authorizes access.
 func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl)
 	sid := chi.URLParam(r, "sid")
 	idxStr := chi.URLParam(r, "idx")
 	if sid == "" || idxStr == "" {
@@ -318,6 +355,11 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	if h.beginNativePlaybackTransport(sid) {
 		defer h.endNativePlaybackTransport(sid)
 	}
+	if h.deps.NativeSessions != nil {
+		w = httpstream.NotifyDelivery(w, r, func() {
+			h.deps.NativeSessions.TouchPlayback(sid, playback.WholeStream)
+		})
+	}
 
 	access, err := h.accessFilterForAuth(r.Context(), ctxAuth{UserID: sess.UserID, ProfileID: sess.ProfileID})
 	if err != nil {
@@ -342,7 +384,6 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 	if ct := audioContentType(ext); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Authorization")
 	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 

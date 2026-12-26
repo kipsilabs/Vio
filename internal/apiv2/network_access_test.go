@@ -19,7 +19,6 @@ import (
 type fakeNetworkAccess struct {
 	providers   []plugins.NetworkAccessProvider
 	unavailable map[string]bool
-	listErr     error
 	connects    []string
 	disconnects []string
 	hosts       [][]string
@@ -38,9 +37,6 @@ func newFakeNetworkAccess() *fakeNetworkAccess {
 }
 
 func (f *fakeNetworkAccess) ListNetworkAccessProviders(context.Context) ([]plugins.NetworkAccessProvider, error) {
-	if f.listErr != nil {
-		return nil, f.listErr
-	}
 	return f.providers, nil
 }
 

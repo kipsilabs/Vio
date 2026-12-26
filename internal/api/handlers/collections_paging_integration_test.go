@@ -2,13 +2,11 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -63,17 +61,4 @@ func (f pagingIntegrationFixture) exec(t *testing.T, query string, args ...any) 
 	if _, err := f.pool.Exec(t.Context(), query, args...); err != nil {
 		t.Fatal(err)
 	}
-}
-
-type pagingIntegrationProvider struct {
-	userstore.UserStoreProvider
-	account int
-	store   userstore.UserStore
-}
-
-func (p pagingIntegrationProvider) ForUser(_ context.Context, id int) (userstore.UserStore, error) {
-	if id != p.account {
-		return nil, errors.New("wrong account")
-	}
-	return p.store, nil
 }

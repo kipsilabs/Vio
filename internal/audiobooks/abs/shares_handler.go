@@ -230,14 +230,11 @@ func (h *Handler) shareOwnerAccess(ctx context.Context, share MediaItemShare) (c
 	return access, true, nil
 }
 
-// handlePublicShare — GET /public/share/{slug}
-// The share as Audiobookshelf's ShareManager.findBySlug lists it, with the
-// listener's playback session: the share, the book's metadata and tracks, and
-// the position a session cookie remembers. An unknown or expired share is 404;
-// a new listener gets a session cookie good for a day.
-func (h *Handler) handlePublicShare(w http.ResponseWriter, r *http.Request) {
-	if h.deps.ShareStore == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+// handlePublicShareTrack — GET /public/share/{slug}/track/{index}.
+func (h *Handler) handlePublicShareTrack(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Cookie")
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok || !requireShareSession(w, req) {
 		return
 	}
 	slug := chi.URLParam(r, "slug")
@@ -508,10 +505,90 @@ func (h *Handler) handlePublicShareTrack(w http.ResponseWriter, r *http.Request)
 	_ = playback.ServeDirectPlay(w, r, mediaFile.FilePath)
 }
 
-// handlePublicShareProgress — PATCH /public/share/{slug}/progress
-// Records the listener's position on their session, clamped to the book's
-// length. A request without the share's session cookie is 404, as
-// Audiobookshelf answers.
+// handlePublicShareCover — GET /public/share/{slug}/cover.
+func (h *Handler) handlePublicShareCover(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok || !requireShareSession(w, req) {
+		return
+	}
+	book, found, err := h.shareBook(r.Context(), req)
+	if err != nil {
+		h.shareFailure(w, r, "share book", err)
+		return
+	}
+	if !found || book.item.PosterPath == "" {
+		writeABSText(w, http.StatusNotFound, "Cover image not found")
+		return
+	}
+	h.redirectToCover(w, r, book.item.PosterPath)
+}
+
+// handlePublicShareDownload — GET /public/share/{slug}/download: the book as
+// its file or a zip of its folder, when the share allows downloads and its
+// owner may download under Silo's rules.
+func (h *Handler) handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
+	setABSMediaNoStore(w.Header(), absMediaCacheControl, "Cookie")
+	req, ok := h.shareSessionRequest(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if !req.share.IsDownloadable {
+		writeABSText(w, http.StatusForbidden, "Download is not allowed for this item")
+		return
+	}
+	if err := h.checkDownload(ctx, req.share.UserID); err != nil {
+		if !downloadRefused(err) {
+			slog.WarnContext(ctx, "abs share download: permission check failed", "component", "audiobooks", "err", err)
+		}
+		writeABSText(w, http.StatusForbidden, "Download is not allowed for this item")
+		return
+	}
+	if !requireShareSession(w, req) {
+		return
+	}
+	book, found, err := h.shareBook(ctx, req)
+	if err != nil {
+		h.shareFailure(w, r, "share book", err)
+		return
+	}
+	if !found || len(book.files) == 0 {
+		writeABSText(w, http.StatusNotFound, "Library item not found")
+		return
+	}
+	owner := ctxAuth{UserID: req.share.UserID, ProfileID: req.share.ProfileID}
+	root := itemRootPath(book.files)
+	if len(book.files) == 1 && book.files[0].FilePath == root {
+		h.serveFileDownload(w, r, owner, book.files[0].ID, req.access)
+		return
+	}
+	listing, err := listBookFolder(root, book.files)
+	if errors.Is(err, errItemFolderTooLarge) {
+		writeABSStatus(w, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil || len(listing) == 0 {
+		writeABSText(w, http.StatusNotFound, "Library item not found")
+		return
+	}
+	attachABSTransfer(ctx, owner.UserID, owner.ProfileID, book.files[0].ID)
+	title := strings.TrimSpace(book.item.Title)
+	if title == "" {
+		title = fspath.Display(filepath.Base(root))
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{dispositionFilename: title + ".zip"}))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if err := writeItemZip(httpstream.NewRollingDeadlineWriter(w), root, listing); err != nil {
+		slog.WarnContext(ctx, "abs share download cut short", "component", "audiobooks", "share", req.share.ID, "err", err)
+	}
+}
+
+// handlePublicShareProgress — PATCH /public/share/{slug}/progress: records
+// the listener's position, 204.
 func (h *Handler) handlePublicShareProgress(w http.ResponseWriter, r *http.Request) {
 	if h.deps.ShareStore == nil {
 		http.Error(w, "Share not found", http.StatusNotFound)

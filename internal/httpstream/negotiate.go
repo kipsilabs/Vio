@@ -1,6 +1,7 @@
 package httpstream
 
 import (
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,6 +87,28 @@ func negotiate(values []string, order []int) (best *coding, identityRefused bool
 func AcceptsGzip(values []string) bool {
 	c, _ := NegotiateCoding(values, []string{codingGzip})
 	return c == codingGzip
+}
+
+// CodingAcceptable reports whether Accept-Encoding field lines admit a body
+// in codingName at all, not only as the preferred coding: "" or "identity"
+// unless the field weights it q=0, and zstd, br or gzip only when the field
+// weights it (or `*`) above zero. A coding NegotiateCoding cannot name is not
+// acceptable.
+func CodingAcceptable(acceptEncoding []string, codingName string) bool {
+	if isIdentity(codingName) {
+		_, identityOK := NegotiateCoding(acceptEncoding, nil)
+		return identityOK
+	}
+	i := codingIndex(codingName)
+	if i < 0 {
+		return false
+	}
+	weights, star, _ := acceptWeights(acceptEncoding)
+	q := weights[i]
+	if q < 0 {
+		q = star
+	}
+	return q > 0
 }
 
 // RelayAcceptEncoding returns the Accept-Encoding a relay sends upstream so
@@ -175,4 +198,24 @@ func qValue(params string) (float64, bool) {
 		q = v
 	}
 	return q, true
+}
+
+// AddVary adds token to h's Vary field unless a Vary line already lists it,
+// compared case-insensitively, or lists "*" (RFC 9110 12.5.5), so layers that
+// each vary on the same field name it once.
+//
+// The compressor adds Accept-Encoding to every response whose coding it
+// negotiates. It cannot do so on a 304, which carries no Content-Type to say
+// whether the route negotiates, so a route whose 200 is negotiated calls
+// AddVary(h, "Accept-Encoding") on its own 304: RFC 9110 15.4.5 has a 304
+// carry the Vary its 200 would.
+func AddVary(h http.Header, token string) {
+	for _, line := range h.Values("Vary") {
+		for v := range strings.SplitSeq(line, ",") {
+			if v = strings.TrimSpace(v); v == "*" || strings.EqualFold(v, token) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", token)
 }

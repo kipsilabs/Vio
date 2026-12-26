@@ -11,6 +11,8 @@ import (
 // fakePlaybackSessionStore is an in-memory ABSPlaybackSessionStore for the
 // public-track tests. Only Get is exercised; the other methods are no-ops.
 type fakePlaybackSessionStore struct {
+	ABSPlaybackSessionStore
+
 	sessions map[string]ABSPlaybackSession
 	reported map[string]string // client session id → open reported play id
 }
@@ -42,9 +44,6 @@ func (f *fakePlaybackSessionStore) ClosePlaybackSession(_ context.Context, id st
 	f.sessions[id] = s
 	return true, nil
 }
-func (f *fakePlaybackSessionStore) CloseOpenSessionsForPrincipal(context.Context, string, string) error {
-	return nil
-}
 
 func (f *fakePlaybackSessionStore) AggregateStats(_ context.Context, userID, profileID string) (Stats, error) {
 	return Stats{Days: []DayStat{}, Monthly: []MonthStat{}}, nil
@@ -70,30 +69,34 @@ func (f *fakePlaybackSessionStore) ListClosedSessionsForItem(context.Context, st
 	return nil, 0, nil
 }
 
-// UpdateReportedPlay and StartReportedPlay keep one open reported play per
-// client session; a play counts as announced from its second report.
-func (f *fakePlaybackSessionStore) UpdateReportedPlay(_ context.Context, p ReportedPlay) (ReportedPlayState, bool, error) {
-	id, ok := f.reported[p.ClientSessionID]
-	if !ok || f.sessions[id].ClosedAt != nil {
-		return ReportedPlayState{}, false, nil
-	}
-	s := f.sessions[id]
-	s.CurrentPositionSeconds = p.PositionSeconds
-	f.sessions[id] = s
-	return ReportedPlayState{ID: id, StartedAt: s.StartedAt, Announced: true}, true, nil
-}
-
-func (f *fakePlaybackSessionStore) StartReportedPlay(_ context.Context, p ReportedPlay, newID string, _ int) (ReportedPlayState, error) {
+// RecordLocalSession keeps one row per client session, as the Postgres store
+// does: the caller's row with the session's id, else the session's reported
+// play, else a new closed row under the id. Another principal's id is
+// refused.
+func (f *fakePlaybackSessionStore) RecordLocalSession(_ context.Context, ls LocalSession) (bool, error) {
 	if f.sessions == nil {
 		f.sessions = map[string]ABSPlaybackSession{}
 	}
-	if f.reported == nil {
-		f.reported = map[string]string{}
+	id := ls.ID
+	if s, ok := f.sessions[id]; ok && !sameABSPrincipal(ctxAuth{UserID: ls.UserID, ProfileID: ls.ProfileID}, s.UserID, s.ProfileID) {
+		return false, nil
+	} else if !ok && f.reported[id] != "" {
+		id = f.reported[id]
 	}
-	f.reported[p.ClientSessionID] = newID
-	f.sessions[newID] = ABSPlaybackSession{ID: newID, UserID: p.UserID, ProfileID: p.ProfileID, ContentID: p.ContentID,
-		MediaFileID: p.MediaFileID, CurrentPositionSeconds: p.PositionSeconds, StartedAt: time.Now(), ReportOnly: true}
-	return ReportedPlayState{ID: newID, StartedAt: f.sessions[newID].StartedAt}, nil
+	s, ok := f.sessions[id]
+	if !ok {
+		now := time.Now()
+		d := ls.Details
+		f.order = append(f.order, id)
+		s = ABSPlaybackSession{ID: id, UserID: ls.UserID, ProfileID: ls.ProfileID, ContentID: ls.ContentID,
+			StartedAt: ls.StartedAt, ClosedAt: &now, ReportOnly: true, LibraryID: d.LibraryID, DeviceInfo: d.DeviceInfo,
+			MediaPlayer: d.MediaPlayer, PlayMethod: d.PlayMethod, StartTimeSeconds: d.StartTimeSeconds, DurationSeconds: d.DurationSeconds}
+	}
+	s.TimeListeningSeconds = max(s.TimeListeningSeconds, int(ls.ListeningSeconds))
+	s.CurrentPositionSeconds = ls.PositionSeconds
+	s.LastSyncAt = ls.UpdatedAt
+	f.sessions[id] = s
+	return true, nil
 }
 
 // filesMediaStore returns a fixed slice of MediaFile entries for the

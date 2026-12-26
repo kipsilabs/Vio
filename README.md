@@ -8,8 +8,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kipsilabs/Vio/actions/workflows/ci.yml"><img alt="Continuous integration" src="https://github.com/kipsilabs/Vio/actions/workflows/ci.yml/badge.svg?branch=main&amp;style=flat-square&amp;label=CI"></a>
-  <a href="https://github.com/kipsilabs/Vio/pkgs/container/vio"><img alt="Container image on GHCR" src="https://img.shields.io/badge/container-GHCR-2496ED?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
+  <a href="https://github.com/Silo-Server/silo-server/releases"><img alt="Latest GitHub release" src="https://img.shields.io/github/v/release/Silo-Server/silo-server?include_prereleases&amp;sort=semver&amp;display_name=tag&amp;style=flat-square&amp;label=release"></a>
+  <a href="https://github.com/orgs/Silo-Server/packages/container/package/silo-server"><img alt="Container image on GHCR" src="https://img.shields.io/badge/container-GHCR-2496ED?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
+  <a href="https://github.com/Silo-Server/silo-server/actions/workflows/docker.yml"><img alt="Continuous integration" src="https://img.shields.io/github/actions/workflow/status/Silo-Server/silo-server/docker.yml?branch=main&amp;style=flat-square&amp;label=CI"></a>
   <img alt="Go 1.27" src="https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&amp;logo=go&amp;logoColor=white">
   <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&amp;logo=react&amp;logoColor=white">
   <a href="LICENSE"><img alt="AGPL-3.0-or-later license" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-555555?style=flat-square"></a>
@@ -50,15 +51,44 @@ compatibility remain beta.
 - **Connect.** The web app, the Jellyfin/Emby-compatible API, and the
   Audiobookshelf-compatible listener.
 
-## Requirements
-
-- Docker with Compose 2.24 or newer.
-- A tokenized Stremio addon manifest URL ending in `/manifest.json` for
-  streaming. Public manifests must use HTTPS.
-- A media folder for local libraries. If you only stream, point `MEDIA_ROOT` at
-  an empty directory; the Compose file still requires the variable.
-- Optional: an Intel/AMD GPU (`/dev/dri`) or an NVIDIA GPU with the NVIDIA
-  Container Toolkit for hardware transcoding.
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Play</strong><br><br>
+      Direct play when possible, remux when needed, transcode otherwise, with
+      VA-API, Quick Sync, and NVENC hardware acceleration.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Organize</strong><br><br>
+      One catalog for films, series, audiobooks, ebooks, podcasts, and manga,
+      matched through metadata plugins such as TMDB and TVDB.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Connect</strong><br><br>
+      Use the included web app, or the Jellyfin/Emby-compatible API with clients
+      such as <a href="https://vidhub.okaapps.com/what-does-vidhub-do/">VidHub</a>,
+      <a href="https://github.com/jarnedemeulemeester/findroid">Findroid</a>, and
+      <a href="https://firecore.com/infuse">Infuse</a>. Client coverage varies.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Share</strong><br><br>
+      Household profiles with their own watch state, library access, and
+      parental controls.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Manage</strong><br><br>
+      Libraries, users, providers, storage, search, and playback are configured
+      in the admin interface, not in config files.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Scale</strong><br><br>
+      Start with one integrated server; add transcode and proxy nodes that
+      need only its URL and a key when you need to.
+    </td>
+  </tr>
+</table>
 
 ## Quick start
 
@@ -98,8 +128,10 @@ Open <http://localhost:8090>. The primary node applies database migrations on
 start. The Compose file runs PostgreSQL and Redis as separate services; Vio
 images are base-only and do not bundle them.
 
-Optional full-text search: set `MEILI_MASTER_KEY` in `.env`, then start the
-search profile:
+Hardware transcoding (VA-API or NVIDIA) and the PostgreSQL and Redis ports for
+another Silo server are commented out in `docker-compose.yml`; uncomment the
+lines you need. Proxy and transcode nodes reach the server on its web port and
+need neither PostgreSQL nor Redis.
 
 ```sh
 docker compose --profile search up -d

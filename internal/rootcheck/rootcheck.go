@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -46,14 +45,6 @@ const DefaultProbeTimeout = 5 * time.Second
 // DefaultProbeTimeout.
 const DefaultListTimeout = 30 * time.Second
 
-// IsVirtualRoot reports whether a configured library root is a virtual
-// catalog root (virtual://…) rather than a filesystem path. Virtual roots are
-// served by the virtual library pipeline: there is no mount to stat, walk, or
-// protect, and probing one as a local path reports a false outage.
-func IsVirtualRoot(path string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(path)), "virtual://")
-}
-
 // DefaultProbeConcurrency bounds the number of distinct roots started by one
 // batch. Repeated probes for the same path are also coalesced process-wide.
 const DefaultProbeConcurrency = 8
@@ -68,12 +59,6 @@ type Result struct {
 	Empty        bool
 	ErrorCode    string // empty when Reachable
 	ErrorMessage string // empty when Reachable
-}
-
-// Probe checks that path exists, is a directory, and can be listed. path is
-// fspath-encoded.
-func Probe(path string) Result {
-	return probeDirectory(path, func() {}).result
 }
 
 // directorySample is a probed directory's result with the stat it came from.
@@ -262,10 +247,12 @@ func (c *probeCoordinator[T]) probe(
 		c.inFlight[path] = call
 		go func() {
 			call.result = probe(path, sync.OnceFunc(func() { close(call.statAnswered) }))
-			close(call.done)
+			// Forget the call before anyone sees it finish, so a caller that
+			// probes again starts a new one.
 			c.mu.Lock()
 			delete(c.inFlight, path)
 			c.mu.Unlock()
+			close(call.done)
 		}()
 	}
 	c.mu.Unlock()

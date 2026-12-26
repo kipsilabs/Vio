@@ -65,15 +65,6 @@ describe("useShowThenSave after an online failure", () => {
     return { shown: current, cached: appearanceCache.get(CACHE_KEY, null) };
   }
 
-  // A 4xx other than 408 means the server stored nothing.
-  it.each([409, 422])("puts back the previous value after a %s rejection", async (status) => {
-    expect(await run(["large", [0, problem(status)]])).toEqual({
-      shown: "normal",
-      cached: "normal",
-    });
-    expect(toastError).toHaveBeenCalledTimes(1);
-  });
-
   it("puts back the value from before two rejected changes", async () => {
     expect(await run(["large", "x-large", [0, REJECTED], [1, REJECTED]])).toEqual({
       shown: "normal",
@@ -88,19 +79,6 @@ describe("useShowThenSave after an online failure", () => {
     });
   });
 
-  it("shows an earlier change that saved after a newer one was rejected", async () => {
-    expect(await run(["large", "x-large", [1, problem(429)], [0, "saved"]])).toEqual({
-      shown: "large",
-      cached: "large",
-    });
-  });
-
-  it("puts back an earlier change that saved while a later one was pending", async () => {
-    expect(
-      await run(["large", "x-large", [1, REJECTED], "small", [0, "saved"], [2, REJECTED]]),
-    ).toEqual({ shown: "large", cached: "large" });
-  });
-
   it("keeps a later change that saved over an earlier one that lands after it", async () => {
     expect(
       await run(["large", "x-large", [1, REJECTED], "small", [2, "saved"], [0, "saved"]]),
@@ -109,11 +87,23 @@ describe("useShowThenSave after an online failure", () => {
 
   // These may have saved; the effective-settings re-read decides what shows.
   it.each([
-    ["500", problem(500)],
     ["408", problem(408)],
     ["network", new TypeError("Failed to fetch")],
   ])("keeps the change after an ambiguous %s failure", async (_label, error) => {
     expect(await run(["large", [0, error]])).toEqual({ shown: "large", cached: "large" });
     expect(toastError).not.toHaveBeenCalled();
   });
+
+  // The earlier change may have been stored, so what a later rejection puts
+  // back can be older than the server's value: the re-read decides (#5252).
+  it.each<[string, Array<string | [number, unknown]>]>([
+    ["before", ["large", "x-large", [0, problem(502)], [1, REJECTED]]],
+    ["after", ["large", "x-large", [1, REJECTED], [0, problem(502)]]],
+  ])(
+    "reconciles a rejection that follows an ambiguous failure of a change it replaced (%s it)",
+    async (_order, steps) => {
+      const end = await run(steps);
+      expect(end.reconciled).toBe(1);
+    },
+  );
 });

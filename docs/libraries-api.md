@@ -3,6 +3,12 @@
 The native library administration operations are acting-admin operations. Their
 complete request and response schemas are generated in `contracts/api/v2/openapi.json`.
 
+`POST /api/v2/libraries` accepts an optional `providers` object with the
+same `levels` array as `PUT /api/v2/libraries/{id}/providers`. The server
+saves the folder and its providers together before it starts monitoring or
+queues the first scan. If a provider entry fails to save, creation fails and
+the path stays available. Omitting `providers` uses the library type's defaults.
+
 `GET /api/v2/libraries/roots`, `GET /api/v2/libraries/skipped-roots`,
 `GET /api/v2/libraries/stale-ids`, and `GET /api/v2/libraries/unmatched-items` return
 `{items, page, total}` collections, where `total`
@@ -39,6 +45,25 @@ Library poster uploads allow a file of up to 10 MiB plus 1 MiB of multipart fram
 The file limit is checked separately from the total request size. Accepted library
 deletion and metadata-refresh jobs return their canonical job URI in `Location`.
 
+The poster part must declare `image/jpeg`, `image/png` or `image/webp`; any other type
+answers `400`. After that the server goes by the file's bytes, not the declared type. A
+still JPEG, PNG or WebP that fits within 1920×1080 after its EXIF rotation is stored byte
+for byte. A larger or animated JPEG, PNG or WebP, or a GIF, is stored as a WebP within
+1920×1080, turned upright, converted to sRGB and without metadata. A file in any other
+format, such as TIFF, HEIF, AVIF or SVG, or one whose pixel data does not decode,
+answers `400`. The stored bytes go under a key named for their
+SHA-256, `library-posters/{library_id}/poster/original.{sha256}{ext}`, where `ext`
+is `.jpg`, `.png` or `.webp` to match their format, so each new image gets a new
+`poster_url` and the same upload keeps one key. A replaced or cleared poster with such
+a key stays in storage for 76 hours, so a link already handed out keeps working until it
+expires, which falls within that time at the default link grace; deleting a whole library
+is outside that promise. A poster
+uploaded before this scheme, `library-posters/{library_id}{ext}`, is deleted as soon as an
+upload or clear replaces it, and links already handed out for it stop working. An upload
+answers `503` with `Retry-After: 30` while the artwork collector or another upload holds
+the key, when the collector's queue cannot be read, and on a server with no such queue.
+Change library posters only after every node of a cluster runs a version with this scheme.
+
 ## Unmatched items
 
 `GET /api/v2/libraries/unmatched-items` (`listUnmatchedItems`) lists the items still
@@ -69,6 +94,14 @@ provider identity directly.
 left as it is, and an unknown one answers `404`. The item returns to the listing and its
 files are queued for matching again.
 
+`PATCH /api/v2/libraries/unmatched-items/ignore` (`patchUnmatchedItemsIgnore`)
+atomically applies `ignore` and/or `unignore` lists (up to 100 combined unique IDs) in
+one transaction and answers `200` with `{ "ignored", "unignored", "unchanged" }`. Missing
+items in either list fail atomically with `404`; matched items or books in `ignore` fail
+atomically with `409 conflict` before any write. Matcher queues are updated only for
+items whose state actually changed. `getLibraryCapabilities` reports
+`batch_ignore_unmatched` when supported.
+
 The mark lives on the item, and an unmatched item's `local-` ID comes from its file
 path, so a renamed or moved file comes back as a new unmatched item.
 
@@ -86,6 +119,20 @@ library (see [admin-catalog-api.md](admin-catalog-api.md#episode-order)); the
 rules are in [architecture/episode-ordering.md](architecture/episode-ordering.md).
 `getLibraryCapabilities` reports `episode_ordering` when the server supports
 the setting and the series operations.
+
+## Dialogue processing
+
+The library resource carries `dialogue_processing_enabled`, the library's Watch
+Companion opt-in: when it is on, the library's subtitle dialogue may be sent to the
+server's AI provider to write recaps and answer viewers' questions. It appears on every
+library read; a server that predates it omits it, which a client reads as `false`. It is optional
+on `createLibrary` (omitted means `false`), and is an optional, non-nullable member
+of the `updateLibrary` body (omitted leaves it unchanged). Existing libraries have it
+off. Turning it off needs no AI provider. It takes effect only while the server's
+`SILO_DIALOGUE_ENABLED` variable is on and an AI provider is set.
+
+A restore keeps the setting off on a library where it is off here, and a restore
+with no live server turns it off on every restored library.
 
 ## Real-time monitoring
 
@@ -121,9 +168,16 @@ is ignored. `state` is the first that applies:
 
 `GET /api/v2/libraries/capabilities` (`getLibraryCapabilities`, administrators
 only) is the feature-detection document for these library features; it answers
-`realtime_monitoring: true`, `trickplay: true`, and `ignore_unmatched: true` (the
-unmatched-item ignore operations above) alongside the common capability members. `trickplay_supported` reports whether public asset storage is configured,
-so administrators can enable seek previews when creating the first library.
+`realtime_monitoring: true`, `trickplay: true`, `trickplay_sidecars: true`, and
+`ignore_unmatched: true` (the unmatched-item ignore operations above) alongside
+the common capability members. `trickplay_sidecars` covers the library's
+`trickplay_generate` setting: on (the default when omitted on create), Silo
+imports a Jellyfin `.trickplay` folder or Emby/Roku `.bif` file beside a video
+and makes previews with FFmpeg for files without one; off, it only imports
+sidecars and keeps the FFmpeg previews it already made (see
+[trickplay](architecture/trickplay.md#sidecars)). `trickplay_supported` reports
+whether public asset storage is configured, so administrators can enable seek
+previews when creating the first library.
 
 Scans the monitor queues carry the trigger `realtime_monitor`.
 

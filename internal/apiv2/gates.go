@@ -28,6 +28,15 @@ import (
 // the claims of a valid login session (AttachSession) and never refuses.
 const metaAttachSession = "silo.attach_session"
 
+// metaOptionalViewerScope marks a public operation that also attaches the
+// session and then resolves its viewer scope when it can
+// (ViewerAccessMiddleware.ResolveIfPresent): a session's profile proof is
+// read, and a missing or unproven one never refuses the request.
+const metaOptionalViewerScope = "silo.optional_viewer_scope"
+
+// gateViewerAccess names the viewer access gate when the wiring lacks it.
+const gateViewerAccess = "viewer access"
+
 // Legacy v1 error codes the gates translate that have no v2 problem type of
 // their own (the others reuse the matching ProblemType's ID).
 const (
@@ -49,15 +58,24 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 		profileOptional, _ := op.Metadata[metaProfileOptional].(bool)
 		household, _ := op.Metadata[metaHouseholdGate].(bool)
 		bucket, _ := op.Metadata[metaRateLimitBucket].(string)
-		chain, missing := gateChain(deps, class, permission, demoRestricted, profileOptional, household, bucket)
+		origins, _ := op.Metadata[metaOriginDecisions].(OriginDecisions)
+		mediaDelivery := streamReferenceOperations[op.OperationID]
+		chain, missing := buildGateChain(deps, class, permission, origins, libraryScoped, demoRestricted, profileOptional, household, bucket, mediaDelivery)
 		if op.OperationID == notificationApplePushDisplayOperation {
-			chain, missing = notificationDisplayGateChain(deps)
+			chain, missing = notificationDisplayGateChain(deps, origins)
 		}
 		if link, _ := op.Metadata[metaDirectDownloadLink].(bool); link && missing == "" {
 			chain = directDownloadGateChain(deps, chain)
 		}
 		if attach, _ := op.Metadata[metaAttachSession].(bool); attach && class == ClassPublic && deps.Auth != nil {
 			chain = append(chain, deps.Auth.AttachSession)
+			if scoped, _ := op.Metadata[metaOptionalViewerScope].(bool); scoped {
+				if deps.ViewerAccess == nil {
+					missing = gateViewerAccess
+				} else {
+					chain = append(chain, deps.ViewerAccess.ResolveIfPresent)
+				}
+			}
 		}
 		r, w := humachi.Unwrap(ctx)
 		if missing != "" {
@@ -71,8 +89,10 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 	}
 }
 
-// gateChain is the ordered gate list for a class. The order is the v1
-// router's authenticated group (internal/api/router.go): auth, then the demo
+// buildGateChain is the ordered gate list for a class. The order is the v1
+// router's authenticated group (internal/api/router.go): auth, then the
+// origin gate (what a session another app's key opened may do, from the
+// operation's OriginDecisions; it has no v1 counterpart), then the demo
 // guard, then the rate limiter, then viewer access, then the class gate. Demo
 // mode denies before the limiter so a refused request never spends
 // rate-limit budget, exactly as on v1. Viewer access runs for every class v1
@@ -84,7 +104,7 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 // request without X-Profile-Id on a household with a limited profile is
 // refused before any permission gate or handler sees it. The second result
 // names the first gate the wiring lacks.
-func gateChain(deps Dependencies, class Class, permission string, demoRestricted, profileOptional, household bool, bucket string) ([]func(http.Handler) http.Handler, string) {
+func buildGateChain(deps Dependencies, class Class, permission string, origins OriginDecisions, libraryScoped, demoRestricted, profileOptional, household bool, bucket string, mediaDelivery bool) ([]func(http.Handler) http.Handler, string) {
 	if class == ClassPublic {
 		// A public operation with a named budget runs the per-endpoint
 		// limiter and nothing else; a missing limiter leaves it unlimited,
@@ -97,7 +117,7 @@ func gateChain(deps Dependencies, class Class, permission string, demoRestricted
 	if deps.Auth == nil {
 		return nil, "auth"
 	}
-	chain := []func(http.Handler) http.Handler{deps.Auth.RequireAuth}
+	chain := []func(http.Handler) http.Handler{deps.Auth.RequireAuth, originGate(origins)}
 	if demoRestricted {
 		chain = append(chain, demoGate(deps.DemoSettings))
 	}
@@ -110,7 +130,7 @@ func gateChain(deps Dependencies, class Class, permission string, demoRestricted
 		return chain, ""
 	}
 	if deps.ViewerAccess == nil {
-		return nil, "viewer access"
+		return nil, gateViewerAccess
 	}
 	if household && deps.HouseholdProfile == nil {
 		return nil, "household profile gate"
@@ -250,7 +270,7 @@ func (d *denialWriter) Write(p []byte) (int, error) {
 // with the same meaning. It switches on the body's machine-readable `error`
 // code, and on the reason the gate recorded where one code covers denials v2
 // must tell apart (internal/api/middleware, Reason* constants, pinned by
-// TestDenialCodesAreStable there). A human message is never parsed.
+// TestGateDenialCodesThroughMiddleware). A human message is never parsed.
 // Retry-After is carried over on 429 and 503; the legacy X-RateLimit-* fields
 // are not part of v2 and are dropped.
 func (d *denialWriter) problem() *Problem {
@@ -271,8 +291,7 @@ func (d *denialWriter) problem() *Problem {
 	case apimw.CodePasswordChangeRequired:
 		// Clients route to the password change on this type rather than
 		// treating the refusal as a missing permission.
-		p = NewProblem(TypePasswordChangeRequired,
-			"The account holds a temporary password; change it, then refresh the session.")
+		p = passwordChangeRequiredProblem()
 	case legacyForbiddenCode, legacyDemoRestrictedCode:
 		p = NewProblem(TypePermissionDenied, safeDetail(legacy.Message, "The caller is not permitted to perform this operation."))
 	case TypeNotFound.ID:
@@ -610,4 +629,11 @@ func structuredMediaTypeOK(ct string) bool {
 		}
 	}
 	return true
+}
+
+// passwordChangeRequiredProblem is the 403 for a session that must change its
+// temporary password before anything else.
+func passwordChangeRequiredProblem() *Problem {
+	return NewProblem(TypePasswordChangeRequired,
+		"The account holds a temporary password; change it, then refresh the session.")
 }

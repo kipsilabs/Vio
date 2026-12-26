@@ -87,8 +87,8 @@ func CompressExcept(skip func(*http.Request) bool, types ...string) func(http.Ha
 // removed from the header, so a recoverer outside the compressor can still
 // answer an empty 500, and net/http can abort the connection on
 // http.ErrAbortHandler. A recoverer inside the compressor cannot replace a
-// response the compressor has already decided on: as without the compressor,
-// its 500 is ignored and what the handler wrote is sent.
+// response the compressor has already decided on, so it must break the
+// connection instead of returning, as the native listener's does.
 func CompressWithExclusions(skipRequest func(*http.Request) bool, skipResponse func(*http.Request, http.Header) bool, types ...string) func(http.Handler) http.Handler {
 	if len(types) == 0 {
 		types = defaultCompressibleTypes

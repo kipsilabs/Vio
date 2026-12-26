@@ -67,27 +67,33 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lib := h.resolveDefaultLibrary(r.Context(), access)
-	baseURL := h.absBaseURL(r)
-	result := siloItemToLibraryItemDetail(item, files, lib, baseURL)
-	if !includeHas(r.URL.Query().Get("include"), "progress") {
+	lib := h.libraryForFiles(r.Context(), access, files)
+	result := siloItemToLibraryItemDetail(item, files, lib, h.absBaseURL(r))
+	// Real ABS LibraryItemController.findOne sends LibraryItem.toOldJSON
+	// unless expanded=1, and reads include only for the expanded form.
+	q := r.URL.Query()
+	if q.Get("expanded") != "1" {
+		writeJSONTagged(w, r, oldLibraryItemJSON(result))
+		return
+	}
+	include := q.Get("include")
+	withShare := includeHas(include, "share") && h.isActingAdmin(r.Context(), a)
+	if !includeHas(include, "progress") && !includeHas(include, "rssfeed") && !withShare {
 		writeJSONTagged(w, r, result)
 		return
 	}
-	// Real ABS LibraryItemController.findOne sets userMediaProgress to the
-	// caller's row for the item, or null when there is none. A failed read
-	// also yields null so the book page still opens.
-	var progress map[string]any
-	if h.deps.ProgressStore != nil {
-		p, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID)
-		if err != nil {
-			slog.WarnContext(r.Context(), "abs item detail: media progress unavailable", "component", "audiobooks",
-				"user_id", a.UserID, "profile_id", a.ProfileID, "item_id", contentID, "err", err)
-		} else if p != nil {
-			progress = progressRowToABS(*p)
-		}
+	out := libraryItemToWireMap(result)
+	if includeHas(include, "progress") {
+		out["userMediaProgress"] = h.itemProgress(r, a, contentID)
 	}
-	writeJSONTagged(w, r, libraryItemWithProgress{LibraryItem: result, UserMediaProgress: progress})
+	if includeHas(include, "rssfeed") {
+		out["rssFeed"] = h.entityFeedMinified(r.Context(), FeedEntityLibraryItem, contentID)
+	}
+	// An administrator's include=share adds the book's share, or null.
+	if withShare {
+		out["mediaItemShare"] = h.itemShareJSON(r.Context(), contentID)
+	}
+	writeJSONTagged(w, r, out)
 }
 
 // libraryItemWithProgress is the item detail with include=progress.
@@ -180,7 +186,7 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if h.deps.ProgressStore == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"libraryItems": []any{}})
+		writeJSONTagged(w, r, map[string]any{"libraryItems": []any{}})
 		return
 	}
 
@@ -213,7 +219,7 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 		}
 		byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			absError(w, r, http.StatusInternalServerError, "request failed", err)
 			return
 		}
 		for _, p := range page {
@@ -230,7 +236,7 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"libraryItems": items})
+	writeJSONTagged(w, r, map[string]any{"libraryItems": items})
 }
 
 // minifiedItemToWireMap reuses the json tags on MinifiedLibraryItem so a

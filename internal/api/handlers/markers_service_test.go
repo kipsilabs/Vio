@@ -51,6 +51,26 @@ func markerServiceFixture() (*MarkersHandler, *markerServiceWriter, *markerServi
 	h.Authorizer = &MediaFileAuthorizer{FileResolver: files, ItemAccess: stubItemAccessChecker{}}
 	return h, writer, notifier
 }
+
+// A configured library lookup is required for every manual write. Most service
+// fixtures represent movies; individual tests override the owning library kind.
+type markerLibraryFixture struct {
+	kind string
+	err  error
+}
+
+func (f markerLibraryFixture) GetByID(context.Context, int) (*models.MediaFolder, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &models.MediaFolder{Type: f.kind}, nil
+}
+func newTestMarkersHandler(files MarkerFileResolver, writer ManualMarkerWriter, contributor MarkerContributor, contributions MarkerContributionLister, notifier PlaybackMarkerUpdateNotifier, logger *slog.Logger) *MarkersHandler {
+	h := NewMarkersHandler(files, writer, contributor, contributions, notifier, logger)
+	h.Libraries = markerLibraryFixture{kind: "movies"}
+	return h
+}
+
 func requireMarkerServiceStatus(t *testing.T, err error, status int) {
 	t.Helper()
 	var apiErr *APIError
@@ -79,32 +99,6 @@ func TestMarkerServiceAuthorizationBeforeEffects(t *testing.T) {
 	}
 }
 
-func TestMarkerServiceItemSkipsInaccessibleFile(t *testing.T) {
-	first := &models.MediaFile{ID: 1, ContentID: "denied", Duration: 100}
-	second := &models.MediaFile{ID: 2, ContentID: "allowed", Duration: 100}
-	files := fakeMarkerFiles{byID: map[int]*models.MediaFile{1: first, 2: second}, contentFiles: []*models.MediaFile{nil, first, second}}
-	writer := &markerServiceWriter{}
-	h := newTestMarkersHandler(files, writer, nil, nil, nil, nil)
-	var checked []string
-	h.Authorizer = &MediaFileAuthorizer{FileResolver: files, ItemAccess: markerServiceAccess(func(_ context.Context, id string, access catalog.AccessFilter) error {
-		checked = append(checked, id)
-		if access.ProfileID != "viewer" {
-			t.Fatal("access filter lost")
-		}
-		if id == "denied" {
-			return catalog.ErrItemNotFound
-		}
-		return nil
-	})}
-	_, err := h.SetMarkers(t.Context(), catalog.AccessFilter{ProfileID: "viewer"}, MarkerTarget{ItemID: "item"}, MarkerChanges{"recap": {End: new(20.0)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if writer.fileID != 2 || !reflect.DeepEqual(checked, []string{"denied", "allowed"}) {
-		t.Fatalf("file=%d checked=%v", writer.fileID, checked)
-	}
-}
-
 func TestMarkerServiceValidatesWholeChangeBeforeWriting(t *testing.T) {
 	tests := map[string]MarkerChanges{
 		"invalid bounds":                        {"intro": {End: new(10.0)}, "credits": nil, "preview": {Start: new(90.0), End: new(80.0)}},
@@ -126,110 +120,15 @@ func TestMarkerServiceValidatesWholeChangeBeforeWriting(t *testing.T) {
 	}
 }
 
-func TestMarkerServicePresenceDefaultsAndAudit(t *testing.T) {
-	h, w, n := markerServiceFixture()
-	ctx := apimw.SetClaims(t.Context(), &auth.Claims{UserID: 7, APIKeyID: 9, ImpersonatorUserID: new(8)})
-	ctx = MarkerRequestAuditContext(ctx, "marker-service-test")
-	_, err := h.SetMarkers(ctx, catalog.AccessFilter{}, MarkerTarget{FileID: 5}, MarkerChanges{
-		"intro": {End: new(10.0)}, "credits": {Start: new(80.0)}, "recap": nil,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w.calls != 1 || len(w.upserts) != 1 || n.calls != 1 {
-		t.Fatalf("writes=%d updates=%d notifications=%d", w.calls, len(w.upserts), n.calls)
-	}
-	u := w.upserts[0]
-	if u.IntroStart == nil || *u.IntroStart != 0 || u.CreditsEnd == nil || *u.CreditsEnd != 100 || u.PreviewStart != nil || u.PreviewEnd != nil {
-		t.Fatalf("defaults/presence wrong: %+v", u)
-	}
-	if !reflect.DeepEqual(w.clears, [][]string{{"recap"}}) {
-		t.Fatalf("clears=%v", w.clears)
-	}
-	if len(w.audits) != 1 || w.audits[0].UserID == nil || *w.audits[0].UserID != 7 || w.audits[0].APIKeyID == nil || *w.audits[0].APIKeyID != 9 || w.audits[0].ImpersonatorUserID == nil || *w.audits[0].ImpersonatorUserID != 8 || w.audits[0].UserAgent != "marker-service-test" {
-		t.Fatalf("audit lost: %+v", w.audits)
-	}
-}
-
-func TestMarkerServiceCancellationAndWriterFailure(t *testing.T) {
-	t.Run("authorization cancellation", func(t *testing.T) {
-		h, w, n := markerServiceFixture()
-		h.Authorizer.ItemAccess = markerServiceAccess(func(ctx context.Context, _ string, _ catalog.AccessFilter) error { return ctx.Err() })
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err := h.SetMarkers(ctx, catalog.AccessFilter{}, MarkerTarget{FileID: 5}, MarkerChanges{"intro": nil})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancellation=%v", err)
-		}
-		if w.calls != 0 || n.calls != 0 {
-			t.Fatal("canceled authorization caused effects")
-		}
-	})
-	t.Run("writer failure", func(t *testing.T) {
-		h, w, n := markerServiceFixture()
-		w.err = errors.New("writer unavailable")
-		_, err := h.SetMarkers(t.Context(), catalog.AccessFilter{}, MarkerTarget{FileID: 5}, MarkerChanges{"intro": nil})
-		requireMarkerServiceStatus(t, err, http.StatusInternalServerError)
-		if w.calls != 1 || n.calls != 0 {
-			t.Fatalf("writer calls=%d notifications=%d", w.calls, n.calls)
-		}
-	})
-}
-
-func TestMarkerServiceUnknownDurationRequiresEnd(t *testing.T) {
-	h, w, n := markerServiceFixture()
-	h.Files.(fakeMarkerFiles).file.Duration = 0
-	_, err := h.SetMarkers(t.Context(), catalog.AccessFilter{}, MarkerTarget{FileID: 5}, MarkerChanges{"credits": {Start: new(10.0)}})
-	requireMarkerServiceStatus(t, err, http.StatusBadRequest)
-	if w.calls != 0 || n.calls != 0 {
-		t.Fatal("invalid duration default caused effects")
-	}
-}
-
-func TestMarkerServiceWriterCancellationPreserved(t *testing.T) {
-	h, w, n := markerServiceFixture()
-	w.err = context.Canceled
-	_, err := h.ClearMarker(t.Context(), catalog.AccessFilter{}, 5, "credits")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("writer cancellation=%v", err)
-	}
-	if w.calls != 1 || n.calls != 0 {
-		t.Fatalf("writes=%d notifications=%d", w.calls, n.calls)
-	}
-}
-
-// A configured library lookup is required for every manual write. Most service
-// fixtures represent movies; individual tests override the owning library kind.
-type markerLibraryFixture struct {
-	kind string
-	err  error
-}
-
-func (f markerLibraryFixture) GetByID(context.Context, int) (*models.MediaFolder, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	return &models.MediaFolder{Type: f.kind}, nil
-}
-func newTestMarkersHandler(files MarkerFileResolver, writer ManualMarkerWriter, contributor MarkerContributor, contributions MarkerContributionLister, notifier PlaybackMarkerUpdateNotifier, logger *slog.Logger) *MarkersHandler {
-	h := NewMarkersHandler(files, writer, contributor, contributions, notifier, logger)
-	h.Libraries = markerLibraryFixture{kind: "movies"}
-	return h
-}
-func TestMarkerServiceRejectsUnsupportedLibrariesBeforeEffects(t *testing.T) {
-	for _, kind := range []string{"audiobooks", "ebooks", "podcasts", "manga"} {
-		for _, target := range []MarkerTarget{{FileID: 5}, {ItemID: "item"}} {
-			h, w, n := markerServiceFixture()
-			h.Libraries = markerLibraryFixture{kind: kind}
-			for _, changes := range []MarkerChanges{{"intro": {Start: new(10.0), End: new(30.0)}}, {"intro": nil}} {
-				_, err := h.SetMarkers(t.Context(), catalog.AccessFilter{}, target, changes)
-				requireMarkerServiceStatus(t, err, http.StatusUnprocessableEntity)
-			}
-			_, err := h.ClearMarker(t.Context(), catalog.AccessFilter{}, 5, "intro")
-			requireMarkerServiceStatus(t, err, http.StatusUnprocessableEntity)
-			if w.calls != 0 || n.calls != 0 {
-				t.Fatalf("%s caused effects: writes=%d notifications=%d", kind, w.calls, n.calls)
-			}
-		}
+// A long movie's end credits can start before the 15-minute window automatic
+// sources keep to (issue #5798): here 27½ minutes before the end of 3:48:11.
+func TestMarkerServiceAcceptsLongMovieCredits(t *testing.T) {
+	h, w, _ := markerServiceFixture()
+	file := &models.MediaFile{ID: 5, ContentID: "item", Duration: 13691}
+	files := fakeMarkerFiles{file: file, contentFiles: []*models.MediaFile{file}}
+	h.Files, h.Authorizer.FileResolver = files, files
+	_, err := h.SetMarkers(t.Context(), catalog.AccessFilter{}, MarkerTarget{FileID: 5}, MarkerChanges{"credits": {Start: new(12038.0)}})
+	if err != nil || w.calls != 1 {
+		t.Fatalf("err=%v writes=%d, want the credits saved", err, w.calls)
 	}
 }

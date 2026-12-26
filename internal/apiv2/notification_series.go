@@ -163,8 +163,8 @@ func registerNotificationSeries(reg *Registry) {
 	cursors := NewCursors(reg.deps.CursorSecret)
 	op := notificationOperation(http.MethodGet, "/series", opListNotificationSeries)
 	op.Summary = "List the series whose new episodes can notify the acting profile."
-	op.Description = "Every series the profile favorited, put on its watchlist, is partway through, or waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its reasons, which of them the profile's notification preferences let notify, and whether the profile muted it. Series the viewer may not see are omitted."
-	Register(reg, op, func(ctx context.Context, in *NotificationSeriesInput) (*NotificationSeriesOutput, error) {
+	op.Description = "Every series the profile has finished an episode of and waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its Next Up reason, whether the profile's notification preferences let it notify, whether the next new episode would notify, and whether the profile muted it. Series the viewer may not see are omitted."
+	Register(reg, withOrigins(op, grantedInbox), func(ctx context.Context, in *NotificationSeriesInput) (*NotificationSeriesOutput, error) {
 		return reg.listNotificationSeries(ctx, cursors, in)
 	})
 
@@ -172,13 +172,105 @@ func registerNotificationSeries(reg *Registry) {
 	mute.DefaultStatus = http.StatusNoContent
 	mute.Summary = "Mute new-episode notifications for one series."
 	mute.Description = "The acting profile gets no new-episode notification for the series on any channel, whatever its reasons, until it unmutes. Favorites, the watchlist, Home, and watch history are unchanged, and other profiles are unaffected. Muting a series already muted succeeds and changes nothing. A series the viewer may not see, or an item that is not a series, is 404."
-	Register(reg, mute, reg.muteNotificationSeries)
+	Register(reg, withOrigins(mute, grantedRefusedSeriesMute), reg.muteNotificationSeries)
 
 	unmute := notificationOperation(http.MethodDelete, "/series/{series_id}/mute", opUnmuteNotificationSeries)
 	unmute.DefaultStatus = http.StatusNoContent
 	unmute.Summary = "Unmute new-episode notifications for one series."
 	unmute.Description = "The series notifies the acting profile again for its active reasons. The mute applies when notification delivery evaluates a new episode, normally within a minute of it arriving: an episode evaluated while the series was muted is not announced later, and one still waiting to be evaluated when the profile unmutes is announced. Unmuting a series that is not muted succeeds and changes nothing. No access check runs, so a profile can lift a mute on a series it can no longer see."
-	Register(reg, unmute, reg.unmuteNotificationSeries)
+	Register(reg, withOrigins(unmute, grantedRefusedSeriesMute), reg.unmuteNotificationSeries)
+
+	muteMany := notificationOperation(http.MethodPost, "/series/mute", opMuteManyNotificationSeries)
+	muteMany.Summary = "Mute new-episode notifications for many series."
+	muteMany.Description = "Mutes each named series for the acting profile as PUT /series/{series_id}/mute mutes one, in one request, and answers an outcome per distinct series in request order: applied when this call muted it, unchanged when it was already muted, not_found for an ID that names no series or a series the viewer may not see."
+	Register(reg, withOrigins(muteMany, grantedRefusedSeriesMute), func(ctx context.Context, in *NotificationSeriesManyMuteInput) (*NotificationSeriesManyMuteOutput, error) {
+		return reg.setManyNotificationSeriesMuted(ctx, in, true)
+	})
+
+	unmuteMany := notificationOperation(http.MethodPost, "/series/unmute", opUnmuteManyNotificationSeries)
+	unmuteMany.Summary = "Unmute new-episode notifications for many series."
+	unmuteMany.Description = "Unmutes each named series for the acting profile as DELETE /series/{series_id}/mute unmutes one, in one request, and answers an outcome per distinct series in request order: applied when this call unmuted it, unchanged when it was not muted. No access check runs, so a profile can lift a mute on a series it can no longer see."
+	Register(reg, withOrigins(unmuteMany, grantedRefusedSeriesMute), func(ctx context.Context, in *NotificationSeriesManyMuteInput) (*NotificationSeriesManyMuteOutput, error) {
+		return reg.setManyNotificationSeriesMuted(ctx, in, false)
+	})
+}
+
+// NotificationSeriesManyMuteInput names the series to mute or unmute.
+type NotificationSeriesManyMuteInput struct {
+	Body NotificationSeriesMuteRequest
+}
+
+// NotificationSeriesMuteRequest is the many-series mute and unmute body.
+type NotificationSeriesMuteRequest struct {
+	SeriesIDs []ID `json:"series_ids" minItems:"1" maxItems:"500" doc:"Catalog item identifiers of the series. A repeated identifier is reported once." example:"[\"series-tvdb-81189\"]"`
+}
+
+// NotificationSeriesMuteResult is what a many-series mute or unmute did to
+// one series.
+type NotificationSeriesMuteResult struct {
+	SeriesID ID     `json:"series_id"`
+	Outcome  string `json:"outcome" enum:"applied,unchanged,not_found" doc:"applied: this call muted or unmuted the series. unchanged: it was already in the requested state. not_found: a mute named no series, or one the viewer may not see; an unmute never answers it."`
+}
+
+// NotificationSeriesManyMuteOutput is the muteManyNotificationSeries and
+// unmuteManyNotificationSeries response.
+type NotificationSeriesManyMuteOutput struct {
+	Body NotificationSeriesMuteResults
+}
+
+// NotificationSeriesMuteResults is the many-series mute and unmute response
+// body.
+type NotificationSeriesMuteResults struct {
+	Results []NotificationSeriesMuteResult `json:"results" maxItems:"500" doc:"One result per distinct requested series, in request order"`
+}
+
+func (reg *Registry) setManyNotificationSeriesMuted(ctx context.Context, in *NotificationSeriesManyMuteInput, muted bool) (*NotificationSeriesManyMuteOutput, error) {
+	svc, p := reg.notificationInbox()
+	if p != nil {
+		return nil, p
+	}
+	if reg.deps.PersonalLists == nil {
+		return nil, unavailable("notification series")
+	}
+	viewer, p := personalListViewer(ctx, imagesize.Request{})
+	if p != nil {
+		return nil, p
+	}
+	ids := make([]string, 0, len(in.Body.SeriesIDs))
+	seen := make(map[string]bool, len(in.Body.SeriesIDs))
+	for _, id := range in.Body.SeriesIDs {
+		if !seen[string(id)] {
+			seen[string(id)] = true
+			ids = append(ids, string(id))
+		}
+	}
+	// A mute writes only series the viewer may see, as the one-series mute
+	// does; an unmute lifts any.
+	write := ids
+	if muted {
+		visible, err := reg.deps.PersonalLists.VisibleItemIDs(ctx, viewer, ids)
+		if err != nil {
+			return nil, serviceProblem(err)
+		}
+		write = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visible[id] })
+	}
+	outcomes := map[string]notifications.SeriesMuteOutcome{}
+	if len(write) > 0 {
+		var err error
+		if outcomes, err = svc.SetNotificationSeriesMuted(ctx, viewer.UserID, viewer.ProfileID, write, muted); err != nil {
+			return nil, serviceProblem(err)
+		}
+	}
+	out := new(NotificationSeriesManyMuteOutput)
+	out.Body.Results = make([]NotificationSeriesMuteResult, len(ids))
+	for i, id := range ids {
+		outcome, ok := outcomes[id]
+		if !ok {
+			outcome = notifications.SeriesMuteNotFound
+		}
+		out.Body.Results[i] = NotificationSeriesMuteResult{SeriesID: ID(id), Outcome: string(outcome)}
+	}
+	return out, nil
 }
 
 // NotificationSeriesMuteInput names the series to mute or unmute.
@@ -312,6 +404,11 @@ func (reg *Registry) listNotificationSeries(ctx context.Context, cursors *Cursor
 			items = append(items, notificationSeriesOf(s, catalogItemOfListing(cards[i], sel)))
 		}
 	}
+	ptrs := make([]*CatalogItem, len(items))
+	for i := range items {
+		ptrs[i] = &items[i].Item
+	}
+	reg.attachCustomOverlaysFromContext(ctx, ptrs...)
 	return &NotificationSeriesOutput{Body: NotificationSeriesCollection{Collection: Paginated(items, next)}}, nil
 }
 

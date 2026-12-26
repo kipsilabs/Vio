@@ -155,7 +155,7 @@ generic instantiation whose type is a router by its method set, the `reflect` ca
 method or the memory behind a value (`MethodByName`, `Method`, `NumMethod` on `reflect.Value` or
 `reflect.Type`; `reflect.NewAt`; `reflect.Value.UnsafePointer`, `UnsafeAddr`, `Pointer`), an import
 of `unsafe` in the audited packages, and `http.DefaultServeMux`. Short of `unsafe`, refused there,
-nothing recovers the router; `make lint-router-recovery` reports the same shapes tree-wide in CI.
+nothing recovers the router.
 
 To add a route: register it inside the constructor or in a `chi.Router`-taking helper it calls in
 an audited package, with a literal path and method; run `make route-inventory` and commit the
@@ -227,8 +227,9 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
 - **Operation classes.** Every v2 operation declares one class at registration — `public`,
   `authenticated`, `profile_scoped`, `acting_admin`, or `permission_gated` (the last with the
   policy permission it needs) — and the listener composes the existing `internal/api/middleware`
-  gates onto it per class, in the order the v1 authenticated group ran them: auth, then demo
-  mode for operations marked demo-restricted, then the rate limiter, then viewer access for
+  gates onto it per class, in the order the v1 authenticated group ran them: auth, then the
+  origin gate (v2 only; below), then demo mode for operations marked demo-restricted, then the
+  rate limiter, then viewer access for
   every class that resolves a profile (`profile_scoped`, `acting_admin`, `permission_gated`),
   then the profile, acting-admin, or permission gate. The shared gates still write the legacy
   JSON error body v1 answered with; v2 re-renders a denial as the matching Problem Details
@@ -248,6 +249,20 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   claims with a positive account ID after the auth gate; public operations and helpers
   called outside that gate must check explicitly. A resolved profile remains a separate
   invariant of the profile-aware classes.
+- **Origin decisions.** Every operation of class `authenticated`, `profile_scoped` or
+  `permission_gated` states what a login session opened a given way may do with it
+  (`Operation.Origins`); today the one kind judged is a session another app's key opened
+  ([app keys](app-keys.md#what-a-granted-app-can-do)). The document carries the decision as
+  `x-silo-origin-decisions`: an object keyed by kind (`granted_app`), each value
+  `{verdict, reason, check?}` with `verdict` one of `allowed`, `own_only` or `refused`, and
+  `check` naming the handler check on `own_only`. The origin gate refuses a `refused`
+  operation to such a session with `403 permission_denied` before anything else is judged;
+  `allowed` and `own_only` pass, and an own-only limit is the handler's. `Register` refuses a
+  decision without its reason and one on `public` or `acting_admin`, and
+  `TestEveryOperationDecidesForGrantedApps` fails on an operation with none. Whatever such a
+  session reads about what it may do describes that session, never the account: booleans, lists
+  of named powers and capability reads
+  ([app keys](app-keys.md#what-a-granted-app-can-do)).
 - **The delegation row.** The API listener hands the `/api/v2/` subtree to the sealed
   `apiv2` handler with one wildcard registration, built in the registration itself. The route
   inventory records that as a delegation row per method (`delegates_to: api_v2`, namespace
@@ -269,9 +284,11 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   policy (`internal/contractspec`): pre-lock, a breaking change against the merge base needs
   an exact entry — operation id, rule id, fingerprint — in
   `contracts/api/v2/breaking-approvals.json`; once `contracts/api/v2/LOCKED` exists no entry
-  applies. A new value on a response enum is additive under the enum rules below, so the policy
-  reports oasdiff's `response-property-enum-value-added` as information that needs no entry,
-  before and after the lock. Two cases stay breaking: an addition paired with a removal on the
+  applies. Adding an optional property to a response object or a new value to a response enum
+  is additive under the lenient-decoding and enum rules below, so the policy reports oasdiff's
+  `response-optional-property-added` and `response-property-enum-value-added` as information
+  that needs no entry, before and after the lock (while adding a required response property
+  remains breaking). Two enum cases stay breaking: an addition paired with a removal on the
   same response property, which is a rename, and a value removed from a request enum, which
   stays closed. The spec lint also requires the variants
   of a `oneOf` to keep a shared required tag (such as `kind`) disjoint, so a new tag value can't make a
@@ -300,7 +317,10 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   fallbacks), `method`, `status_class`, `error_code` (the problem type identifier),
   `auth_class` (`public`, `anonymous`, `session`, `api_key`, `plugin`) and a clamped client
   name — on `streamapp_apiv2_requests_total` and `streamapp_apiv2_request_duration_seconds`,
-  and the same attributes plus the request id on the `apiv2 request` log line. The API
+  and the same attributes plus the request id on the `apiv2 request` log line. The
+  histogram leaves out operations whose duration is the client's connection, viewing or
+  transfer time, or a deliberate wait; see
+  [Native API v2 request durations](observability.md#native-api-v2-request-durations). The API
   listener's own request logger and metrics skip `/api/v2/` so nothing is counted twice.
   `streamapp_apiv2_validation_failures_total` counts `validation_failed` problems per
   operation; `streamapp_apiv1_tombstone_requests_total` counts requests the `/api/v1`
@@ -504,6 +524,9 @@ never returned to the client. Problem responses default to `Cache-Control: no-st
 specific public problem is reviewed as cacheable. Clients translate a problem by its type and
 field codes, not its text; see [interface translation](i18n.md#problem-details).
 
+On progress and replan, a `410 playback_session_ended` problem can include a `reason`
+of `admin` or `no_progress`. See [Playback API](../playback-api.md#progress-and-stop).
+
 Server logs remain useful to the self-hosting administrator. They use the existing structured
 logger and `logredact` key-based secret filtering rather than a v2-specific redaction framework.
 Authorization fields, cookies, passwords, API keys, tokens, and secret URL or query values are
@@ -534,7 +557,8 @@ authentication `401`, authorization `403` (or hidden `404`), missing resources `
 idempotency conflicts `409`, unacceptable representation `406`, configured request-body timeout
 `408`, oversized bodies `413`, unsupported media `415`, typed/domain input validation `422`, rate
 limiting `429`, unexpected failures `500`, and temporary dependency unavailability `503`.
-`Retry-After` accompanies `429` and applicable `503` responses.
+`Retry-After` accompanies `429` and applicable `503` responses, and a `409
+tv_stream_limit_reached` for a conversion that rests (`conversion_too_slow`).
 
 ### Success responses
 
@@ -595,7 +619,9 @@ value it admits or emits has one shape; members that also accept language names,
 values older than canonicalization, carry none.
 
 Enums are lowercase strings, never numbers. Request enums are closed and reject unknown values
-with `422`; response enums are additive and clients retain an unknown/raw fallback. Existing
+with `422`; response enums are additive and clients retain an unknown/raw fallback. One request
+list is open on purpose: `client_capabilities.dynamic_ranges` of `startTVLiveSession` names what a
+player can show, so a value the server does not know is ignored and the player gets SDR. Existing
 values are never renamed or repurposed. A nullable enum lists `null` among its values, because
 JSON Schema applies `type` and `enum` separately: the generator adds it, and the spec lint fails a
 nullable enum anywhere in a component schema without it. Polymorphic objects use a required string
@@ -629,6 +655,15 @@ returns `503 dependency_unavailable` when encoding or verifying a cursor, after 
 Small naturally bounded collections return only `items`. Generic offset/page-number pagination
 is not part of stable v2; a specialized administrative/reporting exception requires its own
 section review. Exact totals remain opt-in when a real consumer justifies their cost.
+
+The TV lists are such an exception. A lineup can hold hundreds of thousands of channels, and a
+client draws it as one list it can jump about in, so `listTVChannels`, `getTVGuide` and
+`getTVOnNow` also open at an `offset`, around a channel or at a number, and always answer
+`position.offset` and `position.total`, which the server's in-memory lineup gives at no extra
+query. Their cursors carry the lineup revision, so paging on never reads into a changed list.
+Pages may be larger where a client needs the whole list at once: 500 channels, 1,000 groups, 1,000
+of a source's channels or groups, and 10,000 bare ids from `listAdminTVChannelIDs`, as many as a
+collection holds.
 
 ### HTTP representation and lifecycle conventions
 
@@ -666,8 +701,8 @@ domain behavior runs. Exceeding any body limit returns the payload-too-large pro
 
 The server generates an opaque canonical request ID for every request, returns it in
 `X-Request-ID`, and uses the same value in a problem's `instance`. An arbitrary client-supplied
-value never becomes the canonical ID. `Retry-After` uses delta-seconds on `429` and applicable
-`503` responses. V2 does not define legacy `X-RateLimit-*` fields or freeze a pre-RFC rate-limit
+value never becomes the canonical ID. `Retry-After` uses delta-seconds on `429`, applicable
+`503` responses and the `409` named under problem details. V2 does not define legacy `X-RateLimit-*` fields or freeze a pre-RFC rate-limit
 draft; standardized fields may be added after the IETF specification is final.
 
 An operation deprecation uses the RFC 9745 structured date form
@@ -761,7 +796,10 @@ began in time may run longer.
 
 The playback delivery routes (`getPlaybackMedia`, `getPlaybackManifest`, `getPlaybackSegment`,
 `getPlaybackSubtitle` and the HEAD forms of the media, manifest and subtitle routes) accept the plan's signed stream reference `st` the
-same way, for a receiver such as a Google Cast device that is handed only the plan URL. A request
+same way, for a receiver such as a Google Cast device that is handed only the plan URL. So do
+`getPlaybackManifestByReference`, `headPlaybackManifestByReference` and
+`getPlaybackSegmentByReference`, the HLS routes that carry `st` as a path segment instead of a
+query parameter. A request
 with an `Authorization` header or a `token` parameter takes the account path unchanged. Without
 either, a valid `st` that names a playback session (not a download, theme song or bandwidth
 probe) and the session in the path authorizes the request as its account, with the account's
@@ -857,6 +895,12 @@ origin with 502. The deliberate exceptions are the 307s to a media proxy on `-pr
 routes and on `getPlaybackBandwidthProbe` with `media_path=true`, which a client opts into, and the
 public browser OAuth and Discord-link handshakes.
 
+The server and any reverse proxy must answer `POST /api/v2/auth/device/poll` directly at the
+configured address, including any path prefix. This applies to every poll result and
+error, including a poll for a sign-in approved in advance. The [device sign-in](../auth-api.md#device-sign-in)
+request carries its own proof before the device has a login session. Some TVs follow
+redirects without giving the app a chance to refuse them.
+
 Exposing the server build version and contract digest before authentication is a deliberate,
 reviewed decision. An updated client must be able to tell a v2 server from a v1-only alpha server
 before it holds a credential, and version obscurity is not a control Silo relies on. That trade is
@@ -867,6 +911,53 @@ should not see.
 Clients use capability documents to decide whether a feature exists. The server version and
 contract digest are for diagnostics, support, cache identity, and last-resort compatibility
 messages; they are not substitutes for feature detection.
+
+A permission member of a response (a boolean named `allowed`, ending in `_allowed`, or starting
+`can_` or `self_can_`, at any depth) never reports as allowed an action whose operations are all
+refused to the session asking. Every such member of a response a judged kind of session may read has
+a row in one table (`capabilityMembers`, `internal/apiv2/origin_decisions.go`): either it governs,
+naming the operations it answers for, or it is exempt with a reason that says what the app would do
+if it believed it. A member that says what the caller may do under another name (a flag such as
+`imports`, or a list such as `import_sources`) has a row too. A capability read's top-level
+`allowed` is applied by the shared capability adapter (`prepareCapabilityOperation`, published as
+`x-silo-capability-for`); a member deeper in a response, or a finer member of a capability read, by
+its handler. For a session of a kind the per-operation decisions judge
+(`x-silo-origin-decisions`), a governed member is false, or an empty list, when every operation it
+names is refused to that kind; every other caller gets the member's own answer.
+
+Two capability reads answer member by member for a session another app's key opened, because some
+of what they describe is open to it and some is not:
+
+- `getCollectionCapabilities`: `allowed` stays true (listing and reading collections are open to
+  it). Every collection write is refused to it, so `imports`, `sync_schedule_editable`,
+  `item_reorder`, `create_description`, `artwork` and `collection_sort_preferences` are false and
+  `import_sources` and `sort_preference_kinds` are empty. `mdblist_search`, `contains_item` and
+  `preview_posters` name reads it may make and stay as they are; `login_sharing`,
+  `poster_collages`, `collection_default_sort`, `effective_collection_sort`, the display filter
+  vocabulary, `schedule_time_zone` and `groups` (always false) describe the server and stay.
+- `getWatchTogetherCapabilities`: `allowed` stays true (joining a room is open to it). The host
+  flags `staged_selection`, `selection_mode_switch`, `vote_host_override` and `stop_playback` are
+  false, since creating a room and every host operation are refused to it. The member features
+  (`lobby_ready`, `member_state`, `picker`, `max_member_state_ids`, `connection_replaced`,
+  `socket_protocol`) stay.
+
+The person's own session reads both as before.
+
+`TestPermissionMembersStateTheirCase` fails by name on a member with no row. A live check, run over
+fakes that report each service available and against Postgres, fails on a true member with no row,
+or a governed one that is true when its operations are all refused. Its harness cannot make these
+governed members true for the person's own session, so check them by hand when you change them: the
+top-level `allowed` of
+`getApplePushRegistrationCapabilities`, `getPushRegistrationCapabilities`,
+`getDiagnosticsCapabilities`, `getHistoryImportCapability`, `getOnboardingCapabilities`,
+`getProfileExportCapability`, `getTitleAllowanceCapability`, `getTrailersCapability` and
+`getMetadataAICapability`, and the room read's and join's `self_can_manage_room` and
+`self_can_control_transport`. Every other governed member names an operation open to
+such a session, so the rule never makes it false. The exempt members are documents that describe
+server behavior (`getImageCapabilities`, `getNetworkAccessCapabilities`, `getPolicyCapability`,
+`getServerConnections`), whose only action is reading them, the playback plan's
+`can_seek_anywhere`, which describes the stream's timeline, not a permission, and the finer members
+of the two reads above that describe the server.
 
 `links.identity` points at `GET /api/v2/system/identity`, the one public per-deployment value:
 a stable `server_id` every API process answers at every address. It is self-asserted and
@@ -906,8 +997,9 @@ queueing until configuration changes. An asynchronous operation may durably wait
 capacity loss only when its job contract explicitly promises that behavior. Capability discovery
 never grants authority: the operation repeats authorization and current-state checks.
 
-Account/profile capability documents use `Cache-Control: private, no-cache`, an `ETag` derived
-from the exact authorized representation, and conditional `If-None-Match` requests. Revalidation repeats authorization and reads current
+Account/profile capability documents use `Cache-Control: private, no-cache`, a weak `ETag` (`W/"..."`) derived
+from the exact authorized representation, so responses compress, and conditional `If-None-Match`
+requests. Revalidation repeats authorization and reads current
 configuration before returning 304. Revision and validator identities cover the complete authorized
 representation, so permission and domain-field changes invalidate cached answers. Missing service
 wiring returns a `not_configured` document; a configured service failure remains a dependency
@@ -1005,19 +1097,38 @@ Successful protected reads and mutations return the current ETag, except a prote
 whose bodyless `204` has no representation left to validate and carries none. First-party
 clients handle `412` by fetching the canonical representation and offering reload, comparison,
 or a deliberate overwrite. `If-None-Match: *` supports create-only semantics for client-selected resource IDs.
-Conditional reads may return `304`. A response that carries an `ETag` is served identity-encoded
-whatever `Accept-Encoding` asked for: a strong validator names the representation data including
-its content coding (RFC 9110 8.8.1), so the listener's compression layer skips validator-bearing v2
-responses (`apiv2.IdentityEncoded`) rather than letting a gzip body and an identity body share one
-strong tag or rewriting the tag per coding. The tag a client received is therefore the tag it echoes
-in `If-Match` or `If-None-Match`, whichever coding it accepts; responses without a validator
-compress as usual. Validator-bearing responses retain their cache policy and add `no-transform`
-so intermediaries must also preserve the identity representation and strong tag. The listener
-also explicitly sets `Content-Encoding: identity` because some proxy gzip filters ignore
-`no-transform` but skip responses with a declared content coding. A request whose
-`Accept-Encoding` excludes identity (`identity;q=0`, or `*;q=0`
-without a positive `identity` entry, RFC 9110 12.5.3) is answered `406 not_acceptable` on a
-validator-bearing operation rather than with a coding the client refused. V2 does not add a generic response-body revision; a body
+Conditional reads may return `304`. A response that carries a **strong** `ETag` is served
+identity-encoded whatever `Accept-Encoding` asked for: a strong validator names the representation
+data including its content coding (RFC 9110 8.8.1), so the listener's compression layer skips
+strong-validator v2 responses (`apiv2.IdentityEncoded`) rather than letting a compressed body and
+an identity body share one strong tag or rewriting the tag per coding. The tag a client received is
+therefore the tag it echoes in `If-Match` or `If-None-Match`, whichever coding it accepts.
+Strong-validator responses retain their cache policy and add `no-transform` so intermediaries must
+also preserve the identity representation and strong tag; the listener also explicitly sets
+`Content-Encoding: identity` because some proxy gzip filters ignore `no-transform` but skip
+responses with a declared content coding. A request whose `Accept-Encoding` excludes identity
+(`identity;q=0`, or `*;q=0` without a positive `identity` entry, RFC 9110 12.5.3) is answered
+`406 not_acceptable` on a strong-validator operation rather than with a coding the client refused.
+
+Responses carrying a **weak** `ETag` (`W/"..."`), or no validator at all, compress under the
+listener's usual content-coding negotiation with `Vary: Accept-Encoding`. A weak validator claims
+only semantic equivalence, which a content coding preserves (RFC 9110 8.8.1), so the read-only
+documents that clients revalidate (capability documents, `GET /api/v2/openapi.json`,
+`GET /api/v2/settings/contract`, and the `/api/v2/docs` viewer assets) send weak tags: Huma
+operations declare `Operation.WeakValidator` and the raw docs routes set the tag themselves. They
+answer `304` to a weakly matching `If-None-Match`, so a tag's strong spelling from an older server
+still revalidates, and the `304` carries the same `Vary` as the `200`. They still evaluate an
+`If-Match` before `If-None-Match` (RFC 9110 13.2.2), and `If-Match` compares strongly, which a weak
+tag never passes: only `If-Match: *` gets through, and any listed tag, the current one included, is
+`412`. During a rolling upgrade a replica from before weak tags can accept an `If-Match` that a
+newer replica refuses: it gave capability documents strong tags, which `If-Match` can match, and
+ignored `If-Match` on the other documents. No first-party client sends `If-Match` on these reads. `Register` refuses `WeakValidator` on anything but a conditional read, so guarded and
+create-only writes keep strong, identity-encoded tags. The build-immutable bodies (the OpenAPI
+document, the settings manifest, the docs assets) are encoded once per coding with `br`
+preferred, at a higher brotli quality than per-request responses because the cost is paid once
+per process. Their `Accept-Encoding` handling follows `httpstream.NegotiateCoding`: a request that
+accepts none of `br`, `zstd` or `gzip`, even one refusing identity, gets identity rather than
+`406`, which only strong-validator operations answer. V2 does not add a generic response-body revision; a body
 revision exists only for a domain requirement such as capability invalidation or future offline
 synchronization. The implementation follows RFC 9110 parsing and precedence, including lists,
 optional whitespace, wildcard rules, and strong comparison, independent of Huma helper behavior.
@@ -1064,6 +1175,12 @@ Jobs remain retrievable for at least 24 hours after reaching a terminal state; a
 them longer for history or audit. After documented cleanup they may return `404`, so durable result
 resources—not job monitors—are permanent references. Retrying failed work creates or coalesces a
 new job under the operation's accepted retry strategy; a terminal job is never reset to `queued`.
+
+Live TV refresh jobs (`refreshAdminTVSource`, `refreshAdminTVGuideSource`, `getAdminTVJob`) are an
+exception. Each server keeps its own in memory for an hour after they end, and they cannot be
+canceled, so they carry no `cancelable`. A restart loses them. What a refresh did is stored with the
+source it read: a client that gets `404` for a job reads the source's `status`, `last_refresh_at`
+and `last_success_at` instead of refreshing again.
 
 ### Bulk operations and partial results
 
@@ -1503,6 +1620,10 @@ clients. Clients detect the membership reads through
 `getPersonalListCapability` (`GET /api/v2/capabilities/personal-lists`), whose
 `membership_supported` is true when they answer.
 
+The [profile avatar catalog](../images-api.md#profile-avatars) (`getAvatarCatalog`)
+is a signed-in discovery operation. Like `listProfiles`, it works before profile
+selection. The catalog order and labels may change without changing stored IDs.
+
 The `profiles` section (Phase 4) ports the rest of the household surface around the pilot's
 `updateProfile`: `listProfiles`, `createProfile`, `deleteProfile`, `listHouseholdSessions`,
 `verifyProfilePIN`, `uploadProfileAvatar`, `deleteProfileAvatar`, and the home-row overrides
@@ -1517,7 +1638,18 @@ reports `expires_at` as a nullable instant. PIN verification is `non_retryable`:
 PIN counts as another lockout attempt. `uploadProfileAvatar` is the first Huma multipart
 operation (form part `avatar`, JPEG/PNG/WebP): a JSON body is `415`, a part outside the declared
 types or an undecodable image is `422` at `body.avatar`, an oversized avatar is `413`, and a
-server without an upload store answers `503`; section overrides drop the `/reset` suffix
+server without an upload store answers `503`. `uploadProfileAvatar` and `deleteProfileAvatar`
+follow `updateProfile`'s household rule: whoever may manage the household there (the verified
+primary profile, or a server administrator acting as no profile where `updateProfile` accepts that)
+may change any profile's avatar, and any other profile only its own; a request acting as no
+profile may change the avatar of an account's only profile. Other callers get
+`403 permission_denied`, or `403 profile_verification_required` when the acting primary profile's
+PIN is not verified. Every avatar write (`uploadProfileAvatar`, `deleteProfileAvatar`, an
+`updateProfile` that changes `avatar`, `deleteProfile`, their admin counterparts, and
+`deleteAdminUser`) also answers `503 dependency_unavailable` with
+`Retry-After: 30` and changes nothing when another write on the account's avatars holds the
+account's avatar lock for 30 seconds ([blob storage](blob-storage.md#delivery)). Section
+overrides drop the `/reset` suffix
 (`DELETE` on the same resource), take `scope` and `library_id` as query parameters on every
 method, and read back in `snake_case` like the write (the Phase 1 catalogs flagged v1's GET/PUT
 casing mismatch). `getProfileSectionSettings` also returns `default_title`, the administrator's
@@ -1600,8 +1732,10 @@ shortcut `item` are declared extension bags because the plugin and the contract'
 schema own their keys; `X-Silo-Device-Id` is a required declared header on device-override
 mutations; ids are string `ID`s and `updated_at` is an instant. `updateNavigationShortcut` declares
 the `409` `conflict` its seam answers when concurrent shortcut updates exhaust the bounded
-compare-and-set loop; nothing is stored and the same request may be retried. The manifest GET
-always answers `200` with its `ETag` and does not honor `If-None-Match`. The writes are classified
+compare-and-set loop; nothing is stored and the same request may be retried. `getSettingsContract`
+sends the public manifest digest as a weak `ETag` (`W/"…"`), so the response compresses, and
+answers `304` to an `If-None-Match` naming either that tag or the strong spelling `contract_etag`
+reports. The writes are classified
 naturally idempotent (`RetrySafetyNaturalIdempotent`): repeating one stores the same value, so they
 take no `X-Silo-Mutation-Id`. The admin-only `admin_form` descriptor is not carried.
 The first Phase 4 section, **settings-prefs** (`internal/apiv2/preferences.go`, tag
@@ -1858,7 +1992,9 @@ browse), `getCatalogItem`, `listCatalogItemEpisodes`, `listCatalogItemMangaFiles
 the seams the v1 handlers shared on `handlers.CatalogHandler` and `handlers.CatalogResourceHandler`
 (`internal/api/handlers/catalog_items_service.go`), each taking an `ItemViewer` (resolved access
 filter plus declared profile); v2 resolves the viewer through `ItemsHandler.ContextAccessFilter` with
-no device id. Cards are the shared `CatalogItem`; `CatalogItemDetail` composes it. Deliberate
+no device id. Cards are the shared `CatalogItem`; `CatalogItemDetail` composes it. Neither carries
+an item's TMDB keywords: no client read them, and search, recommendation ranking and embedding text
+read `media_items.keywords` from the catalog, so the browse query does not select them. Deliberate
 differences from v1, each reviewed in the migration ledger: the browse and the audiobook groups page by
 `limit` plus an opaque cursor. SQL query paths retain typed ordering tuples and an insertion
 cutoff where supported; later pages observe live mutable values. Recent-TV events, work
@@ -1873,8 +2009,8 @@ executor's field set; `content_rating` repeats the key; the technical facets sit
 is `422` at the query parameter it names, and a search deadline is `503` `dependency_unavailable`
 with `Retry-After`; `queryCatalogItems` rejects unknown body members and answers `422` for a limit
 over 100 rather than clamping; the episode, season, version, and manga-file lists are `{items}`
-envelopes, `getSeriesSeason` answers the season itself, and `getCatalogItem` leaves `keywords`,
-`original_language`, and `status` empty because the detail service does not load them.
+envelopes, `getSeriesSeason` answers the season itself, and `getCatalogItem` leaves
+`original_language` and `status` empty because the detail service does not load them.
 
 **Section catalog-items (Phase 4), stage B.** Nine more profile-scoped operations under the
 `catalog` tag complete the section: `listSeasonEpisodes`, the capability documents

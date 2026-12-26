@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/danielgtaylor/huma/v2"
@@ -16,7 +17,8 @@ import (
 // and serves the documented plain-WebSocket control handshake.
 type PlaybackControlSocketService interface {
 	Available() bool
-	Mint(ctx context.Context, identity evt.SocketIdentity, playbackSessionID, installationID string) (string, time.Time, error)
+	// mayReachOtherDevices is as handlers.PlaybackCaller.MayReachOtherDevices.
+	Mint(ctx context.Context, identity evt.SocketIdentity, playbackSessionID, installationID string, mayReachOtherDevices func(context.Context) error) (string, time.Time, error)
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
 
@@ -65,7 +67,7 @@ const (
 
 func registerPlaybackControlSocket(reg *Registry) {
 	const root = Prefix + "/playback/sessions"
-	Register(reg, Operation{Operation: humaOp(http.MethodGet, root+"/control/capabilities", "getPlaybackControlSocketCapabilities", "playback", "Discover whether the session-bound playback control handshake is served."), Class: ClassProfileScoped, ServiceBacked: true}, func(ctx context.Context, _ *CapabilityInput) (*PlaybackControlSocketCapabilitiesOutput, error) {
+	Register(reg, Operation{Operation: humaOp(http.MethodGet, root+"/control/capabilities", "getPlaybackControlSocketCapabilities", "playback", "Discover whether the session-bound playback control handshake is served."), Class: ClassProfileScoped, ServiceBacked: true, Origins: grantedCapability}, func(ctx context.Context, _ *CapabilityInput) (*PlaybackControlSocketCapabilitiesOutput, error) {
 		out := &PlaybackControlSocketCapabilitiesOutput{CacheControl: playbackCacheControl}
 		out.Body.Allowed = new(capabilityLoginAllowed(ctx))
 		out.Body.Available = reg.deps.PlaybackControlSocket != nil && reg.deps.PlaybackControlSocket.Available()
@@ -76,8 +78,8 @@ func registerPlaybackControlSocket(reg *Registry) {
 	})
 
 	mint := Operation{Operation: humaOp(http.MethodPost, root+playbackControlSocketTicketPath, "createPlaybackControlSocketTicket", "playback", "Delegate the current login session and profile proof to one control handshake for a playback session this owner started."), Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNaturalIdempotent}
-	mint.Errors = []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
-	Register(reg, mint, func(ctx context.Context, in *PlaybackControlSocketTicketInput) (*PlaybackControlSocketTicketOutput, error) {
+	mint.Errors = []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone}
+	Register(reg, withOrigins(mint, grantedOwnStreamTicket), func(ctx context.Context, in *PlaybackControlSocketTicketInput) (*PlaybackControlSocketTicketOutput, error) {
 		svc := reg.deps.PlaybackControlSocket
 		if svc == nil || !svc.Available() {
 			return nil, unavailable("playback control")
@@ -90,7 +92,8 @@ func registerPlaybackControlSocket(reg *Registry) {
 			return nil, validationProblem("body.installation_id", codeInvalid, "Expected the installation identifier from capabilities.")
 		}
 
-		ticket, expiry, err := svc.Mint(ctx, identity, in.SessionID, string(in.Body.InstallationID))
+		_, mayReach := reg.otherDevicesRule(ctx)
+		ticket, expiry, err := svc.Mint(ctx, identity, in.SessionID, string(in.Body.InstallationID), mayReach)
 		if err != nil {
 			return nil, playbackControlSocketProblem(err)
 		}
@@ -122,6 +125,10 @@ func playbackControlSocketProblem(err error) *Problem {
 		return NewProblem(TypeConflict, "The session's control credential is stale; request a new ticket.")
 	case errors.Is(err, handlers.ErrPlaybackControlSocketLaneHeld):
 		return NewProblem(TypeConflict, "The control lane is held by another installation.")
+	case errors.Is(err, auth.ErrSessionNotAllowed):
+		return NewProblem(TypePermissionDenied, handlers.SessionNotAllowedDetail)
+	case errors.Is(err, auth.ErrSessionRevoked):
+		return NewProblem(TypeSessionExpired, "The login session is no longer valid.")
 	case errors.Is(err, evt.ErrSocketTicket):
 		return NewProblem(TypePermissionDenied, "Realtime authority could not be delegated.")
 	}

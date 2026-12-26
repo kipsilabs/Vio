@@ -85,9 +85,9 @@ func audiobookEnrichWorkers(batchSize int) int {
 // audiobookKind has no ContentType: audiobooks look providers up with their own
 // matcher, which relies on the ASINs bookenrich leaves out.
 var audiobookKind = bookenrich.Kind{
-	Component:          audiobookContentType,
+	Component:          "audiobooks",
 	ArtworkProviderID:  audiobookMetadataImageProviderID,
-	ArtworkContentType: audiobookContentType,
+	ArtworkContentType: "audiobooks",
 }
 
 // enrichmentItemRow is a minimal projection of media_items joined to
@@ -656,46 +656,6 @@ func (e *Enricher) maybeApplyCoverFallback(ctx context.Context, contentID string
 			"content_id", contentID,
 			"error", err,
 		)
-	}
-}
-
-// cacheRemotePoster stores provider-hosted audiobook posters in the same S3
-// image cache used by movie/TV metadata. Failures are non-fatal: keeping the
-// provider URL is better than dropping the poster.
-func (e *Enricher) cacheRemotePoster(ctx context.Context, contentID string, result *metadata.MetadataResult) {
-	if e == nil || result == nil || result.PosterPath == "" {
-		return
-	}
-	if !strings.HasPrefix(result.PosterPath, "http://") && !strings.HasPrefix(result.PosterPath, "https://") {
-		return
-	}
-
-	imageCacher, ok := e.imageCacher.(metadata.ImageCacher)
-	if !ok || imageCacher == nil {
-		return
-	}
-
-	cached, err := imageCacher.CacheImage(ctx, metadata.CacheImageRequest{
-		SourceURL:   result.PosterPath,
-		ProviderID:  audiobookMetadataImageProviderID,
-		ContentType: audiobookContentType,
-		ContentID:   contentID,
-		ImageType:   metadata.ImagePoster,
-	})
-	if err != nil {
-		slog.WarnContext(ctx, "audiobook enrichment: poster cache failed, keeping provider URL", "component", "audiobooks",
-			"content_id", contentID,
-			"url", result.PosterPath,
-			"error", err,
-		)
-		return
-	}
-
-	if storedPath := metadata.CachedImageOriginalPath(cached); storedPath != "" {
-		result.PosterPath = storedPath
-	}
-	if cached.Thumbhash != "" {
-		result.PosterThumbhash = cached.Thumbhash
 	}
 }
 

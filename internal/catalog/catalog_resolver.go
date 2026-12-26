@@ -183,6 +183,9 @@ type CatalogResolver struct {
 	seekAnchors *seekAnchorCache
 	// letterIndexes serves the A-Z bar; see letterIndexCache.
 	letterIndexes *letterIndexCache
+	// listingEstimates spares later pages an estimate; see
+	// newListingEstimateCache.
+	listingEstimates *listingEstimateCache
 	// ratingPolicy tells which optional ratings clients are shown, so a saved,
 	// default or own sort by a hidden one is skipped. Nil shows only IMDb and TMDB.
 	ratingPolicy *ratingsources.Policy
@@ -207,11 +210,12 @@ func (r *CatalogResolver) WithWatchlistPromoter(p WatchlistPromoter) *CatalogRes
 
 func NewCatalogResolver(browseRepo *BrowseRepository, itemRepo *ItemRepository) *CatalogResolver {
 	r := &CatalogResolver{
-		browseRepo:     browseRepo,
-		itemRepo:       itemRepo,
-		searchProvider: NewPostgresSearchProvider(itemRepo),
-		seekAnchors:    newSeekAnchorCache(),
-		letterIndexes:  newLetterIndexCache(),
+		browseRepo:       browseRepo,
+		itemRepo:         itemRepo,
+		searchProvider:   NewPostgresSearchProvider(itemRepo),
+		seekAnchors:      newSeekAnchorCache(),
+		letterIndexes:    newLetterIndexCache(),
+		listingEstimates: newListingEstimateCache(),
 	}
 	if browseRepo != nil {
 		r.facets = browseRepo.facetFetcher()
@@ -309,7 +313,9 @@ func (r *CatalogResolver) WithSearchProvider(provider CatalogSearchProvider) *Ca
 }
 
 func (r *CatalogResolver) queryExecutorForScope(scope string, snapshot *time.Time) *QueryExecutor {
-	return newScopeQueryExecutor(r.itemRepo.pool, scope, snapshot)
+	executor := newScopeQueryExecutor(r.itemRepo.pool, scope, snapshot)
+	executor.ListingEstimates = r.listingEstimates
+	return executor
 }
 
 // newScopeQueryExecutor returns an executor over scope's base relation:
@@ -862,6 +868,47 @@ func (r *CatalogResolver) resolveLibraryCollectionItems(
 	return r.resolveExactOrderedItems(ctx, contentIDs, req, access)
 }
 
+// libraryCollectionViewerItems lists every member of a server collection the
+// viewer in access opens, less those display (libraryCollectionDisplay) hides
+// from that viewer, in the collection's own order.
+func (r *CatalogResolver) libraryCollectionViewerItems(ctx context.Context, req CatalogRequest, access AccessFilter, collection *models.LibraryCollection, membership LibraryCollectionMembership, collectionRepo *LibraryCollectionRepository, display string) ([]*models.MediaItem, error) {
+	if membership.OutOfScope {
+		return []*models.MediaItem{}, nil
+	}
+	if membership.Live && display == "" {
+		return r.resolveCollectionQueryBaseItems(ctx, membership.Query, stripCatalogUserScope(access))
+	}
+	if membership.Live {
+		// One query in the collection's own scope, as the cursor page and the
+		// Home row read it: a filter run over the loaded items afterwards would
+		// look for episode members in media_items and drop every one.
+		items, _, err := previewLiveLibraryCollection(ctx, r.itemRepo.pool, membership, access, display, liveCollectionMemberLimit(membership.Query), false)
+		return items, err
+	}
+	collectionItems, err := collectionRepo.ListItems(ctx, collection.ID)
+	if err != nil {
+		return nil, err
+	}
+	contentIDs := make([]string, 0, len(collectionItems))
+	for _, item := range collectionItems {
+		contentIDs = append(contentIDs, item.MediaItemID)
+	}
+	items, err := r.fetchAccessibleItemsByID(ctx, contentIDs, catalogBaseCollectionRequest(req), access)
+	if err != nil {
+		return nil, err
+	}
+	return FilterCollectionItemsByDisplayQuery(ctx, r.itemRepo.pool, items, display, access)
+}
+
+// liveCollectionMemberLimit is how many of def's matches a read of every
+// member loads: its own limit, or DefaultSmartCollectionItemLimit.
+func liveCollectionMemberLimit(def QueryDefinition) int {
+	if def.Limit != nil && *def.Limit > 0 {
+		return *def.Limit
+	}
+	return DefaultSmartCollectionItemLimit
+}
+
 func (r *CatalogResolver) resolveLiveLibraryCollectionSource(ctx context.Context, req CatalogRequest, access AccessFilter, membership LibraryCollectionMembership) (*CatalogResult, error) {
 	if membership.OutOfScope {
 		return &CatalogResult{Items: []*models.MediaItem{}, TotalExact: true}, nil
@@ -1136,12 +1183,8 @@ func normalizeExactCollectionOverlayRequest(req CatalogRequest, items []*models.
 }
 
 func (r *CatalogResolver) resolveCollectionQueryBaseItems(ctx context.Context, def QueryDefinition, access AccessFilter) ([]*models.MediaItem, error) {
-	limit := DefaultSmartCollectionItemLimit
-	if def.Limit != nil && *def.Limit > 0 {
-		limit = *def.Limit
-	}
 	executor := r.queryExecutorForScope(def.MediaScope, nil)
-	items, _, err := executor.Preview(ctx, def, access, limit)
+	items, _, err := executor.Preview(ctx, def, access, liveCollectionMemberLimit(def))
 	if err != nil {
 		return nil, err
 	}
@@ -1581,6 +1624,7 @@ const (
 	columnStudios          = "studios"
 	columnNetworks         = "networks"
 	columnCountries        = "countries"
+	columnKeywords         = "keywords"
 	columnOriginalLanguage = "original_language"
 	columnContentRating    = "content_rating"
 )
@@ -1946,6 +1990,7 @@ var catalogQueryRuleFields = map[string]bool{
 	"studio":            true,
 	"network":           true,
 	"country":           true,
+	ruleFieldKeyword:    true,
 	"original_language": true,
 	"content_rating":    true,
 	"added_at":          true,
@@ -1989,6 +2034,7 @@ var catalogPersonalRuleFields = map[string]bool{
 	"studio":            true,
 	"network":           true,
 	"country":           true,
+	ruleFieldKeyword:    true,
 	"original_language": true,
 	"content_rating":    true,
 	"added_at":          true,
@@ -2420,24 +2466,11 @@ func (r *CatalogResolver) loadCollectionSource(ctx context.Context, req CatalogR
 		if err != nil {
 			return "", nil, err
 		}
-		if membership.OutOfScope {
-			return collection.Title, []*models.MediaItem{}, nil
-		}
-		if membership.Live {
-			items, err := r.resolveCollectionQueryBaseItems(ctx, membership.Query, stripCatalogUserScope(access))
-			return collection.Title, items, err
-		}
-
-		collectionItems, err := collectionRepo.ListItems(ctx, collection.ID)
+		items, err := r.libraryCollectionViewerItems(ctx, req, access, collection, membership, collectionRepo, r.libraryCollectionDisplay(ctx, collection, access))
 		if err != nil {
 			return "", nil, err
 		}
-		contentIDs := make([]string, 0, len(collectionItems))
-		for _, item := range collectionItems {
-			contentIDs = append(contentIDs, item.MediaItemID)
-		}
-		items, err := r.fetchAccessibleItemsByID(ctx, contentIDs, catalogBaseCollectionRequest(req), access)
-		return collection.Title, items, err
+		return collection.Title, items, nil
 	case CatalogSourceUserCollection:
 		store, err := r.catalogStoreForAccess(ctx, access)
 		if err != nil {
@@ -2598,37 +2631,6 @@ func intersectContentIDs(ids []string, allowed []string) []string {
 		}
 	}
 	return intersection
-}
-
-func (r *CatalogResolver) fetchAllBrowseCandidates(ctx context.Context, req CatalogRequest, access AccessFilter) ([]*models.MediaItem, error) {
-	filters, earlyEmpty, err := catalogBrowseFilters(req, access)
-	if err != nil {
-		return nil, err
-	}
-	if earlyEmpty {
-		return []*models.MediaItem{}, nil
-	}
-
-	allItems := make([]*models.MediaItem, 0)
-	page := filters
-	page.Limit = 100
-	page.Offset = 0
-	page.Sort = "created_at"
-	page.Order = "desc"
-
-	for {
-		result, err := r.browseRepo.Browse(ctx, page)
-		if err != nil {
-			return nil, fmt.Errorf("browsing catalog items: %w", err)
-		}
-		allItems = append(allItems, result.Items...)
-		if len(allItems) >= result.Total || len(result.Items) == 0 {
-			break
-		}
-		page.Offset += page.Limit
-	}
-
-	return allItems, nil
 }
 
 func (r *CatalogResolver) fetchAllSearchCandidates(ctx context.Context, req CatalogRequest, access AccessFilter) ([]*models.MediaItem, error) {
@@ -2987,6 +2989,8 @@ func catalogRuleMatchesItem(item *models.MediaItem, rule QueryRule) bool {
 		return compareCatalogStringSlice(item.Networks, rule.Op, rule.Value)
 	case "country":
 		return compareCatalogStringSlice(item.Countries, rule.Op, rule.Value)
+	case ruleFieldKeyword:
+		return compareCatalogStringSlice(item.Keywords, rule.Op, rule.Value)
 	case "original_language":
 		return compareCatalogString(item.OriginalLanguage, rule.Op, rule.Value)
 	case "content_rating":
@@ -3368,100 +3372,6 @@ func catalogItemReleaseDate(item *models.MediaItem) string {
 		return strings.TrimSpace(*item.FirstAirDate)
 	}
 	return ""
-}
-
-func sortCatalogItems(items []*models.MediaItem, sortConfig QuerySort) {
-	slices.SortStableFunc(items, func(a, b *models.MediaItem) int {
-		if a == nil && b == nil {
-			return 0
-		}
-		if a == nil {
-			return 1
-		}
-		if b == nil {
-			return -1
-		}
-
-		direction := 1
-		if sortConfig.Order == "desc" {
-			direction = -1
-		}
-
-		switch sortConfig.Field {
-		case "title":
-			left := strings.ToLower(firstNonEmptySearchValue(a.SortTitle, a.Title))
-			right := strings.ToLower(firstNonEmptySearchValue(b.SortTitle, b.Title))
-			if left == right {
-				left = strings.ToLower(a.Title)
-				right = strings.ToLower(b.Title)
-			}
-			if cmp := strings.Compare(left, right); cmp != 0 {
-				return cmp * direction
-			}
-		case "year":
-			if a.Year != b.Year {
-				if a.Year < b.Year {
-					return -1 * direction
-				}
-				return 1 * direction
-			}
-		case "rating_imdb":
-			left := -1.0
-			right := -1.0
-			if a.RatingIMDB != nil {
-				left = *a.RatingIMDB
-			}
-			if b.RatingIMDB != nil {
-				right = *b.RatingIMDB
-			}
-			if left != right {
-				if left < right {
-					return -1 * direction
-				}
-				return 1 * direction
-			}
-		case "release_date":
-			left := catalogItemReleaseDate(a)
-			right := catalogItemReleaseDate(b)
-			if left != right {
-				return strings.Compare(left, right) * direction
-			}
-		case "last_air_date":
-			var left, right string
-			if a.LastAirDate != nil {
-				left = strings.TrimSpace(*a.LastAirDate)
-			}
-			if b.LastAirDate != nil {
-				right = strings.TrimSpace(*b.LastAirDate)
-			}
-			if left == "" && right != "" {
-				return 1
-			}
-			if left != "" && right == "" {
-				return -1
-			}
-			if left != right {
-				return strings.Compare(left, right) * direction
-			}
-		case "added_at":
-			left := a.CreatedAt
-			right := b.CreatedAt
-			if a.AddedAt != nil {
-				left = *a.AddedAt
-			}
-			if b.AddedAt != nil {
-				right = *b.AddedAt
-			}
-			if !left.Equal(right) {
-				if left.Before(right) {
-					return -1 * direction
-				}
-				return 1 * direction
-			}
-		}
-
-		return strings.Compare(a.ContentID, b.ContentID)
-	})
 }
 
 func paginateCatalogItems(items []*models.MediaItem, offset, limit int) []*models.MediaItem {

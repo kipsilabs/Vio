@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
-	catalogsvc "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/sections"
 )
 
@@ -17,9 +16,6 @@ func (f *fakeAdminCollections) ListAdminCollections(context.Context, *int) (hand
 }
 func (f *fakeAdminCollections) AdminCollectionSections(_ context.Context, id string) ([]handlers.AdminCollectionSection, error) {
 	f.sectionReads++
-	if id != "c1" {
-		return nil, catalogsvc.ErrLibraryCollectionNotFound
-	}
 	return f.sections, nil
 }
 func (f *fakeAdminCollections) AdminCollectionRowCounts(_ context.Context, ids []string) (map[string]handlers.AdminCollectionRowCount, error) {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -467,41 +468,15 @@ func (h *Handler) handleABSAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	// Mint a NEW access token. ABS v2.26.0+ clients check whether the
-	// stored `serverConfig.token` equals the `user.token` echoed by
-	// /authorize; if equal they assume the server is still on the
-	// pre-v2.26 single-token shape and force re-login. Rotating the
-	// access JWT here keeps the client happy without changing the
-	// refresh-token contract. The OLD access JTI stays valid for its
-	// natural TTL (don't revoke — multiple devices share the same JTI
-	// via the share-on-login pattern, and a hard revoke would log
-	// other devices out).
-	access := a.Token
-	if h.deps.Config != nil && h.deps.TokenStore != nil {
-		if secret, err := h.deps.Config.JWTSecret(r.Context()); err == nil {
-			accessTTL, _ := h.deps.Config.AccessTTL(r.Context())
-			if accessTTL == 0 {
-				accessTTL = 24 * time.Hour
-			}
-			newJTI := ulid.Make().String()
-			if token, mintErr := IssueAccessToken(secret, a.UserID, a.ProfileID, a.PINRevision, newJTI, accessTTL); mintErr == nil {
-				persistErr := h.deps.TokenStore.IssueTokens(r.Context(), TokenSource{JTI: a.JTI}, ABSToken{
-					ID:        newJTI,
-					UserID:    a.UserID,
-					ProfileID: a.ProfileID,
-					Type:      "access",
-					JTI:       newJTI,
-					ExpiresAt: time.Now().Add(accessTTL),
-				})
-				if persistErr == nil {
-					access = token
-				} else if errors.Is(persistErr, ErrNotFound) {
-					// Revoked since bearerAuth checked it.
-					http.Error(w, "token revoked", http.StatusUnauthorized)
-					return
-				}
-			}
-		}
+	writeJSON(w, http.StatusOK, h.loginEnvelope(r.Context(), a, "", nil))
+}
+
+// allowAuthAttempt applies real ABS's authentication rate limit, shared by
+// /login, /auth/refresh, and /api/me/password, per client address. Over the
+// limit it answers 429 with ABS's JSON body and returns false.
+func (h *Handler) allowAuthAttempt(w http.ResponseWriter, r *http.Request) bool {
+	if h.deps.LoginLimiter.allowRequest(r) {
+		return true
 	}
 	// /authorize never issues a refresh token (the client already holds one),
 	// so there is nothing to return in the body.
@@ -764,20 +739,7 @@ func (h *Handler) revokeLogoutPrincipal(r *http.Request) {
 		return
 	}
 	if restricted, err := h.demoRestricted(revokeCtx, claims.UserID); err != nil || restricted {
-		// Demo visitors share one account and profile: end only the
-		// caller's own credentials, the presented access token and the
-		// refresh token the request carries, if any. No playback session
-		// records which token opened it, so none is closed. A setting this
-		// process has never read, or a role that can't be read, is treated
-		// the same way.
-		for _, jti := range []string{claims.JTI, presentedRefreshJTI(r, secret, claims)} {
-			if jti == "" {
-				continue
-			}
-			if err := h.deps.TokenStore.RevokeTokenByJTI(revokeCtx, jti); err != nil {
-				slog.WarnContext(revokeCtx, "abs logout: revoke token failed", "component", "audiobooks", "jti", jti, "err", err)
-			}
-		}
+		h.revokeOwnSignIn(revokeCtx, claims, presentedRefreshJTI(r, secret, claims))
 		return
 	}
 	if err := h.deps.TokenStore.RevokeTokensForPrincipal(revokeCtx, claims.UserID, claims.ProfileID); err != nil {
@@ -792,6 +754,93 @@ func (h *Handler) revokeLogoutPrincipal(r *http.Request) {
 		}
 	}
 	slog.DebugContext(r.Context(), "abs logout: revoked principal tokens", "component", "audiobooks", "jti", claims.JTI, "user", claims.UserID)
+}
+
+// revokeOwnSignIn signs out a demo visitor. Demo visitors share one account
+// and profile: end only the caller's own sign-in family (including rotated
+// successors and access tokens issued from that sign-in) and close any
+// playback sessions opened by that family. refreshJTI is the refresh token
+// the logout carried, or "".
+//
+// Both tokens are revoked before any session is closed: closing can be slow
+// enough to use up ctx's time limit.
+func (h *Handler) revokeOwnSignIn(ctx context.Context, claims *Claims, refreshJTI string) {
+	var families []string
+	for _, jti := range []string{claims.JTI, refreshJTI} {
+		if jti == "" {
+			continue
+		}
+		if fstore, ok := h.deps.TokenStore.(SignInFamilyStore); ok {
+			familyID, err := fstore.RevokeTokenFamilyByJTI(ctx, claims.UserID, claims.ProfileID, jti)
+			if err != nil {
+				slog.WarnContext(ctx, "abs logout: revoke token family failed", "component", "audiobooks", "jti", jti, "err", err)
+				continue
+			}
+			if familyID != "" && !slices.Contains(families, familyID) {
+				families = append(families, familyID)
+			}
+			continue
+		}
+		if err := h.deps.TokenStore.RevokeTokenByJTI(ctx, jti); err != nil {
+			slog.WarnContext(ctx, "abs logout: revoke token failed", "component", "audiobooks", "jti", jti, "err", err)
+		}
+	}
+	for _, familyID := range families {
+		h.closeAndTeardownFamilySessions(ctx, claims.UserID, claims.ProfileID, familyID, "abs_demo_logout")
+	}
+}
+
+func (h *Handler) closeAndTeardownFamilySessions(ctx context.Context, userID, profileID, familyID, reason string) {
+	if familyID == "" || h.deps.PlaybackSessionStore == nil {
+		return
+	}
+	cstore, ok := h.deps.PlaybackSessionStore.(PlaybackSessionCloseStore)
+	if !ok {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	closed, err := cstore.CloseOpenSessionsForFamilyReturning(closeCtx, userID, profileID, familyID)
+	if err != nil {
+		slog.WarnContext(closeCtx, "abs sign-in end: close family sessions failed", "component", "audiobooks", "user", userID, "profile", profileID, "err", err)
+		return
+	}
+	if len(closed) > 0 {
+		h.teardownClosedSessions(closeCtx, closed, reason)
+	}
+}
+
+// teardownClosedSessions stops local and remote HLS transcodes and finishes
+// native playback sessions for open ABS sessions that were closed or deleted.
+// Uses a bounded detached context so client disconnects cannot strand workers
+// or native session slots.
+func (h *Handler) teardownClosedSessions(ctx context.Context, sessions []ABSPlaybackSession, reason string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	finished := false
+	for _, s := range sessions {
+		if s.ReportOnly {
+			continue
+		}
+		if h.hls != nil {
+			h.hls.end(s.ID)
+			if s.PlayMethod == PlayMethodTranscode {
+				h.hls.stopRemoteSession(cleanupCtx, s)
+			}
+		}
+		if h.deps.NativeSessions != nil {
+			err := h.deps.NativeSessions.FinishSession(cleanupCtx, s.ID)
+			switch {
+			case err == nil:
+				finished = true
+			case !errors.Is(err, playback.ErrSessionNotFound):
+				slog.WarnContext(cleanupCtx, "abs session teardown: finish native session failed", "component", "audiobooks", "session_id", s.ID, "reason", reason, "error", err)
+			}
+		}
+	}
+	if finished {
+		h.syncNativeSessionsNow(cleanupCtx, reason)
+	}
 }
 
 // presentedRefreshJTI is the JTI of the refresh token a sign-out carries, in

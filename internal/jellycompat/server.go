@@ -21,6 +21,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/scantrigger"
@@ -57,6 +58,8 @@ type Dependencies struct {
 	// ActivityLogWriter records compat requests in the same activity log as the
 	// native API, attributed to the compat session's account. Nil disables it.
 	ActivityLogWriter activitylog.Writer
+	// ProfileEditsWaker is the native API's (Dependencies.ProfileEditsWaker).
+	ProfileEditsWaker profileedits.Waker
 	// NodeID stamps activity log entries with the serving node.
 	NodeID string
 	// StreamTelemetry is the local observation-only registry shared with the
@@ -73,6 +76,12 @@ type Dependencies struct {
 	// control-plane recipe store (Redis) so a restarted transcode node can rebuild
 	// a jellycompat session. Optional; nil disables the handoff.
 	RecipeNodeStore recipeNodePutter
+	// StreamDeny is the shared playback deny marker store the relays to
+	// transcode nodes check. Nil denies nothing.
+	StreamDeny *playback.StreamDeny
+	// OpenStreams is the process's registry of media responses in flight,
+	// which a deny ends. Nil ends none.
+	OpenStreams *playback.OpenStreams
 	// EventBus carries cluster events. The playback handler subscribes to
 	// proxies' requests to move a transcode off a node they cannot reach. Nil
 	// leaves proxy-egress transcodes without that failover.
@@ -100,8 +109,17 @@ type Dependencies struct {
 	// the server's local network only when it is a direct URL to this store
 	// (artworkurl.FetchContext); every other URL reaches public addresses only.
 	ArtworkStore blobstore.Store
-	// AvatarStore holds uploaded profile avatars (the native API's
-	// ProfileHandler.AvatarStore). Nil serves no user avatars.
+	// StreamStoredArtwork makes the image routes answer a stored image with its
+	// bytes, read from ArtworkStore, instead of a redirect to a link. It is set
+	// where the links point back at this server (a local store) or at a token
+	// endpoint, so a stored image never leaves through a link a cache keeps.
+	// Other S3 installs redirect.
+	StreamStoredArtwork bool
+	// ArtworkRepair queues the repair of a stored image a streamed request finds
+	// missing. Nil queues none.
+	ArtworkRepair artworkserve.Repairer
+	// AvatarStore holds uploaded profile avatars (the store
+	// handlers.NewProfileAvatarStore returns). Nil disables uploaded avatars.
 	AvatarStore blobstore.Store
 
 	// Direct service dependencies (replaces Client)
@@ -165,12 +183,16 @@ type Dependencies struct {
 	AccessFilterFn         AccessFilterResolver
 	PlaybackScopeResolver  ScopeResolver
 	NodePlanner            nodepool.SessionPlanner
-	// NodeKeys signs calls to stream nodes with each node's own key when the
-	// deployment has issued them; nil keeps the shared JWT secret.
-	NodeKeys    nodeauth.Keyring
-	JWTSecret   string
-	Recommender recommendations.Recommender
-	RecWorker   *recommendations.Worker
+	JWTSecret              string
+	// StreamTokens mints proxy stream tokens in the format the proxy
+	// verifies; nil keeps every token HS256 under JWTSecret.
+	StreamTokens *auth.StreamTokens
+	// NodeKeys signs calls to transcode nodes; see nodeauth.Keyring.
+	NodeKeys nodeauth.Keyring
+	// SourceGrants grants transcode nodes the sources they start on.
+	SourceGrants *nodesource.Grants
+	Recommender  recommendations.Recommender
+	RecWorker    *recommendations.Worker
 	// RecommendationReader serves /Movies/Recommendations from the cached
 	// rows the native API reads; nil answers an empty list.
 	RecommendationReader RecommendationRowReader
@@ -245,11 +267,6 @@ type Server struct {
 	deps    Dependencies
 }
 
-// NewServer creates a new Jellyfin-compatibility server.
-func NewServer(cfg *config.Config) *Server {
-	return NewServerWithDependencies(NewDependencies(cfg))
-}
-
 // NewServerWithDependencies creates a new Jellyfin-compatibility server using explicit dependencies.
 func NewServerWithDependencies(deps Dependencies) *Server {
 	deps = withDefaults(deps)
@@ -260,22 +277,12 @@ func NewServerWithDependencies(deps Dependencies) *Server {
 	}
 }
 
-// Handler returns the compat HTTP handler.
-func (s *Server) Handler() http.Handler {
-	return s.handler
-}
-
 // HTTPServer builds an http.Server using the compat listen address.
 func (s *Server) HTTPServer() *http.Server {
 	return &http.Server{
 		Addr:    s.cfg.JellyfinCompat.Listen,
 		Handler: s.handler,
 	}
-}
-
-// Dependencies returns the resolved dependency set.
-func (s *Server) Dependencies() Dependencies {
-	return s.deps
 }
 
 // SessionStore returns the compat session store for external revocation hooks.

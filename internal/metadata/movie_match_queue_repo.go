@@ -378,7 +378,11 @@ func (r *MovieMatchQueueRepository) UpdateError(ctx context.Context, mediaFileID
 }
 
 func (r *MovieMatchQueueRepository) UpdateFailure(ctx context.Context, mediaFileID int, leaseToken string, failure MatchFailure) error {
-	args, err := matchFailureArgs(failure, movieQueueRetryDelay, leaseToken, nil)
+	var extra map[string]any
+	if normalizeMatchFailureKind(failure.Kind) == MatchOutcomeCandidateRejected && failure.Decision != nil {
+		extra = map[string]any{"local_digest": failure.Decision.localMovieDigest}
+	}
+	args, err := matchFailureArgs(failure, movieQueueRetryDelay, leaseToken, extra)
 	if err != nil {
 		return err
 	}
@@ -416,54 +420,4 @@ func (r *MovieMatchQueueRepository) ListByFolder(ctx context.Context, folderID, 
 			q.last_attempted_at, q.attempt_count, q.last_error, q.state, q.failure_kind, q.failure_detail - 'local_digest',
 			q.deterministic_attempt_count, q.input_fingerprint, q.matcher_revision, q.parked_at, q.updated_at`,
 		`LEFT JOIN media_files mf ON mf.id = q.media_file_id`, `q.media_file_id`)
-}
-
-// CountByFolder returns how many movie queue rows a library has.
-func (r *MovieMatchQueueRepository) CountByFolder(ctx context.Context, folderID int) (int, error) {
-	if r == nil || r.pool == nil {
-		return 0, errors.New("movie match queue repository is not configured")
-	}
-	if err := requirePositiveID("folder id", folderID); err != nil {
-		return 0, err
-	}
-	var total int
-	if err := r.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM movie_match_queue WHERE media_folder_id = $1
-	`, folderID).Scan(&total); err != nil {
-		return 0, fmt.Errorf("counting movie queue rows: %w", err)
-	}
-	return total, nil
-}
-
-// CountStatesByFolder returns pending and parked counts for a library.
-func (r *MovieMatchQueueRepository) CountStatesByFolder(ctx context.Context, folderID int) (int, int, error) {
-	if r == nil || r.pool == nil {
-		return 0, 0, errors.New("movie match queue repository is not configured")
-	}
-	if err := requirePositiveID("folder id", folderID); err != nil {
-		return 0, 0, err
-	}
-	var pending, parked int
-	if err := r.pool.QueryRow(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE state = 'pending'),
-			COUNT(*) FILTER (WHERE state = 'parked')
-		FROM movie_match_queue
-		WHERE media_folder_id = $1
-	`, folderID).Scan(&pending, &parked); err != nil {
-		return 0, 0, fmt.Errorf("counting movie queue states: %w", err)
-	}
-	return pending, parked, nil
-}
-
-// CountByFolderAndState returns how many movie queue rows are in one state.
-func (r *MovieMatchQueueRepository) CountByFolderAndState(ctx context.Context, folderID int, state string) (int, error) {
-	if r == nil || r.pool == nil {
-		return 0, errors.New("movie match queue repository is not configured")
-	}
-	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM movie_match_queue WHERE media_folder_id = $1 AND state = $2`, folderID, state).Scan(&total); err != nil {
-		return 0, fmt.Errorf("counting movie queue state: %w", err)
-	}
-	return total, nil
 }

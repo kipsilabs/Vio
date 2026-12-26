@@ -16,11 +16,6 @@ import (
 // The groups match metadata.MergeMetadata. original_language is not among
 // them: FieldLanguage holds it for audiobook scans only, which read that lock
 // under the row lock.
-const (
-	columnKeywords    = "keywords"
-	artworkItemsTable = "media_items"
-)
-
 var itemLockableAssignments = func() string {
 	const (
 		releaseYear         = "year"
@@ -70,9 +65,8 @@ var itemLockableAssignments = func() string {
 		}},
 	} {
 		for _, column := range group.columns {
-			assignments = append(assignments, column+" = CASE WHEN "+
-				itemFieldLockedSQL(group.field)+" THEN media_items."+column+
-				" ELSE EXCLUDED."+column+" END")
+			assignments = append(assignments, column+" = "+
+				lockedExpression(artworkItemsTable, childLockedColumn{column: column, field: group.field}))
 		}
 	}
 	return strings.Join(assignments, ",\n\t\t\t")

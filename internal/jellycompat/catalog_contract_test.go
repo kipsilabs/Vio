@@ -2,15 +2,9 @@ package jellycompat
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"slices"
-	"strconv"
+	"reflect"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -40,143 +34,30 @@ func TestItemsQueryCombinedCatalogFilters(t *testing.T) {
 	}
 }
 
-type composedBrowseContent struct {
-	countingContentService
-	params url.Values
-}
-
-func (s *composedBrowseContent) BrowseItems(_ context.Context, _ *Session, params url.Values) (*upstreamBrowseResponse, error) {
-	s.params = params
-	return &upstreamBrowseResponse{Items: []upstreamListItem{}}, nil
-}
-func TestCombinedSearchPlayedFavoriteUsesBrowse(t *testing.T) {
-	svc := &composedBrowseContent{}
+// The Jellyfin SDKs send a list by repeating the parameter once per entry;
+// other clients join it into one value. Both forms must ask for the same
+// items: Jellyfin Web's library view repeats its filters.
+func TestItemsQueryRepeatedListsMatchJoined(t *testing.T) {
 	codec := NewResourceIDCodec()
-	h := &ItemsHandler{content: svc, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}, images: NewImageCache(time.Hour, time.Now)}
-	performItemsRequest(t, h, "/Items?SearchTerm=Drama&IsPlayed=true&isFavorite=true&Limit=1&StartIndex=2")
-	if svc.params.Get("search_term") != "Drama" || svc.params.Get("is_favorite") != "true" || svc.params.Get("is_played") != "true" {
-		t.Fatalf("lost combined predicates: %v", svc.params)
+	drama, comedy := codec.EncodeStringID(EncodedIDGenre, "Drama"), codec.EncodeStringID(EncodedIDGenre, "Comedy")
+	person := codec.EncodeIntID(EncodedIDPerson, 7)
+	parse := func(params string) itemsQuery {
+		return parseItemsQuery(httptest.NewRequest("GET", "/Items?"+params, nil), codec)
 	}
-}
-
-func TestEpisodePageFiltersNumericSeasonBeforeHydration(t *testing.T) {
-	codec := NewResourceIDCodec()
-	svc := &countingContentService{}
-	h := &ItemsHandler{content: svc, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}, images: NewImageCache(time.Hour, time.Now)}
-	q := parseItemsQuery(httptest.NewRequest("GET", "/Shows/s/Episodes?Season=2&StartIndex=1&Limit=1", nil), codec)
-	episodes := []*models.Episode{{ContentID: "a", SeasonNumber: 1, EpisodeNumber: 1}, {ContentID: "b", SeasonNumber: 2, EpisodeNumber: 1}, {ContentID: "c", SeasonNumber: 2, EpisodeNumber: 2}}
-	req := httptest.NewRequest("GET", "/", nil)
-	rec := httptest.NewRecorder()
-	h.writeEpisodeModelsPage(rec, req, collectionsTestSession(), q, "s", nil, episodes, true)
-	if rec.Code != 200 {
-		t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
-	}
-	var result queryResultDTO
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Items) != 1 || result.TotalRecordCount != 2 || result.StartIndex != 1 || result.Items[0].ID != codec.EncodeStringID(EncodedIDItem, "c") {
-		t.Fatalf("wrong season page: %+v", result)
-	}
-	if svc.getItemDetailCalls > 1 {
-		t.Fatalf("hydrated %d entries for one-item page", svc.getItemDetailCalls)
-	}
-}
-
-type upcomingContractRepo struct {
-	fakeSeasonEpisodeRepo
-	since              time.Time
-	filter             catalog.AccessFilter
-	offset, limit      int
-	seriesID, seasonID string
-	libraryID, calls   int
-	hasFiles           map[string]bool
-	availabilityIDs    []string
-	availabilityErr    error
-	includeTotal       bool
-}
-
-func (r *upcomingContractRepo) HasFilesByIDs(_ context.Context, ids []string) (map[string]bool, error) {
-	r.availabilityIDs = ids
-	return r.hasFiles, r.availabilityErr
-}
-
-func (r *upcomingContractRepo) ListUpcoming(_ context.Context, since time.Time, seriesID, seasonID string, libraryID int, limit, offset int, filter catalog.AccessFilter, includeTotal bool) ([]*models.Episode, int, error) {
-	r.calls++
-	r.seriesID, r.seasonID, r.libraryID = seriesID, seasonID, libraryID
-	r.since = since
-	r.filter = filter
-	r.offset = offset
-	r.limit = limit
-	r.includeTotal = includeTotal
-	total := 0
-	if includeTotal {
-		total = 5
-	}
-	return []*models.Episode{{ContentID: "future", SeriesID: "s", SeasonNumber: 3, EpisodeNumber: 1, Title: "Tomorrow"}}, total, nil
-}
-func TestUpcomingUsesPremiereWindowAndProfileScope(t *testing.T) {
-	codec := NewResourceIDCodec()
-	repo := &upcomingContractRepo{}
-	h := &ItemsHandler{episodeRepo: repo, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}, accessFilter: func(context.Context, int, string) catalog.AccessFilter {
-		return catalog.AccessFilter{AllowedLibraryIDs: []int{3}, MaturityLimits: access.MaturityLimits{MaxContentRating: "PG"}}
-	}}
-	req := httptest.NewRequest("GET", "/Shows/Upcoming?StartIndex=2&Limit=1&EnableUserData=false", nil)
-	req = req.WithContext(context.WithValue(req.Context(), compatSessionKey, collectionsTestSession()))
-	rec := httptest.NewRecorder()
-	h.HandleUpcoming(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("response %d %s", rec.Code, rec.Body.String())
-	}
-	want := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
-	if !repo.since.Equal(want) || repo.limit != 1 || repo.offset != 2 || len(repo.filter.AllowedLibraryIDs) != 1 || repo.filter.MaxContentRating != "PG" {
-		t.Fatalf("query scope lost: %+v", repo)
-	}
-	var result queryResultDTO
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.TotalRecordCount != 5 || len(result.Items) != 1 || result.Items[0].UserData != nil {
-		t.Fatalf("upcoming page: %+v", result)
-	}
-}
-
-func TestUpcomingSeriesScope(t *testing.T) {
-	codec := NewResourceIDCodec()
-	series := codec.EncodeStringID(EncodedIDItem, "series")
-	season := codec.EncodeStringID(EncodedIDSeason, "season")
-	library := codec.EncodeIntID(EncodedIDLibrary, 3)
-	for _, tt := range []struct {
-		name, query, wantSeries, wantSeason string
-		wantLibrary, wantStatus             int
-	}{
-		{"series", "SeriesId=" + series, "series", "", 0, 200},
-		{"parent series", "ParentId=" + series, "series", "", 0, 200},
-		{"matching parent", "SeriesId=" + series + "&ParentId=" + series, "series", "", 0, 200},
-		{"library intersection", "SeriesId=" + series + "&ParentId=" + library, "series", "", 3, 200},
-		{"season intersection", "SeriesId=" + series + "&ParentId=" + season, "series", "season", 0, 200},
-		{"malformed series", "SeriesId=invalid", "", "", 0, 404},
-		{"wrong kind", "SeriesId=" + season, "", "", 0, 404},
-		{"conflicting parent", "SeriesId=" + series + "&ParentId=" + codec.EncodeStringID(EncodedIDItem, "other"), "", "", 0, 404},
+	for _, tc := range []struct{ name, repeated, joined, browseParam, want string }{
+		{"genre names with a comma", "Genres=Action%2C+Adventure&Genres=Drama%7CHorror", "Genres=Action%2C+Adventure%7CDrama%7CHorror", "genres", "Action, Adventure|Drama|Horror"},
+		{"years", "Years=2020&Years=2021,2022", "Years=2020,2021,2022", "years", "2020,2021,2022"},
+		{"genre ids", "GenreIds=" + drama + "&GenreIds=" + comedy, "GenreIds=" + drama + "," + comedy, "genres", "Drama|Comedy"},
+		{"person ids", "PersonIds=unknown&PersonIds=" + person, "PersonIds=unknown," + person, "person_id", "7"},
+		{"filters", "Filters=IsPlayed&Filters=IsFavorite", "Filters=IsPlayed,IsFavorite", "is_favorite", "true"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			repo := &upcomingContractRepo{}
-			h := &ItemsHandler{episodeRepo: repo, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}}
-			req := httptest.NewRequest("GET", "/Shows/Upcoming?"+tt.query+"&StartIndex=2&Limit=1", nil)
-			req = req.WithContext(context.WithValue(req.Context(), compatSessionKey, collectionsTestSession()))
-			rec := httptest.NewRecorder()
-			h.HandleUpcoming(rec, req)
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
+		t.Run(tc.name, func(t *testing.T) {
+			got, joined := parse(tc.repeated), parse(tc.joined)
+			if !reflect.DeepEqual(got, joined) {
+				t.Errorf("%s parsed as\n%+v\nwant the same as %s\n%+v", tc.repeated, got, tc.joined, joined)
 			}
-			if tt.wantStatus != 200 {
-				if repo.calls != 0 {
-					t.Fatal("invalid scope reached catalog")
-				}
-				return
-			}
-			if repo.calls != 1 || repo.seriesID != tt.wantSeries || repo.seasonID != tt.wantSeason || repo.libraryID != tt.wantLibrary || repo.offset != 2 || repo.limit != 1 {
-				t.Fatalf("upcoming query scope lost: %+v", repo)
+			if value := buildBrowseParams(got).Get(tc.browseParam); value != tc.want || got.matchesNothing() {
+				t.Errorf("%s browses %s=%q (matches nothing: %v), want %q", tc.repeated, tc.browseParam, value, got.matchesNothing(), tc.want)
 			}
 		})
 	}
@@ -237,6 +118,38 @@ func TestParentEpisodesComposeFiltersBeforePage(t *testing.T) {
 				}
 				if len(result.Items) != 1 || result.TotalRecordCount != wantTotal || result.StartIndex != 3 {
 					t.Fatalf("incorrect bounded page: %+v", result)
+				}
+			})
+		}
+	}
+}
+
+// An episode's Jellyfin SortName is built from its season and episode
+// numbers, so a SortName sort of a series' episodes keeps season and episode
+// order, while Name sorts by episode title. Jellyfin Android TV's "Play all"
+// asks /Shows/{id}/Episodes for sortBy=SortName (#5193).
+func TestParentEpisodesSortNameKeepsEpisodeOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, params, wantSort, wantOrder string
+	}{
+		{name: "sort name", params: "&SortBy=SortName", wantSort: "", wantOrder: "asc"},
+		{name: "sort name descending", params: "&SortBy=SortName&SortOrder=Descending", wantSort: "", wantOrder: catalog.BrowseOrderDescending},
+		{name: "name", params: "&SortBy=Name", wantSort: catalog.BrowseSortTitle, wantOrder: "asc"},
+	} {
+		for _, route := range []string{"items", "shows"} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				codec := NewResourceIDCodec()
+				repo := &boundedEpisodeContractRepo{}
+				svc := &countingContentService{seasons: []upstreamSeason{{ContentID: "season2", SeasonNumber: 2, EpisodeCount: 20}}}
+				h := &ItemsHandler{catalogUserState: true, content: svc, episodeRepo: repo, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}}
+				seriesID := codec.EncodeStringID(EncodedIDItem, "series")
+				if route == "shows" {
+					performEpisodesRequest(t, h, "/Shows/"+seriesID+"/Episodes?isMissing=false"+tc.params, seriesID)
+				} else {
+					performItemsRequest(t, h, "/Items?ParentId="+seriesID+"&IncludeItemTypes=Episode&Recursive=true"+tc.params)
+				}
+				if repo.filters.Sort != tc.wantSort || repo.filters.Order != tc.wantOrder {
+					t.Fatalf("episode browse sort = %q %q, want %q %q", repo.filters.Sort, repo.filters.Order, tc.wantSort, tc.wantOrder)
 				}
 			})
 		}

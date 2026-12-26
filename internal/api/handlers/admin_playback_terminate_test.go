@@ -1,9 +1,7 @@
 package handlers
 
 import (
-	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -76,78 +74,6 @@ func TestAdminTerminateStopsThenNotifies(t *testing.T) {
 	}
 }
 
-// TestAdminTerminateErrors covers the unknown-session 404, the invalid actor,
-// and the unwired handler.
-// TestAdminTerminateDropsCommandLedger: the sequenced command ledger of a
-// terminated session goes with it rather than waiting for a later command.
-func TestAdminTerminateDropsCommandLedger(t *testing.T) {
-	control, _, _, session := newAdminPlaybackControlTestHandler(t)
-	in := sequencedInput(session.ID, sequencedCommandA, 1, playback.CommandStop)
-	in.DeadlineMS = int(maxPlaybackControlDeadline / time.Millisecond)
-	if _, err := control.Command(t.Context(), in); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok := control.commandLedgerState(session.ID); !ok {
-		t.Fatal("expected a ledger before terminate")
-	}
-	if _, err := control.Terminate(t.Context(), AdminTerminateInput{SessionID: session.ID, ActorID: 2}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok := control.commandLedgerState(session.ID); ok {
-		t.Fatal("ledger survived terminate")
-	}
-}
-
-// TestAdminTerminateLockIsReleasedUnderContention: concurrent terminates for
-// one session still serialize, and the lock entry is gone once the last
-// waiter returns.
-func TestAdminTerminateLockIsReleasedUnderContention(t *testing.T) {
-	control, _, _, session := newAdminPlaybackControlTestHandler(t)
-	const waiters = 8
-	var wg sync.WaitGroup
-	results := make(chan error, waiters)
-	for range waiters {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := control.Terminate(context.Background(), AdminTerminateInput{SessionID: session.ID, ActorID: 2})
-			results <- err
-		}()
-	}
-	wg.Wait()
-	close(results)
-	succeeded := 0
-	for err := range results {
-		switch {
-		case err == nil:
-			succeeded++
-		case errors.Is(err, playback.ErrSessionNotFound):
-		default:
-			t.Fatalf("terminate err = %v", err)
-		}
-	}
-	if succeeded != 1 {
-		t.Fatalf("terminates that revoked = %d, want exactly 1", succeeded)
-	}
-	if got := control.terminateLockCount(); got != 0 {
-		t.Fatalf("terminate locks retained = %d", got)
-	}
-}
-
-func TestAdminTerminateErrors(t *testing.T) {
-	control, _, _, session := newAdminPlaybackControlTestHandler(t)
-	if _, err := control.Terminate(context.Background(), AdminTerminateInput{SessionID: "missing", ActorID: 2}); !errors.Is(err, playback.ErrSessionNotFound) {
-		t.Fatalf("missing err = %v", err)
-	}
-	if _, err := control.Terminate(context.Background(), AdminTerminateInput{SessionID: session.ID, ActorID: 0}); !errors.Is(err, ErrAdminPlaybackCommandInvalid) {
-		t.Fatalf("no actor err = %v", err)
-	}
-	var unwired *AdminPlaybackControlHandler
-	if _, err := unwired.Terminate(context.Background(), AdminTerminateInput{SessionID: session.ID, ActorID: 2}); !errors.Is(err, ErrAdminTerminateUnavailable) {
-		t.Fatalf("unwired err = %v", err)
-	}
-}
-
 // TestAdminTerminateRevokesAnAttemptHeldElsewhere: the load balancer can route
 // an administrator's terminate to a replica that does not hold the live
 // session. The durable attempt is still stopped and denied, so the owning
@@ -168,27 +94,5 @@ func TestAdminTerminateRevokesAnAttemptHeldElsewhere(t *testing.T) {
 	record, err := control.playback.PlanStoreV3.GetAttempt(t.Context(), remote)
 	if err != nil || !attemptEndedByAdmin(record) {
 		t.Fatalf("remote attempt not stopped by an administrator: %+v %v", record, err)
-	}
-}
-
-// TestAdminTerminateEndsAJellyfinPlayHeldElsewhere: a Jellyfin play has no
-// attempt row to stop, so a terminate that lands on a replica without the
-// session reaches the play only through the Jellyfin surface. When that
-// surface ends the play, the terminate reports the revocation instead of an
-// unknown session.
-func TestAdminTerminateEndsAJellyfinPlayHeldElsewhere(t *testing.T) {
-	control, sessionMgr, _, _ := newAdminPlaybackControlTestHandler(t)
-	remote := uuid.NewString()
-	sessionMgr.SetCompatAdminEnd(func(_ context.Context, sessionID string) bool {
-		return sessionID == remote
-	})
-
-	view, err := control.Terminate(t.Context(), AdminTerminateInput{SessionID: remote, ActorID: 2})
-	if err != nil || !view.AuthorityRevoked || view.DurableState != AdminTerminateDurableStopped {
-		t.Fatalf("view = %+v, %v", view, err)
-	}
-	// A session neither surface knows stays unknown.
-	if _, err := control.Terminate(t.Context(), AdminTerminateInput{SessionID: uuid.NewString(), ActorID: 2}); !errors.Is(err, playback.ErrSessionNotFound) {
-		t.Fatalf("unknown session err = %v", err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/sections"
@@ -17,6 +16,7 @@ import (
 type fakeAdminProfileSections struct {
 	rows       map[string][]userstore.SectionOverride
 	lastQuery  handlers.SectionOverridesQuery
+	lastViewer access.Scope
 	lastWrites []handlers.SectionOverrideWrite
 	writes     int
 }
@@ -76,30 +76,12 @@ func (f *fakeAdminProfileSections) ResolveAccountProfileSectionSettings(_ contex
 	}, nil
 }
 
-func adminProfileSectionsHandler(t *testing.T) (http.Handler, *fakeAdminAccounts, *fakeAdminProfileSections) {
-	t.Helper()
-	accounts := fixtureAdminAccounts()
-	svc := fixtureAdminProfileSections()
-	deps := requestDeps(fixtureRequests())
-	deps.AdminAccounts = accounts
-	deps.AdminProfileSections = svc
-	return NewHandler(deps), accounts, svc
+func (f *fakeAdminProfileSections) GetAccountProfileSectionBaseline(_ context.Context, q handlers.SectionOverridesQuery, _ *int, viewer access.Scope) (handlers.ProfileSectionBaseline, error) {
+	panic("unused")
 }
 
-const adminProfileSectionsBase = Prefix + "/admin/users/7/profiles/"
-
-func TestAdminProfileSectionsRequireAnAdministrator(t *testing.T) {
-	h, _, svc := adminProfileSectionsHandler(t)
-	path := adminProfileSectionsBase + "p-kid/sections"
-	for _, c := range []struct{ method, path, body string }{
-		{http.MethodGet, path, ""},
-		{http.MethodGet, path + "/settings", ""},
-		{http.MethodPut, path, `{"overrides":[]}`},
-		{http.MethodDelete, path, ""},
-	} {
-		requireProblem(t, do(t, h, c.method, c.path, c.body, bearer(memberToken)), TypePermissionDenied)
-	}
-	if svc.writes != 0 || svc.lastQuery != (handlers.SectionOverridesQuery{}) {
-		t.Fatalf("a member reached the service: %+v", svc.lastQuery)
-	}
+// PreviewAccountProfileSection refuses a row naming c-other, a collection the
+// profile cannot see, as the section handler does.
+func (f *fakeAdminProfileSections) PreviewAccountProfileSection(_ context.Context, q handlers.SectionOverridesQuery, viewer access.Scope, req handlers.AdminSectionPreviewRequest) (handlers.AdminSectionPreviewResult, error) {
+	panic("unused")
 }

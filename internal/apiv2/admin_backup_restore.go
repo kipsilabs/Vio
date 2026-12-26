@@ -102,7 +102,7 @@ type AdminBackupRestoreAccount struct {
 // AdminBackupRestorePolicyDifference is one policy field this server would
 // grant more of.
 type AdminBackupRestorePolicyDifference struct {
-	Field  string `json:"field" enum:"library_ids,max_playback_quality,max_streams,max_transcodes,max_remote_stream_bitrate_kbps,max_local_stream_bitrate_kbps,max_profiles,download_allowed,download_transcode_allowed,transcode_allowed,audio_transcode_allowed,requests_allowed,permissions"`
+	Field  string `json:"field" enum:"library_ids,max_playback_quality,max_streams,reserved_live_streams,conditional_live_streams,live_stream_priority,max_transcodes,max_remote_stream_bitrate_kbps,max_local_stream_bitrate_kbps,max_profiles,download_allowed,download_transcode_allowed,transcode_allowed,audio_transcode_allowed,requests_allowed,permissions"`
 	Backup string `json:"backup" doc:"The value in the backup, as display text"`
 	Here   string `json:"here" doc:"The value this server would give, as display text"`
 }
@@ -230,6 +230,14 @@ type AdminBackupRestoreReportItem struct {
 	MissingBlobs    []string `json:"missing_blobs"`
 	// Account is a users item's outcome per profile.
 	Account *AdminBackupRestoreReportAccount `json:"account,omitempty"`
+	// Settings is a settings page's outcome per setting.
+	Settings []AdminBackupRestoreReportSetting `json:"settings,omitempty" doc:"The settings a settings page restored, cleared or left out, by key, with what the restore did with each; message and notes summarize them in English. A setting known to be unchanged is not listed. Absent when there are none, when the item failed or was left out as changed_since_preview, and in reports written before the field existed"`
+}
+
+// AdminBackupRestoreReportSetting is what a restore did with one setting.
+type AdminBackupRestoreReportSetting struct {
+	Key    string `json:"key"`
+	Status string `json:"status" enum:"restored,cleared,needs_another_key,kept_stricter,unverified_backup,managed_by_environment" doc:"restored: the setting has the backup's value; cleared: a service secret cleared, or its switch turned off, because the service's address changed and the backup is missing a secret this server can read for it; any other status: left out, as in the preview"`
 }
 
 // AdminBackupRestoreReportAccount is a restored account's outcome.
@@ -480,9 +488,14 @@ func backupRestoreReportOf(job *models.AdminJob) *AdminBackupRestoreReport {
 		out.LibraryMap = append(out.LibraryMap, AdminBackupLibraryMapping{BackupID: ID(id), LocalID: &local, Status: backup.ItemOnThisServer})
 	}
 	for _, it := range report.Items {
+		var settings []AdminBackupRestoreReportSetting
+		for _, setting := range it.Settings {
+			settings = append(settings, AdminBackupRestoreReportSetting(setting))
+		}
 		out.Items = append(out.Items, AdminBackupRestoreReportItem{Section: it.Section, ID: it.ID, Kind: it.Kind, Label: it.Label, Outcome: it.Outcome,
 			Reason: it.Reason, Message: it.Message, Error: it.Error, RestartRequired: it.RestartRequired, RestartKeys: nonNilStrings(it.RestartKeys),
-			Notes: nonNilStrings(it.Notes), MissingBlobs: nonNilStrings(it.MissingBlobs), Account: adminBackupRestoreReportAccountOf(it.Account)})
+			Notes: nonNilStrings(it.Notes), MissingBlobs: nonNilStrings(it.MissingBlobs), Account: adminBackupRestoreReportAccountOf(it.Account),
+			Settings: settings})
 	}
 	out.Counts = AdminBackupRestoreCounts{Restored: report.Counts[backup.OutcomeRestored], Unchanged: report.Counts[backup.OutcomeUnchanged],
 		LeftOut: report.Counts[backup.OutcomeLeftOut], Failed: report.Counts[backup.OutcomeFailed]}

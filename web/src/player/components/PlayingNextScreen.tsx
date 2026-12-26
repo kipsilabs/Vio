@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { ClampedText } from "@/components/ClampedText";
+import "@/styles/player-hud.css";
+import {
+  AIR_DATE_TITLE_SEPARATOR,
+  airDateWithTitle,
+  episodeAirDateLabel,
+} from "@/lib/episodeCardLabels";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Play, Shuffle, X } from "lucide-react";
 import type { EpisodeRef, PlaybackStartTrigger } from "../types";
 import type { ContinueWatchingItem } from "@/hooks/queries/progress";
@@ -15,6 +21,7 @@ import { formatRuntimeMinutes } from "@/lib/mediaFormat";
 import { useDateTimeFormat } from "@/hooks/useDateTimeFormat";
 import MachineTranslatedLabel from "@/pages/ItemDetail/components/MachineTranslatedLabel";
 import { hasMachineTranslation } from "@/pages/ItemDetail/components/machineTranslation";
+import { isRemoteBack } from "@/hooks/useRemoteBackKey";
 
 /** Decorative separators between values; not text, so not translated. */
 const EM_DASH = "\u2014";
@@ -44,6 +51,10 @@ interface PlayingNextScreenProps {
 
 const COUNTDOWN_SECONDS = 10;
 
+// Mount entrances use CSS keyframes: `animate-fade-in` sets the base animation
+// so the arbitrary delay, duration, and fill-mode utilities override it, and
+// `motion-safe:[animation-name:slide-up]` adds the vertical slide only when
+// motion is allowed (leaving fades intact under reduced motion).
 export function PlayingNextScreen({
   seriesId,
   seriesTitle,
@@ -114,7 +125,9 @@ export function PlayingNextScreen({
   // -- Keyboard shortcuts --
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // Every key a remote sends as Back, so Backspace closes the screen
+      // instead of the page-level Back key leaving it.
+      if (isRemoteBack(e)) {
         e.preventDefault();
         onClose();
       } else if (e.key === "Enter" && onPlayNow) {
@@ -155,12 +168,7 @@ export function PlayingNextScreen({
     : t("upNext.endOfPlayback");
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.5 }}
-      className="fixed inset-0 z-50 flex flex-col text-white"
-    >
+    <div className="hud animate-fade-in fixed inset-0 z-50 flex flex-col text-white [animation-duration:500ms] [animation-fill-mode:both]">
       {/* Atmospheric blurred background */}
       <div className="absolute inset-0 -z-10 overflow-hidden">
         {episodeStillUrl ? (
@@ -180,29 +188,22 @@ export function PlayingNextScreen({
       </div>
 
       {/* Close button */}
-      <motion.button
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.3 }}
+      <button
         onClick={onClose}
         type="button"
-        className="absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 backdrop-blur-sm transition-colors hover:bg-white/20 sm:end-5 sm:top-5 sm:h-10 sm:w-10"
+        className="hud-glass-btn animate-fade-in absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-10 [animation-delay:300ms] [animation-fill-mode:both] sm:end-8 sm:top-6 rtl:right-auto rtl:left-[max(1rem,env(safe-area-inset-left))] sm:rtl:left-8"
         title={t("web.player.upNext.closeTitle")}
       >
-        <X className="h-4 w-4 sm:h-5 sm:w-5" />
-      </motion.button>
+        <X />
+      </button>
 
       {/* Main content. `my-auto` on the inner block centers vertically when it
           fits and falls back to top-aligned + scrollable when content is too
           tall — avoids the `justify-center` trap that clips both ends. */}
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 md:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.15 }}
-          className="my-auto flex w-full flex-col items-center"
-          style={{ maxWidth: "min(92vw, 820px)" }}
-        >
+      {/* Wide screens: the finishing episode (VideoPlayer's mini player) holds
+          the start side, and this column is the one compact "up next" panel. */}
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 md:px-8 lg:items-start lg:ps-[calc(var(--postroll-video-width)+6rem)] lg:pe-14">
+        <div className="animate-fade-in my-auto flex w-full max-w-[min(92vw,820px)] flex-col items-center [--slide-up-from:20px] [animation-delay:150ms] [animation-duration:500ms] [animation-fill-mode:both] motion-safe:[animation-name:slide-up] lg:max-w-[34rem] lg:items-start">
           {shuffle && (
             <div className="mb-3 inline-flex max-w-full items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold text-white/75 ring-1 ring-white/10 backdrop-blur-sm sm:text-xs">
               <Shuffle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -297,10 +298,13 @@ export function PlayingNextScreen({
                   // text is centered, the padding gives the "…" that room, and the
                   // negative margin and wider cap keep the lines as wide as before. A
                   // long unbroken word, such as a link, wraps rather than widening the
-                  // box past the screen.
-                  <p className="mt-1 line-clamp-2 max-w-xl text-xs leading-relaxed wrap-anywhere text-white/50 max-lg:-mx-[0.5em] max-lg:max-w-[calc(var(--container-xl)+1em)] max-lg:px-[0.5em] sm:text-sm">
-                    {nextEpisode.overview}
-                  </p>
+                  // box past the screen. Cut text that runs the other way aligns to its
+                  // own start (app.css).
+                  <ClampedText
+                    text={nextEpisode.overview}
+                    title={nextEpisode.overview}
+                    className="mt-1.5 line-clamp-2 max-w-xl text-sm leading-relaxed wrap-anywhere text-[var(--hud-ash)] max-lg:-mx-[0.5em] max-lg:max-w-[calc(var(--container-xl)+1em)] max-lg:px-[0.5em]"
+                  />
                 )}
                 {nextEpisode.overview &&
                   !hideOverview &&
@@ -309,13 +313,8 @@ export function PlayingNextScreen({
                   )}
               </div>
 
-              {/* Actions */}
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.4, delay: 0.3 }}
-                className="mt-3 flex items-center gap-3 sm:mt-4 sm:gap-4"
-              >
+              {/* Actions: Play Now, then what happens if the viewer does nothing. */}
+              <div className="animate-fade-in mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-3 [--slide-up-from:10px] [animation-delay:300ms] [animation-duration:400ms] [animation-fill-mode:both] motion-safe:[animation-name:slide-up] lg:justify-start">
                 <button
                   onClick={() => onPlayNow?.("viewer")}
                   type="button"
@@ -369,7 +368,14 @@ export function PlayingNextScreen({
                     </span>
                   </motion.div>
                 )}
-              </motion.div>
+                {/* Said once when the countdown starts, not on every tick, so a
+                    screen reader hears how long there is to turn autoplay off. */}
+                <span className="sr-only" aria-live="polite">
+                  {autoplay && videoEnded
+                    ? t("web.player.upNext.startsIn", { count: COUNTDOWN_SECONDS })
+                    : ""}
+                </span>
+              </div>
 
               <div className="mt-2 flex items-center gap-2 text-xs text-white/30 sm:mt-2.5">
                 {/* Auto-play toggle */}
@@ -413,7 +419,10 @@ export function PlayingNextScreen({
               </button>
             </>
           )}
-        </motion.div>
+          {/* On Deck follows the next item in the same column, so the screen
+              reads as one group rather than a header and a footer. */}
+          {onDeckItems.length > 0 && <OnDeckCarousel items={onDeckItems} onPlayItem={onPlayItem} />}
+        </div>
       </div>
 
       {/* On Deck section */}
@@ -421,7 +430,7 @@ export function PlayingNextScreen({
 
       {/* Bottom spacer */}
       <div className="h-3 shrink-0 sm:h-4" />
-    </motion.div>
+    </div>
   );
 }
 
@@ -440,12 +449,7 @@ function OnDeckCarousel({
   });
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, delay: 0.45 }}
-      className="shrink-0 px-4 pb-3 sm:px-6 sm:pb-4 md:px-8"
-    >
+    <div className="animate-fade-in mt-10 w-full shrink-0 pb-3 [--slide-up-from:16px] [animation-delay:450ms] [animation-duration:400ms] [animation-fill-mode:both] motion-safe:[animation-name:slide-up] sm:mt-12">
       <div className="mb-2 flex items-center justify-between sm:mb-3">
         <h3 className="text-[10px] font-semibold tracking-wider text-white/40 uppercase sm:text-xs">
           {t("upNext.onDeck")}
@@ -558,6 +562,6 @@ function OnDeckCarousel({
           })}
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

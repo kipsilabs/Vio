@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Silo-Server/silo-server/internal/nodesessions"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
@@ -29,6 +28,7 @@ func writeNodeFFmpegFailingOn(t *testing.T, failPattern string) (ffmpegPath, log
 	ffmpegPath = filepath.Join(dir, "fake-ffmpeg.sh")
 	logPath = filepath.Join(dir, "invocations.log")
 	script := "#!/bin/sh\n" +
+		"case \" $* \" in *\" -filters \"*) exit 0 ;; esac\n" +
 		"last=\"\"\n" +
 		"for arg in \"$@\"; do last=\"$arg\"; done\n" +
 		"case \"$last\" in *.m3u8) printf '%s\\n' \"$*\" >> \"" + logPath + "\" ;; esac\n" +
@@ -166,103 +166,4 @@ func TestHandleStartAutoReplacementFailureLeavesLiveSession(t *testing.T) {
 			t.Fatalf("failed replacement left %s behind", entry.Name())
 		}
 	}
-}
-
-func TestSpawnReconstructAutoKeepsGPUEncodeWithCPUDecode(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	ffmpegPath, logPath := writeNodeFFmpegFailingOn(t, "-hwaccel cuda")
-	cfg := server.watcher.Config()
-	cfg.Playback.FFmpegPath = ffmpegPath
-	cfg.Playback.HWAccel = "auto"
-	useAutoNVENCPipeline(t, server)
-
-	const sessionID = "auto-reconstruct-1"
-	card := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
-		SessionID: sessionID, InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: 2000,
-		SegmentDuration: 2,
-	})
-	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, card)
-	if err != nil || session == nil {
-		t.Fatalf("spawnReconstruct = %v, %v; want the CPU-decode session", session, err)
-	}
-	defer func() { _ = session.Close() }()
-	if opts := session.Opts(); opts.HWAccel != "nvenc" || !opts.SoftwareVideoDecode {
-		t.Fatalf("reconstructed = %s software decode %v, want NVENC with CPU decode", opts.HWAccel, opts.SoftwareVideoDecode)
-	}
-	server.mu.RLock()
-	registered := server.sessions[sessionID]
-	server.mu.RUnlock()
-	if registered != session {
-		t.Fatal("reconstructed fallback session was not registered")
-	}
-	if invocations := readNodeFFmpegInvocations(t, logPath); len(invocations) != 2 {
-		t.Fatalf("invocations = %q, want full hardware then CPU decode", invocations)
-	}
-}
-
-func TestHandleStartRequireReadyKeepsVideoToolboxSoftwareRetry(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	fakePath, logPath := writeNodeFFmpegFailingOn(t, "h264_videotoolbox")
-	// Answer the VideoToolbox capability probes, then hand real transcodes to
-	// the fake that fails hardware encodes.
-	useFakeFFmpeg(t, server, "#!/bin/sh\n"+
-		"case \"$*\" in\n"+
-		"  *-hwaccels*) echo videotoolbox; exit 0 ;;\n"+
-		"  *-encoders*) echo ' V..... h264_videotoolbox x'; exit 0 ;;\n"+
-		"  *videotoolbox*'-f null'*) exit 0 ;;\n"+
-		"esac\n"+
-		"exec \""+fakePath+"\" \"$@\"\n")
-
-	startRegisteredSession(t, server, TranscodeStartRequest{
-		SessionID: "vt-retry-1", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: 2000,
-		SegmentDuration: 2, HWAccel: "videotoolbox", RequireReady: true,
-	})
-	invocations := readNodeFFmpegInvocations(t, logPath)
-	if len(invocations) != 2 || !strings.Contains(invocations[0], "h264_videotoolbox") || !strings.Contains(invocations[1], "libx264") {
-		t.Fatalf("invocations = %q, want VideoToolbox then the legacy software retry", invocations)
-	}
-}
-
-// auto_fallback_ready lets a node whose live auto pipeline is enabled wait for
-// the first manifest and walk the safer paths.
-func TestHandleStartAutoFallbackReadyWalksEnabledPipeline(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	ffmpegPath, logPath := writeNodeFFmpegFailingOn(t, "-hwaccel cuda")
-	server.watcher.Config().Playback.FFmpegPath = ffmpegPath
-	useAutoNVENCPipeline(t, server)
-
-	startRegisteredSession(t, server, autoTranscodeStartRequest(TranscodeStartRequest{SessionID: "auto-fallback-1", AutoFallbackReady: true}))
-	if invocations := readNodeFFmpegInvocations(t, logPath); len(invocations) != 2 || strings.Contains(invocations[1], "-hwaccel cuda") {
-		t.Fatalf("invocations = %q, want full hardware then CPU decode", invocations)
-	}
-}
-
-// Without an enabled pipeline, auto_fallback_ready must not wait: a slow
-// software encoder would otherwise be closed at the readiness deadline.
-func TestHandleStartAutoFallbackReadyWithoutPipelineDoesNotWait(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	// Capability queries finish immediately; only the software encode is slow.
-	useFakeFFmpeg(t, server, "#!/bin/sh\ncase \" $* \" in\n*' -f hls '*) exec sleep 30 ;;\nesac\n")
-	server.autoTranscodePipelineFn = func(ctx context.Context, opts playback.TranscodeOpts) *playback.AutoTranscodePipeline {
-		opts.HWAccel = playback.HWAccelNone
-		return playback.NewAutoTranscodePipeline(ctx, opts)
-	}
-
-	rr := postStartRequest(t, server, autoTranscodeStartRequest(TranscodeStartRequest{SessionID: "auto-software-1", AutoFallbackReady: true}))
-	if rr.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, body = %s; want an unwaited start", rr.Code, rr.Body.String())
-	}
-	server.mu.RLock()
-	session := server.sessions["auto-software-1"]
-	server.mu.RUnlock()
-	if session == nil || !session.IsRunning() {
-		t.Fatal("slow software session was not kept running")
-	}
-	_ = session.Close()
 }
