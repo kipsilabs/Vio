@@ -320,7 +320,6 @@ export interface OnNowPlace {
   after: string | null;
 }
 
-
 /**
  * Where On Now rows with cards stood on a profile's Home the last time it
  * loaded in this browser, so Home can hold their places until it knows them
