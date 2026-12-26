@@ -205,8 +205,10 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 			return nil, err
 		}
 	}
-	if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, raw, limits, preverified); err != nil {
-		return nil, err
+	if isLocalMatroskaTrackPath(filePath) && !fspath.IsRelayed(filePath) {
+		if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, raw, limits, preverified); err != nil {
+			return nil, err
+		}
 	}
 	if readFrameSideData {
 		if err := applyPrimaryVideoFrameSideData(ctx, ffprobePath, filePath, raw.Streams); err != nil {
@@ -248,13 +250,16 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	defer cancel()
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
-	args := slices.Concat(limits.inputOptions, []string{
+	args := []string{
 		"-v", "error",
 		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		ffprobeShowFormatFlag,
 		ffprobeShowStreamsFlag,
 		ffprobeShowChaptersFlag,
-	})
+		probeSizeFlag, probeSizeLimit,
+		probeAnalyzeDurationFlag, probeAnalyzeDuration,
+	}
+	args = append(args, limits.inputOptions...)
 	if !fspath.IsRelayed(filePath) {
 		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
 	}
@@ -274,16 +279,9 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 			return nil, ctx.Err()
 		}
 	}
-	cmd := fspath.CommandContext(probeCtx, ffprobePath, args...)
-	cmd.WaitDelay = limits.waitDelay
-
-	output, err := cmd.Output()
-	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, err, probeCtx.Err())
+	output, err := runFFprobeBounded(probeCtx, ctx, ffprobePath, filePath, args, limits)
 	if err != nil {
-		if probeTimedOut(ctx, probeCtx) {
-			return nil, fmt.Errorf("%w: no result for %s within %s", errProbeTimeout, filePath, limits.probe)
-		}
-		return nil, fmt.Errorf("ffprobe failed for %s: %w", filePath, err)
+		return nil, err
 	}
 
 	var raw ffprobeOutput
