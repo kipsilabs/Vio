@@ -228,14 +228,17 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.subtitleLanguages = splitCommaValues(q.Values("SubtitleLanguages"))
 	}
 	result.hasRootFilter = hasAnyNonEmptyParam(q, jellyfinRootFilterParams)
-	result.isFavorite = hasFilter(q.Get("Filters"), "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
-	result.isResumable = hasFilter(q.Get("Filters"), "IsResumable")
-	result.isNotFolder = hasFilter(q.Get("Filters"), "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
+	// Jellyfin Web repeats Filters once per ticked filter; other clients join
+	// them into one comma-separated value. Both forms must mean the same.
+	filters := strings.Join(q.Values("Filters"), ",")
+	result.isFavorite = hasFilter(filters, "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
+	result.isResumable = hasFilter(filters, "IsResumable")
+	result.isNotFolder = hasFilter(filters, "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
 
-	if hasFilter(q.Get("Filters"), "IsPlayed") {
+	if hasFilter(filters, "IsPlayed") {
 		result.isPlayed = new(true)
 	}
-	if hasFilter(q.Get("Filters"), "IsUnplayed") {
+	if hasFilter(filters, "IsUnplayed") {
 		result.isPlayed = new(false)
 	}
 	// IsPlayed filter.
