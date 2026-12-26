@@ -82,8 +82,8 @@ export function NowPlayingWidget() {
           {t("web.admin.dashboard.widgets.nowPlaying.idle")}
         </div>
         <Link
-          to="/admin/insights"
-          className="text-muted-foreground hover:text-primary shrink-0 text-[0.6875rem] transition-colors"
+          to="/admin/activity"
+          className="text-muted-foreground hover:text-primary shrink-0 text-[11px] transition-colors"
         >
           {t("web.admin.dashboard.widgets.nowPlaying.viewActivity")}
         </Link>
@@ -99,8 +99,8 @@ export function NowPlayingWidget() {
         </div>
         {streams.length > 0 && (
           <Link
-            to="/admin/insights"
-            className="text-muted-foreground hover:text-primary text-[0.6875rem] transition-colors"
+            to="/admin/activity"
+            className="text-muted-foreground hover:text-primary text-[11px] transition-colors"
           >
             {t("web.admin.dashboard.widgets.nowPlaying.viewAll", {
               count: streams.length,
@@ -333,6 +333,11 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
             padding, and 2px of border. Keep it in rem so it grows with
             Text Size. */}
         <div className="mb-1.5 flex max-h-[calc(1rem+2px)] flex-wrap gap-1 overflow-hidden leading-3 [&>*]:leading-3">
+          <span
+            className={`inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold ${methodMeta.badgeClass}`}
+          >
+            {methodMeta.label}
+          </span>
           <MethodPill method={method} />
           <JellyfinSessionPill session={session} />
           <TvOriginPill origin={session.origin} />
@@ -340,6 +345,14 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
               route badges below then leave the network out. */}
           <SiloDirectBadge session={session} />
           {clientLabel ? (
+            <span
+              title={session.client_user_agent || clientLabel}
+              className="border-border/60 bg-muted/30 text-muted-foreground inline-flex max-w-[9rem] rounded border px-1.5 py-0.5 text-[9px] font-semibold"
+            >
+              <span dir="auto" className="truncate">
+                {clientLabel}
+              </span>
+            </span>
             <ClientPill title={session.client_user_agent || clientLabel} label={clientLabel} />
           ) : null}
           <PlaybackRouteBadges session={session} showNetwork={!isSiloDirectSession(session)} />
@@ -351,6 +364,17 @@ function StreamCard({ session, showPoster }: { session: AdminSession; showPoster
         {/* User. One line at every width, so the card never grows taller:
             the name truncates and the times keep their full width. */}
         <div className="mt-auto flex items-center gap-1.5">
+          <div
+            className="text-primary-foreground flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold"
+            style={{ background: `var(--primary)` }}
+          >
+            {getInitial(username)}
+          </div>
+          <span dir="auto" className="min-w-0 truncate text-xs font-medium">
+            {username}
+          </span>
+          <span className="text-muted-foreground ms-auto shrink-0 text-[10px] whitespace-nowrap">
+            <span className="tabular-nums">{position}</span>
           <StreamUser id={session.user_id} name={username} />
           <span className="text-muted-foreground ms-auto shrink-0 text-[0.625rem] whitespace-nowrap">
             <span className="tabular-nums">

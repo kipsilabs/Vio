@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { languageOptions, preferredSubtitleSearchLanguage } from "@/player/utils/languageNames";
 import { preferredSubtitleSearchLanguage } from "@/player/utils/languageNames";
 import { resolveAppLocale, setAppLocale } from "./appLocale";
 import {
@@ -34,6 +35,13 @@ describe("languageNames", () => {
     expect(canonicalLanguageWireValue("unknown")).toBeNull();
   });
 
+  it("distinguishes an unassigned tag from a translated language name", () => {
+    expect(displayLanguageName("xx")).toBeNull();
+    expect(getLanguageName("xx")).toBe("Unknown language (xx)");
+    expect(getLanguageName("")).toBe("Unknown");
+    expect(getLanguageName("ENG")).toBe("English");
+  });
+
   it("picks the listed subtitle language that matches a preference", () => {
     const pick = preferredSubtitleSearchLanguage;
     expect(pick("sr")).toBe("sr");
@@ -42,5 +50,19 @@ describe("languageNames", () => {
     expect(pick("nb")).toBe("no");
     expect(pick("is")).toBe("en");
     expect(pick(null)).toBe("en");
+  });
+
+  it("names languages in the interface language once its data has loaded", async () => {
+    const germanOption = () => languageOptions().find((option) => option.code === "de")?.label;
+    applyLanguage("pt-BR");
+    expect(displayLanguageName("de")).toBe("German");
+    expect(germanOption()).toBe("German");
+    await loadLanguageNames("pt-BR");
+    expect(displayLanguageName("de")).toBe("alemão");
+    expect(germanOption()).toBe("alemão");
+
+    applyLanguage("zh-Hans");
+    await loadLanguageNames("zh-Hans");
+    expect(displayLanguageName("fr")).toBe("法语");
   });
 });

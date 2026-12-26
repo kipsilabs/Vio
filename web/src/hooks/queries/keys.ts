@@ -73,8 +73,14 @@ export const catalogKeys = {
   allCounts: ["catalog", "count"] as const,
   count: (params: Pick<CatalogParams, "library_id" | "type" | "query_fingerprint">) =>
     ["catalog", "count", params] as const,
-  itemDetail: (id: string, libraryId?: number) =>
-    ["catalog", "items", id, "detail", libraryId ?? "default"] as const,
+  // The detail key carries the viewer's selected file only when one is passed:
+  // the selection changes the effective playback answer, so it is its own
+  // cache entry. Callers that pass no file keep the original key, and every
+  // prefix-based invalidation of the item's detail still reaches both.
+  itemDetail: (id: string, libraryId?: number, fileId?: number) =>
+    fileId != null
+      ? (["catalog", "items", id, "detail", libraryId ?? "default", fileId] as const)
+      : (["catalog", "items", id, "detail", libraryId ?? "default"] as const),
   itemVersions: (id: string) => ["catalog", "items", id, "versions"] as const,
   // Batched liveness verdicts for a set of file_ids (see versionLiveness.ts).
   versionLiveness: ["catalog", "versions", "check"] as const,
@@ -177,7 +183,8 @@ export const requestKeys = {
   ) => ["requests", "discover", "browse", kind, slug, mediaType ?? "", sort] as const,
   search: (mediaType: string, query: string, page: number, viewerKey: string) =>
     ["requests", "search", viewerKey, mediaType, query, page] as const,
-  detail: (mediaType: string, tmdbID: number) => ["requests", "detail", mediaType, tmdbID] as const,
+  detail: (mediaType: string, tmdbID: number, seasonSource = "") =>
+    ["requests", "detail", mediaType, tmdbID, seasonSource] as const,
   mine: (params: Record<string, unknown>) => ["requests", "mine", params] as const,
   one: (id: string) => ["requests", "one", id] as const,
   /** A season's request state (getCatalogItemRequestState), grouped by series so one request re-reads the title's seasons. */
@@ -486,6 +493,8 @@ export const adminKeys = {
   // dashboard's Refresh invalidates, which covers every window at once.
   dashboardTimeseriesRoot: () => ["admin", "dashboard", "timeseries"] as const,
   dashboardTimeseries: (hours: number) => ["admin", "dashboard", "timeseries", hours] as const,
+  topActivityRoot: () => ["admin", "dashboard", "top-activity"] as const,
+  topActivity: (days: number) => ["admin", "dashboard", "top-activity", days] as const,
   playbackActivityRoot: () => ["admin", "dashboard", "playback-activity"] as const,
   playbackActivity: (hours: number) => ["admin", "dashboard", "playback-activity", hours] as const,
   downloadsStatsRoot: () => ["admin", "dashboard", "downloads-stats"] as const,
@@ -557,8 +566,6 @@ export const adminKeys = {
   invitations: () => ["admin", "invitations"] as const,
   apiKeys: () => ["admin", "apiKeys"] as const,
   rateLimitConfig: () => ["admin", "rateLimitConfig"] as const,
-  playbackHistory: (params: Record<string, unknown>) =>
-    ["admin", "playbackHistory", params] as const,
   playbackHistoryDetail: (sessionId: string) =>
     ["admin", "playbackHistory", "detail", sessionId] as const,
   insightsRoot: () => ["admin", "insights"] as const,
@@ -666,6 +673,14 @@ export const adminKeys = {
     ["admin", "autoscan", "scans", params ?? {}] as const,
   autoscanEvents: (params?: Record<string, unknown>) =>
     ["admin", "autoscan", "events", params ?? {}] as const,
+  playbackHistory: (params: {
+    userId?: number;
+    profileId?: string;
+    mediaItemId?: string;
+    completed?: string;
+    limit?: number;
+  }) => ["admin", "playbackHistory", params] as const,
+  virtualItems: (limit: number) => ["admin", "virtualItems", limit] as const,
 };
 
 /**

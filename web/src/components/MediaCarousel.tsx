@@ -74,6 +74,11 @@ interface MediaCarouselTrackProps {
    * row that loads more of itself; it may fire again as the row scrolls.
    */
   onNearEnd?: () => void;
+  /**
+   * The CSS height the row will have. Browsers lay a row out at this height
+   * until they first render it, so a wrong one moves the rows below.
+   */
+  intrinsicHeight?: string;
 }
 
 interface MediaCarouselProps extends MediaCarouselTrackProps {
@@ -92,35 +97,6 @@ interface MediaCarouselProps extends MediaCarouselTrackProps {
    * until they first render it, so a wrong one moves the rows below.
    */
   intrinsicHeight?: string;
-
-  loading?: boolean;
-  children: ReactNode;
-  skeletonCount?: number;
-  skeletonAspect?: string;
-  /**
-   * The slide to show, such as the item the page is about. The carousel jumps
-   * to it again whenever it changes, as when the page moves to another item.
-   */
-  startSlide?: number;
-  /**
-   * When true (default) the carousel applies its own page-edge horizontal
-   * padding, so it sits correctly on full-bleed pages (Home, Library). Set to
-   * false when embedding inside an already-padded container (e.g. a
-   * `page-shell` page) so the header and cards align to the parent's content
-   * box instead of picking up a second layer of padding.
-   */
-  edgePadding?: boolean;
-  /**
-   * Compact rows for dense hosts such as pickers and dialogs: a small
-   * uppercase eyebrow title, tighter header spacing, and no page-level gap.
-   */
-  compact?: boolean;
-  windowing?: MediaCarouselWindowing;
-  /**
-   * Called when the last slide comes within one viewport width of view, for a
-   * row that loads more of itself; it may fire again as the row scrolls.
-   */
-  onNearEnd?: () => void;
 }
 
 /**
@@ -284,6 +260,9 @@ export default function MediaCarousel({
   headerActions,
   edgePadding = true,
   compact = false,
+  windowing,
+  onNearEnd,
+  intrinsicHeight,
   intrinsicHeight,
   ...track
 }: MediaCarouselProps) {
@@ -299,9 +278,8 @@ export default function MediaCarousel({
   const headerPadX = edgePadding ? " px-4 sm:px-6 lg:px-10 xl:px-12" : "";
   const titleSize = compact ? "text-[0.6875rem]" : "text-xl";
   // With actions, the heading stacks above them so the pin's enlarged tap area
-  // can't take taps on heading text when the pin starts the next line. A word
-  // too long for the column breaks rather than running under "Explore all".
-  const titleClass = `inline font-semibold wrap-anywhere ${headerActions ? "relative z-10 me-2" : ""} ${
+  // can't take taps on heading text when the pin starts the next line.
+  const titleClass = `inline font-semibold ${headerActions ? "relative z-10 me-2" : ""} ${
     compact ? "text-muted-foreground tracking-[0.18em] uppercase" : "text-foreground tracking-tight"
   }`;
   const hasExploreAll = Boolean(viewAllHref || onViewAll);
@@ -433,6 +411,19 @@ export function MediaCarouselTrack({
     [children, loading, skeletonAspect, skeletonCount],
   );
 
+        <div
+          ref={emblaRef}
+          className={`embla__viewport overflow-hidden${viewportPadX}`}
+          tabIndex={0}
+          aria-label={t("web.catalog.carousel.label")}
+          onKeyDown={(e) => {
+            const key = readingArrowKey(e);
+            if (key === "ArrowLeft") {
+              scrollPrev();
+            } else if (key === "ArrowRight") {
+              scrollNext();
+            }
+          }}
   return (
     <div className="relative">
       {/* Start edge gradient */}

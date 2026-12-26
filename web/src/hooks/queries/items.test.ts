@@ -1,3 +1,8 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { itemKeys } from "./keys";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -31,6 +36,16 @@ vi.mock("sonner", () => ({
   toast: { error: (...args: unknown[]) => mocks.toastError(...args) },
 }));
 
+import { V2ProblemError } from "@/api/v2/request";
+import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
+import {
+  fetchWatchDetail,
+  useApplyItemImage,
+  useRefreshItemMetadata,
+  useUploadItemImage,
+  useWatchDetail,
+  useWatchedStateMutation,
+} from "./items";
 import { useWatchedStateMutation } from "./items";
 
 type WatchedMutationOptions = {
@@ -51,6 +66,131 @@ describe("item query helpers", () => {
     }));
     mocks.useQueryClient.mockReset();
     mocks.useQueryClient.mockReturnValue({});
+  });
+
+  it("shows why the server refused an uploaded image, not the generic summary", () => {
+    useUploadItemImage();
+    const options = mocks.useMutation.mock.calls[mocks.useMutation.mock.calls.length - 1]?.[0] as {
+      onError: (err: unknown) => void;
+    };
+
+    options.onError(
+      new V2ProblemError("uploadAdminItemImage", {
+        type: "https://silo.example/problems/validation_failed",
+        title: "Validation failed",
+        status: 422,
+        detail: "The request did not pass validation; see errors.",
+        errors: [
+          {
+            location: "body",
+            code: "invalid",
+            detail: "The file is not a JPEG, PNG or WebP image",
+          },
+        ],
+      } as ConstructorParameters<typeof V2ProblemError>[1]),
+    );
+
+    expect(mocks.toastError).toHaveBeenCalledWith("The file is not a JPEG, PNG or WebP image");
+  });
+
+  it("refreshes Home's rows as soon as artwork is applied, before the other refetches finish", () => {
+    const queryClient = { invalidateQueries: vi.fn(() => new Promise(() => {})) };
+    mocks.useQueryClient.mockReturnValue(queryClient);
+    vi.mocked(bumpHomeRefreshSignal).mockClear();
+    useApplyItemImage();
+    const options = mocks.useMutation.mock.calls[mocks.useMutation.mock.calls.length - 1]?.[0] as {
+      onSuccess: (data: unknown, variables: unknown) => Promise<void>;
+    };
+
+    void options.onSuccess({}, { item: { content_id: "movie-1", type: "movie" } });
+
+    expect(bumpHomeRefreshSignal).toHaveBeenCalledWith(queryClient);
+  });
+
+  it("warns when the refresh succeeded but artwork caching did not finish", async () => {
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined);
+    mocks.useQueryClient.mockReturnValue({ invalidateQueries });
+
+    useRefreshItemMetadata();
+    const options = mocks.useMutation.mock.calls[
+      mocks.useMutation.mock.calls.length - 1
+    ]?.[0] as RefreshMetadataMutationOptions;
+    const variables: RefreshMetadataVariables = {
+      item: { content_id: "series-1", type: "series" },
+      mode: "quick",
+    };
+
+    const context = options.onMutate?.(variables);
+    await options.onSuccess?.(
+      {
+        job: {
+          result_payload: {
+            refresh_content_id: "series-1",
+            artwork_cache_warning: "2 refreshed artwork image(s) failed to cache",
+          },
+        },
+      },
+      variables,
+      context,
+    );
+
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      "Metadata refreshed, but artwork caching did not finish",
+      {
+        id: "refresh-toast",
+        description: "2 refreshed artwork image(s) failed to cache",
+      },
+    );
+    // The refresh still committed, so the caches must be invalidated anyway.
+    expect(invalidateQueries).toHaveBeenCalled();
+  });
+
+  // A Complete Refresh can finish minutes later, after the admin has moved on.
+  // The page that started it may also have unmounted because the old ID now
+  // 404s, so following depends on the URL, not on that page still being mounted.
+  it.each([
+    { label: "still on the page that started it", laterURL: undefined, follows: true },
+    {
+      label: "after a skip link changed only the hash",
+      laterURL: "/item/movie-1?libraryId=5#main-content",
+      follows: true,
+    },
+    { label: "on another item", laterURL: "/item/movie-2?libraryId=5", follows: false },
+    { label: "on another library's page", laterURL: "/item/movie-1?libraryId=6", follows: false },
+    { label: "on another page", laterURL: "/search", follows: false },
+  ])("follows a replaced item only while $label", async ({ laterURL, follows }) => {
+    mocks.useQueryClient.mockReturnValue({
+      invalidateQueries: vi.fn().mockResolvedValue(undefined),
+    });
+    window.history.pushState(null, "", "/item/movie-1?libraryId=5");
+    const onReplaced = vi.fn();
+
+    useRefreshItemMetadata();
+    const options = mocks.useMutation.mock.calls[
+      mocks.useMutation.mock.calls.length - 1
+    ]?.[0] as RefreshMetadataMutationOptions;
+    const variables: RefreshMetadataVariables = {
+      item: { content_id: "movie-1", type: "movie" },
+      mode: "complete",
+      onReplaced,
+    };
+
+    const context = options.onMutate?.(variables);
+    if (laterURL) window.history.pushState(null, "", laterURL);
+    await options.onSuccess?.(
+      {
+        job: { result_payload: { refresh_content_id: "movie-1b", detail_content_id: "movie-1b" } },
+      },
+      variables,
+      context,
+    );
+
+    if (follows) {
+      expect(onReplaced).toHaveBeenCalledWith("movie-1b");
+    } else {
+      expect(onReplaced).not.toHaveBeenCalled();
+    }
   });
 
   it("optimistically flips played state and reverts only that field on failure", async () => {
@@ -125,5 +265,79 @@ describe("item query helpers", () => {
     expect(
       revert({ user_data: { played: true }, user_state: { played: true, is_favorite: false } }),
     ).toMatchObject({ user_data: { played: true }, user_state: { played: true } });
+  });
+});
+
+describe("useWatchDetail caching", () => {
+  beforeEach(() => {
+    mocks.v2.mockReset();
+    mocks.v2.mockResolvedValue({ content_id: "movie-1", versions: [], subtitles: [] });
+  });
+
+  function wrapperFor(client: QueryClient) {
+    return ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+  }
+
+  it("reuses cached watch detail when remounting within the stale window", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mocks.v2.mockResolvedValue({ content_id: "movie-1", versions: [], subtitles: [] });
+    const wrapper = wrapperFor(client);
+
+    const first = renderHook(() => useWatchDetail("movie-1", 7, 1), { wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(mocks.v2).toHaveBeenCalledTimes(1);
+
+    // Navigating detail -> player -> back remounts the query. A cache entry
+    // inside the 30s stale window must be reused instead of refetched.
+    first.unmount();
+    const second = renderHook(() => useWatchDetail("movie-1", 7, 1), { wrapper });
+    await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+
+    expect(mocks.v2).toHaveBeenCalledTimes(1);
+  });
+
+  it("dedupes concurrent watch detail fetches onto one network request", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let resolveApi: (value: unknown) => void = () => {};
+    mocks.v2.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApi = resolve;
+        }),
+    );
+
+    // The same options WatchPage's fetchQuery call sites and useWatchDetail
+    // build: one query key means react-query coalesces the in-flight fetch.
+    const options = {
+      queryKey: itemKeys.watchDetail("movie-1", 1),
+      queryFn: () => fetchWatchDetail("movie-1", 7, 1),
+      staleTime: 30_000,
+    };
+    const first = client.fetchQuery(options);
+    const second = client.fetchQuery(options);
+
+    await vi.waitFor(() => expect(mocks.v2).toHaveBeenCalledTimes(1));
+    resolveApi({ content_id: "movie-1", versions: [], subtitles: [] });
+    await Promise.all([first, second]);
+
+    expect(mocks.v2).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads one watch detail per item when the preferred file changes", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mocks.v2.mockResolvedValue({ content_id: "movie-1", versions: [], subtitles: [] });
+    const wrapper = wrapperFor(client);
+
+    // The player and the page name the same title with different preferred
+    // files as the session resolves one. `file_id` is a server-side preference,
+    // not a different payload, so both reads share one cache entry.
+    const first = renderHook(() => useWatchDetail("movie-1", 7, 1), { wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+
+    const second = renderHook(() => useWatchDetail("movie-1", 9, 1), { wrapper });
+    await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+
+    expect(mocks.v2).toHaveBeenCalledTimes(1);
   });
 });

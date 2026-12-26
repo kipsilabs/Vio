@@ -192,4 +192,203 @@ describe("admin section captured snapshots", () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]!.args.query?.scope).toBe("home");
   });
+  it("names the library pages that kept their rows", async () => {
+    libraries.push({ id: 8, name: "TV Shows", type: "tv" });
+    failMoviesRestore(v2Problem(404, "not_found", "Library not found"));
+    try {
+      await setup();
+      const dialog = await openRestore(true);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Restore defaults" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(writes.map(({ args }) => args.query?.library_id)).toEqual([undefined, "7", "8"]);
+      expect(mocks.warning).toHaveBeenCalledWith(
+        "Restored the default rows on Home and 1 library page. 1 library page kept its rows.",
+        { description: "Movies: Library not found" },
+      );
+    } finally {
+      libraries.pop();
+    }
+  });
+  it("says a library page may have been restored when its restore got no answer", async () => {
+    failMoviesRestore(new TypeError("Failed to fetch"));
+    await setup();
+    const dialog = await openRestore(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore defaults" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(mocks.warning).toHaveBeenCalledWith(
+      "Restored the default rows on Home. 1 library page may have been restored.",
+      {
+        description:
+          "Movies: it may have been restored, but Silo couldn't confirm it. Reload it to check.",
+      },
+    );
+  });
+  it("names the collection rows as of the version Restore replaces", async () => {
+    await setup();
+    // Another admin adds a collection row after this page loaded.
+    rows.push({ ...initial("c"), title: "Studio Ghibli", section_type: "collection" });
+    revision = 2;
+    const dialog = await openRestore();
+    expect(dialog).toHaveTextContent("The 3 rows on Home are replaced by Silo's default rows.");
+    expect(dialog).toHaveTextContent(
+      "Studio Ghibli shows a collection and is removed. The collection itself stays in Collections.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore defaults" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.args.headers?.["If-Match"]).toBe('"rev-2"');
+  });
+  it("turns selected rows off, reports the one that changed elsewhere, and keeps them selected", async () => {
+    rows.push(initial("c"));
+    await setup();
+    await chooseMoreAction("Select rows");
+    for (const title of ["Original A", "Original B", "Original C"])
+      fireEvent.click(screen.getByRole("checkbox", { name: `Select ${title}` }));
+    rows = rows.map((row) => (row.id === "b" ? { ...row, item_limit: 40 } : row));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(mocks.warning).toHaveBeenCalled());
+    expect(mocks.warning).toHaveBeenCalledWith("Turned off 2 of 3 rows.", {
+      description: "Original B changed since you opened this page.",
+    });
+    expect(writes.map((write) => [write.args.path?.id, write.args.body])).toEqual([
+      ["a", { enabled: false }],
+      ["c", { enabled: false }],
+    ]);
+    await screen.findByRole("switch", { name: "Original A is off for everyone" });
+    expect(screen.getByRole("switch", { name: "Original B is on for everyone" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select Original B" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Selected rows" })).toHaveTextContent("3 selected");
+  });
+  it("does not reopen an editor when a canceled reload completes", async () => {
+    await setup();
+    await chooseRowAction("Original A", "Edit row…");
+    await screen.findByDisplayValue("Original A");
+    revision = 2;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/This row changed since you opened it/);
+    const implementation = mocks.request.getMockImplementation()!;
+    let finish!: () => void;
+    mocks.request.mockImplementation((operation: string, args: Args) =>
+      operation === "GET /api/v2/admin/sections/{id}"
+        ? new Promise((resolve) => {
+            finish = () => resolve(implementation(operation, args));
+          })
+        : implementation(operation, args),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload row" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => {
+      finish();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("retains pending reorder draft even when a background refresh finishes before rejection", async () => {
+    const client = await setup();
+    const implementation = mocks.request.getMockImplementation()!;
+    let fail!: () => void;
+    mocks.request.mockImplementation((operation: string, args: Args) =>
+      operation === "PUT /api/v2/admin/sections/order"
+        ? new Promise((_resolve, reject) => {
+            fail = () => reject(v2Problem(412, "precondition_failed", "Stale order"));
+          })
+        : implementation(operation, args),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start drag" }));
+    fireEvent.click(screen.getByRole("button", { name: "End drag" }));
+    await waitFor(() => expect(fail).toBeTypeOf("function"));
+    revision = 2;
+    await refresh(client);
+    expect(rowOrder()).toEqual(["b", "a"]);
+    await act(async () => {
+      fail();
+    });
+    await screen.findByRole("button", { name: "Reload rows" });
+    expect(rowOrder()).toEqual(["b", "a"]);
+  });
+  it("shows a failed initial read instead of an empty editable scope", async () => {
+    const implementation = mocks.request.getMockImplementation()!;
+    mocks.request.mockImplementation((operation: string, args: Args) =>
+      operation === "GET /api/v2/admin/sections"
+        ? Promise.reject(new Error("Read unavailable"))
+        : implementation(operation, args),
+    );
+    await setup(false);
+    await screen.findByText("Read unavailable");
+    expect(screen.queryByText(/No rows on/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add row" })).toBeDisabled();
+  });
+});
+
+describe("admin Home rows list", () => {
+  it("turns a row off with the version it read and holds reordering until the list refetches", async () => {
+    await setup();
+    const implementation = mocks.request.getMockImplementation()!;
+    let releaseList: (() => void) | null = null;
+    let patched = false;
+    mocks.request.mockImplementation((operation: string, args: Args) => {
+      if (operation === "PATCH /api/v2/admin/sections/{id}") patched = true;
+      if (patched && operation === "GET /api/v2/admin/sections")
+        return new Promise((resolve) => {
+          releaseList = () => resolve(implementation(operation, args));
+        });
+      return implementation(operation, args);
+    });
+    const toggle = screen.getByRole("switch", { name: "Original A is on for everyone" });
+    toggle.focus();
+    await userEvent.keyboard(" ");
+    expect(await screen.findByText(/is off\. Nobody sees this row\./)).toBeInTheDocument();
+    await waitFor(() => expect(releaseList).toBeTypeOf("function"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.operation).toBe("PATCH /api/v2/admin/sections/{id}");
+    expect(writes[0]!.args.headers?.["If-Match"]).toBe('"rev-1"');
+    expect(writes[0]!.args.body).toEqual({ enabled: false });
+    expect(screen.getByRole("button", { name: "Move Original B" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Home" })).toBeDisabled();
+    await act(async () => releaseList!());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Move Original B" })).toHaveAttribute(
+        "aria-disabled",
+        "false",
+      ),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("switch", { name: "Original A is off for everyone" }),
+    );
+  });
+
+  it.each([
+    ["Delete row…", "GET /api/v2/admin/sections/{id}"],
+    ["Edit row…", "GET /api/v2/admin/sections/{id}"],
+    ["Restore defaults…", "GET /api/v2/admin/sections/order"],
+  ])("drops a %s read that finishes after switching pages", async (action, snapshotOperation) => {
+    await setup();
+    const implementation = mocks.request.getMockImplementation()!;
+    let finish: (() => void) | null = null;
+    mocks.request.mockImplementation((operation: string, args: Args = {}) => {
+      if (args.query?.scope === "library") {
+        args.onResponse?.(new Response(null, { headers: { ETag: '"library-1"' } }));
+        if (operation === "GET /api/v2/admin/sections/order")
+          return Promise.resolve({ scope: "library", library_id: "7", ordered_ids: ["lib"] });
+        if (operation === "GET /api/v2/admin/sections")
+          return Promise.resolve({
+            items: [{ ...initial("lib"), scope: "library", library_id: "7", title: "Movie row" }],
+          });
+      }
+      if (operation === snapshotOperation && finish === null)
+        return new Promise((resolve) => {
+          finish = () => resolve(implementation(operation, args));
+        });
+      return implementation(operation, args);
+    });
+    if (action === "Restore defaults…") await chooseMoreAction(action);
+    else await chooseRowAction("Original A", action);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("button", { name: "Movies" }));
+    await screen.findByRole("button", { name: "More for Movie row" });
+    await act(async () => finish!());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes).toEqual([]);
+  });
 });

@@ -43,7 +43,6 @@ vi.mock("@/hooks/queries/loginSessions", () => ({
       refetch: vi.fn(),
     },
     sessions: mocks.sessions,
-    reducedIds: new Set(),
     currentSession: null,
     revoke: { isPending: mocks.pending, mutateAsync: mocks.revoke },
     revokeAll: { isPending: false, mutateAsync: mocks.all },
@@ -95,4 +94,41 @@ it("names the selected account before revoking every session", async () => {
   expect(dialog).toHaveTextContent("Sign admin2 out everywhere?");
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(mocks.all).not.toHaveBeenCalled();
+});
+it("offers sign out everywhere when no native session is listed", async () => {
+  mocks.sessions = [];
+  mocks.all.mockResolvedValueOnce(undefined);
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <LoginSessionsPanel adminUser={{ id: 7, username: "admin2" }} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("No active sign-ins for this account.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Sign out everywhere" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", { name: "Sign out everywhere" }),
+  );
+  expect(mocks.all).toHaveBeenCalledTimes(1);
+});
+it("does not offer mutations for a protected account", () => {
+  render(
+    <MemoryRouter>
+      <LoginSessionsPanel adminUser={{ id: 7, username: "owner" }} manageable={false} />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole("button", { name: /Sign out/ })).not.toBeInTheDocument();
+  expect(screen.getByText("Chrome on Windows")).toBeInTheDocument();
+});
+it("keeps recovery on the sign-in form until a new sign-in clears it", () => {
+  markSessionEnded("ended");
+  // An expired or revoked session may still go back through the provider.
+  expect(wasSignedOut()).toBe(false);
+  expect(sessionEndReason()).toBe("ended");
+  markSessionEnded("signed-out");
+  expect(wasSignedOut()).toBe(true);
+  expect(sessionEndReason()).toBe("signed-out");
+  clearSignedOut();
+  expect(wasSignedOut()).toBe(false);
+  expect(sessionEndReason()).toBeNull();
 });

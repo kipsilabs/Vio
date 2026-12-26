@@ -478,6 +478,7 @@ export function useAutoQualityDownshift(options: Options) {
       emptied: reload,
       ended,
       // hls.js stalled at the end of the stream without the element ending.
+      [MEDIA_ENDED_EVENT]: pause,
       [MEDIA_ENDED_EVENT]: ended,
       [START_SETTLED_PAUSED_EVENT]: pause,
       timeupdate,

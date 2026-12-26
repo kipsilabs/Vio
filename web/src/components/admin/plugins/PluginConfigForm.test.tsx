@@ -86,6 +86,80 @@ describe("PluginConfigForm secrets", () => {
     expect(clearSecrets).toEqual([]);
   });
 
+  it("does not offer to clear a required saved secret into an invalid config", () => {
+    const requiredSchema: PluginConfigSchema = {
+      ...schema,
+      admin_form: {
+        ...schema.admin_form!,
+        fields: schema.admin_form!.fields.map((field) =>
+          field.key === "api_key" ? { ...field, required: true } : field,
+        ),
+      },
+    };
+    render(
+      <PluginConfigForm
+        schema={requiredSchema}
+        value={{ region: "us-east" }}
+        configuredSecrets={["api_key"]}
+        onSave={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("API Key: saved (required)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear saved secret" })).not.toBeInTheDocument();
+  });
+
+  it("tests the exact draft including staged secret removals", async () => {
+    const onTest = vi.fn().mockResolvedValue({
+      success: false,
+      message: "API key is required",
+    });
+    render(
+      <PluginConfigForm
+        schema={schema}
+        value={{ region: "us-east" }}
+        configuredSecrets={["api_key"]}
+        onSave={vi.fn()}
+        onTest={onTest}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear saved secret" }));
+    await userEvent.click(screen.getByRole("button", { name: "Check Connection" }));
+
+    expect(onTest).toHaveBeenCalledWith("account", expect.objectContaining({ region: "us-east" }), [
+      "api_key",
+    ]);
+  });
+
+  it("reports each edit and staged secret removal as the entry it would save", async () => {
+    const onDraftChange = vi.fn();
+    render(
+      <PluginConfigForm
+        schema={schema}
+        value={{ region: "us-east" }}
+        configuredSecrets={["api_key"]}
+        onSave={vi.fn()}
+        onDraftChange={onDraftChange}
+      />,
+    );
+
+    await userEvent.clear(screen.getByLabelText("Region"));
+    await userEvent.type(screen.getByLabelText("Region"), "eu");
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      "account",
+      expect.objectContaining({ region: "eu" }),
+      [],
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear saved secret" }));
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      "account",
+      expect.objectContaining({ region: "eu" }),
+      ["api_key"],
+    );
+  });
+
   it("keeps numeric-looking string selections as strings when the schema says so", async () => {
     const onSave = vi.fn();
     render(

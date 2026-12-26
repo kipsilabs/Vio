@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { t } from "@/i18n";
 import type { PlayerConfig } from "./context/PlayerConfigContext";
 import { PlayerFetchError } from "./player-fetch";
 import { playerV2 } from "./player-v2";
@@ -9,7 +8,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v2",
   getAccessToken: () => "token-1",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "web-player-device" }),
+  getDeviceId: () => "web-player-device",
 };
 
 afterEach(() => {
@@ -80,6 +79,63 @@ describe("playerV2", () => {
       message: "credits marker: credits must start at or after 32:30, in the end-credits window",
     });
   });
+});
+
+it("sends subtitle multipart bytes once without a JSON content type", async () => {
+  const fetchMock = vi.fn(
+    async () =>
+      new Response(JSON.stringify({ subtitle: { id: "7", media_file_id: "42" } }), { status: 200 }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const file = new File(["synthetic subtitle"], "synthetic.en.srt", {
+    type: "application/octet-stream",
+  });
+  await playerV2(config, "POST /api/v2/subtitles/upload", {
+    form: { media_file_id: "42", file, language_override: "true", language: "fr" },
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("/api/v2/subtitles/upload");
+  expect(new Headers(init.headers).get("Content-Type")).toBeNull();
+  expect(new Headers(init.headers).get("Authorization")).toBe("Bearer token-1");
+  expect(init.body).toBeInstanceOf(FormData);
+  const form = init.body as FormData;
+  expect(form.get("file")).toBe(file);
+  expect(form.get("language_override")).toBe("true");
+  expect(form.get("media_file_id")).toBe("42");
+});
+
+it("sends an operation's own headers and exposes the response metadata", async () => {
+  const fetchMock = vi.fn(
+    async () =>
+      new Response(JSON.stringify({ subtitle: { id: "7" } }), {
+        status: 200,
+        headers: { ETag: '"rev-4"' },
+      }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  let etag: string | null = null;
+
+  await playerV2(config, "PUT /api/v2/subtitles/stored/{id}/timing", {
+    path: { id: "7" },
+    headers: { "If-Match": '"rev-3"' },
+    body: { offset_ms: 0, scale: 1 },
+    onResponse: (response) => {
+      etag = response.headers.get("ETag");
+    },
+  });
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/v2/subtitles/stored/7/timing",
+    expect.objectContaining({
+      method: "PUT",
+      headers: expect.objectContaining({
+        "If-Match": '"rev-3"',
+        Authorization: "Bearer token-1",
+      }),
+    }),
+  );
+  expect(etag).toBe('"rev-4"');
 
   // A reverse proxy answers with its own HTML page when the server is down or
   // misrouted; that page must never become text the player shows.

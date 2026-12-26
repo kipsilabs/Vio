@@ -125,13 +125,11 @@ function BadgeAdjust({
             aria-label={t("web.settings.cardOverlay.position")}
             className="bg-muted/50 border-border/70 relative aspect-[2/3] w-20 shrink-0 rounded-md border"
           >
-            {/* The top-right corner is the watch-status indicator's. It and the
-                unselected markers are outlined in --input, the theme's 3:1 control
-                edge; only the selected marker is filled, so any accent stands out. */}
+            {/* The top-right corner is the watch-status indicator's. */}
             <span
               aria-hidden="true"
               // eslint-disable-next-line silo/no-physical-direction -- a corner of the artwork
-              className="border-input absolute top-1 right-1 h-3.5 w-3.5 rounded-full border border-dashed"
+              className="border-foreground/25 absolute top-1 right-1 h-3.5 w-3.5 rounded-full border border-dashed"
             />
             {POSITION_OPTIONS.map((option) => {
               const active = config.position === option.value;
@@ -147,7 +145,7 @@ function BadgeAdjust({
                   className={cn(
                     "focus-visible:ring-ring absolute rounded-sm transition-colors focus-visible:ring-2 focus-visible:outline-none",
                     POSITION_CLASSES[option.value],
-                    active ? "bg-primary" : "border-input hover:border-muted-foreground border",
+                    active ? "bg-primary" : "bg-foreground/15 hover:bg-foreground/30",
                   )}
                 />
               );
@@ -155,11 +153,11 @@ function BadgeAdjust({
           </div>
           <div className="space-y-1">
             <p className="text-sm font-medium">{t("web.settings.cardOverlay.position")}</p>
-            <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+            <p className="text-muted-foreground text-[13px] leading-relaxed">
               {t("web.settings.cardOverlay.positionHint")}
             </p>
             {shortcutsOn && config.position.startsWith("bottom") ? (
-              <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+              <p className="text-muted-foreground text-[13px] leading-relaxed">
                 {t("web.settings.cardOverlay.positionShortcutsHint")}
               </p>
             ) : null}
@@ -246,6 +244,8 @@ function BadgeRow({ description, hint, ...adjust }: BadgeRowProps) {
         <Label htmlFor={switchId} className="text-sm font-medium">
           {adjust.label}
         </Label>
+        <p className="text-muted-foreground text-[13px] leading-relaxed">{def.description}</p>
+        {hint ? <p className="text-muted-foreground text-[13px] italic">{hint}</p> : null}
         {description ? (
           <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">{description}</p>
         ) : null}
@@ -325,6 +325,7 @@ function UnstartedEpisodeCountsRow() {
     <SettingRow
       label={settingLabel(definition)}
       description={
+        isError ? t("web.settings.interface.loadFailedDescription") : settingDescription(definition)
         isError
           ? t("web.settings.cardOverlay.unstartedCountsLoadFailed")
           : settingDescription(definition)
@@ -337,6 +338,7 @@ function UnstartedEpisodeCountsRow() {
             disabled={isSaving}
             onCheckedChange={(next) =>
               save(UNSTARTED_COUNTS_KEY, next).catch((error: unknown) =>
+                toastSettingWriteError(error, t("web.settings.device.saveFailed")),
                 toastSettingWriteError(error, t("web.settings.cardOverlay.saveFailed")),
               )
             }

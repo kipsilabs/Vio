@@ -1,3 +1,5 @@
+import { describe, expect, it } from "vitest";
+import { hevcLengthSize, stripDolbyVisionNalUnits } from "./hevc";
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -15,31 +17,38 @@ import { describe, expect, it } from "vitest";
 import { serverVideoCodec } from "./decoderAdapters";
 import { prepareHevcAccessUnit, retagHevcDecoderConfig, retagHevcSps } from "./hevc";
 
-interface SpsFixture {
-  name: string;
-  sps: string;
-  retagged: string | null;
-}
-
-const here = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-const { fixtures } = JSON.parse(readFileSync(here("./testdata/hevc-sps.json"), "utf8")) as {
-  fixtures: SpsFixture[];
-};
-const bytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
-const hex = (data: Uint8Array) => Buffer.from(data).toString("hex");
-const fixture = (name: string) => fixtures.find((entry) => entry.name === name)!;
-
-/** One 4-byte length-prefixed NAL unit. */
-function prefixed(unit: number[] | Uint8Array): number[] {
-  const body = Array.from(unit);
+/** One 4-byte length-prefixed NAL unit with the given type and layer id. */
+function nal(type: number, layer = 0, payload = [0xaa, 0xbb]): number[] {
+  const header = [(type << 1) | (layer >> 5), ((layer & 0x1f) << 3) | 1];
+  const body = [...header, ...payload];
   return [0, 0, 0, body.length, ...body];
 }
 
-/** A NAL unit with the given type and layer id. */
-function nal(type: number, layer = 0, payload = [0xaa, 0xbb]): number[] {
-  return [(type << 1) | (layer >> 5), ((layer & 0x1f) << 3) | 1, ...payload];
-}
+describe("stripDolbyVisionNalUnits", () => {
+  it("removes RPU, wrapped enhancement-layer and layer>0 units", () => {
+    const vps = nal(32);
+    const slice = nal(1);
+    const input = new Uint8Array([...vps, ...nal(62), ...slice, ...nal(63), ...nal(1, 1)]);
+    expect(Array.from(stripDolbyVisionNalUnits(input, 4))).toEqual([...vps, ...slice]);
+  });
 
+  it("returns the same buffer when there is nothing to remove", () => {
+    const input = new Uint8Array([...nal(19), ...nal(1)]);
+    expect(stripDolbyVisionNalUnits(input, 4)).toBe(input);
+  });
+
+  it("leaves data that does not parse as length-prefixed units untouched", () => {
+    const input = new Uint8Array([0, 0, 1, 0x40, 0x01]);
+    expect(stripDolbyVisionNalUnits(input, 4)).toBe(input);
+  });
+});
+
+describe("hevcLengthSize", () => {
+  it("reads lengthSizeMinusOne from an hvcC record", () => {
+    const record = new Uint8Array(23);
+    record[21] = 0xf3;
+    expect(hevcLengthSize(record)).toBe(4);
+    expect(hevcLengthSize(new Uint8Array(4))).toBeNull();
 describe("retagHevcSps", () => {
   // Each fixture's expected unit is what ffmpeg's hevc_metadata filter writes,
   // so the SPS walk is checked against an independent parser.

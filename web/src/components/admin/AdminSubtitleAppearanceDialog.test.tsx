@@ -1,6 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { setAccessToken, setProfileId } from "@/api/client";
 import type { AdminDeviceSetting } from "@/hooks/queries/admin/users";
 import { AdminSubtitleAppearanceDialog } from "./AdminSubtitleAppearanceDialog";
 
@@ -33,7 +32,6 @@ function deferred() {
 function renderDialog(
   onSave: (s: AdminDeviceSetting, value: string) => Promise<unknown>,
   onReset = vi.fn(),
-  inherited?: string,
 ) {
   return render(
     <AdminSubtitleAppearanceDialog
@@ -42,7 +40,6 @@ function renderDialog(
       onClose={vi.fn()}
       onSave={onSave}
       onReset={onReset}
-      inherited={inherited}
     />,
   );
 }
@@ -66,6 +63,32 @@ it("keeps a newer change when an earlier save fails", async () => {
   expect(savedValue(onSave, 1)).toMatchObject({ fontSize: "medium", fontFamily: "monospace" });
 });
 
+it("doesn't send a queued change after the override is reset", async () => {
+  const first = deferred();
+  const onSave = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+  const onReset = vi.fn();
+  renderDialog(onSave, onReset);
+
+  fireEvent.click(radio("Large"));
+  fireEvent.click(radio("Monospace"));
+  fireEvent.click(screen.getByRole("button", { name: "Reset override" }));
+  await act(async () => first.resolve());
+
+  expect(onReset).toHaveBeenCalledTimes(1);
+  expect(onSave).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't send a queued change after the editor closes", async () => {
+  const first = deferred();
+  const onSave = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+  const { unmount } = renderDialog(onSave);
+
+  fireEvent.click(radio("Large"));
+  fireEvent.click(radio("Monospace"));
+  unmount();
+  await act(async () => first.resolve());
+
+  expect(onSave).toHaveBeenCalledTimes(1);
 it("doesn't join a save still in flight from an earlier sign-in", async () => {
   setProfileId("admin-profile");
   setAccessToken("first-session");

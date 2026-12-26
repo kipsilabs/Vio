@@ -64,6 +64,9 @@ describe("createCatalogInvalidationScheduler", () => {
 
     await vi.advanceTimersByTimeAsync(1);
 
+    // Exactly one more sweep for all 50 events, not 50 sweeps. It leaves the
+    // admin stats to their spaced refresh, so it makes one call fewer.
+    expect(invalidateQueries.mock.calls.length).toBe(afterLeadingEdge * 2 - 1);
     // Exactly one more sweep for all 50 events, not 50 sweeps. It re-reads the
     // season request states of the items it named, in one call, while the first
     // sweep also refreshed the section rows, which now wait.
@@ -134,5 +137,24 @@ describe("invalidateAccessDependentState", () => {
     expect(keys.filter((key) => !queryClient.getQueryState(key)?.isInvalidated)).toEqual([]);
     // Opening a prefetched picker must not paint a title from the former scope.
     expect(queryClient.getQueryData(picker)).toBeUndefined();
+  });
+
+  it("refreshes catalog lists while another list page is on its first read", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(catalogListKey(1), {});
+    // A page still loading, such as a letter jump's seek, holds a scan's list
+    // refreshes; an access change must not wait for it.
+    const firstRead = new QueryObserver(queryClient, {
+      queryKey: catalogListKey(2),
+      queryFn: () => new Promise<never>(() => undefined),
+    });
+    const unsubscribe = firstRead.subscribe(() => undefined);
+
+    invalidateAccessDependentState(queryClient, { allowDashboardRefetch: false });
+    await Promise.resolve();
+
+    expect(queryClient.getQueryState(catalogListKey(1))?.isInvalidated).toBe(true);
+    unsubscribe();
+    queryClient.clear();
   });
 });

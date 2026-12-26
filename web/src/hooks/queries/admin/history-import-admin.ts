@@ -235,7 +235,23 @@ export function useAdminHistoryImportRuns(sourceId?: number, enabled = true) {
       last.nextCursor && !params.includes(last.nextCursor) ? last.nextCursor : undefined,
     retry: false,
     staleTime: 5000,
-    refetchInterval: (query) => adminImportRunsPollInterval(query.state),
+    refetchInterval: (query) => {
+      if (query.state.status === "error") return false;
+      const active = (query.state.data?.pages.flatMap((page) => page.items) ?? []).filter(
+        importRunActive,
+      );
+      return active.length ? Math.min(...active.map((run) => run.retryAfterMs ?? 5000)) : false;
+    },
+  });
+  // Events update only the monitors. Writing to the infinite query would
+  // restart its poll timer and race with retained pages during pagination.
+  const rows = query.data?.pages.flatMap((page) => page.items);
+  const ids = [...new Set(rows?.filter(importRunActive).map((run) => run.id))];
+  const monitors = useQueries({
+    queries: ids.map((id) => ({
+      queryKey: [...adminKeys.historyImportAdminRun(id), scope],
+      queryFn: skipToken,
+    })),
   });
   // Events update only the monitors. Writing to the infinite query would
   // restart its poll timer and race with retained pages during pagination.

@@ -425,6 +425,7 @@ export interface UpdateWebhookSyncProfileMappingsRequest {
   mappings: Array<{
     external_user_id: string;
     external_user_name: string;
+    silo_profile_id: string | null;
     vio_profile_id: string | null;
   }>;
 }

@@ -13,7 +13,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
+  getDeviceId: () => "device",
 };
 const sample = { position: 30, is_paused: false };
 const receipt = (body: unknown, status = 200) =>
@@ -54,6 +54,65 @@ describe("sequenced playback mutations", () => {
       installation_id: "install",
     });
     expect(JSON.parse(bodies[2])).toMatchObject({ ...sample, position: 10, sequence: 2 });
+  });
+
+  it("reads the live sample when a queued progress request actually sends", async () => {
+    let releaseFirst: (response: Response) => void = () => {};
+    const heldFirst = new Promise<Response>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const fetcher = vi
+      .fn()
+      // The first reply is held while the viewer pauses; the queued second
+      // sample must report the current element state, not its enqueue one.
+      .mockImplementationOnce(() => heldFirst)
+      .mockImplementation(async () => applied());
+    vi.stubGlobal("fetch", fetcher);
+    registerSessionMutations("progress-live", "install");
+    let current = { position: 30, is_paused: false };
+    observeSessionProgress("progress-live", () => current);
+    const first = sendSessionProgress(config, "progress-live", current);
+    // The viewer pauses before the queued request's turn. The live sample, not
+    // the enqueued one, is what goes on the wire.
+    current = { position: 31, is_paused: true };
+    const second = sendSessionProgress(config, "progress-live", {
+      position: 30.5,
+      is_paused: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toMatchObject({
+      position: 31,
+      is_paused: true,
+      sequence: 1,
+    });
+
+    // A later sample read when the second request's own turn arrives.
+    current = { position: 40, is_paused: true };
+    releaseFirst(applied());
+    await Promise.all([first, second]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toMatchObject({
+      position: 40,
+      is_paused: true,
+      sequence: 2,
+    });
+  });
+
+  it("keeps a pinned pause sample even when the live sample is playing", async () => {
+    const fetcher = vi.fn().mockImplementation(async () => applied());
+    vi.stubGlobal("fetch", fetcher);
+    registerSessionMutations("progress-pinned", "install");
+    observeSessionProgress("progress-pinned", () => ({ position: 50, is_paused: false }));
+    await sendSessionProgress(config, "progress-pinned", { position: 40, is_paused: true }, true, {
+      pinned: true,
+    });
+    expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toMatchObject({
+      position: 40,
+      is_paused: true,
+      sequence: 1,
+    });
   });
 
   it("retries a 5xx progress reply but not a 4xx", async () => {
@@ -116,6 +175,34 @@ describe("sequenced playback mutations", () => {
     expect(fetcher.mock.calls[fetcher.mock.calls.length - 1]![1].body).toBe(original);
   });
 
+  it("starts the stop budget after waiting for queued progress", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi
+      .fn()
+      // The queued progress request never answers; the stop waits the full
+      // 30s for it, then its first DELETE fails transiently.
+      .mockImplementationOnce(() => new Promise<Response>(() => {}))
+      .mockResolvedValueOnce(problem(503, "dependency_unavailable"))
+      .mockImplementation(async () => receipt({ outcome: "replayed" }));
+    vi.stubGlobal("fetch", fetcher);
+    registerSessionMutations("stop-budget", "install");
+    void sendSessionProgress(config, "stop-budget", sample).catch(() => {});
+    const stop = stopSequencedSession(config, "stop-budget");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(stop).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[2]![1].body).toBe(fetcher.mock.calls[1]![1].body);
+  });
+
+  it("treats a 404 stop as already over", async () => {
+    const fetcher = vi.fn().mockResolvedValue(problem(404, "not_found"));
+    vi.stubGlobal("fetch", fetcher);
+    registerSessionMutations("stop-gone", "install");
+    await expect(stopSequencedSession(config, "stop-gone")).resolves.toBeUndefined();
+    await stopSequencedSession(config, "stop-gone");
+    expect(fetcher).toHaveBeenCalledTimes(1);
   it("sends an unloading page's stop without waiting for progress in flight", async () => {
     let progressStarted!: () => void;
     const progressSent = new Promise<void>((resolve) => (progressStarted = resolve));

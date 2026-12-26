@@ -1,9 +1,10 @@
 import { type ReactNode, useState } from "react";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useShowTitleArt } from "@/hooks/useTitleArt";
 import { useTitleLogo } from "@/hooks/useTitleArt";
 import { HeroBackdropArtwork } from "@/components/HeroBackdropArtwork";
-import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { useT } from "@/i18n";
 
 import "./detailLayout.css";
@@ -45,11 +46,10 @@ interface DetailHeroProps {
   actions?: ReactNode;
   aside?: ReactNode;
   studioLabel?: string;
-  /** Where the studio or network label leads; without it the label is plain text. */
-  studioHref?: string;
   tagline?: string;
   scoreRow?: ReactNode;
   crewLine?: ReactNode;
+  variant?: "full" | "compact" | "episode" | "series" | "season";
   /** Shown where the overview goes, such as the episodes a multi-episode video plays. */
   parts?: ReactNode;
   variant?: "full" | "compact" | "episode" | "series";
@@ -85,11 +85,9 @@ export default function DetailHero({
   actions,
   aside,
   studioLabel,
-  studioHref,
   tagline,
   scoreRow,
   crewLine,
-  parts,
   variant = "full",
   shortHero = false,
   topNav,
@@ -100,6 +98,17 @@ export default function DetailHero({
     onLoad: onPosterLoad,
     onError: onPosterError,
   } = useImageLoaded(posterUrl);
+  const showTitleArt = useShowTitleArt();
+  // A logo that failed to load; the title then falls back to text, as on the
+  // home hero.
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
+  const titleLogoUrl = showTitleArt && logoUrl !== failedLogoUrl ? logoUrl : undefined;
+  // Until the profile's choice is known, a title with a logo reserves the logo
+  // box without fetching the art or drawing the text.
+  const holdTitle = showTitleArt === undefined && Boolean(logoUrl);
+  // A plain-text context is the title's type; it shares one eyebrow line with
+  // the studio or network. Richer context (an episode breadcrumb) keeps its own row.
+  const eyebrowType = typeof context === "string" ? context : undefined;
   // A logo that failed to load; the title then falls back to text, as on the
   // home hero.
   const [failedLogoUrl, setFailedLogoUrl] = useState<string>();
@@ -236,17 +245,7 @@ export default function DetailHero({
                     {context && studioLabel && (
                       <span aria-hidden="true" className="size-[3px] rounded-full bg-current" />
                     )}
-                    {studioLabel &&
-                      (studioHref ? (
-                        <ViewTransitionLink
-                          to={studioHref}
-                          className="text-foreground/85 hover:text-foreground transition-colors"
-                        >
-                          {studioLabel}
-                        </ViewTransitionLink>
-                      ) : (
-                        <span className="text-foreground/85">{studioLabel}</span>
-                      ))}
+                    {studioLabel && <span className="text-foreground/85">{studioLabel}</span>}
                   </p>
                 )}
 
@@ -332,8 +331,6 @@ export default function DetailHero({
                     onReveal={onRevealOverview}
                   />
                 )}
-
-                {parts}
 
                 {/* Crew line and genre chips render independently: pages that
                   fold genres into their crew line simply omit the genres prop. */}

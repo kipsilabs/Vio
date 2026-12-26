@@ -21,6 +21,7 @@ interface TagInputProps {
   suggestions?: string[];
 }
 
+export function TagInput({ value, onChange, placeholder, className }: TagInputProps) {
 /**
  * Tags as removable chips and a text box that adds one on Enter, comma or
  * blur. With suggestions it is a combobox whose list opens under the field;
@@ -133,7 +134,6 @@ export function TagInput({
         </span>
       ))}
       <input
-        id={id}
         ref={inputRef}
         type="text"
         aria-label={ariaLabel}

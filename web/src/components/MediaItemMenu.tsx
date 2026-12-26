@@ -33,6 +33,7 @@ import {
   RotateCcw,
   ThumbsDown,
   X,
+  Trash2,
 } from "lucide-react";
 import { useLocation } from "react-router";
 import { captureProfileRequestContext, isCapturedProfileAuthorityActive } from "@/api/client";
@@ -41,8 +42,12 @@ import { useFinePointer } from "@/hooks/useFinePointer";
 import type { ItemDetail, MediaItemUserState } from "@/api/types";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
-import { useFreshCatalogItemDetail } from "@/hooks/queries/catalogRead";
-import { useRefreshItemMetadata, useWatchedStateMutation } from "@/hooks/queries/items";
+import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
+import {
+  useDeleteMediaItem,
+  useRefreshItemMetadata,
+  useWatchedStateMutation,
+} from "@/hooks/queries/items";
 import { type DismissHomeItemVariables, useDismissHomeItem } from "@/hooks/queries/homeDismissals";
 import { useToggleFavorite } from "@/hooks/queries/favorites";
 import { useToggleWatchlist } from "@/hooks/queries/watchlist";
@@ -143,7 +148,8 @@ type MediaItemMenuEntry =
         | "viewPlayHistory"
         | "refreshMetadata"
         | "editMetadata"
-        | "matchItem";
+        | "matchItem"
+        | "deleteItem";
       label: string;
     }
   | { kind: "separator" };
@@ -206,6 +212,7 @@ function isInProgressVideo(mediaType: MediaItemType, hasResumePosition: boolean)
 }
 
 export function buildMediaItemMenuModel({
+function buildMediaItemMenuModel({
   live,
   mediaType,
   userState,
@@ -340,7 +347,7 @@ export function buildMediaItemMenuModel({
         label: t("web.item.menu.refreshMetadata"),
       });
 
-      if (mediaType === "movie" || mediaType === "series" || mediaType === "audiobook") {
+      if (mediaType === "movie" || mediaType === "series") {
         entries.push(
           {
             kind: "action",
@@ -354,6 +361,12 @@ export function buildMediaItemMenuModel({
           },
         );
       }
+
+      entries.push({
+        kind: "action",
+        key: "deleteItem",
+        label: "Delete Item",
+      });
     }
   }
 
@@ -433,6 +446,8 @@ function MediaItemMenuActionIcon({
       return <MediaActionIcon action="editMetadata" />;
     case "matchItem":
       return <MediaActionIcon action="matchItem" />;
+    case "deleteItem":
+      return <Trash2 aria-hidden="true" className="size-4 text-red-500" />;
   }
 }
 
@@ -836,9 +851,13 @@ export function MetadataActionDialogHost({
   onClose: () => void;
 }) {
   const t = useT();
-  // Edit Metadata saves the whole lock list it opens with, so neither dialog
-  // opens on a cached item that could predate a write.
-  const { item, error, retry } = useFreshCatalogItemDetail(contentId, libraryId);
+  const {
+    data: item,
+    error,
+    isFetching,
+    isLoading,
+    refetch,
+  } = useCatalogItemDetail(contentId, libraryId);
 
   if (item) {
     const scopedItem = libraryId === undefined ? item : { ...item, library_id: libraryId };
@@ -891,9 +910,9 @@ export function MetadataActionDialogHost({
     <MetadataActionStatusDialog
       action={action}
       pending="details"
-      loading={!error}
+      loading={isLoading || isFetching}
       error={error}
-      onRetry={retry}
+      onRetry={() => void refetch()}
       onClose={onClose}
     />
   );
@@ -1089,6 +1108,7 @@ function MediaItemMenuEngine({
   const watchlistMutation = useToggleWatchlist(contentId);
   const notInterestedMutation = useToggleNotInterested(contentId);
   const refreshMetadataMutation = useRefreshItemMetadata();
+  const deleteMediaItem = useDeleteMediaItem();
   const dismissHomeItemMutation = useDismissHomeItem();
   const currentHref = `${location.pathname}${location.search}`;
 
@@ -1099,7 +1119,8 @@ function MediaItemMenuEngine({
     watchlistMutation.isPending ||
     notInterestedMutation.isPending ||
     refreshMetadataMutation.isPending ||
-    dismissHomeItemMutation.isPending;
+    dismissHomeItemMutation.isPending ||
+    deleteMediaItem.isPending;
   const watchedPending = watchedMutation.isPending;
   const favoritePending = favoriteMutation.isPending;
   const refreshPending = refreshMetadataMutation.isPending;
@@ -1269,6 +1290,16 @@ function MediaItemMenuEngine({
       }
       case "editMetadata": {
         setMetadataAction("edit");
+        return;
+      }
+      case "deleteItem": {
+        if (
+          window.confirm(
+            "Delete this show/movie from library? Home and sections will update immediately.",
+          )
+        ) {
+          deleteMediaItem.mutate(contentId);
+        }
         return;
       }
       case "matchItem": {

@@ -64,7 +64,7 @@ export interface DeviceSettingGroupsProps {
   disabled?: boolean;
   onChange: (key: SettingKey, value: unknown) => void;
   onReset: (key: SettingKey) => void;
-  /** Opens the editor for a structured setting. */
+  /** Opens the subtitle appearance panel, which is not an inline control. */
   onOpenPanel?: (key: SettingKey) => void;
 }
 
@@ -217,16 +217,16 @@ function DeviceSettingRow({
               </span>
             ) : null}
           </div>
-          <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+          <p className="text-muted-foreground text-[13px] leading-relaxed">
             {settingDescription(definition)}
           </p>
           {constrained ? (
-            <p className="text-[0.8125rem] leading-relaxed text-amber-300/90">
+            <p className="text-[13px] leading-relaxed text-amber-300/90">
               {constraintExplanation(t, effective)}
             </p>
           ) : null}
           {profileWide ? (
-            <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+            <p className="text-muted-foreground text-[13px] leading-relaxed">
               {retainedHere
                 ? t("web.settings.deviceSettingGroups.profileWideRetained", {
                     value: retainedValueLabel(settingKey, storedOnDevice?.[settingKey]),
@@ -241,6 +241,7 @@ function DeviceSettingRow({
               type="button"
               onClick={() => (nextUp ? nextUp.choose(null) : onReset(settingKey))}
               disabled={disabled || nextUpDisabled}
+              className="text-muted-foreground hover:text-foreground inline-flex min-h-11 items-center gap-1 text-[13px] transition-colors disabled:opacity-50 sm:min-h-0 sm:pt-0.5 sm:text-xs"
               className="text-muted-foreground hover:text-foreground inline-flex min-h-11 items-center gap-1 text-[0.8125rem] transition-colors disabled:opacity-50 sm:min-h-0 sm:pt-0.5 sm:text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
@@ -369,11 +370,9 @@ function DeviceSettingControl({
         variant="outline"
         disabled={disabled}
         onClick={() => onOpenPanel?.(settingKey)}
-        className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:px-3 sm:text-sm @lg:w-auto"
+        className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:px-3 sm:text-sm @lg:w-auto"
       >
-        {settingKey === SETTING_KEYS.PLAYBACK_SUBTITLE_BRIGHTNESS
-          ? t("web.settings.device.changeBrightness")
-          : t("web.settings.deviceSettingGroups.changeAppearance")}
+        {t("web.settings.deviceSettingGroups.changeAppearance")}
       </Button>
     );
   }

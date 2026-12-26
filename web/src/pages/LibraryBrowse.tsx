@@ -4,7 +4,6 @@ import { normalizeQueryDefinition, type QueryDefinition } from "@/api/types";
 import AudiobookGroupsView from "@/components/audiobooks/AudiobookGroupsView";
 import CatalogFiltersPanel from "@/components/catalog/CatalogFiltersPanel";
 import LetterBar from "@/components/catalog/LetterBar";
-import { useLetterBarColumns } from "@/components/catalog/letterBarLayout";
 import { letterAtIndex } from "@/components/catalog/letterIndex";
 import ItemGrid, { type ItemGridHandle } from "@/components/ItemGrid";
 import LibraryEmptyState from "@/components/LibraryEmptyState";
@@ -281,18 +280,13 @@ export default function LibraryBrowse({
   // the library holds anything at all before calling it empty, so an
   // over-filtered view keeps pointing at its filters.
   const browseCameBackEmpty =
-    !isGroupedAxis &&
-    !catalogQuery.isLoading &&
-    !catalogQuery.isError &&
-    !catalogQuery.isPaused &&
-    totalItems === 0;
+    !isGroupedAxis && !catalogQuery.isLoading && !catalogQuery.isError && totalItems === 0;
   // The bar holds its place from the first render of a title-ordered browse,
   // greyed until the index lands, so the grid doesn't reflow and the bar
   // doesn't pop in. It steps aside only when there is nothing to index or the
   // index can't be read at all.
   const lettersReadable = !(lettersQuery.isError && !lettersQuery.data);
   const reservesLetterBar = titleOrdered && !browseCameBackEmpty && lettersReadable;
-  const letterBarColumns = useLetterBarColumns();
   // The count beside the filters, from the cheapest read that already knows
   // it: the letter index in title order, else a first page that holds the
   // whole result, else a count of its own, read only once the first page shows
@@ -455,6 +449,7 @@ export default function LibraryBrowse({
           sticky={browsePartlyFailed ? "library" : undefined}
           // Stay clear of the letter rail, as the grid below does; a stuck
           // notice would otherwise sit under it.
+          className={reservesLetterBar ? "me-6 sm:me-9" : undefined}
           className={
             reservesLetterBar ? (letterBarColumns === 1 ? "me-6 sm:me-9" : "me-14") : undefined
           }
@@ -479,7 +474,7 @@ export default function LibraryBrowse({
           // The library header reserves the same 3.5rem for the two-column
           // rail at the end of its tab strip (app.css, .library-marquee-header).
           className={
-            reservesLetterBar ? (letterBarColumns === 1 ? "pe-6 sm:pe-9" : "pe-14") : undefined
+            reservesLetterBar ? "pe-6 sm:pe-9 [@media(max-height:599px)]:pe-14" : undefined
           }
         >
           <ItemGrid
@@ -510,7 +505,6 @@ export default function LibraryBrowse({
             setJumpedLetter(letter.letter);
             gridRef.current?.scrollToItem(letter.position);
           }}
-          columns={letterBarColumns}
         />
       ) : null}
       <ScrollToTopButton />

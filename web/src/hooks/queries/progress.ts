@@ -1,17 +1,19 @@
 import { useCallback } from "react";
 import { useMutation, useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { ItemDetail } from "@/api/types";
 import { StaleApiRequestContextError, type ProfileRequestContextSnapshot } from "@/api/client";
 import { v2, type V2Result } from "@/api/v2/request";
+import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { catalogKeys, progressKeys } from "./keys";
 import { fetchCatalogItemDetail } from "./catalogRead";
-import { toast } from "sonner";
-import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
-import { cancelItemDetailQueries } from "./mediaSurfaceRefresh";
-import { dropInactiveWatchDetail } from "./mediaSurfaceRefresh";
-import { invalidateMediaSurfaceQueries } from "./mediaSurfaceRefresh";
-import { removeItemFromHomeSectionCaches } from "./mediaSurfaceRefresh";
-import { updateCatalogItemDetail } from "./mediaSurfaceRefresh";
+import {
+  cancelItemDetailQueries,
+  dropInactiveWatchDetail,
+  invalidateMediaSurfaceQueries,
+  removeItemFromHomeSectionCaches,
+  updateCatalogItemDetail,
+} from "./mediaSurfaceRefresh";
 
 interface ContinueWatchingOptions {
   enabled?: boolean;
@@ -143,6 +145,10 @@ export function useReportMediaProgress() {
   );
 }
 
+interface ClearResumePositionVars {
+  contentId: string;
+}
+
 /**
  * Clears the acting profile's resume position on a movie or episode, keeping
  * its watched state and watch history (issue #2134). The item leaves Continue
@@ -200,8 +206,4 @@ export function useResetProgressAction(
     userData && "position_seconds" in userData ? (userData.position_seconds ?? 0) : 0;
   const hasResumePosition = (item.type === "movie" || item.type === "episode") && position > 0;
   return hasResumePosition ? reset : undefined;
-}
-
-interface ClearResumePositionVars {
-  contentId: string;
 }

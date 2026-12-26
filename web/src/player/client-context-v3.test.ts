@@ -10,6 +10,8 @@ import {
   detectBandwidthEstimateKbpsV3,
   type WebCapabilityProbe,
 } from "./client-context-v3";
+import { ENGINE_DV_BL_COMPAT_IDS, engineTransferForPlan } from "./engine/routing";
+import { fixturePlanV3 } from "./protocol-v3.fixtures";
 import { readMeasuredBandwidthKbps } from "./bandwidth-probe";
 import { FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 } from "./protocol-v3";
 
@@ -148,7 +150,7 @@ describe("browser decode engine capabilities", () => {
     hdrVideoCodecs: ["av1", "hevc"],
   };
 
-  it("widens only original_http and claims track selection and managed range", () => {
+  it("widens only original_http and claims track selection, managed range and supported DV ids", () => {
     const deliveries = buildDeliveriesV3(probe, "test", engine);
     expect(deliveries.original_http).toMatchObject({
       containers: ["mp4", "webm", "mkv"],
@@ -156,6 +158,11 @@ describe("browser decode engine capabilities", () => {
       audio_decode_codecs: ["aac", "opus", "ac3", "eac3", "dts", "truehd"],
       validated_claims: [
         "client_selected_audio_track_v1",
+        "client_managed_dynamic_range_v1",
+        "client_managed_dv_bl_compat_1_v1",
+        "client_managed_dv_bl_compat_6_v1",
+        "client_managed_dv_bl_compat_4_v1",
+        "client_managed_dv_bl_compat_2_v1",
         "client_managed_dynamic_range_av1_v1",
         "client_managed_dynamic_range_hevc_v1",
       ],
@@ -173,6 +180,26 @@ describe("browser decode engine capabilities", () => {
       "client_managed_dynamic_range_av1_v1",
     ]);
     expect(
+      buildClientPlaybackContextV3(probe, engine).deliveries.original_http?.validated_claims,
+    ).toHaveLength(6);
+  });
+
+  it("claims exactly the Dolby Vision ids routing can present", () => {
+    const claims = buildDeliveriesV3(probe, "test", engine).original_http?.validated_claims ?? [];
+    const dvClaims = claims.filter((claim) => claim.startsWith("client_managed_dv_bl_compat_"));
+    expect(dvClaims).toEqual(
+      ENGINE_DV_BL_COMPAT_IDS.map((id) => `client_managed_dv_bl_compat_${id}_v1`),
+    );
+    for (const id of ENGINE_DV_BL_COMPAT_IDS) {
+      const plan = fixturePlanV3();
+      plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: id };
+      expect(engineTransferForPlan(plan)).not.toBeNull();
+    }
+    for (const absent of [0, 3, 5]) {
+      const plan = fixturePlanV3();
+      plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: absent };
+      expect(engineTransferForPlan(plan)).toBeNull();
+    }
       buildDeliveriesV3({ ...high, graphicsHDR: false }, "test", gpu).original_http
         ?.validated_claims,
     ).toEqual(["client_selected_audio_track_v1"]);

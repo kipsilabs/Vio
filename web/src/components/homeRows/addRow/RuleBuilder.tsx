@@ -252,6 +252,12 @@ export function RuleBuilder({
     <div className="grid gap-3">
       <div
         role="group"
+        aria-label={
+          context === "collection"
+            ? t("web.home.addRow.rules.whatCollectionShows")
+            : t("web.home.addRow.rules.whatRowShows")
+        }
+        className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[15px]"
         aria-label={t(words.label)}
         className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[0.9375rem]"
       >
@@ -416,7 +422,7 @@ export function RuleSortField({
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <span className="text-sm font-medium">{t("web.home.addRow.order")}</span>
-        <p className="text-muted-foreground mt-1 text-[0.8125rem]">
+        <p className="text-muted-foreground mt-1 text-[13px]">
           {t("web.home.addRow.rules.orderHint")}
         </p>
       </div>

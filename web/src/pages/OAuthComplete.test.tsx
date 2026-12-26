@@ -69,6 +69,33 @@ it("redeems the code once and goes on to where the sign-in started", async () =>
   );
 });
 
+// Home would open with an only profile chosen and drop the page kept for that profile.
+it("goes on to the profile step when the sign-in started from no address", async () => {
+  request.mockImplementation(async (operation: string) =>
+    operation === "POST /api/v2/auth/oauth/complete"
+      ? { ...COMPLETION, next: "/" }
+      : { id: "1", username: "alice" },
+  );
+  mount();
+  await landedOn("/profiles");
+});
+
+it("sends a refused code back to the login page, which does not restart the provider", async () => {
+  request.mockRejectedValue(v2Problem(400, "invalid_grant", "raw"));
+  mount();
+  await landedOn("/login?error=oauth_failed&reason=session_expired");
+  expect(completeLogin).not.toHaveBeenCalled();
+  expect(tokens.access).toHaveBeenLastCalledWith(null);
+});
+
+it("reports a failure after the code was redeemed as a failed sign-in", async () => {
+  request.mockImplementation(async (operation: string) => {
+    if (operation === "POST /api/v2/auth/oauth/complete") return COMPLETION;
+    throw new V2ProblemError("getAccount", {
+      type: "https://siloserver.org/docs/api/v2/problems/internal_error",
+      title: "Internal error",
+      status: 500,
+    } as never);
 it("sends a refused code back to the login page, leaving another tab's sign-in alone", async () => {
   request.mockImplementation(async () => {
     // Another tab signs in while the code is redeemed, and this one follows it.

@@ -74,6 +74,87 @@ describe("ItemGrid scroll anchoring", () => {
     scrollTo(0);
   });
 
+  it("keeps the visible row and its offset when taller cards enter overscan", () => {
+    const { getByRole } = render(<ItemGrid items={items} />);
+    act(() => scrollTo(20_000));
+    expect(getByRole("list").style.gridAutoRows).toBe("288px");
+
+    // Row 71 is 17px above the viewport. Overscan now reaches the taller
+    // cards in row 75, which grow the pitch from 300px to 340px.
+    act(() => scrollTo(21_317));
+
+    expect(getByRole("list").style.gridAutoRows).toBe("328px");
+    expect(window.scrollY).toBe(71 * 340 + 17);
+    expect(getByRole("list").querySelector('[data-id="item-142"]')).not.toBeNull();
+  });
+
+  it("reports a jump's row as the top row when the scroll settles a fraction short", () => {
+    // On a long list the browser can settle a fraction of a pixel above a
+    // jump's offset; that must not count as the row above it.
+    vi.spyOn(window, "scrollTo").mockImplementation((options: ScrollToOptions | number) => {
+      if (typeof options !== "number" && options.top !== undefined) scrollTo(options.top - 0.5);
+    });
+    const gridRef = createRef<ItemGridHandle>();
+    const onTopRowChange = vi.fn();
+    render(<ItemGrid items={items} gridRef={gridRef} onTopRowChange={onTopRowChange} />);
+
+    act(() => gridRef.current?.scrollToItem(41));
+
+    expect(window.scrollY % 1).toBe(0.5);
+    expect(onTopRowChange).toHaveBeenLastCalledWith(40, 41);
+  });
+
+  // A notice pinned above the grid once it has mounted (a page that couldn't
+  // load) covers its first row, so the top row is the one below the notice.
+  it("measures a sticky notice that appears after the grid mounts", () => {
+    const gridRef = createRef<ItemGridHandle>();
+    const onTopRowChange = vi.fn();
+    const { rerender } = render(
+      <ItemGrid
+        items={items}
+        gridRef={gridRef}
+        onTopRowChange={onTopRowChange}
+        stickyInsetKey={false}
+      />,
+    );
+    act(() => gridRef.current?.scrollToItem(40));
+    expect(onTopRowChange).toHaveBeenLastCalledWith(40, 41);
+
+    const notice = document.createElement("div");
+    notice.setAttribute("data-sticky-header", "");
+    notice.style.position = "sticky";
+    notice.style.top = "0px";
+    // Its own rect: the suite's getBoundingClientRect spy is shared by every element.
+    notice.getBoundingClientRect = () => ({ top: 0, height: 340 }) as DOMRect;
+    document.body.append(notice);
+    try {
+      rerender(
+        <ItemGrid items={items} gridRef={gridRef} onTopRowChange={onTopRowChange} stickyInsetKey />,
+      );
+      expect(onTopRowChange).toHaveBeenLastCalledWith(42, 43);
+    } finally {
+      notice.remove();
+    }
+  });
+
+  it("keeps the visible row when a windowed page arrives while scrolled", () => {
+    const pages = new Map([[0, items.slice(0, 100)]]);
+    const props = {
+      totalItems: items.length,
+      pageSize: 100,
+      onVisibleRangeChange: vi.fn(),
+    };
+    const { rerender, getByRole } = render(<ItemGrid {...props} pages={pages} />);
+    act(() => scrollTo(24_019));
+    expect(getByRole("list").style.gridAutoRows).toBe("288px");
+
+    rerender(<ItemGrid {...props} pages={new Map([...pages, [1, items.slice(100, 200)]])} />);
+
+    expect(getByRole("list").style.gridAutoRows).toBe("328px");
+    expect(window.scrollY).toBe(80 * 340 + 19);
+    expect(getByRole("list").querySelector('[data-id="item-160"]')).not.toBeNull();
+  });
+
   it("returns to the row it left after remounting at the estimated pitch", () => {
     enterHistoryEntry("list", false);
     const first = render(<ItemGrid items={items} />);

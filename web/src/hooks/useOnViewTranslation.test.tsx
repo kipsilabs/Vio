@@ -29,6 +29,29 @@ describe("useOnViewTranslation", () => {
     mocks.mode = "auto";
   });
 
+  it("translates a season from its episode list in auto mode", () => {
+    renderHook(
+      () => useOnViewTranslation({ content_id: "season-1", pending_translation_language: "de" }),
+      { wrapper },
+    );
+    expect(mocks.v2).toHaveBeenCalledTimes(1);
+    expect(mocks.v2).toHaveBeenCalledWith("POST /api/v2/catalog/items/{id}/translate-description", {
+      path: { id: "season-1" },
+      body: { target_language: "de" },
+    });
+  });
+
+  it("does nothing when nothing is pending or the mode is not auto", () => {
+    renderHook(() => useOnViewTranslation({ content_id: "season-1" }), { wrapper });
+    mocks.mode = "button";
+    const { result } = renderHook(
+      () => useOnViewTranslation({ content_id: "season-2", pending_translation_language: "de" }),
+      { wrapper },
+    );
+    expect(mocks.v2).not.toHaveBeenCalled();
+    expect(result.current.onTranslate).toBeTypeOf("function");
+  });
+
   it("lets the button retry after a failed request", async () => {
     mocks.mode = "button";
     mocks.v2.mockImplementationOnce(() => Promise.reject(new Error("offline")));

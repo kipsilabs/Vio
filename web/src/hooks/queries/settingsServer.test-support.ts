@@ -3,6 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { onTestFinished, type vi } from "vitest";
 
 import { v2Problem } from "@/api/v2/problems.test-support";
+import { SETTINGS_API_VERSION } from "@/lib/settingsContract";
+import { resolveSettingValues, type StoredSettingRow } from "@/lib/settingsResolve";
+import { storage } from "@/utils/storage";
 import { SETTING_DEFINITIONS, SETTINGS_API_VERSION, type SettingKey } from "@/lib/settingsContract";
 import { storage } from "@/utils/storage";
 
@@ -65,7 +68,6 @@ export function fakeSettingsServer(
           api_version: SETTINGS_API_VERSION,
           manifest_revision: manifestRevision,
           contract_etag: "etag",
-          supports_batched_effective: true,
         });
       }
       if (operation === "GET /api/v2/settings/values/effective") {
@@ -74,15 +76,8 @@ export function fakeSettingsServer(
           items: [{ key, ...effectiveValue(key, rows), definition_revision: 1 }],
         });
       }
-      const scope = options?.query?.scope;
-      if (operation === "GET /api/v2/settings/values") {
-        return Promise.resolve({
-          items: rows
-            .filter((row) => row.scope === scope)
-            .map((row) => ({ key: row.key, value: row.value, is_set: true })),
-        });
-      }
       const rowKey = options?.path?.key;
+      const scope = options?.query?.scope;
       if (!rowKey || !scope) return Promise.resolve(undefined);
       const index = rows.findIndex((row) => row.key === rowKey && row.scope === scope);
       if (operation.startsWith("DELETE ")) {

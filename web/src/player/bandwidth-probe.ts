@@ -58,7 +58,11 @@ import { preconnectToStreamOrigin } from "./stream-url";
  * (bandwidth-readings.ts) so playback starts can read them at once.
  */
 
-export { forgetBandwidthEstimate, readMeasuredBandwidthKbps } from "./bandwidth-readings";
+export {
+  forgetBandwidthEstimate,
+  readMeasuredBandwidthKbps,
+  recordObservedBandwidthLimitKbps,
+} from "./bandwidth-readings";
 export { ProbeRateLimited } from "./bandwidth-measure";
 export { networkInformation } from "./network-information";
 export { onMeteredConnection, playbackNetworkTier, type PlaybackNetworkTier };
@@ -125,10 +129,6 @@ interface ProbeSchedule {
 
 async function probeSchedule(): Promise<ProbeSchedule> {
   const cap = await v2("GET /api/v2/playback/capabilities");
-  seedPlaybackCapabilitiesV2({ apiBaseUrl: "/api/v2" }, cap);
-  if (cap.bandwidth_probe_url) {
-    preconnectToStreamOrigin(cap.bandwidth_probe_url);
-  }
   const reporting = cap.features.includes("connection_speed_v1") && !!cap.bandwidth_probe_url;
   probeTargetKbps = reporting ? cap.bandwidth_probe_target_kbps : undefined;
   if (!reporting) {

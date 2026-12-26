@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,16 +39,13 @@ describe("useShowThenSave after an online failure", () => {
    */
   async function run(steps: Array<string | [number, unknown]>) {
     const settles: Array<(outcome: unknown) => void> = [];
-    let reconciled = 0;
     const { result } = renderHook(() => useShowThenSave(null));
     let current = "normal";
     for (const step of steps) {
       if (typeof step !== "string") {
         const [i, outcome] = step;
-        await act(async () => {
-          settles[i]!(outcome);
-          await settled();
-        });
+        settles[i]!(outcome);
+        await settled();
         continue;
       }
       result.current({
@@ -63,19 +60,24 @@ describe("useShowThenSave after an online failure", () => {
           new Promise((resolve, reject) =>
             settles.push((outcome) => (outcome instanceof Error ? reject(outcome) : resolve(0))),
           ),
-        reconcile: () => {
-          reconciled++;
-        },
       });
     }
-    return { shown: current, cached: appearanceCache.get(CACHE_KEY, null), reconciled };
+    return { shown: current, cached: appearanceCache.get(CACHE_KEY, null) };
   }
+
+  // A 4xx other than 408 means the server stored nothing.
+  it.each([409, 422])("puts back the previous value after a %s rejection", async (status) => {
+    expect(await run(["large", [0, problem(status)]])).toEqual({
+      shown: "normal",
+      cached: "normal",
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
 
   it("puts back the value from before two rejected changes", async () => {
     expect(await run(["large", "x-large", [0, REJECTED], [1, REJECTED]])).toEqual({
       shown: "normal",
       cached: "normal",
-      reconciled: 0,
     });
   });
 
@@ -83,21 +85,36 @@ describe("useShowThenSave after an online failure", () => {
     expect(await run(["large", "x-large", [0, "saved"], [1, REJECTED]])).toEqual({
       shown: "large",
       cached: "large",
-      reconciled: 0,
     });
+  });
+
+  it("shows an earlier change that saved after a newer one was rejected", async () => {
+    expect(await run(["large", "x-large", [1, problem(429)], [0, "saved"]])).toEqual({
+      shown: "large",
+      cached: "large",
+    });
+  });
+
+  it("puts back an earlier change that saved while a later one was pending", async () => {
+    expect(
+      await run(["large", "x-large", [1, REJECTED], "small", [0, "saved"], [2, REJECTED]]),
+    ).toEqual({ shown: "large", cached: "large" });
   });
 
   it("keeps a later change that saved over an earlier one that lands after it", async () => {
     expect(
       await run(["large", "x-large", [1, REJECTED], "small", [2, "saved"], [0, "saved"]]),
-    ).toEqual({ shown: "small", cached: "small", reconciled: 0 });
+    ).toEqual({ shown: "small", cached: "small" });
   });
 
-  // These may have saved, so the settings re-read decides what shows: the
-  // caller shows and caches what the server holds once it has finished.
+  // These may have saved; the effective-settings re-read decides what shows.
   it.each([
     ["408", problem(408)],
     ["network", new TypeError("Failed to fetch")],
+  ])("keeps the change after an ambiguous %s failure", async (_label, error) => {
+    expect(await run(["large", [0, error]])).toEqual({ shown: "large", cached: "large" });
+    expect(toastError).not.toHaveBeenCalled();
+  });
   ])("hands an ambiguous %s failure to the caller to reconcile", async (_label, error) => {
     expect(await run(["large", [0, error]])).toEqual({
       shown: "large",

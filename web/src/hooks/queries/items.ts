@@ -27,7 +27,7 @@ import {
   v2,
   type V2Result,
 } from "@/api/v2/request";
-import { StaleApiRequestContextError } from "@/api/client";
+import { apiV1, StaleApiRequestContextError } from "@/api/client";
 import { adminTaskJobFromV2 } from "@/api/v2/adminTasks";
 import { catalogItemDetailFromV2 } from "@/api/v2/catalog";
 import { watchDetailFromV2 } from "@/api/v2/watch";
@@ -50,13 +50,12 @@ import {
   cancelItemDetailQueries,
   dropInactiveWatchDetail,
   invalidateMediaSurfaceQueries,
+  isTerminalItemDetailNotFound,
   scheduleMediaSurfaceInvalidation,
   updateCatalogItemDetail,
 } from "./mediaSurfaceRefresh";
 import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
-import { apiV1 } from "@/api/client";
-import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
 
 /** Device pixels across the screen, capped at 1080p width, for the loading backdrop. */
 function loadingBackdropWidth(): number | undefined {
@@ -83,12 +82,40 @@ export async function fetchWatchDetail(
   return watchDetailFromV2(detail);
 }
 
-export function useWatchDetail(id: string | undefined, fileId?: number, libraryId?: number) {
+export function useWatchDetail(
+  id: string | undefined,
+  fileId?: number,
+  libraryId?: number,
+  options?: {
+    enabled?: boolean;
+    staleTime?: number;
+    /**
+     * Re-read interval while the caller still needs an answer. The function form
+     * receives the query, so a caller can stop polling once the payload carries
+     * what it waited for: the hook's own return value is not in scope when the
+     * options are built.
+     */
+    refetchInterval?:
+      | number
+      | false
+      | ((query: { state: { data: WatchDetail | undefined } }) => number | false);
+  },
+) {
   return useQuery({
-    queryKey: itemKeys.watchDetail(id!, fileId, libraryId),
+    // One entry per item and library. `fileId` only names a preferred file for
+    // the server's own default (`playback_variants[].default_file_id`, the
+    // top-level markers); every field the web reads from this payload is
+    // per-version or per-item, so keying on it split the same title's read into
+    // a second cache entry — the player and the page then each fetched it.
+    queryKey: itemKeys.watchDetail(id!, libraryId),
     queryFn: () => fetchWatchDetail(id!, fileId, libraryId),
-    enabled: !!id,
-    staleTime: 15_000,
+    enabled: (options?.enabled ?? true) && !!id,
+    // Player navigation remounts this query (detail -> player -> back). A short
+    // freshness window lets the inventory poll, chapter refresh, and realtime
+    // reconcile reach share one payload instead of each issuing its own
+    // `staleTime: 0` fetch; explicit invalidations still force a refetch.
+    staleTime: options?.staleTime ?? 30_000,
+    refetchInterval: options?.refetchInterval,
   });
 }
 
@@ -268,7 +295,13 @@ export function useRefreshItemMetadata() {
       }
 
       if (item.type === "series") {
-        await invalidateSeriesEpisodes(queryClient, item.content_id);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(item.content_id) }),
+          queryClient.invalidateQueries({
+            queryKey: ["catalog", "series", item.content_id, "seasons"],
+          }),
+          queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
+        ]);
       } else if ((item.type === "season" || item.type === "episode") && item.series_id) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["items", "detail", item.series_id] }),
@@ -480,14 +513,10 @@ export function useUpdateItemMetadata(contentId: string) {
           retryAuthentication: false,
         }),
       ),
-    // Merge saved metadata fields (especially locked_fields) into cached detail
-    // entries immediately so a failed follow-up refetch cannot leave stale locks
-    // behind for the next toggle or edit. Returning the refetch keeps the save
-    // pending until the refetch finishes.
-    onSuccess: (updated) => {
-      updateCatalogItemDetail(queryClient, contentId, (current) =>
-        applySavedMetadata(current, updated),
-      );
+    // Returning the refetch keeps the save pending until the item is
+    // refetched. A reopened Edit Metadata seeds its form, and the whole lock
+    // list it sends, from the item, so it must not see the pre-save item.
+    onSuccess: () => {
       toast.success(t("web.item.toast.metadataSaved"));
       // A season keeps its ID when its number changes, and a series save can
       // change its TMDB ID, so a cached Request chip would otherwise still ask
@@ -525,17 +554,6 @@ function startedFor(contentId: string) {
 // Whether an image apply or upload for the item is still running.
 export function useItemImageWritePending(contentId: string) {
   return useIsMutating({ mutationKey: itemImageWriteKey, predicate: startedFor(contentId) }) > 0;
-}
-
-// Whether a write to the item's lock list is still running: a metadata save
-// sends the whole list, an image apply or upload adds its slot's lock, and a
-// Reset to Provider clears it. A lock toggle waits for all three, or its stale
-// list would drop or restore a lock.
-export function useItemLockListWritePending(contentId: string) {
-  const metadataWriting = useItemMetadataSavePending(contentId);
-  const imageWriting = useItemImageWritePending(contentId);
-  const resetting = useItemMetadataResetPending(contentId);
-  return metadataWriting || imageWriting || resetting;
 }
 
 // Whether a Reset to Provider for the item is still running, until the item
@@ -757,7 +775,13 @@ export function useApplyItemMatch() {
       ]);
 
       if (item.type === "series") {
-        await invalidateSeriesEpisodes(queryClient, item.content_id);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(item.content_id) }),
+          queryClient.invalidateQueries({
+            queryKey: ["catalog", "series", item.content_id, "seasons"],
+          }),
+          queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
+        ]);
       } else if ((item.type === "season" || item.type === "episode") && item.series_id) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["items", "detail", item.series_id] }),

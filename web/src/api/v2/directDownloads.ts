@@ -1,62 +1,16 @@
-import { t } from "@/i18n";
 import {
   captureProfileRequestContext,
+  captureSessionIdentity,
   isCapturedProfileAuthorityActive,
+  isSessionIdentityCurrent,
   StaleApiRequestContextError,
 } from "@/api/client";
-import { v2, V2ProblemError } from "./request";
-import { captureSessionIdentity } from "@/api/client";
-import { isSessionIdentityCurrent } from "@/api/client";
 import { problemId } from "./problemId";
+import { V2ProblemError, v2 } from "./request";
+import { v2, V2ProblemError } from "./request";
 
 /** The account has as many downloads as it may; the message says so to the user. */
 export class DownloadLimitError extends Error {}
-
-// Browser navigation cannot send headers. An ordinary API request, which does
-// carry the selected profile and its PIN proof, mints a short-lived link bound
-// to that profile and file; the navigation URL carries only that link, never
-// the account access token.
-export async function launchDirectDownload(
-  fileId: number,
-  isCurrent: () => boolean,
-): Promise<void> {
-  if (!Number.isSafeInteger(fileId) || fileId <= 0)
-    throw new Error(t("web.common.errors.fileIdInvalid"));
-  const profileContext = captureProfileRequestContext();
-  const requireCurrent = () => {
-    if (!profileContext || !isCurrent() || !isCapturedProfileAuthorityActive(profileContext))
-      throw new StaleApiRequestContextError();
-  };
-  requireCurrent();
-  let url: string;
-  let res: Response;
-  try {
-    const link = await v2("POST /api/v2/direct-download/links", {
-      body: { file_id: String(fileId) },
-      profileContext: profileContext!,
-    });
-    requireCurrent();
-    url = link.url;
-    // One probe only: no refresh replay, link replacement or proxy URL invention.
-    res = await fetch(url, { method: "HEAD", cache: "no-store" });
-  } catch (error) {
-    // A rejected mint or probe must not report into a replacement authority either.
-    requireCurrent();
-    if (error instanceof V2ProblemError && error.status === 429)
-      throw new DownloadLimitError(t("web.common.errors.downloadLimit"));
-    throw error;
-  }
-  requireCurrent();
-  if (res.status !== 200)
-    throw new Error(t("web.common.errors.downloadUnavailable", { status: res.status }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = "";
-  anchor.referrerPolicy = "no-referrer";
-  // HEAD is only an observation. The browser GET independently reauthorizes;
-  // launch is not proof of successful transfer or durable local storage.
-  anchor.click();
-}
 
 /** A direct-download attempt the user must be told about, with a concrete reason. */
 export class DirectDownloadError extends Error {
@@ -117,6 +71,17 @@ export function isStaleFileError(error: unknown): boolean {
   );
 }
 
+/** Reads the problem identifier out of a refusal body, or "" when it is absent. */
+async function probeProblemCode(res: Response): Promise<string> {
+  try {
+    const parsed = JSON.parse(await res.text()) as { type?: unknown };
+    if (typeof parsed?.type === "string") return problemId({ type: parsed.type });
+  } catch {
+    // A non-JSON body (a proxy error page, an empty body) carries no code.
+  }
+  return "";
+}
+
 /**
  * A preflighted direct-download link. The URL is the server-minted,
  * profile-bound direct-download URL; the browser navigates to it when the user
@@ -128,6 +93,28 @@ export interface PreparedDirectDownload {
   readonly url: string;
   /** Filename suggested by the server, or a safe fallback. */
   readonly filename: string;
+}
+
+function decodeFilenamePart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** A filesystem-safe filename from Content-Disposition, falling back to the caller's hint. */
+function filenameFromDisposition(header: string | null, hint?: string): string {
+  const match = header?.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+  const candidate = (match ? decodeFilenamePart(match[1]?.trim() ?? "") : (hint ?? ""))
+    .replace(/[\p{Cc}\\/]+/gu, "_")
+    .trim();
+  return candidate.length > 0 ? candidate : "download";
+}
+
+/** Whether a probe status authorizes the file (200 full body or 206 partial). */
+function probeAccepted(status: number): boolean {
+  return status === 200 || status === 206;
 }
 
 // Browser navigation cannot set headers or headers-backed authority, so the
@@ -196,6 +183,8 @@ export async function prepareDirectDownload(
   } catch (error) {
     // A rejected or aborted probe must not report into a replacement authority.
     requireCurrent();
+    if (error instanceof V2ProblemError && error.status === 429)
+      throw new DownloadLimitError(t("web.common.errors.downloadLimit"));
     throw error;
   }
   requireCurrent();
@@ -216,37 +205,4 @@ export async function prepareDirectDownload(
     url,
     filename: filenameFromDisposition(probeRes.headers.get("Content-Disposition"), filenameHint),
   };
-}
-
-/** Reads the problem identifier out of a refusal body, or "" when it is absent. */
-async function probeProblemCode(res: Response): Promise<string> {
-  try {
-    const parsed = JSON.parse(await res.text()) as { type?: unknown };
-    if (typeof parsed?.type === "string") return problemId({ type: parsed.type });
-  } catch {
-    // A non-JSON body (a proxy error page, an empty body) carries no code.
-  }
-  return "";
-}
-
-function decodeFilenamePart(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-/** A filesystem-safe filename from Content-Disposition, falling back to the caller's hint. */
-function filenameFromDisposition(header: string | null, hint?: string): string {
-  const match = header?.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-  const candidate = (match ? decodeFilenamePart(match[1]?.trim() ?? "") : (hint ?? ""))
-    .replace(/[\p{Cc}\\/]+/gu, "_")
-    .trim();
-  return candidate.length > 0 ? candidate : "download";
-}
-
-/** Whether a probe status authorizes the file (200 full body or 206 partial). */
-function probeAccepted(status: number): boolean {
-  return status === 200 || status === 206;
 }

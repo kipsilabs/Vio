@@ -1,6 +1,10 @@
 import {
+  FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3,
+  FEATURE_DEFERRED_TRACK_INVENTORY_V3,
+  FEATURE_INVENTORY_UPDATED_V3,
   FEATURE_PLAN_INVALIDATED_V3,
   FEATURE_PLAYBACK_PLAN_V3,
+  FEATURE_SOURCE_COMMITTED_V3,
   PROTOCOL_V3,
   type ClientCodecCapabilitiesV3,
   type ClientPlaybackContextV3,
@@ -33,6 +37,15 @@ const BASE_CLIENT_FEATURES_V3 = [FEATURE_PLAYBACK_PLAN_V3];
 /**
  * The features the video watch page adds: it executes the realtime
  * `plan_invalidated` command (see `VideoPlayer`) and replans off the plan the
+ * server names, follows the realtime `source_committed` event to re-key its
+ * version menu to the streamed release, and folds the realtime
+ * `inventory_updated` push into its track menus.
+ *
+ * `plan_invalidated_v1` stays on its own promise and is not sufficient for the
+ * audio reconciliation: the server gates that withdrawal on
+ * `default_audio_reconcile_response_v1`, which this surface also advertises
+ * because it answers the withdrawal as a non-failure `track_change` and names
+ * the reason on the replan.
  * server names, it leaves with its own notice when the server ends a session
  * paused too long (410 `playback_session_paused_timeout`), and it leaves out
  * the start position of a multipart item so the server opens the right part.
@@ -40,6 +53,14 @@ const BASE_CLIENT_FEATURES_V3 = [FEATURE_PLAYBACK_PLAN_V3];
 export const VIDEO_CLIENT_FEATURES_V3 = [
   FEATURE_PLAN_INVALIDATED_V3,
   "marker_thumbnails_v1",
+  FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3,
+  FEATURE_SOURCE_COMMITTED_V3,
+  FEATURE_INVENTORY_UPDATED_V3,
+  // A deferred plan marks tracks_pending and promises a follow-up: the menus
+  // must stay in their loading state until inventory_updated (or the inventory
+  // poll) replaces the provisional list. Without this token the server keeps
+  // the synchronous path and never marks a plan pending.
+  FEATURE_DEFERRED_TRACK_INVENTORY_V3,
   "paused_timeout_v1",
   "multipart_item_timeline_v1",
 ];
@@ -97,14 +118,7 @@ export interface ReplanOptions {
   /** Present only on `track_change`; `null` clears the subtitle selection. */
   audio?: TrackIdentityV3;
   subtitle?: TrackIdentityV3 | null;
-  /**
-   * The stored subtitle `subtitle` picks, when the caller knows it. Never
-   * sent: it keeps a queued pick on that subtitle when a deletion moves the
-   * ordinals before the pick goes out.
-   */
-  storedSubtitleId?: number;
   failure?: FailureV3;
-
   /**
    * The viewer's current Auto intent. Present on every replan so the server's
    * session flag matches the menu: a viewer who started on an explicit pick and
@@ -145,13 +159,6 @@ export interface StartRequestInput {
   origin?: PlayOriginV3;
   explicitAudioTrackIndex?: number | null;
   subtitleTrackIndex?: number | null;
-  bandwidthEstimateKbps?: number | null;
-  bandwidthCapKbps?: number | null;
-  bandwidthEstimateSource?: "probe" | "observed_rebuffer";
-  learnedLimit?: "ignore" | "clear";
-  clientCapabilities: ClientCodecCapabilitiesV3;
-  clientPlaybackContext: ClientPlaybackContextV3;
-
   /** File-bound subtitle identity carried into a replacement start, so a
    * source transition keeps the selected language instead of falling back to
    * the new plan's default. */
@@ -168,6 +175,12 @@ export interface StartRequestInput {
    *  on this start attempt. Only sent when the viewer explicitly picks an
    *  unavailable version. */
   forceRelink?: boolean;
+  bandwidthEstimateKbps?: number | null;
+  bandwidthCapKbps?: number | null;
+  bandwidthEstimateSource?: "probe" | "observed_rebuffer";
+  learnedLimit?: "ignore" | "clear";
+  clientCapabilities: ClientCodecCapabilitiesV3;
+  clientPlaybackContext: ClientPlaybackContextV3;
 }
 
 /**
@@ -205,9 +218,14 @@ export function buildStartRequestV3(input: StartRequestInput): StartRequestV3 {
     ...(input.explicitAudioTrackIndex != null && input.explicitAudioTrackIndex >= 0
       ? { audio_track_index: input.explicitAudioTrackIndex }
       : {}),
+    ...(input.carriedAudioTrackID ? { carried_audio_track_id: input.carriedAudioTrackID } : {}),
+    ...(input.fileSelection ? { file_selection: input.fileSelection } : {}),
+    ...(input.offeredVirtualURI ? { offered_virtual_uri: input.offeredVirtualURI } : {}),
+    ...(input.forceRelink ? { force_relink: input.forceRelink } : {}),
     ...(input.subtitleTrackIndex != null && input.subtitleTrackIndex >= 0
       ? { subtitle_track_index: input.subtitleTrackIndex }
       : {}),
+    ...(input.subtitleTrackID ? { subtitle_track_id: input.subtitleTrackID } : {}),
     ...(input.bandwidthEstimateKbps != null
       ? { bandwidth_estimate_kbps: input.bandwidthEstimateKbps }
       : {}),
@@ -268,6 +286,13 @@ export function buildReplanRequestV3(input: ReplanRequestInput): ReplanRequestV3
     attempt_count: input.attemptCount,
     quality_preference: input.qualityPreference,
     position_seconds: clampPosition(input.positionSeconds),
+    ...(input.autoFallback !== undefined ? { auto_fallback: input.autoFallback } : {}),
+    // Omitted rather than sent empty: an absent field means "this replan is not
+    // an answer to any withdrawal", which is what every non-reconciliation
+    // replan actually is.
+    ...(input.answersPlanInvalidation
+      ? { answers_plan_invalidation: input.answersPlanInvalidation }
+      : {}),
     selected_tracks: selectedTracks,
     client_capabilities: input.clientCapabilities,
     client_playback_context: input.clientPlaybackContext,

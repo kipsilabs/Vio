@@ -34,7 +34,6 @@ export interface PlayerConfig {
    * watch state read it again here.
    */
   onSessionStopped?: () => void;
-
   /** Stable device identity used for device-scoped playback settings. */
   getDeviceId?: () => string;
 }

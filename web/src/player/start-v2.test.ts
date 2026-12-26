@@ -20,7 +20,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
+  getDeviceId: () => "device",
 };
 const capabilities = {
   installation_id: "7f7d1c6e-3b2f-4b7e-9a3d-2a4c7e1f0b11",
@@ -132,6 +132,18 @@ describe("startPlaybackV2", () => {
     expect(decision.playback_plan).toBeDefined();
     expect(fetcher).toHaveBeenCalledTimes(9);
     expect(fetcher.mock.calls[1]![1].body).toBe(fetcher.mock.calls[8]![1].body);
+  });
+
+  it("gives up on a start that keeps answering 500 long before the whole budget", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async (url: string) =>
+      url.endsWith("capabilities") ? json(capabilities) : problem(500, "internal_error"),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    let error: unknown;
+    void startPlaybackV2(config, fixtureStartRequestV3()).catch((e: unknown) => (error = e));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(error).toMatchObject({ status: 500, code: "internal_error" });
   });
 
   it("gives up on a start that keeps answering 500 long before the whole budget", async () => {
@@ -301,7 +313,7 @@ describe("startPlaybackV2", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(await first).toMatchObject({ outcome: "playable" });
     // Once they are stale, a refresh that times out starts with the last ones at once.
-    vi.advanceTimersByTime(601_000);
+    vi.advanceTimersByTime(61_000);
     fetcher.mockImplementationOnce(timedOut).mockResolvedValueOnce(json(wireDecision(), 201));
     expect(await startPlaybackV2(config, fixtureStartRequestV3())).toMatchObject({
       outcome: "playable",

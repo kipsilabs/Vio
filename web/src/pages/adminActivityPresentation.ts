@@ -1,6 +1,7 @@
 import type { AdminSession } from "@/api/types";
 import { codeNumber, englishText, t, type TextValues } from "@/i18n";
 import type { MessageKey } from "@/locales/keys";
+import { formatCodecLabel } from "@/lib/mediaFormat";
 import { formatClientVersion } from "@/lib/appVersion";
 import { formatLanguage } from "@/lib/languageNames";
 import { formatCodecLabel, titleOnlyNamesAudioFormat } from "@/lib/mediaFormat";
@@ -198,7 +199,7 @@ export function decisionBadgeClass(decision: string): string {
  * emits is_jellyfin_client; sessions from servers without the field simply get
  * no pill.
  */
-export function isJellyfinSession(session: Pick<AdminSession, "is_jellyfin_client">): boolean {
+export function isJellyfinSession(session: AdminSession): boolean {
   return session.is_jellyfin_client === true;
 }
 
@@ -272,17 +273,16 @@ export function formatToneMapSummary(session: AdminSession): ToneMapSummary | nu
   }
 }
 
-// The catalog spells the unit per language ("12,2 Mbit/s" in French). Its
-// spaces and slashes can wrap in narrow cells. Keep each rate together.
+// Bitrate units (Mbps, kbps) are written the same way in every language. A
+// no-break space keeps the unit on its number's line when a narrow cell wraps.
 export function formatSessionBitrate(kbps?: number | null): string | null {
   if (!kbps || kbps <= 0) {
     return null;
   }
-  const label =
-    kbps >= 1000
-      ? t("web.common.format.bitrate.mbps", { rate: formatDecimal(kbps / 1000, 1) })
-      : t("web.common.format.bitrate.kbps", { rate: String(Math.round(kbps)) });
-  return label.replace(/ /g, "\u00a0").replace(/\//g, "/\u2060");
+  if (kbps >= 1000) {
+    return `${formatDecimal(kbps / 1000, 1)}\u00a0Mbps`;
+  }
+  return `${Math.round(kbps)}\u00a0kbps`;
 }
 
 export interface SessionBitrate {
@@ -504,12 +504,7 @@ export function formatDeliveredVideoSummary(session: AdminSession): string {
 }
 
 export function formatAudioSummary(session: AdminSession): string {
-  const title = session.source_audio_title?.trim();
-  // A title that only names the format (FFprobe's codec name, stored when the
-  // stream has no title tag) repeats the format below; the language leads then.
-  const lead =
-    (title && !titleOnlyNamesAudioFormat(title) ? title : "") ||
-    formatLanguage(session.source_audio_language ?? "");
+  const lead = session.source_audio_title?.trim() || session.source_audio_language?.trim();
   const format = [
     formatCodec(session.source_audio_codec),
     formatChannelLayout(session.source_audio_channels),
@@ -641,22 +636,20 @@ export function isSiloDirectSession(session: { media_transport?: string | null }
 
 /**
  * Whether the route column says anything a row's location doesn't: some
- * session runs on or streams through a proxy or transcode node, uses a
- * non-default network, or the sessions take different routes. When the API
- * server serves every stream itself, every row's route is the same, so the
- * column is hidden.
+ * session uses a non-default network, or the sessions take different routes.
+ * On a single server every row's route is the same, so the column is hidden.
  */
-export function showsSessionRoutes(sessions: AdminSession[]): boolean {
+export function sessionRoutesVary(sessions: AdminSession[]): boolean {
   const routes = new Set<string>();
   for (const session of sessions) {
     if (session.routing_network_provider) {
       return true;
     }
-    const nodes = getSessionRouteNodes(session, englishText);
-    if (nodes.some((node) => node.kind === "proxy" || node.kind === "transcode")) {
-      return true;
-    }
-    routes.add(nodes.map((node) => node.key).join(","));
+    routes.add(
+      getSessionRouteNodes(session, englishText)
+        .map((node) => node.key)
+        .join(","),
+    );
   }
   return routes.size > 1;
 }
@@ -769,42 +762,4 @@ export function formatPlaybackPosition(
     return position;
   }
   return `${position} / ${formatClock(session.file_duration)}`;
-}
-
-export function formatPlaybackDecisionSummary(session: AdminSession): string {
-  const videoDecision = normalizeStreamDecision(session.video_decision || session.play_method);
-  const audioDecision = normalizeStreamDecision(
-    session.audio_decision || (session.transcode_audio ? "transcode" : session.play_method),
-  );
-
-  if (videoDecision && videoDecision === audioDecision) {
-    return videoDecision;
-  }
-  if (videoDecision === "transcode" || audioDecision === "transcode") {
-    return "transcode";
-  }
-  if (videoDecision === "copy" || audioDecision === "copy") {
-    return "copy";
-  }
-  return videoDecision || audioDecision || session.play_method || "";
-}
-
-/**
- * Whether the route column says anything a row's location doesn't: some
- * session uses a non-default network, or the sessions take different routes.
- * On a single server every row's route is the same, so the column is hidden.
- */
-export function sessionRoutesVary(sessions: AdminSession[]): boolean {
-  const routes = new Set<string>();
-  for (const session of sessions) {
-    if (session.routing_network_provider) {
-      return true;
-    }
-    routes.add(
-      getSessionRouteNodes(session, englishText)
-        .map((node) => node.key)
-        .join(","),
-    );
-  }
-  return routes.size > 1;
 }

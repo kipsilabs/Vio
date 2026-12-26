@@ -267,6 +267,25 @@ function NotificationsPage() {
           />
         )}
       </div>
+
+      {showSeries ? (
+        <NotifiedSeriesList
+          switcher={switcher}
+          canMute={capability?.series?.mute === true}
+          canBulkMute={capability?.series?.mute === true}
+        />
+      ) : (
+        <NotificationInbox
+          switcher={switcher}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          list={list}
+          unreadCount={unreadCount}
+          markAllRead={markAllRead}
+          canMuteSeries={capability?.series?.mute === true}
+          onOpenSeries={openSeries}
+        />
+      )}
     </div>
   );
 }

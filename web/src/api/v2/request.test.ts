@@ -16,6 +16,15 @@ import {
   setRefreshToken,
 } from "../client";
 import { createAppIntl, setAppIntl } from "@/i18n";
+import {
+  V2ProblemError,
+  V2TransportError,
+  problemFieldDetail,
+  problemId,
+  readableErrorText,
+  v2,
+  v2RetryDelayMs,
+} from "./request";
 import { V2ProblemError, V2TransportError, readableErrorText, v2 } from "./request";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -65,10 +74,12 @@ describe("v2 request boundary", () => {
       Accept: "application/json",
       Authorization: "Bearer tok-user",
       "X-Profile-Id": "p-owner",
-      "X-Silo-Client": "Silo Web",
+      "X-Vio-Client": "Vio Web",
+      "X-Silo-Client": "Vio Web",
+      "X-Vio-Client-Family": "web",
       "X-Silo-Client-Family": "web",
     });
-    expect(progressRequest.init.headers["X-Silo-Client-Version"]).toMatch(/\S/);
+    expect(progressRequest.init.headers["X-Vio-Client-Version"]).toMatch(/\S/);
     expect(progressRequest.init.body).toBeUndefined();
   });
 
@@ -237,6 +248,37 @@ describe("v2 declared request headers", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("checks required validators and rejects undeclared headers at compile time", () => {
+    const runTypeChecks = () => false;
+    if (runTypeChecks()) {
+      // @ts-expect-error If-Match is required for guarded watch-provider updates.
+      void v2("PATCH /api/v2/watch-providers/{provider}/connection", {
+        path: { provider: "simkl" },
+        body: {},
+      });
+      void v2("PATCH /api/v2/watch-providers/{provider}/connection", {
+        path: { provider: "simkl" },
+        body: {},
+        // @ts-expect-error An empty header set cannot satisfy the required validator.
+        headers: {},
+      });
+      void v2("PATCH /api/v2/watch-providers/{provider}/connection", {
+        path: { provider: "simkl" },
+        body: {},
+        // @ts-expect-error Operation headers cannot carry session authority.
+        headers: { "If-Match": '"v1"', Authorization: "other" },
+      });
+      void v2("PATCH /api/v2/watch-providers/{provider}/connection", {
+        path: { provider: "simkl" },
+        body: {},
+        // @ts-expect-error Unknown headers are not part of the generated contract.
+        headers: { "If-Match": '"v1"', "X-Unknown": "x" },
+      });
+      // @ts-expect-error Operations without caller-owned headers expose no headers option.
+      void v2("GET /api/v2/account/me", { headers: { "X-Unknown": "x" } });
+    }
+  });
 });
 
 describe("problem text in a translated interface", () => {
@@ -257,6 +299,24 @@ describe("problem text in a translated interface", () => {
   afterEach(() => setAppIntl(createAppIntl("en", {})));
 
   it.each([
+    {
+      name: "English keeps the detail",
+      spanish: false,
+      type: "validation_failed",
+      expected: "See errors.",
+    },
+    {
+      name: "a known type translates",
+      spanish: true,
+      type: "validation_failed",
+      expected: "Algunos valores no son válidos.",
+    },
+    {
+      name: "an unknown type keeps the detail",
+      spanish: true,
+      type: "brand_new",
+      expected: "See errors.",
+    },
     {
       name: "English keeps the detail over a field code",
       spanish: false,
@@ -282,6 +342,23 @@ describe("problem text in a translated interface", () => {
     if (translated) setAppIntl(spanish);
     const error = problem(type, "See errors.", code);
     expect(error.message).toBe(expected);
+  });
+});
+
+describe("readableErrorText", () => {
+  it.each([
+    ["a failed fetch", new TypeError("Failed to fetch")],
+    ["an unparseable body", new SyntaxError("Unexpected token '<'")],
+    ["a browser refusal", new DOMException("Registration failed", "AbortError")],
+    ["a proxy page", new V2TransportError("GET /api/v2/x", 502, "the response body is not JSON")],
+  ])("shows the fallback for %s", (_name, error) => {
+    expect(readableErrorText(error, "Fallback")).toBe("Fallback");
+  });
+
+  it("keeps text written for the reader", () => {
+    expect(readableErrorText(new Error("Written for the reader"), "Fallback")).toBe(
+      "Written for the reader",
+    );
   });
 });
 

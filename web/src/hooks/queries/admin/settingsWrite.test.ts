@@ -3,7 +3,11 @@ import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setAccessToken, setRefreshToken, setProfileId, setProfileToken } from "@/api/client";
-import { useAdminServerSettings, useUpdateServerSettings } from "./settings";
+import {
+  useAdminServerSettings,
+  useUpdateServerSettings,
+  useUpdateServerSetting,
+} from "./settings";
 import { toast } from "sonner";
 import { useSelectChatGPTAccount } from "./chatgpt";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
@@ -184,6 +188,73 @@ it.each([false, true])(
     expect(result.current.dirtyCount).toBe(competitor ? 1 : 0);
   },
 );
+it("refreshes the link capabilities when the public URL changes", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(async (_url, init) =>
+      init?.method === "PUT"
+        ? response({ values: {}, restart_required: false })
+        : response({ "server.public_url": "" }),
+    );
+  vi.stubGlobal("fetch", fetchMock);
+  const { client, wrapper } = fixture();
+  const capabilitiesKey = ["admin", "users", "scope", "capabilities"];
+  const listKey = ["admin", "users", "scope"];
+  client.setQueryData(capabilitiesKey, { password_reset_link: false });
+  client.setQueryData(listKey, []);
+  client.setQueryData(["auth", "password-reset-capability"], { state: "unavailable" });
+  const { result } = renderHook(
+    () => ({ read: useAdminServerSettings(), write: useUpdateServerSettings() }),
+    { wrapper },
+  );
+  await waitFor(() => expect(result.current.read.isSuccess).toBe(true));
+  act(() => result.current.write.mutate({ "server.public_url": "https://media.example.test" }));
+  await waitFor(() => expect(result.current.write.isSuccess).toBe(true));
+  expect(client.getQueryState(capabilitiesKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(listKey)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(["auth", "password-reset-capability"])?.isInvalidated).toBe(true);
+});
+
+it.each(["batch", "single"] as const)(
+  "drops the cached connect-info after a %s local password switch write",
+  async (mode) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async (_url, init) =>
+          init?.method === "PUT"
+            ? response({ values: {}, restart_required: false })
+            : response({ "auth.local_password_login": "true" }),
+        ),
+    );
+    const { client, wrapper } = fixture();
+    const connectInfoKey = ["compat", "connect-info"];
+    client.setQueryData(connectInfoKey, { account: { password_login_available: true } });
+    const { result } = renderHook(
+      () => ({
+        read: useAdminServerSettings(),
+        batch: useUpdateServerSettings(),
+        single: useUpdateServerSetting(),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.read.isSuccess).toBe(true));
+    act(() => {
+      if (mode === "batch") {
+        result.current.batch.mutate({ "auth.local_password_login": "false" });
+      } else {
+        result.current.single.mutate({ key: "auth.local_password_login", value: "false" });
+      }
+    });
+    await waitFor(() => expect(result.current[mode].isSuccess).toBe(true));
+    expect(client.getQueryState(connectInfoKey)?.isInvalidated).toBe(true);
+  },
+);
+
+it.each(["select", "complete"] as const)(
+  "saves retained drafts after acknowledged %s reconciliation",
+  async (operation) => {
 
 it.each(["ordinary-before", "secret-after", "model-draft", "authority"] as const)(
   "retains conflict protection during activation: %s",
@@ -268,3 +339,128 @@ it.each(["ordinary-before", "secret-after", "model-draft", "authority"] as const
     expect(writes.at(-1)).toBe('"A"');
   },
 );
+
+it.each([
+  "ordinary-before",
+  "secret-before",
+  "ordinary-after",
+  "secret-after",
+  "model-draft",
+  "effort-draft",
+  "save-overlap",
+  "authority",
+] as const)("retains conflict protection during activation: %s", async (scenario) => {
+  let stored: Record<string, string> = {
+    "branding.server_name": "Silo",
+    "server.log_level": "info",
+    "ai.chat_model": "gpt-6-luna",
+    "ai.reasoning_effort": "high",
+  };
+  let tag = '"A"';
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  const writes: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        await gate;
+        const before = scenario.endsWith("before") ? '"competitor"' : '"A"';
+        // Secret mutations change only the validator; their values remain redacted.
+        if (scenario.startsWith("ordinary")) stored["server.log_level"] = "warn";
+        stored = { ...stored, "ai.chat_model": "gpt-4o-mini", "ai.reasoning_effort": "" };
+        tag = scenario.endsWith("after") ? '"competitor"' : '"B"';
+        return new Response(JSON.stringify({}), {
+          headers: {
+            "Content-Type": "application/json",
+            "X-Silo-Settings-Before-ETag": before,
+            "X-Silo-Settings-After-ETag": '"B"',
+          },
+        });
+      }
+      if (init?.method === "PUT") {
+        const match = new Headers(init.headers).get("If-Match")!;
+        writes.push(match);
+        return response({ status: 412, title: "Precondition failed" }, 412, tag);
+      }
+      return String(url).endsWith("/effective") ? response(stored, 200, tag) : response({});
+    }),
+  );
+  const { result, rerender } = renderHook(
+    () => ({
+      form: useSettingsForm({
+        keys: ["branding.server_name", "ai.chat_model", "ai.reasoning_effort"],
+      }),
+      select: useSelectChatGPTAccount(),
+    }),
+    fixture(),
+  );
+  await waitFor(() => expect(result.current.form.loaded).toBe(true));
+  act(() => {
+    result.current.form.setValue("branding.server_name", "Casa");
+  });
+  const accept = result.current.form.beginSettingsTransition();
+  let pending!: Promise<unknown>;
+  act(() => {
+    pending = result.current.select
+      .mutateAsync("fixture")
+      .then(accept)
+      .catch((error: unknown) => error);
+  });
+  if (scenario === "model-draft")
+    act(() => result.current.form.setValue("ai.chat_model", "custom-draft"));
+  if (scenario === "effort-draft")
+    act(() => result.current.form.setValue("ai.reasoning_effort", "low"));
+  if (scenario === "save-overlap")
+    await act(async () => {
+      await expect(result.current.form.save()).rejects.toThrow();
+    });
+  if (scenario === "authority") {
+    act(() => setProfileId("profile-b"));
+    rerender();
+  }
+  await act(async () => {
+    release();
+    await pending;
+  });
+  if (scenario === "authority") {
+    expect(result.current.form.dirtyCount).toBe(0);
+    return;
+  }
+  expect(result.current.form.getValue("branding.server_name")).toBe("Casa");
+  await act(async () => {
+    await expect(result.current.form.save()).rejects.toThrow();
+  });
+  expect(writes.at(-1)).toBe('"A"');
+});
+
+// An administrator default changes what profiles without their own choice
+// resolve, and the rows those values shape; a server setting that holds no
+// default leaves them alone.
+it.each([
+  ["defaults.ui.next_up_mode", '"separate"', true],
+  ["server.log_level", "debug", false],
+])("refreshes effective values and Home rows after saving %s", async (key, value, refreshes) => {
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(async (_url, init) =>
+      init?.method === "PUT" ? response({ key, value }) : response({ [key]: "" }),
+    );
+  vi.stubGlobal("fetch", fetchMock);
+  const { client, wrapper } = fixture();
+  const valuesKey = ["settings", "values", "profile"];
+  const homeKey = ["sections", "home", "items", "continue-watching"];
+  client.setQueryData(valuesKey, {});
+  client.setQueryData(homeKey, { section: { items: [] } });
+  const { result } = renderHook(
+    () => ({ read: useAdminServerSettings(), write: useUpdateServerSetting() }),
+    { wrapper },
+  );
+  await waitFor(() => expect(result.current.read.isSuccess).toBe(true));
+  act(() => result.current.write.mutate({ key, value }));
+  await waitFor(() => expect(result.current.write.isSuccess).toBe(true));
+  expect(client.getQueryState(valuesKey)?.isInvalidated).toBe(refreshes);
+  expect(client.getQueryState(homeKey)?.isInvalidated).toBe(refreshes);
+});

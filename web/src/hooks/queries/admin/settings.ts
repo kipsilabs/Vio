@@ -26,6 +26,7 @@ import type {
   JellyfinCompatStatus,
   JellyfinCompatWebInstallRequest,
 } from "@/api/types";
+import { adminKeys, compatKeys, settingsKeys, themeKeys } from "../keys";
 import { serverText } from "@/i18n";
 import { resetCompanionCapabilityAfter } from "@/player/companion/useWatchCompanion";
 import {
@@ -563,7 +564,8 @@ export function useCheckAdminSettingsConnection() {
       });
       return {
         ...result,
-        message: serverText(result.message_key, result.message_args, result.message),
+        // The server sends the check's sentence; there is no keyed copy for it.
+        message: result.message,
       };
     },
     retry: false,
@@ -797,9 +799,3 @@ export function useAdminSettingValue(key: string) {
     },
   });
 }
-
-export type StorageTransitionCapabilities =
-  V2Result<"GET /api/v2/admin/storage-transitions/capabilities">;
-
-export type StorageTransitionSourceHealth =
-  V2Result<"GET /api/v2/admin/storage-transitions/source-health">;

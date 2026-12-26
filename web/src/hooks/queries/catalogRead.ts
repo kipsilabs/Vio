@@ -1,6 +1,7 @@
 import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 
+import { api } from "@/api/client";
 import type {
   EpisodeListItem,
   EpisodesResponse,
@@ -20,8 +21,6 @@ import {
 import { v2 } from "@/api/v2/request";
 import { artworkQuery, type ArtworkSurface } from "@/lib/artworkWidths";
 import { catalogKeys } from "./keys";
-import { api } from "@/api/client";
-import { SeasonDetailResponse } from "@/api/types";
 
 type ReadOptions = Pick<RequestInit, "signal"> | undefined;
 
@@ -38,10 +37,18 @@ export async function fetchCatalogItemDetail(
   libraryId?: number,
   options?: ReadOptions,
   surface: Extract<ArtworkSurface, "detail" | "onDeck"> = "detail",
+  fileId?: number,
 ): Promise<ItemDetail> {
   const detail = await v2("GET /api/v2/catalog/items/{id}", {
     path: { id },
-    query: { ...libraryQuery(libraryId), ...artworkQuery(surface) },
+    query: {
+      ...libraryQuery(libraryId),
+      ...artworkQuery(surface),
+      // The version the viewer picked. The server applies it to the effective
+      // playback answer and schedules that row's inventory probe, so a pick is
+      // known before the picker (and the player) read the row again.
+      ...(fileId != null ? { file_id: String(fileId) } : {}),
+    },
     signal: signalOf(options),
   });
   return catalogItemDetailFromV2(detail);
@@ -84,6 +91,32 @@ export async function fetchCatalogSeriesSeasons(
   return { seasons: seasons.items.map(seasonFromV2) };
 }
 
+export async function fetchCatalogSeasonDetail(
+  seriesId: string,
+  seasonNum: number,
+  libraryId?: number,
+  options?: ReadOptions,
+): Promise<SeasonDetailResponse> {
+  const season = await v2("GET /api/v2/catalog/series/{id}/seasons/{num}", {
+    path: { id: seriesId, num: seasonNum },
+    query: { ...libraryQuery(libraryId), ...artworkQuery("detail") },
+    signal: signalOf(options),
+  });
+  return { season: seasonFromV2(season) };
+}
+
+export async function prefetchVirtualPlayback(
+  fileIds: number[],
+  options?: RequestInit,
+): Promise<void> {
+  await api("/playback/prefetch", {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
+    body: JSON.stringify({ file_ids: fileIds.slice(0, 2) }),
+  });
+}
+
 export async function fetchCatalogSeasonEpisodes(
   seriesId: string,
   seasonNum: number,
@@ -102,6 +135,22 @@ export async function fetchCatalogSeasonEpisodes(
 export function useCatalogItemDetail(
   id: string | undefined,
   libraryId?: number,
+  fileId?: number,
+  /**
+   * The series these episodes belong to. A card opening an uncached episode
+   * names it so the previous episode, season or series page stays up instead
+   * of a skeleton: same series and library only, never across a failed read.
+   */
+  episodeSeriesId?: string,
+) {
+  return useQuery<ItemDetail>({
+    queryKey: catalogKeys.itemDetail(id!, libraryId, fileId),
+    // Passing the id only when one is selected keeps the argument list of every
+    // existing call exactly as it was.
+    queryFn: ({ signal }) =>
+      fileId != null
+        ? fetchCatalogItemDetail(id!, libraryId, { signal }, undefined, fileId)
+        : fetchCatalogItemDetail(id!, libraryId, { signal }),
   episodeSeriesId?: string,
 ) {
   return useQuery<ItemDetail>({
@@ -117,6 +166,29 @@ export function useCatalogItemDetail(
     },
     queryFn: ({ signal }) => fetchCatalogItemDetail(id!, libraryId, { signal }),
     enabled: !!id,
+    // Detail pages are remounted on navigation (e.g. detail -> player -> back).
+    // A short freshness window reuses the cached payload instead of refetching
+    // identical data, while mutations still invalidate immediately and a
+    // server-side change is picked up within half a minute.
+    staleTime: 30_000,
+    // A new selection of the same item refetches under a new key and keeps the
+    // previous payload meanwhile, so picking a version never flashes the page
+    // skeleton. A different item must not inherit that placeholder: showing the
+    // previous title while the new one loads would be a wrong page.
+    placeholderData: (previous, previousQuery) => {
+      if (!previous || !previousQuery) return;
+      if (previousQuery.queryKey[2] === id) return previous;
+      if (!episodeSeriesId || previousQuery.state.status !== "success") return;
+      // Only bridge from the record that page actually showed, in the same
+      // library, and only within one series.
+      if (
+        previousQuery.queryKey[2] !== previous.content_id ||
+        previousQuery.queryKey[4] !== (libraryId ?? "default")
+      )
+        return;
+      const seriesId = previous.type === "series" ? previous.content_id : previous.series_id;
+      return seriesId === episodeSeriesId ? previous : undefined;
+    },
   });
 }
 
@@ -257,6 +329,15 @@ export function prefetchCatalogItemDetail(
   });
 }
 
+/** Warms an episode's detail query when the user shows intent to open it. */
+export function usePrefetchCatalogItemDetail(libraryId?: number) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (itemId: string) => prefetchCatalogItemDetail(queryClient, itemId, libraryId),
+    [queryClient, libraryId],
+  );
+}
+
 /**
  * The series already has the seasons. Only warm the row a pill will reveal.
  * Prefetches are no-ops while the cached data is fresh.
@@ -295,83 +376,6 @@ export function useCatalogSeasonEpisodes(
     queryKey: catalogKeys.seasonEpisodes(seriesId!, seasonNum, libraryId),
     queryFn: ({ signal }) =>
       fetchCatalogSeasonEpisodes(seriesId!, seasonNum, libraryId, { signal }),
-    enabled: !!seriesId && seasonNum >= 0,
-  });
-}
-
-export async function fetchCatalogItemEpisodes(
-  id: string,
-  libraryId?: number,
-  options?: ReadOptions,
-): Promise<EpisodesResponse> {
-  const episodes = await v2("GET /api/v2/catalog/items/{id}/episodes", {
-    path: { id },
-    query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
-    signal: signalOf(options),
-  });
-  return { episodes: episodes.items.map(episodeFromV2) };
-}
-
-export async function fetchCatalogSeasonDetail(
-  seriesId: string,
-  seasonNum: number,
-  libraryId?: number,
-  options?: ReadOptions,
-): Promise<SeasonDetailResponse> {
-  const season = await v2("GET /api/v2/catalog/series/{id}/seasons/{num}", {
-    path: { id: seriesId, num: seasonNum },
-    query: { ...libraryQuery(libraryId), ...artworkQuery("detail") },
-    signal: signalOf(options),
-  });
-  return { season: seasonFromV2(season) };
-}
-
-export async function prefetchVirtualPlayback(
-  fileIds: number[],
-  options?: RequestInit,
-): Promise<void> {
-  await api("/playback/prefetch", {
-    ...options,
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
-    body: JSON.stringify({ file_ids: fileIds.slice(0, 2) }),
-  });
-}
-
-export function useCatalogItemVersions(id: string | undefined) {
-  return useQuery({
-    queryKey: catalogKeys.itemVersions(id!),
-    queryFn: ({ signal }) => fetchCatalogItemVersions(id!, { signal }),
-    enabled: !!id,
-  });
-}
-
-export function useCatalogItemEpisodes(id: string | undefined, libraryId?: number) {
-  return useQuery({
-    queryKey: catalogKeys.itemEpisodes(id!, libraryId),
-    queryFn: ({ signal }) => fetchCatalogItemEpisodes(id!, libraryId, { signal }),
-    enabled: !!id,
-  });
-}
-
-/** Warms an episode's detail query when the user shows intent to open it. */
-export function usePrefetchCatalogItemDetail(libraryId?: number) {
-  const queryClient = useQueryClient();
-  return useCallback(
-    (itemId: string) => prefetchCatalogItemDetail(queryClient, itemId, libraryId),
-    [queryClient, libraryId],
-  );
-}
-
-export function useCatalogSeasonDetail(
-  seriesId: string | undefined,
-  seasonNum: number,
-  libraryId?: number,
-) {
-  return useQuery({
-    queryKey: catalogKeys.seasonDetail(seriesId!, seasonNum, libraryId),
-    queryFn: ({ signal }) => fetchCatalogSeasonDetail(seriesId!, seasonNum, libraryId, { signal }),
-    select: (data) => data.season,
     enabled: !!seriesId && seasonNum >= 0,
   });
 }

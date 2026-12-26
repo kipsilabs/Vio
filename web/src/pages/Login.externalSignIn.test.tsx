@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
+import { v2Problem } from "@/api/v2/problems.test-support";
 import { markSignedOut } from "@/lib/externalSignIn";
 import Login from "./Login";
 import {
@@ -136,6 +137,41 @@ it.each([
   fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
   await waitFor(() => expect(link).toHaveAttribute("href", "/api/v2/auth/oauth/5/start"));
   await settled();
+});
+
+const PROVIDER_START = "/api/v2/auth/oauth/5/start?next=%2Fitem%2F9";
+const throws = () => {
+  throw new DOMException("The operation is insecure.", "SecurityError");
+};
+const ignores = () => undefined;
+
+// Browsers refuse history writes after a burst of them. The way on never
+// depends on one: it takes the page's place instead.
+it.each([
+  ["the provider automatically", [OIDC], null, throws, PROVIDER_START],
+  ["the provider automatically, refused silently", [OIDC], null, ignores, PROVIDER_START],
+  ["the provider by its button", [LOCAL, OIDC], "Sign in with Company SSO", throws, PROVIDER_START],
+  ["sign-up", [LOCAL], "Sign up", throws, "/signup?redirect=%2Fitem%2F9"],
+])("goes on to %s without a history write", async (_to, providers, linkName, refuse, href) => {
+  window.history.replaceState({ idx: 0 }, "", "/login?redirect=%2Fitem%2F9");
+  const write = vi.spyOn(window.history, "replaceState").mockImplementation(refuse);
+  request.mockImplementation(async () => ({ revision: "r", state: "available", enabled: true }));
+  auth.providers = providers;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BrowserRouter>
+        <Login />
+      </BrowserRouter>
+    </QueryClientProvider>,
+  );
+  if (linkName) fireEvent.click(await screen.findByRole("link", { name: linkName }));
+  await waitFor(() =>
+    expect(leave).toHaveBeenCalledWith(expect.stringMatching(/./), { replace: true }),
+  );
+  const [url] = leave.mock.calls[0] as [string];
+  expect(new URL(url, window.location.origin).href).toBe(window.location.origin + href);
+  await settled();
+  write.mockRestore();
 });
 
 it("shows the password form instead with /login?local=1", async () => {

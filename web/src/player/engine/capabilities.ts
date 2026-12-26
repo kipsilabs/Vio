@@ -120,7 +120,7 @@ export const PROBE_TIMEOUT_MS = 4_000;
  * How long, once a hardware adapter is found, playback start waits for the
  * rest of the HDR check before trusting the adapter alone.
  */
-export const HDR_CHECK_GRACE_MS = 1_000;
+const HDR_CHECK_GRACE_MS = 1_000;
 
 /** The full HDR check's answer, once it has a definite one; later probes use it. */
 let presenterVerdict: boolean | undefined;
@@ -280,6 +280,11 @@ export function getCachedEngineCapabilities(): {
  * settles for the calls after it (the player calls this each time it opens).
  */
 export function probeEngineCapabilities(): Promise<EngineCapabilities | null> {
+  probePromise ??= probe().catch(() => null);
+  return probePromise.then((capabilities) => {
+    const hdr = hdrAnswer();
+    return capabilities && capabilities.hdr !== hdr ? { ...capabilities, hdr } : capabilities;
+  });
   probePromise ??= probe()
     .catch(() => null)
     .then((result) => {
@@ -292,8 +297,6 @@ export function probeEngineCapabilities(): Promise<EngineCapabilities | null> {
 
 export function resetEngineCapabilitiesForTests(): void {
   probePromise = null;
-  cachedCapabilities = null;
-  capabilitiesResolved = false;
   presenterVerdict = undefined;
   hardwareAdapter = false;
   extendedOutput = false;

@@ -12,7 +12,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v2",
   getAccessToken: () => "token",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
+  getDeviceId: () => "device",
 };
 
 const KEY = "stored-7";
@@ -279,5 +279,267 @@ describe("useSubtitleSync", () => {
     });
     expect(result.current.entries[SIDECAR]?.state.timing).toEqual({ offset_ms: 0, scale: 1 });
     expect(onTimingChanged).not.toHaveBeenCalled();
+  });
+
+  it("forgets a subtitle the server no longer has", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({
+        subtitles: [stored(), stored({ key: SIDECAR, source: "external", sync: job("running") })],
+      }),
+      [READ]: () => {
+        throw new PlayerFetchError(404, "Not Found", "not_found");
+      },
+    });
+    const { result } = renderSync();
+    await flush();
+    await tick();
+    expect(calls(READ)).toHaveLength(1);
+    expect(result.current.entries[SIDECAR]).toBeUndefined();
+    expect(result.current.entries[KEY]).toBeDefined();
+  });
+
+  it("forgets a subtitle a later list no longer names", async () => {
+    let listed = [stored(), stored({ key: SIDECAR, source: "external", sync: job("running") })];
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: listed }),
+      [READ]: () => ({ subtitle: listed[1] }),
+    });
+    const { result } = renderSync();
+    await flush();
+    expect(result.current.entries[SIDECAR]).toBeDefined();
+    listed = [stored()];
+    act(() => result.current.reload());
+    await flush();
+    expect(result.current.entries[SIDECAR]).toBeUndefined();
+    expect(result.current.entries[KEY]).toBeDefined();
+  });
+
+  it("keeps a subtitle a realtime update named after a read that found it gone", async () => {
+    let fail: (err: unknown) => void = () => {};
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({
+        subtitles: [stored({ key: SIDECAR, source: "external", sync: job("running") })],
+      }),
+      [READ]: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    const { result } = renderSync();
+    await flush();
+    await tick();
+    expect(calls(READ)).toHaveLength(1);
+    act(() =>
+      result.current.syncUpdated({
+        session_id: "session-1",
+        file_id: 42,
+        sync_key: SIDECAR,
+        timing: { offset_ms: 0, scale: 1 },
+        job: job("running", undefined, { phase: "matching", progress: 0.95 }),
+      }),
+    );
+    await act(async () => {
+      fail(new PlayerFetchError(404, "Not Found", "not_found"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.entries[SIDECAR]?.state.sync?.phase).toBe("matching");
+  });
+
+  it("reads again for a timing event that came while a read was in flight", async () => {
+    let answerFirst: (value: unknown) => void = () => {};
+    const running = stored({ key: SIDECAR, source: "external", sync: job("running") });
+    let reads = 0;
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [running] }),
+      [READ]: () => {
+        reads++;
+        if (reads === 1) {
+          return new Promise((resolve) => {
+            answerFirst = resolve;
+          });
+        }
+        return {
+          subtitle: { ...running, sync: job("synced"), timing: { offset_ms: 1200, scale: 1 } },
+        };
+      },
+    });
+    const onTimingChanged = vi.fn();
+    const { result } = renderSync({ onTimingChanged });
+    await flush();
+    await tick();
+    expect(calls(READ)).toHaveLength(1);
+
+    // The result reloads the track; its timing event, coalesced with that
+    // reload, comes while the poll is in flight.
+    const timing = { offset_ms: 900, scale: 1 };
+    act(() =>
+      result.current.syncUpdated({
+        session_id: "session-1",
+        file_id: 42,
+        sync_key: SIDECAR,
+        timing,
+        job: job("synced", timing),
+      }),
+    );
+    act(() => result.current.timingChanged(SIDECAR));
+    expect(onTimingChanged).toHaveBeenCalledOnce();
+    await act(async () => {
+      answerFirst({ subtitle: running });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // The poll's answer predates the result and is dropped; the read that
+    // follows it finds a newer timing, which reloads the track again.
+    expect(calls(READ)).toHaveLength(2);
+    expect(result.current.entries[SIDECAR]?.state.timing).toEqual({ offset_ms: 1200, scale: 1 });
+    expect(onTimingChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a timing set after a reset it was waiting on", async () => {
+    let answerReset: (value: unknown) => void = () => {};
+    const synced = stored({
+      key: SIDECAR,
+      source: "external",
+      sync: job("synced"),
+      timing: { offset_ms: 900, scale: 1 },
+    });
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [synced] }),
+      [READ]: (options) => {
+        (options.onResponse as (r: Response) => void)?.(
+          new Response(null, { headers: { ETag: '"v1"' } }),
+        );
+        return { subtitle: synced };
+      },
+      [TIMING]: () =>
+        new Promise((resolve) => {
+          answerReset = resolve;
+        }),
+    });
+    const { result } = renderSync();
+    await flush();
+    let reset: Promise<void> = Promise.resolve();
+    act(() => {
+      reset = result.current.resetTiming(SIDECAR);
+    });
+    await flush();
+    expect(calls(TIMING)).toHaveLength(1);
+
+    // Another viewer sets a timing after the reset; its update arrives first.
+    const later = { offset_ms: 300, scale: 1 };
+    act(() =>
+      result.current.syncUpdated({
+        session_id: "session-1",
+        file_id: 42,
+        sync_key: SIDECAR,
+        timing: later,
+        job: job("synced"),
+      }),
+    );
+    await act(async () => {
+      answerReset({ subtitle: { ...synced, timing: { offset_ms: 0, scale: 1 } } });
+      await reset;
+    });
+    expect(result.current.entries[SIDECAR]?.state.timing).toEqual(later);
+    expect(result.current.entries[SIDECAR]?.busy).toBe(false);
+  });
+
+  it("ignores a queued update that arrives after the job ran", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored({ key: SIDECAR, source: "external" })] }),
+    });
+    const { result } = renderSync();
+    await flush();
+    const push = (status: SubtitleSyncJob["status"], extra: Partial<SubtitleSyncJob>) =>
+      act(() =>
+        result.current.syncUpdated({
+          session_id: "session-1",
+          file_id: 42,
+          sync_key: SIDECAR,
+          timing: { offset_ms: 0, scale: 1 },
+          job: job(status, undefined, extra),
+        }),
+      );
+    push("running", { phase: "analyzing", progress: 0.2 });
+    push("pending", { phase: "queued", progress: 0 });
+    expect(result.current.entries[SIDECAR]?.state.sync).toMatchObject({
+      status: "running",
+      progress: 0.2,
+    });
+  });
+
+  it("asks the server about known subtitles when the inventory has none left", async () => {
+    let listed = [stored({ key: SIDECAR, source: "external", sync: job("running") })];
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: listed }),
+    });
+    const { result, rerender } = renderHook(
+      ({ keys }: { keys: string[] }) =>
+        useSubtitleSync({
+          playerConfig: config,
+          mediaFileId: 42,
+          sessionId: "session-1",
+          syncKeys: keys,
+        }),
+      { initialProps: { keys: [SIDECAR] } },
+    );
+    await flush();
+    expect(result.current.entries[SIDECAR]).toBeDefined();
+    listed = [];
+    rerender({ keys: [] });
+    await flush();
+    expect(calls(LIST)).toHaveLength(2);
+    expect(result.current.entries[SIDECAR]).toBeUndefined();
+  });
+
+  it("reads all subtitles again for an update about one it has not loaded", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [stored()] }),
+    });
+    const { result } = renderSync();
+    await flush();
+    expect(calls(LIST)).toHaveLength(1);
+    act(() =>
+      result.current.syncUpdated({
+        session_id: "session-1",
+        file_id: 42,
+        sync_key: SIDECAR,
+        timing: { offset_ms: 0, scale: 1 },
+        job: job("pending"),
+      }),
+    );
+    await flush();
+    expect(calls(LIST)).toHaveLength(2);
+  });
+
+  it("follows the automatic sync of a subtitle this viewer added", async () => {
+    serve({
+      [STATUS]: () => ({ state: "available" }),
+      [LIST]: () => ({ subtitles: [] }),
+    });
+    const { result } = renderSync();
+    await flush();
+    const added: StoredSubtitle = {
+      id: "7",
+      media_file_id: "42",
+      provider: "opensubtitles",
+      language: "en",
+      format: "srt",
+      release_name: "Synthetic",
+      score: 0,
+      hearing_impaired: false,
+      created_at: "2026-01-02T03:04:05.000Z",
+      timing: { offset_ms: 0, scale: 1 },
+      sync: { ...job("pending", undefined, { id: "60" }), subtitle_id: "7" },
+    };
+    act(() => result.current.remember(added));
+    expect(result.current.entries[KEY]).toMatchObject({ watchedJobId: "60", state: { key: KEY } });
   });
 });

@@ -10,7 +10,12 @@ const connection = (r: Schemas["WebhookConnection"]) => ({
   ...r,
   webhook_url: new URL(r.webhook_url, window.location.origin).href,
 });
-const mapping = (r: Schemas["WebhookMapping"]) => ({ ...r, id: Number(r.id) });
+const mapping = (r: Schemas["WebhookMapping"]) => ({
+  ...r,
+  id: Number(r.id),
+  silo_profile_id: r.silo_profile_id ?? r.vio_profile_id ?? null,
+  vio_profile_id: r.vio_profile_id ?? r.silo_profile_id ?? null,
+});
 export async function listWebhookConnections() {
   const out: ReturnType<typeof connection>[] = [];
   let cursor: string | undefined;

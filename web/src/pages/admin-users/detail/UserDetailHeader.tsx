@@ -131,6 +131,7 @@ export function UserDetailHeader({
   const deleteBlocked = activeEdit !== null && activeEdit.changeCount > 0;
   const showReset = user.password_login && canManagePassword;
   const showSetPassword = !user.password_login && canManagePassword;
+  const hasMenu = transferable || canDisable || canEnable || canDelete;
   // A link is refused for a disabled account and for one the server won't
   // let sign in with a local password (local_password_allowed, the rule
   // password sign-in uses); the server applies the rules for who may set the

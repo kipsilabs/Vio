@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { probeEngineCapabilities, type EngineCapabilities } from "../engine/capabilities";
 import {
   getCachedEngineCapabilities,
   probeEngineCapabilities,
@@ -19,6 +20,12 @@ export interface BrowserEngineState {
  * turned browser decoding on. The setting is read once per player mount, so a
  * change applies from the next playback.
  */
+export function useBrowserEngineCapabilities(): BrowserEngineState {
+  const [state, setState] = useState<BrowserEngineState>(() => ({
+    settled: !isBrowserDecodingEnabled(),
+    capabilities: null,
+  }));
+
 export function useBrowserEngineCapabilities(graphicsHDR = false): BrowserEngineState {
   const [enabled] = useState(isBrowserDecodingEnabled);
   const [state, setState] = useState(() => ({

@@ -15,6 +15,10 @@ import {
   useChatGPTStatus,
   useChatGPTModels,
 } from "./chatgpt";
+import { captureProfileRequestContext } from "@/api/client";
+import { adminAuthorityScope } from "@/api/v2/adminAuthority";
+import { adminSettingsKey } from "@/api/v2/adminSettingsSnapshot";
+import { metadataAIStatusKey, useMetadataAIStatus } from "../metadataAI";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("@/api/v2/request", () => ({ v2: request }));
@@ -65,6 +69,101 @@ it("keeps bearer and PIN credentials out of query keys while fencing PIN changes
 });
 
 it.each([
+  ["completed login", useCompleteChatGPTLogin, false, true],
+  ["selection", useSelectChatGPTAccount, false, true],
+  ["disconnect", useDisconnectChatGPTAccount, true, false],
+] as const)(
+  "refreshes viewer translation readiness after %s",
+  async (_name, hook, before, after) => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    let ready: boolean = before;
+    request.mockImplementation(async (operation) => {
+      if (operation === "GET /api/v2/capabilities/metadata-ai") {
+        return { state: ready ? "available" : "not_configured", on_view: "button" };
+      }
+      ready = after;
+      return {};
+    });
+    const { result } = renderHook(
+      () => ({ capability: useMetadataAIStatus(), connection: hook() }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.capability.data?.enabled).toBe(before));
+    await act(async () => {
+      await result.current.connection.mutateAsync("fixture");
+    });
+    await waitFor(() => expect(result.current.capability.data?.enabled).toBe(after));
+    expect(
+      request.mock.calls.filter(
+        ([operation]) => operation === "GET /api/v2/capabilities/metadata-ai",
+      ),
+    ).toHaveLength(2);
+  },
+);
+
+it.each([
+  ["selection", useSelectChatGPTAccount],
+  ["completed login", useCompleteChatGPTLogin],
+] as const)("refreshes persisted model settings after %s", async (_name, hook) => {
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  request.mockResolvedValue({});
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(
+    () => {
+      const mutation = hook();
+      return { mutateAsync: (input: string): Promise<unknown> => mutation.mutateAsync(input) };
+    },
+    { wrapper },
+  );
+  await act(async () => {
+    await result.current.mutateAsync("fixture");
+  });
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: adminSettingsKey(captureProfileRequestContext()!),
+    exact: true,
+  });
+});
+
+it.each([
+  ["selection", useSelectChatGPTAccount],
+  ["completed login", useCompleteChatGPTLogin],
+] as const)("uses transaction-owned welcome metadata for %s", async (_name, hook) => {
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(hook, { wrapper });
+  for (const firstConnection of [true, false]) {
+    request.mockImplementation(async (_operation, options) => {
+      options.onResponse(
+        new Response(null, {
+          status: 204,
+          headers: {
+            "X-Silo-Settings-Before-ETag": "before",
+            "X-Silo-Settings-After-ETag": "after",
+            "X-Silo-ChatGPT-First-Connection": String(firstConnection),
+          },
+        }),
+      );
+    });
+    await act(async () => {
+      await expect(result.current.mutateAsync("fixture")).resolves.toMatchObject({
+        beforeETag: "before",
+        afterETag: "after",
+        firstConnection,
+      });
+    });
+  }
+});
+
+it.each([
+  ["start", useStartChatGPTLogin],
   ["complete", useCompleteChatGPTLogin],
   ["select", useSelectChatGPTAccount],
 ] as const)(

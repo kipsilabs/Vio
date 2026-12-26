@@ -41,6 +41,16 @@ describe("resolveNextUp", () => {
       expected: { promptSeconds: 0, atEnd: "pending" },
     },
     {
+      why: "a shuffle can continue while settings load",
+      input: { settings: undefined, readPending: true, shuffled: true },
+      expected: { promptSeconds: 0, atEnd: "post-roll" },
+    },
+    {
+      why: "an unavailable preference cannot start another episode",
+      input: { settings: undefined, readPending: false, shuffled: false },
+      expected: { promptSeconds: 0, atEnd: "close" },
+    },
+    {
       why: "a failed refresh cannot advance using a cached On value",
       input: {
         settings: settings({ enabled: true, seconds: 60 }),
@@ -76,6 +86,11 @@ describe("resolveNextUp", () => {
         shuffled: true,
       },
       expected: { promptSeconds: 60, atEnd: "post-roll" },
+    },
+    {
+      why: "a server without the key keeps Next Up on",
+      input: { settings: settings({ seconds: 10 }), readPending: false, shuffled: false },
+      expected: { promptSeconds: 10, atEnd: "post-roll" },
     },
   ])("$why", ({ input, expected }) => {
     expect(resolveNextUp(input)).toEqual(expected);

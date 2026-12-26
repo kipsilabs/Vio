@@ -72,7 +72,7 @@ const playerConfig: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "test-device" }),
+  getDeviceId: () => "test-device",
   getProfileToken: () => null,
 };
 
@@ -366,5 +366,263 @@ describe("useAudiobookPlayback", () => {
       start_position: 360,
       progress_persistence: "client",
     });
+  });
+
+  it("maps native seeks with the contract timeline offset", async () => {
+    stubPlaybackFetch((body) =>
+      audioOnlyDecision("offset-contract", body.start_position, {
+        stream_origin_seconds: 300,
+        timeline_offset_seconds: 290,
+        player_start_seconds: 10,
+        can_seek_anywhere: true,
+      }),
+    );
+
+    const { result } = renderAudiobookPlayback({ initialPositionSeconds: 300 });
+    const audio = attachAudio(result);
+    await flushAsyncWork();
+
+    act(() => result.current.seekTo(360));
+    expect(audio.currentTime).toBe(70);
+  });
+
+  it("preserves negative timeline offsets and clamps absolute buffered ranges", async () => {
+    stubPlaybackFetch((body) =>
+      audioOnlyDecision("negative-offset", body.start_position, {
+        timeline_offset_seconds: -5,
+        player_start_seconds: 5,
+        can_seek_anywhere: true,
+      }),
+    );
+
+    const { audio, onPlayback } = await renderAudioHarness();
+    Object.defineProperty(audio, "buffered", {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 0,
+        end: () => 8,
+      } as TimeRanges,
+    });
+
+    act(() => {
+      audio.currentTime = 7;
+      fireEvent.timeUpdate(audio);
+      fireEvent.progress(audio);
+    });
+    await flushAsyncWork();
+
+    expect(onPlayback.mock.lastCall?.[0].currentTime).toBe(2);
+    expect(onPlayback.mock.lastCall?.[0].buffered?.start(0)).toBe(0);
+    expect(onPlayback.mock.lastCall?.[0].buffered?.end(0)).toBe(3);
+  });
+
+  it("executes realtime playback commands against the audio element", async () => {
+    const onStopRequested = vi.fn();
+    const { result } = renderAudiobookPlayback({ onStopRequested });
+    const audio = attachAudio(result);
+
+    await flushAsyncWork();
+
+    expect(realtimeOptions.current?.sessionId).toBe("session-1");
+
+    await act(async () => {
+      await realtimeOptions.current?.onCommand(realtimeCommand("unpause"));
+    });
+    expect(audio.play).toHaveBeenCalled();
+
+    Object.defineProperty(audio, "paused", { value: false, writable: true });
+    await act(async () => {
+      await realtimeOptions.current?.onCommand(realtimeCommand("pause"));
+    });
+    expect(audio.pause).toHaveBeenCalled();
+
+    await act(async () => {
+      await realtimeOptions.current?.onCommand(realtimeCommand("seek", { position_seconds: 120 }));
+    });
+    expect(result.current.currentTime).toBe(120);
+
+    await act(async () => {
+      await realtimeOptions.current?.onCommand(realtimeCommand("stop"));
+    });
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+    expect(onStopRequested).toHaveBeenCalled();
+  });
+
+  it("rejects a realtime resume the audio element refuses to play", async () => {
+    const { result } = renderAudiobookPlayback();
+    const audio = makeAudio();
+    audio.play = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    attachAudio(result, audio);
+
+    await flushAsyncWork();
+
+    await act(async () => {
+      await expect(realtimeOptions.current?.onCommand(realtimeCommand("unpause"))).rejects.toThrow(
+        "NotAllowedError",
+      );
+    });
+  });
+
+  it("reports the player paused when a deferred play is refused", async () => {
+    const { result } = renderAudiobookPlayback({ autoPlay: true });
+    const audio = makeAudio();
+    audio.play = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    attachAudio(result, audio);
+    await flushAsyncWork();
+    vi.mocked(fetch).mockClear();
+
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    await flushAsyncWork();
+
+    expect(audio.play).toHaveBeenCalled();
+    const progressCalls = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => String(url).includes("/progress"));
+    expect(progressCalls).toHaveLength(1);
+    expect(JSON.parse(String(progressCalls[0]?.[1]?.body))).toMatchObject({ is_paused: true });
+  });
+
+  it("seekTo clamps to [0, duration]", () => {
+    const { result } = renderAudiobookPlayback();
+    const audio = attachAudio(result);
+    act(() => result.current.seekTo(1_000_000));
+    expect(audio.currentTime).toBe(599); // 600 - 1 (clamp to duration - 1 per existing behavior)
+    act(() => result.current.seekTo(-50));
+    expect(audio.currentTime).toBe(0);
+  });
+
+  it("setSleep arms a duration timer that fires after the configured seconds", () => {
+    const { result } = renderAudiobookPlayback();
+    const audio = makeAudio();
+    Object.defineProperty(audio, "paused", { value: false, writable: true });
+    attachAudio(result, audio);
+    act(() => result.current.setSleep({ kind: "duration", seconds: 1 }));
+    expect(result.current.sleep.remainingMs).toBeGreaterThan(0);
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(audio.pause).toHaveBeenCalled();
+  });
+
+  it("setSleep with off clears any armed timer", () => {
+    const { result } = renderAudiobookPlayback();
+    act(() => result.current.setSleep({ kind: "duration", seconds: 5 }));
+    expect(result.current.sleep.remainingMs).toBeGreaterThan(0);
+    act(() => result.current.setSleep({ kind: "off" }));
+    expect(result.current.sleep.remainingMs).toBeNull();
+  });
+});
+
+describe("useAudiobookPlayback sequencing", () => {
+  beforeEach(() => {
+    reportBookProgress.mockClear();
+    vi.useFakeTimers();
+    resetSessionMutations();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    resetSessionMutations();
+  });
+
+  it("waits for the previous part's stop before starting the next part", async () => {
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    const events: string[] = [];
+    stubPlaybackFetch(
+      (body, count) => {
+        events.push(`start-${count}`);
+        return audioOnlyDecision(`part-${count}`, body.start_position);
+      },
+      sequencedRoute(async () => {
+        events.push("stop-requested");
+        await stopGate;
+        events.push("stop-done");
+      }),
+    );
+    const { result } = renderAudiobookPlayback({ files: multiFile, initialPositionSeconds: 0 });
+    attachAudio(result);
+    await flushAsyncWork();
+    expect(events).toEqual(["start-1"]);
+
+    // Crossing into the second part stops part 1 and starts part 2.
+    act(() => result.current.seekTo(310));
+    await flushAsyncWork();
+    await flushAsyncWork();
+    expect(events).toEqual(["start-1", "stop-requested"]);
+
+    releaseStop();
+    await flushAsyncWork();
+    await flushAsyncWork();
+    expect(events).toEqual(["start-1", "stop-requested", "stop-done", "start-2"]);
+  });
+
+  it("stops the session when the final part ends", async () => {
+    const events: string[] = [];
+    stubPlaybackFetch(
+      (body) => {
+        events.push("start");
+        return audioOnlyDecision("last-part", body.start_position);
+      },
+      sequencedRoute(() => {
+        events.push("stop");
+      }),
+    );
+    const { result } = renderAudiobookPlayback();
+    const audio = attachAudio(result);
+    await flushAsyncWork();
+    expect(events).toEqual(["start"]);
+
+    act(() => audio.dispatchEvent(new Event("ended")));
+    await flushAsyncWork();
+    await flushAsyncWork();
+    expect(events).toEqual(["start", "stop"]);
+    expect(result.current.playing).toBe(false);
+    expect(result.current.currentTime).toBe(600);
+    // The element stays mounted and nothing restarts on its own, but the
+    // control socket lets go of the stopped session.
+    expect(result.current.hasFile).toBe(true);
+    expect(realtimeOptions.current?.sessionId).toBeNull();
+
+    // Play after the end starts a new attempt from the beginning instead of
+    // playing the revoked stream.
+    act(() => result.current.togglePlay());
+    await flushAsyncWork();
+    await flushAsyncWork();
+    expect(events).toEqual(["start", "stop", "start"]);
+    expect(audio.play).not.toHaveBeenCalled();
+    const lastStart = startCalls().at(-1)!;
+    expect(JSON.parse(String((lastStart[1] as RequestInit).body))).toMatchObject({
+      start_position: 0,
+    });
+  });
+
+  it("seeks the loaded element when the start position changes within the same part", async () => {
+    stubPlaybackFetch(
+      (body) => audioOnlyDecision("same-part", body.start_position),
+      sequencedRoute(),
+    );
+    const { result, rerender } = renderHook(
+      ({ initialPositionSeconds }: { initialPositionSeconds: number }) =>
+        useAudiobookPlayback({ contentId: "c", files, initialPositionSeconds }),
+      { wrapper, initialProps: { initialPositionSeconds: 0 } },
+    );
+    const audio = attachAudio(result);
+    await flushAsyncWork();
+    Object.defineProperty(audio, "readyState", { value: 4, writable: true });
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    await flushAsyncWork();
+
+    // The book page picks chapter two while this part is already loaded.
+    rerender({ initialPositionSeconds: 300 });
+    await flushAsyncWork();
+    expect(audio.currentTime).toBe(300);
+    expect(result.current.currentTime).toBe(300);
+    expect(startCalls()).toHaveLength(1);
   });
 });

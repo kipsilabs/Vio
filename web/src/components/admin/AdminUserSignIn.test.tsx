@@ -232,4 +232,72 @@ describe("AdminUserSignIn linking by subject", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it.each([
+    ["identity_linked_elsewhere", 409, "already connected to another Silo account"],
+    ["permission_denied", 403, "Only the server owner can change another admin's sign-in."],
+    ["validation_failed", 422, "raw validation_failed"],
+  ])("explains a %s refusal", async (type, status, text) => {
+    const user = userEvent.setup();
+    failures["POST /api/v2/admin/users/{id}/identities"] = problem(type, status);
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Connect identity" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Subject"), "subject-1");
+    await user.click(within(dialog).getByRole("button", { name: "Connect" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(text);
+  });
+});
+
+describe("AdminUserSignIn password and break-glass", () => {
+  it("counts password limits the way the server does and shows its field detail", async () => {
+    const user = userEvent.setup();
+    const detail = "The password must be at most 72 bytes.";
+    state.updateAdminUser.mockRejectedValueOnce(
+      new V2ProblemError("op", {
+        type: "https://siloserver.org/docs/api/v2/problems/validation_failed",
+        title: "Validation failed",
+        status: 422,
+        detail: "The request is not valid.",
+        errors: [{ location: "body.password", code: "invalid", detail }],
+      } as never),
+    );
+    mount();
+    await user.click(screen.getByRole("button", { name: "Set a password" }));
+    const dialog = await screen.findByRole("dialog");
+    const input = within(dialog).getByLabelText("New password");
+    // Eight emoji: 16 UTF-16 units and 32 bytes, but eight characters.
+    await user.type(input, "😀😀😀😀😀😀😀");
+    await user.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Use at least 8 characters.");
+    await user.type(input, "😀");
+    await user.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(detail);
+    // 19 four-byte characters: 76 bytes, over the server's limit.
+    await user.clear(input);
+    await user.type(input, "😀".repeat(19));
+    await user.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Use no more than 72 bytes.");
+    expect(state.updateAdminUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the owner make an admin break-glass", async () => {
+    const user = userEvent.setup();
+    mount({ ...USER, role: "admin", password_login: true });
+    const toggle = await screen.findByRole("switch", { name: "Break-glass account" });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(state.updateAdminUser).toHaveBeenCalledTimes(1));
+    expect(state.getAdminUser).toHaveBeenCalledWith(7, expect.anything());
+    expect(state.updateAdminUser.mock.calls[0]![1]).toEqual({ break_glass: true });
+    const status = await screen.findByText("alice is a break-glass account.");
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+
+  it("keeps break-glass read-only for anyone but the owner", async () => {
+    mount({ ...USER, role: "admin", break_glass: true }, { viewerIsOwner: false });
+    expect(await screen.findByRole("switch", { name: "Break-glass account" })).toBeDisabled();
+    expect(screen.getByText("Only the server owner can change this.")).toBeInTheDocument();
+    expect(screen.getByText(/can't act as break-glass/)).toBeInTheDocument();
+  });
 });

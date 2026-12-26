@@ -1,7 +1,7 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
-import { V2ProblemError, v2ErrorText } from "@/api/v2/request";
+import { v2ErrorText } from "@/api/v2/request";
 import { PageHeader } from "@/components/page/PageHeader";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { Button } from "@/components/ui/button";
@@ -9,11 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  useAccountPasswordCapability,
-  useChangeAccountPassword,
-  usePasswordPolicy,
-} from "@/hooks/queries/account";
+import { useAccountPasswordCapability, useChangeAccountPassword } from "@/hooks/queries/account";
 import { useT } from "@/i18n";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { OpenInSiloSection } from "@/components/appKeys/OpenInSiloSection";
@@ -28,13 +24,15 @@ import {
 import { AccountSignInSection } from "./AccountSignInSection";
 import { AddAccountPasswordForm } from "./AddAccountPasswordForm";
 
+function passwordByteLength(value: string) {
+  return new TextEncoder().encode(value).length;
+}
+
 export default function AccountSettings() {
   const t = useT();
   // An administrator acting as the account has no devices list to go to.
   const isImpersonating = useOptionalAuth()?.isImpersonating ?? false;
   const capability = useAccountPasswordCapability();
-  const passwordPolicy = usePasswordPolicy();
-  const ruleHint = newPasswordRuleHint(passwordPolicy);
   const changePassword = useChangeAccountPassword();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -53,7 +51,6 @@ export default function AccountSettings() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
-    setInvalidField(null);
 
     const limits = capability.data;
     if (!limits?.allowed) {
@@ -62,13 +59,23 @@ export default function AccountSettings() {
     }
     if (newPassword !== confirmPassword) {
       setFormError(t("web.settings.account.password.error.mismatch"));
-      setInvalidField("confirm");
       return;
     }
-    const ruleProblem = newPasswordPolicyProblem(newPassword, passwordPolicy);
-    if (ruleProblem) {
-      setFormError(ruleProblem);
-      setInvalidField("new");
+    if (Array.from(newPassword).length < limits.minimum_password_length) {
+      setFormError(
+        t("web.settings.account.password.error.tooShort", {
+          minimum: limits.minimum_password_length,
+          minimum_text: limits.minimum_password_length,
+        }),
+      );
+      return;
+    }
+    if (passwordByteLength(newPassword) > limits.maximum_password_bytes) {
+      setFormError(
+        t("web.settings.account.password.error.tooLong", {
+          maximum: limits.maximum_password_bytes,
+        }),
+      );
       return;
     }
 
@@ -83,7 +90,6 @@ export default function AccountSettings() {
       });
       setCurrentPassword("");
       setNewPassword("");
-      typedNewPassword.current = "";
       setConfirmPassword("");
       setSignOutOtherSessions(false);
       toast.success(
@@ -92,19 +98,7 @@ export default function AccountSettings() {
           : t("web.settings.account.password.changed"),
       );
     } catch (error) {
-      const failed = t("web.settings.account.password.error.failed");
-      // A refused password names its rule in the field detail.
-      setFormError(
-        error instanceof V2ProblemError
-          ? passwordErrorMessage(error, failed)
-          : v2ErrorText(error, failed),
-      );
-      if (
-        refusedPasswordMember(error, "new_password") &&
-        typedNewPassword.current === newPassword
-      ) {
-        setInvalidField("new");
-      }
+      setFormError(v2ErrorText(error, t("web.settings.account.password.error.failed")));
     }
   }
 
@@ -171,27 +165,16 @@ export default function AccountSettings() {
                 type="password"
                 autoComplete="new-password"
                 value={newPassword}
-                onChange={(event) => {
-                  setNewPassword(event.target.value);
-                  typedNewPassword.current = event.target.value;
-                  // A mismatch can be corrected here too.
-                  setInvalidField(null);
-                }}
-                aria-invalid={invalidField === "new" ? true : undefined}
-                aria-describedby={
-                  invalidField === "new"
-                    ? "account-password-requirements account-password-error"
-                    : "account-password-requirements"
-                }
+                onChange={(event) => setNewPassword(event.target.value)}
+                aria-describedby="account-password-requirements"
                 required
               />
               <p id="account-password-requirements" className="text-muted-foreground text-xs">
                 {t("web.settings.account.password.requirements", {
-                  minimum: passwordPolicy.minimum_length,
-                  minimum_text: passwordPolicy.minimum_length,
-                  maximum: passwordPolicy.maximum_bytes,
+                  minimum: capability.data.minimum_password_length,
+                  minimum_text: capability.data.minimum_password_length,
+                  maximum: capability.data.maximum_password_bytes,
                 })}
-                {ruleHint ? <> {ruleHint}</> : null}
               </p>
             </div>
 
@@ -204,12 +187,7 @@ export default function AccountSettings() {
                 type="password"
                 autoComplete="new-password"
                 value={confirmPassword}
-                onChange={(event) => {
-                  setConfirmPassword(event.target.value);
-                  if (invalidField === "confirm") setInvalidField(null);
-                }}
-                aria-invalid={invalidField === "confirm" ? true : undefined}
-                aria-describedby={invalidField === "confirm" ? "account-password-error" : undefined}
+                onChange={(event) => setConfirmPassword(event.target.value)}
                 required
               />
             </div>
@@ -239,7 +217,7 @@ export default function AccountSettings() {
             ) : null}
 
             {formError ? (
-              <p id="account-password-error" className="text-destructive text-sm" role="alert">
+              <p className="text-destructive text-sm" role="alert">
                 {formError}
               </p>
             ) : null}

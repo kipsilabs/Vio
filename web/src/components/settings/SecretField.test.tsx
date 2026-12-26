@@ -46,4 +46,70 @@ describe("SecretField", () => {
     expect(onKeep).toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalledWith("");
   });
+
+  it("clears its own draft when no onKeep is supplied", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Harness configured onChange={onChange} />);
+
+    const input = screen.getByLabelText("Secret key");
+    await user.type(input, "x");
+    onChange.mockClear();
+
+    await user.clear(input);
+    expect(onChange).toHaveBeenCalledWith("");
+  });
+
+  it("goes back to nothing staged when an input with nothing saved is emptied", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onKeep = vi.fn();
+    render(<Harness configured={false} onChange={onChange} onKeep={onKeep} />);
+
+    const input = screen.getByLabelText("Secret key");
+    await user.type(input, "x");
+    await user.clear(input);
+    expect(onKeep).toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalledWith("");
+  });
+
+  it("offers no clear action while the field is read-only", () => {
+    render(<Harness configured onClear={vi.fn()} disabled />);
+
+    expect(screen.queryByRole("button", CLEAR)).not.toBeInTheDocument();
+  });
+
+  it("says a staged clear will be saved, and offers to keep the value instead", async () => {
+    const user = userEvent.setup();
+    render(<FormHarness />);
+
+    const action = screen.getByRole("button", CLEAR);
+    expect(action).toHaveAttribute("data-variant", "outline");
+    await user.click(action);
+
+    const input = screen.getByLabelText("Secret key");
+    expect(input).toHaveAttribute("placeholder", "Will be cleared on save");
+    expect(
+      screen.getByText("Save clears the stored value; type to set a new one instead."),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", KEEP));
+    expect(input).toHaveAttribute("placeholder", "••••••••••••");
+    expect(screen.getByRole("button", CLEAR)).toBeInTheDocument();
+  });
+
+  it("stages a replacement when the admin types over a staged clear", async () => {
+    const user = userEvent.setup();
+    render(<FormHarness />);
+
+    await user.click(screen.getByRole("button", CLEAR));
+    const input = screen.getByLabelText("Secret key");
+    await user.type(input, "replacement");
+
+    // A typed value is neither a keep nor a clear, so the action steps aside.
+    expect(input).toHaveValue("replacement");
+    expect(input).toHaveAttribute("placeholder", "••••••••••••");
+    expect(screen.queryByRole("button", CLEAR)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", KEEP)).not.toBeInTheDocument();
+  });
 });

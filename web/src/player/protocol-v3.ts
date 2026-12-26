@@ -22,6 +22,22 @@ export const MAX_ATTEMPTED_PLAN_KEYS_V3 = 16;
 export const MAX_ATTEMPT_COUNT_V3 = 8;
 
 /**
+ * `claims.subtitles.reason` value for a subtitle the request named but the
+ * effective file's inventory cannot honor. The plan stays playable with
+ * subtitles off; this is the terminal answer for that pick, so a client
+ * surfaces it and never replays the same `(file, subtitle identity)`.
+ */
+export const SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 = "selection_unavailable";
+
+/**
+ * `claims.subtitles.reason` value for an empty subtitle inventory the server
+ * has not established yet (declared metadata, a deferred probe, or a probe
+ * that was canceled or failed). Unlike an empty list with no reason, this does
+ * not mean the file has no subtitles: the menu stays pending.
+ */
+export const SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 = "inventory_unavailable";
+
+/**
  * How the server delivers the stream. Clients negotiate in delivery *classes*
  * (see {@link DeliveryClassV3}); these finer-grained values only appear on a
  * plan, describing what the server actually did.
@@ -106,6 +122,13 @@ export type RouteEventNameV3 =
   | "seek_reanchored";
 
 /** Feature name the client advertises when it can consume a v3 plan. */
+/**
+ * A progressive remux URL may opt into refusing a Range past its seek origin
+ * through the remux_range query parameter; the server then answers 409 instead
+ * of streaming from byte zero.
+ */
+export const FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 = "progressive_range_refusal_v1";
+
 export const FEATURE_PLAYBACK_PLAN_V3 = "playback_plan_v3";
 
 /** Server accepts output-capability refreshes without treating the route as failed. */
@@ -123,12 +146,47 @@ export const FEATURE_OUTPUT_CHANGE_V3 = "output_change_v1";
 export const FEATURE_PLAN_INVALIDATED_V3 = "plan_invalidated_v1";
 
 /**
- * `progressive` delivery feature: the client reopens a progressive remux at its
- * current position when the stream refuses a mid-stream range. The server then
- * answers such a range 409 instead of streaming from the origin again, which
- * the media element would read again from byte zero.
+ * The client can answer the `default_audio_reconciliation` withdrawal without
+ * failure semantics, and can name that withdrawal as the reason for a replan.
+ *
+ * It is a separate promise from {@link FEATURE_PLAN_INVALIDATED_V3} on purpose.
+ * The server gates the *audio reconciliation* withdrawal on this token rather
+ * than on `plan_invalidated_v1`, because a client that has never heard of that
+ * reason would replay it as a `failure_recovery` and exclude the very route
+ * that is working. A client without this token is therefore sent no withdrawal
+ * at all and simply plays the corrected audio on its next start, which is
+ * degraded but healthy — strictly better than the failure path.
  */
-export const FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 = "progressive_range_refusal_v1";
+export const FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 = "default_audio_reconcile_response_v1";
+
+/**
+ * The client handles the realtime `source_committed` event: it re-keys its
+ * version menu to the effective source the transport committed to and adopts
+ * the declared audio inventory without waiting for a replan or probe. It is a
+ * best-effort UI promise, so the server may push the event to any connected
+ * session; a client that does not know it ignores it.
+ */
+export const FEATURE_SOURCE_COMMITTED_V3 = "source_committed_event_v1";
+
+/**
+ * The client handles the realtime `inventory_updated` event: it replaces the
+ * declared track menu it took from `source_committed` or its plan with the
+ * probe-verified audio and subtitle inventory, gating on `inventory_revision`
+ * so a duplicate or stale push is a no-op. It only appears on /api/v2. The
+ * event is advisory: a client that does not advertise the token ignores it and
+ * keeps polling.
+ */
+export const FEATURE_INVENTORY_UPDATED_V3 = "inventory_updated_event_v1";
+
+/**
+ * The client handles a plan that defers its full track enumeration: it reads
+ * `tracks_pending` and `inventory_url` on the plan and keeps the provisional
+ * menu until the follow-up `inventory_updated` push (or a poll of the inventory
+ * URL) lands. The server only marks plans provisional for a client that sends
+ * this token, and a reused attempt that crossed surfaces without it is
+ * rejected, so advertising it is a promise to keep the loading state.
+ */
+export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1";
 
 /** This delivery can copy only 8-bit H.264, even if another decoder accepts High 10. */
 export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
@@ -140,6 +198,32 @@ export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
 export const CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3 = "client_selected_audio_track_v1";
 
 /**
+ * `original_http` validated claim: the client accepts an HDR original and
+ * resolves presentation for the live output itself. It does not cover Dolby
+ * Vision; that source needs the per-compatibility-id claim below because the
+ * client's presentation depends on a base layer it may not carry.
+ */
+export const CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 = "client_managed_dynamic_range_v1";
+
+/**
+ * Prefix of the `original_http` validated claim that narrows managed dynamic
+ * range to one Dolby Vision base-layer compatibility id. The suffix is the
+ * numeric `dv_bl_compat_id` (`client_managed_dv_bl_compat_2_v1`). A client
+ * emits a claim only for an id it can present; an unknown or absent id has no
+ * claim, so the server must not infer support for it.
+ */
+export const CLAIM_CLIENT_MANAGED_DV_BASE_LAYER_PREFIX_V3 = "client_managed_dv_bl_compat_";
+
+/** The per-compatibility-id managed-range claim, or null when the id is absent. */
+export function claimClientManagedDVBaseLayerV3(compatID: number): string | null {
+  if (!Number.isInteger(compatID) || compatID <= 0) return null;
+  return `${CLAIM_CLIENT_MANAGED_DV_BASE_LAYER_PREFIX_V3}${compatID}_v1`;
+}
+
+/**
+ * The source-preserving rung label. Vio keeps it as its own quality choice
+ * rather than collapsing it into `auto`; the server publishes it when the
+ * source fits the configured cap.
  * The legacy source-preserving quality label. Servers before the v2 menu
  * change still publish it as an `available_qualities` entry; as a preference
  * it is an alias of `auto`, which already plays the source whenever the
@@ -149,18 +233,19 @@ export const QUALITY_ORIGINAL_V3 = "original";
 
 /**
  * A stored or chosen quality preference in the form the client works with.
- * Empty and the legacy source labels ("original", "source", "max") read as
- * `auto`, as the server reads them; anything else passes through trimmed.
+ * Empty reads as `auto`; the legacy source labels ("source", "max") read as
+ * {@link QUALITY_ORIGINAL_V3}, which Vio keeps as its own choice; anything
+ * else, including `original`, passes through trimmed.
  */
 export function normalizeQualityPreferenceV3(value: string | null | undefined): string {
   const trimmed = value?.trim() ?? "";
   switch (trimmed.toLowerCase()) {
     case "":
     case "auto":
-    case QUALITY_ORIGINAL_V3:
+      return "auto";
     case "source":
     case "max":
-      return "auto";
+      return QUALITY_ORIGINAL_V3;
     default:
       return trimmed;
   }
@@ -335,17 +420,6 @@ export interface StartRequestV3 {
   origin?: PlayOriginV3;
   audio_track_id?: string;
   audio_track_index?: number;
-  subtitle_track_id?: string;
-  subtitle_track_index?: number;
-  bandwidth_estimate_kbps?: number;
-  bandwidth_estimate_source?: "probe" | "observed_rebuffer";
-  /** The current plan's measured throughput; only with an `observed_rebuffer` estimate. */
-  observed_throughput_kbps?: number;
-  learned_limit?: "ignore" | "clear";
-  bandwidth_cap_kbps?: number;
-  client_capabilities: ClientCodecCapabilitiesV3;
-  client_playback_context: ClientPlaybackContextV3;
-
   /** Audio track identity carried from the current plan into a replacement
    * start (a version switch); remapped by family onto the new file server-side. */
   carried_audio_track_id?: string;
@@ -364,6 +438,16 @@ export interface StartRequestV3 {
    *  on this start attempt. Only sent when the viewer explicitly picks an
    *  unavailable version. */
   force_relink?: boolean;
+  subtitle_track_id?: string;
+  subtitle_track_index?: number;
+  bandwidth_estimate_kbps?: number;
+  bandwidth_estimate_source?: "probe" | "observed_rebuffer";
+  /** The current plan's measured throughput; only with an `observed_rebuffer` estimate. */
+  observed_throughput_kbps?: number;
+  learned_limit?: "ignore" | "clear";
+  bandwidth_cap_kbps?: number;
+  client_capabilities: ClientCodecCapabilitiesV3;
+  client_playback_context: ClientPlaybackContextV3;
 }
 
 export interface TrackIdentityV3 {
@@ -396,17 +480,6 @@ export interface ReplanRequestV3 {
   attempt_count: number;
   quality_preference: string;
   position_seconds: number;
-  bandwidth_estimate_kbps?: number;
-  bandwidth_estimate_source?: "probe" | "observed_rebuffer";
-  /** The current plan's measured throughput; only with an `observed_rebuffer` estimate. */
-  observed_throughput_kbps?: number;
-  learned_limit?: "ignore" | "clear";
-  bandwidth_cap_kbps?: number;
-  selected_tracks: SelectedTracksV3;
-  failure?: FailureV3;
-  client_capabilities: ClientCodecCapabilitiesV3;
-  client_playback_context: ClientPlaybackContextV3;
-
   /**
    * Re-negotiates the session's version-fallback intent. Set when the viewer
    * re-arms Auto mid-session so a later dead-source recovery rotates even
@@ -424,6 +497,16 @@ export interface ReplanRequestV3 {
    * than silence.
    */
   answers_plan_invalidation?: string;
+  bandwidth_estimate_kbps?: number;
+  bandwidth_estimate_source?: "probe" | "observed_rebuffer";
+  /** The current plan's measured throughput; only with an `observed_rebuffer` estimate. */
+  observed_throughput_kbps?: number;
+  learned_limit?: "ignore" | "clear";
+  bandwidth_cap_kbps?: number;
+  selected_tracks: SelectedTracksV3;
+  failure?: FailureV3;
+  client_capabilities: ClientCodecCapabilitiesV3;
+  client_playback_context: ClientPlaybackContextV3;
 }
 
 export interface RouteEventV3 {
@@ -454,12 +537,6 @@ export interface StreamV3 {
   headers: Record<string, string>;
   header_refresh: HeaderRefreshModeV3;
   header_refresh_url?: string;
-  /**
-   * Where the engine may read the file's ranges over several connections: the plan's own stream
-   * (relative, as `url`), the same stream on the admin's media origin, or the proxy node's own
-   * URL. It authorizes itself and is used as given, with no login token added.
-   */
-  parallel_range_url?: string;
 }
 
 export interface TimelineV3 {
@@ -582,8 +659,6 @@ export interface SubtitleInventoryItemV3 {
    * downloaded tracks whose timing the server can correct.
    */
   sync_key?: string;
-  /** Stored row identity, independent of timing support and delivery. */
-  stored_subtitle_id?: number;
 }
 
 export interface SubtitleDecisionV3 {
@@ -598,6 +673,42 @@ export interface SubtitleDecisionV3 {
    * arrays, or taking `max(index) + 1`.
    */
   inventory: SubtitleInventoryItemV3[];
+}
+
+/**
+ * One probed audio stream of the effective source, mirroring the catalog's
+ * file-version `audio_tracks` shape so a client renders the same menu from
+ * either source. `index` is the ABSOLUTE container stream index as probed by
+ * ffprobe (video 0, first audio 1, subtitles interleaved) — NOT the
+ * audio-only FFmpeg ordinal `0:a:N` expects, and NOT the track's array
+ * position. Clients must not send it as an ffmpeg map value directly.
+ */
+export interface AudioTrackV3 {
+  index?: number;
+  title?: string;
+  embedded_title?: string;
+  language?: string;
+  languages?: string[];
+  codec?: string;
+  profile?: string;
+  layout?: string;
+  channels?: number;
+  bitrate?: number;
+  sample_rate?: number;
+  bit_depth?: number;
+  default: boolean;
+  /**
+   * Canonical selection identity (`file:<id>:audio:<selection_index>`) the
+   * server publishes for each selectable track, echoed back on a track change.
+   * Absent on older plans and synthesized inventories.
+   */
+  track_id?: string;
+  /**
+   * Zero-based position in the plan's audio inventory; the value
+   * `selected_tracks.audio.index` uses. Published beside the raw container
+   * `index` so a client never confuses the two.
+   */
+  selection_index?: number;
 }
 
 export interface AppliedQuirkV3 {
@@ -653,9 +764,6 @@ export interface PlanV3 {
   decision_reason: string;
   requested_media_file_id: number;
   effective_media_file_id: number;
-  source: SourceDescriptorV3;
-  subtitle_fidelity_policy: string;
-
   /**
    * The file path of the concrete candidate the server resolved a neutral
    * `virtual://…` requested row to, when the effective source is virtual.
@@ -673,6 +781,8 @@ export interface PlanV3 {
    * non-virtual source and for a virtual row resolved without a candidate.
    */
   virtual_source_revision?: string;
+  source: SourceDescriptorV3;
+  subtitle_fidelity_policy: string;
   /**
    * Authoritative per-track audio inventory of the effective source, mirroring
    * the subtitle inventory. Clients should prefer it over item metadata: after
@@ -748,108 +858,4 @@ export interface DecisionResponseV3 {
   session_id?: string;
   playback_plan?: PlanV3;
   terminal?: TerminalV3;
-}
-
-export const SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 = "selection_unavailable";
-
-export const SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 = "inventory_unavailable";
-
-/** Folds a plan's delivery onto the class the client advertised for it. */
-export function deliveryClassV3(delivery: DeliveryV3): DeliveryClassV3 {
-  switch (delivery) {
-    case "original_http":
-      return "original_http";
-    case "server_remux_progressive":
-      return "progressive";
-    case "server_remux_hls":
-    case "server_transcode_hls":
-      return "hls";
-  }
-}
-
-export const FEATURE_NEUTRAL_PLAYBACK_V3_CONTRACT = "neutral_playback_v3_contract_v1";
-
-export const FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 = "default_audio_reconcile_response_v1";
-
-export const FEATURE_SOURCE_COMMITTED_V3 = "source_committed_event_v1";
-
-export const FEATURE_INVENTORY_UPDATED_V3 = "inventory_updated_event_v1";
-
-export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1";
-
-export const CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 = "client_managed_dynamic_range_v1";
-
-export const CLAIM_CLIENT_MANAGED_DV_BASE_LAYER_PREFIX_V3 = "client_managed_dv_bl_compat_";
-
-/** The per-compatibility-id managed-range claim, or null when the id is absent. */
-export function claimClientManagedDVBaseLayerV3(compatID: number): string | null {
-  if (!Number.isInteger(compatID) || compatID <= 0) return null;
-  return `${CLAIM_CLIENT_MANAGED_DV_BASE_LAYER_PREFIX_V3}${compatID}_v1`;
-}
-
-export const TRANSFORMATION_SERVER_DV7_TO_HDR10_V3 = "server_dv7_to_hdr10";
-
-/**
- * One probed audio stream of the effective source, mirroring the catalog's
- * file-version `audio_tracks` shape so a client renders the same menu from
- * either source. `index` is the ABSOLUTE container stream index as probed by
- * ffprobe (video 0, first audio 1, subtitles interleaved) — NOT the
- * audio-only FFmpeg ordinal `0:a:N` expects, and NOT the track's array
- * position. Clients must not send it as an ffmpeg map value directly.
- */
-export interface AudioTrackV3 {
-  index?: number;
-  title?: string;
-  embedded_title?: string;
-  language?: string;
-  languages?: string[];
-  codec?: string;
-  profile?: string;
-  layout?: string;
-  channels?: number;
-  bitrate?: number;
-  sample_rate?: number;
-  bit_depth?: number;
-  default: boolean;
-  /**
-   * Canonical selection identity (`file:<id>:audio:<selection_index>`) the
-   * server publishes for each selectable track, echoed back on a track change.
-   * Absent on older plans and synthesized inventories.
-   */
-  track_id?: string;
-  /**
-   * Zero-based position in the plan's audio inventory; the value
-   * `selected_tracks.audio.index` uses. Published beside the raw container
-   * `index` so a client never confuses the two.
-   */
-  selection_index?: number;
-}
-
-export interface CapabilityResponseV3 {
-  enabled: true;
-  protocol_versions: number[];
-  features: string[];
-  deliveries: DeliveryV3[];
-  transformations: TransformationV3[];
-  reason?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Contract helpers
-// ---------------------------------------------------------------------------
-
-/** True when both flags make the advertised delivery class eligible. */
-export function deliveryAvailableV3(capability: DeliveryCapabilityV3 | undefined): boolean {
-  return capability != null && capability.enabled && capability.supported_on_device;
-}
-
-/**
- * Looks up an inventory entry by its combined ordinal. Returns undefined when
- * the ordinal is not published — clients must never synthesize one.
- */
-export function subtitleInventoryItemAtV3(
-  inventory: SubtitleInventoryItemV3[],
-  combinedIndex: number,
-): SubtitleInventoryItemV3 | undefined {
-  return inventory.find((item) => item.combined_index === combinedIndex);
 }

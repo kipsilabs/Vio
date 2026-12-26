@@ -18,6 +18,8 @@ export default function SignedInSessions() {
       </div>
     );
   if (!capabilities.data?.available)
+    return <p role="status">{t("web.settings.signedInSessions.unavailable")}</p>;
+  return <LoginSessionsPanel />;
     return (
       <>
         <OpenInSiloSection />

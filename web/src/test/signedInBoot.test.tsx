@@ -66,10 +66,7 @@ function HomeLayoutProbe() {
 }
 
 vi.mock("@/pages/Home", () => ({ default: HomeLayoutProbe }));
-vi.mock("@/lib/routeChunkPrefetch", () => ({
-  prefetchRouteChunks: () => () => {},
-  scheduleWhenIdle: () => () => {},
-}));
+vi.mock("@/lib/routeChunkPrefetch", () => ({ prefetchRouteChunks: () => () => {} }));
 vi.mock("@/player/hooks/useCodecDetection", async () => {
   const actual = await vi.importActual<typeof import("@/player/hooks/useCodecDetection")>(
     "@/player/hooks/useCodecDetection",
@@ -205,8 +202,16 @@ describe("app boot request budget", () => {
       // Includes the speed test schedule's capabilities read, which keeps the
       // connection reading current for a playback start in the first seconds,
       // and the images capability read, which sizes artwork requests.
+      total: 13,
       total: 14,
     });
+    // The shell's theme, date/time, customization and playback preference hooks
+    // all resolve into one default-context batch, not one GET per hook.
+    const effectiveReads = server.requests.filter(
+      (request) => request.operation === "GET /api/v2/settings/values/effective",
+    );
+    expect(effectiveReads, log).toHaveLength(1);
+    expect(effectiveReads[0]!.url).toBe("/api/v2/settings/values/effective");
     // Home starts loading as soon as the token is back, beside the account read.
     const waveOf = (operation: string) =>
       server.requests.find((request) => request.operation?.startsWith(operation))?.wave;
@@ -363,5 +368,47 @@ describe("app boot request budget", () => {
       ),
       log,
     ).toHaveLength(0);
+  });
+
+  it("sends nothing after a short tab switch and catches up once after a long one", async () => {
+    signInReturningOwner();
+    await boot(server);
+    const bootRequests = server.requests.length;
+    const sinceBoot = () => server.requests.slice(bootRequests);
+
+    // A quick switch keeps the events socket open, so the cache is still current,
+    // and leaves the tab on the network whose speed it already read.
+    await switchTabAway(server, 5_000);
+    expect(describeRequests(sinceBoot())).toBe("");
+
+    // A long absence closes the socket; the return re-reads the screen once.
+    await switchTabAway(server, 2 * 60_000);
+    const afterAbsence = sinceBoot();
+    const log = describeRequests(afterAbsence);
+    expect(measureBoot(afterAbsence), log).toMatchObject({ unauthorized: 0, duplicateGets: 0 });
+    for (const operation of ["GET /api/v2/home/layout", "POST /api/v2/events/ws-ticket"]) {
+      expect(
+        afterAbsence.filter((request) => request.operation === operation),
+        log,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("sends no account reads from the login screen", async () => {
+    initialEntry = "/login";
+
+    await boot(server);
+
+    const log = describeRequests(server.requests);
+    expect(measureBoot(server.requests), log).toEqual({
+      requestsBeforeHomeLayout: -1,
+      wavesBeforeHomeLayout: -1,
+      unauthorized: 0,
+      refreshes: 0,
+      duplicateGets: 0,
+      // Includes the login page's public signup-status and password-reset
+      // capability reads.
+      total: 5,
+    });
   });
 });
