@@ -208,6 +208,8 @@ type Dependencies struct {
 	// queues hold work; nil leaves each to poll its own.
 	WorkQueues        *workpoll.Poller
 	DirectConnections apiv2.DirectConnectionsService
+	Issues            *issues.Service  // reported issues (nil without a database)
+	IssueTrackers     *issues.Trackers // issue tracker connections (nil without a database)
 	Config            *config.Config
 	// SubtitlePlaySync receives subtitles a player is served, so one never
 	// synced is aligned the first time it is played. The routes here connect
