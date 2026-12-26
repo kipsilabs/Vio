@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/Silo-Server/silo-server/internal/embeddedsub"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -2085,6 +2086,7 @@ func (c *SubtitleCache) serveWindowedSUP(w http.ResponseWriter, r *http.Request,
 		return err
 	}
 	start := time.Now()
+	opts = windowFromDecoderReset(r.Context(), opts, embeddedsub.PGSLeadInWait)
 	// Compute the last-good window key before the committed-entry fast path
 	// rewrites InputPath to the cached .sup (and may re-anchor the seek). The
 	// key must stay on the original source identity and requested range so a

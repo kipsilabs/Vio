@@ -18,17 +18,11 @@ import {
   subtitleWindowUrl,
 } from "../utils/subtitleWindows";
 
-// A bitmap page is fetched whole and on its own grid. The server stores one
-// page and serves every later request inside it, so the client asks for exactly
-// the page the server prefetches; a playhead-anchored slice is a range no other
-// request computes, and it is never reused.
-const PAGE_SECONDS = BITMAP_SUBTITLE_PAGE_SECONDS;
-// Schedule the next page with enough lead that a cold remote extraction has
-// time to land before playback reaches it.
-const PREFETCH_LEAD_SECONDS = 30;
-// A cold positioned extraction from remote storage can spend a while before
-// its first byte, and PGS bytes arrive in bursts; do not cut one off early.
-const STALL_TIMEOUT_MS = 60_000;
+// A PGS composition stays on screen until the next one replaces it. The server
+// starts a window early enough to draw its first screen, but only when it can,
+// so a fresh window also reaches back to include a subtitle already showing at
+// the playhead.
+const SEEK_BACKOFF = 10;
 // Decoding is the costly step, and a crafted stream could redefine a huge
 // object on every display set. Real streams stay well under this, even a
 // full-plane fade at 24 frames a second (about 50 million pixels).
