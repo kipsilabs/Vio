@@ -461,9 +461,9 @@ type TranscodeSession struct {
 	// the rewrites; it is never held with mu. dv81Track is the video track
 	// read from init.mp4, which a restart of the same recipe does not change,
 	// so media segments never reopen init.mp4 once it is known.
-	dv81Mu             sync.Mutex
-	dv81Converted      map[string]uint64
-	dv81Track          dovirpu.Track
+	dv81Mu        sync.Mutex
+	dv81Converted map[string]uint64
+	dv81Track     dovirpu.Track
 	// restartStartSegment is the absolute HLS segment number the most recent
 	// in-place restart began producing at. Zero means no restart has happened
 	// (or the restart cut from zero, as a planned copy stream does), so segment
