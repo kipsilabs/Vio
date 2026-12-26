@@ -366,7 +366,11 @@ func (h *PlaybackHandler) publishLifecycle(ctx context.Context, t LifecycleTrans
 		// The row's own number can trail this transition (the sync row is
 		// older); the event says which transition it is.
 		view.Session.LifecycleSeq = &t.Seq
-		view.Session.IsPaused = t.State == LifecyclePaused
+		if paused := t.State == LifecyclePaused; paused != view.Session.IsPaused {
+			// The row's position predates this pause or resume.
+			view.Session.PositionUpdatedAt = nil
+			view.Session.IsPaused = paused
+		}
 	}
 	h.publishLifecycleView(ctx, view)
 }

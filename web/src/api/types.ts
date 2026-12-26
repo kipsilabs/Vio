@@ -3005,6 +3005,8 @@ export interface AdminSession {
   started_at: string;
   updated_at: string;
   position_seconds: number;
+  /** When position_seconds was observed; absent when the server does not know. */
+  position_updated_at?: string;
   is_paused: boolean;
   has_playback_control?: boolean;
   client_ip?: string;

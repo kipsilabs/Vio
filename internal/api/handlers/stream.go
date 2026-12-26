@@ -2634,7 +2634,7 @@ func (h *StreamHandler) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 				"Failed to load external subtitle", err)
 			return
 		}
-		serveSubtitleVTT(w, vttData)
+		serveSubtitleVTT(w, r, vttData)
 		return
 	}
 
@@ -2767,17 +2767,17 @@ func (h *StreamHandler) serveDownloadedSubtitle(w http.ResponseWriter, r *http.R
 // the URL asks for .srt; anything else as WebVTT.
 func (h *StreamHandler) serveSubtitleData(w http.ResponseWriter, r *http.Request, format string, data []byte, requestedFormat string) {
 	if servesOriginalSubRip(r, format, requestedFormat) {
-		serveOriginalSubRip(w, data)
+		serveOriginalSubRip(w, r, data)
 		return
 	}
 	if playback.IsASS(format) && requestedFormat != subtitleFormatVTTV3 {
-		playback.ServeSubtitle(w, data, subtitleFormatASS)
+		playback.ServeSubtitle(w, r, data, subtitleFormatASS)
 		return
 	}
 
 	// If the subtitle is already VTT, serve directly.
 	if subtitles.SubtitleFormat(strings.ToLower(format)) == subtitles.FormatVTT {
-		serveSubtitleVTT(w, data)
+		serveSubtitleVTT(w, r, data)
 		return
 	}
 
@@ -2787,7 +2787,7 @@ func (h *StreamHandler) serveSubtitleData(w http.ResponseWriter, r *http.Request
 		writeErrorCause(w, http.StatusInternalServerError, "convert_error", "Failed to convert subtitle", err)
 		return
 	}
-	serveSubtitleVTT(w, vttData)
+	serveSubtitleVTT(w, r, vttData)
 }
 
 // subtitleSidecarFormatSupported keeps bitmap and styled-text requests within
@@ -2827,22 +2827,19 @@ func servesOriginalSubRip(r *http.Request, codec, requestedFormat string) bool {
 // serveSubtitleVTT writes a sidecar or downloaded subtitle as WebVTT. Files
 // written for left-to-right players get their right-to-left lines marked so
 // the punctuation lands where the author put it.
-func serveSubtitleVTT(w http.ResponseWriter, data []byte) {
-	playback.ServeSubtitle(w, subtitles.MarkLTRAuthoredLines(data), "vtt")
+func serveSubtitleVTT(w http.ResponseWriter, r *http.Request, data []byte) {
+	playback.ServeSubtitle(w, r, subtitles.MarkLTRAuthoredLines(data), "vtt")
 }
 
 // serveOriginalSubRip writes stored SRT bytes as they are. SRT declares no
 // encoding, so the response claims UTF-8 only when the bytes are valid UTF-8;
 // a legacy-encoded file is labeled without a charset rather than mislabeled.
-func serveOriginalSubRip(w http.ResponseWriter, data []byte) {
+func serveOriginalSubRip(w http.ResponseWriter, r *http.Request, data []byte) {
 	contentType := subtitleMIMESubRip
 	if utf8.Valid(data) {
 		contentType += "; charset=utf-8"
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	w.Write(data) //nolint:errcheck
+	playback.ServeSubtitleBytes(w, r, contentType, data)
 }
 
 // subtitleRepresentationFormat names the representation a GET would serve, so
