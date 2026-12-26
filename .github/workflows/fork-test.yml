@@ -1,0 +1,144 @@
+name: Fork Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to test
+        required: true
+        default: edge
+      packages:
+        description: Go packages to test (space or comma separated)
+        required: false
+        default: ./...
+      run:
+        description: Go -run regex (empty runs all tests)
+        required: false
+        default: ""
+      race:
+        description: Run Go tests with -race
+        type: boolean
+        default: false
+      postgres:
+        description: Start pgvector Postgres and run DB pins/contracts
+        type: boolean
+        default: false
+      web:
+        description: Run web tests
+        type: boolean
+        default: false
+      sdk:
+        description: Run silo-plugin-sdk tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-test-${{ github.repository }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: silo_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d silo_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+      SILO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/silo_test?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install libvips
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
+
+      - name: Stub embedded frontend
+        run: make embed-stub
+
+      - name: Run Go tests
+        shell: bash
+        env:
+          PACKAGES_INPUT: ${{ inputs.packages }}
+          RUN_INPUT: ${{ inputs.run }}
+          RACE_INPUT: ${{ inputs.race }}
+        run: |
+          packages="${PACKAGES_INPUT//,/ }"
+          args=(-count=1 -timeout=30m)
+          if [[ "$RACE_INPUT" == "true" ]]; then
+            args+=(-race)
+          fi
+          if [[ -n "$RUN_INPUT" ]]; then
+            args+=(-run "$RUN_INPUT")
+          fi
+          go test "${args[@]}" $packages
+
+      - name: Migrate test database
+        if: ${{ inputs.postgres }}
+        env:
+          DATABASE_URL: ${{ env.SILO_TEST_DATABASE_URL }}
+          SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: go run ./scripts/ci/migrate/ --migrate-only
+
+      - name: Run DB pins and contracts
+        if: ${{ inputs.postgres }}
+        run: make test-db-pins
+
+      - name: Set up pnpm
+        if: ${{ inputs.web }}
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Set up Node
+        if: ${{ inputs.web }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Run web tests
+        if: ${{ inputs.web }}
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run
+
+      - name: Checkout plugin SDK
+        if: ${{ inputs.sdk }}
+        uses: actions/checkout@v4
+        with:
+          repository: Silo-Server/silo-plugin-sdk
+          path: .silo-plugin-sdk
+          fetch-depth: 1
+
+      - name: Test plugin SDK
+        if: ${{ inputs.sdk }}
+        working-directory: .silo-plugin-sdk
+        run: go test ./...
