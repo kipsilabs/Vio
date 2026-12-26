@@ -14,6 +14,7 @@ const (
 	DefaultPlaybackTranscodePreset    = playback.TranscodePresetBalanced
 	MetadataSavedLanguagesSettingKey  = "metadata.saved_languages"
 	MetadataSavedLanguagesAll         = "all"
+	StreamSigningKeysSettingKey       = "auth.stream_signing_keys"
 )
 
 func PlaybackTranscodePreset(raw string) string {
