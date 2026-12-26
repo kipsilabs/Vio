@@ -1216,9 +1216,13 @@ func scanCostCheckFirst(t testing.TB, config *pgxpool.Config, folder *models.Med
 	scanCostCheckOutcome(t, "pass-one", pass, false, tree.wantFiles)
 	scanCostCheckValue(t, "recipe files", int64(len(tree.files)), int64(tree.wantFiles))
 	scanCostCheckValue(t, "recipe items", int64(len(tree.titles)), int64(tree.wantItems))
-	// This fork probes each cataloged recipe file once through the Go container
-	// probe path.
-	wantProbes := tree.wantFiles
+	// Every recipe file is an MP4: a successful probe runs ffprobe twice, once for the
+	// streams and once to read the file from five seconds before its end (scanner
+	// ProbeFile), and a rejected file fails on its first run.
+	wantProbes := 2 * tree.wantFiles
+	if tree.rejected != "" {
+		wantProbes--
+	}
 	scanCostCheckValue(t, "pass-one probes", pass.probes, int64(wantProbes))
 	scanCostCheckValue(t, "pass-one media_files inserts", pass.measurement.writes["media_files"].ins, int64(tree.wantFiles))
 	pool, err := scanCostOpenPool(t.Context(), config, nil)
