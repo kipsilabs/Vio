@@ -13,6 +13,7 @@
 ./internal/catalog TestSeriesCreditedWithEpisodePlaysDB
 ./internal/catalog TestSeriesSortedByWatchedShareDB
 ./internal/catalog TestLibraryCollectionDrawsFromItsRulesLibrariesDB
+./internal/catalog TestLibraryCollectionSyncCountsDB
 ./internal/catalog TestLibraryCollectionReplaceItemsWritesOnlyTheDifferenceDB
 ./internal/catalog TestLibraryCollectionReplaceItemsRacesMemberDeleteDB
 ./internal/catalog TestCatalogManualCollectionCursorDB

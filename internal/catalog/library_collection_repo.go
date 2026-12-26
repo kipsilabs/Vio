@@ -1097,9 +1097,15 @@ var ErrCollectionSyncConfigurationChanged = errors.New("collection configuration
 var acceptPreparedItemsPostLockHook func()
 
 func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) error {
+	_, _, err := r.AcceptPreparedItemsWithCounts(ctx, snapshot, members, prepared, items)
+	return err
+}
+
+//nolint:funlen,gocyclo // Single transaction: lock order and virtual membership reconciliation belong together.
+func (r *LibraryCollectionRepository) AcceptPreparedItemsWithCounts(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) (int, int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var valid bool
@@ -1108,17 +1114,17 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 		       AND library_id = $4 AND collection_type = $5
 		FROM library_collections WHERE id = $1 FOR UPDATE`, snapshot.ID, snapshot.SourceConfig, snapshot.SourceURL, snapshot.LibraryID, snapshot.CollectionType).Scan(&valid); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrLibraryCollectionNotFound
+			return 0, 0, ErrLibraryCollectionNotFound
 		}
-		return err
+		return 0, 0, err
 	}
 	rows, err := tx.Query(ctx, `SELECT library_id FROM library_collection_libraries WHERE collection_id=$1 ORDER BY library_id`, snapshot.ID)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	libraries, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	expected := slices.Clone(snapshot.LibraryIDs)
 	if len(expected) == 0 {
@@ -1129,11 +1135,11 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	}
 	slices.Sort(expected)
 	if !valid || !slices.Equal(expected, libraries) {
-		return ErrCollectionSyncConfigurationChanged
+		return 0, 0, ErrCollectionSyncConfigurationChanged
 	}
 	sourceKey := "collection:" + snapshot.ID
 	if err := captureCollectionVirtualItems(ctx, tx, sourceKey); err != nil {
-		return err
+		return 0, 0, err
 	}
 	desiredIDs := make([]string, 0, len(members))
 	for _, member := range members {
@@ -1149,11 +1155,11 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	// exhaust max_locks_per_transaction on a large collection re-sync.
 	rows, err = tx.Query(ctx, `SELECT content_id FROM affected_collection_virtual_items`)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	lockIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	for id := range prepared {
 		lockIDs = append(lockIDs, id)
@@ -1165,12 +1171,12 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 		// these exclusively, so alias sets observed below cannot change under us.
 		for _, id := range lockIDs {
 			if err := lockReleaseContentTx(ctx, tx, id, false); err != nil {
-				return err
+				return 0, 0, err
 			}
 		}
 		for _, id := range lockIDs {
 			if err := requestlock.LockItem(ctx, tx, id); err != nil {
-				return err
+				return 0, 0, err
 			}
 		}
 	}
@@ -1189,7 +1195,7 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 			continue
 		}
 		if candidate.item == nil || candidate.item.ContentID != id {
-			return errors.New("invalid prepared collection item")
+			return 0, 0, errors.New("invalid prepared collection item")
 		}
 		if _, err := items.ensureVirtualCollectionItemMaterializedTx(ctx, tx, snapshot.ID, candidate.item, libraries, candidate.variants, VirtualMaterializeOptions{accepting: true, releaseSnapshot: candidate.releaseSnapshot, preparedExplicitly: true, deferDebtWrite: true}); err != nil {
 			if errors.Is(err, ErrIncompatibleLibrary) {
@@ -1201,7 +1207,7 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 				skipped[id] = err.Error()
 				continue
 			}
-			return err
+			return 0, 0, err
 		}
 		debtContentIDs = append(debtContentIDs, id)
 	}
@@ -1230,11 +1236,19 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	}
 	for _, id := range debtContentIDs {
 		if err := queueVirtualItemRefreshDebtTx(ctx, tx, id); err != nil {
-			return fmt.Errorf("queueing accepted item metadata refresh: %w", err)
+			return 0, 0, fmt.Errorf("queueing accepted item metadata refresh: %w", err)
 		}
 	}
+	previousRows, err := tx.Query(ctx, `SELECT media_item_id FROM library_collection_items WHERE collection_id=$1`, snapshot.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	previousIDs, err := pgx.CollectRows(previousRows, pgx.RowTo[string])
+	if err != nil {
+		return 0, 0, err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM library_collection_items WHERE collection_id=$1`, snapshot.ID); err != nil {
-		return err
+		return 0, 0, err
 	}
 	seen := make(map[string]bool, len(members))
 	for _, member := range members {
@@ -1242,23 +1256,42 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 			continue
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO library_collection_items(collection_id,media_item_id,position,source_rank) VALUES($1,$2,$3,$4)`, snapshot.ID, member.MediaItemID, len(seen), member.SourceRank); err != nil {
-			return err
+			return 0, 0, err
 		}
 		seen[member.MediaItemID] = true
 	}
+	previousSet := make(map[string]struct{}, len(previousIDs))
+	for _, id := range previousIDs {
+		previousSet[id] = struct{}{}
+	}
+	addedCount := 0
+	for id := range seen {
+		if _, existed := previousSet[id]; !existed {
+			addedCount++
+		}
+	}
+	removedCount := 0
+	for id := range previousSet {
+		if !seen[id] {
+			removedCount++
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM virtual_media_source_claims claim WHERE source_key=$1 AND ($3 OR NOT (content_id=ANY($2::text[])) OR EXISTS (SELECT 1 FROM media_files physical WHERE physical.content_id=claim.content_id AND physical.container IS DISTINCT FROM 'virtual' AND physical.file_path NOT LIKE 'virtual://%'))`, sourceKey, desiredIDs, !sourceEnablesVirtualPlayback(snapshot.SourceConfig)); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := cleanupUnclaimedCollectionVirtualMedia(ctx, tx); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE library_collections SET updated_at=NOW() WHERE id=$1`, snapshot.ID); err != nil {
-		return err
+		return 0, 0, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, err
+	}
+	return addedCount, removedCount, nil
 }
 
 // ReplaceItems makes items the collection's membership. It writes only the
