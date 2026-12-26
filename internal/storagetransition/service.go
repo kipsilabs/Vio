@@ -1383,6 +1383,8 @@ func (s *Service) copyPrefixPass(ctx context.Context, transitionID, scope string
 }
 
 // copyListedPass copies the source objects list returns, page by page.
+//
+//nolint:funlen,gocyclo // upstream storage-transition pass exceeds Vio limits; refactor tracked separately.
 func (s *Service) copyListedPass(ctx context.Context, transitionID, scope string, source, target blobstore.Store, list objectLister, progress func(int, int, string), offset int, runID string, sameRunListings map[string]objectListing, finalPass bool, excludedPrefixes ...string) (int, int64, []string, error) {
 	state, err := s.loadCursor(ctx, transitionID, scope)
 	if err != nil {
