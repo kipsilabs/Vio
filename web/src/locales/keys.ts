@@ -20143,6 +20143,7 @@ export type MessageKey =
   | "web.watchTogether.voting.open"
   | "web.watchTogether.voting.playForEveryone"
   | "web.watchTogether.voting.ranked"
+  | "web.watchTogether.voting.theHost"
 
 export interface AppLocale {
   tag: string;

@@ -793,6 +793,7 @@ export interface BrowseItem {
   // distinct volumes ("12 Volumes · 3 Chapters").
   manga_chapter_count?: number;
   manga_volume_count?: number;
+  episode_labels?: string;
 }
 
 export interface BrowseResponse {
@@ -1379,6 +1380,7 @@ export interface ItemDetail {
    * hand-built fixtures that predate the field still typecheck.
    */
   collections?: ItemCollection[];
+  episode_labels?: string;
 }
 
 export interface WatchDetail {
@@ -1414,6 +1416,8 @@ export interface WatchDetail {
   /** The item's backdrop (an episode's series backdrop), for loading screens. */
   backdrop_url?: string;
   backdrop_thumbhash?: string;
+  episode_labels?: string;
+  air_date?: string | null;
 }
 
 // Episodes
@@ -1469,6 +1473,7 @@ export interface EpisodeListItem {
   /** This profile's language when the episode's description is not in it yet. */
   pending_translation_language?: string;
   spanned_episodes?: SpannedEpisode[];
+  episode_number_end?: number;
 }
 
 export interface EpisodesResponse {
@@ -4632,6 +4637,8 @@ export interface SectionItem {
   pending_translation_language?: string;
   /** Localized fields whose text was machine-translated by AI. */
   machine_translated_fields?: string[];
+  episode_labels?: string;
+  air_date?: string | null;
 }
 
 /**

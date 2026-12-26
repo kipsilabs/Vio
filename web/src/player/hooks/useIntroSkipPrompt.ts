@@ -3,7 +3,7 @@ import { t } from "@/i18n";
 
 import type { IntroSkipMode, PlayerTimeRange } from "../types";
 
-const INTRO_PROMPT_SECONDS = 5;
+export const INTRO_PROMPT_SECONDS = 5;
 export const PLAYBACK_PAUSE_GRACE_MS = 1_500;
 
 const INTRO_PROMPT_MS = INTRO_PROMPT_SECONDS * 1_000;
@@ -71,20 +71,13 @@ interface UseIntroSkipPromptOptions {
   playing: boolean;
   enabled: boolean;
   /**
-   * A line the viewer asked to hear, in seconds. An intro that holds it is
-   * not skipped on its own, in `always` mode, and is resolved for the
-   * playback, as a skip would resolve it.
-   */
-  holdAutoSkipFor?: number;
-  /**
    * Whether the player controls are showing. An `ask` offer that timed out
    * comes back, without a timer, while they are up and playback is still
    * inside the intro, so a viewer who missed it can still skip.
    */
   controlsVisible: boolean;
   /**
-   * Moves playback for a press on the prompt, and reports whether the seek was
-   * accepted.
+   * Moves playback and reports whether the seek was accepted.
    *
    * A seek can be refused without anything moving — a watch-together room that
    * declines the transport request, a timeline that cannot be reanchored. The
@@ -92,8 +85,6 @@ interface UseIntroSkipPromptOptions {
    * and hidden once the seek that resolves it actually took.
    */
   onSeek: (seconds: number) => boolean | Promise<boolean>;
-  /** onSeek for the skip the `always` mode makes by itself, which nobody pressed. */
-  onAutoSkip: (seconds: number) => boolean | Promise<boolean>;
 }
 
 /**
@@ -109,10 +100,8 @@ export function useIntroSkipPrompt({
   currentTime,
   playing,
   enabled,
-  holdAutoSkipFor,
   controlsVisible,
   onSeek,
-  onAutoSkip,
 }: UseIntroSkipPromptOptions) {
   const [activePrompt, setActivePromptState] = useState<ActivePrompt | null>(null);
   const activePromptRef = useRef<ActivePrompt | null>(null);
@@ -124,7 +113,6 @@ export function useIntroSkipPrompt({
   const wasInsideRef = useRef(false);
   const playingRef = useRef(playing);
   const onSeekRef = useRef(onSeek);
-  const onAutoSkipRef = useRef(onAutoSkip);
   const deadlineRef = useRef(0);
   const pausedRemainingRef = useRef<number | null>(null);
   /** What the clock had left when playback stopped, before the grace window ran. */
@@ -139,8 +127,7 @@ export function useIntroSkipPrompt({
 
   useEffect(() => {
     onSeekRef.current = onSeek;
-    onAutoSkipRef.current = onAutoSkip;
-  }, [onSeek, onAutoSkip]);
+  }, [onSeek]);
 
   const replacePrompt = useCallback((next: ActivePrompt | null) => {
     activePromptRef.current = next;
@@ -331,20 +318,10 @@ export function useIntroSkipPrompt({
       return;
     }
 
-    // The viewer asked for a line inside this intro: leave it where it is.
-    if (
-      holdAutoSkipFor !== undefined &&
-      holdAutoSkipFor >= intro.start &&
-      holdAutoSkipFor < intro.end
-    ) {
-      resolvedKeysRef.current.add(introKey);
-      return;
-    }
-
     // Start the undo clock before seeking. The resulting position update is
     // outside the range, but the undo prompt must remain available.
     startPrompt("undo", introKey);
-    settleSeek(onAutoSkipRef.current(intro.end), (accepted) => {
+    settleSeek(onSeekRef.current(intro.end), (accepted) => {
       if (accepted) {
         // The skip itself resolves the intro, independently of the undo clock.
         // A seek can reload the stream (a reanchor replan lands on a segment
@@ -362,17 +339,7 @@ export function useIntroSkipPrompt({
       if (!promptStillActive(activePromptRef.current, introKey, "undo")) return;
       clearPrompt();
     });
-  }, [
-    clearPrompt,
-    enabled,
-    holdAutoSkipFor,
-    insideIntro,
-    intro,
-    introKey,
-    mode,
-    setExpiredKey,
-    startPrompt,
-  ]);
+  }, [clearPrompt, enabled, insideIntro, intro, introKey, mode, setExpiredKey, startPrompt]);
   /* eslint-enable react-hooks/set-state-in-effect -- ends the playback-position exception */
 
   useEffect(

@@ -16,7 +16,7 @@ export interface EngineCapabilities {
   videoCodecs: string[];
   audioCodecs: string[];
   /** Normal 8-bit decode support does not prove support for the HDR profiles. */
-  hdrVideoCodecs: string[];
+  hdrVideoCodecs?: string[];
   /** The active graphics output and the extended canvas both passed. */
   hdrOutput?: boolean;
   /**
@@ -262,6 +262,17 @@ function withLateAnswers(probed: EngineCapabilities): EngineCapabilities {
 }
 
 let probePromise: Promise<EngineCapabilities | null> | null = null;
+let cachedCapabilities: EngineCapabilities | null = null;
+let capabilitiesResolved = false;
+
+/** Synchronous snapshot of the prewarmed browser decode engine probe. */
+export function getCachedEngineCapabilities(): {
+  settled: boolean;
+  capabilities: EngineCapabilities | null;
+} {
+  if (!capabilitiesResolved) return { settled: false, capabilities: null };
+  return { settled: true, capabilities: cachedCapabilities && withLateAnswers(cachedCapabilities) };
+}
 
 /**
  * Probes once per page; the answers do not change while the page lives,
@@ -269,15 +280,20 @@ let probePromise: Promise<EngineCapabilities | null> | null = null;
  * settles for the calls after it (the player calls this each time it opens).
  */
 export function probeEngineCapabilities(): Promise<EngineCapabilities | null> {
-  probePromise ??= probe().catch(() => null);
-  return probePromise.then((capabilities) => {
-    const hdr = hdrAnswer();
-    return capabilities && capabilities.hdr !== hdr ? { ...capabilities, hdr } : capabilities;
-  });
+  probePromise ??= probe()
+    .catch(() => null)
+    .then((result) => {
+      cachedCapabilities = result;
+      capabilitiesResolved = true;
+      return result;
+    });
+  return probePromise.then((capabilities) => capabilities && withLateAnswers(capabilities));
 }
 
 export function resetEngineCapabilitiesForTests(): void {
   probePromise = null;
+  cachedCapabilities = null;
+  capabilitiesResolved = false;
   presenterVerdict = undefined;
   hardwareAdapter = false;
   extendedOutput = false;

@@ -166,7 +166,7 @@ export function buildClientCapabilitiesV3(
   const videoDecode: VideoDecodeCapabilityV3[] = [];
   if (codecsVideo.includes("h264")) {
     const high10 =
-      probe.h264High10 || probe.mseH264High10 || engine?.hdrVideoCodecs.includes("h264");
+      probe.h264High10 || probe.mseH264High10 || engine?.hdrVideoCodecs?.includes("h264");
     videoDecode.push({ codec: "h264", bit_depths: high10 ? [8, 10] : [8], hardware: false });
   }
   return {
@@ -310,7 +310,7 @@ export function buildDeliveriesV3(
     original_http: buildDeliveryCapability(
       probe,
       engine ? engineOriginalOverrides(probe, original, engine) : original,
-      probe.h264High10 || engine?.hdrVideoCodecs.includes("h264"),
+      probe.h264High10 || engine?.hdrVideoCodecs?.includes("h264"),
     ),
     progressive: buildDeliveryCapability(probe, {
       video_codecs: probe.progressiveCodecsVideo,

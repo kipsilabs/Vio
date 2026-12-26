@@ -139,7 +139,7 @@ export function resolveOriginalPlaybackRoute(input: {
   if (transfer === null) {
     return unsupported("The browser engine cannot present this dynamic range.");
   }
-  if ((high10 || transfer !== "sdr") && !engine.hdrVideoCodecs.includes(videoCodec)) {
+  if ((high10 || transfer !== "sdr") && !engine.hdrVideoCodecs?.includes(videoCodec)) {
     return unsupported("The browser decoder cannot handle this video profile.");
   }
   if (transfer !== "sdr" && !engine.hdr) {
