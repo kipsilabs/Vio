@@ -64,6 +64,7 @@ type ffprobeOutput struct {
 	Streams  []ffprobeStream  `json:"streams"`
 	Chapters []ffprobeChapter `json:"chapters"`
 	Packets  []tailPacket     `json:"packets"`
+	Frames   []openingFrame   `json:"frames"`
 }
 
 type ffprobeScalarString = mediaprobe.ScalarString
@@ -171,6 +172,20 @@ func probeFileStreamsOnly(ctx context.Context, ffprobePath string, filePath stri
 	return probeMediaFile(ctx, ffprobePath, filePath, defaultProbeLimits, false, false)
 }
 
+// markedProbeLimits are limits for a probe of a file already marked damaged:
+// a read of its end that settles nothing fails the probe, so the probe cannot
+// clear the mark of a file cut short without checking it.
+func markedProbeLimits(limits probeLimits) probeLimits {
+	limits.unsettledTailFails = true
+	return limits
+}
+
+// probeMarkedFileStreamsOnly is probeFileStreamsOnly for a file already
+// marked damaged (markedProbeLimits).
+func probeMarkedFileStreamsOnly(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
+	return probeMediaFile(ctx, ffprobePath, filePath, markedProbeLimits(defaultProbeLimits), false, false)
+}
+
 func probeFileWithin(ctx context.Context, ffprobePath string, filePath string, limits probeLimits) (*ProbeData, error) {
 	return probeMediaFile(ctx, ffprobePath, filePath, limits, true, false)
 }
@@ -180,14 +195,23 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 		ffprobePath = "ffprobe"
 	}
 	var preverified preverifiedTail
-	if !forceAudioDetails && canReadContainer(ffprobePath, filePath, limits) {
+	canUseIndex := !forceAudioDetails && canReadContainer(ffprobePath, filePath, limits)
+	if canUseIndex && !limits.unsettledTailFails {
 		probe, tail, err := tryContainerProbeWithTail(ctx, ffprobePath, filePath, limits, readFrameSideData)
 		if !errors.Is(err, errContainerProbe) {
 			return probe, err
 		}
 		preverified = tail
+	} else if canUseIndex && containerProbeFormat(filePath) == mediaprobe.MP4Format {
+		// Keep the opening file identity for a possible delayed video read.
+		// This is not a tail verdict. Marked files still need a packet check.
+		preverified.info, _ = probeFileInfo(ctx, filePath)
+		preverified.format = mediaprobe.MP4Format
 	}
-	if preverified.info != nil && !preverified.sameFile(ctx, filePath) {
+	if !limits.unsettledTailFails && preverified.info != nil && !preverified.sameFile(ctx, filePath) {
+		if preverified.format == mediaprobe.MP4Format {
+			return nil, errMP4Changed
+		}
 		preverified = preverifiedTail{}
 	}
 	raw, err := probeStreamMetadata(ctx, ffprobePath, filePath, limits, preverified)
@@ -210,8 +234,16 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 			return nil, err
 		}
 	}
+	// Joint packet reads check identity when consuming the packet. A
+	// canceled independent tail must still leave ordinary metadata usable.
+	indexedMP4 := preverified.info != nil && preverified.format == mediaprobe.MP4Format && preverified.seek == 0
+	if indexedMP4 && raw.Format.FormatName == mediaprobe.MP4Format && (preverified.whole || limits.unsettledTailFails) {
+		if err := recoverDelayedMP4Video(ctx, ffprobePath, filePath, raw, preverified, frameSideDataProbeTimeout); err != nil {
+			return nil, err
+		}
+	}
 	if readFrameSideData {
-		if err := applyPrimaryVideoFrameSideData(ctx, ffprobePath, filePath, raw.Streams); err != nil {
+		if err := applyPrimaryVideoFrameSideData(ctx, ffprobePath, filePath, raw.Streams, raw.Frames); err != nil {
 			return nil, err
 		}
 	}
@@ -219,6 +251,9 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 		return nil, err
 	}
 
+	if indexedMP4 && !preverified.sameFile(ctx, filePath) {
+		return nil, errMP4Changed
+	}
 	probe := convertProbeDataForKind(raw, forceAudioDetails)
 	applyMatroskaSubtitleTracks(ctx, filePath, probe)
 	if probe.Duration == 0 {
@@ -246,8 +281,6 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 }
 
 func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limits probeLimits, hint preverifiedTail) (*ffprobeOutput, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
-	defer cancel()
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
 	args := []string{
@@ -256,29 +289,45 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 		ffprobeShowFormatFlag,
 		ffprobeShowStreamsFlag,
 		ffprobeShowChaptersFlag,
-		probeSizeFlag, probeSizeLimit,
-		probeAnalyzeDurationFlag, probeAnalyzeDuration,
+	}
+	// Virtual and relayed sources need a deeper analysis window; local files
+	// keep FFprobe's defaults so a delayed track's missing facts are recovered
+	// from the track itself.
+	if !isLocalMatroskaTrackPath(filePath) || fspath.IsRelayed(filePath) {
+		args = append(args, probeSizeFlag, probeSizeLimit, probeAnalyzeDurationFlag, probeAnalyzeDuration)
 	}
 	args = append(args, limits.inputOptions...)
 	if !fspath.IsRelayed(filePath) {
 		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
 	}
 	args = append(args, filePath)
+	metadata := args
+	if hint.readPQ {
+		metadata = slices.Concat([]string{"-silo_pq_frame", "-show_entries",
+			"frame=media_type,stream_index,color_range:frame_side_data=side_data_type"}, args)
+	}
 	if hint.seek > 0 {
 		// A failed interval or an older FFprobe cannot reject the file.
 		// Retry the original metadata command unless storage failed.
-		combined, stderr, err := probeTail(probeCtx, ffprobePath, filePath, hint.seek, limits, args)
+		combined, stderr, err := probeTail(ctx, ffprobePath, filePath, tailInterval{hint.seek, hint.seek + 1}, limits, metadata)
 		if err != nil && !errors.Is(err, errTailUnsettled) {
 			return nil, err
 		}
+		if !hint.readPQ {
+			combined.Frames = nil
+		}
 		if err == nil && stderr == "" && combined.Format.FormatName == hint.format &&
-			len(combined.Streams) > 0 && combined.Format.ProbeScore > probeScoreRetry && hint.sameFile(probeCtx, filePath) {
+			len(combined.Streams) > 0 && combined.Format.ProbeScore > probeScoreRetry && hint.sameFile(ctx, filePath) {
 			return &combined, nil
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A stalled combined read must leave the plain metadata command
+	// its own budget. Both still respect the caller's deadline.
+	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
+	defer cancel()
 	output, err := runFFprobeBounded(probeCtx, ctx, ffprobePath, filePath, args, limits)
 	if err != nil {
 		return nil, err
@@ -288,7 +337,7 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	if err := json.Unmarshal(output, &raw); err != nil {
 		return nil, fmt.Errorf("ffprobe JSON parse failed for %s: %w", filePath, err)
 	}
-	raw.Packets = nil
+	raw.Packets, raw.Frames = nil, nil
 	return &raw, nil
 }
 
@@ -455,16 +504,21 @@ func IsProbeRejection(ctx context.Context, filePath string, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
+	var accessErr error
 	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
+	switch {
+	case errors.Is(err, errTruncatedMedia):
+		// checkMediaReachesEnd already ruled out a read error ffprobe reported.
+	case !errors.As(err, &exitErr):
 		return false
+	default:
+		// ffprobe refuses input with exit status 1; 126 and 127 come from the
+		// shell or the dynamic loader when ffprobe itself cannot start.
+		if code := exitErr.ExitCode(); code <= 0 || code == 126 || code == 127 {
+			return false
+		}
+		accessErr = probeStderrAccessFailure(exitErr.Stderr)
 	}
-	// ffprobe refuses input with exit status 1; 126 and 127 come from the
-	// shell or the dynamic loader when ffprobe itself cannot start.
-	if code := exitErr.ExitCode(); code <= 0 || code == 126 || code == 127 {
-		return false
-	}
-	accessErr := probeStderrAccessFailure(exitErr.Stderr)
 	if accessErr == nil {
 		accessErr = boundedProbeInputReadable(ctx, filePath)
 	}
@@ -936,6 +990,9 @@ const (
 	// container rounds to its last block, which can differ by a few seconds.
 	trackSpanToleranceSeconds  = 5
 	trackSpanRelativeTolerance = 0.01
+	// trackSpanShortfallSeconds is how far video and audio may fall short of
+	// the container before their span replaces it.
+	trackSpanShortfallSeconds = 1
 )
 
 // formatBitrateKbps is the container's overall bitrate without attachments.
@@ -1248,7 +1305,7 @@ const frameSideDataProbeTimeout = 30 * time.Second
 // it again. A failure is never stored as "not HDR10+", because a misbehaving
 // ffprobe would otherwise mark every file that way. A canceled or expired
 // caller context is returned, so a half-finished probe is not stored.
-func applyPrimaryVideoFrameSideData(ctx context.Context, ffprobePath, filePath string, streams []ffprobeStream) error {
+func applyPrimaryVideoFrameSideData(ctx context.Context, ffprobePath, filePath string, streams []ffprobeStream, opening []openingFrame) error {
 	for i := range streams {
 		if !mediaprobe.IsPrimaryVideoStream(streams[i]) {
 			continue
@@ -1256,11 +1313,22 @@ func applyPrimaryVideoFrameSideData(ctx context.Context, ffprobePath, filePath s
 		if !mediaprobe.NeedsFrameSideData(streams[i]) {
 			return nil
 		}
-		frame, err := probeFirstVideoFrame(ctx, ffprobePath, filePath, strconv.Itoa(streams[i].Index))
+		// Only reuse a decoded frame from the primary stream. Otherwise
+		// keep the separate first-packet probe and its longer retries.
+		var frame firstVideoFrame
+		var err error
+		if len(opening) == 1 && opening[0].MediaType == codecTypeVideo && opening[0].Index != nil &&
+			*opening[0].Index == streams[i].Index && (streams[i].CodecName == "hevc" || streams[i].CodecName == "h264") {
+			frame = firstVideoFrame{ColorRange: opening[0].ColorRange, SideData: opening[0].SideDataList}
+		} else {
+			frame, err = probeFirstVideoFrame(ctx, ffprobePath, filePath, strconv.Itoa(streams[i].Index))
+		}
+		// A separate tail read may have been canceled after FFprobe
+		// returned the opening frame.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
 			slog.WarnContext(ctx, "scanner: could not read the first video frame to check for HDR10+; the HDR10+ backfill will read it again",
 				"component", "scanner",
 				"path", filePath,
@@ -1386,6 +1454,12 @@ func probeFirstVideoFramePackets(ctx context.Context, ffprobePath, filePath, str
 		frame.SideData = append(frame.SideData, decoded.SideDataList...)
 	}
 	return frame, nil
+}
+
+type openingFrame struct {
+	probeFrame
+	Index     *int   `json:"stream_index"`
+	MediaType string `json:"media_type"`
 }
 
 type probeFrame struct {
