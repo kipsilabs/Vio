@@ -538,7 +538,7 @@ export function selectedStartVersion(
   if (!selected) return null;
   const first = presentationParts(selected, variants)[0];
   if (!first || first.versions.some((v) => v.file_id === selected.file_id)) return selected;
-  return selectDefaultVersion(first.versions, qualityPreference) ?? selected;
+  return selectDefaultVersion(first.versions, undefined, qualityPreference) ?? selected;
 }
 
 /** Download the selected presentation: the resolved file and Auto for its other parts. */
@@ -553,7 +553,7 @@ export function selectedDownloadVersions(
   return parts.flatMap((part) => {
     const file = part.versions.some((v) => v.file_id === selected.file_id)
       ? selected
-      : selectDefaultVersion(part.versions, qualityPreference);
+      : selectDefaultVersion(part.versions, undefined, qualityPreference);
     return file ? [file] : [];
   });
 }

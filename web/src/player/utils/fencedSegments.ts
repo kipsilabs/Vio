@@ -129,7 +129,7 @@ export function createSegmentFenceLedger(): SegmentFenceLedger {
 /** A loader error names the fence either directly or on its network details. */
 function isRefusedFragmentResponse(
   error: { code?: number } | null | undefined,
-  networkDetails,
+  networkDetails: unknown,
 ): boolean {
   if (error?.code === STALE_GENERATION_STATUS) return true;
   const status = (networkDetails as { status?: unknown } | null | undefined)?.status;

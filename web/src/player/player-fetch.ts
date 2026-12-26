@@ -126,11 +126,7 @@ export function playerRequestHeaders(
     headers["X-Profile-Token"] = profileToken;
   }
 
-  if (config.getDeviceHeaders) {
-    Object.assign(headers, config.getDeviceHeaders());
-  } else if (config.getDeviceId) {
-    headers["X-Silo-Device-Id"] = config.getDeviceId();
-  }
+  Object.assign(headers, config.getDeviceHeaders());
   return headers;
 }
 

@@ -2566,13 +2566,12 @@ export function VideoPlayer({
   // -- Watch progress reporting --
   const [progressSessionEnded, setProgressSessionEnded] = useState(false);
   const markSessionEnded = useCallback(() => setProgressSessionEnded(true), []);
-  const flushWatchProgress = useWatchProgress(
+  const { flushProgress: flushWatchProgress } = useWatchProgress(
     sessionId,
     videoRef,
     timelineOffsetRef,
-    handleSessionGone,
-    planRevision,
     markSessionEnded,
+    () => handleSessionGone(),
   );
 
   const buildExitState = useCallback((): PlaybackExitState => {

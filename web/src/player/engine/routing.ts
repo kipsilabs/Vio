@@ -73,6 +73,60 @@ export function engineTransferForPlan(plan: PlanV3): EngineTransfer | null {
   }
 }
 
+function isAbsoluteUrl(url: string): boolean {
+  return url.startsWith("http://") || url.startsWith("https://");
+}
+
+/**
+ * The URL the engine stripes range reads on, or undefined for the stock
+ * source. The server names it in `parallel_range_url`; a plan without one is
+ * never striped.
+ */
+function parallelRangeUrlFor(
+  plan: PlanV3,
+  streamUrl: string,
+  navigationProtocol: string,
+): string | undefined {
+  const named = plan.stream.parallel_range_url;
+  if (!named) return undefined;
+  if (!isAbsoluteUrl(named)) {
+    return !isAbsoluteUrl(streamUrl) && navigationProtocol === "http/1.1" ? streamUrl : undefined;
+  }
+  if (named === plan.stream.url) return streamUrl;
+  try {
+    new URL(named);
+  } catch {
+    return undefined;
+  }
+  return named;
+}
+
+/** The protocol the page's origin answers on. */
+export function pageOriginProtocol(
+  navigationProtocol: string,
+  resources: readonly {
+    name: string;
+    nextHopProtocol: string;
+    startTime: number;
+    redirectStart: number;
+  }[],
+  origin: string,
+): string {
+  if (navigationProtocol !== "") return navigationProtocol;
+  let newest: { nextHopProtocol: string; startTime: number } | undefined;
+  for (const resource of resources) {
+    if (resource.nextHopProtocol === "" || resource.redirectStart > 0) continue;
+    if (newest && resource.startTime <= newest.startTime) continue;
+    try {
+      if (new URL(resource.name).origin !== origin) continue;
+    } catch {
+      continue;
+    }
+    newest = resource;
+  }
+  return newest?.nextHopProtocol ?? "";
+}
+
 function unsupported(message: string): OriginalPlaybackRoute {
   return { kind: "unsupported", failure: { classification: ENGINE_UNSUPPORTED_SOURCE, message } };
 }
@@ -93,8 +147,11 @@ export function resolveOriginalPlaybackRoute(input: {
   native: NativeOriginalSupport;
   engine: EngineCapabilities | null;
   audioTracks: readonly PlayerAudioTrack[];
+  /** The protocol the page's origin answers on (see `pageOriginProtocol`); empty when unknown. */
+  navigationProtocol?: string;
 }): OriginalPlaybackRoute {
   const { plan, streamUrl, native, engine, audioTracks } = input;
+  const parallelRangeUrl = parallelRangeUrlFor(plan, streamUrl, input.navigationProtocol ?? "");
   const container = lower(plan.source.container || plan.stream.container);
   const videoCodec = lower(plan.effective_recipe.video_codec || plan.source.video_codec);
   const audioCodec = lower(plan.effective_recipe.audio_codec || plan.source.audio_codec);
@@ -150,6 +207,7 @@ export function resolveOriginalPlaybackRoute(input: {
     kind: "engine",
     source: {
       url: streamUrl,
+      ...(parallelRangeUrl ? { parallelRangeUrl } : {}),
       headers: plan.stream.headers ?? {},
       container,
       durationSeconds: plan.source.duration_seconds ?? null,

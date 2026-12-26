@@ -140,7 +140,9 @@ export default function SeasonPicker({
                 state={{ preserveScroll: true, seasonSeriesId: seriesId }}
                 viewTransition={false}
                 prefetchOn="intent"
-                onPrefetch={() => prefetch(season)}
+                onPrefetch={async () => {
+                  await prefetch(season);
+                }}
                 aria-current={current === season ? "true" : undefined}
                 draggable={false}
                 title={label}

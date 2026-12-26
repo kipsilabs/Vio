@@ -176,7 +176,7 @@ describe("sendSubtitleChoiceRequest", () => {
     getAccessToken: () => "token-1",
     getProfileId: () => "profile-1",
     getProfileToken: () => "profile-token-1",
-    getDeviceId: () => "web-player-device",
+    getDeviceHeaders: () => ({ "X-Silo-Device-Id": "web-player-device" }),
   };
 
   afterEach(() => {

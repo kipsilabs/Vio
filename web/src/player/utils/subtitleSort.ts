@@ -207,8 +207,6 @@ export interface SubtitleAutoSelectOptions {
   preferredTrackSignature?: PlayerSubtitleTrackSignature | null;
   /** The track already chosen; it wins when several match the signature. */
   currentTrackIndex?: number | null;
-  /** The track already chosen; it wins when several match the signature. */
-  currentTrackIndex?: number | null;
   /** Language of the audio track that plays; null or und when unknown. */
   audioLanguage: string | null;
   /** The profile's audio language, fallback when playing audio is unknown. */
@@ -247,6 +245,7 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
     preferredTrackSignature,
     currentTrackIndex,
     showForcedSubtitles,
+    profileLanguage,
   } = options;
   const signature = preferredTrackSignature ?? null;
 
@@ -254,6 +253,7 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
   if (playable.length === 0) return null;
   const preferredSubtitleLang = normalizeConcreteLanguage(preferredLanguage);
   const audioLang = normalizeConcreteLanguage(options.audioLanguage);
+  const profileFallback = audioLang === null ? profileSubtitleFallback(profileLanguage) : null;
   const forcedForAudio = () =>
     showForcedSubtitles ? findForcedSubtitleIndex(playable, audioLang) : null;
 
@@ -273,16 +273,21 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
       const exactMatch = findExactSubtitleSignatureMatch(playable, signature, currentTrackIndex);
       if (exactMatch !== null) return exactMatch;
       if (preferredLanguage === "") return null;
-      if (!preferredSubtitleLang || sameLanguageCode(audioLang, preferredSubtitleLang)) {
-        return forcedForAudio();
+      if (audioLang !== null) {
+        if (!preferredSubtitleLang || sameLanguageCode(audioLang, preferredSubtitleLang)) {
+          return forcedForAudio();
+        }
+        const match = findPreferredSubtitleIndexWithSignature(
+          playable,
+          preferredSubtitleLang,
+          signature,
+        );
+        return match >= 0 ? match : null;
       }
-      const match = findPreferredSubtitleIndexWithSignature(
-        playable,
-        preferredSubtitleLang,
-        signature,
-      );
-      if (match >= 0) return match;
-      return forcedForAudio();
+      const lang = preferredSubtitleLang ?? profileFallback;
+      if (!lang) return forcedForAudio();
+      const match = findPreferredSubtitleIndexWithSignature(playable, lang, signature);
+      return match >= 0 ? match : null;
     }
 
     default:
@@ -338,4 +343,10 @@ export function matchSubtitleTrackAcrossVersions<T extends SubtitleTrackCandidat
   }
 
   return bestMatch;
+}
+
+/** The fork's profile-language fallback, for unknown audio only. */
+function profileSubtitleFallback(profileLanguage: string | null | undefined): string | null {
+  if (normalize(profileLanguage) === "") return "en";
+  return normalizeConcreteLanguage(profileLanguage);
 }

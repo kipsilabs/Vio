@@ -1,5 +1,7 @@
 import { usePartyUpgrades } from "@/components/watchtogether/usePartyUpgrades";
 import { captureRoomCreationDraft } from "@/api/v2/watchTogetherCreate";
+import { getSeasonDisplayTitle, seasonDisplayName } from "@/lib/seasonLabels";
+import { episodeAirDateLabel, episodeSubtitle } from "@/lib/episodeCardLabels";
 import { updateRoomPolicy } from "@/api/v2/watchTogetherPolicy";
 import { stageRoomItem } from "@/api/v2/watchTogetherStage";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -18,7 +20,9 @@ import { useOptionalAuth } from "@/hooks/useAuth";
 import { useSettingValue } from "@/hooks/queries/settingValues";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { useSeasonEpisodes, useSeasons } from "@/hooks/queries/episodes";
-import { codeNumber, useT, type MessageKey } from "@/i18n";
+import { useT, type MessageKey } from "@/i18n";
+import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
+import { formatEpisodeNumberRange } from "@/lib/episodeRange";
 import { createWatchTogetherRoom, type WatchTogetherSelectionMode } from "@/lib/watchTogether";
 import { copyWatchTogetherInvite } from "@/lib/watchTogetherActions";
 import { decodeThumbhash } from "@/lib/thumbhash";
@@ -81,11 +85,14 @@ const modeOptions: {
 function EpisodeChooser({
   seriesId,
   initialSeasonNumber,
+  episodeLabels,
   onPick,
   onCancel,
 }: {
   seriesId: string;
   initialSeasonNumber?: number;
+  /** The series' episode labels: "air_date" names each game by its date. */
+  episodeLabels?: string;
   onPick: (episode: EpisodeListItem, seasonNumber: number) => void;
   onCancel: () => void;
 }) {
@@ -120,27 +127,34 @@ function EpisodeChooser({
         ))}
       </div>
       <ul className="overlay-scroll flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-        {playable.map((episode) => (
-          <li key={episode.content_id}>
-            <button
-              type="button"
-              onClick={() => onPick(episode, season ?? episode.season_number)}
-              className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-start hover:bg-white/[0.04]"
-            >
-              <span className="text-muted-foreground w-7 shrink-0 text-xs font-semibold tabular-nums">
-                {t("web.watchTogether.common.episodeNumber", {
-                  number: codeNumber(episode.episode_number),
-                })}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm">{episode.title}</span>
-              {episode.user_data?.played ? (
-                <span className="text-muted-foreground text-[11px]">
-                  {t("web.watchTogether.startSheet.watched")}
+        {playable.map((episode) => {
+          const airDateLabel = episodeAirDateLabel(episodeLabels, episode.air_date);
+          return (
+            <li key={episode.content_id}>
+              <button
+                type="button"
+                onClick={() => onPick(episode, season ?? episode.season_number)}
+                className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-start hover:bg-white/[0.04]"
+              >
+                <span
+                  className={`text-muted-foreground shrink-0 text-xs font-semibold whitespace-nowrap tabular-nums ${airDateLabel ? "" : "min-w-7"}`}
+                >
+                  {airDateLabel ??
+                    t("web.watchTogether.common.episodeNumber", {
+                      number: formatEpisodeNumberRange(episode),
+                    })}
                 </span>
-              ) : null}
-            </button>
-          </li>
-        ))}
+                <span className="min-w-0 flex-1 truncate text-sm">{episode.title}</span>
+                <EpisodeRangeBadge episode={episode} />
+                {episode.user_data?.played ? (
+                  <span className="text-muted-foreground text-[0.6875rem]">
+                    {t("web.watchTogether.startSheet.watched")}
+                  </span>
+                ) : null}
+              </button>
+            </li>
+          );
+        })}
         {!episodes.isLoading && playable.length === 0 ? (
           <li className="text-muted-foreground px-2 py-4 text-center text-sm">
             {t("web.watchTogether.startSheet.noEpisodes")}
@@ -199,7 +213,10 @@ export function StartPartySheet({
       setChoosing(false);
       // A create still in flight keeps Create locked until it settles; only a
       // fresh opening starts idle.
-      if (opening) setBusy(false);
+      if (opening) {
+        setGuestChoice(null);
+        setBusy(false);
+      }
     }
   }
   const target = picked ?? defaultTarget;
@@ -335,7 +352,7 @@ export function StartPartySheet({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-w-md flex-col gap-4">
         <DialogHeader>
-          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
             {t("web.watchTogether.startSheet.eyebrow")}
           </p>
           <DialogTitle>{t("web.watchTogether.startSheet.title")}</DialogTitle>
@@ -383,11 +400,18 @@ export function StartPartySheet({
             <EpisodeChooser
               seriesId={seriesId}
               initialSeasonNumber={initialSeasonNumber}
+              episodeLabels={item.episode_labels}
               onPick={(episode, seasonNumber) => {
                 setPicked({
                   content_id: episode.content_id,
                   title: episode.title,
-                  subtitle: `S${seasonNumber} E${episode.episode_number}`,
+                  subtitle: episodeSubtitle(
+                    item.episode_labels,
+                    episode.air_date,
+                    seasonNumber,
+                    episode.episode_number,
+                    episode.episode_number_end,
+                  ),
                   poster_url: item.poster_url,
                   poster_thumbhash: item.poster_thumbhash,
                 });
@@ -398,7 +422,7 @@ export function StartPartySheet({
           ) : (
             <div className="surface-panel-subtle flex items-center gap-3 rounded-xl px-3 py-2.5">
               <div className="min-w-0 flex-1">
-                <div className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+                <div className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
                   {t("web.watchTogether.startSheet.episode")}
                 </div>
                 <div className="truncate text-sm font-medium">
@@ -426,7 +450,7 @@ export function StartPartySheet({
           aria-label={t("web.watchTogether.startSheet.howToPick")}
           className="flex flex-col gap-2"
         >
-          <div className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+          <div className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
             {t("web.watchTogether.startSheet.howToPick")}
           </div>
           {modeOptions.map((option) => {

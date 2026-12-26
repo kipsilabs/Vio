@@ -101,6 +101,7 @@ function AdminUserDetailPage() {
   const transferOwnership = useTransferOwnership();
   const [confirmImpersonateOpen, setConfirmImpersonateOpen] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<"set" | "reset" | null>(null);
+  const [signInLinkOpen, setSignInLinkOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [disableOpen, setDisableOpen] = useState(false);
   const [deleteEditor, setDeleteEditor] = useState<AdminUserEditor | null>(null);
@@ -348,6 +349,13 @@ function AdminUserDetailPage() {
             returnPath={`/admin/users/${account.id}`}
             onClose={() => setConfirmImpersonateOpen(false)}
             onError={setActionError}
+          />
+        )}
+        {signInLinkOpen && (
+          <AdminUserSignInLinkDialog
+            user={account}
+            emailAvailable={capabilities.data?.sign_in_link_email === true}
+            onClose={() => setSignInLinkOpen(false)}
           />
         )}
         {passwordDialog === "reset" && (

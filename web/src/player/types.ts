@@ -521,6 +521,11 @@ export interface PlayerLiveMode {
 /** Props for the top-level WatchPage component. */
 export interface WatchPageProps {
   contentId: string;
+  /**
+   * What "Report an issue" in the player reports: set for a movie or episode.
+   * The page hosting the player takes the report (WatchIssueReport).
+   */
+  reportKind?: "movie" | "episode";
   title: string;
   year?: number;
   /** Shown dimmed behind the loading spinner. */

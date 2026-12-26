@@ -18,6 +18,23 @@ export default function SignedInSessions() {
       </div>
     );
   if (!capabilities.data?.available)
-    return <p role="status">{t("web.settings.signedInSessions.unavailable")}</p>;
-  return <LoginSessionsPanel />;
+    return (
+      <>
+        <OpenInSiloSection />
+        <p role="status">{t("web.settings.signedInSessions.unavailable")}</p>
+        <div className="mt-10">
+          <OwnAppKeysPanel />
+        </div>
+      </>
+    );
+  // Absent from a server that doesn't send it yet: other sessions stay manageable.
+  return (
+    <>
+      <OpenInSiloSection />
+      <LoginSessionsPanel manageOthers={capabilities.data.revoke_other_sessions !== false} />
+      <div className="mt-10">
+        <OwnAppKeysPanel />
+      </div>
+    </>
+  );
 }

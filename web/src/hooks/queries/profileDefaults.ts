@@ -67,8 +67,9 @@ export function useProfileDefaultWriter(effective: EffectiveSettingsMap | undefi
 
   /** Clear the profile row, and any device row shadowing it, so the key inherits again. */
   const reset = useCallback(
-    async (key: SettingKey) => {
+    async (key: SettingKey, assertActive?: () => void) => {
       const clearScope = async (identity: SettingIdentity) => {
+        assertActive?.();
         try {
           await clearValue.mutateAsync({ key, identity });
         } catch (error) {

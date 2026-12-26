@@ -4,6 +4,8 @@ import type { NavigateOptions, To } from "react-router";
 
 import { markNavigationDirection } from "@/lib/navigationHistory";
 
+const DESKTOP_SIDEBAR_QUERY = "(min-width: 64rem)";
+
 // Snapshotting a long library page increases memory use in mobile WebKit.
 // Check at navigation time so rotating or folding a device takes effect immediately.
 export function canUsePageTransitions(): boolean {

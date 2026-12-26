@@ -148,9 +148,10 @@ export async function listProfiles(): Promise<ProfileList> {
     max_advisory_age_supported: list.max_advisory_age_supported === true,
     // Absent on a server that predates the require-advisory-age option.
     require_advisory_age_supported: list.require_advisory_age_supported === true,
-    // This server has no per-profile requests switch: requests follow the
-    // account's access groups.
-    requests_allowed_supported: false,
+    farm_avatars_supported: list.farm_avatars_supported === true,
+    // Absent on a server that predates the per-profile requests switch.
+    requests_allowed_supported: list.requests_allowed_supported === true,
+    excluded_tags_supported: list.excluded_tags_supported === true,
     // Absent on a server that predates reporting the profile limit.
     max_profiles: list.max_profiles ?? null,
   };

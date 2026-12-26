@@ -80,6 +80,7 @@ export interface WatchPlaybackStartInput {
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
   versionPicked?: boolean;
   returnHref?: string;
+  returnTarget?: PlayerReturnTarget;
   explicitFileSelection?: boolean;
   /** When true, the server should force a re-link/re-query of the virtual file
    *  on this start attempt. Only set when the viewer explicitly picks an
@@ -155,6 +156,7 @@ export function createWatchRouteRequest({
   prePlaySubtitleSelection,
   versionPicked = false,
   returnHref,
+  returnTarget,
   explicitFileSelection,
   forceRelink,
 }: WatchPlaybackStartInput): WatchRouteRequest {
@@ -174,6 +176,7 @@ export function createWatchRouteRequest({
     prePlaySubtitleSelection,
     versionPicked,
     returnHref,
+    returnTarget,
     explicitFileSelection,
     forceRelink,
     requestKey: buildWatchRouteRequestKey(

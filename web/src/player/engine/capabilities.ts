@@ -257,7 +257,7 @@ async function probe(): Promise<EngineCapabilities | null> {
 function withLateAnswers(probed: EngineCapabilities): EngineCapabilities {
   const hdr = hdrAnswer();
   const hdrVideoCodecs = probed.videoCodecs.filter((codec) => tenBitCodecs.has(codec));
-  if (probed.hdr === hdr && probed.hdrVideoCodecs.length === hdrVideoCodecs.length) return probed;
+  if (probed.hdr === hdr && (probed.hdrVideoCodecs ?? []).length === hdrVideoCodecs.length) return probed;
   return { ...probed, hdr, hdrVideoCodecs };
 }
 

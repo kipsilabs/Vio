@@ -416,7 +416,9 @@ function unknownChannelParameter() {
 export interface PlayerInstance {
   props: WatchPageProps;
   mounted: boolean;
-  transport: { [K in keyof PlayerPlaybackTransport]: Mock<PlayerPlaybackTransport[K]> };
+  transport: {
+    [K in Exclude<keyof PlayerPlaybackTransport, "audio">]: Mock<PlayerPlaybackTransport[K]>;
+  };
 }
 export const players = {
   all: [] as unknown[],

@@ -20,7 +20,7 @@ it("shows a refused upload once, beside the upload form", async () => {
     apiBaseUrl: "/api/v1",
     getAccessToken: () => "synthetic",
     getProfileId: () => "profile-1",
-    getDeviceId: () => "synthetic-device",
+    getDeviceHeaders: () => ({ "X-Silo-Device-Id": "synthetic-device" }),
   };
   mocks.v2.mockImplementation(async (_config: PlayerConfig, operation: string) => {
     if (operation === "POST /api/v2/subtitles/detect-language")

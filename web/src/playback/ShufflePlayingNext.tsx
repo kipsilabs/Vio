@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { V2ProblemError } from "@/api/v2/request";
 import { advanceShuffle, deleteShuffle, skipShuffleItem, type Shuffle } from "@/api/v2/shuffles";
 import type { ContinueWatchingItem } from "@/hooks/queries/progress";
-import { seasonDisplayName } from "@/lib/seasonLabels";
 import { shuffleKeys } from "@/hooks/queries/keys";
 import { useT, type Translate } from "@/i18n";
 import { useShuffle } from "@/hooks/queries/shuffles";

@@ -12,7 +12,7 @@ const props = {
     apiBaseUrl: "/api/v1",
     getAccessToken: () => null,
     getProfileId: () => null,
-    getDeviceId: () => "test-device",
+    getDeviceHeaders: () => ({ "X-Silo-Device-Id": "test-device" }),
   },
   tracks: [
     {

@@ -244,7 +244,11 @@ function BadgeRow({ description, hint, ...adjust }: BadgeRowProps) {
         <Label htmlFor={switchId} className="text-sm font-medium">
           {adjust.label}
         </Label>
-        <p className="text-muted-foreground text-[13px] leading-relaxed">{def.description}</p>
+        {description ? (
+          <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+            {description}
+          </p>
+        ) : null}
         {hint ? <p className="text-muted-foreground text-[13px] italic">{hint}</p> : null}
       </div>
       {adjust.config.enabled ? <BadgeAdjust {...adjust} /> : null}
@@ -255,6 +259,38 @@ function BadgeRow({ description, hint, ...adjust }: BadgeRowProps) {
       />
     </div>
   );
+}
+
+function patchCustomOverlayOverride(
+  def: CustomOverlayDefinition,
+  override: CustomOverlayItemOverride | undefined,
+  patch: Partial<OverlayItemConfig>,
+): CustomOverlayItemOverride {
+  const next: CustomOverlayItemOverride = { ...override };
+  if ("enabled" in patch) next.enabled = patch.enabled;
+  if ("position" in patch) next.position = patch.position;
+  if ("accentColor" in patch) {
+    if (patch.accentColor === undefined) delete next.accentColor;
+    else next.accentColor = patch.accentColor;
+  }
+  if ("image" in patch) {
+    if (patch.image === undefined) {
+      // When the server defines a default image, null hides it for this profile.
+      if (def.image) next.image = null;
+      else delete next.image;
+    } else {
+      next.image = patch.image;
+    }
+  }
+  if ("valueImages" in patch) {
+    if (patch.valueImages === undefined) {
+      if (def.value_images && Object.keys(def.value_images).length > 0) next.valueImages = {};
+      else delete next.valueImages;
+    } else {
+      next.valueImages = patch.valueImages;
+    }
+  }
+  return next;
 }
 
 const UNSTARTED_COUNTS_KEY = SETTING_KEYS.UI_CARD_UNSTARTED_EPISODE_COUNTS;

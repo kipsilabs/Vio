@@ -31,6 +31,8 @@ import {
 } from "../utils/resolveEffectiveVersion";
 import { resolveVersionSubstitution } from "../utils/versionSubstitution";
 import { VideoPlayer } from "./VideoPlayer";
+import { PlayerLoadingCover } from "./PlayerLoadingCover";
+import { useT } from "@/i18n";
 import { fetchWatchDetail } from "@/hooks/queries/items";
 import {
   applyVersionAvailability,
@@ -325,6 +327,7 @@ function WatchPagePlayer({
   backdrop,
   playbackRequestKey,
   fileId,
+  detailFileId,
   libraryId,
   versions,
   versionLiveness = EMPTY_VERSION_LIVENESS,
@@ -334,10 +337,6 @@ function WatchPagePlayer({
   subtitles,
   initialPosition,
   forceInitialPosition,
-  lineSeconds,
-  returnTarget,
-  onDropReturnTarget,
-  onStartPlayback,
   qualityPreference,
   maxBitrateKbps,
   explicitAudioTrackIndex,
@@ -370,9 +369,12 @@ function WatchPagePlayer({
   onReturnFromPostRoll,
   watchTogetherRoomId,
   watchTogetherRoomToken,
+  live,
 }: WatchPageProps) {
+  const t = useT();
   const config = usePlayerConfig();
   const queryClient = useQueryClient();
+  const playbackController = useWatchPlaybackController();
   const chapterRefreshAttemptsRef = useRef<Set<number>>(new Set());
   const handledSelectionRevisionRef = useRef<number | null>(null);
   const playbackPositionRef = useRef(initialPosition ?? 0);
@@ -456,6 +458,17 @@ function WatchPagePlayer({
       ? `${watchTogetherRoomId}:${watchTogetherRoomToken}:${fallbackRoom.selection_revision}:${fileId}:${session.playbackAttemptId}:${fallbackReason}`
       : null;
   const fallingBack = fallbackKey !== null && pendingFallbackKey === fallbackKey;
+  const startFailed = !session.plan && !session.loading && !fallingBack && session.error !== null;
+  const onStartFailed = live?.onStartFailed;
+  const failureTransient = session.errorTransient === true;
+  const failureRetryAfter = session.errorRetryAfterSeconds;
+  useEffect(() => {
+    if (!startFailed) return;
+    onStartFailed?.({
+      transient: failureTransient,
+      ...(failureRetryAfter === undefined ? {} : { retryAfterSeconds: failureRetryAfter }),
+    });
+  }, [failureRetryAfter, failureTransient, onStartFailed, startFailed]);
 
   useEffect(() => {
     if (
@@ -611,8 +624,8 @@ function WatchPagePlayer({
     // Re-read the watch detail so the version list and the indexer releases
     // both come from the server's answer rather than a client-side merge.
     const detail = await queryClient.fetchQuery({
-      queryKey: itemKeys.watchDetail(contentId, libraryId),
-      queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
+      queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
+      queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
       staleTime: 0,
     });
     // The refreshed list is the server's, but it carries no liveness verdict —
@@ -1006,7 +1019,7 @@ function WatchPagePlayer({
         // key would keep reading the mount version's inventory (or a cached
         // payload for it) and never see the newly selected version's probe.
         const detail = await queryClient.fetchQuery({
-          queryKey: itemKeys.watchDetail(contentId, libraryId),
+          queryKey: itemKeys.watchDetail(contentId, mediaFileId, libraryId),
           queryFn: () =>
             fetchWatchDetail(contentId, mediaFileId, libraryId, { signal: controller.signal }),
           staleTime: isFirstAttempt ? 0 : WATCH_DETAIL_STALE_TIME_MS,
@@ -1186,6 +1199,53 @@ function WatchPagePlayer({
   );
 
   useEffect(() => {
+    if (watchTogetherConnection.replacementReason) return;
+    const room = watchTogetherConnection.room;
+    if (!watchTogetherRoomId || !watchTogetherRoomToken || !room) {
+      handledSelectionRevisionRef.current = null;
+      return;
+    }
+
+    const sameSelection =
+      room.selected_content_id === contentId &&
+      room.selected_file_id === fileId &&
+      room.selected_library_id === libraryId;
+    if (sameSelection) {
+      handledSelectionRevisionRef.current = room.selection_revision;
+      return;
+    }
+    if (room.phase !== "playing" || !room.selected_content_id) {
+      return;
+    }
+    if (handledSelectionRevisionRef.current === room.selection_revision) {
+      return;
+    }
+
+    handledSelectionRevisionRef.current = room.selection_revision;
+    // The room changed its selection; this viewer did not press Play.
+    playbackController.startPlayback(
+      {
+        contentId: room.selected_content_id,
+        fileId: room.selected_file_id,
+        libraryId: room.selected_library_id,
+        roomId: watchTogetherRoomId,
+        roomToken: watchTogetherRoomToken,
+        restart: true,
+      },
+      "automatic",
+    );
+  }, [
+    contentId,
+    fileId,
+    libraryId,
+    playbackController,
+    watchTogetherConnection.room,
+    watchTogetherConnection.replacementReason,
+    watchTogetherRoomId,
+    watchTogetherRoomToken,
+  ]);
+
+  useEffect(() => {
     chapterRefreshAttemptsRef.current.clear();
   }, [contentId, playbackRequestKey]);
 
@@ -1210,13 +1270,13 @@ function WatchPagePlayer({
     // payload that still lacks chapters would otherwise be returned without a
     // network request, spending this file's single repair attempt for nothing.
     void queryClient.fetchQuery({
-      queryKey: itemKeys.watchDetail(contentId, libraryId),
-      queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
+      queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
+      queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
       staleTime: 0,
     });
   }, [
     contentId,
-    fileId,
+    detailFileId,
     libraryId,
     queryClient,
     session.loading,
@@ -1261,8 +1321,8 @@ function WatchPagePlayer({
     // re-applied below before this list replaces them.
     void queryClient
       .fetchQuery({
-        queryKey: itemKeys.watchDetail(contentId, libraryId),
-        queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
+        queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
+        queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
         staleTime: 0,
       })
       .then((detail) => {
@@ -1691,14 +1751,14 @@ function WatchPagePlayer({
         showForcedSubtitles={session.initialSubtitleError ? false : showForcedSubtitles}
         profileLanguage={profileLanguage}
         intro={activeMarkers.intro}
-        introSkipMode={introSkipMode}
+        introSkipMode={live ? "never" : introSkipMode}
         credits={activeMarkers.credits}
         recap={activeMarkers.recap}
-        autoSkipRecap={autoSkipRecap}
+        autoSkipRecap={live ? false : autoSkipRecap}
         preview={activeMarkers.preview}
-        markerSegments={selectedVersion?.marker_segments}
+        markerSegments={live ? undefined : selectedVersion?.marker_segments}
         autoPlayNextPreview={autoPlayNextPreview}
-        canEditMarkers={canEditMarkers}
+        canEditMarkers={live ? false : canEditMarkers}
         onMarkersEdited={(fileId, markers) =>
           setPlaybackVersions((current) =>
             patchVersionMarkers(

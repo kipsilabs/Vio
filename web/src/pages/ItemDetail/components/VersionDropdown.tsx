@@ -7,6 +7,7 @@ import {
   ProviderResultText,
 } from "@/components/streaming/ProviderResultDisplay";
 import { memo, useMemo, useState } from "react";
+import { useT } from "@/i18n";
 import { Check, ChevronDown, Disc3, Layers3, RefreshCw } from "lucide-react";
 
 import type { FileVersion, PlaybackVariant } from "@/api/types";
@@ -50,7 +51,9 @@ interface VersionDropdownProps {
    * without treating any remaining row as the current selection.
    */
   selectionMissing?: boolean;
-  onSelectVersion: (version: FileVersion) => void;
+  onSelectVersion: (version: FileVersion | null) => void;
+  onSelectEdition?: (key: string) => void;
+  versionPicked?: boolean;
   /**
    * The item content id. When present, opening the picker reads the watch
    * detail so rows carry the custom-format score and the real server ranking,
@@ -87,11 +90,14 @@ function VersionDropdown({
   selectedVersion,
   selectionMissing = false,
   onSelectVersion,
+  onSelectEdition,
+  versionPicked = false,
   contentId,
   onOpenChange,
   onRefreshVersions,
   onCancelRefresh,
 }: VersionDropdownProps) {
+  const t = useT();
   const enrichProviderResults = useProviderResultEnrichment();
   const [editionOpen, setEditionOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
@@ -147,9 +153,11 @@ function VersionDropdown({
   // The same cache key the ActionBar reads for the selected row: one watch
   // detail per selection, so the picker's badges and the popovers below it can
   // never disagree about the row's tracks.
-  const { data: watch } = useWatchDetail(contentId, selectedVersion?.file_id, undefined, {
-    enabled: versionOpen && !!contentId,
-  });
+  const { data: watch } = useWatchDetail(
+    versionOpen ? contentId : undefined,
+    selectedVersion?.file_id,
+    undefined,
+  );
   // Indexer releases are read from the same watch detail the picker already
   // loads for the score/ranking. They are gated on the server's capability so a
   // server that cannot request releases shows no indexer UI at all.
@@ -276,7 +284,11 @@ function VersionDropdown({
                   aria-disabled={playability ? true : undefined}
                   onClick={() => {
                     if (playability) return;
-                    onSelectVersion(option.defaultVersion);
+                    if (onSelectEdition) {
+                      onSelectEdition(option.id);
+                    } else {
+                      onSelectVersion(option.defaultVersion);
+                    }
                     setEditionOpen(false);
                     setVersionOpen(false);
                   }}
@@ -319,6 +331,21 @@ function VersionDropdown({
           }
         >
           <div className="space-y-0.5">
+            {(versionPicked || onSelectEdition) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectVersion(null);
+                  setVersionOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm ${
+                  !versionPicked ? "bg-accent text-accent-foreground" : "hover:bg-accent/50"
+                }`}
+              >
+                {t("web.player.quality.auto")}
+                {!versionPicked && <Check className="text-primary size-4 shrink-0" />}
+              </button>
+            )}
             {activeVersions.some((version) => providerResultText(version)) && (
               <ProviderResultDisplayToggle />
             )}

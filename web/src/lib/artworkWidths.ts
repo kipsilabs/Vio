@@ -120,6 +120,8 @@ export function artworkWidthQuery(
  * - `seasons`: a series' season poster carousel.
  * - `episodes`: a season's episode cards.
  * - `upNext`: the player's Up Next still.
+ * - `tvOnNow`: Live TV's On Now cards.
+ * - `tvGuide`: Live TV's Full Guide: the panel for the selected program.
  * - `onDeck`: the player's On Deck cards below Up Next.
  * - `searchThumb`: the small poster thumbnails in search results and compact
  *   lists, about 40px wide.
@@ -133,6 +135,8 @@ export type ArtworkSurface =
   | "seasons"
   | "episodes"
   | "upNext"
+  | "tvOnNow"
+  | "tvGuide"
   | "onDeck"
   | "searchThumb";
 

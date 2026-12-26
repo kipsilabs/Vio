@@ -37,6 +37,7 @@ import {
   type NetworkInformationLike,
 } from "./network-information";
 import type { ProbeMode, ProbeResult } from "./probe-meter";
+import { planSummariesSettled } from "./route-events-v2";
 
 /**
  * The connection speed test (docs/design/2026-10-17-buffering-quality.md,

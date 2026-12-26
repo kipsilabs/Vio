@@ -97,7 +97,6 @@ export function PlayerMenuSurface({
   onClose,
   title,
   role = "menu",
-  variant: _variant,
   onKeyDown,
   anchorRef,
 }: PlayerMenuSurfaceProps) {

@@ -9,7 +9,7 @@ const config: PlayerConfig = {
   getAccessToken: () => "player-token",
   getProfileId: () => "profile",
   getProfileToken: () => "profile-token",
-  getDeviceId: () => "device",
+  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
 };
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(PlayerConfigProvider, { config, children });

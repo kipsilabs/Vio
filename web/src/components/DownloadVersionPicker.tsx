@@ -76,6 +76,8 @@ interface DownloadVersionPickerProps {
    * not offered.
    */
   createTarget?: { contentId: string; episodeId?: string };
+  /** The versions are one presentation's parts in play order; list them as given. */
+  partsInOrder?: boolean;
 }
 
 interface PreparedSelection {
@@ -133,8 +135,9 @@ export default function DownloadVersionPicker({
   selectedFileId,
   onStaleVersion,
   createTarget,
+  partsInOrder = false,
 }: DownloadVersionPickerProps) {
-  const sorted = sortByResolution(versions);
+  const sorted = partsInOrder ? versions : sortByResolution(versions);
   const [downloading, setDownloading] = useState<number | null>(null);
   const [prepared, setPrepared] = useState<PreparedSelection | null>(null);
   const [refusalMessage, setRefusalMessage] = useState<string | null>(null);

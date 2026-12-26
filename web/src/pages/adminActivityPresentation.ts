@@ -1,7 +1,9 @@
 import type { AdminSession } from "@/api/types";
 import { codeNumber, englishText, t, type TextValues } from "@/i18n";
 import type { MessageKey } from "@/locales/keys";
-import { formatCodecLabel } from "@/lib/mediaFormat";
+import { formatClientVersion } from "@/lib/appVersion";
+import { formatLanguage } from "@/lib/languageNames";
+import { formatCodecLabel, titleOnlyNamesAudioFormat } from "@/lib/mediaFormat";
 import { formatDecimal } from "@/lib/numberFormat";
 import { formatClock } from "@/pages/adminDownloadPreparationPresentation";
 
@@ -196,7 +198,7 @@ export function decisionBadgeClass(decision: string): string {
  * emits is_jellyfin_client; sessions from servers without the field simply get
  * no pill.
  */
-export function isJellyfinSession(session: AdminSession): boolean {
+export function isJellyfinSession(session: Pick<AdminSession, "is_jellyfin_client">): boolean {
   return session.is_jellyfin_client === true;
 }
 
@@ -270,16 +272,17 @@ export function formatToneMapSummary(session: AdminSession): ToneMapSummary | nu
   }
 }
 
-// Bitrate units (Mbps, kbps) are written the same way in every language. A
-// no-break space keeps the unit on its number's line when a narrow cell wraps.
+// The catalog spells the unit per language ("12,2 Mbit/s" in French). Its
+// spaces and slashes can wrap in narrow cells. Keep each rate together.
 export function formatSessionBitrate(kbps?: number | null): string | null {
   if (!kbps || kbps <= 0) {
     return null;
   }
-  if (kbps >= 1000) {
-    return `${formatDecimal(kbps / 1000, 1)}\u00a0Mbps`;
-  }
-  return `${Math.round(kbps)}\u00a0kbps`;
+  const label =
+    kbps >= 1000
+      ? t("web.common.format.bitrate.mbps", { rate: formatDecimal(kbps / 1000, 1) })
+      : t("web.common.format.bitrate.kbps", { rate: String(Math.round(kbps)) });
+  return label.replace(/ /g, "\u00a0").replace(/\//g, "/\u2060");
 }
 
 export interface SessionBitrate {
@@ -501,7 +504,12 @@ export function formatDeliveredVideoSummary(session: AdminSession): string {
 }
 
 export function formatAudioSummary(session: AdminSession): string {
-  const lead = session.source_audio_title?.trim() || session.source_audio_language?.trim();
+  const title = session.source_audio_title?.trim();
+  // A title that only names the format (FFprobe's codec name, stored when the
+  // stream has no title tag) repeats the format below; the language leads then.
+  const lead =
+    (title && !titleOnlyNamesAudioFormat(title) ? title : "") ||
+    formatLanguage(session.source_audio_language ?? "");
   const format = [
     formatCodec(session.source_audio_codec),
     formatChannelLayout(session.source_audio_channels),
