@@ -440,11 +440,11 @@ func TestItemsQueryRepeatedFiltersMatchJoined(t *testing.T) {
 		{"repeated", repeated},
 		{"joined", joined},
 	} {
-		if !tc.q.isFavorite || tc.q.isResumable || tc.q.isPlayed == nil || !*tc.q.isPlayed {
+		if !tc.q.isFavorite || !tc.q.isResumable || tc.q.isPlayed == nil || !*tc.q.isPlayed {
 			t.Fatalf("%s filters lost: %+v", tc.name, tc.q)
 		}
 		params := buildBrowseParams(tc.q)
-		if params.Get("is_favorite") != "true" || params.Get("is_played") != "true" {
+		if params.Get("is_favorite") != "true" || params.Get("is_resumable") != "true" || params.Get("is_played") != "true" {
 			t.Fatalf("%s browse filters = %v", tc.name, params)
 		}
 	}
