@@ -34,7 +34,6 @@ import { usePrefetchAdminServerSettings } from "@/hooks/queries/admin/settings";
 import { preloadAdminSettingsPage } from "@/pages/admin-settings/adminSettingsRoutes";
 import { cn } from "@/lib/utils";
 import { numberText, useT } from "@/i18n";
-import { useAdminSessions } from "@/hooks/queries/admin/stats";
 
 interface AdminSidebarProps {
   onNavigate?: () => void;

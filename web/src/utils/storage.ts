@@ -429,8 +429,3 @@ export const appearanceCache = {
     removeRaw(`${key}:${namespaceFor(owner)}`);
   },
 };
-
-function clearTabProfileSelection(): void {
-  for (const key of PROFILE_SELECTION_KEYS) removeSession(`${TAB_PROFILE_PREFIX}${key}`);
-  removeSession(TAB_PROFILE_EPOCH_KEY);
-}

@@ -377,5 +377,3 @@ function delay(ms: number) {
     window.setTimeout(resolve, ms);
   });
 }
-
-const dashboardRefreshOrders = new WeakMap<QueryClient, { started: number; applied: number }>();

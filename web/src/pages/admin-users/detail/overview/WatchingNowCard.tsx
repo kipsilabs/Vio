@@ -7,8 +7,6 @@ import { classifyActivityMethod, getSessionClientLabel } from "@/pages/adminActi
 import { formatPlayMethod } from "../format";
 import { DetailCard, ListRow, ProgressBar } from "../ui";
 import { playRowTitle } from "./playRowTitle";
-import { Translate } from "@/i18n";
-import { episodeCode } from "../format";
 
 function minutes(seconds: number | null | undefined) {
   return Math.max(0, Math.floor((seconds ?? 0) / 60));

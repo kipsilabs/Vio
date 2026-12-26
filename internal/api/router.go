@@ -43,6 +43,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/database/workpoll"
+	"github.com/Silo-Server/silo-server/internal/demomode"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -80,6 +81,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback/planstore"
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/policy"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/progresssync"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 	"github.com/Silo-Server/silo-server/internal/ratingsources"
@@ -491,6 +493,27 @@ type Dependencies struct {
 	// that orders a list by a rating asks it, so a sort by a hidden rating is
 	// skipped everywhere. NewRouter builds one when it is nil.
 	RatingSources *ratingsources.Policy
+	// Additional upstream API dependencies used by cmd/silo.
+	CustomOverlays             *overlays.CustomStore
+	StreamTokens               *auth.StreamTokens
+	GrantedAppPINAttempts      *ratelimit.AttemptLimiter
+	DevicePreapprovalAttempts  *ratelimit.AttemptLimiter
+	DemoMode                   *demomode.Setting
+	DialogueEnabled            bool
+	DialogueIndex              *keptsub.IndexReader
+	ProfileEditsWaker          profileedits.Waker
+	OnPluginTasksChanged       func(context.Context)
+	OnUserOtherSessionsRevoked func(ctx context.Context, userID int, keptSessionID string)
+	OnLoginSessionEnded        func(ctx context.Context, userID int)
+	StreamDeny                 *playback.StreamDeny
+	OpenStreams                *playback.OpenStreams
+}
+
+func (deps Dependencies) streamDeny() *playback.StreamDeny {
+	if deps.StreamDeny != nil {
+		return deps.StreamDeny
+	}
+	return playback.NewStreamDeny(deps.RedisClient)
 }
 
 // absHandler is the narrow interface the router needs from the ABS handler.
@@ -2274,7 +2297,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		// The stream deny marker revokes a stopped session's tokens on every
 		// replica. Nil-safe: without Redis a stopped session serves from a valid
 		// token until the token expires, as before.
-		playbackHandler.StreamDeny = playback.NewStreamDeny(deps.RedisClient)
+		playbackHandler.StreamDeny = deps.streamDeny()
 		// Maintenance also bounds the in-memory fallback store: without it a
 		// DB-less deployment accumulates attempts and replans forever.
 		playbackHandler.StartV3Maintenance(deps.AppContext)

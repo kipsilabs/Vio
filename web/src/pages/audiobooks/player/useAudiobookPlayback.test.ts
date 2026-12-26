@@ -369,10 +369,3 @@ describe("useAudiobookPlayback", () => {
     });
   });
 });
-
-const realtimeOptions = vi.hoisted(() => ({
-  current: null as null | {
-    sessionId: string | null;
-    onCommand: (command: PlaybackRealtimeCommandEnvelope) => Promise<void> | void;
-  },
-}));

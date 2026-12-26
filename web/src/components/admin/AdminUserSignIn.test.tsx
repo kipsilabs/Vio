@@ -10,7 +10,6 @@ import type { AdminUser, PluginInstallation } from "@/api/types";
 import { v2 } from "@/api/v2/request";
 
 import { AdminUserSignIn } from "./AdminUserSignIn";
-import { V2ProblemError } from "@/api/v2/request";
 
 const state = vi.hoisted(() => ({
   installations: [] as unknown[],

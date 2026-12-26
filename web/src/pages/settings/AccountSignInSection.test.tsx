@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { v2 } from "@/api/v2/request";
 import { AccountSignInSection } from "./AccountSignInSection";
-import { V2ProblemError } from "@/api/v2/request";
 
 const leave = vi.hoisted(() => vi.fn());
 
@@ -98,38 +97,3 @@ it("connects an OAuth provider after the local password, in this browser", async
     retryAuthentication: false,
   });
 });
-
-const auth = vi.hoisted(() => ({
-  providers: [] as Array<Record<string, unknown>>,
-  isImpersonating: false,
-}));
-
-const LDAP = {
-  id: "plugin:6:ldap",
-  installation_id: "6",
-  mode: "credentials",
-  display_name: "Directory",
-  default: false,
-};
-
-const TAILSCALE = {
-  id: "plugin:7:tailscale",
-  installation_id: "7",
-  mode: "network",
-  display_name: "Tailscale",
-  default: false,
-  network_identity: { display_name: "Alice Example", username: "alice@example.test" },
-};
-
-const IDENTITY = {
-  id: "4",
-  installation_id: "5",
-  provider_id: "plugin:5:oidc",
-  provider_name: "Company SSO",
-  username: "alice",
-  email: "alice@example.test",
-  display_name: "Alice",
-  linked_at: "2026-01-02T03:04:05.678Z",
-  last_sign_in_at: new Date(Date.now() - 3 * 3_600_000).toISOString() as string | null,
-  last_checked_at: new Date(Date.now() - 3_600_000).toISOString() as string | null,
-};

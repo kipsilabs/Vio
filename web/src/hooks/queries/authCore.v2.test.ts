@@ -81,5 +81,3 @@ describe("plugin launch", () => {
     expect(location.href).toBe("/admin/plugins");
   });
 });
-
-type Call = { url: string; init: RequestInit & { headers: Record<string, string> } };

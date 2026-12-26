@@ -33,7 +33,6 @@ import {
 } from "@/lib/queryInvalidation";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
-import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
 
 interface InvalidateMediaSurfaceOptions {
   itemId?: string;
@@ -705,22 +704,4 @@ export function scheduleMediaSurfaceInvalidation(
   clientInvalidations.set(key, { timer, deadline, options: mergedOptions });
 }
 
-const owedDetailRefreshes = new WeakMap<QueryClient, Set<string>>();
-
 const CATALOG_LIST_KEY = [...catalogKeys.all, "list"] as const;
-
-const CATALOG_LIST_READ_HOLD_MS = API_READ_TIMEOUT_MS;
-
-const heldCatalogListSweeps = new WeakMap<QueryClient, Array<(query: Query) => boolean>>();
-
-function isCatalogListQuery(query: Query) {
-  return queryKeyStartsWith(query.queryKey, CATALOG_LIST_KEY);
-}
-
-function firstCatalogListReads(queryClient: QueryClient, matches: (query: Query) => boolean) {
-  return queryClient.getQueryCache().findAll({
-    queryKey: CATALOG_LIST_KEY,
-    fetchStatus: "fetching",
-    predicate: (query) => query.state.data === undefined && matches(query),
-  });
-}

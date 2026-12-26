@@ -53,8 +53,3 @@ export const goldens = {
     },
   ] satisfies Writes,
 };
-
-const starterPackHeroes = {
-  home: { library_id: "1", template_id: "tmdb_trending_movies_week" },
-  libraries: { "1": "tmdb_trending_movies_week", "2": "tmdb_trending_tv_week" },
-};

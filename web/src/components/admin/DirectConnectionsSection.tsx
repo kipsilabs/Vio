@@ -534,5 +534,3 @@ export function DirectConnectionsSection() {
     </>
   );
 }
-
-const SEPARATOR = " · ";

@@ -105,17 +105,3 @@ describe("direct download navigation", () => {
     expect(click).not.toHaveBeenCalled();
   });
 });
-
-const LINK_PATH = "/api/v2/direct-download/links";
-
-/** The minted link the server hands back for the preflight. */
-function mintResponse(): Response {
-  return new Response(
-    JSON.stringify({
-      url: LINK_URL,
-      proxy_url: "/api/v2/direct-download-proxy?file_id=42&dl=link-token",
-      expires_at: "2026-01-01T00:30:00Z",
-    }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  );
-}

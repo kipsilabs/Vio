@@ -28,20 +28,6 @@ import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import EpisodesTranslationAction from "./EpisodesTranslationAction";
 import { EpisodeCarouselSkeleton } from "./SectionSkeletons";
-import { useRef } from "react";
-import { CalendarClock } from "lucide-react";
-import { Play } from "lucide-react";
-import { toEpisodeUserState } from "@/components/episodeUserState";
-import { isEpisodeStill } from "@/lib/episodeSpoilers";
-import { isEpisodeUnwatched } from "@/lib/episodeSpoilers";
-import { SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
-import { decodeThumbhash } from "@/lib/thumbhash";
-import { cn } from "@/lib/utils";
-import { EpisodeNavigationState } from "../itemDetailLayout";
-import { CardQuickActionMode } from "@/lib/cardQuickActions";
-import WatchProgressBar from "@/components/WatchProgressBar";
-import MediaItemMenu from "@/components/MediaItemMenu";
-import EpisodeCardCaption from "./EpisodeCardCaption";
 
 interface Props {
   season: Season;

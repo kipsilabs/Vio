@@ -16,8 +16,6 @@ import { PERMISSION_MARKER_EDIT } from "@/lib/permissions";
 import AdminUserDetail from "./AdminUserDetail";
 import { POLICY_DEFAULTS } from "@/test/policyDefaults";
 import { makeAdminUser, stubRadixDom } from "./adminPage.test-support";
-import { UpdateUserRequest } from "@/api/types";
-import { V2ProblemError } from "@/api/v2/request";
 
 stubRadixDom();
 
@@ -265,5 +263,3 @@ describe("unsaved card changes", () => {
     expect(within(playback).getByRole("spinbutton", { name: "Total streams" })).toHaveValue(2);
   });
 });
-
-let router: ReturnType<typeof createMemoryRouter>;

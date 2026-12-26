@@ -8,7 +8,6 @@ import {
   hwDeviceSyntaxChanges,
   nodeUsesCUDADevices,
 } from "./adminNodesPresentation";
-import { HostSystemStats } from "@/api/types";
 
 function makeNode(overrides: Partial<StreamNode> = {}): StreamNode {
   return {

@@ -1024,3 +1024,9 @@ func fingerprintPayload(fp Fingerprint) []byte {
 	}
 	return mediasample.EncodeRawFingerprint(fp.Points)
 }
+
+// localMarkerFileWhere excludes provider-backed rows from local marker
+// analysis.
+const localMarkerFileWhere = `
+	  AND mf.file_path NOT LIKE 'virtual://%'
+	  AND COALESCE(mf.container, '') <> 'virtual'`

@@ -112,7 +112,3 @@ export function formatMonthYear(dateStr: string): string {
   const d = parseDate(dateStr);
   return d.toLocaleDateString(formatLocale(), { month: "long", year: "numeric" });
 }
-
-const COMPACT_SHORT_NAME_MAX_LENGTH = 4;
-
-const compactFormats = new Map<string | undefined, Intl.DateTimeFormat>();

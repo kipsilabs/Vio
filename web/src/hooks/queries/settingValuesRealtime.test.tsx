@@ -8,8 +8,6 @@ import { mediaSurfaceKeys, sectionKeys } from "./keys";
 import { storage } from "@/utils/storage";
 import { useSettingValuesRealtime } from "./settingValues";
 import type { EventChannelHandlers } from "@/components/realtimeEventsContext";
-import { effectiveSettingsQueryKey } from "./settingValues";
-import { EffectiveSettingsMap } from "./settingValues";
 
 const v2Mock = vi.hoisted(() => vi.fn());
 vi.mock("@/api/v2/request", async () => {

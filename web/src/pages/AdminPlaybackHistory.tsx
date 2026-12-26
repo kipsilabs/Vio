@@ -32,12 +32,7 @@ import { HistoryTableRow } from "./admin-history/HistoryTableRow";
 import { SessionDetailSheet } from "./admin-history/SessionDetailSheet";
 import { InsightKpiCard } from "./admin-insights/insightsShared";
 import { getAdaptationReasonByCode } from "./adminActivityReasons";
-import { formatRelativeTime } from "@/lib/date";
-import { formatDateTime as formatPreferredDateTime } from "@/lib/datetime";
-import { AdminPlaybackHistoryItem } from "@/api/types";
-import { Translate } from "@/i18n";
 import { MessageKey } from "@/locales/keys";
-import { episodeCode } from "./admin-users/detail/format";
 
 const ALL_VALUE = "all";
 const PAGE_SIZE_OPTIONS = ["25", "50", "100"] as const;
@@ -775,9 +770,3 @@ function delay(ms: number) {
     window.setTimeout(resolve, ms);
   });
 }
-
-const MEDIA_TYPE_LABELS: Record<string, MessageKey> = {
-  movie: "web.admin.history.mediaType.movie",
-  episode: "web.admin.history.mediaType.episode",
-  series: "web.admin.history.mediaType.series",
-};

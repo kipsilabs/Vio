@@ -21,6 +21,8 @@ type libraryLookupProvider struct {
 	onEpisodes   func(season int)
 }
 
+func (provider *libraryLookupProvider) ForTypes() []string { return []string{"series"} }
+
 func (provider *libraryLookupProvider) GetMetadata(_ context.Context, req MetadataRequest) (*MetadataResult, error) {
 	provider.metadataReqs = append(provider.metadataReqs, req)
 	return provider.metadata, provider.metadataErr

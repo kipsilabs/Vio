@@ -127,5 +127,3 @@ export function useAutosavedDraft<T extends object>(initial: T) {
 
   return { value: view.value, saving: view.saving, edit, reset, discardQueued };
 }
-
-const inFlight = new Map<string, unknown>();

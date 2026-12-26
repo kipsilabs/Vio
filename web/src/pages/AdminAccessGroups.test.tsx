@@ -7,12 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installPolicyStorageMocks, jsonResponse } from "./admin-policy/policyTestUtils";
 import { stubRadixDom } from "./adminPage.test-support";
 import { GROUP, renderPage } from "./AdminAccessGroups.test-support";
-import { QueryClient } from "@tanstack/react-query";
-import { createMemoryRouter } from "react-router";
-import AdminAccessGroups from "./AdminAccessGroups";
-import { render } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "react-router";
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({}) }));
 const adminUsers = vi.hoisted(() => ({

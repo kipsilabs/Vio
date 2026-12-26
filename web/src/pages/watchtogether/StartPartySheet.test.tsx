@@ -5,7 +5,6 @@ import { makeItemDetail } from "@/pages/ItemDetail/itemDetail.test-support";
 import { useDetailWatchTogether } from "./DetailWatchTogether";
 import { StartPartySheet } from "./StartPartySheet";
 import { Season } from "@/api/types";
-import { EpisodeListItem } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
   createRoom: vi.fn(async () => ({
@@ -128,20 +127,3 @@ it("grants seeking only when the host explicitly chooses everyone before creatin
     true,
   );
 });
-
-const series = makeItemDetail("series", { title: "Show", play_content_id: "episode-s2e3" });
-
-const season = (number: number, playContentId: string) =>
-  ({
-    content_id: `season-${number}`,
-    play_content_id: playContentId,
-    season_number: number,
-    is_specials: false,
-    episode_count: 3,
-  }) as Season;
-
-interface SeriesPageProps {
-  seasons: Season[];
-  seasonsPending: boolean;
-  seasonsFetching?: boolean;
-}

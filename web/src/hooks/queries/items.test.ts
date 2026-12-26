@@ -127,11 +127,3 @@ describe("item query helpers", () => {
     ).toMatchObject({ user_data: { played: true }, user_state: { played: true } });
   });
 });
-
-type RefreshMetadataVariables = {
-  item: { content_id: string; type: string };
-  mode: "quick" | "complete";
-  onReplaced?: (contentID: string) => void;
-};
-
-type RefreshMetadataContext = { toastID: string | number; startURL: string };

@@ -102,5 +102,3 @@ it("does not claim native Firefox HDR on SDR from a positive decode-only answer"
 });
 
 type DecodeAnswer = Pick<MediaCapabilitiesDecodingInfo, "supported" | "smooth" | "powerEfficient">;
-
-const NOT_DECODED: DecodeAnswer = { supported: false, smooth: false, powerEfficient: false };

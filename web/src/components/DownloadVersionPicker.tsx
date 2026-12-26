@@ -14,9 +14,6 @@ import { formatFileSize } from "@/lib/mediaFormat";
 import { StaleApiRequestContextError } from "@/api/client";
 import { DownloadLimitError, launchDirectDownload } from "@/api/v2/directDownloads";
 import { buildQualitySummary, sortByResolution } from "@/pages/ItemDetail/components/VersionFlyout";
-import { DirectDownloadError } from "@/api/v2/directDownloads";
-import { PreparedDirectDownload } from "@/api/v2/directDownloads";
-import { DownloadQualityOption } from "@/hooks/queries/downloads";
 
 interface DownloadVersionPickerProps {
   open: boolean;

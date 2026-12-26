@@ -190,8 +190,6 @@ import {
 } from "../bandwidth-probe";
 import { networkInformation, type NetworkInformationLike } from "../network-information";
 import { isRightToLeft } from "@/lib/direction";
-import { ActiveSubtitleCue } from "../hooks/useSubtitleTracks";
-import { SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { PlayerIndexerRelease } from "../types";
 import { PlayerVirtualRanking } from "../types";
 import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
@@ -6843,21 +6841,3 @@ export function VideoPlayer({
 }
 
 export const PROGRESSIVE_REMUX_SEEK_NO_BYTES_MS = 15_000;
-
-/**
- * Whether this page has ever seen a user gesture. Undefined where the API is
- * missing, so callers act only on an explicit `false`.
- */
-function hasHadUserActivation(): boolean | undefined {
-  const activation = (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } })
-    .userActivation;
-  return typeof activation?.hasBeenActive === "boolean" ? activation.hasBeenActive : undefined;
-}
-
-// ─── Text cue placement ─────────────────────────────────────────────────────
-
-type SubtitleCueGroup = "top" | "middle" | "bottom";
-
-function clampSubtitlePercent(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}

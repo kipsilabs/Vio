@@ -168,20 +168,6 @@ func (l *benchLibrary) settle(b *testing.B) {
 	l.exec(b, `VACUUM (ANALYZE) intro_season_analysis_state`)
 }
 
-// benchExtractor fingerprints every file with audio no other file shares.
-type benchExtractor struct{}
-
-func (benchExtractor) Preflight(context.Context) error { return nil }
-
-func (benchExtractor) Extract(_ context.Context, c Candidate) (Fingerprint, bool, error) {
-	cfg := DefaultConfig("ffmpeg")
-	return *cachedFingerprint(c, cfg, randomPoints(64, uint64(c.FileID), 0)), true, nil
-}
-
-func (benchExtractor) ExtractCredits(context.Context, Candidate) (Fingerprint, bool, error) {
-	return Fingerprint{}, false, nil
-}
-
 // BenchmarkRunEpisodes measures the scheduled episode pass against
 // PostgreSQL: over a library nothing changed in, and over one where every
 // file's row was written since the last run without changing what detection

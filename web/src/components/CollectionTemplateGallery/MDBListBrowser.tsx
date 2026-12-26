@@ -31,8 +31,6 @@ import { cn } from "@/lib/utils";
 import { CollectionTemplateCard, PickRow } from "./CollectionTemplateCard";
 import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
-import { MetaLine } from "@/components/MetaLine";
-import { MDBListAccountList } from "@/hooks/queries/userCollectionImports";
 
 const ALL = "all";
 

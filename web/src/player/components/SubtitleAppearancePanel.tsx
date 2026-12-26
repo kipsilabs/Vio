@@ -2,16 +2,6 @@ import { useCallback } from "react";
 import { useSubtitleAppearanceSetting } from "@/hooks/queries/subtitleAppearance";
 import type { SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { SubtitleAppearancePanelView } from "@/components/settings/SubtitleAppearancePanelView";
-import { useEffect } from "react";
-import { toast } from "sonner";
-import { captureProfileRequestContext } from "@/api/client";
-import { StaleApiRequestContextError } from "@/api/client";
-import { adminAuthorityScope } from "@/api/v2/adminAuthority";
-import { useSubtitleBrightnessSetting } from "@/hooks/queries/subtitleBrightness";
-import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
-import { useT } from "@/i18n";
-import { SubtitleBrightness } from "@/lib/subtitleBrightness";
-import { SubtitleSettingsLoadError } from "@/components/settings/SubtitleSettingsLoadError";
 import { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 
 interface SubtitleAppearancePanelProps {

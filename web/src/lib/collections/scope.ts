@@ -70,7 +70,6 @@ import {
   type TMDBChart,
 } from "./tmdbSources";
 import { collectionKindOf, syncedSourceOf, type CollectionKind, type SyncedSource } from "./types";
-import { withMDBListOrder } from "./synced";
 import { MDBListFeedOrder } from "./synced";
 
 export type ScopeKind = "server" | "personal";

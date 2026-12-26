@@ -9,8 +9,6 @@ import { toast } from "sonner";
 import { t, type MessageKey } from "@/i18n";
 import { storage } from "@/utils/storage";
 import type { PluginConfigSchema } from "@/api/types";
-import { collectionKeys } from "./keys";
-import { PERSONAL_SCOPE } from "@/lib/collections/scope";
 
 /** A settings change attempted before the connection's settings were read. */
 class ReloadBeforeSavingError extends Error {}

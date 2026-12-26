@@ -40,11 +40,6 @@ import { toast } from "sonner";
 
 import { ResetButton } from "./ResetButton";
 import { SubtitleOffsetControl } from "./SubtitleOffsetControl";
-import { ReactNode } from "react";
-import { Input } from "@/components/ui/input";
-import { usePercentDraft } from "@/hooks/usePercentDraft";
-import { numberText } from "@/i18n";
-import { isImeComposing } from "@/lib/imeComposition";
 
 /* Languages, subtitle behavior and subtitle appearance are profile preferences. */
 
@@ -426,13 +421,4 @@ function ProfileSubtitleAppearanceSettings() {
       </SettingsGroup>
     </div>
   );
-}
-
-interface ColorPaletteProps {
-  colors: { hex: string; label: string }[];
-  selected: string;
-  onChange: (hex: string) => void;
-  disabled?: boolean;
-  labelId?: string;
-  descriptionId?: string;
 }

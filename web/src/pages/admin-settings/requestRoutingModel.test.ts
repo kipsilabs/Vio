@@ -77,30 +77,3 @@ function server(id: string, name: string, kind: "radarr" | "sonarr", extra = {})
     ...extra,
   } as RequestIntegration;
 }
-
-const radarr = server("r1", "Radarr", "radarr");
-
-const radarr4k = server("r4", "Radarr 4K", "radarr");
-
-const sonarr = server("s1", "Sonarr", "sonarr");
-
-const sonarrAnime = server("s2", "Sonarr Anime", "sonarr", {
-  plugin_config: { service_kind: "sonarr", series_type: "standard" },
-});
-
-function route(extra: Partial<RequestRoute>): RequestRoute {
-  return {
-    id: "r",
-    media_type: "movie",
-    position: 0,
-    name: "Rule",
-    enabled: true,
-    is_fallback: false,
-    conditions: {},
-    hd: {},
-    uhd: {},
-    skip_uhd: false,
-    etag: '"r"',
-    ...extra,
-  };
-}

@@ -21,8 +21,6 @@ import {
 } from "./protocol-v3";
 import type { PlayerAudioTrack, PlayerFileVersion, PlayerVideoTrack, QualityOption } from "./types";
 import { formatDecimal } from "@/lib/numberFormat";
-import { EffectiveRecipeV3 } from "./protocol-v3";
-import { SourceDescriptorV3 } from "./protocol-v3";
 
 /** `t`, or a component's `useT()` result. */
 type Translate = (id: MessageKey, values?: TextValues) => string;
@@ -526,32 +524,3 @@ const LADDER_CLASS_BOXES = [
   { width: 1920, height: 1080 },
   { width: 3840, height: 2160 },
 ] as const;
-
-/**
- * The ladder class an encoded frame belongs to: the smallest class box that
- * holds it, as the server's ladderClassForSize decides. A 1280x688 encode is
- * 720p and a 1920x800 scope encode is 1080p.
- */
-function ladderClassHeight(width?: number, height?: number): number | null {
-  if (!isPositive(height)) return null;
-  const box = LADDER_CLASS_BOXES.find(
-    (candidate) => height <= candidate.height && (!isPositive(width) || width <= candidate.width),
-  );
-  // A frame larger than every box is in the largest class.
-  return box?.height ?? 2160;
-}
-
-/**
- * The menu rung that encodes at a ladder class's Medium bitrate. The 540p
- * class, which a low bitrate cap can choose, has no menu rung.
- */
-function classMediumRungId(classHeight: number): string | null {
-  switch (classHeight) {
-    case 480:
-      return "480p";
-    case 540:
-      return null;
-    default:
-      return `${classHeight}p-medium`;
-  }
-}

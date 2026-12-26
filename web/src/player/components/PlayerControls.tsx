@@ -47,8 +47,6 @@ import {
 } from "./PlayerControlsParts";
 import { useT } from "@/i18n";
 import { usePlayerEndTime } from "../hooks/usePlayerEndTime";
-import { RotateCcw } from "lucide-react";
-import { RotateCw } from "lucide-react";
 import { EffectiveRecipeV3 } from "../protocol-v3";
 import { SourceDescriptorV3 } from "../protocol-v3";
 import { PlayerIndexerRelease } from "../types";

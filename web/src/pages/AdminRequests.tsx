@@ -97,11 +97,6 @@ import {
 } from "@/lib/mediaRequests";
 import { applyExclusivity } from "./requestExclusivity";
 import { supportedMediaTypesForConfig } from "./admin-settings/requestIntegrationMediaTypes";
-import { Navigate } from "react-router";
-import { toast } from "sonner";
-import { PageHeader } from "@/components/page/PageHeader";
-import { useT } from "@/i18n";
-import { RequestQueue } from "@/pages/admin-requests/RequestQueue";
 
 type StatusFilter = MediaRequestStatus | "all";
 type OutcomeFilter = MediaRequestOutcome | "all";
@@ -1685,5 +1680,3 @@ function EmptyPanel({ title, detail }: { title: string; detail: string }) {
 }
 
 export const REQUEST_SETTINGS_HREF = "/admin/settings/requests";
-
-const OVERRIDES_MOVED_TOAST = "request-overrides-moved";

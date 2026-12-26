@@ -153,19 +153,3 @@ describe("ChatGPTConnection", () => {
     expect(mocks.complete).not.toHaveBeenCalled();
   });
 });
-
-type Status = {
-  active_client_id: string;
-  login_first_connection?: boolean;
-  accounts: {
-    client_id: string;
-    email: string;
-    connected: boolean;
-    needs_login?: boolean;
-    plan_ineligible?: boolean;
-    usage_limited?: boolean;
-  }[];
-  login_pending: boolean;
-  login_result: string;
-  attempt_id: string;
-};

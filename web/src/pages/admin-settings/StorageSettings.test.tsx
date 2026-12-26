@@ -312,9 +312,3 @@ describe("StorageSettings", () => {
     expect(form.setValue).not.toHaveBeenCalledWith("s3.public_access_key", "");
   });
 });
-
-const S3_SAVED = {
-  "artwork.storage_backend": "s3",
-  "s3.public_endpoint": "https://s3.example",
-  "s3.public_bucket": "new-artwork",
-};

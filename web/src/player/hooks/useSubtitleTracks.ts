@@ -9,7 +9,6 @@ import {
 } from "../utils/subtitleWindows";
 import { SubtitleCueAlign } from "../utils/parseVTT";
 import { SubtitleCueLine } from "../utils/parseVTT";
-import { subtitleWindowStartForPlayhead } from "../utils/subtitleWindows";
 
 // Pull back this many seconds from the current position when starting
 // a fresh fetch, so a quick scrub back still lands inside the window.
@@ -490,17 +489,4 @@ export interface ActiveSubtitleCue {
   position?: number;
   size?: number;
   vertical?: "rl" | "lr";
-}
-
-const WINDOW_DURATION = 120;
-
-type CuePlacement = Pick<ParsedCue, "align" | "line" | "position" | "size" | "vertical">;
-
-/**
- * Round a source position down to whole seconds, matching the ASS fetcher.
- * The server keys a window on its exact `position` parameter, so two polls at
- * 100.2 s and 100.8 s must produce the same request to share its cached slice.
- */
-function wholeSecondPosition(position: number): number {
-  return Math.max(0, Math.floor(position));
 }

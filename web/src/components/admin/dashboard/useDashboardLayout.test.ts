@@ -10,9 +10,6 @@ import {
   dashboardLayoutStorageKey,
   useDashboardLayout,
 } from "./useDashboardLayout";
-import { DashboardLayoutEntry } from "./types";
-import { DEFAULT_LAYOUT } from "./registry";
-import { DASHBOARD_WIDGETS } from "./registry";
 
 const ADMIN_USER_ID = 1;
 

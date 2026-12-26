@@ -25,8 +25,6 @@ import {
 // leave libass with no usable default font (queryFonts is disabled) and
 // silently render nothing.
 import liberationSansUrl from "../assets/liberation-sans.woff2?url";
-import { loadSubtitleFontBundleResult } from "../utils/subtitleFonts";
-import { SubtitleFontBundleResult } from "../utils/subtitleFonts";
 
 // Window drags and fullscreen transitions resize the player many times in a
 // row; reload the track once the crop settles rather than on every frame.
@@ -537,7 +535,3 @@ export function useASSSubtitles(
 
   return { isActive: isASS && !isDetached };
 }
-
-const FONT_BUNDLE_BUDGET_MS = 3000;
-
-const ASS_WINDOW_DURATION_SECONDS = 120;

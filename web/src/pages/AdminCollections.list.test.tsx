@@ -13,7 +13,6 @@ import {
 } from "./adminCollections.test-support";
 
 import AdminCollections from "./AdminCollections";
-import { act } from "@testing-library/react";
 
 vi.mock("@/api/v2/request", async () => (await import("@/test/v2Recorder")).mockV2Request());
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));

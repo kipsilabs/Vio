@@ -15,7 +15,6 @@ import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSummary } from "../useStep";
 import { useWizardContext } from "../WizardContext";
 import { MetadataProvidersSection } from "./MetadataProvidersSection";
-import { Fragment } from "react";
 
 /**
  * Name, type, and folders for one library. Creating and editing share the
@@ -210,5 +209,3 @@ export function LibraryStep() {
     </StepFrame>
   );
 }
-
-const NAME_SEPARATOR = "/";

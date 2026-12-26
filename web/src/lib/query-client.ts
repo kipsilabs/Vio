@@ -1,7 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 
 import { V2TimeoutError } from "@/api/v2/request";
-import { V2ProblemError } from "@/api/v2/request";
 
 /**
  * A 401 or 403 describes the caller, not a transient fault: the session layer

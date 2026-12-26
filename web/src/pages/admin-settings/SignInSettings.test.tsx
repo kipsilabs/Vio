@@ -10,7 +10,6 @@ import type { AdminUser, PluginInstallation } from "@/api/types";
 import { v2 } from "@/api/v2/request";
 
 import SignInSettings from "./SignInSettings";
-import { V2ProblemError } from "@/api/v2/request";
 
 const state = vi.hoisted(() => ({
   values: {} as Record<string, string>,
@@ -440,5 +439,3 @@ describe("SignInSettings confirming with what will be saved", () => {
     );
   });
 });
-
-const providerChoice = (name: RegExp) => screen.getByRole("button", { name });

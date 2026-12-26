@@ -7,8 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ProvidersSettings from "./ProvidersSettings";
 import { fakeSettingsForm } from "./settingsForm.test-support";
-import { MarkerProviderConfig } from "@/api/types";
-import { PluginInstallation } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({ updateProvider: vi.fn() }));
 
@@ -149,9 +147,3 @@ describe("ProvidersSettings", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 });
-
-let sensitiveConfigured: string[] = ["mdblist.api_key"];
-
-let settingsValues: Record<string, string> = {};
-
-const setValueMock = vi.fn();

@@ -126,10 +126,12 @@ func (t *ArtworkRevisionTracker) TrackArtworkRevision(ctx context.Context, origi
 type ArtworkSelection struct {
 	TargetType      string
 	TargetContentID string
+	ParentContentID string
 	ImageType       string
 	StoredPath      string
 	SourcePath      string
 	Thumbhash       string
+	LockField       int
 }
 
 // ValidateArtworkSelectionTarget reports whether a target/image-type pair maps

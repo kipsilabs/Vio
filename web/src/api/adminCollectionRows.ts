@@ -8,7 +8,6 @@ import { v2, V2ProblemError } from "@/api/v2/request";
 import type { CollectionRow } from "@/lib/collections/rows";
 import type { PageRef } from "@/lib/homeRows/types";
 import { fetchAdminCollectionSnapshot } from "@/api/adminCollections";
-import { stableJson } from "@/lib/homeRows/stableJson";
 
 type AdminCollectionSection = components["schemas"]["AdminCollectionSection"];
 
@@ -97,5 +96,3 @@ export async function deleteAdminCollectionRows(
   }
   return { remaining: [] };
 }
-
-type CollectionSnapshot = Awaited<ReturnType<typeof fetchAdminCollectionSnapshot>>;

@@ -11,7 +11,6 @@ import { resetCodecDetectionForTests } from "../hooks/useCodecDetection";
 import { usePlaybackSession, type UsePlaybackSessionResult } from "../hooks/usePlaybackSession";
 import { resetSessionMutations } from "../session-mutations";
 import { VideoPlayer } from "./VideoPlayer";
-import { PlayerFileVersion } from "../types";
 
 // The player and the session hook together, wired the way WatchPage wires
 // them, so the sequences reviewers reported run through both: transport

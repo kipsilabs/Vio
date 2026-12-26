@@ -91,7 +91,6 @@ import { reportProblemVersions } from "./reportProblemVersions";
 import AudioTracksPopover from "./AudioTracksPopover";
 import SubtitlesPopover from "./SubtitlesPopover";
 import { isRightToLeft, readingArrowKey } from "@/lib/direction";
-import { WatchDetail } from "@/api/types";
 import { ItemVersionSelection } from "./versionRankingUtils";
 import { sanitizeVersionLabel } from "./versionFormatUtils";
 import { ItemDetail } from "@/api/types";
@@ -1612,14 +1611,4 @@ function buildPlayChoiceDescription(
   }
 
   return t("web.detail.actions.resumeDescription", { time: formattedResumeTime });
-}
-
-/** The row's own name: its release first, then the edition, then the resolution. */
-function versionDisplayLabel(version: FileVersion | null): string {
-  if (!version) return "";
-  return (
-    sanitizeVersionLabel(version.release_name || version.edition_raw) ||
-    version.resolution ||
-    `Version ${version.file_id}`
-  );
 }

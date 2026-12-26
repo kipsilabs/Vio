@@ -1300,6 +1300,12 @@ func (f *fakeTMDBClient) DiscoverPage(_ context.Context, _ string, params tmdb.D
 	return &tmdb.MediaPage{Results: []tmdb.MediaResult{}}, nil
 }
 
+func (f *fakeTMDBClient) externalCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.externalIDCalls)
+}
+
 func (f *fakeTMDBClient) GetExternalIDs(_ context.Context, _ string, id int) (*tmdb.ExternalIDs, error) {
 	f.mu.Lock()
 	f.externalIDCalls = append(f.externalIDCalls, id)

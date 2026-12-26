@@ -10,7 +10,6 @@ import {
 } from "./subtitleSort";
 import { PlayerSubtitleTrackSignature } from "../types";
 import { resolve } from "node:path";
-import { readFileSync } from "node:fs";
 
 function makeSub(overrides: Partial<PlayerSubtitleInfo>): PlayerSubtitleInfo {
   return {
@@ -575,16 +574,3 @@ interface ConformanceTrack {
   burn_in?: boolean;
   unplayable?: boolean;
 }
-
-interface ConformanceCase {
-  name: string;
-  mode: SubtitleMode;
-  preferred_language: string | null;
-  show_forced: boolean;
-  audio_language: string | null;
-  track_signature?: PlayerSubtitleTrackSignature;
-  tracks: ConformanceTrack[];
-  expected_index: number | null;
-}
-
-const fixturePath = resolve(__dirname, "./subtitleSelectionConformance.json");

@@ -5,8 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginInstallation } from "@/api/types";
 
 import AdminPluginDetail from "./AdminPluginDetail";
-import { PluginCatalogEntry } from "@/api/types";
-import { PluginProvisionStatus } from "@/hooks/queries/admin/plugins";
 
 function query<T>(data: T) {
   return {
@@ -100,12 +98,3 @@ describe("AdminPluginDetail", () => {
     expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
   });
 });
-
-type QueryState<T> = {
-  data?: T;
-  isLoading: boolean;
-  isSuccess: boolean;
-  isError: boolean;
-  isFetching: boolean;
-  refetch: () => void;
-};

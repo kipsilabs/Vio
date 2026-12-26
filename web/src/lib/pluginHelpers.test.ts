@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { pluginResourceLinks, safeExternalURL } from "./pluginPresentation";
-import { PluginInstallation } from "@/api/types";
 
 describe("pluginPresentation", () => {
   it("only allows http and https links", () => {

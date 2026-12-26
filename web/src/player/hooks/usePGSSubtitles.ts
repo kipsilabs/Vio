@@ -17,7 +17,6 @@ import {
   subtitlePlayheadSeconds,
   subtitleWindowUrl,
 } from "../utils/subtitleWindows";
-import { BITMAP_SUBTITLE_PAGE_SECONDS } from "../utils/subtitleWindows";
 
 // A PGS composition stays on screen until the next one replaces it. The server
 // starts a window early enough to draw its first screen, but only when it can,

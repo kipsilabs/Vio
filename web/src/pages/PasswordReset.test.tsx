@@ -8,7 +8,6 @@ import completed from "../../../contracts/api/v2/fixtures/password_reset_complet
 import lookupFixture from "../../../contracts/api/v2/fixtures/password_reset_lookup.json";
 import capabilityFixture from "../../../contracts/api/v2/fixtures/password_reset_capability.json";
 import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
-import { problemResponse } from "./authPage.test-support";
 
 const auth = vi.hoisted(() => ({
   completeLogin: vi.fn(),

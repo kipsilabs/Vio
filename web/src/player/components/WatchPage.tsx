@@ -30,11 +30,8 @@ import { useTrackChoicePersistence } from "../hooks/useTrackChoicePersistence";
 import { toast } from "sonner";
 import { useT } from "@/i18n";
 import { PlayerFileVersion } from "../types";
-import { PlayerIndexerRelease } from "../types";
-import { PlayerPlaybackVariant } from "../types";
 import { resolveEffectiveVersion } from "../utils/resolveEffectiveVersion";
 import { EffectiveVersionIdentity } from "../utils/resolveEffectiveVersion";
-import { VersionLivenessVerdict } from "@/hooks/queries/versionLiveness";
 
 /**
  * WatchPage is the top-level player component.

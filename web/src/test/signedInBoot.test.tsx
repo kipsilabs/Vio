@@ -365,8 +365,3 @@ describe("app boot request budget", () => {
     ).toHaveLength(0);
   });
 });
-
-function setTabVisibility(state: DocumentVisibilityState) {
-  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
-  document.dispatchEvent(new Event("visibilitychange"));
-}

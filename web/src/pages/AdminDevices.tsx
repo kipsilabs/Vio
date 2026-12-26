@@ -32,18 +32,8 @@ import {
   type RecencyBucket,
   type SavedView,
 } from "./adminDevices/fleet";
-import { Children } from "react";
-import { isValidElement } from "react";
-import { useRef } from "react";
-import { ReactNode } from "react";
-import { Link } from "react-router";
-import { AdminDeviceSummary } from "@/api/types";
-import { PlatformTile } from "@/components/admin/deviceOverrides";
-import { formatRelative } from "@/components/admin/deviceOverrides";
-import { platformLabel } from "@/components/admin/deviceOverrides";
 import { cn } from "@/lib/utils";
 import { numberText } from "@/i18n";
-import { MessageKey } from "@/i18n";
 
 export default function AdminDevices() {
   const { userId: userIdParam, deviceId: deviceIdParam } = useParams<{
@@ -457,56 +447,4 @@ export interface DeviceAnomalyReason {
   summary: string;
   /** Longer human explanation, used for tooltips and inline reason text. */
   detail: string;
-}
-
-/**
- * A segment of one of the page's segmented controls. The chosen one carries a
- * foreground bar along its bottom edge: a fill alone sits within 1.5:1 of its
- * neighbours, and in high contrast every label is the same colour. Forced
- * colors drops the shadow, so there the label is underlined instead.
- */
-function segmentClass(selected: boolean) {
-  return selected
-    ? "bg-surface-hover text-foreground shadow-[inset_0_-2px_0_var(--foreground)] forced-colors:underline forced-colors:decoration-2 forced-colors:underline-offset-2"
-    : "text-muted-foreground hover:bg-surface-hover/40 hover:text-foreground";
-}
-
-const POINTER_FOCUS_WINDOW_MS = 1000;
-
-/** Scrolls the device list so its group's sticky header no longer covers `row`. */
-function revealRowUnderHeader(row: HTMLElement) {
-  const header = row.closest("section")?.querySelector("header");
-  const list = row.closest<HTMLElement>("[data-device-list]");
-  if (!header || !list) return;
-  const overlap = header.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
-  if (overlap > 0) list.scrollTop -= overlap;
-}
-
-function OverrideGauge({ count, active }: { count: number; active: boolean }) {
-  const SLOTS = 5;
-  // Map count to slots: 0→0, 1-2→1-2, 3→3, 4-5→4, 6+→5 (full)
-  const filled = count === 0 ? 0 : count >= 6 ? 5 : Math.min(count, 5);
-  return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      <span className="flex items-end gap-[2px]" aria-hidden>
-        {Array.from({ length: SLOTS }).map((_, i) => (
-          <span
-            key={i}
-            className={cn(
-              "h-3 w-[3px] rounded-[1px] transition-colors",
-              i < filled ? "bg-foreground/85" : "bg-border",
-            )}
-          />
-        ))}
-      </span>
-      <span
-        className={cn(
-          "min-w-[14px] text-end font-mono text-[11px] tabular-nums",
-          active ? "text-foreground" : "text-muted-foreground/85",
-        )}
-      >
-        {numberText(count)}
-      </span>
-    </div>
-  );
 }

@@ -1,9 +1,7 @@
 import { isPlaybackSessionEndedError, PlayerFetchError } from "./player-fetch";
 import { V2ProblemError } from "@/api/v2/request";
 import type { TerminalV3 } from "./protocol-v3";
-import { serverText } from "@/i18n";
 import { t } from "@/i18n";
-import { MessageKey } from "@/i18n";
 
 export interface PlaybackPolicyErrorDescription {
   title: string;

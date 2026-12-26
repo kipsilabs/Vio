@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { PlaybackVariant } from "@/api/types";
 import { makeFileVersion as makeVersion } from "../itemDetail.test-support";
 import { selectDefaultPlaybackVariantVersion, selectDefaultVersion } from "./versionRankingUtils";
-import { FileVersion } from "@/api/types";
 
 function variant(
   editionKey: string,

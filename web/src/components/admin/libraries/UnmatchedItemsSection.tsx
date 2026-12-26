@@ -43,7 +43,6 @@ import {
 import { useDebounce } from "@/hooks/useDebounce";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Translate } from "@/i18n";
 
 // IGNORABLE_UNMATCHED_TYPES are the content types an admin can mark as
 // intentionally unmatched.

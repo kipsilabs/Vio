@@ -983,3 +983,18 @@ func (r *Repository) CreateLibraryDeletion(ctx context.Context, userID int, req 
 	}
 	return job, nil
 }
+
+// HasFinishedJobOfType reports whether a job of this kind has reached a
+// terminal state the operator did not ask to retry: completed, or canceled.
+func (r *Repository) HasFinishedJobOfType(ctx context.Context, jobType string) (bool, error) {
+	var exists bool
+	if err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM admin_jobs WHERE job_type = $1 AND status IN ($2, $3)
+		)`,
+		jobType, StatusCompleted, StatusCancelled,
+	).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check finished admin job of type: %w", err)
+	}
+	return exists, nil
+}

@@ -8,8 +8,6 @@ import { installPolicyStorageMocks } from "@/pages/admin-policy/policyTestUtils"
 import type { ItemDetail } from "@/api/types";
 import EpisodeContent from "./EpisodeContent";
 import { makeFileVersion, makeItemDetail } from "./itemDetail.test-support";
-import { renderToStaticMarkup } from "react-dom/server";
-import { Season } from "@/api/types";
 
 const actionBarProps = vi.hoisted(() => ({ value: null as unknown }));
 

@@ -32,7 +32,6 @@ import { SettingField, SettingFieldStatus } from "./SettingField";
 import { NetworkSignInSection } from "./NetworkSignInSection";
 import { SignInProviderSlot } from "./SignInProviderSlot";
 import { useSignInProviderDrafts } from "./useSignInProviderDrafts";
-import { LocalPasswordOffContext } from "./LocalPasswordOffDialog";
 
 export const LOCAL_LOGIN_KEY = "auth.local_password_login";
 export const EMAIL_MATCH_KEY = "auth.email_auto_match";
@@ -348,9 +347,3 @@ export default function SignInSettings() {
     </div>
   );
 }
-
-const PASSWORD_MIN_LENGTH_KEY = "auth.password_min_length";
-
-const PASSWORD_UPPERCASE_KEY = "auth.password_require_uppercase";
-
-const PASSWORD_SPECIAL_KEY = "auth.password_require_special";

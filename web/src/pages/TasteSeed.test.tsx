@@ -5,8 +5,6 @@ import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import { setAccessToken, setProfileId } from "@/api/client";
 import TasteSeed from "./TasteSeed";
-import { SectionItem } from "@/api/types";
-import { act } from "@testing-library/react";
 
 function openPicker() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

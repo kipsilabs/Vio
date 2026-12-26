@@ -16,7 +16,6 @@ import { mayPlayAPart } from "@/player/utils/multipartTimeline";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
 import { selectedStartVersion } from "./ItemDetail/components/versionRankingUtils";
-import { PlayerPlaybackVariant } from "@/player/types";
 
 export interface WatchRouteRequest {
   contentId: string;

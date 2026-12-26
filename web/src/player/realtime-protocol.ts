@@ -833,7 +833,3 @@ export interface PlaybackInventoryUpdatedPayload {
    */
   offered_virtual_uri?: string;
 }
-
-function isOptionalNumber(value: unknown): value is number | undefined {
-  return value === undefined || typeof value === "number";
-}

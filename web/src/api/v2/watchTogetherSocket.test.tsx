@@ -3,7 +3,6 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import { useWatchTogetherRoomConnection } from "@/player/hooks/useWatchTogetherRoomConnection";
 import { getWatchTogetherRoom, type WatchTogetherRoomSnapshot } from "@/lib/watchTogether";
-import { createContext } from "react";
 vi.mock("@/hooks/useAuth", () => ({ useOptionalAuth: () => null }));
 vi.mock("@/lib/watchTogether", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/watchTogether")>()),
