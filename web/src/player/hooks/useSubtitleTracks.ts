@@ -169,7 +169,7 @@ function toActiveSubtitleCue(
   if (placement.size !== undefined) display.size = placement.size;
   if (placement.vertical) display.vertical = placement.vertical;
   return display;
-
+}
 
 /**
  * A cue's visible text: formatting tags removed, then character references such
