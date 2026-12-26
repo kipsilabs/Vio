@@ -5,12 +5,16 @@ package keyframes
 
 import (
 	"context"
-	"encoding/binary"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
+	"os"
 	"slices"
+
+	"github.com/Silo-Server/silo-server/internal/matroska"
 )
 
 // ErrNoIndex means the file has no usable keyframe index: no Cues, none for
@@ -24,8 +28,11 @@ type notMatroskaError struct{}
 
 func (notMatroskaError) Error() string { return "keyframes: not a Matroska file" }
 
+// isShortRead reports a read past the end of the file. A failed read can carry
+// the same end-of-file error, as a relayed source cut mid-transfer does; that
+// is transient and says nothing about the file's length.
 func isShortRead(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	return (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && !transient(err)
 }
 
 // Index is a file's video keyframe times, in seconds on the container's
@@ -35,42 +42,47 @@ type Index struct {
 	// Duration is the container's duration in seconds, or 0 when unknown.
 	Duration float64
 	// VideoEnd is when the video track's last frame ends, in seconds on the
-	// same timeline as Keyframes, or 0 when unknown. Only VerifyMatroska,
-	// which reads every block, sets it. Other tracks can run longer, so it
-	// can be earlier than Duration.
+	// same timeline as Keyframes, or 0 when unknown; only Load sets it.
+	// Other tracks can run longer, so it can be earlier than Duration.
 	VideoEnd float64
+	// File is the version of the file Load read the index from, or zero.
+	File Version
+	// Sample hashes only what the plan reader saw on its local file.
+	// This catches edits to those bytes, not writes outside the samples.
+	Sample []byte
+	// hevc locates the keyframe blocks of an HEVC video track, or is nil
+	// (see HEVCKeyframeIsIDR).
+	hevc *hevcLayout
 }
-
-// idTrackTimestampScale is a track's deprecated extra timestamp scale.
-const idTrackTimestampScale = 0x23314F
 
 // Matroska element IDs, from the Matroska specification.
 const (
-	idEBML                  = 0x1A45DFA3
-	idSegment               = 0x18538067
-	idSeekHead              = 0x114D9B74
-	idSeek                  = 0x4DBB
-	idSeekID                = 0x53AB
-	idSeekPosition          = 0x53AC
-	idInfo                  = 0x1549A966
-	idTimestampScale        = 0x2AD7B1
-	idDuration              = 0x4489
-	idTracks                = 0x1654AE6B
-	idTrackEntry            = 0xAE
-	idTrackNumber           = 0xD7
-	idTrackType             = 0x83
-	idDefaultDuration       = 0x23E383
-	idCues                  = 0x1C53BB6B
-	idCuePoint              = 0xBB
-	idCueTime               = 0xB3
-	idCueTrackPos           = 0xB7
-	idCueTrack              = 0xF7
-	idCueCodecState         = 0xEA
-	idCueReference          = 0xDB
-	idCluster               = 0x1F43B675
-	trackTypeVideo          = 1
-	defaultTimescale        = 1_000_000 // nanoseconds per timestamp tick
-	unknownSize       int64 = -1
+	idEBML                = matroska.IDEBML
+	idSegment             = matroska.IDSegment
+	idSeekHead            = matroska.IDSeekHead
+	idSeek                = matroska.IDSeek
+	idSeekID              = matroska.IDSeekID
+	idSeekPosition        = matroska.IDSeekPosition
+	idInfo                = matroska.IDInfo
+	idTimestampScale      = matroska.IDTimestampScale
+	idDuration            = matroska.IDDuration
+	idTracks              = matroska.IDTracks
+	idTrackEntry          = matroska.IDTrackEntry
+	idTrackNumber         = matroska.IDTrackNumber
+	idTrackType           = matroska.IDTrackType
+	idDefaultDuration     = matroska.IDDefaultDuration
+	idTrackTimestampScale = matroska.IDTrackTimestampScale
+	idCues                = matroska.IDCues
+	idCuePoint            = matroska.IDCuePoint
+	idCueTime             = matroska.IDCueTime
+	idCueTrackPos         = matroska.IDCueTrackPositions
+	idCueTrack            = matroska.IDCueTrack
+	idCueCodecState       = matroska.IDCueCodecState
+	idCueReference        = matroska.IDCueReference
+	idCluster             = matroska.IDCluster
+	trackTypeVideo        = matroska.TrackTypeVideo
+	defaultTimescale      = matroska.DefaultTimestampScale
+	unknownSize           = matroska.UnknownSize
 )
 
 // Upper bounds on what the reader loads into memory; anything larger is
@@ -79,27 +91,25 @@ const (
 // seconds has Cues well under a megabyte, and 16 MiB holds about 700,000
 // points: every frame of 8 hours at 24 fps, or of 3 hours at 60 fps.
 // Reading Cues costs at most about three times their size (cuePoints), so
-// the limit also bounds what a crafted file can cost.
+// the limit also bounds what a crafted file can cost; walking 16 MiB of
+// in-memory padding takes tens of milliseconds, so those walks need no
+// element bounds of their own.
 const (
 	maxCuesSize     = 16 << 20
-	maxMetadataSize = 16 << 20
 	maxTracksSize   = 16 << 20
 	maxSeekHeadSize = 1 << 20
 	maxInfoSize     = 1 << 20
 	// maxTopLevelVisited and maxSeekHeads match mediaprobe and embeddedsub:
-	// real muxers place SeekHead, Info, Tracks and any front Cues in the first
-	// handful of elements ahead of the first Cluster.
+	// real muxers place SeekHead, Info, Tracks, and any front Cues in the
+	// first handful of elements ahead of the first Cluster.
 	maxTopLevelVisited = 64
 	maxSeekHeads       = 8
 )
 
-// ctxReaderAtFunc adapts a function to io.ReaderAt so a read can check the
-// context before touching the file.
 type ctxReaderAtFunc func(p []byte, off int64) (int, error)
 
 func (f ctxReaderAtFunc) ReadAt(p []byte, off int64) (int, error) { return f(p, off) }
 
-// wrapContextReader checks ctx before every read.
 func wrapContextReader(ctx context.Context, r io.ReaderAt) io.ReaderAt {
 	if ctx.Done() == nil {
 		return r
@@ -113,389 +123,320 @@ func wrapContextReader(ctx context.Context, r io.ReaderAt) io.ReaderAt {
 }
 
 // ReadMatroska returns the keyframe index of a Matroska or WebM file from its
-// Cues element. It reads the header, the seek head, segment info, tracks and
-// cues, following the seek head to Cues stored after the clusters. As a quick
-// check it reads the block headers of a few clusters (checkCueCoverage);
-// VerifyMatroska checks them all.
-func ReadMatroska(r io.ReaderAt, size int64) (Index, error) {
-	return ReadMatroskaContext(context.Background(), r, size)
-}
-
-// ReadMatroskaContext is ReadMatroska that stops at the next read once ctx
-// ends. A crafted file with a long run of tiny elements cannot hold a scan
-// open past maxTopLevelVisited.
-func ReadMatroskaContext(ctx context.Context, r io.ReaderAt, size int64) (Index, error) {
-	m, err := readMatroska(wrapContextReader(ctx, r), size)
+// Cues element, without VideoEnd. It reads the header, the seek head, segment
+// info, tracks and cues, following the seek head to Cues stored after the
+// clusters, and checks the Cues against the block headers of a few clusters
+// spread through the file (checkCueCoverage). It never reads the frames, nor
+// most of the clusters, so it costs a few reads however large the file is.
+// It stops at the next read once ctx ends.
+func ReadMatroska(ctx context.Context, r io.ReaderAt, size int64) (Index, error) {
+	m, err := readMatroska(ctx, wrapContextReader(ctx, r), size)
 	return m.Index, err
 }
 
-// matroskaIndex is an Index with what checking it against the clusters
-// needs (VerifyMatroska).
+// readPlanIndex is ReadMatroska that also reads the clusters after the last
+// cue (tailVideoEnd), which give VideoEnd and check the end of the Cues. A
+// copy plan needs both; other callers, such as trickplay's keyframe lookup,
+// don't, and a file whose tail fails that walk still has usable keyframes for
+// them.
+func readPlanIndex(ctx context.Context, r io.ReaderAt, size int64) (Index, error) {
+	f, local := r.(*os.File)
+	var sample hash.Hash
+	if local {
+		// Use the existing header, cue and cluster reads. Extra random
+		// reads can delay the first segment on a network mount.
+		sample = sha256.New()
+		r = ctxReaderAtFunc(func(p []byte, off int64) (int, error) {
+			n, err := f.ReadAt(p, off)
+			_, _ = sample.Write(p[:n])
+			return n, err
+		})
+	}
+	r = wrapContextReader(ctx, r)
+	m, err := readMatroska(ctx, r, size)
+	if err != nil {
+		return Index{}, err
+	}
+	// A short clip can finish while the first segment is being served.
+	// Check all cues within the relay cache budget or on a local file
+	// with few cues over a short span. Long titles keep sampled reads.
+	spanTicks := m.ticks[len(m.ticks)-1] - m.ticks[0]
+	spanSeconds := float64(spanTicks) * float64(m.timescale) / 1e9
+	shortLocal := local && len(m.ticks) <= maxShortPlanCues && spanSeconds <= maxShortPlanSpanSeconds
+	checkAll := m.segEnd-m.segStart <= compactCueBytes || shortLocal
+	end, err := m.tailVideoEnd(ctx, r, checkAll)
+	if err != nil {
+		return Index{}, err
+	}
+	m.VideoEnd = end.seconds(m.timescale, m.frameSeconds)
+	if local {
+		m.Sample = sample.Sum(nil)
+	}
+	return m.Index, nil
+}
+
+// matroskaIndex is an Index with what reading the clusters after the last
+// cue needs (readPlanIndex).
 type matroskaIndex struct {
 	Index
 	segStart, segEnd int64
 	video            uint64
-	// ticks holds the video cue times, sorted and without duplicates.
+	// ticks holds the video cue times, sorted and without duplicates, and
+	// clusters the positions of their clusters.
 	ticks     []uint64
+	clusters  []int64
 	timescale int64
 	// frameSeconds is the video track's default frame duration, or 0.
 	frameSeconds float64
 }
 
-func readMatroska(r io.ReaderAt, size int64) (matroskaIndex, error) {
-	return readMatroskaWithCoverage(r, size, true)
+type segmentHeader struct {
+	timescale int64
+	duration  float64
+	video     uint64
+	frameNS   uint64
+	cuesAt    int64
+	infoAt    int64
+	tracksAt  int64
+	cues      []byte
+	haveInfo  bool
+	haveTrack bool
+	videoData []byte
 }
 
-// readMatroskaWithCoverage is readMatroska with the cluster-coverage sample
-// made optional. A remote HTTP read skips it because every sampled block
-// header is a separate range request; the cues still have to name the video
-// track, but the sample that catches a muxer leaving most keyframes out of
-// them is local-only.
-func readMatroskaWithCoverage(r io.ReaderAt, size int64, checkCoverage bool) (matroskaIndex, error) { //nolint:funlen,gocyclo // upstream readMatroska exceeds Vio's 100-line and complexity-30 limits; refactor tracked separately
-	id, dataSize, headerLen, err := readElementHeader(r, 0)
+func readMatroska(ctx context.Context, r io.ReaderAt, size int64) (matroskaIndex, error) {
+	segStart, segEnd, err := readSegmentBounds(ctx, r, size)
 	if err != nil {
-		if isShortRead(err) {
-			// Empty, or not starting with an EBML element at all.
-			return matroskaIndex{}, notMatroskaError{}
-		}
-		return matroskaIndex{}, fmt.Errorf("keyframes: read EBML header: %w", err)
+		return matroskaIndex{}, err
 	}
-	if id != idEBML {
-		return matroskaIndex{}, notMatroskaError{}
-	}
-	pos := headerLen + dataSize
-
-	id, segSize, headerLen, err := readElementHeader(r, pos)
+	h, err := scanSegmentHeader(ctx, r, segStart, segEnd)
 	if err != nil {
-		if isShortRead(err) {
-			return matroskaIndex{}, notMatroskaError{}
-		}
-		return matroskaIndex{}, fmt.Errorf("keyframes: read segment: %w", err)
+		return matroskaIndex{}, err
 	}
-	if id != idSegment {
-		return matroskaIndex{}, notMatroskaError{}
+	if err := resolveDeferredMetadata(ctx, r, &h); err != nil {
+		return matroskaIndex{}, err
 	}
-	segStart := pos + headerLen
-	segEnd := size
-	if segSize != unknownSize && segStart+segSize < segEnd {
-		segEnd = segStart + segSize
-	}
-
-	var (
-		timescale int64 = defaultTimescale
-		duration  float64
-		video     uint64
-		frameNS   uint64
-		cuesAt    int64 = -1
-		infoAt    int64 = -1
-		tracksAt  int64 = -1
-		cues      []byte
-		haveInfo  bool
-		haveTrack bool
-		visited   int
-		seekHeads int
-	)
-	for at := segStart; at < segEnd; {
-		visited++
-		if visited > maxTopLevelVisited {
-			return matroskaIndex{}, ErrNoIndex
-		}
-		id, dataSize, headerLen, err := readElementHeader(r, at)
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				break
-			}
-			return matroskaIndex{}, fmt.Errorf("keyframes: read element at %d: %w", at, err)
-		}
-		dataAt := at + headerLen
-		switch id {
-		case idSeekHead:
-			if seekHeads++; seekHeads > maxSeekHeads {
-				return matroskaIndex{}, ErrNoIndex
-			}
-			data, err := readElementData(r, dataAt, dataSize, maxSeekHeadSize)
-			if err != nil {
-				return matroskaIndex{}, err
-			}
-			if p, ok := seekPosition(data, idCues); ok {
-				cuesAt = segStart + p
-			}
-			if p, ok := seekPosition(data, idInfo); ok {
-				infoAt = segStart + p
-			}
-			if p, ok := seekPosition(data, idTracks); ok {
-				tracksAt = segStart + p
-			}
-		case idInfo:
-			data, err := readElementData(r, dataAt, dataSize, maxInfoSize)
-			if err != nil {
-				return matroskaIndex{}, err
-			}
-			var ok bool
-			if timescale, duration, ok = parseInfo(data); !ok {
-				return matroskaIndex{}, ErrNoIndex
-			}
-			haveInfo = true
-		case idTracks:
-			data, err := readElementData(r, dataAt, dataSize, maxTracksSize)
-			if err != nil {
-				return matroskaIndex{}, err
-			}
-			var scaled bool
-			video, frameNS, scaled, haveTrack = firstVideoTrack(data)
-			if scaled {
-				// The track's timestamps are scaled again, a deprecated
-				// feature the times here don't apply; don't plan from them.
-				return matroskaIndex{}, ErrNoIndex
-			}
-		case idCues:
-			cues, err = readElementData(r, dataAt, dataSize, maxCuesSize)
-			if err != nil {
-				return matroskaIndex{}, err
-			}
-		}
-		if cues != nil && haveInfo && haveTrack {
-			break
-		}
-		// Clusters hold the media. Stop the linear scan at the first one and
-		// jump to the Cues the seek head points at, if they come later.
-		if id == idCluster || dataSize == unknownSize {
-			break
-		}
-		at = dataAt + dataSize
-	}
-
-	if cues == nil && cuesAt >= 0 {
-		id, dataSize, headerLen, err := readElementHeader(r, cuesAt)
-		if err != nil {
-			return matroskaIndex{}, fmt.Errorf("keyframes: read cues at %d: %w", cuesAt, err)
-		}
-		if id != idCues {
-			return matroskaIndex{}, fmt.Errorf("keyframes: seek head points at element %#x, not Cues", id)
-		}
-		cues, err = readElementData(r, cuesAt+headerLen, dataSize, maxCuesSize)
-		if err != nil {
-			return matroskaIndex{}, err
-		}
-	}
-	// Info and Tracks may also come after the clusters, found through the
-	// seek head. Info's timestamp scale converts every cue time, so an index
-	// without it isn't trusted.
-	if !haveInfo && infoAt >= 0 {
-		data, err := readSeekTarget(r, infoAt, idInfo)
-		if err != nil {
-			return matroskaIndex{}, err
-		}
-		var ok bool
-		if timescale, duration, ok = parseInfo(data); !ok {
-			return matroskaIndex{}, ErrNoIndex
-		}
-		haveInfo = true
-	}
-	if !haveTrack && tracksAt >= 0 {
-		data, err := readSeekTarget(r, tracksAt, idTracks)
-		if err != nil {
-			return matroskaIndex{}, err
-		}
-		var scaled bool
-		video, frameNS, scaled, haveTrack = firstVideoTrack(data)
-		if scaled {
-			return matroskaIndex{}, ErrNoIndex
-		}
-	}
-	if cues == nil || !haveTrack || !haveInfo {
+	if h.cues == nil || !h.haveTrack || !h.haveInfo {
 		return matroskaIndex{}, ErrNoIndex
 	}
 
-	ticks, clusters, complete := cuePoints(cues, video)
-	if !complete || len(ticks) == 0 {
+	ticks, clusters, ok := cuePoints(h.cues, h.video)
+	if !ok || len(ticks) == 0 {
 		// A malformed cue point ends the list early, so the points read so
 		// far would leave out later keyframes; a dependent video cue isn't
 		// a boundary a segment can start at.
 		return matroskaIndex{}, ErrNoIndex
 	}
-	if checkCoverage {
-		if err := checkCueCoverage(r, segStart, segEnd, video, ticks, clusters); err != nil {
-			return matroskaIndex{}, err
-		}
+	if err := checkCueCoverage(ctx, r, segStart, segEnd, h.video, ticks, clusters); err != nil {
+		return matroskaIndex{}, err
 	}
 	idx := Index{Keyframes: make([]float64, len(ticks))}
 	for i, t := range ticks {
-		idx.Keyframes[i] = float64(t) * float64(timescale) / 1e9
+		idx.Keyframes[i] = float64(t) * float64(h.timescale) / 1e9
 	}
-	if duration > 0 {
-		idx.Duration = duration * float64(timescale) / 1e9
+	if h.duration > 0 {
+		idx.Duration = h.duration * float64(h.timescale) / 1e9
 	}
+	idx.hevc = newHEVCLayout(h.videoData, h.cues, h.video, ticks, segStart)
 	return matroskaIndex{
-		Index: idx, segStart: segStart, segEnd: segEnd, video: video, ticks: ticks,
-		timescale: timescale, frameSeconds: float64(frameNS) / 1e9,
+		Index: idx, segStart: segStart, segEnd: segEnd, video: h.video, ticks: ticks, clusters: clusters,
+		timescale: h.timescale, frameSeconds: float64(h.frameNS) / 1e9,
 	}, nil
 }
 
-// readElementHeader reads an element's ID and data size at off, returning the
-// header's length. A data size of unknownSize means the element runs to the
-// end of its parent.
-func readElementHeader(r io.ReaderAt, off int64) (id uint64, size int64, headerLen int64, err error) {
-	var buf [12]byte
-	n, err := r.ReadAt(buf[:], off)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, 0, err
+func readSegmentBounds(ctx context.Context, r io.ReaderAt, size int64) (segStart, segEnd int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
 	}
-	if n == 0 {
-		if err == nil {
-			err = io.EOF
+	id, dataSize, headerLen, err := matroska.ReadElementHeader(r, 0)
+	if err != nil {
+		if isShortRead(err) {
+			// Empty, or not starting with an EBML element at all.
+			return 0, 0, notMatroskaError{}
 		}
-		return 0, 0, 0, err
+		return 0, 0, fmt.Errorf("keyframes: read EBML header: %w", err)
 	}
-	b := buf[:n]
-	id, idLen, ok := readVint(b, true)
-	if !ok {
-		return 0, 0, 0, io.ErrUnexpectedEOF
+	if id != idEBML || dataSize < 0 || headerLen > size || dataSize > size-headerLen {
+		return 0, 0, notMatroskaError{}
 	}
-	raw, sizeLen, ok := readVint(b[idLen:], false)
-	if !ok {
-		return 0, 0, 0, io.ErrUnexpectedEOF
+	pos := headerLen + dataSize
+
+	id, segSize, headerLen, err := matroska.ReadElementHeader(r, pos)
+	if err != nil {
+		if isShortRead(err) {
+			return 0, 0, notMatroskaError{}
+		}
+		return 0, 0, fmt.Errorf("keyframes: read segment: %w", err)
 	}
-	size = int64(raw) //nolint:gosec // readElementData rejects a negative size; an overflowing vint is malformed input.
-	if raw == (uint64(1)<<(7*sizeLen))-1 {
-		size = unknownSize
+	if id != idSegment {
+		return 0, 0, notMatroskaError{}
 	}
-	return id, size, int64(idLen + sizeLen), nil
+	segStart = pos + headerLen
+	segEnd = size
+	if segSize != unknownSize && segSize <= segEnd-segStart {
+		segEnd = segStart + segSize
+	}
+	return segStart, segEnd, nil
 }
 
-func readElementData(r io.ReaderAt, off, size, limit int64) ([]byte, error) {
-	if size == unknownSize || size < 0 || size > limit {
-		return nil, fmt.Errorf("keyframes: element at %d has unsupported size %d", off, size)
+func scanSegmentHeader(ctx context.Context, r io.ReaderAt, segStart, segEnd int64) (segmentHeader, error) {
+	h := segmentHeader{timescale: defaultTimescale, cuesAt: -1, infoAt: -1, tracksAt: -1}
+	for at, visited, seekHeads := segStart, 0, 0; at < segEnd && visited < maxTopLevelVisited; visited++ {
+		if err := ctx.Err(); err != nil {
+			return segmentHeader{}, err
+		}
+		id, dataSize, headerLen, err := matroska.ReadElementHeader(r, at)
+		if err != nil {
+			if isShortRead(err) {
+				break
+			}
+			return segmentHeader{}, fmt.Errorf("keyframes: read element at %d: %w", at, err)
+		}
+		dataAt := at + headerLen
+		if err := readSegmentHeaderElement(ctx, r, id, dataAt, dataSize, segStart, segEnd, &seekHeads, &h); err != nil {
+			return segmentHeader{}, err
+		}
+		if h.cues != nil && h.haveInfo && h.haveTrack {
+			break
+		}
+		// Clusters hold the media. Stop the linear scan at the first one and
+		// jump to the Cues the seek head points at, if they come later.
+		if id == idCluster || dataSize == unknownSize || dataSize > segEnd-dataAt {
+			break
+		}
+		at = dataAt + dataSize
 	}
-	data := make([]byte, size)
-	if _, err := r.ReadAt(data, off); err != nil {
-		return nil, fmt.Errorf("keyframes: read element at %d: %w", off, err)
-	}
-	return data, nil
+	return h, nil
 }
 
-// readVint reads an EBML variable-length integer. IDs keep their length
-// marker bit; sizes drop it.
-func readVint(b []byte, keepMarker bool) (value uint64, length int, ok bool) {
-	if len(b) == 0 || b[0] == 0 {
-		return 0, 0, false
+func readSegmentHeaderElement(ctx context.Context, r io.ReaderAt, id uint64, dataAt, dataSize, segStart, segEnd int64, seekHeads *int, h *segmentHeader) error {
+	switch id {
+	case idSeekHead:
+		if *seekHeads >= maxSeekHeads || (h.cues != nil || h.cuesAt >= 0) && (h.haveInfo || h.infoAt >= 0) && (h.haveTrack || h.tracksAt >= 0) {
+			return nil
+		}
+		*seekHeads++
+		data, err := matroska.ReadElementData(r, dataAt, dataSize, maxSeekHeadSize)
+		if err != nil {
+			return err
+		}
+		parseSeekHead(data, segStart, segEnd, h)
+	case idInfo:
+		if h.haveInfo {
+			return nil
+		}
+		data, err := matroska.ReadElementData(r, dataAt, dataSize, maxInfoSize)
+		if err != nil {
+			return err
+		}
+		timescale, duration, ok := parseInfo(data)
+		if !ok {
+			return ErrNoIndex
+		}
+		h.timescale, h.duration, h.haveInfo = timescale, duration, true
+	case idTracks:
+		if h.haveTrack {
+			return nil
+		}
+		data, err := matroska.ReadElementData(r, dataAt, dataSize, maxTracksSize)
+		if err != nil {
+			return err
+		}
+		return applyTracks(data, h)
+	case idCues:
+		if h.cues != nil {
+			return nil
+		}
+		cues, err := matroska.ReadElementData(r, dataAt, dataSize, maxCuesSize)
+		if err != nil {
+			return err
+		}
+		h.cues = cues
 	}
-	length = 1
-	for mask := byte(0x80); b[0]&mask == 0; mask >>= 1 {
-		length++
+	return nil
+}
+
+func resolveDeferredMetadata(ctx context.Context, r io.ReaderAt, h *segmentHeader) error {
+	if h.cues == nil && h.cuesAt >= 0 {
+		cues, err := readSeekTarget(ctx, r, h.cuesAt, idCues, maxCuesSize)
+		if err != nil {
+			return err
+		}
+		h.cues = cues
 	}
-	if length > 8 || len(b) < length {
-		return 0, 0, false
+	// Info and Tracks may also come after the clusters, found through the
+	// seek head. Info's timestamp scale converts every cue time, so an index
+	// without it isn't trusted.
+	if !h.haveInfo && h.infoAt >= 0 {
+		data, err := readSeekTarget(ctx, r, h.infoAt, idInfo, maxInfoSize)
+		if err != nil {
+			return err
+		}
+		timescale, duration, ok := parseInfo(data)
+		if !ok {
+			return ErrNoIndex
+		}
+		h.timescale, h.duration, h.haveInfo = timescale, duration, true
 	}
-	value = uint64(b[0])
-	if !keepMarker {
-		value &= uint64(0xFF >> length)
+	if !h.haveTrack && h.tracksAt >= 0 {
+		data, err := readSeekTarget(ctx, r, h.tracksAt, idTracks, maxTracksSize)
+		if err != nil {
+			return err
+		}
+		if err := applyTracks(data, h); err != nil {
+			return err
+		}
 	}
-	for _, c := range b[1:length] {
-		value = value<<8 | uint64(c)
+	return nil
+}
+
+func parseSeekHead(data []byte, segStart, segEnd int64, h *segmentHeader) {
+	matroska.WalkSeekEntries(data, func(e matroska.SeekEntry) {
+		if e.Position >= segEnd-segStart {
+			return
+		}
+		target := segStart + e.Position
+		switch e.ID {
+		case idCues:
+			if h.cuesAt < 0 {
+				h.cuesAt = target
+			}
+		case idInfo:
+			if h.infoAt < 0 {
+				h.infoAt = target
+			}
+		case idTracks:
+			if h.tracksAt < 0 {
+				h.tracksAt = target
+			}
+		}
+	})
+}
+
+func applyTracks(data []byte, h *segmentHeader) error {
+	video, frameNS, scaled, found, videoData := firstVideoTrack(data)
+	if scaled {
+		// The track's timestamps are scaled again, a deprecated
+		// feature the times here don't apply; don't plan from them.
+		return ErrNoIndex
 	}
-	return value, length, true
+	h.video, h.frameNS, h.haveTrack, h.videoData = video, frameNS, found, videoData
+	return nil
 }
 
 // readSeekTarget reads the element a seek head points at, which must be want.
-func readSeekTarget(r io.ReaderAt, at int64, want uint64) ([]byte, error) {
-	id, dataSize, headerLen, err := readElementHeader(r, at)
+func readSeekTarget(ctx context.Context, r io.ReaderAt, at int64, want uint64, limit int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	id, dataSize, headerLen, err := matroska.ReadElementHeader(r, at)
 	if err != nil {
 		return nil, fmt.Errorf("keyframes: read element at %d: %w", at, err)
 	}
 	if id != want {
 		return nil, fmt.Errorf("keyframes: seek head points at element %#x, not %#x", id, want)
 	}
-	return readElementData(r, at+headerLen, dataSize, maxMetadataSize)
-}
-
-// childrenComplete is children, reporting whether every child was well
-// formed: false when malformed data stopped the walk early.
-func childrenComplete(data []byte, fn func(id uint64, payload []byte)) bool {
-	for len(data) > 0 {
-		id, idLen, ok := readVint(data, true)
-		if !ok {
-			return false
-		}
-		raw, sizeLen, ok := readVint(data[idLen:], false)
-		if !ok {
-			return false
-		}
-		start := idLen + sizeLen
-		if raw > uint64(len(data)-start) { //nolint:gosec // raw is bounded by len(data)-start before conversion; len is non-negative.
-			return false
-		}
-		end := start + int(raw) //nolint:gosec // raw is bounded by len(data)-start before conversion, so int(raw) fits.
-		fn(id, data[start:end])
-		data = data[end:]
-	}
-	return true
-}
-
-// children calls fn for each child element in a master element's data. It
-// stops at the first malformed child.
-func children(data []byte, fn func(id uint64, payload []byte)) {
-	for len(data) > 0 {
-		id, idLen, ok := readVint(data, true)
-		if !ok {
-			return
-		}
-		raw, sizeLen, ok := readVint(data[idLen:], false)
-		if !ok {
-			return
-		}
-		start := idLen + sizeLen
-		if raw > uint64(len(data)-start) { //nolint:gosec // raw is bounded by len(data)-start before conversion; len is non-negative.
-			return
-		}
-		end := start + int(raw) //nolint:gosec // raw is bounded by len(data)-start before conversion, so int(raw) fits.
-		fn(id, data[start:end])
-		data = data[end:]
-	}
-}
-
-func readUint(b []byte) uint64 {
-	var v uint64
-	for _, c := range b {
-		v = v<<8 | uint64(c)
-	}
-	return v
-}
-
-func readFloat(b []byte) float64 {
-	switch len(b) {
-	case 4:
-		return float64(math.Float32frombits(binary.BigEndian.Uint32(b)))
-	case 8:
-		return math.Float64frombits(binary.BigEndian.Uint64(b))
-	}
-	return 0
-}
-
-func seekPosition(seekHead []byte, target uint64) (int64, bool) {
-	var (
-		pos   int64
-		found bool
-	)
-	children(seekHead, func(id uint64, seek []byte) {
-		if id != idSeek || found {
-			return
-		}
-		var seekID uint64
-		var seekPos int64 = -1
-		children(seek, func(id uint64, v []byte) {
-			switch id {
-			case idSeekID:
-				seekID = readUint(v)
-			case idSeekPosition:
-				seekPos = int64(readUint(v)) //nolint:gosec // Seek position is a container file offset; a negative result is rejected by the following check.
-			}
-		})
-		if seekID == target && seekPos >= 0 {
-			pos, found = seekPos, true
-		}
-	})
-	return pos, found
+	return matroska.ReadElementData(r, at+headerLen, dataSize, limit)
 }
 
 // parseInfo reads Info's timestamp scale, defaulting when it is absent, and
@@ -503,45 +444,47 @@ func seekPosition(seekHead []byte, target uint64) (int64, bool) {
 // or that doesn't fit, or incomplete metadata: guessed scaling is unsafe.
 func parseInfo(info []byte) (timescale int64, duration float64, ok bool) {
 	timescale, ok = defaultTimescale, true
-	complete := childrenComplete(info, func(id uint64, v []byte) {
+	complete := matroska.ChildrenComplete(info, func(id uint64, v []byte) {
 		switch id {
 		case idTimestampScale:
-			if s := int64(readUint(v)); s > 0 { //nolint:gosec // Timestamp scale must be positive; a non-positive conversion is rejected.
-				timescale = s
+			if s := matroska.Uint(v); s > 0 && s <= math.MaxInt64 {
+				timescale = int64(s)
 			} else {
 				ok = false
 			}
 		case idDuration:
-			duration = readFloat(v)
+			duration = matroska.Float(v)
 		}
 	})
 	return timescale, duration, complete && ok
 }
 
-func firstVideoTrack(tracks []byte) (number, frameNS uint64, scaled, found bool) {
-	children(tracks, func(id uint64, entry []byte) {
+// firstVideoTrack returns the first video track's number, default frame
+// duration, whether it scales its timestamps again, and its TrackEntry data.
+func firstVideoTrack(tracks []byte) (number, frameNS uint64, scaled, found bool, entryData []byte) {
+	matroska.Children(tracks, func(id uint64, entry []byte) {
 		if id != idTrackEntry || found {
 			return
 		}
 		var n, kind, frame uint64
 		trackScale := 1.0
-		children(entry, func(id uint64, v []byte) {
+		matroska.Children(entry, func(id uint64, v []byte) {
 			switch id {
 			case idTrackNumber:
-				n = readUint(v)
+				n = matroska.Uint(v)
 			case idTrackType:
-				kind = readUint(v)
+				kind = matroska.Uint(v)
 			case idDefaultDuration:
-				frame = readUint(v)
+				frame = matroska.Uint(v)
 			case idTrackTimestampScale:
-				trackScale = readFloat(v)
+				trackScale = matroska.Float(v)
 			}
 		})
 		if kind == trackTypeVideo && n > 0 {
-			number, frameNS, scaled, found = n, frame, trackScale != 1, true
+			number, frameNS, scaled, found, entryData = n, frame, trackScale != 1, true, entry
 		}
 	})
-	return number, frameNS, scaled, found
+	return number, frameNS, scaled, found, entryData
 }
 
 // cuePoints returns the times, in ticks, of the cue points that index the
@@ -583,55 +526,17 @@ func cuePoints(cues []byte, video uint64) (ticks []uint64, clusters []int64, ok 
 // say). It reports false when a malformed cue point stopped the walk early,
 // or when a video cue isn't independent (see cuePoints).
 func walkCuePoints(cues []byte, video uint64, fn func(ticks uint64, cluster int64)) bool {
-	complete := true
-	complete = childrenComplete(cues, func(id uint64, point []byte) {
-		if id != idCuePoint {
+	independent := true
+	complete := matroska.WalkCuePoints(cues, func(t uint64, hasTime bool, pos matroska.CueTrackPosition) {
+		if pos.Track != video {
 			return
 		}
-		var (
-			t       uint64
-			hasTime bool
-			isVideo bool
-			cluster int64 = -1
-		)
-		if !childrenComplete(point, func(id uint64, v []byte) {
-			switch id {
-			case idCueTime:
-				t, hasTime = readUint(v), true
-			case idCueTrackPos:
-				var (
-					track     uint64
-					pos       int64 = -1
-					dependent bool
-				)
-				// Malformed data here could hide the video track's entry.
-				if !childrenComplete(v, func(id uint64, v []byte) {
-					switch id {
-					case idCueTrack:
-						track = readUint(v)
-					case idCueClusterPosition:
-						pos = int64(readUint(v)) //nolint:gosec // A cue cluster position is a container offset; negative or out-of-range values are rejected when seeked.
-					case idCueReference:
-						dependent = true
-					case idCueCodecState:
-						dependent = dependent || readUint(v) != 0
-					}
-				}) {
-					complete = false
-				}
-				if track == video {
-					isVideo, cluster = true, pos
-					if dependent {
-						complete = false
-					}
-				}
-			}
-		}) {
-			complete = false
+		if pos.HasReference || pos.CodecState != 0 {
+			independent = false
 		}
-		if hasTime && isVideo {
-			fn(t, cluster)
+		if hasTime {
+			fn(t, pos.ClusterPosition)
 		}
-	}) && complete
-	return complete
+	})
+	return complete && independent
 }

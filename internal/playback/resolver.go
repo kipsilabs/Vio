@@ -5,7 +5,6 @@ package playback
 import (
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -75,15 +74,9 @@ func (c *ClientCapabilities) NormalizeAndValidateVideoDecode() error {
 		CodecsVideo:   c.CodecsVideo,
 		VideoDecode:   c.VideoDecode,
 	}
-	// The structural validate/normalize split is the current protocol-v3
-	// shape: validate first (nothing rewritten), then canonicalize. The
-	// download path has already proven the evidence tier can validate the
-	// entries above, so structural validation here only enforces the same
-	// bounds the v3 start path applies.
-	if err := validateVideoCapabilitiesStructureV3(&detailed, c.ClientFeatures); err != nil {
+	if err := normalizeAndValidateVideoCapabilitiesV3(&detailed, c.ClientFeatures); err != nil {
 		return err
 	}
-	normalizeVideoCapabilitiesV3(&detailed)
 	c.CodecsVideo = detailed.CodecsVideo
 	c.VideoDecode = detailed.VideoDecode
 	return nil
@@ -148,18 +141,8 @@ func Resolve(file *models.MediaFile, caps ClientCapabilities, settings AdminSett
 	// Audio is considered OK if the client can decode the codec itself OR its
 	// sink can passthrough it. Passthrough lets us stream-copy surround audio
 	// (EAC3/AC3/DTS/TrueHD) to HDMI AVRs instead of re-encoding to stereo AAC.
-	// The scanner reports Atmos as "atmos"/"eac3j0c"; clients advertise it under
-	// either name or as plain eac3, so those aliases are accepted on both sides.
-	audioCodec := strings.ToLower(strings.TrimSpace(file.CodecAudio))
-	var audioOK bool
-	if audioCodec == "atmos" || audioCodec == "eac3j0c" {
-		audioOK = containsStr(caps.AudioPassthroughCodecs, "atmos") ||
-			containsStr(caps.AudioPassthroughCodecs, "eac3j0c") ||
-			containsStr(caps.AudioPassthroughCodecs, "eac3")
-	} else {
-		audioOK = containsStr(caps.CodecsAudio, file.CodecAudio) ||
-			containsStr(caps.AudioPassthroughCodecs, file.CodecAudio)
-	}
+	audioOK := containsStr(caps.CodecsAudio, file.CodecAudio) ||
+		containsStr(caps.AudioPassthroughCodecs, file.CodecAudio)
 	// Check if client supports the container.
 	containerOK := containsStr(caps.Containers, file.Container)
 
@@ -271,15 +254,9 @@ func resolutionFits(fileRes, maxRes string) bool {
 	return resolutionOrder(fileRes) <= resolutionOrder(maxRes)
 }
 
-// containsStr checks if a slice contains a string (case-insensitive).
+// containsStr checks if a slice contains a string.
 func containsStr(slice []string, s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return false
-	}
-	return slices.ContainsFunc(slice, func(item string) bool {
-		return strings.EqualFold(strings.TrimSpace(item), s)
-	})
+	return slices.Contains(slice, s)
 }
 
 // videoCopyUnsafeFile reports whether the file's video stream cannot be safely
@@ -287,6 +264,13 @@ func containsStr(slice []string, s string) bool {
 // bitstream scan (H.264 sources that redefine a pic_parameter_set_id in-band
 // with conflicting content). Scan failures also disable copy for the current
 // decision while remaining eligible for retry on a later request.
+//
+// The track flags are runtime-only: they are stamped by the probe ensurer,
+// which only the playback start path and the watch surfaces run. The verdict
+// persisted on the media_files row carries the same answer and is present on
+// every repository read, so it is honored directly — a replan, a
+// Jellyfin-protocol route decision, and a fresh start must all reach the same
+// conclusion about the same file.
 func videoCopyUnsafeFile(file *models.MediaFile) bool {
 	if file == nil || len(file.VideoTracks) == 0 {
 		return false
@@ -295,22 +279,6 @@ func videoCopyUnsafeFile(file *models.MediaFile) bool {
 	if track.VideoCopyUnsafe || (track.MultiplePPS != nil && *track.MultiplePPS) {
 		return true
 	}
-	if verdict, ok := file.PersistedVideoCopyVerdict(); ok {
-		return verdict
-	}
-	return false
-}
-
-// preparedRemuxEncodesAudio reports whether a remux would encode any audio track.
-func preparedRemuxEncodesAudio(file *models.MediaFile) bool {
-	if !PreparedTracksAvailable(file) {
-		return !preparedAudioCopyable(file.CodecAudio, normalizeCodecV3(file.CodecAudio))
-	}
-	primary := normalizeCodecV3(file.CodecAudio)
-	for _, track := range file.AudioTracks {
-		if !preparedAudioCopyable(track.Codec, primary) {
-			return true
-		}
-	}
-	return false
+	multi, known := file.PersistedVideoCopyVerdict()
+	return known && multi
 }

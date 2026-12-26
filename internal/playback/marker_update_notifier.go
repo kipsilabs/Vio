@@ -12,9 +12,13 @@ import (
 	"github.com/google/uuid"
 )
 
+type markerUpdateSessionLookup interface {
+	GetSessionsByMediaFileID(fileID int) []*Session
+}
+
 // MarkerUpdateNotifier publishes live marker updates to active playback sessions.
 type MarkerUpdateNotifier struct {
-	sessions sessionLookup
+	sessions markerUpdateSessionLookup
 	hub      *RealtimeHub
 	sourceID string
 
@@ -30,7 +34,7 @@ type markerUpdateSnapshot struct {
 	Segments []models.MarkerSegment `json:"marker_segments"`
 }
 
-func NewMarkerUpdateNotifier(sessions sessionLookup, hub *RealtimeHub) *MarkerUpdateNotifier {
+func NewMarkerUpdateNotifier(sessions markerUpdateSessionLookup, hub *RealtimeHub) *MarkerUpdateNotifier {
 	if sessions == nil || hub == nil {
 		return nil
 	}

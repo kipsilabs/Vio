@@ -13,6 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
+type subtitleReadySessionLookup interface {
+	GetSessionsByMediaFileID(fileID int) []*Session
+}
+
 // SubtitleInventoryResolver resolves the frozen combined-ordinal inventory for
 // a file so realtime events can name a new track by its ordinal, identity, and
 // stream URL rather than leaving the client to reconstruct one.
@@ -34,17 +38,21 @@ type SubtitleInventoryResolver interface {
 // It satisfies the subtitles/ai Notifier interface structurally, keeping the ai
 // package free of any playback dependency.
 type SubtitleReadyNotifier struct {
-	sessions           sessionLookup
+	sessions           subtitleReadySessionLookup
 	hub                *RealtimeHub
 	inventory          SubtitleInventoryResolver
 	translationSession *Session
 
-	// Timing changes and sync progress reach sessions on other API servers
+	// New subtitles, timing changes and sync progress reach sessions on other API servers
 	// through the event bus (UseEventBus); sourceID drops this server's own
 	// messages. The bus is shared by the copies BindTranslation makes.
 	sourceID string
 	bus      *timingBus
 }
+
+// remoteSubtitleReadyTimeout bounds delivering another server's subtitle
+// announcement to this server's sessions.
+const remoteSubtitleReadyTimeout = 10 * time.Second
 
 type timingBus struct {
 	mu      sync.RWMutex
@@ -71,6 +79,16 @@ type subtitleSyncMessage struct {
 	Job        SubtitleSyncJob    `json:"job"`
 }
 
+// subtitleReadyMessage announces a new stored subtitle to the other API
+// servers. Servers that predate it ignore the event type.
+type subtitleReadyMessage struct {
+	SourceID   string `json:"source_id"`
+	FileID     int    `json:"file_id"`
+	SubtitleID int    `json:"subtitle_id"`
+	Language   string `json:"language,omitempty"`
+	Label      string `json:"label,omitempty"`
+}
+
 // subtitleTimingMessage is a timing change sent to the other API servers.
 // SubtitleID names a stored subtitle; SyncKey names either kind, and is
 // absent from servers that predate sidecar sync.
@@ -94,15 +112,15 @@ func (c timingChange) valid() bool { return c.fileID > 0 && c.syncKey != "" }
 // missing (callers treat a nil notifier as a no-op). A nil inventory resolver
 // is allowed: events then omit the track block and the client refetches its
 // plan to learn the new ordinal.
-func NewSubtitleReadyNotifier(sessions sessionLookup, hub *RealtimeHub, inventory SubtitleInventoryResolver) *SubtitleReadyNotifier {
+func NewSubtitleReadyNotifier(sessions subtitleReadySessionLookup, hub *RealtimeHub, inventory SubtitleInventoryResolver) *SubtitleReadyNotifier {
 	if sessions == nil || hub == nil {
 		return nil
 	}
 	return &SubtitleReadyNotifier{sessions: sessions, hub: hub, inventory: inventory, sourceID: uuid.NewString(), bus: &timingBus{}}
 }
 
-// UseEventBus delivers timing changes and sync updates to sessions on every
-// API server. Messages travel under the realtime event name they produce.
+// UseEventBus delivers new subtitles, timing changes and sync updates to
+// sessions on every API server. Messages travel under the realtime event name they produce.
 // Call it once during startup with the server lifetime context; repeated
 // calls do not add subscriptions.
 func (n *SubtitleReadyNotifier) UseEventBus(
@@ -123,6 +141,22 @@ func (n *SubtitleReadyNotifier) UseEventBus(
 	}
 	if err := subscribe(ctx, func(event RealtimeEventName, payload string) {
 		if ctx.Err() != nil {
+			return
+		}
+		if event == RealtimeEventSubtitleReady {
+			var msg subtitleReadyMessage
+			if json.Unmarshal([]byte(payload), &msg) != nil || msg.SourceID == "" || msg.SourceID == n.sourceID ||
+				msg.FileID <= 0 || msg.SubtitleID <= 0 {
+				return
+			}
+			// The bus calls handlers one at a time, and resolving each
+			// session's track reads the database, so deliver off the bus
+			// under the same limit the announcing server uses.
+			go func() {
+				dispatchCtx, cancel := context.WithTimeout(ctx, remoteSubtitleReadyTimeout)
+				defer cancel()
+				n.dispatchSubtitleReady(dispatchCtx, msg.FileID, msg.SubtitleID, msg.Language, msg.Label)
+			}()
 			return
 		}
 		if event == RealtimeEventSubtitleSyncUpdated {
@@ -150,13 +184,20 @@ func (n *SubtitleReadyNotifier) UseEventBus(
 	return nil
 }
 
-// SubtitleReady notifies active sessions for the file that a new subtitle track
-// with the given downloaded-subtitle ID is available.
+// SubtitleReady notifies active sessions for the file, on every API server,
+// that a new subtitle track with the given downloaded-subtitle ID is available.
 func (n *SubtitleReadyNotifier) SubtitleReady(ctx context.Context, mediaFileID, subtitleID int, language, label string) {
 	if n == nil || mediaFileID <= 0 || subtitleID <= 0 {
 		return
 	}
+	// Publish before the local fan-out, which resolves a track per session and
+	// could otherwise spend the caller's deadline before other servers hear.
+	n.publish(ctx, RealtimeEventSubtitleReady, subtitleReadyMessage{SourceID: n.sourceID, FileID: mediaFileID,
+		SubtitleID: subtitleID, Language: language, Label: label})
+	n.dispatchSubtitleReady(ctx, mediaFileID, subtitleID, language, label)
+}
 
+func (n *SubtitleReadyNotifier) dispatchSubtitleReady(ctx context.Context, mediaFileID, subtitleID int, language, label string) {
 	for _, session := range n.sessions.GetSessionsByMediaFileID(mediaFileID) {
 		if session == nil || session.ID == "" || !session.HasRealtimeConnection {
 			continue
@@ -164,15 +205,13 @@ func (n *SubtitleReadyNotifier) SubtitleReady(ctx context.Context, mediaFileID, 
 		track := n.resolveTrack(ctx, session.ID, mediaFileID, downloadedTrack(subtitleID))
 		event, err := NewSubtitleReadyEvent(session.ID, mediaFileID, subtitleID, language, label, track)
 		if err != nil {
-			slog.Log(ctx, slog.LevelWarn, "failed to encode subtitle ready realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeEncodeFailed, -1,
-					"session_id", session.ID, "file_id", mediaFileID, "subtitle_id", subtitleID, "error", err)...)
+			slog.WarnContext(ctx, "failed to encode subtitle ready realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", mediaFileID, "subtitle_id", subtitleID, "error", err)
 			continue
 		}
 		if err := n.hub.Send(session.ID, event); err != nil && !errors.Is(err, ErrRealtimeConnectionNotFound) {
-			slog.Log(ctx, slog.LevelWarn, "failed to deliver subtitle ready realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeDeliveryFailed, -1,
-					"session_id", session.ID, "file_id", mediaFileID, "subtitle_id", subtitleID, "error", err)...)
+			slog.WarnContext(ctx, "failed to deliver subtitle ready realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", mediaFileID, "subtitle_id", subtitleID, "error", err)
 		}
 	}
 }
@@ -235,15 +274,13 @@ func (n *SubtitleReadyNotifier) dispatchSyncUpdated(ctx context.Context, update 
 			Timing: update.Timing, Job: update.Job,
 		})
 		if err != nil {
-			slog.Log(ctx, slog.LevelWarn, "failed to encode subtitle sync realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeEncodeFailed, -1,
-					"session_id", session.ID, "file_id", update.FileID, "sync_key", update.SyncKey, "error", err)...)
+			slog.WarnContext(ctx, "failed to encode subtitle sync realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", update.FileID, "sync_key", update.SyncKey, "error", err)
 			continue
 		}
 		if err := n.hub.Send(session.ID, event); err != nil && !errors.Is(err, ErrRealtimeConnectionNotFound) {
-			slog.Log(ctx, slog.LevelWarn, "failed to deliver subtitle sync realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeDeliveryFailed, -1,
-					"session_id", session.ID, "file_id", update.FileID, "sync_key", update.SyncKey, "error", err)...)
+			slog.WarnContext(ctx, "failed to deliver subtitle sync realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", update.FileID, "sync_key", update.SyncKey, "error", err)
 		}
 	}
 }
@@ -262,29 +299,27 @@ func (n *SubtitleReadyNotifier) dispatchTimingChanged(ctx context.Context, chang
 		})
 		event, err := NewSubtitleTimingChangedEvent(session.ID, change.fileID, change.subtitleID, change.syncKey, track)
 		if err != nil {
-			slog.Log(ctx, slog.LevelWarn, "failed to encode subtitle timing realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeEncodeFailed, -1,
-					"session_id", session.ID, "file_id", change.fileID, "sync_key", change.syncKey, "error", err)...)
+			slog.WarnContext(ctx, "failed to encode subtitle timing realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", change.fileID, "sync_key", change.syncKey, "error", err)
 			continue
 		}
 		if err := n.hub.Send(session.ID, event); err != nil && !errors.Is(err, ErrRealtimeConnectionNotFound) {
-			slog.Log(ctx, slog.LevelWarn, "failed to deliver subtitle timing realtime event",
-				subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeDeliveryFailed, -1,
-					"session_id", session.ID, "file_id", change.fileID, "sync_key", change.syncKey, "error", err)...)
+			slog.WarnContext(ctx, "failed to deliver subtitle timing realtime event", "component", "playback",
+				"session_id", session.ID, "file_id", change.fileID, "sync_key", change.syncKey, "error", err)
 		}
 	}
 }
 
 // TranslationStarted tells one session a live translation has begun.
 func (n *SubtitleReadyNotifier) TranslationStarted(ctx context.Context, sessionID string, fileID int, jobID int64, trackKey, language, label string, totalCues int) {
-	n.sendTranslation(subtitleTraceRequestID(ctx), sessionID, fileID, func() (EventEnvelope, error) {
+	n.sendTranslation(sessionID, fileID, func() (EventEnvelope, error) {
 		return NewSubtitleTranslationStartedEvent(sessionID, fileID, jobID, trackKey, language, label, totalCues)
 	})
 }
 
 // TranslationCues pushes a batch of translated cues to one session.
 func (n *SubtitleReadyNotifier) TranslationCues(ctx context.Context, sessionID string, fileID int, jobID int64, trackKey string, cues []StreamCue, done, total int) {
-	n.sendTranslation(subtitleTraceRequestID(ctx), sessionID, fileID, func() (EventEnvelope, error) {
+	n.sendTranslation(sessionID, fileID, func() (EventEnvelope, error) {
 		return NewSubtitleTranslationCuesEvent(sessionID, fileID, jobID, trackKey, cues, done, total)
 	})
 }
@@ -292,14 +327,14 @@ func (n *SubtitleReadyNotifier) TranslationCues(ctx context.Context, sessionID s
 // TranslationCompleted tells one session a live translation finished.
 func (n *SubtitleReadyNotifier) TranslationCompleted(ctx context.Context, sessionID string, fileID int, jobID int64, trackKey string, subtitleID int, language, label string) {
 	track := n.resolveTrack(ctx, sessionID, fileID, downloadedTrack(subtitleID))
-	n.sendTranslation(subtitleTraceRequestID(ctx), sessionID, fileID, func() (EventEnvelope, error) {
+	n.sendTranslation(sessionID, fileID, func() (EventEnvelope, error) {
 		return NewSubtitleTranslationCompletedEvent(sessionID, fileID, jobID, trackKey, subtitleID, language, label, track)
 	})
 }
 
 // TranslationFailed tells one session a live translation failed.
 func (n *SubtitleReadyNotifier) TranslationFailed(ctx context.Context, sessionID string, fileID int, jobID int64, trackKey, message string) {
-	n.sendTranslation(subtitleTraceRequestID(ctx), sessionID, fileID, func() (EventEnvelope, error) {
+	n.sendTranslation(sessionID, fileID, func() (EventEnvelope, error) {
 		return NewSubtitleTranslationFailedEvent(sessionID, fileID, jobID, trackKey, message)
 	})
 }
@@ -308,7 +343,7 @@ func (n *SubtitleReadyNotifier) TranslationFailed(ctx context.Context, sessionID
 // subtitle row is already committed when these events fire, so the entry it
 // resolves to carries the same ordinal the next plan will publish.
 //
-// The row ID is server-private but retained on each inventory item, so match it
+// The stored row ID is retained on each inventory item, so match it
 // exactly. Language/label are presentation metadata and need not be unique.
 func (n *SubtitleReadyNotifier) resolveTrack(ctx context.Context, sessionID string, fileID int, match func(SubtitleInventoryItemV3) bool) *SubtitleInventoryItemV3 {
 	if n == nil || n.inventory == nil || fileID <= 0 {
@@ -316,23 +351,20 @@ func (n *SubtitleReadyNotifier) resolveTrack(ctx context.Context, sessionID stri
 	}
 	file, err := n.inventory.MediaFile(ctx, fileID)
 	if err != nil || file == nil {
-		slog.Log(ctx, slog.LevelWarn, "subtitle realtime event omits track identity",
-			subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeSkipped, -1,
-				"file_id", fileID, "error", err)...)
+		slog.WarnContext(ctx, "subtitle realtime event omits track identity", "component", "playback",
+			"file_id", fileID, "error", err)
 		return nil
 	}
 	additional, err := n.inventory.AdditionalSubtitles(ctx, file)
 	if err != nil {
-		slog.Log(ctx, slog.LevelWarn, "subtitle realtime event omits track identity",
-			subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeSkipped, -1,
-				"file_id", fileID, "error", err)...)
+		slog.WarnContext(ctx, "subtitle realtime event omits track identity", "component", "playback",
+			"file_id", fileID, "error", err)
 		return nil
 	}
 	features, err := n.inventory.SessionClientFeatures(ctx, sessionID)
 	if err != nil {
-		slog.Log(ctx, slog.LevelWarn, "subtitle realtime event omits track identity",
-			subtitleTraceAttrs(ctx, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeSkipped, -1,
-				"file_id", fileID, "error", err)...)
+		slog.WarnContext(ctx, "subtitle realtime event omits track identity", "component", "playback",
+			"file_id", fileID, "error", err)
 		return nil
 	}
 	items := ScopeSubtitleInventoryV3(sessionID, file, BuildSubtitleInventoryV3(file, additional), features)
@@ -352,28 +384,21 @@ func (n *SubtitleReadyNotifier) resolveTrack(ctx context.Context, sessionID stri
 // downloadedTrack matches the inventory entry of a stored subtitle row.
 func downloadedTrack(subtitleID int) func(SubtitleInventoryItemV3) bool {
 	return func(item SubtitleInventoryItemV3) bool {
-		return item.Source == SubtitleSourceDownloadedV3 && item.downloadedSubtitleID == subtitleID
+		return item.Source == SubtitleSourceDownloadedV3 && item.StoredSubtitleID == subtitleID
 	}
 }
 
 // sendTranslation builds and delivers a translation event to a single session.
-// requestID is the caller's request ID, captured at the exported boundary
-// because delivery runs on a background context; it is threaded into the
-// notify traces so they join the request that started or advanced the job.
-func (n *SubtitleReadyNotifier) sendTranslation(requestID, sessionID string, fileID int, build func() (EventEnvelope, error)) {
+func (n *SubtitleReadyNotifier) sendTranslation(sessionID string, fileID int, build func() (EventEnvelope, error)) {
 	if n == nil || n.hub == nil || sessionID == "" || !n.translationSessionMatches(sessionID, fileID) {
 		return
 	}
 	event, err := build()
 	if err != nil {
-		slog.Log(context.Background(), slog.LevelWarn, "failed to encode subtitle translation realtime event",
-			subtitleTraceAttrsForRequest(requestID, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeEncodeFailed, -1,
-				"session_id", sessionID, "error", err)...)
+		slog.Warn("failed to encode subtitle translation realtime event", "session_id", sessionID, "error", err)
 		return
 	}
 	if err := n.hub.Send(sessionID, event); err != nil && !errors.Is(err, ErrRealtimeConnectionNotFound) {
-		slog.Log(context.Background(), slog.LevelWarn, "failed to deliver subtitle translation realtime event",
-			subtitleTraceAttrsForRequest(requestID, "", SubtitleTracePhaseNotify, SubtitleTraceBytesUnknown, SubtitleTraceOutcomeDeliveryFailed, -1,
-				"session_id", sessionID, "error", err)...)
+		slog.Warn("failed to deliver subtitle translation realtime event", "session_id", sessionID, "error", err)
 	}
 }
