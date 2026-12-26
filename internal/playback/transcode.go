@@ -46,8 +46,15 @@ func init() {
 
 // TranscodeOpts holds configuration for an HLS transcode session.
 type TranscodeOpts struct {
-	InputPath string
-	OutputDir string // e.g., /tmp/silo-transcode/{session_id}/
+	InputPath                        string
+	VirtualSourceOwnerInstallationID int
+	// CanonicalInputPath is the durable source identity used by reconstruction cards.
+	CanonicalInputPath string
+	InputCleanup       func()
+	RefreshInput       func(context.Context) (resolvedPath string, cleanup func(), err error)
+	OnDemuxFailure     func(ctx context.Context, mediaFileID int, canonicalPath string) error
+	OnSourceRejected   func(ctx context.Context, mediaFileID int, canonicalPath string) error
+	OutputDir          string // e.g., /tmp/silo-transcode/{session_id}/
 	// subtitleFilterInputPath is the libass subtitles filter's input: the
 	// burn-in track staged on its own (subtitleFilterFontsDir set), or a
 	// parser-safe local alias of the media file. FFmpeg still opens InputPath
@@ -134,6 +141,8 @@ type TranscodeOpts struct {
 	// older/shared recipes that never resolved a copy seek anchor.
 	CopySeekAnchorResolved  bool
 	TargetResolution        string // e.g., 1080p, 720p
+	SourceHeight            int
+	InitialHWAccel          string
 	TargetCodecVideo        string // e.g., h264 (or hevc if allowed)
 	TargetCodecAudio        string // e.g., aac
 	SegmentDuration         int    // seconds, default 6

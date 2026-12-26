@@ -45,7 +45,8 @@ var (
 
 // FileRepository provides CRUD operations for the media_files table.
 type FileRepository struct {
-	pool *pgxpool.Pool
+	pool                        *pgxpool.Pool
+	virtualCandidateStoreWindow func() time.Duration
 }
 
 type fileQueryer interface {

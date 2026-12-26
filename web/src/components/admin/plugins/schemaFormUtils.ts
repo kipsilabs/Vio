@@ -258,21 +258,7 @@ export function coerceFieldValue(
       case "array:bool":
       case "array:int":
       case "array:num": {
-        let arr: unknown[];
-        if (Array.isArray(raw)) {
-          arr = raw;
-        } else if (typeof raw === "string" && raw.trim() !== "") {
-          try {
-            const parsed = JSON.parse(raw);
-            arr = Array.isArray(parsed) ? parsed : [];
-          } catch {
-            // Leave malformed JSON in the form so schema validation can show
-            // the error instead of silently replacing it with an empty list.
-            return raw;
-          }
-        } else {
-          arr = [];
-        }
+        const arr = Array.isArray(raw) ? raw : [];
         if (fieldType === "array") return arr;
         // A saved list loads as is, so keep a null item a nullable type allows.
         if (fieldType === "array:bool") return arr.map((v) => (v === null ? v : coerceBoolean(v)));
@@ -322,6 +308,26 @@ export function effectiveValue(
 /** Whether a field holds a secret, which renders masked. */
 export function isSecretField(field: PluginAdminFormField): boolean {
   return field.secret || field.control === "PASSWORD";
+}
+
+/**
+ * The form with every secret that holds a saved value marked as saved. Left
+ * blank, such a field keeps its value, so it no longer counts as required.
+ */
+export function withSavedSecrets(
+  form: PluginAdminForm,
+  savedSecrets: readonly string[],
+  placeholder: string,
+): PluginAdminForm {
+  const saved = new Set(savedSecrets);
+  return {
+    ...form,
+    fields: form.fields.map((field) =>
+      saved.has(field.key) && isSecretField(field)
+        ? { ...field, placeholder, required: false }
+        : field,
+    ),
+  };
 }
 
 /**

@@ -948,6 +948,9 @@ type DetailService struct {
 	versionSourceMismatch VersionSourceMismatchSource
 	virtualScoreSem       chan struct{}
 	virtualScoreSemOnce   sync.Once
+	watchRefreshWG        sync.WaitGroup
+	watchRefreshSem       chan struct{}
+	watchRefreshSemOnce   sync.Once
 	itemRepo              *ItemRepository
 	episodeRepo           *EpisodeRepository
 	seasonRepo            *SeasonRepository
@@ -4127,9 +4130,16 @@ func (s *DetailService) newWatchDetail(
 	files []*models.MediaFile,
 	filter AccessFilter,
 	audioPreferenceContentID string,
-	item *models.MediaItem,
-	aliases EditionAliases,
+	args ...any,
 ) *WatchDetail {
+	var item *models.MediaItem
+	var aliases EditionAliases
+	if len(args) > 0 {
+		item, _ = args[0].(*models.MediaItem)
+	}
+	if len(args) > 1 {
+		aliases, _ = args[1].(EditionAliases)
+	}
 	versions, playbackVariants, subtitles, intro, credits, recap, preview := s.buildPlaybackInfo(
 		ctx,
 		files,
@@ -4139,7 +4149,7 @@ func (s *DetailService) newWatchDetail(
 		aliases,
 	)
 	sortVideoVersions(contentType, versions)
-	return &WatchDetail{
+	detail := &WatchDetail{
 		ContentID:        contentID,
 		Type:             contentType,
 		Title:            title,
@@ -4154,20 +4164,10 @@ func (s *DetailService) newWatchDetail(
 		Preview:          preview,
 		files:            files,
 	}
+	s.attachVirtualRanking(ctx, contentID, detail, files)
+	return detail
 }
 
-// effectiveSubtitleDefaults resolves the subtitle preferences that apply to one
-// item, through the canonical resolver.
-//
-// This used to be four levels of hand-written precedence — profile columns,
-// then a library preference row, then a series preference row, each partially
-// overriding the last through Has* flags. The order lives in the manifest now
-// (profile_series, profile_library, profile_device, profile, default), so this
-// function and the contract cannot disagree about which override wins, and a
-// new scope is a manifest change rather than another branch here.
-//
-// The track signature stays on its specialized table: it identifies a concrete
-// track rather than expressing a preference, so it is not a setting.
 func (s *DetailService) effectiveSubtitleDefaults(
 	ctx context.Context,
 	filter AccessFilter,

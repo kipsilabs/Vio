@@ -1386,7 +1386,8 @@ type fulfillCall struct {
 
 type fakeRouterProvider struct {
 	RequestRouterProvider
-	mu sync.Mutex
+	mu         sync.Mutex
+	fulfillMsg string
 
 	// Fulfill behavior.
 	targetsOverride []RouterTarget
