@@ -198,6 +198,7 @@ func privateLogPool(t *testing.T) *pgxpool.Pool {
 // log days before the retention limit. A log over its size cap loses lines in
 // the same order. The size cap deletes nothing from lines that fit, or when its
 // limit cannot be counted or its read fails.
+//nolint:funlen // upstream contract test runs the full cleanup sequence in one flow.
 func TestCleanupOnceDeletesRequestLinesFirstDB(t *testing.T) {
 	pool := privateLogPool(t)
 

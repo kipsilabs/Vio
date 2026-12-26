@@ -36,6 +36,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
+const (
+	compatItemTypeGenre = "Genre"
+	compatQueryTrue     = "true"
+)
+
 // ItemsHandler serves Jellyfin browse/search/item endpoints.
 type ItemsHandler struct {
 	storeProvider    userstore.UserStoreProvider
@@ -418,7 +423,7 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if genre, err := h.codec.DecodeStringID(EncodedIDGenre, rawID); err == nil {
-		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: "Genre", Name: genre}, "genres")
+		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: compatItemTypeGenre, Name: genre}, "genres")
 		return
 	}
 	if studio, err := h.codec.DecodeStringID(EncodedIDStudio, rawID); err == nil {
@@ -550,7 +555,7 @@ func (h *ItemsHandler) handleNameItem(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	titles, err := h.content.BrowseItems(r.Context(), session, url.Values{
-		browseParam: {item.Name}, "limit": {"1"}, "count_only": {"true"},
+		browseParam: {item.Name}, "limit": {"1"}, "count_only": {compatQueryTrue},
 	})
 	if err != nil {
 		writeCompatUpstreamError(w, err)
@@ -1247,10 +1252,10 @@ func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) 
 		params := url.Values{}
 		params.Set("type", itemType)
 		params.Set("limit", "1")
-		params.Set("count_only", "true")
+		params.Set("count_only", compatQueryTrue)
 		if isFavorite {
-			params.Set("compose_state", "true")
-			params.Set("is_favorite", "true")
+			params.Set("compose_state", compatQueryTrue)
+			params.Set("is_favorite", compatQueryTrue)
 		}
 		params.Set("exclude_content_ids", strings.Join(excluded, ","))
 		result, err := h.content.BrowseItems(r.Context(), session, params)
@@ -1934,7 +1939,7 @@ func (h *ItemsHandler) HandleGenres(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, baseItemDTO{
 			ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-			Type:     "Genre",
+			Type:     compatItemTypeGenre,
 			Name:     genre,
 			ServerID: h.mapper.serverID,
 		})
@@ -1985,7 +1990,7 @@ func (h *ItemsHandler) HandleGenreByName(w http.ResponseWriter, r *http.Request)
 		if strings.EqualFold(strings.TrimSpace(genre), name) {
 			writeJSON(w, http.StatusOK, baseItemDTO{
 				ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-				Type:     "Genre",
+				Type:     compatItemTypeGenre,
 				Name:     genre,
 				ServerID: h.mapper.serverID,
 			})
