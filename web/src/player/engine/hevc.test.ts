@@ -15,10 +15,23 @@ import { describe, expect, it } from "vitest";
 import { serverVideoCodec } from "./decoderAdapters";
 import { prepareHevcAccessUnit, retagHevcDecoderConfig, retagHevcSps } from "./hevc";
 
-/** One 4-byte length-prefixed NAL unit with the given type and layer id. */
-function nal(type: number, layer = 0, payload = [0xaa, 0xbb]): number[] {
-  const header = [(type << 1) | (layer >> 5), ((layer & 0x1f) << 3) | 1];
-  const body = [...header, ...payload];
+interface SpsFixture {
+  name: string;
+  sps: string;
+  retagged: string | null;
+}
+
+const here = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+const { fixtures } = JSON.parse(readFileSync(here("./testdata/hevc-sps.json"), "utf8")) as {
+  fixtures: SpsFixture[];
+};
+const bytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
+const hex = (data: Uint8Array) => Buffer.from(data).toString("hex");
+const fixture = (name: string) => fixtures.find((entry) => entry.name === name)!;
+
+/** One 4-byte length-prefixed NAL unit. */
+function prefixed(unit: number[] | Uint8Array): number[] {
+  const body = Array.from(unit);
   return [0, 0, 0, body.length, ...body];
 }
 
@@ -46,9 +59,21 @@ describe("prepareHevcAccessUnit", () => {
 
   it("strips Dolby Vision units and retags the SPS in one pass", () => {
     const vps = nal(32);
-    const slice = nal(1);
-    const input = new Uint8Array([...vps, ...nal(62), ...slice, ...nal(63), ...nal(1, 1)]);
-    expect(Array.from(stripDolbyVisionNalUnits(input, 4))).toEqual([...vps, ...slice]);
+    const slice = nal(19);
+    const input = new Uint8Array([
+      ...prefixed(vps),
+      ...prefixed(sps),
+      ...prefixed(nal(62)),
+      ...prefixed(slice),
+      ...prefixed(nal(63)),
+      ...prefixed(nal(1, 1)),
+    ]);
+    const output = prepareHevcAccessUnit(input, 4, { stripDolbyVision: true, retagColor: true });
+    expect(Array.from(output)).toEqual([
+      ...prefixed(vps),
+      ...prefixed(retagged),
+      ...prefixed(slice),
+    ]);
   });
 });
 

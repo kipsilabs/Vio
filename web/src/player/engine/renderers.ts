@@ -384,12 +384,12 @@ function adopt(
     error: null,
     holder: null,
   };
-  void device.lost.then((info: GPUDeviceLostInfo) => {
+  void device.lost.then((info) => {
     entry.lost = info;
     if (spares.get(format) === entry) spares.delete(format);
     entry.holder?.deviceLost(info);
   });
-  device.addEventListener("uncapturederror", (event: GPUUncapturedErrorEvent) => {
+  device.addEventListener("uncapturederror", (event) => {
     const message = (event as GPUUncapturedErrorEvent).error.message;
     entry.error ??= message;
     entry.holder?.deviceError(message);

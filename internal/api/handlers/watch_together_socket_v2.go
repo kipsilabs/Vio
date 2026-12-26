@@ -3,17 +3,18 @@ package handlers
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/watchtogether"
-	"github.com/go-chi/chi/v5"
-	"github.com/gorilla/websocket"
 )
 
 type roomSocketTickets interface {
@@ -21,17 +22,14 @@ type roomSocketTickets interface {
 	Consume(context.Context, string, string) (watchtogether.RoomSocketCredential, error)
 }
 type WatchTogetherSocketV2 struct {
-	Room           *WatchTogetherHandler
-	Tickets        roomSocketTickets
-	Validate       EventsSocketValidator
-	PublicOrigin   string
-	publicOrigin   atomic.Pointer[string]
-	overlayOrigins atomic.Pointer[OverlayOriginSource]
-	checkInterval  time.Duration
+	Room          *WatchTogetherHandler
+	Tickets       roomSocketTickets
+	Validate      EventsSocketValidator
+	checkInterval time.Duration
 }
 
-func NewWatchTogetherSocketV2(room *WatchTogetherHandler, tickets *watchtogether.RoomSocketCredentialStore, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider, publicURL string) *WatchTogetherSocketV2 {
-	return &WatchTogetherSocketV2{Room: room, Tickets: tickets, Validate: refuseRemotePlaybackSocket(newSocketAuthorityValidator(sessions, users, resolver, actingAdmin)), PublicOrigin: publicURL}
+func NewWatchTogetherSocketV2(room *WatchTogetherHandler, tickets *watchtogether.RoomSocketCredentialStore, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider) *WatchTogetherSocketV2 {
+	return &WatchTogetherSocketV2{Room: room, Tickets: tickets, Validate: refuseRemotePlaybackSocket(newSocketAuthorityValidator(sessions, users, resolver, actingAdmin))}
 }
 func (h *WatchTogetherSocketV2) available() bool {
 	return h != nil && h.Room != nil && h.Room.Service != nil && h.Room.TokenService != nil && h.Tickets != nil && h.Validate != nil
@@ -51,6 +49,9 @@ func (h *WatchTogetherSocketV2) MintRoomSocket(ctx context.Context, roomID, proo
 		return "", time.Time{}, apiError(403, "forbidden", "Room proof is required")
 	}
 	validated, effective, err := h.Validate(ctx, identity)
+	if errors.Is(err, evt.ErrSocketAuthorityUnavailable) {
+		return "", time.Time{}, err
+	}
 	if err != nil {
 		return "", time.Time{}, apiError(403, "forbidden", "Current room authority is required")
 	}
@@ -93,10 +94,6 @@ func (h *WatchTogetherSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid handshake", http.StatusBadRequest)
 		return
 	}
-	if !socketOriginAllowed(r, h.currentPublicOrigin(), overlayOriginsFrom(h.overlayOrigins.Load())) {
-		http.Error(w, "origin refused", http.StatusForbidden)
-		return
-	}
 	protocols := websocket.Subprotocols(r)
 	if len(protocols) != 2 || protocols[0] != watchtogether.RoomSocketProtocol || !strings.HasPrefix(protocols[1], eventsTicketProtocolPrefix) {
 		http.Error(w, "required subprotocol missing", http.StatusBadRequest)
@@ -122,7 +119,7 @@ func (h *WatchTogetherSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	validated, claims, err := h.Validate(r.Context(), credential.Session)
 	if err != nil {
-		http.Error(w, "room authority expired", http.StatusUnauthorized)
+		refuseSocketHandshake(w, err, "room authority expired")
 		return
 	}
 	if _, err = h.Room.Service.GetRoom(validated, roomID); err != nil {
@@ -135,22 +132,22 @@ func (h *WatchTogetherSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Request
 			deadline = limit
 		}
 	}
-	ctx, cancel := context.WithDeadline(validated, deadline)
-	defer cancel()
-	upgrader := websocket.Upgrader{Subprotocols: []string{watchtogether.RoomSocketProtocol}, EnableCompression: true, CheckOrigin: func(r *http.Request) bool {
-		return socketOriginAllowed(r, h.currentPublicOrigin(), overlayOriginsFrom(h.overlayOrigins.Load()))
-	}}
+	ctx, cancel := socketLifetime(validated, deadline)
+	defer cancel(nil)
+	upgrader := websocket.Upgrader{Subprotocols: []string{watchtogether.RoomSocketProtocol}, EnableCompression: true, CheckOrigin: acceptAnyOrigin}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer func() { _ = conn.Close() }()
-	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	closer := newSocketCloser(conn)
+	defer func() { closer.close(context.Cause(ctx)) }()
+	stopClose := closer.closeWhenDone(ctx)
 	defer stopClose()
-	go func() {
-		interval := h.checkInterval
-		if interval <= 0 {
-			interval = eventsSessionCheckInterval
+	// A failed room read names no close code, so it ends the connection
+	// without a close frame.
+	go recheckSocketAuthority(ctx, cancel, h.checkInterval, func(checkCtx context.Context) error {
+		if _, _, err := h.Validate(checkCtx, credential.Session); err != nil {
+			return err
 		}
 		_, err := h.Room.Service.GetRoom(checkCtx, roomID)
 		return err

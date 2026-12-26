@@ -45,17 +45,6 @@ func largeTestJPEG(t testing.TB, width, height int) []byte {
 	return buf.Bytes()
 }
 
-func BenchmarkThumbhashLargeJPEG(b *testing.B) {
-	data := largeTestJPEG(b, 6000, 4000)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := Thumbhash(data); err != nil {
-			b.Fatalf("Thumbhash: %v", err)
-		}
-	}
-}
-
 func testPNG(t *testing.T, width, height int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
@@ -100,24 +89,6 @@ func TestRasterizeWithinDrawsSVGAtTheRequestedSize(t *testing.T) {
 		"viewBox only": {
 			svg:       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 53.921 24"><rect width="53.921" height="24" fill="#f64312"/></svg>`,
 			wantWidth: maxDim, wantHigh: 445,
-		},
-		// Self-contained vector features real SVG exports use stay accepted:
-		// plain SVG 1.1 DOCTYPE, Latin-1 declaration, internal #fragment hrefs
-		// and CSS url(#...), <feImage href="#...">, and non-CSS apostrophes.
-		"vector features": {
-			svg: `<?xml version="1.0" encoding="ISO-8859-1"?>` +
-				`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">` +
-				`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 50">` +
-				`<metadata><xmpGImg:image xmlns:xmpGImg="http://ns.adobe.com/xap/1.0/g/img/">/9j/4AAQ</xmpGImg:image></metadata>` +
-				`<style>.cls { fill: url(#grad); }</style>` +
-				`<defs>` +
-				`<linearGradient id="grad"><stop offset="0" stop-color="#f64312"/></linearGradient>` +
-				`<rect id="box" width="100" height="50" class="cls"/>` +
-				`<filter id="f"><feImage href="#box"/></filter>` +
-				`</defs>` +
-				`<a href="https://example.org"><g data-name="Director's Cut"><use xlink:href="#box" filter="url('#f')"/></g></a>` +
-				`</svg>`,
-			wantWidth: maxDim, wantHigh: 500,
 		},
 		// Self-contained vector features real SVG exports use stay accepted:
 		// plain SVG 1.1 DOCTYPE, Latin-1 declaration, internal #fragment hrefs

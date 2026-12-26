@@ -2,21 +2,15 @@ package playback
 
 import (
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // undecodableAudioFixtureFileV3 mirrors the #2274 file: the first audio track
 // is AVS3, which ffprobe's JSON leaves without a codec name, so the scanner
-// took the file-level audio codec from the next track. It carries a probe stamp
-// because that is where the codec names came from: a codec verdict needs
-// measurement behind it (see AudioCodecVerdictSupported), and a row no probe has
-// measured is not refused this way.
+// took the file-level audio codec from the next track.
 func undecodableAudioFixtureFileV3() *models.MediaFile {
 	file := detailedFixtureFileV3()
-	probedAt := time.Now().Add(-time.Hour)
-	file.ProbeUpdatedAt = &probedAt
 	file.CodecAudio = "eac3"
 	file.AudioTracks = []models.AudioTrack{
 		{Codec: "", Channels: 6, Language: "zh", Default: true},

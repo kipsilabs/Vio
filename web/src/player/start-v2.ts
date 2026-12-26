@@ -34,7 +34,7 @@ import { registerSessionMutations } from "./session-mutations";
 
 export type PlaybackCapabilitiesV2 = components["schemas"]["PlaybackCapabilities"];
 
-const CAPABILITIES_TTL_MS = 60_000;
+const CAPABILITIES_TTL_MS = 600_000;
 const START_BUDGET_MS = 60_000;
 // Covers the worker manifest readiness budget plus API transport overhead.
 const START_TIMEOUT_MS = 45_000;
@@ -49,6 +49,20 @@ const capabilitiesCache = new Map<string, { at: number; cap: PlaybackCapabilitie
 /** Drops memoized capabilities; tests and a changed viewer call this. */
 export function resetPlaybackCapabilitiesV2() {
   capabilitiesCache.clear();
+}
+
+/**
+ * Seeds the capabilities cache from another caller (such as the post-boot
+ * bandwidth probe scheduler) so the first playback start skips a redundant
+ * `GET /api/v2/playback/capabilities` round-trip. The entry is keyed the way
+ * playbackCapabilitiesV2 looks it up.
+ */
+export function seedPlaybackCapabilitiesV2(
+  config: Pick<PlayerConfig, "apiBaseUrl">,
+  cap: PlaybackCapabilitiesV2,
+) {
+  if (!Array.isArray(cap.features) || !Array.isArray(cap.protocol_versions)) return;
+  capabilitiesCache.set(playerV2Origin(config), { at: Date.now(), cap });
 }
 
 /**
@@ -270,8 +284,9 @@ function startBody(cap: PlaybackCapabilitiesV2, body: StartRequestV3) {
 
 /**
  * Adds what the server's `features` allow: `buffering_quality_v1` with the
- * estimate's source and `learned_limit`, and `playback_plan_summary_v1`. A
- * server without the feature rejects those fields, so they are dropped. An
+ * estimate's source and `learned_limit`, `playback_plan_summary_v1`, and
+ * `parallel_range_origin_v1`. A server without the feature rejects those
+ * fields, so they are dropped. An
  * estimate without a source stays without one: a repeated step-down estimate
  * is not a new observation.
  */
@@ -316,5 +331,10 @@ export function bufferingQualityWire<T extends StartRequestV3 | ReplanRequestV3>
     !result.client_features.includes("playback_plan_summary_v1")
   )
     result.client_features.push("playback_plan_summary_v1");
+  if (
+    features.includes("parallel_range_origin_v1") &&
+    !result.client_features.includes("parallel_range_origin_v1")
+  )
+    result.client_features.push("parallel_range_origin_v1");
   return result;
 }

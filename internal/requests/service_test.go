@@ -74,23 +74,13 @@ func TestCreateRequestAutoApprovalSubmitsMovie(t *testing.T) {
 	// key here (no host-side secret resolution).
 	store.integrations = []Integration{autoApproveRouterInst("router-1", "radarr-key")}
 	service, router := newRoutedService(store)
-	work := &deferredEnrichment{}
-	service.asyncWork = work.schedule
 
 	req, err := service.CreateRequest(context.Background(), testViewer(1), fightClubInput)
 	if err != nil {
 		t.Fatalf("CreateRequest returned error: %v", err)
 	}
-	if req.Status != StatusApproved || req.LastError != "" {
-		t.Fatalf("request = %+v, want approved before the deferred submission", req)
-	}
-	if router.fulfillCalls != 0 {
-		t.Fatalf("fulfill calls = %d, want none before the deferred submission", router.fulfillCalls)
-	}
-	work.drain()
-	got := store.requests[req.ID]
-	if got.Status != StatusQueued || got.ExternalID != "ext-1080p" {
-		t.Fatalf("stored request = %+v, want queued with router external id", got)
+	if req.Status != StatusQueued || req.ExternalID != "ext-1080p" {
+		t.Fatalf("request = %+v, want queued with router external id", req)
 	}
 	if router.fulfillCalls != 1 {
 		t.Fatalf("fulfill calls = %d, want 1", router.fulfillCalls)
@@ -265,48 +255,67 @@ func TestReconcileRequestsPresenceRetiresStalledDownloadingTargets(t *testing.T)
 	uhdFailed := Target{Quality: Quality2160p, Status: StatusFailed, LastError: msgNoTargetForQuality, UpdatedAt: stale}
 	uhdByPresence := Target{Quality: Quality2160p, Status: StatusCompleted, ExternalStatus: ExternalStatusPresenceConfirmed, UpdatedAt: stale}
 
-	result, err := service.ReconcileRequests(context.Background(), 100)
-	if err != nil {
-		t.Fatalf("ReconcileRequests returned error: %v", err)
-	}
-	if result.Downloading != 1 || len(store.statusUpdates) != 1 || store.statusUpdates[0] != StatusDownloading {
-		t.Fatalf("result = %+v statusUpdates = %+v, want one downloading update", result, store.statusUpdates)
-	}
-	if router.statusCalls != 1 {
-		t.Fatalf("provider status calls = %d, want 1", router.statusCalls)
-	}
-}
+	for _, tc := range []struct {
+		name    string
+		req     Request
+		seasons map[int]SeasonCounts
+		targets []Target
+		// retired is whether the last target is completed by presence, and
+		// status and outcome are the request's aggregate afterwards.
+		retired bool
+		status  Status
+		outcome Outcome
+	}{
+		{"movie", movie, nil, []Target{downloading}, true, StatusCompleted, OutcomeActive},
+		{"movie with download progress", movie, nil, []Target{withProgress}, false, StatusDownloading, OutcomeActive},
+		{"2160p beside a completed 1080p target", movie, nil, []Target{hdDone, uhd}, false, StatusDownloading, OutcomeActive},
+		{"2160p alone", movie, nil, []Target{uhd}, true, StatusCompleted, OutcomeActive},
+		{"1080p beside a failed 2160p target", movie, nil, []Target{uhdFailed, downloading}, true, StatusQueued, OutcomeFailed},
+		{"1080p beside a 2160p target completed by presence", movie, nil, []Target{uhdByPresence, downloading}, true, StatusCompleted, OutcomeActive},
+		{"whole series", wholeSeries, nil, []Target{downloading}, false, StatusDownloading, OutcomeActive},
+		{"seasons all complete", seasons, complete, []Target{downloading}, true, StatusCompleted, OutcomeActive},
+		{"a season incomplete", seasons, partial, []Target{downloading}, false, StatusDownloading, OutcomeActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeStore()
+			req := tc.req
+			req.Status, req.Outcome = StatusDownloading, OutcomeActive
+			store.candidates = []*Request{&req}
+			store.requests[req.ID] = &req
+			for _, target := range tc.targets {
+				target.RequestID = req.ID
+				target.IntegrationID, target.IntegrationKind, target.ExternalID = "router-1", "seerr", "123"
+				if _, err := store.CreateTarget(context.Background(), target); err != nil {
+					t.Fatalf("seed target: %v", err)
+				}
+			}
+			presence := &fakePresence{available: map[MediaType]map[int]bool{req.MediaType: {req.TMDBID: true}}}
+			if tc.seasons != nil {
+				presence.seasons = map[string]map[int]SeasonCounts{fakePresenceContentID(req.MediaType, req.TMDBID): tc.seasons}
+			}
+			service := NewService(store, &fakeTMDBClient{}, presence)
+			service.Now = func() time.Time { return now }
 
-func TestCreateIntegrationRejectedByPluginValidate(t *testing.T) {
-	store := newFakeStore()
-	service := newTestService(store)
-	service.SetRouterProvider(&fakeRouterProvider{
-		validateFieldErrors: map[string]string{"root_folder": "root folder does not exist"},
-		validateFormError:   "connection invalid",
-	})
-
-	install := 1
-	_, err := service.CreateIntegration(context.Background(), Viewer{UserID: 1, IsAdmin: true}, Integration{
-		Name:           "radarr",
-		CapabilityID:   "arr",
-		BaseURL:        "http://radarr.local",
-		InstallationID: &install,
-	})
-	if err == nil {
-		t.Fatal("expected validation error from plugin Validate")
-	}
-	var ve *ValidationError
-	if !errors.As(err, &ve) {
-		t.Fatalf("err = %v, want *ValidationError", err)
-	}
-	if ve.FieldErrors["root_folder"] != "root folder does not exist" {
-		t.Fatalf("field errors = %+v, want root_folder error", ve.FieldErrors)
-	}
-	if ve.FormError != "connection invalid" {
-		t.Fatalf("form error = %q, want connection invalid", ve.FormError)
-	}
-	if len(store.integrations) != 0 {
-		t.Fatalf("integrations = %d, want 0 (rejected before persist)", len(store.integrations))
+			result, err := service.ReconcileRequests(context.Background(), 100)
+			if err != nil {
+				t.Fatalf("ReconcileRequests returned error: %v", err)
+			}
+			targets, _ := store.ListTargets(context.Background(), req.ID)
+			last := targets[len(targets)-1]
+			switch {
+			case !tc.retired && last.Status != StatusDownloading:
+				t.Fatalf("target = %+v, want it left downloading", last)
+			case tc.retired && (last.Status != StatusCompleted || last.ExternalStatus != ExternalStatusPresenceConfirmed):
+				t.Fatalf("target = %+v, want it completed as %s", last, ExternalStatusPresenceConfirmed)
+			}
+			got := store.requests[req.ID]
+			if got.Status != tc.status || got.Outcome != tc.outcome {
+				t.Fatalf("request = %s/%s, want %s/%s", got.Status, got.Outcome, tc.status, tc.outcome)
+			}
+			if wantCompleted := tc.status == StatusCompleted; (result.Completed == 1) != wantCompleted {
+				t.Fatalf("result = %+v, want completed %v", result, wantCompleted)
+			}
+		})
 	}
 }
 
@@ -435,42 +444,10 @@ func newTestService(store *fakeStore) *Service {
 	return newTestServiceWithTMDB(store, &fakeTMDBClient{})
 }
 
-// deferredEnrichment collects deferred work so tests can run it deterministically.
-type deferredEnrichment struct {
-	mu   sync.Mutex
-	runs []func()
-}
-
-func (d *deferredEnrichment) schedule(run func()) {
-	d.mu.Lock()
-	d.runs = append(d.runs, run)
-	d.mu.Unlock()
-}
-
-func (d *deferredEnrichment) drain() {
-	d.mu.Lock()
-	runs := d.runs
-	d.runs = nil
-	d.mu.Unlock()
-	for _, run := range runs {
-		run()
-	}
-}
-
-func (d *deferredEnrichment) pending() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.runs)
-}
-
 func newTestServiceWithTMDB(store *fakeStore, tmdbClient *fakeTMDBClient) *Service {
 	service := NewService(store, tmdbClient, &fakePresence{})
 	service.Now = func() time.Time { return time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC) }
 	service.SetUserRepository(requestUserRepo{})
-	// A create defers its TMDB enrichment past the 201. Tests that need the
-	// result run it explicitly through a deferredEnrichment; the default drops
-	// it so no goroutine races a test.
-	service.asyncWork = func(func()) {}
 	return service
 }
 
@@ -627,16 +604,12 @@ func (f *fakeStore) CreateRequest(_ context.Context, input CreateRequestRecord) 
 		TVDBID:               input.Input.TVDBID,
 		IMDbID:               input.Input.IMDbID,
 		Title:                input.Input.Title,
-		Year:                 input.Input.Year,
-		Overview:             input.Input.Overview,
-		PosterPath:           input.Input.PosterPath,
-		BackdropPath:         input.Input.BackdropPath,
 		Status:               input.Status,
 		Outcome:              input.Outcome,
 		IsAnime:              input.IsAnime,
 		RoutingFacts:         input.Facts,
 		Seasons:              input.Input.Seasons,
-		SeasonSource:         input.Input.SeasonSource,
+		SeasonDetails:        input.SeasonDetails,
 		RequestedByUserID:    input.Requester.UserID,
 		RequestedByProfileID: input.Requester.ProfileID,
 		Source:               requestSource(input.Input.Source),
@@ -738,7 +711,8 @@ func (f *fakeStore) guardAccepts(g StateGuard, req *Request) bool {
 	}
 	if g.UnsentOnly && req.Status == StatusApproved {
 		leased := req.SubmitLeaseUntil != nil && req.SubmitLeaseUntil.After(time.Now())
-		return !leased && len(f.targets[req.ID]) == 0
+		sent := slices.ContainsFunc(f.targets[req.ID], func(t Target) bool { return t.Status != StatusFailed })
+		return !leased && !sent
 	}
 	return true
 }
@@ -883,15 +857,17 @@ func (f *fakeStore) MarkAvailable(_ context.Context, id string, _ Viewer) (*Requ
 		return nil, ErrNotFound
 	}
 	open := req.Status == StatusPending || req.Status == StatusApproved || req.Status == StatusQueued || req.Status == StatusDownloading
-	claimed := req.Status == StatusApproved && req.SubmitLeaseUntil != nil && req.SubmitLeaseUntil.After(time.Now())
 	partlyDelivered := false
 	for _, t := range f.targets[id] {
 		if t.Status == StatusCompleted {
 			partlyDelivered = true
 		}
 	}
+	// An approved request that delivered a quality is resending the rest.
+	submitting := req.Status == StatusApproved &&
+		(partlyDelivered || req.SubmitLeaseUntil != nil && req.SubmitLeaseUntil.After(time.Now()))
 	failedElsewhere := req.Outcome == OutcomeFailed && !partlyDelivered
-	if !failedElsewhere && (req.Outcome != OutcomeActive || !open || claimed) {
+	if !failedElsewhere && (req.Outcome != OutcomeActive || !open || submitting) {
 		return nil, ErrInvalidState
 	}
 	req.Status = StatusCompleted
@@ -907,14 +883,14 @@ func (f *fakeStore) MarkReconciled(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeStore) RecomputeStatus(_ context.Context, id string, _ time.Time, _ Viewer) (*Request, error) {
+func (f *fakeStore) RecomputeStatus(_ context.Context, id string, leaseUntil time.Time, _ Viewer) (*Request, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	req := f.lookupLocked(id)
 	if req == nil {
 		return nil, ErrNotFound
 	}
-	if req.Status != StatusApproved || req.Outcome != OutcomeActive {
+	if req.Status != StatusApproved || req.Outcome != OutcomeActive || !f.holdsLeaseLocked(req, leaseUntil) {
 		return nil, ErrInvalidState
 	}
 	req.Status, req.Outcome = aggregateStatus(f.targets[id])
@@ -1109,24 +1085,18 @@ func (f *fakeStore) DeleteUnwantedTargets(_ context.Context, requestID string, i
 	return nil
 }
 
-func (f *fakeStore) DeleteUnwantedTargets(_ context.Context, requestID string, ids []int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	req := f.lookupLocked(requestID)
-	if req == nil || req.Outcome != OutcomeActive || (req.Status != StatusQueued && req.Status != StatusDownloading) {
-		return nil
-	}
-	f.targets[requestID] = slices.DeleteFunc(f.targets[requestID], func(t Target) bool {
-		return t.Status == StatusFailed && slices.Contains(ids, t.ID)
-	})
-	return nil
-}
-
 // UpdateTargetStatus mirrors the repository: it writes only a queued or
 // downloading target and answers ErrInvalidState for a finished one.
 func (f *fakeStore) UpdateTargetStatus(_ context.Context, targetID int64, status Status, externalID, externalStatus, lastErr string, _ Viewer) (*Request, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for _, ts := range f.targets {
+		for _, t := range ts {
+			if t.ID == targetID && t.Status != StatusQueued && t.Status != StatusDownloading {
+				return nil, ErrInvalidState
+			}
+		}
+	}
 	return f.updateTargetLocked(targetID, status, externalID, externalStatus, lastErr)
 }
 
@@ -1148,6 +1118,9 @@ func (f *fakeStore) RecordSubmission(_ context.Context, id string, leaseUntil ti
 	if f.targets == nil {
 		f.targets = map[string][]Target{}
 	}
+	f.targets[id] = slices.DeleteFunc(f.targets[id], func(old Target) bool {
+		return old.Status == StatusFailed && slices.ContainsFunc(targets, func(t Target) bool { return t.Quality == old.Quality })
+	})
 	latest := req
 	for _, t := range targets {
 		f.targetSeq++
@@ -1213,38 +1186,6 @@ func (f *fakeStore) updateTargetLocked(targetID int64, status Status, externalID
 	return &clone, nil
 }
 
-func TestBrowseStudioUnknownSlugReturnsNotFound(t *testing.T) {
-	service := newTestServiceWithTMDB(newFakeStore(), &fakeTMDBClient{})
-	_, err := service.BrowseStudio(context.Background(), testViewer(1), "not-a-studio", "popularity", 1)
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("err = %v, want ErrNotFound", err)
-	}
-}
-
-func TestBrowseStudioRejectsBadSort(t *testing.T) {
-	service := newTestServiceWithTMDB(newFakeStore(), &fakeTMDBClient{})
-	_, err := service.BrowseStudio(context.Background(), testViewer(1), "marvel-studios", "made-up-sort", 1)
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("err = %v, want ErrInvalidInput", err)
-	}
-}
-
-func TestBrowseGenreRequiresMediaType(t *testing.T) {
-	service := newTestServiceWithTMDB(newFakeStore(), &fakeTMDBClient{})
-	_, err := service.BrowseGenre(context.Background(), testViewer(1), "action", "", "popularity", 1)
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("err = %v, want ErrInvalidInput", err)
-	}
-}
-
-func TestBrowseGenreSeriesRejectedWhenUnsupported(t *testing.T) {
-	service := newTestServiceWithTMDB(newFakeStore(), &fakeTMDBClient{})
-	_, err := service.BrowseGenre(context.Background(), testViewer(1), "horror", "series", "popularity", 1)
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("err = %v, want ErrInvalidInput for horror+series", err)
-	}
-}
-
 type fakePresence struct {
 	mu        sync.Mutex
 	available map[MediaType]map[int]bool
@@ -1281,20 +1222,18 @@ func (f *fakePresence) Lookup(_ context.Context, mediaType MediaType, candidates
 	for _, candidate := range candidates {
 		if f.available != nil && f.available[mediaType][candidate.TMDBID] {
 			out[candidate.TMDBID] = PresenceMatch{
-				Available:             true,
-				ContentID:             fakePresenceContentID(mediaType, candidate.TMDBID),
-				MatchedProvider:       "tmdb",
-				SeasonNumberingSource: SeasonSourceTMDB,
+				Available:       true,
+				ContentID:       fakePresenceContentID(mediaType, candidate.TMDBID),
+				MatchedProvider: "tmdb",
 			}
 			continue
 		}
 		if candidate.TVDBID != nil && f.byTVDB != nil {
 			if tmdbID, ok := f.byTVDB[mediaType][*candidate.TVDBID]; ok && tmdbID == candidate.TMDBID {
 				out[candidate.TMDBID] = PresenceMatch{
-					Available:             true,
-					ContentID:             fakePresenceTVDBContentID(mediaType, *candidate.TVDBID),
-					MatchedProvider:       "tvdb",
-					SeasonNumberingSource: SeasonSourceTVDB,
+					Available:       true,
+					ContentID:       fakePresenceContentID(mediaType, candidate.TMDBID),
+					MatchedProvider: "tvdb",
 				}
 			}
 		}
@@ -1303,14 +1242,7 @@ func (f *fakePresence) Lookup(_ context.Context, mediaType MediaType, candidates
 }
 
 func fakePresenceContentID(mediaType MediaType, tmdbID int) string {
-	if mediaType == MediaTypeSeries {
-		return fmt.Sprintf("%s-tmdb-%d", mediaType, tmdbID)
-	}
 	return fmt.Sprintf("%s-%d", mediaType, tmdbID)
-}
-
-func fakePresenceTVDBContentID(mediaType MediaType, tvdbID int) string {
-	return fmt.Sprintf("%s-tvdb-%d", mediaType, tvdbID)
 }
 
 func (f *fakePresence) LookupTMDB(_ context.Context, mediaType MediaType, ids []int) (map[int]bool, error) {
@@ -1546,127 +1478,6 @@ func autoApproveRouterInst(id, apiKeyRef string) Integration {
 	return in
 }
 
-func TestUpdateIntegrationPassesSiblingsToValidate(t *testing.T) {
-	store := newFakeStore()
-	inst := 1
-	a := routerInstOn("conn-a", inst)
-	b := routerInstOn("conn-b", inst)
-	b.PluginConfig = map[string]any{"service_kind": "radarr"}
-	store.integrations = []Integration{a, b}
-	service, router := newRoutedService(store)
-
-	if _, err := service.UpdateIntegration(context.Background(), Viewer{UserID: 1, IsAdmin: true}, Integration{
-		ID:             "conn-a",
-		Name:           "conn-a",
-		CapabilityID:   "arr",
-		BaseURL:        "http://conn-a.local",
-		APIKeyRef:      "key-conn-a",
-		InstallationID: &inst,
-	}); err != nil {
-		t.Fatalf("UpdateIntegration: %v", err)
-	}
-	if len(router.gotValidateSiblings) != 1 {
-		t.Fatalf("siblings = %d, want 1 (the other installation-1 connection)", len(router.gotValidateSiblings))
-	}
-	sib := router.gotValidateSiblings[0]
-	if sib.ID != "conn-b" {
-		t.Fatalf("sibling id = %q, want conn-b (self excluded)", sib.ID)
-	}
-	if sib.APIKey != "" || sib.BaseURL != "" {
-		t.Fatalf("sibling must carry no credentials, got APIKey=%q BaseURL=%q", sib.APIKey, sib.BaseURL)
-	}
-	if sib.Config["service_kind"] != "radarr" {
-		t.Fatalf("sibling config not passed: %+v", sib.Config)
-	}
-}
-
-func TestAllowedQualities(t *testing.T) {
-	svc := newTestService(newFakeStore())
-
-	t.Run("hd ceiling stays 1080p only", func(t *testing.T) {
-		svcHD := newTestService(newFakeStore())
-		svcHD.SetEntitlementResolver(fixedCeiling{q: "1080p"})
-		got, _ := svcHD.allowedQualities(context.Background(), Request{}, Settings{})
-		if len(got) != 1 || got[0] != Quality1080p {
-			t.Fatalf("qualities = %v, want [1080p]", got)
-		}
-	})
-
-	t.Run("any/no-cap ceiling adds 2160p", func(t *testing.T) {
-		// A requester whose max playback quality is "Any" resolves to an empty
-		// (no-cap) ceiling. Empty means UNLIMITED, so 4K must be requested
-		// alongside 1080p — it must not be read as "below 4K".
-		svcAny := newTestService(newFakeStore())
-		svcAny.SetEntitlementResolver(fixedCeiling{q: ""})
-		got, _ := svcAny.allowedQualities(context.Background(), Request{}, Settings{})
-		if len(got) != 2 || got[1] != Quality2160p {
-			t.Fatalf("qualities = %v, want [1080p 2160p]", got)
-		}
-	})
-
-	t.Run("force dual adds 2160p", func(t *testing.T) {
-		got, _ := svc.allowedQualities(context.Background(), Request{}, Settings{ForceDualQuality: true})
-		if len(got) != 2 || got[1] != Quality2160p {
-			t.Fatalf("qualities = %v, want [1080p 2160p]", got)
-		}
-	})
-
-	t.Run("4k ceiling adds 2160p", func(t *testing.T) {
-		svc4k := newTestService(newFakeStore())
-		svc4k.SetEntitlementResolver(fixedCeiling{q: "2160p"})
-		got, _ := svc4k.allowedQualities(context.Background(), Request{}, Settings{})
-		if len(got) != 2 || got[1] != Quality2160p {
-			t.Fatalf("qualities = %v, want [1080p 2160p]", got)
-		}
-	})
-}
-
-func TestSubmitApprovedSkipsUnconfiguredOptional4KTarget(t *testing.T) {
-	store := newFakeStore()
-	hd := routerInst("router-1")
-	hd.PluginConfig = map[string]any{
-		"service_kind": "radarr",
-		"is_default":   true,
-		"is_4k":        false,
-	}
-	store.integrations = []Integration{hd}
-	svc, router := newRoutedService(store)
-	svc.SetEntitlementResolver(fixedCeiling{q: ""})
-
-	mustSubmitApprovedMovie(t, svc, store)
-	if len(router.gotQualities) != 1 || router.gotQualities[0] != Quality1080p {
-		t.Fatalf("qualities = %v, want only [1080p] when no 4K default is configured", router.gotQualities)
-	}
-	targets, _ := store.ListTargets(context.Background(), "r1")
-	if len(targets) != 1 || targets[0].Quality != Quality1080p || targets[0].Status == StatusFailed {
-		t.Fatalf("targets = %+v, want one healthy 1080p target", targets)
-	}
-}
-
-func TestSubmitApprovedUsesConfiguredOptional4KDefault(t *testing.T) {
-	store := newFakeStore()
-	hd := routerInst("router-hd")
-	hd.PluginConfig = map[string]any{
-		"service_kind": "radarr",
-		"is_default":   true,
-		"is_4k":        false,
-	}
-	uhd := routerInst("router-uhd")
-	uhd.PluginConfig = map[string]any{
-		"service_kind":  "radarr",
-		"is_4k":         true,
-		"is_default_4k": true,
-	}
-	store.integrations = []Integration{hd, uhd}
-	svc, router := newRoutedService(store)
-	svc.SetEntitlementResolver(fixedCeiling{q: "2160p"})
-
-	mustSubmitApprovedMovie(t, svc, store)
-	if len(router.gotQualities) != 2 || router.gotQualities[0] != Quality1080p || router.gotQualities[1] != Quality2160p {
-		t.Fatalf("qualities = %v, want [1080p 2160p]", router.gotQualities)
-	}
-}
-
 func TestSubmitApprovedIsIdempotentPerQuality(t *testing.T) {
 	store := newFakeStore()
 	store.integrations = []Integration{routerInst("router-1")}
@@ -1722,271 +1533,4 @@ func (f *fakeStore) UpdateIntegration(_ context.Context, in Integration) (*Integ
 		}
 	}
 	return nil, ErrNotFound
-}
-
-func TestSubmitApprovedSkipsBadConnectionUsesSibling(t *testing.T) {
-	store := newFakeStore()
-	// Two connections on the same installation: one has no api key (unconfigured),
-	// the other carries a literal key. The healthy sibling must still fulfill the
-	// request, and the no-key connection must never pin the installation.
-	bad := routerInstOn("router-bad", 1)
-	bad.APIKeyRef = ""
-	good := routerInstOn("router-good", 1)
-	good.APIKeyRef = "good-key"
-	store.integrations = []Integration{bad, good}
-	svc, router := newRoutedService(store)
-
-	got, err := submitApprovedMovie(svc, store)
-	if err != nil {
-		t.Fatalf("submit must not abort on a single bad connection: %v", err)
-	}
-	if got.Outcome == OutcomeFailed {
-		t.Fatalf("outcome = failed, want submitted via the healthy sibling")
-	}
-	if router.fulfillCalls != 1 {
-		t.Fatalf("fulfill calls = %d, want 1", router.fulfillCalls)
-	}
-	if len(router.gotConns) != 1 || router.gotConns[0].ID != "router-good" || router.gotConns[0].APIKey != "good-key" {
-		t.Fatalf("router connections = %+v, want only the healthy router-good with resolved key", router.gotConns)
-	}
-}
-
-func TestSubmitApprovedUsesVirtualRouterConnectionWithoutAPIKey(t *testing.T) {
-	store := newFakeStore()
-	install := 0
-	virt := Integration{
-		ID:             "virt-1",
-		Name:           "Virtual Library",
-		Enabled:        true,
-		CapabilityID:   VirtualLibraryRequestsCapability,
-		InstallationID: &install,
-		BaseURL:        "virtual://streaming",
-		APIKeyRef:      "",
-	}
-	store.integrations = []Integration{virt}
-	router := &fakeRouterProvider{
-		targetsOverride: []RouterTarget{
-			{Quality: Quality1080p, ConnectionID: "virt-1", ExternalID: "v-1", Status: StatusQueued},
-		},
-	}
-	svc := newTestService(store)
-	svc.SetRouterProvider(router)
-
-	req := Request{ID: "r1", MediaType: MediaTypeMovie, Status: StatusApproved, Outcome: OutcomeActive, RequestedByUserID: 7}
-	store.requests["r1"] = &req
-	got, err := svc.submitApprovedRequest(context.Background(), req, Viewer{UserID: 7, IsAdmin: true}, nil)
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if got.Outcome != OutcomeActive || got.LastError != "" {
-		t.Fatalf("request = %+v, want active without error", got)
-	}
-	if router.fulfillCalls != 1 {
-		t.Fatalf("fulfill calls = %d, want 1", router.fulfillCalls)
-	}
-	if len(router.gotConns) != 1 {
-		t.Fatalf("got %d conns, want 1", len(router.gotConns))
-	}
-	if router.gotConns[0].APIKey != "core-managed" {
-		t.Fatalf("conn APIKey = %q, want core-managed", router.gotConns[0].APIKey)
-	}
-	if router.gotConns[0].BaseURL != "virtual://streaming" {
-		t.Fatalf("conn BaseURL = %q, want virtual://streaming", router.gotConns[0].BaseURL)
-	}
-}
-
-func TestRoutedConnectionAllowsVirtualRouterWithoutAPIKey(t *testing.T) {
-	install := 0
-	fc := &fulfillContext{integrations: []Integration{{
-		ID:             "virt-1",
-		Name:           "Virtual Library",
-		Enabled:        true,
-		CapabilityID:   VirtualLibraryRequestsCapability,
-		InstallationID: &install,
-		BaseURL:        "",
-		APIKeyRef:      "",
-	}}}
-	conn, installID, capID, err := (&Service{}).routedConnection(context.Background(), fc, RouteDecision{RouteName: "Virtual Route", IntegrationID: "virt-1"}, MediaTypeMovie, Quality1080p)
-	if err != nil {
-		t.Fatalf("routedConnection: %v", err)
-	}
-	if installID != 0 || capID != VirtualLibraryRequestsCapability {
-		t.Fatalf("installID=%d, capID=%q", installID, capID)
-	}
-	if conn.APIKey != "core-managed" {
-		t.Fatalf("APIKey = %q, want core-managed", conn.APIKey)
-	}
-	if conn.BaseURL != "virtual://streaming" {
-		t.Fatalf("BaseURL = %q, want virtual://streaming", conn.BaseURL)
-	}
-}
-
-func TestCreateIntegrationDefaultsVirtualRouterFields(t *testing.T) {
-	store := newFakeStore()
-	svc := newTestService(store)
-	install := 0
-	created, err := svc.CreateIntegration(context.Background(), Viewer{UserID: 1, IsAdmin: true}, Integration{
-		Name:           "Virtual Library",
-		CapabilityID:   VirtualLibraryRequestsCapability,
-		InstallationID: &install,
-		BaseURL:        "",
-		APIKeyRef:      "",
-	})
-	if err != nil {
-		t.Fatalf("CreateIntegration: %v", err)
-	}
-	if created.BaseURL != "virtual://streaming" {
-		t.Fatalf("created.BaseURL = %q, want virtual://streaming", created.BaseURL)
-	}
-	if created.APIKeyRef != "core-managed" {
-		t.Fatalf("created.APIKeyRef = %q, want core-managed", created.APIKeyRef)
-	}
-}
-
-func TestSubmitApprovedSkipsUnknownQuality(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInst("router-1")}
-	// Plugin returns a bogus quality alongside a valid one.
-	router := &fakeRouterProvider{targetsOverride: []RouterTarget{
-		{Quality: Quality("720p"), ConnectionID: "router-1", ExternalID: "ext-bad", Status: StatusQueued},
-		{Quality: Quality1080p, ConnectionID: "router-1", ExternalID: "ext-hd", Status: StatusQueued},
-	}}
-	svc := newTestService(store)
-	svc.SetRouterProvider(router)
-	// Pin an HD ceiling: this test is about skipping an unknown quality, not 4K
-	// entitlement, so keep it to a single requested quality (1080p).
-	svc.SetEntitlementResolver(fixedCeiling{q: "1080p"})
-
-	mustSubmitApprovedMovie(t, svc, store)
-	targets, _ := store.ListTargets(context.Background(), "r1")
-	if len(targets) != 1 {
-		t.Fatalf("targets = %d, want 1 (720p skipped, 1080p persisted)", len(targets))
-	}
-	for _, tg := range targets {
-		if tg.Quality == Quality("720p") {
-			t.Fatalf("a 720p target was persisted: %+v", tg)
-		}
-	}
-}
-
-func TestSubmitApprovedSkipsUnknownConnectionTarget(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInst("router-1")}
-	router := &fakeRouterProvider{targetsOverride: []RouterTarget{
-		{Quality: Quality1080p, ConnectionID: "missing-router", ExternalID: "ext-hd", Status: StatusQueued},
-	}}
-	svc := newTestService(store)
-	svc.SetRouterProvider(router)
-	svc.SetEntitlementResolver(fixedCeiling{q: "1080p"})
-
-	got, err := submitApprovedMovie(svc, store)
-	if err != nil {
-		t.Fatalf("submit must not abort on an unknown plugin connection: %v", err)
-	}
-	if got.Outcome != OutcomeFailed {
-		t.Fatalf("outcome = %q, want failed missing-quality target", got.Outcome)
-	}
-	targets, _ := store.ListTargets(context.Background(), "r1")
-	if len(targets) != 1 || targets[0].IntegrationID != "" || targets[0].Status != StatusFailed {
-		t.Fatalf("targets = %+v, want one failed target without unknown integration id", targets)
-	}
-}
-
-func TestSubmitApprovedCoercesUnknownStatusToQueued(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInst("router-1")}
-	router := &fakeRouterProvider{targetsOverride: []RouterTarget{
-		{Quality: Quality1080p, ConnectionID: "router-1", ExternalID: "ext-hd", Status: Status("bogus")},
-	}}
-	svc := newTestService(store)
-	svc.SetRouterProvider(router)
-	// Pin an HD ceiling: this test is about status coercion, not 4K entitlement,
-	// so keep it to a single requested quality (1080p).
-	svc.SetEntitlementResolver(fixedCeiling{q: "1080p"})
-
-	mustSubmitApprovedMovie(t, svc, store)
-	targets, _ := store.ListTargets(context.Background(), "r1")
-	if len(targets) != 1 || targets[0].Status != StatusQueued {
-		t.Fatalf("targets = %+v, want one StatusQueued target (unknown status coerced)", targets)
-	}
-}
-
-func TestSubmitApprovedUnboundInstallationDefersWithGuidance(t *testing.T) {
-	store := newFakeStore()
-	// A router connection that exists but is not bound to a plugin installation
-	// (the migration leaves installation_id NULL for pre-existing rows).
-	unbound := routerInst("router-unbound")
-	unbound.InstallationID = nil
-	store.integrations = []Integration{unbound}
-	svc := newTestService(store)
-	svc.SetRouterProvider(&fakeRouterProvider{})
-
-	got, err := submitApprovedMovie(svc, store)
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if got.Status != StatusApproved || got.Outcome != OutcomeActive ||
-		got.LastError != msgRouterUnbound {
-		t.Fatalf("request = %+v, want approved with unbound-installation guidance and a retry scheduled", got)
-	}
-}
-
-func TestSubmitApprovedPopulatesRequesterIdentity(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInstOn("router-1", 1)}
-	service, router := newRoutedService(store)
-	service.SetRequesterIdentityResolver(&fakeRequesterIdentity{email: "u@example.com", username: "bob"})
-
-	mustSubmitApprovedMovie(t, service, store)
-	if router.gotRequesterEmail != "u@example.com" || router.gotRequesterUsername != "bob" {
-		t.Fatalf("descriptor identity = %q/%q, want u@example.com/bob", router.gotRequesterEmail, router.gotRequesterUsername)
-	}
-}
-
-type fakeRequesterIdentity struct {
-	email, username string
-	err             error
-	gotUserID       int
-}
-
-func (f *fakeRequesterIdentity) ResolveRequester(_ context.Context, userID int) (string, string, error) {
-	f.gotUserID = userID
-	return f.email, f.username, f.err
-}
-
-func TestSubmitApprovedSkipsTargetForHealthyQuality(t *testing.T) {
-	store := newFakeStore()
-	store.settings.ForceDualQuality = true // want 1080p + 2160p
-	store.integrations = []Integration{routerInst("router-1")}
-	// Seed a healthy 1080p target; the plugin (misbehaving) returns one anyway.
-	if _, err := store.CreateTarget(context.Background(), Target{
-		RequestID: "r1", IntegrationID: "router-1", Quality: Quality1080p, Status: StatusQueued, ExternalID: "ext-existing",
-	}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	router := &fakeRouterProvider{targetsOverride: []RouterTarget{
-		{Quality: Quality1080p, ConnectionID: "router-1", ExternalID: "ext-dupe", Status: StatusQueued},
-		{Quality: Quality2160p, ConnectionID: "router-1", ExternalID: "ext-uhd", Status: StatusQueued},
-	}}
-	svc := newTestService(store)
-	svc.SetRouterProvider(router)
-
-	req := Request{ID: "r1", MediaType: MediaTypeMovie, Status: StatusApproved, Outcome: OutcomeActive, RequestedByUserID: 7}
-	store.requests["r1"] = &req
-	if _, err := svc.submitApprovedRequest(context.Background(), req, Viewer{UserID: 7, IsAdmin: true}, nil); err != nil {
-		t.Fatalf("submit must not error on a duplicate of a healthy quality: %v", err)
-	}
-	targets, _ := store.ListTargets(context.Background(), "r1")
-	if len(targets) != 2 {
-		t.Fatalf("targets = %d, want 2 (existing 1080p kept + new 2160p; dup 1080p skipped)", len(targets))
-	}
-	count1080 := 0
-	for _, tg := range targets {
-		if tg.Quality == Quality1080p {
-			count1080++
-		}
-	}
-	if count1080 != 1 {
-		t.Fatalf("1080p targets = %d, want 1 (no duplicate persisted)", count1080)
-	}
 }

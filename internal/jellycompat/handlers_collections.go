@@ -22,6 +22,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 // collectionSource is the subset of *catalog.LibraryCollectionRepository the
@@ -63,7 +64,7 @@ func viewerCollectionPosters(ctx context.Context, resolver CollectionPosterResol
 
 // collectionsViewID is the canonical Jellyfin "Collections" (boxsets)
 // CollectionFolder GUID. It is stable across all Jellyfin servers, so clients
-// recognize it as the box-set library; Silo reuses the same constant rather
+// recognise it as the box-set library; Silo reuses the same constant rather
 // than minting a per-server ID. Emitted in the compact 32-char form Jellyfin
 // uses for these views; isCollectionsViewID tolerates the dashed form clients
 // may echo back as a ParentId.
@@ -107,8 +108,7 @@ func (h *ItemsHandler) collectionsView() baseItemDTO {
 	// Advertise a Primary image tag so clients fetch the generated "Collections"
 	// gradient tile; the seed matches serveCollectionsViewImage.
 	primaryTag := h.mapper.imageTagSigner.Tag(
-		imageTagSeed(collectionsViewID, "Primary", compatCardImageSize, generatedPosterSeed(collectionsViewCaption), "", time.Time{}),
-		generatedPosterSeed(collectionsViewCaption),
+		imageTagSeed(collectionsViewID, "Primary", generatedPosterSeed(collectionsViewCaption)),
 	)
 	posterAspect := 2.0 / 3.0 // portrait tile; match the generated poster so clients don't square-crop
 	return baseItemDTO{
@@ -279,23 +279,17 @@ func (h *ItemsHandler) boxSetFromCollection(ctx context.Context, c *models.Libra
 	posterURL := h.presignCollectionPoster(ctx, poster.Path)
 	switch {
 	case posterURL != "" && poster.CollageKey != "":
-		// Not seeded into the shared image cache: the collage is this viewer's.
 		imgTags["Primary"] = collageImageTag(h.mapper.imageTagSigner, routeID, poster.CollageKey)
 	case posterURL != "":
-		if h.images != nil {
-			h.images.RememberSized(routeID, "Primary", posterURL, compatCardImageSize)
-		}
 		imgTags["Primary"] = h.mapper.imageTagSigner.Tag(
-			imageTagSeed(routeID, "Primary", compatCardImageSize, poster.Path, "", time.Time{}),
-			posterURL,
+			imageTagSeed(routeID, "Primary", poster.Path),
 		)
 	default:
 		// No stored poster: advertise a Primary tag anyway so clients request the
 		// generated gradient fallback instead of showing a blank card. The seed
 		// matches collectionImageTagSeed's generated branch.
 		imgTags["Primary"] = h.mapper.imageTagSigner.Tag(
-			imageTagSeed(routeID, "Primary", compatCardImageSize, generatedPosterSeed(c.Title), "", time.Time{}),
-			generatedPosterSeed(c.Title),
+			imageTagSeed(routeID, "Primary", generatedPosterSeed(c.Title)),
 		)
 	}
 	posterAspect := 2.0 / 3.0 // portrait poster; without it clients square-crop the card
@@ -317,12 +311,8 @@ func (h *ItemsHandler) boxSetFromCollection(ctx context.Context, c *models.Libra
 		},
 	}
 	if backdropURL := h.presignCollectionPoster(ctx, c.BackdropURL); backdropURL != "" {
-		if h.images != nil {
-			h.images.RememberSized(routeID, "Backdrop", backdropURL, compatCardImageSize)
-		}
 		dto.BackdropImageTags = []string{h.mapper.imageTagSigner.Tag(
-			imageTagSeed(routeID, "Backdrop", compatCardImageSize, c.BackdropURL, "", time.Time{}),
-			backdropURL,
+			imageTagSeed(routeID, "Backdrop", c.BackdropURL),
 		)}
 	}
 	return dto
@@ -341,18 +331,10 @@ func (h *ItemsHandler) presignCollectionPoster(ctx context.Context, path string)
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "/") {
 		return path
 	}
-	if h.posterPresigner == nil {
+	if h.libraryArtwork == nil {
 		return ""
 	}
-	ttl := h.presignTTL
-	if ttl <= 0 {
-		ttl = 4 * time.Hour
-	}
-	url, err := h.posterPresigner.PresignGetURL(ctx, h.posterPresigner.Bucket(), path, ttl)
-	if err != nil {
-		return ""
-	}
-	return url
+	return h.libraryArtwork.ResolveLibraryArtwork(ctx, path).URL
 }
 
 // boxSetsByIDs maps the given collection IDs to BoxSet DTOs, skipping any the
@@ -595,10 +577,13 @@ func (h *ItemsHandler) HandleItemCollections(w http.ResponseWriter, r *http.Requ
 
 // handleBoxSetChildren serves GET /Items?ParentId={boxsetId} by hydrating the
 // collection's members, or its playable leaves for Play all and Shuffle.
-// Without an explicit SortBy the curated collection position order is
-// preserved; an explicit SortBy delegates ordering and paging to the catalog
-// browse path, except for episode-scoped smart collections, whose episodes
-// catalog browse cannot see.
+// Without an explicit SortBy or member filter, Play all and a listing with no
+// item-type filter list the members in the order the native API resolves for
+// the viewer (resolveCollectionOrder); where the collection keeps its own
+// order, the curated position order of a stored collection or the query's own
+// order of a smart one is preserved. An explicit SortBy delegates ordering and
+// paging to the catalog browse path, except for episode-scoped smart
+// collections, whose episodes catalog browse cannot see.
 func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery) {
 	collection, err := h.loadVisibleCollection(r.Context(), session, query.parentCollectionID)
 	if err != nil {
@@ -617,19 +602,32 @@ func (h *ItemsHandler) handleBoxSetChildren(w http.ResponseWriter, r *http.Reque
 	}
 	leafType, membersAreLeaves := smartCollectionLeafType(collection)
 
+	// Without SortBy the collection lists in the order the native API resolves
+	// for this viewer; nil keeps the order below.
+	order := h.resolveCollectionOrder(r.Context(), session, collection, query)
+
 	// Play all / Shuffle asks for the collection's playable leaves. A smart
 	// collection scoped to movies or episodes already lists only leaves, so
 	// unless the client shuffles it pages in SQL like a plain listing.
 	if query.wantsCollectionLeaves() {
 		if !membersAreLeaves || (query.sortExplicit && query.sort == compatBrowseRandomSort) {
-			h.handleBoxSetLeaves(w, r, session, query, collection, leafType)
+			h.handleBoxSetLeaves(w, r, session, query, collection, leafType, order)
 			return
 		}
 		if !query.allowsItemType(leafType) || !query.allowsVideo() {
 			writeJSONWithETag(w, r, emptyQueryResult(query.startIndex))
 			return
 		}
+		if order != nil && h.writeResolvedCollectionPage(w, r, session, query, collection, order) {
+			return
+		}
 		h.writeSmartCollectionPage(w, r, session, query, collection)
+		return
+	}
+
+	// A type filter keeps the catalog browse paths below, which sort the
+	// members themselves.
+	if order != nil && !query.hasItemTypeFilter && h.writeResolvedCollectionPage(w, r, session, query, collection, order) {
 		return
 	}
 
@@ -1078,17 +1076,25 @@ func (q itemsQuery) wantsCollectionLeaves() bool {
 
 // handleBoxSetLeaves serves a collection's playable leaves: member movies and
 // episodes as they are, and member series expanded to the episodes the viewer
-// can see, in collection order. Within a series, regular seasons play in order
-// and specials (season 0) follow them. SortBy=Random shuffles the whole set;
-// any other sort keeps collection order. leafType is set for smart collections
-// scoped to movies or episodes, whose members are all leaves already.
-func (h *ItemsHandler) handleBoxSetLeaves(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, collection *models.LibraryCollection, leafType string) {
+// can see, in the order the members list in: the resolved order when order is
+// set (a request with no SortBy), otherwise collection order. Within a series,
+// regular seasons play in order and specials (season 0) follow them.
+// SortBy=Random shuffles the whole set; any other sort keeps collection order.
+// leafType is set for smart collections scoped to movies or episodes, whose
+// members are all leaves already.
+func (h *ItemsHandler) handleBoxSetLeaves(w http.ResponseWriter, r *http.Request, session *Session, query itemsQuery, collection *models.LibraryCollection, leafType string, order *collectionOrder) {
 	ctx := r.Context()
 	if !query.allowsVideo() || (leafType != "" && !query.allowsItemType(leafType)) {
 		writeJSON(w, http.StatusOK, emptyQueryResult(query.startIndex))
 		return
 	}
-	contentIDs, err := h.collectionMemberIDs(ctx, session, collection)
+	var contentIDs []string
+	var err error
+	if order != nil {
+		contentIDs, err = h.resolvedCollectionMemberIDs(ctx, session, collection, order)
+	} else {
+		contentIDs, err = h.collectionMemberIDs(ctx, session, collection)
+	}
 	if err != nil {
 		writeCompatUpstreamError(w, err)
 		return
@@ -1115,10 +1121,10 @@ func (h *ItemsHandler) handleBoxSetLeaves(w http.ResponseWriter, r *http.Request
 }
 
 // expandCollectionLeaves turns movie and series members into playable leaf
-// IDs in collection order: movies as they are, series as their visible
-// episodes. Members missing from media_items are hidden from this session;
-// only episode-scoped smart collections hold episodes, and those skip
-// expansion.
+// IDs in the order contentIDs lists the members: movies as they are, series as
+// their visible episodes. Members missing from media_items are hidden from
+// this session; only episode-scoped smart collections hold episodes, and those
+// skip expansion.
 func (h *ItemsHandler) expandCollectionLeaves(ctx context.Context, session *Session, query itemsQuery, contentIDs []string) ([]string, error) {
 	members, err := h.loadCompatItemsByContentIDs(ctx, session, contentIDs, nil)
 	if err != nil {
@@ -1307,7 +1313,6 @@ func (h *ItemsHandler) writeListItemsPage(w http.ResponseWriter, r *http.Request
 		writeJSONWithETag(w, r, queryResultDTO{Items: []baseItemDTO{}, TotalRecordCount: total, StartIndex: query.startIndex})
 		return
 	}
-	h.rememberListImages(listItems)
 	contentIDs := contentIDsFromListItems(listItems)
 	favorites, progress, err := resolveUserStateForContentIDs(r.Context(), session, h.userData, contentIDs)
 	if err != nil {
@@ -1323,7 +1328,6 @@ func (h *ItemsHandler) writeListItemsPage(w http.ResponseWriter, r *http.Request
 	for _, item := range listItems {
 		var dto baseItemDTO
 		if detail, ok := detailsByID[item.ContentID]; ok && detail != nil {
-			h.rememberDetailImages(*detail)
 			dto = h.mapper.itemFromDetailWithFields(*detail, favorites[item.ContentID], progress[item.ContentID], query.requestedFields)
 		} else {
 			dto = h.mapper.itemFromList(item, favorites[item.ContentID], progress[item.ContentID], query.requestedFields)
@@ -1382,8 +1386,14 @@ func (h *ItemsHandler) prepareSmartCollectionQuery(ctx context.Context, session 
 // plus the total membership count. This bounds per-request work to one page
 // regardless of collection size — the membership is uncapped, so materializing
 // every member to serve one browse page would scale memory and latency with the
-// collection. ok is false when the collection has no executable query.
+// collection. ok is false when the collection has no executable query. A query
+// sorted by a rating clients are not shown keeps its members and lists them in
+// hiddenOwnOrder instead.
 func (h *ItemsHandler) smartCollectionContentIDPage(ctx context.Context, session *Session, c *models.LibraryCollection, offset, limit int) (contentIDs []string, total int, ok bool, err error) {
+	if order := h.hiddenOwnOrder(ctx, session, c); order != nil {
+		contentIDs, total, err = h.resolver.LibraryCollectionPage(ctx, c, order.access, order.sort, offset, limit)
+		return contentIDs, total, err == nil, err
+	}
 	def, access, prepared := h.prepareSmartCollectionQuery(ctx, session, c)
 	if !prepared {
 		return nil, 0, false, nil
@@ -1403,11 +1413,16 @@ func (h *ItemsHandler) smartCollectionContentIDPage(ctx context.Context, session
 
 // smartCollectionContentIDs resolves a live-query (smart) collection's full
 // member set at read time, mirroring the web API's loadLiveCollectionItems. The
-// returned content IDs are in the smart query's own order and access-filtered
+// returned content IDs are in the smart query's own order, or in hiddenOwnOrder
+// when that order is by a rating clients are not shown, and access-filtered
 // for the session. Used by the explicit-sort browse path, which re-sorts and
 // paginates the membership as an allowlist; the default (no explicit sort) path
 // uses smartCollectionContentIDPage to page directly in SQL.
 func (h *ItemsHandler) smartCollectionContentIDs(ctx context.Context, session *Session, c *models.LibraryCollection) ([]string, error) {
+	if order := h.hiddenOwnOrder(ctx, session, c); order != nil {
+		ids, _, err := h.resolver.LibraryCollectionPage(ctx, c, order.access, order.sort, 0, 0)
+		return ids, err
+	}
 	def, access, ok := h.prepareSmartCollectionQuery(ctx, session, c)
 	if !ok {
 		return nil, nil

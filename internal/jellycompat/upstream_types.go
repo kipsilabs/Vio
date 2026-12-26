@@ -22,46 +22,44 @@ type upstreamUserLibrary struct {
 }
 
 type upstreamListItem struct {
-	ContentID         string                  `json:"content_id"`
-	Type              string                  `json:"type"`
-	Title             string                  `json:"title"`
-	SortTitle         string                  `json:"sort_title,omitempty"`
-	OriginalLanguage  string                  `json:"original_language,omitempty"`
-	Year              int                     `json:"year"`
-	Genres            []string                `json:"genres"`
-	ContentRating     string                  `json:"content_rating"`
-	Status            string                  `json:"status"`
-	RatingIMDB        *float64                `json:"rating_imdb"`
-	Overview          string                  `json:"overview"`
-	PosterURL         string                  `json:"poster_url"`
-	BackdropURL       string                  `json:"backdrop_url"`
-	PosterPath        string                  `json:"-"`
-	PosterThumbhash   string                  `json:"-"`
-	BackdropPath      string                  `json:"-"`
-	BackdropThumbhash string                  `json:"-"`
-	LogoPath          string                  `json:"-"`
-	StillPath         string                  `json:"-"`
-	StillThumbhash    string                  `json:"-"`
-	UpdatedAt         time.Time               `json:"-"`
-	SeasonCount       *int                    `json:"season_count,omitempty"`
-	SeriesID          string                  `json:"series_id,omitempty"`
-	SeriesTitle       string                  `json:"series_title,omitempty"`
-	SeasonNumber      *int                    `json:"season_number,omitempty"`
-	EpisodeNumber     *int                    `json:"episode_number,omitempty"`
-	EpisodeCount      *int                    `json:"episode_count,omitempty"`
-	Runtime           int                     `json:"runtime,omitempty"`
-	AirDate           string                  `json:"air_date,omitempty"`
-	IsSpecials        bool                    `json:"is_specials,omitempty"`
-	LogoURL           string                  `json:"logo_url,omitempty"`
-	StillURL          string                  `json:"still_url,omitempty"`
-	Studios           []string                `json:"studios,omitempty"`
-	Countries         []string                `json:"countries,omitempty"`
-	Tagline           string                  `json:"tagline,omitempty"`
-	RatingTMDB        *float64                `json:"rating_tmdb,omitempty"`
-	ImdbID            string                  `json:"imdb_id,omitempty"`
-	TmdbID            string                  `json:"tmdb_id,omitempty"`
-	TvdbID            string                  `json:"tvdb_id,omitempty"`
-	UserData          *catalog.SeasonUserData `json:"user_data,omitempty"`
+	ContentID        string                  `json:"content_id"`
+	Type             string                  `json:"type"`
+	Title            string                  `json:"title"`
+	SortTitle        string                  `json:"sort_title,omitempty"`
+	OriginalLanguage string                  `json:"original_language,omitempty"`
+	Year             int                     `json:"year"`
+	Genres           []string                `json:"genres"`
+	ContentRating    string                  `json:"content_rating"`
+	Status           string                  `json:"status"`
+	RatingIMDB       *float64                `json:"rating_imdb"`
+	RatingRTCritic   *int                    `json:"rating_rt_critic"`
+	Overview         string                  `json:"overview"`
+	PosterURL        string                  `json:"poster_url"`
+	BackdropURL      string                  `json:"backdrop_url"`
+	PosterPath       string                  `json:"-"`
+	BackdropPath     string                  `json:"-"`
+	LogoPath         string                  `json:"-"`
+	StillPath        string                  `json:"-"`
+	UpdatedAt        time.Time               `json:"-"`
+	SeasonCount      *int                    `json:"season_count,omitempty"`
+	SeriesID         string                  `json:"series_id,omitempty"`
+	SeriesTitle      string                  `json:"series_title,omitempty"`
+	SeasonNumber     *int                    `json:"season_number,omitempty"`
+	EpisodeNumber    *int                    `json:"episode_number,omitempty"`
+	EpisodeCount     *int                    `json:"episode_count,omitempty"`
+	Runtime          int                     `json:"runtime,omitempty"`
+	AirDate          string                  `json:"air_date,omitempty"`
+	IsSpecials       bool                    `json:"is_specials,omitempty"`
+	LogoURL          string                  `json:"logo_url,omitempty"`
+	StillURL         string                  `json:"still_url,omitempty"`
+	Studios          []string                `json:"studios,omitempty"`
+	Countries        []string                `json:"countries,omitempty"`
+	Tagline          string                  `json:"tagline,omitempty"`
+	RatingTMDB       *float64                `json:"rating_tmdb,omitempty"`
+	ImdbID           string                  `json:"imdb_id,omitempty"`
+	TmdbID           string                  `json:"tmdb_id,omitempty"`
+	TvdbID           string                  `json:"tvdb_id,omitempty"`
+	UserData         *catalog.SeasonUserData `json:"user_data,omitempty"`
 	// DurationSeconds is the probed duration of the backing media file, 0 when
 	// unknown. Read-time only -- never persisted onto the item row, because one
 	// item can have several versions of different lengths.
@@ -156,18 +154,16 @@ type upstreamItemDetail struct {
 }
 
 type upstreamSeason struct {
-	ContentID       string                  `json:"content_id"`
-	SeasonNumber    int                     `json:"season_number"`
-	IsSpecials      bool                    `json:"is_specials,omitempty"`
-	Title           string                  `json:"title"`
-	Overview        string                  `json:"overview,omitempty"`
-	AirDate         string                  `json:"air_date,omitempty"`
-	EpisodeCount    int                     `json:"episode_count"`
-	PosterURL       string                  `json:"poster_url,omitempty"`
-	PosterPath      string                  `json:"-"`
-	PosterThumbhash string                  `json:"-"`
-	UpdatedAt       time.Time               `json:"-"`
-	UserData        *catalog.SeasonUserData `json:"user_data,omitempty"`
+	ContentID    string                  `json:"content_id"`
+	SeasonNumber int                     `json:"season_number"`
+	IsSpecials   bool                    `json:"is_specials,omitempty"`
+	Title        string                  `json:"title"`
+	Overview     string                  `json:"overview,omitempty"`
+	AirDate      string                  `json:"air_date,omitempty"`
+	EpisodeCount int                     `json:"episode_count"`
+	PosterURL    string                  `json:"poster_url,omitempty"`
+	PosterPath   string                  `json:"-"`
+	UserData     *catalog.SeasonUserData `json:"user_data,omitempty"`
 }
 
 type upstreamEpisodeFile struct {
@@ -181,25 +177,23 @@ type upstreamEpisodeFile struct {
 }
 
 type upstreamEpisode struct {
-	ContentID      string                  `json:"content_id"`
-	SeasonNumber   int                     `json:"season_number"`
-	EpisodeNumber  int                     `json:"episode_number"`
-	Title          string                  `json:"title"`
-	Overview       string                  `json:"overview,omitempty"`
-	AirDate        string                  `json:"air_date,omitempty"`
-	Runtime        int                     `json:"runtime"`
-	StillURL       string                  `json:"still_url,omitempty"`
-	StillPath      string                  `json:"-"`
-	StillThumbhash string                  `json:"-"`
-	ImdbID         string                  `json:"imdb_id,omitempty"`
-	TmdbID         string                  `json:"tmdb_id,omitempty"`
-	TvdbID         string                  `json:"tvdb_id,omitempty"`
-	UpdatedAt      time.Time               `json:"-"`
-	UserData       *catalog.SeasonUserData `json:"user_data,omitempty"`
-	Files          []upstreamEpisodeFile   `json:"files,omitempty"`
-	SeriesID       string                  `json:"series_id,omitempty"`
-	SeriesTitle    string                  `json:"series_title,omitempty"`
-	SeasonID       string                  `json:"season_id,omitempty"`
+	ContentID     string                  `json:"content_id"`
+	SeasonNumber  int                     `json:"season_number"`
+	EpisodeNumber int                     `json:"episode_number"`
+	Title         string                  `json:"title"`
+	Overview      string                  `json:"overview,omitempty"`
+	AirDate       string                  `json:"air_date,omitempty"`
+	Runtime       int                     `json:"runtime"`
+	StillURL      string                  `json:"still_url,omitempty"`
+	StillPath     string                  `json:"-"`
+	ImdbID        string                  `json:"imdb_id,omitempty"`
+	TmdbID        string                  `json:"tmdb_id,omitempty"`
+	TvdbID        string                  `json:"tvdb_id,omitempty"`
+	UserData      *catalog.SeasonUserData `json:"user_data,omitempty"`
+	Files         []upstreamEpisodeFile   `json:"files,omitempty"`
+	SeriesID      string                  `json:"series_id,omitempty"`
+	SeriesTitle   string                  `json:"series_title,omitempty"`
+	SeasonID      string                  `json:"season_id,omitempty"`
 	// DurationSeconds is the probed duration of the backing media file, 0 when
 	// unknown. Read-time only -- never persisted onto the item row, because one
 	// item can have several versions of different lengths.

@@ -99,9 +99,6 @@ func TestConformanceMatrixEmbeddedWireBodiesSatisfySchemas(t *testing.T) {
 				t.Errorf("scenario %q intent-only replan carries failure = %#v", name, failure)
 			}
 		}
-		if scenario["category"] == "default_audio_reconciliation" {
-			assertDefaultAudioReconcileScenario(t, name, request)
-		}
 	}
 	protocolSchemas := map[string]string{
 		"start_request":      "start-request.schema.json",

@@ -75,12 +75,12 @@ const (
 	PlaybackShowMarkerSource = "playback.show_marker_source"
 	// Subtitle appearance
 	PlaybackSubtitleAppearance = "playback.subtitle_appearance"
+	// Subtitle brightness
+	PlaybackSubtitleBrightness = "playback.subtitle_brightness"
 	// Preferred subtitle language
 	PlaybackSubtitleLanguage = "playback.subtitle_language"
 	// Subtitles
 	PlaybackSubtitleMode = "playback.subtitle_mode"
-	// Version order
-	PlaybackVersionSort = "playback.version_sort"
 	// Audio sync offset
 	PlayerAudioSyncMs = "player.audio_sync_ms"
 	// Audiobook rewind interval
@@ -215,9 +215,9 @@ var Remote = []string{
 	PlaybackShowMarkerConfidence,
 	PlaybackShowMarkerSource,
 	PlaybackSubtitleAppearance,
+	PlaybackSubtitleBrightness,
 	PlaybackSubtitleLanguage,
 	PlaybackSubtitleMode,
-	PlaybackVersionSort,
 	PlayerAudioSyncMs,
 	PlayerAudiobookSkipBackSeconds,
 	PlayerAudiobookSkipForwardSeconds,

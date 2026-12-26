@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -258,18 +259,6 @@ func PlausibleFrameRate(frameRate float64) float64 {
 	return 0
 }
 
-// maxPlausibleFrameRate is the highest stored rate the planner believes.
-const maxPlausibleFrameRate = 240
-
-// PlausibleFrameRate returns frameRate, or 0 (unknown) when it cannot be a
-// video's rate.
-func PlausibleFrameRate(frameRate float64) float64 {
-	if frameRate > 0 && frameRate <= maxPlausibleFrameRate {
-		return frameRate
-	}
-	return 0
-}
-
 // h264LevelFor is the lowest H.264 level (as level_idc, 41 for 4.1) that
 // holds a width x height stream at frameRate and kbps with the encoder's
 // buffer of twice the rate. Encoders may signal a higher level. Unknown
@@ -495,6 +484,10 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 	}
 
 	logs := newPrepareLogWriter(ctx, opts)
+	// wroteOutput records whether the last failed attempt had written any of
+	// the artifact. FFmpeg writes the container header only once every encoder
+	// has opened, so an attempt that wrote nothing died while starting.
+	wroteOutput := false
 	runOnce := func(runOpts TranscodeOpts) error {
 		args := buildPrepareFileArgs(runOpts, partPath)
 		bin := runOpts.FFmpegPath
@@ -509,8 +502,23 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 			logs.setHWAccel(runOpts.HWAccel)
 			cmd.Stderr = io.MultiWriter(stderr, logs)
 		}
+		if slices.Contains(args, "-hwaccel") {
+			// Stops a GPU decode FFmpeg's AV1 decoder can't run, as a
+			// playback start does (see stopOnHardwareDecodeUnavailable), so
+			// the CPU-decode retry below runs without reading the whole input
+			// first. It goes after the tail buffer so the exit classifies
+			// with the line.
+			stop := &ffmpegStderrWriter{ctx: ctx, cmd: cmd, sessionID: runOpts.SessionID}
+			cmd.Stderr = io.MultiWriter(cmd.Stderr, stop)
+		}
 		if runOpts.PrepareProgressSink != nil {
-			cmd.Stdout = newPrepareProgressWriter(runOpts.PrepareProgressSink, runOpts.TotalDuration)
+			// Copied video keeps the source's own timing, which the probed
+			// average rate can misstate, so a remux reads out_time alone.
+			frameRate := runOpts.SourceFrameRate
+			if runOpts.AudioOnly || runOpts.TargetCodecVideo == codecCopyV3 {
+				frameRate = 0
+			}
+			cmd.Stdout = newPrepareProgressWriter(runOpts.PrepareProgressSink, runOpts.TotalDuration, frameRate)
 		}
 		cmd.WaitDelay = 3 * time.Second
 
@@ -540,10 +548,13 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 			}
 		}
 		if err != nil {
+			info, statErr := os.Stat(partPath)
+			wroteOutput = statErr == nil && info.Size() > 0
 			_ = os.Remove(partPath)
 			logs.event("ffmpeg process exit error", formatWaitError(err))
-			if tail := truncateStderr(stderr.String()); tail != "" {
-				return fmt.Errorf("%w: %w (stderr: %s)", ErrTranscodeFailed, err, tail)
+			retained := stderr.String()
+			if tail := truncateStderr(retained); tail != "" {
+				return classifyGenerationFailure(fmt.Errorf("%w: %w (stderr: %s)", ErrTranscodeFailed, err, tail), runOpts, retained)
 			}
 			return fmt.Errorf("%w: %w", ErrTranscodeFailed, err)
 		}
@@ -571,7 +582,7 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 			logs.event("retrying with software encoding", "")
 			retryOpts := opts
 			retryOpts.HWAccel = retryAccel
-			err = runOnce(retryOpts)
+			return runOnce(retryOpts)
 		}
 		decodeRetry := NewSoftwareDecodeRetryPipeline(opts, err)
 		if !decodeRetry.Enabled() {
@@ -719,7 +730,7 @@ func buildPrepareFileArgs(opts TranscodeOpts, outputPath string) []string {
 	opts = resolveSDRCapabilities(opts)
 	isAudioCopy := opts.TargetCodecAudio == codecCopyV3
 	if opts.PreparedTracks != nil {
-		isAudioCopy = opts.PreparedTracks.allAudioCopied()
+		isAudioCopy = opts.PreparedTracks.AllAudioCopied()
 	}
 
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}

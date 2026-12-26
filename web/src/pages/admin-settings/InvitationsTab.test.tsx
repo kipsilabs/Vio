@@ -88,7 +88,9 @@ it("keeps a one-time link after clipboard failure, resets mutation state, and di
   });
   const view = render(<InvitationsTab />, { wrapper: MemoryRouter });
   fireEvent.click(screen.getByTitle("Email a new link"));
-  expect(await screen.findByText(/email delivery failed or is uncertain/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/email delivery failed or couldn’t be confirmed/),
+  ).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
   expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
   expect(claimLink("https://example.invalid/invite/one-time")).toBeInTheDocument();
@@ -110,7 +112,7 @@ it("blocks synchronous double submit and dismissal until delivery resolves", asy
   render(<InvitationsTab />, { wrapper: MemoryRouter });
   fireEvent.click(screen.getByRole("button", { name: "Invite someone" }));
   fireEvent.change(screen.getByLabelText("Email address"), { target: { value: row.email } });
-  const submit = screen.getByRole("button", { name: "Send invite" });
+  const submit = screen.getByRole("button", { name: "Send invitation" });
   fireEvent.click(submit);
   fireEvent.click(submit);
   expect(mocks.create).toHaveBeenCalledTimes(1);
@@ -123,5 +125,5 @@ it("blocks synchronous double submit and dismissal until delivery resolves", asy
       delivery_status: "not_configured",
     }),
   );
-  expect(await screen.findByText(/deliver this link yourself/)).toBeInTheDocument();
+  expect(await screen.findByText(/share this link yourself/)).toBeInTheDocument();
 });

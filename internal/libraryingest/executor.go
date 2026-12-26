@@ -109,13 +109,6 @@ type scopeClaim struct {
 }
 
 const scopedDrainInterval = 2 * time.Second
-
-// tvQuietWindowFlusher releases series roots after a directory scan has
-// delivered all the files in its scope.
-type tvQuietWindowFlusher interface {
-	FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error
-}
-
 const scopedTVDrainSettleWindow = 11 * time.Second
 
 // runningClaim pairs a scope claim with an optional cancel function so that

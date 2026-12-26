@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -78,8 +79,9 @@ func TestPrepareTransportV3HeaderAuthStoresTheNodeRecipeForRestartRecovery(t *te
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			node := remoteTranscodeNodeStubV3(t)
-			handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+			handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 			handler.JWTSecret = "test-secret"
+			handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 			handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{TranscodeNode: &nodepool.Node{URL: node.URL}, ProxyNode: &nodepool.Node{URL: "http://proxy-1"}}}
 			handler.ProxyGrantStore = &recordingRecipeCardStoreV3{}
 			recipes := &recordingRecipeCardStoreV3{}
@@ -138,8 +140,9 @@ func TestPrepareProgressiveTransportRollbackStopsAdmittedRemoteJob(t *testing.T)
 	t.Cleanup(node.Close)
 	proxy := capableProxyStubV3(t)
 
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	handler.NodeRecipeStore = &recordingRecipeCardStoreV3{}
 	handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{
 		TranscodeNode: &nodepool.Node{ID: 84, URL: node.URL},
@@ -179,8 +182,9 @@ func TestPrepareProgressiveTransportRollbackStopsAdmittedRemoteJob(t *testing.T)
 // the transport the replan just retired.
 func TestPrepareTransportV3RemoteCommitDropsThePreviousTransportRecipe(t *testing.T) {
 	node := remoteTranscodeNodeStubV3(t)
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{TranscodeNode: &nodepool.Node{URL: node.URL}}}
 	const previousTransportID = "session-node-replan-plan0001-aaaabbbb"
 	recipes := &recordingRecipeCardStoreV3{cards: map[string]playback.RecipeCard{
@@ -214,7 +218,7 @@ func TestPrepareTransportV3RemoteCommitDropsThePreviousTransportRecipe(t *testin
 // A stopped session's node job is gone, so its stored recipe must be too, and a
 // stopped session is over, so its API recovery card goes with it.
 func TestFinalizeSessionStopDropsTheNodeRecipe(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	const transportID = "session-node-stop-plan0001-aaaabbbb"
 	requests := make(chan string, 1)
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +239,7 @@ func TestFinalizeSessionStopDropsTheNodeRecipe(t *testing.T) {
 		TranscodeNodeURL: node.URL, TranscodeTransportID: transportID,
 	}
 
-	handler.finalizeSessionStop(context.Background(), session, false, "", PlaybackEndStopped)
+	handler.finalizeSessionStopWithResult(context.Background(), session, false, "", PlaybackEndStopped)
 
 	select {
 	case request := <-requests:
@@ -289,7 +293,7 @@ func TestStopPlaybackRetainsProgressiveSessionUntilRemoteCancellationSucceeds(t 
 		t.Fatal(err)
 	}
 
-	handler := NewPlaybackHandler(manager)
+	handler := newKeyedPlaybackHandler(manager)
 	recipes := &recordingRecipeCardStoreV3{cards: map[string]playback.RecipeCard{
 		transportID: {SessionID: session.ID, TranscodeTransportID: transportID},
 	}}
@@ -346,7 +350,7 @@ func TestStopPlaybackWaitsForReplacementAndRevokesItsCurrentAuthority(t *testing
 		t.Fatal(err)
 	}
 
-	handler := NewPlaybackHandler(manager)
+	handler := newKeyedPlaybackHandler(manager)
 	recipes := &recordingRecipeCardStoreV3{cards: map[string]playback.RecipeCard{
 		oldTransportID: {SessionID: session.ID, TranscodeTransportID: oldTransportID},
 		newTransportID: {SessionID: session.ID, TranscodeTransportID: newTransportID},
@@ -409,7 +413,7 @@ func TestPrepareProgressiveTransportPublishesAuthorityInsideLifecycleBoundary(t 
 
 	proxy := capableProxyStubV3(t)
 	transcode := progressiveRemuxExecutionStubV3(t)
-	handler := NewPlaybackHandler(manager)
+	handler := newKeyedPlaybackHandler(manager)
 	handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{
 		ProxyNode:     &nodepool.Node{ID: 42, URL: proxy.URL},
 		TranscodeNode: &nodepool.Node{ID: 84, URL: transcode.URL},

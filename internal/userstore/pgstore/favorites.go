@@ -313,7 +313,7 @@ func (s *PostgresUserStore) ReplaceWatchlistOrder(ctx context.Context, profileID
 	if err != nil {
 		return fmt.Errorf("begin watchlist order tx: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx,
 		`UPDATE user_watchlist SET sort_index = NULL

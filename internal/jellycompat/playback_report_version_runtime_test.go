@@ -62,7 +62,11 @@ func TestReportedSourceFallbacks(t *testing.T) {
 		{"nothing identifies the version", PlaybackSession{MediaSources: sources(theatrical, extended)}, "", 3600},
 		{"played version without a runtime", PlaybackSession{MediaSources: sources(theatrical, unknownRuntime), UpstreamMediaFileID: 43}, "", 0},
 	} {
-		if got := playedSourceDuration(&tc.play, tc.mediaSourceID); got != tc.want {
+		got := 0.0
+		if source, _ := reportedSource(&tc.play, tc.mediaSourceID); source != nil {
+			got = float64(source.Version.Duration)
+		}
+		if got != tc.want {
 			t.Errorf("%s: duration = %v, want %v", tc.name, got, tc.want)
 		}
 	}

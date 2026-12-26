@@ -60,7 +60,7 @@ func (f *identityRetryFixture) transport(t *testing.T, metadata func(*http.Reque
 	f.service.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		path := r.URL.Path
 		f.calls[path] = append(f.calls[path], time.Now())
-		if path == "/.well-known/openid-configuration" || path == "/keys" { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
+		if path == "/.well-known/openid-configuration" || path == "/keys" {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" {
 				t.Fatal("identity metadata request carried credentials or used a different method")
 			}

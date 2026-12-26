@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { episodeSubtitle } from "@/lib/episodeCardLabels";
 import type { WatchTogetherRoomMember } from "@/lib/watchTogether";
 import { useSeasonEpisodes } from "@/hooks/queries/episodes";
 import { useT } from "@/i18n";

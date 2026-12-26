@@ -416,7 +416,7 @@ export function RuleSortField({
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <span className="text-sm font-medium">{t("web.home.addRow.order")}</span>
-        <p className="text-muted-foreground mt-1 text-[13px]">
+        <p className="text-muted-foreground mt-1 text-[0.8125rem]">
           {t("web.home.addRow.rules.orderHint")}
         </p>
       </div>

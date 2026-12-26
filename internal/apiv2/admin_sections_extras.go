@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 func (reg *Registry) getAdminSectionCapabilities(ctx context.Context, _ *CapabilityInput) (*AdminSectionCapabilitiesOutput, error) {
@@ -83,7 +84,12 @@ func (reg *Registry) previewAdminSection(ctx context.Context, in *AdminSectionPr
 	if err != nil {
 		return nil, adminSectionError(err)
 	}
-	out := AdminSectionPreviewResult{Collection: NewCollection([]CatalogItem{}), TotalCount: value.TotalCount}
+	return &AdminSectionPreviewOutput{Body: reg.adminSectionPreviewResultOf(ctx, value)}, nil
+}
+
+// adminSectionPreviewResultOf maps a preview sample onto the wire.
+func (reg *Registry) adminSectionPreviewResultOf(ctx context.Context, value handlers.AdminSectionPreviewResult) AdminSectionPreviewResult {
+	out := AdminSectionPreviewResult{Collection: NewCollection([]CatalogItem{}), TotalCount: value.TotalCount, Collections: sectionCollectionCardsOf(value.Collections)}
 	sel := reg.ratingSelection(ctx)
 	for _, item := range value.Items {
 		if item == nil {

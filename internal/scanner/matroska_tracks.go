@@ -286,13 +286,6 @@ func readProbeFile[T any](path string, read func(io.ReaderAt, int64) (T, error),
 // Failure is not a probe failure: the tracks keep FFprobe's values and play
 // through extraction.
 func applyMatroskaSubtitleTracks(ctx context.Context, filePath string, probe *ProbeData) {
-	applyMatroskaSubtitleTracksWithReader(ctx, filePath, probe, readMatroskaTracks)
-}
-
-// matroskaTracksReader reads the Tracks element of a local file.
-type matroskaTracksReader func(context.Context, string) ([]mediaprobe.MatroskaTrack, os.FileInfo, error)
-
-func applyMatroskaSubtitleTracksWithReader(ctx context.Context, filePath string, probe *ProbeData, readTracks matroskaTracksReader) {
 	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return
 	}

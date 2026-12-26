@@ -37,40 +37,6 @@ installV2Recorder();
 
 type AdminCollection = components["schemas"]["AdminCollection"];
 
-function stored(title: string, overrides: Partial<AdminCollection> = {}): AdminCollection {
-  return {
-    id: title.toLowerCase().replace(/\W+/g, "-"),
-    library_id: "1",
-    library_ids: ["1"],
-    slug: "",
-    title,
-    description: "",
-    collection_type: "manual",
-    visibility: "visible",
-    sort_order: 0,
-    group_id: null,
-    featured: false,
-    poster_url: "",
-    poster_is_collage: false,
-    backdrop_url: "",
-    source_url: "",
-    query_definition: {},
-    sort_config: {},
-    source_config: {},
-    management_mode: "manual",
-    management_source: "",
-    management_key: "",
-    last_sync_status: "",
-    last_sync_message: "",
-    item_count: 0,
-    home_row_count: 0,
-    row_count: 0,
-    created_at: "2026-01-02T03:04:05.000Z",
-    updated_at: "2026-01-02T03:04:05.000Z",
-    ...overrides,
-  };
-}
-
 let items: AdminCollection[];
 
 function renderPage() {
@@ -78,22 +44,13 @@ function renderPage() {
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={["/admin/collections"]}>
         <Routes>
-          <Route
-            path="/admin/collections"
-            element={
-              <>
-                <AdminCollections />
-                <Where />
-              </>
-            }
-          />
+          <Route path="/admin/collections" element={<AdminCollections />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
-const location = () => screen.getByRole("status", { name: "Location" }).textContent;
 const bar = () => screen.getByRole("group", { name: "Selected collections" });
 
 async function enterSelectMode() {
@@ -140,67 +97,20 @@ beforeEach(() => {
     stored("Studio Ghibli", { library_ids: ["1", "2"], item_count: 23 }),
     stored("Trending This Week", { collection_type: "tmdb", item_count: 20, row_count: 2 }),
   ];
-  v2Recorder.answer("GET /api/v2/admin/collections", () => ({ items, groups: [] }));
-  v2Recorder.answer("GET /api/v2/admin/collections/capabilities", {
-    groups: true,
-    imports: true,
-    import_sources: [],
-    artwork: true,
-    item_reorder: true,
-    section_references: true,
-  });
-  v2Recorder.answer("GET /api/v2/admin/collections/{id}", (call: RecordedCall) =>
-    items.find((entry) => call.path.endsWith(`/${entry.id}`)),
-  );
-  v2Recorder.answer("DELETE /api/v2/admin/collections/{id}", undefined);
-  v2Recorder.answer("POST /api/v2/admin/collections/{id}/sync", {
-    status: "success",
-    message: "",
-    items_matched: 3,
-  });
-});
-
-describe("AdminCollections More", () => {
-  it("holds the page's rare actions, each with one line of help", async () => {
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findByText("Studio Ghibli");
-    await user.click(screen.getByRole("button", { name: "More" }));
-    const menu = await screen.findByRole("menu");
-    const entries = within(menu).getAllByRole("menuitem");
-    expect(entries.map((entry) => entry.getAttribute("aria-describedby") !== null)).toEqual([
-      true,
-      true,
-      true,
-    ]);
-    // Templates are suggestions inside New collection's Synced list step.
-    expect(entries.map((entry) => entry.textContent)).toEqual([
-      "Starter packs…Add a ready-made set of collections to a library.",
-      "Select collectionsSync, show, hide or delete several at once.",
-      "Delete all in this view…Every collection the current filters show.",
-    ]);
-  });
+  answerAdminCollections(() => items);
 });
 
 describe("AdminCollections Select collections", () => {
   it("deletes only what rows currently don't use, and names the ones it keeps", async () => {
     renderPage();
     const user = await enterSelectMode();
-    await pick(user, "Best Picture Winners", "Staff Picks");
-    await user.click(within(bar()).getByRole("button", { name: "Hide from tabs" }));
-    expect(
-      await screen.findByRole("alertdialog", {
-        name: "Hide Best Picture Winners from Collections tabs?",
-      }),
-    ).toHaveTextContent(
-      "It leaves Movies › Collections and Kids › Collections. 1 row still shows it, but its See all won't open while it's hidden.",
+    await pick(user, "Best Picture Winners", "Trending This Week", "Studio Ghibli");
+    // Another admin removes the last row for Best Picture Winners after the list loads.
+    items = items.map((entry) =>
+      entry.title === "Best Picture Winners"
+        ? { ...entry, row_count: 0, home_row_count: 0 }
+        : entry,
     );
-  });
-
-  it("deletes only what rows don't use, and names the ones it keeps", async () => {
-    renderPage();
-    const user = await enterSelectMode();
-    await pick(user, "Netflix Originals", "Trending This Week", "Studio Ghibli");
     await user.click(within(bar()).getByRole("button", { name: "Delete…" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Delete 2 collections?" });
     expect(dialog).toHaveTextContent(
@@ -213,7 +123,7 @@ describe("AdminCollections Select collections", () => {
 
     const removes = v2Recorder.callsOf("DELETE /api/v2/admin/collections/{id}");
     expect(removes.map((call) => call.path).sort()).toEqual([
-      "/api/v2/admin/collections/netflix-originals",
+      "/api/v2/admin/collections/best-picture-winners",
       "/api/v2/admin/collections/studio-ghibli",
     ]);
     for (const call of removes) expect(call.headers["If-Match"]).toBe(`"${call.path}#1"`);

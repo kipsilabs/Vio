@@ -18,6 +18,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
 )
 
@@ -28,13 +29,6 @@ const SettingAutoSync = "subtitles.auto_sync"
 // concurrentJobs bounds how many syncs this server runs at once. Each one
 // mostly waits on ffmpeg, here or on a node.
 const concurrentJobs = 2
-
-// isVirtualMediaFile reports a provider-backed row. Its file_path is a
-// virtual:// handle, so the local audio sampler cannot open it; auto-sync
-// leaves these rows alone and the stored subtitle stays usable unaligned.
-func isVirtualMediaFile(file *models.MediaFile) bool {
-	return file != nil && (strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
-}
 
 // ErrUnsupportedFormat reports a subtitle format sync cannot retime.
 var ErrUnsupportedFormat = errors.New("subtitle format cannot be synced")
@@ -111,17 +105,15 @@ type Deps struct {
 	Artifacts *mediaartifact.Store
 	Settings  SettingsReader
 	Nodes     NodeSource
-	// NodeKeys signs calls to stream nodes with each node's own key when the
-	// deployment has issued them; nil keeps the shared auth secret.
-	NodeKeys   nodeauth.Keyring
-	FFmpegPath func() string
-	Notifier   Notifier
+	// NodeKeys signs requests to the nodes; without it speech decoding runs
+	// on this server.
+	NodeKeys nodeauth.Keyring
+	// SourceGrants grants a node the file it samples; nil sends no grant.
+	SourceGrants nodesource.FileGranter
+	FFmpegPath   func() string
+	Notifier     Notifier
 	// Node names this server in artifact failure records.
 	Node string
-	// ResolveInput turns a virtual media file (whose FilePath is a
-	// virtual:// handle) into an ffmpeg-readable URL and a release function.
-	// nil leaves the file path unchanged.
-	ResolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // Service runs subtitle sync jobs.
@@ -146,9 +138,6 @@ type Service struct {
 	notifier  Notifier
 	node      string
 	now       func() time.Time
-	// resolveInput resolves a virtual media file's input for ffmpeg; nil
-	// means virtual files have no readable input.
-	resolveInput func(ctx context.Context, file *models.MediaFile) (string, func(), error)
 }
 
 // NewService builds a Service and starts its stale-job recovery.
@@ -156,13 +145,13 @@ func NewService(d Deps) *Service {
 	s := &Service{
 		jobs: d.Jobs, rows: d.Rows, content: d.Subtitles, external: d.External, readFile: fspath.ReadFile,
 		files: d.Files, artifacts: d.Artifacts,
-		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.FFmpegPath, d.NodeKeys),
+		settings: d.Settings, sampler: newSampler(d.Settings, d.Nodes, d.NodeKeys, d.FFmpegPath),
 		notifier: d.Notifier, node: d.Node, now: time.Now,
-		resolveInput: d.ResolveInput,
 	}
 	if s.node == "" {
 		s.node = "silo"
 	}
+	s.sampler.grants = d.SourceGrants
 	s.runner = jobrunner.New(d.AppContext, jobrunner.NewSemaphore(concurrentJobs), d.Jobs, "subtitle sync", nil)
 	s.runner.Recover(d.WorkQueues, "subtitle_sync_jobs")
 	return s
@@ -204,17 +193,6 @@ func (s *Service) Request(ctx context.Context, subtitleID int, trigger string, r
 		if !sub.Timing.IsIdentity() {
 			return nil, nil
 		}
-		if s.files != nil {
-			file, err := s.files.GetByID(ctx, sub.MediaFileID)
-			if err != nil {
-				return nil, err
-			}
-			if isVirtualMediaFile(file) {
-				slog.InfoContext(ctx, "subtitle auto-sync skipped for a virtual source", "component", "subsync",
-					"subtitle_id", sub.ID, "media_file_id", sub.MediaFileID)
-				return nil, nil
-			}
-		}
 		done, err := s.jobs.HasJob(ctx, sub.ID)
 		if err != nil || done {
 			return nil, err
@@ -246,17 +224,6 @@ func (s *Service) RequestExternal(ctx context.Context, mediaFileID int, sidecar 
 	}
 	if trigger == TriggerAuto && !s.AutoSyncEnabled(ctx) {
 		return nil, nil
-	}
-	if trigger == TriggerAuto && s.files != nil {
-		file, err := s.files.GetByID(ctx, mediaFileID)
-		if err != nil {
-			return nil, err
-		}
-		if isVirtualMediaFile(file) {
-			slog.InfoContext(ctx, "subtitle auto-sync skipped for a virtual source", "component", "subsync",
-				"media_file_id", mediaFileID)
-			return nil, nil
-		}
 	}
 	if s.external == nil {
 		return nil, errors.New("sidecar subtitle timing is not configured")
@@ -923,34 +890,12 @@ func (s *Service) speechForPlan(ctx context.Context, file *models.MediaFile, pla
 			}
 		}
 
-		input := file.FilePath
-		virtual := isVirtualMediaFile(file)
-		release := func() {}
-		if virtual {
-			if s.resolveInput == nil {
-				return nil, p, "", errors.New("virtual media input is not configured for subtitle sync")
-			}
-			resolved, rel, resolveErr := s.resolveInput(ctx, file)
-			if resolveErr != nil {
-				return nil, p, "", fmt.Errorf("resolve virtual media input: %w", resolveErr)
-			}
-			input, release = resolved, rel
-		}
-		reqs := p.requests(input, background)
+		reqs := p.requests(file.FilePath, background)
 		var done func(int)
 		if decoded != nil {
 			done = func(n int) { decoded(n, len(reqs)) }
 		}
-		var results []mediasample.Result
-		var executedOn string
-		if virtual {
-			// The resolved input is a loopback relay URL that only this
-			// server can reach, so virtual files always decode locally.
-			results, executedOn, err = s.sampler.runLocalOnly(ctx, reqs, done)
-		} else {
-			results, executedOn, err = s.sampler.run(ctx, reqs, done)
-		}
-		release()
+		results, executedOn, err := s.sampler.run(ctx, file, reqs, done)
 		if err == nil {
 			windows := make([]mediasample.SpeechLevels, 0, len(results))
 			for _, r := range results {

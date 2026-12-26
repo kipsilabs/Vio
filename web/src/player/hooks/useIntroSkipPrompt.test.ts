@@ -101,18 +101,6 @@ describe("useIntroSkipPrompt", () => {
     expect(onSeek).toHaveBeenCalledExactlyOnceWith(20);
   });
 
-  it("resolves an automatic skip when its undo times out", () => {
-    const { result, rerender } = renderPrompt({ mode: "always" });
-    rerender({ mode: "always", currentTime: 12, playing: true, enabled: true });
-
-    act(() => vi.advanceTimersByTime(INTRO_PROMPT_SECONDS * 1_000));
-    expect(result.current.prompt).toBeNull();
-
-    rerender({ mode: "always", currentTime: 21, playing: true, enabled: true });
-    rerender({ mode: "always", currentTime: 12, playing: true, enabled: true });
-    expect(onSeek).toHaveBeenCalledTimes(1);
-  });
-
   it("does not skip again when the stream reloads before the undo expires", async () => {
     // A reanchor replan answers asynchronously, once the new plan is adopted.
     let landReanchor: ((accepted: boolean) => void) | null = null;
@@ -122,7 +110,6 @@ describe("useIntroSkipPrompt", () => {
           landReanchor = resolve;
         }),
     );
-
     const { result, rerender } = renderPrompt({ mode: "always" });
     rerender({ mode: "always", currentTime: 12, playing: true, enabled: true });
     expect(onSeek).toHaveBeenCalledTimes(1);
@@ -133,7 +120,6 @@ describe("useIntroSkipPrompt", () => {
     rerender({ mode: "always", currentTime: 20, playing: false, enabled: false });
     expect(result.current.prompt).toBeNull();
     await act(async () => landReanchor?.(true));
-
     rerender({ mode: "always", currentTime: 18, playing: true, enabled: true });
     rerender({ mode: "always", currentTime: 19, playing: true, enabled: true });
 

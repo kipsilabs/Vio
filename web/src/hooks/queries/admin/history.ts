@@ -5,11 +5,13 @@ import {
   StaleApiRequestContextError,
 } from "@/api/client";
 import { v2 } from "@/api/v2/request";
-import type { AdminPlaybackHistoryItem, AdminUserProfile } from "@/api/types";
+import type { AdminUserProfile } from "@/api/types";
 import {
   ADMIN_PLAYBACK_HISTORY_MAX_LIMIT,
   adminPlaybackHistoryScope,
+  getAdminPlaybackHistoryEntry,
   listAdminPlaybackHistory,
+  type AdminPlaybackHistoryPage,
   type AdminPlaybackHistoryQuery,
 } from "@/api/v2/adminPlaybackHistory";
 import { adminKeys } from "../keys";
@@ -20,6 +22,8 @@ export interface AdminPlaybackHistoryParams {
   userId?: number;
   profileId?: string;
   mediaItemId?: string;
+  /** Attempts of any episode of this series. */
+  seriesId?: string;
   completed?: "all" | "true" | "false";
   search?: string;
   playMethod?: string;
@@ -55,6 +59,7 @@ function buildAdminPlaybackHistoryQuery(
   if (params.userId) query.user_id = String(params.userId);
   if (params.profileId) query.profile_id = params.profileId;
   if (params.mediaItemId) query.media_item_id = params.mediaItemId;
+  if (params.seriesId) query.series_id = params.seriesId;
   if (params.completed === "true" || params.completed === "false") {
     query.completed = params.completed;
   }
@@ -85,22 +90,32 @@ function buildAdminPlaybackHistoryQuery(
 }
 
 /**
- * The first page of finalized playback attempts matching the filters, read
- * under the authority captured when the query was created. Polled while
- * mounted, as before; the cache key carries the authority generation so a
- * profile or account switch never serves another authority's page.
+ * One keyset-paginated page of finalized playback attempts matching the
+ * filters, carrying `hasMore` and `nextCursor` for server-side pagination.
  */
-export function useAdminPlaybackHistory(params: AdminPlaybackHistoryParams) {
+export function useAdminPlaybackHistoryPage(params: AdminPlaybackHistoryParams) {
   const scope = adminPlaybackHistoryScope();
   const query = buildAdminPlaybackHistoryQuery(params);
   return useQuery({
-    queryKey: [...adminKeys.playbackHistory(params), scope],
-    queryFn: ({ signal }): Promise<AdminPlaybackHistoryItem[]> =>
-      listAdminPlaybackHistory(query, scope, signal).then((page) => page.items),
+    queryKey: [...adminKeys.playbackHistory(params as Record<string, unknown>), scope],
+    queryFn: ({ signal }): Promise<AdminPlaybackHistoryPage> =>
+      listAdminPlaybackHistory(query, scope, signal),
     retry: false,
     staleTime: ADMIN_HISTORY_STALE_TIME,
-    refetchInterval: ADMIN_HISTORY_STALE_TIME,
-    refetchIntervalInBackground: true,
+    refetchInterval: params.cursor ? false : ADMIN_HISTORY_STALE_TIME,
+    refetchIntervalInBackground: false,
+  });
+}
+
+/** Reads a single finalized playback session by ID (used for `?session=` deep links). */
+export function useAdminPlaybackHistoryEntry(sessionId: string | null, enabled = true) {
+  const scope = adminPlaybackHistoryScope();
+  return useQuery({
+    queryKey: [...adminKeys.playbackHistoryDetail(sessionId ?? ""), scope],
+    queryFn: ({ signal }) => getAdminPlaybackHistoryEntry(sessionId ?? "", scope, signal),
+    enabled: enabled && Boolean(sessionId),
+    retry: false,
+    staleTime: 60_000,
   });
 }
 

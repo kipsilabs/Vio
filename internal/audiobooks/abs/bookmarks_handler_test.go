@@ -39,24 +39,8 @@ func formatTime(t float64) string {
 	return string(b)
 }
 
-// List iterates the keyed map directly so a row only matches when ALL
-// of (user, profile, item) line up. Iterating values and reconstructing
-// the key would be ambiguous when two users have a bookmark at the
-// same (item, time).
-func (m *memBookmarkStore) List(_ context.Context, userID, profileID, itemID string) ([]Bookmark, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	prefix := userID + "|" + profileID + "|" + itemID + "|"
-	out := make([]Bookmark, 0)
-	for k, b := range m.rows {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, b)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
-	return out, nil
-}
-
+// ListForUser iterates the keyed map directly so a row only matches when
+// both user and profile line up.
 func (m *memBookmarkStore) ListForUser(_ context.Context, userID, profileID string) ([]Bookmark, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -67,15 +51,7 @@ func (m *memBookmarkStore) ListForUser(_ context.Context, userID, profileID stri
 			out = append(out, b)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.Before(out[j].CreatedAt)
-		}
-		if out[i].LibraryItemID != out[j].LibraryItemID {
-			return out[i].LibraryItemID < out[j].LibraryItemID
-		}
-		return out[i].Time < out[j].Time
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
@@ -108,20 +84,29 @@ func formatSeq(n int) string {
 	return string(b)
 }
 
-// recordingPublisher captures publish() calls so tests can assert socket
-// event semantics without wiring a real Socket.io server.
+// recordingPublisher captures the socket messages a handler publishes so
+// tests can assert them.
 type recordingPublisher struct {
 	mu     sync.Mutex
-	events []publishedEvent
+	events []SocketMessage
+	notify chan struct{}
 }
 
-type publishedEvent struct {
-	UserID  string
-	Event   string
-	Payload any
+func (p *recordingPublisher) PublishSocket(_ context.Context, m SocketMessage) {
+	p.mu.Lock()
+	p.events = append(p.events, m)
+	ch := p.notify
+	p.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (p *recordingPublisher) Publish(userID, event string, payload any) {
+// messages returns the messages published so far.
+func (p *recordingPublisher) messages() []SocketMessage {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.events)

@@ -74,11 +74,6 @@ interface MediaCarouselTrackProps {
    * row that loads more of itself; it may fire again as the row scrolls.
    */
   onNearEnd?: () => void;
-  /**
-   * The CSS height the row will have. Browsers lay a row out at this height
-   * until they first render it, so a wrong one moves the rows below.
-   */
-  intrinsicHeight?: string;
 }
 
 interface MediaCarouselProps extends MediaCarouselTrackProps {
@@ -275,8 +270,9 @@ export default function MediaCarousel({
   const headerPadX = edgePadding ? " px-4 sm:px-6 lg:px-10 xl:px-12" : "";
   const titleSize = compact ? "text-[0.6875rem]" : "text-xl";
   // With actions, the heading stacks above them so the pin's enlarged tap area
-  // can't take taps on heading text when the pin starts the next line.
-  const titleClass = `inline font-semibold ${headerActions ? "relative z-10 me-2" : ""} ${
+  // can't take taps on heading text when the pin starts the next line. A word
+  // too long for the column breaks rather than running under "Explore all".
+  const titleClass = `inline font-semibold wrap-anywhere ${headerActions ? "relative z-10 me-2" : ""} ${
     compact ? "text-muted-foreground tracking-[0.18em] uppercase" : "text-foreground tracking-tight"
   }`;
   const hasExploreAll = Boolean(viewAllHref || onViewAll);

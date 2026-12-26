@@ -161,25 +161,6 @@ func TestApproveKeepsApprovalWhenSubmissionFails(t *testing.T) {
 	}
 }
 
-func TestSubmitApprovedMarksFailedAfterLastAttempt(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInst("router-1")}
-	store.requests["r1"] = &Request{
-		ID: "r1", MediaType: MediaTypeMovie, TMDBID: 550, Status: StatusApproved, Outcome: OutcomeActive,
-		SubmitAttempts: maxSubmitAttempts - 1,
-	}
-	svc := newTestService(store)
-	svc.SetRouterProvider(&fakeRouterProvider{fulfillErr: errors.New("radarr: connection refused")})
-
-	req, err := svc.submitApprovedRequest(context.Background(), *store.requests["r1"], Viewer{}, nil)
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if req.Outcome != OutcomeFailed || req.LastError != "radarr: connection refused" {
-		t.Fatalf("request = %+v, want failed with the last error", req)
-	}
-}
-
 // lapsingRouter succeeds, but while the call is in flight its claim lapses and
 // meanwhile changes the request as another actor would.
 type lapsingRouter struct {
@@ -246,44 +227,24 @@ func TestSubmitSuccessWithExpiredLeaseIsDropped(t *testing.T) {
 func TestClaimedTargetWritesNeedTheClaimDatabase(t *testing.T) {
 	repo, pool := lifecycleTestRepository(t)
 	ctx := t.Context()
-	ids := map[string][]int64{}
-	for i, id := range []string{"open", "settling"} {
-		insertLifecycleRequest(t, repo, id, 1, 101+i, StatusApproved)
-		if _, err := pool.Exec(ctx, `UPDATE media_requests SET status = 'queued' WHERE id = $1`, id); err != nil {
-			t.Fatal(err)
-		}
-		for _, target := range []Target{
-			{RequestID: id, Quality: Quality1080p, Status: StatusQueued},
-			{RequestID: id, Quality: Quality2160p, Status: StatusFailed, LastError: "radarr 4k unreachable"},
-		} {
-			created, err := repo.CreateTarget(ctx, target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ids[id] = append(ids[id], created.ID)
-		}
-	}
-	// A Retry replaces the failed target after the pass read it.
-	stale := ids["open"]
-	if _, err := pool.Exec(ctx, `DELETE FROM media_request_targets WHERE id = $1`, stale[1]); err != nil {
+	insertLifecycleRequest(t, repo, "r1", 1, 101, StatusApproved)
+	if _, err := pool.Exec(ctx, `INSERT INTO media_request_targets (request_id, quality, status, last_error)
+		VALUES ('r1', '1080p', 'completed', ''), ('r1', '2160p', 'failed', 'radarr 4k unreachable')`); err != nil {
 		t.Fatal(err)
 	}
-	retried, err := repo.CreateTarget(ctx, Target{RequestID: "open", Quality: Quality2160p, Status: StatusFailed, LastError: "radarr 4k refused"})
+	claimed, ok, err := repo.ClaimSubmission(ctx, "r1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	lease, stale := *claimed.SubmitLeaseUntil, claimed.SubmitLeaseUntil.Add(-time.Second)
+	targets, err := repo.ListTargets(ctx, "r1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct {
-		ids  []int64
-		left int
-	}{
-		{stale, 2}, // the live target is not failed, and the other was replaced
-		{[]int64{retried.ID}, 1},
-	} {
-		if err := repo.DeleteUnwantedTargets(ctx, "open", step.ids); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := repo.ListTargets(ctx, "open"); err != nil || len(got) != step.left {
-			t.Fatalf("deleting %v: targets = %+v err = %v, want %d", step.ids, got, err, step.left)
+	var failedID int64
+	for _, target := range targets {
+		if target.Status == StatusFailed {
+			failedID = target.ID
 		}
 	}
 

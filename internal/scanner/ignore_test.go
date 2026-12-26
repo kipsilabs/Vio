@@ -3,7 +3,6 @@ package scanner
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"testing"
 )

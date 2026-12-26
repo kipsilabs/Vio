@@ -136,11 +136,11 @@ describe("ProvidersSettings", () => {
       expect.anything(),
     );
     expect(within(panel).getByLabelText("API key")).toHaveValue("retained-secret");
-    expect(within(panel).getByText(/Save not confirmed/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Save wasn’t confirmed/)).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(mocks.updateProvider).toHaveBeenCalledTimes(1);
     await user.click(
-      within(panel).getByRole("button", { name: "Reload saved configuration (discard draft)" }),
+      within(panel).getByRole("button", { name: "Reload saved settings (discard changes)" }),
     );
     await waitFor(() => expect(within(panel).getByRole("button", { name: "Save" })).toBeEnabled());
     expect(within(panel).getByLabelText("API key")).toHaveValue("");

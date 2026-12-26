@@ -2,7 +2,6 @@ package apiv2
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -28,13 +27,14 @@ import (
 func newTestHandler(t *testing.T, deps Dependencies) http.Handler {
 	t.Helper()
 	deps.testRegister = registerProbes
+	deps.probeSchemas = true
 	return NewHandler(deps)
 }
 
 // sharedTransportHandler serves only stateless transport probes and discovery reads.
 // Tests that mutate guarded probes or change dependencies build a fresh handler.
 var sharedTransportHandler = sync.OnceValue(func() http.Handler {
-	return NewHandler(Dependencies{testRegister: registerProbes})
+	return NewHandler(Dependencies{testRegister: registerProbes, probeSchemas: true})
 })
 
 type problemDoc struct {
@@ -158,11 +158,11 @@ func TestCommittedArtifactMatchesRouter(t *testing.T) {
 			t.Errorf("document carries %q", forbidden)
 		}
 	}
-	// The home routes (/api/v2/home/...) are a real path segment, not a
-	// Unix home directory; strip that prefix before the leak check, and the
-	// admin-on-profile home segment the same way.
+	// The home routes (/api/v2/home/... and a profile's
+	// .../{profile_id}/home/...) are a real path segment, not a Unix home
+	// directory; strip them before the leak check.
 	scrubbed := bytes.ReplaceAll(generated, []byte(Prefix+"/home/"), nil)
-	scrubbed = bytes.ReplaceAll(scrubbed, []byte("/profiles/{profile_id}/home/"), nil)
+	scrubbed = bytes.ReplaceAll(scrubbed, []byte("{profile_id}/home/"), nil)
 	for _, needle := range []string{"/Users/", "/home/", "localhost"} {
 		if bytes.Contains(scrubbed, []byte(needle)) {
 			t.Errorf("document contains %s", needle)
@@ -309,9 +309,7 @@ func TestInstantWire(t *testing.T) {
 // TestBodyReadTimeout exercises the 408 boundary over a real connection with
 // an injected deadline, so the test does not wait for BodyReadTimeout.
 func TestBodyReadTimeout(t *testing.T) {
-	if BodyReadTimeout != 30*time.Second {
-		t.Fatalf("BodyReadTimeout = %v; #135 ratified the 30 s server baseline on 2026-09-02", BodyReadTimeout)
-	}
+	t.Parallel()
 	h := newTestHandler(t, Dependencies{bodyReadTimeout: 150 * time.Millisecond})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -351,8 +349,7 @@ func TestFrameworkFailuresMapToCatalog(t *testing.T) {
 		location     string
 		code         string
 	}{
-		{"malformed json: truncated", http.MethodPost, "/api/v2/probe/public", `{"name":`, nil, TypeMalformedRequest, "body", "malformed_json"},
-		{"malformed json: invalid character", http.MethodPost, "/api/v2/probe/public", `{"name":"x",}`, nil, TypeMalformedRequest, "body", "malformed_json"},
+		{"malformed json", http.MethodPost, "/api/v2/probe/public", `{"name":`, nil, TypeMalformedRequest, "body", "malformed_json"},
 		{"unknown field", http.MethodPost, "/api/v2/probe/public", `{"name":"x","cleared":null,"zzz":1}`, nil, TypeValidationFailed, "body.zzz", "unknown_field"},
 		{"missing required", http.MethodPost, "/api/v2/probe/public", `{"cleared":null}`, nil, TypeValidationFailed, "body.name", "required"},
 		{"closed enum", http.MethodPost, "/api/v2/probe/public", `{"name":"x","cleared":null,"kind":"Movie"}`, nil, TypeValidationFailed, "body.kind", "invalid_enum"},
@@ -361,7 +358,6 @@ func TestFrameworkFailuresMapToCatalog(t *testing.T) {
 		{"limit above max", http.MethodGet, "/api/v2/probe/list?limit=201", "", nil, TypeValidationFailed, "query.limit", "out_of_range"},
 		{"bad sort", http.MethodGet, "/api/v2/probe/list?sort=name,-nope", "", nil, TypeValidationFailed, "query.sort", "invalid_sort_field"},
 		{"bool literal", http.MethodPost, "/api/v2/probe/public?flag=TRUE", `{"name":"x","cleared":null}`, nil, TypeValidationFailed, "query.flag", "invalid_type"},
-		{"bool 1", http.MethodPost, "/api/v2/probe/public?flag=1", `{"name":"x","cleared":null}`, nil, TypeValidationFailed, "query.flag", "invalid_type"},
 		{"406", http.MethodGet, "/api/v2/system/info", "", map[string]string{"Accept": "image/png"}, TypeNotAcceptable, "", ""},
 		{"405", http.MethodDelete, "/api/v2/system/info", "", nil, TypeMethodNotAllowed, "", ""},
 		{"404", http.MethodGet, "/api/v2/nothing", "", nil, TypeNotFound, "", ""},

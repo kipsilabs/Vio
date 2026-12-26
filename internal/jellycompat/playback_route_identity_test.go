@@ -1,13 +1,18 @@
 package jellycompat
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 
 	"github.com/go-chi/chi/v5"
@@ -21,7 +26,9 @@ func TestVideoStreamTokenAuthRouteIdentity(t *testing.T) {
 	}{
 		{"correct negotiated route", "item", "source", "server-ps", true, 200},
 		{"foreign item with own session", "foreign", "source", "server-ps", true, 404},
-		{"source ID is not an item route", "source", "source", "server-ps", true, 404},
+		{"offered source ID as item route", "source", "source", "server-ps", true, 200},
+		{"offered source ID with contradicting MediaSourceId", "source", "unknown", "server-ps", true, 404},
+		{"foreign source ID as item route", "foreign-source", "foreign-source", "server-ps", true, 404},
 		{"unknown source with own session", "item", "unknown", "server-ps", true, 400},
 		{"unknown source with route reuse", "item", "unknown", "client-ps", true, 400},
 		{"correct source with route reuse", "item", "source", "client-ps", true, 200},
@@ -32,7 +39,13 @@ func TestVideoStreamTokenAuthRouteIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, item, wantBody := newStaticDirectPlayHandler(t)
 			source := h.codec.EncodeIntID(EncodedIDMediaSource, 42)
-			ids := map[string]string{"item": item, "source": source, "foreign": h.codec.EncodeStringID(EncodedIDItem, "movie-2"), "unknown": "unknown"}
+			ids := map[string]string{
+				"item":           item,
+				"source":         source,
+				"foreign":        h.codec.EncodeStringID(EncodedIDItem, "movie-2"),
+				"foreign-source": h.codec.EncodeIntID(EncodedIDMediaSource, 99),
+				"unknown":        "unknown",
+			}
 			if tc.seeded {
 				session, _, err := h.createStaticPlaySession(t.Context(), &Session{Token: "token-1", StreamAppUserID: 1}, item, source, "")
 				if err != nil {
@@ -46,7 +59,7 @@ func TestVideoStreamTokenAuthRouteIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			router := chi.NewRouter()
-			router.With(PlaybackSessionAuth(sessions, h.playbackStore, nil)).Get("/Videos/{id}/stream", h.HandleVideoStream)
+			router.With(PlaybackSessionAuth(sessions, h.playbackStore, nil, nil)).Get("/Videos/{id}/stream", h.HandleVideoStream)
 			query := url.Values{"Static": {"true"}, "MediaSourceId": {ids[tc.source]}, "PlaySessionId": {tc.psid}}
 			req := httptest.NewRequest("GET", "/Videos/"+ids[tc.route]+"/stream?"+query.Encode(), nil)
 			req.Header.Set("X-Emby-Token", "token-1")
@@ -90,7 +103,7 @@ func TestSubtitleTokenAuthRouteIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := chi.NewRouter()
-	router.With(PlaybackSessionAuth(sessions, store, nil)).Get("/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/stream.{routeFormat}", h.HandleSubtitleStream)
+	router.With(PlaybackSessionAuth(sessions, store, nil, nil)).Get("/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/stream.{routeFormat}", h.HandleSubtitleStream)
 	for _, tc := range []struct {
 		item, source string
 		status       int

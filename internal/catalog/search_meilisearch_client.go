@@ -666,7 +666,7 @@ func (c *meilisearchClient) doWithEncoding(ctx context.Context, method, endpoint
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		httpErr := &meilisearchHTTPError{StatusCode: resp.StatusCode}

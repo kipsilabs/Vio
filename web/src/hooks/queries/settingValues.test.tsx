@@ -54,53 +54,51 @@ describe("settings capability gates", () => {
   });
 });
 
-describe("effective settings batching", () => {
-  afterEach(() => {
-    cleanup();
-    v2Mock.mockReset().mockResolvedValue(undefined);
-  });
-
+describe("keyed effective reads", () => {
   const effectiveCalls = () =>
     v2Mock.mock.calls.filter(
       ([operation]) => operation === "GET /api/v2/settings/values/effective",
     );
 
-  it("shares one all-keys read across default-context callers", async () => {
-    v2Mock.mockResolvedValue({ items: [] });
+  afterEach(() => {
+    cleanup();
+    v2Mock.mockReset();
+    v2Mock.mockResolvedValue(undefined);
+  });
+
+  it("shares one request between single-key reads started together", async () => {
+    v2Mock.mockImplementation((operation: string) =>
+      Promise.resolve(
+        operation === "GET /api/v2/settings/values/effective" ? effectiveBody : undefined,
+      ),
+    );
+    const effectiveBody = {
+      items: [
+        { key: SETTING_KEYS.UI_TITLE_ART, source: "profile", scope: "profile", value: false },
+        { key: SETTING_KEYS.PLAYER_HDR_ENABLED, source: "default", value: true },
+      ],
+    };
+
     const { result } = renderHook(
       () => ({
-        theme: useSettingValue(SETTING_KEYS.UI_THEME),
-        quality: useSettingValue(SETTING_KEYS.PLAYBACK_PREFERRED_QUALITY),
+        titleArt: useSettingValue<boolean>(SETTING_KEYS.UI_TITLE_ART),
+        hdr: useSettingValue<boolean>(SETTING_KEYS.PLAYER_HDR_ENABLED),
       }),
       { wrapper },
     );
-    await waitFor(() => expect(result.current.theme.isSuccess).toBe(true));
-    await waitFor(() => expect(result.current.quality.isSuccess).toBe(true));
 
-    // Two hooks with different key subsets, one request. The subset is not sent:
-    // the default context asks for the whole remote set so every shell read
-    // shares this entry.
-    expect(effectiveCalls()).toHaveLength(1);
-    expect(effectiveCalls()[0]![1].query.keys).toBeUndefined();
-  });
-
-  it("keeps a content-context read on its own keyed request", async () => {
-    v2Mock.mockResolvedValue({ items: [] });
-    const { result } = renderHook(
-      () =>
-        useEffectiveSettings({
-          keys: [SETTING_KEYS.UI_THEME],
-          libraryIds: [3],
-          seriesIds: ["tv:1"],
-        }),
-      { wrapper },
+    await waitFor(() =>
+      expect(result.current.titleArt.isSuccess && result.current.hdr.isSuccess).toBe(true),
     );
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-
-    const request = effectiveCalls()[0]!;
-    expect(request[1].query.keys).toEqual([SETTING_KEYS.UI_THEME]);
-    expect(request[1].query.library_ids).toEqual(["3"]);
-    expect(request[1].query.series_ids).toEqual(["tv:1"]);
+    expect(result.current.titleArt.value).toBe(false);
+    expect(result.current.titleArt.source).toBe("profile");
+    expect(result.current.hdr.source).toBe("default");
+    expect(effectiveCalls()).toHaveLength(1);
+    expect(v2Mock).toHaveBeenCalledWith("GET /api/v2/settings/values/effective", {
+      query: expect.objectContaining({
+        keys: expect.arrayContaining([SETTING_KEYS.UI_TITLE_ART, SETTING_KEYS.PLAYER_HDR_ENABLED]),
+      }),
+    });
   });
 
   it("keeps an unknown key's 422 with the read that asked for it", async () => {
@@ -122,53 +120,18 @@ describe("effective settings batching", () => {
       });
     });
 
-    const { result, rerender } = renderHook(
-      () => useEffectiveSettings({ keys: [SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP] }),
+    const { result } = renderHook(
+      () => ({
+        titleArt: useSettingValue<boolean>(SETTING_KEYS.UI_TITLE_ART),
+        hdr: useSettingValue<boolean>(SETTING_KEYS.PLAYER_HDR_ENABLED),
+      }),
       { wrapper },
     );
-    // Signed in, no profile yet: the sole-profile bootstrap or "Who's
-    // watching?" picks one a moment later.
-    expect(result.current.fetchStatus).toBe("idle");
-    // Keyed reads go out from a zero-delay batch timer; let it run first.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(v2Mock).not.toHaveBeenCalled();
 
-    storage.set(storage.KEYS.PROFILE_ID, "profile-1");
-    rerender();
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(v2Mock).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("effective reads before a profile is chosen", () => {
-  afterEach(() => {
-    cleanup();
-    v2Mock.mockReset();
-    v2Mock.mockResolvedValue(undefined);
-  });
-
-  it("waits for a profile instead of sending a read the server refuses", async () => {
-    storage.remove(storage.KEYS.PROFILE_ID);
-    v2Mock.mockResolvedValue({
-      items: [{ key: SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP, source: "default", value: false }],
-    });
-
-    const { result, rerender } = renderHook(
-      () => useEffectiveSettings({ keys: [SETTING_KEYS.PLAYBACK_AUTO_SKIP_RECAP] }),
-      { wrapper },
+    await waitFor(() =>
+      expect(result.current.titleArt.isSuccess && result.current.hdr.isError).toBe(true),
     );
-    // Signed in, no profile yet: the sole-profile bootstrap or "Who's
-    // watching?" picks one a moment later.
-    expect(result.current.fetchStatus).toBe("idle");
-    // Keyed reads go out from a zero-delay batch timer; let it run first.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(v2Mock).not.toHaveBeenCalled();
-
-    storage.set(storage.KEYS.PROFILE_ID, "profile-1");
-    rerender();
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(v2Mock).toHaveBeenCalledTimes(1);
+    expect(result.current.titleArt.value).toBe(false);
+    expect(effectiveCalls()).toHaveLength(3);
   });
 });

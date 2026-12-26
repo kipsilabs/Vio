@@ -13,13 +13,14 @@ import (
 )
 
 // AdminPlaybackHistoryService is the slice of *handlers.AdminHandler
-// listAdminPlaybackHistory uses.
+// listAdminPlaybackHistory and getAdminPlaybackHistoryEntry use.
 type AdminPlaybackHistoryService interface {
 	ListAdminPlaybackHistoryPage(context.Context, handlers.AdminPlaybackHistoryFilter, *handlers.AdminPlaybackHistoryPageKey, int) (handlers.AdminPlaybackHistoryPage, error)
+	ReadAdminPlaybackHistoryEntry(context.Context, string) (*handlers.AdminPlaybackHistoryRow, error)
 }
 
-// AdminPlaybackHistoryListInput is the listAdminPlaybackHistory query: the v1
-// filters plus cursor paging in place of offset.
+// AdminPlaybackHistoryListInput is the listAdminPlaybackHistory query: the
+// original filters plus rich analytics facets and cursor paging.
 type AdminPlaybackHistoryListInput struct {
 	LimitParam
 	Cursor           string `query:"cursor" maxLength:"8192" doc:"Opaque cursor from page.next_cursor"`
@@ -56,7 +57,8 @@ type AdminPlaybackHistoryEntryOutput struct {
 
 // AdminPlaybackHistoryEntry is one finalized playback attempt as an
 // administrator sees it: the account and profile that played, the item and
-// file, the recorded timing, and the client and device that played it.
+// file, the recorded timing, the delivered route facts, and the client and
+// device that played it.
 type AdminPlaybackHistoryEntry struct {
 	SessionID          string   `json:"session_id" doc:"Playback session identifier; unique per attempt"`
 	UserID             ID       `json:"user_id"`
@@ -170,6 +172,7 @@ type AdminPlaybackHistoryCapabilities struct {
 }
 
 const opListAdminPlaybackHistory = "listAdminPlaybackHistory"
+const opGetAdminPlaybackHistoryEntry = "getAdminPlaybackHistoryEntry"
 
 // adminPlaybackHistoryCompletedAll is the completed filter value that lists every attempt.
 const adminPlaybackHistoryCompletedAll = "all"
@@ -205,18 +208,52 @@ func registerAdminPlaybackHistory(reg *Registry) {
 		}
 		return out, nil
 	})
+	detailOp := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history/{session_id}", opGetAdminPlaybackHistoryEntry, "admin", "Read one finalized playback attempt with its delivered route facts and source file specs."), Class: ClassActingAdmin, ServiceBacked: true}
+	Register(reg, detailOp, func(ctx context.Context, in *AdminPlaybackHistoryEntryInput) (*AdminPlaybackHistoryEntryOutput, error) {
+		if reg.deps.AdminPlaybackHistory == nil {
+			return nil, unavailable("administration")
+		}
+		sessionID := strings.TrimSpace(in.SessionID)
+		if sessionID == "" {
+			return nil, NewProblem(TypeValidationFailed, "Session ID is required.")
+		}
+		row, err := reg.deps.AdminPlaybackHistory.ReadAdminPlaybackHistoryEntry(ctx, sessionID)
+		if err != nil {
+			return nil, NewProblem(TypeInternalError, "Unable to read playback history entry.")
+		}
+		if row == nil {
+			return nil, NewProblem(TypeNotFound, "Playback history entry not found.")
+		}
+		return &AdminPlaybackHistoryEntryOutput{Body: adminPlaybackHistoryEntryOf(*row)}, nil
+	})
 	op := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history", opListAdminPlaybackHistory, "admin", "List finalized playback attempts across every account and profile, newest ended first. Each page is one consistent read; later pages read the live log."), Class: ClassActingAdmin, ServiceBacked: true}
 	Register(reg, op, func(ctx context.Context, in *AdminPlaybackHistoryListInput) (*AdminPlaybackHistoryCollectionOutput, error) {
 		if reg.deps.AdminPlaybackHistory == nil {
 			return nil, unavailable("administration")
 		}
-		filter := handlers.AdminPlaybackHistoryFilter{ProfileID: strings.TrimSpace(in.ProfileID), MediaItemID: strings.TrimSpace(in.MediaItemID)}
+		filter := handlers.AdminPlaybackHistoryFilter{
+			ProfileID:        strings.TrimSpace(in.ProfileID),
+			MediaItemID:      strings.TrimSpace(in.MediaItemID),
+			SeriesID:         strings.TrimSpace(in.SeriesID),
+			Search:           strings.TrimSpace(in.Search),
+			DevicePlatform:   strings.TrimSpace(in.DevicePlatform),
+			ClientName:       strings.TrimSpace(in.ClientName),
+			SourceVideoCodec: strings.TrimSpace(in.SourceVideoCodec),
+			AdaptationReason: strings.TrimSpace(in.AdaptationReason),
+		}
 		if in.UserID != "" {
 			n, err := intOfID(in.UserID)
 			if err != nil || n <= 0 {
 				return nil, NewProblem(TypeValidationFailed, "Invalid playback history account filter.")
 			}
 			filter.UserID = n
+		}
+		if in.LibraryID != "" {
+			n, err := intOfID(in.LibraryID)
+			if err != nil || n <= 0 {
+				return nil, NewProblem(TypeValidationFailed, "Invalid playback history library filter.")
+			}
+			filter.LibraryID = n
 		}
 		if in.Completed != "" && in.Completed != adminPlaybackHistoryCompletedAll {
 			// Huma already restricted the value to the enum.
@@ -239,6 +276,12 @@ func registerAdminPlaybackHistory(reg *Registry) {
 			return nil, p
 		}
 		if filter.EndedBefore, p = adminPlaybackHistoryInstant(in.EndedBefore, "ended_before"); p != nil {
+			return nil, p
+		}
+		if filter.StartedAfter, p = adminPlaybackHistoryInstant(in.StartedAfter, "started_after"); p != nil {
+			return nil, p
+		}
+		if filter.StartedBefore, p = adminPlaybackHistoryInstant(in.StartedBefore, "started_before"); p != nil {
 			return nil, p
 		}
 		filterJSON, _ := json.Marshal(struct {
@@ -293,13 +336,24 @@ func adminPlaybackHistoryInstant(raw, name string) (*time.Time, *Problem) {
 	return new(at.UTC()), nil
 }
 
+func nullableIDFromIntPtr(v *int) *ID {
+	if v == nil || *v <= 0 {
+		return nil
+	}
+	return new(IDFromInt(int64(*v)))
+}
+
 func adminPlaybackHistoryEntryOf(row handlers.AdminPlaybackHistoryRow) AdminPlaybackHistoryEntry {
+	reasons := row.AdaptationReasons
+	if reasons == nil {
+		reasons = []string{}
+	}
 	return AdminPlaybackHistoryEntry{
 		SessionID: row.SessionID, UserID: IDFromInt(int64(row.UserID)), Username: row.Username,
 		ProfileID: row.ProfileID, ProfileName: row.ProfileName, MediaItemID: row.MediaItemID,
 		MediaFileID: IDFromInt(int64(row.MediaFileID)), MediaTitle: row.MediaTitle, MediaType: row.MediaType,
 		PlayMethod: row.PlayMethod, StartedAt: NewInstant(row.StartedAt), EndedAt: NewInstant(row.EndedAt),
-		WatchedSeconds: row.WatchedSeconds, DurationSeconds: row.DurationSeconds, Completed: row.Completed, PlayedSeconds: row.PlayedSeconds,
+		EndPositionSeconds: row.EndPositionSeconds, DurationSeconds: row.DurationSeconds, Completed: row.Completed, PlayedSeconds: row.PlayedSeconds,
 		SeriesTitle: row.SeriesTitle, SeasonNumber: row.SeasonNumber, EpisodeNumber: row.EpisodeNumber,
 		Measured: row.Measured, StartPositionSeconds: row.StartPositionSeconds, PausedSeconds: row.PausedSeconds,
 		MeasuredSince: instantPtr(row.MeasuredSince), MeasuredUntil: instantPtr(row.MeasuredUntil),

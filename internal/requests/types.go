@@ -37,11 +37,9 @@ const StatusFailed Status = "failed" // target-only status; requests use outcome
 type Outcome string
 
 const (
-	OutcomeActive   Outcome = "active"
-	OutcomeDeclined Outcome = "declined"
-	// The stored and wire value is the contract's and the database check
-	// constraint's spelling; a rename needs a migration and a client release.
-	OutcomeCancelled Outcome = "cancelled" //nolint:misspell // persisted contract value.
+	OutcomeActive    Outcome = "active"
+	OutcomeDeclined  Outcome = "declined"
+	OutcomeCancelled Outcome = "cancelled"
 	OutcomeFailed    Outcome = "failed"
 )
 
@@ -217,9 +215,7 @@ type Settings struct {
 }
 
 type FeatureStatus struct {
-	ReleaseDateOverrides bool `json:"release_date_overrides"`
-	NeedsReleaseMetadata bool `json:"needs_release_metadata"`
-	RequestsEnabled      bool `json:"requests_enabled"`
+	RequestsEnabled bool `json:"requests_enabled"`
 	// RatingRestrictionsEnforced advertises that discovery/search results are
 	// filtered by the profile's max content rating and that over-ceiling
 	// detail (404) and create (403) requests are rejected. Additive v1
@@ -285,10 +281,7 @@ type Request struct {
 	// reason was given. v2 only; the frozen v1 shape does not carry it.
 	OutcomeReason string `json:"-"`
 	// Source is what created the request. v2 only.
-	Source Source `json:"-"`
-	// SeasonSource is the metadata provider whose season numbering the request
-	// was created with: "tvdb", "tmdb", or empty for the server default. v2 only.
-	SeasonSource     string     `json:"-"`
+	Source           Source     `json:"-"`
 	IntegrationKind  string     `json:"integration_kind,omitempty"`
 	IsAnime          bool       `json:"is_anime"`
 	Targets          []Target   `json:"targets,omitempty"`
@@ -313,6 +306,10 @@ type Request struct {
 	// season's episode counts once the series is in the library.
 	Seasons        []int            `json:"-"`
 	SeasonProgress []SeasonProgress `json:"-"`
+	// SeasonDetails describe the requested seasons as TMDB had them when the
+	// request was made (see SeasonDetail); empty for whole-series requests
+	// and requests from before they were kept.
+	SeasonDetails []SeasonDetail `json:"-"`
 	// Followers are the profiles, other than the requester's, that asked to be
 	// told when the title is available; loaded for the fulfilled notification.
 	Followers []Follower `json:"-"`
@@ -520,9 +517,6 @@ type MediaDetail struct {
 	// Seasons lists a series' regular seasons with their library
 	// availability and whether the active request covers them.
 	Seasons []RequestSeason `json:"-"`
-	// SeasonSource is the metadata provider that supplied Seasons: "tvdb",
-	// "tmdb", or empty when the detail carries no season list. v2 only.
-	SeasonSource string `json:"-"`
 }
 
 type CreateRequestInput struct {
@@ -550,9 +544,6 @@ type CreateRequestInput struct {
 	// Source records what created the request; empty means SourceDirect.
 	// Set by the watchlist path, never read from a client body.
 	Source Source `json:"-"`
-	// SeasonSource selects the series metadata provider whose season numbering
-	// the request uses: "tvdb", "tmdb", or empty for the server default.
-	SeasonSource string `json:"-"`
 }
 
 // RequestPageKey identifies the last emitted request in descending creation order.

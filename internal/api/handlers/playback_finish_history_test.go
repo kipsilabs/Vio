@@ -26,7 +26,7 @@ type finishHistoryReplica struct {
 // user store and admin log every replica shares.
 func newFinishHistoryReplica(store userstore.UserStore, admin PlaybackAdminStore, file *models.MediaFile) finishHistoryReplica {
 	mgr := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(mgr, testPlaybackFileResolver{file: file})
+	handler := newKeyedPlaybackHandler(mgr, testPlaybackFileResolver{file: file})
 	handler.StoreProvider = testUserStoreProvider{store: store}
 	handler.AdminStore = admin
 	return finishHistoryReplica{mgr: mgr, handler: handler}
@@ -49,7 +49,7 @@ func (r finishHistoryReplica) holdCopy(t *testing.T, session playback.Session, p
 
 // expire finalizes this replica's copy the way idle cleanup does.
 func (r finishHistoryReplica) expire(session *playback.Session) {
-	r.handler.finalizeSessionStop(context.Background(), session, false, "", "")
+	r.handler.finalizeSessionStopWithResult(context.Background(), session, false, "", "")
 }
 
 func compatFinishSession() playback.Session {
@@ -134,7 +134,7 @@ func TestFinishedJellyfinPlayIsRecordedOnce(t *testing.T) {
 
 	assertOneCompletedPlay(t, store)
 	assertStillWatched(t, store)
-	if len(admin.history) == 0 || admin.history[0].WatchedSeconds != 3500 || !admin.history[0].Completed {
+	if len(admin.history) == 0 || admin.history[0].EndPositionSeconds != 3500 || !admin.history[0].Completed {
 		t.Fatalf("admin history = %+v, want the finished play first, at 3500 and completed", admin.history)
 	}
 }
@@ -196,7 +196,7 @@ func TestAdminPlaybackWatchTimeDB(t *testing.T) {
 		if err := store.RecordHistory(ctx, AdminPlaybackHistoryEntry{
 			SessionID: "resumed-" + suffix, UserID: account, ProfileID: "p-1", PlayMethod: "direct_play",
 			StartedAt: started.Format(time.RFC3339Nano), EndedAt: ended.Format(time.RFC3339Nano),
-			WatchedSeconds: position, Completed: completed, Watch: watch,
+			EndPositionSeconds: position, Completed: completed, Watch: watch,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +240,7 @@ func TestAdminPlaybackWatchTimeDB(t *testing.T) {
 		if err := store.RecordHistory(ctx, AdminPlaybackHistoryEntry{
 			SessionID: rebuilt, UserID: account, ProfileID: "p-1", PlayMethod: "direct_play",
 			StartedAt: started.Format(time.RFC3339Nano), EndedAt: started.Add(to).Format(time.RFC3339Nano),
-			WatchedSeconds: played, Watch: playback.WatchTime{Measured: true, PlayedSeconds: played, Since: started.Add(from), Until: started.Add(to)},
+			EndPositionSeconds: played, Watch: playback.WatchTime{Measured: true, PlayedSeconds: played, Since: started.Add(from), Until: started.Add(to)},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -259,9 +259,9 @@ func TestAdminPlaybackWatchTimeDB(t *testing.T) {
 
 // TestAdminPlaybackHistoryFactsDB proves the device, client and stream
 // decisions are filled once whether or not a finalization advanced the
-// counters, the end reason follows the latest finalization, and the listing
-// windows ended_at inclusive below and exclusive above.
-func TestAdminPlaybackHistoryFactsDB(t *testing.T) { //nolint:funlen // TestAdminPlaybackHistoryFactsDB exceeds Vio's 100-line limit; refactor tracked separately
+// counters, the end reason and subtitle follow the latest finalization, and
+// the listing windows ended_at inclusive below and exclusive above.
+func TestAdminPlaybackHistoryFactsDB(t *testing.T) {
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("SILO_TEST_DATABASE_URL is not set")
@@ -290,7 +290,7 @@ func TestAdminPlaybackHistoryFactsDB(t *testing.T) { //nolint:funlen // TestAdmi
 		}
 		entry.UserID, entry.ProfileID, entry.PlayMethod = account, "p-1", "direct_play"
 		entry.StartedAt, entry.EndedAt = started.Format(time.RFC3339Nano), started.Add(ended).Format(time.RFC3339Nano)
-		entry.WatchedSeconds = position
+		entry.EndPositionSeconds = position
 		if err := store.RecordHistory(ctx, entry); err != nil {
 			t.Fatal(err)
 		}
@@ -419,8 +419,8 @@ func TestAdminPlaybackHistoryFactsDB(t *testing.T) { //nolint:funlen // TestAdmi
 			t.Errorf("%s = %s, want %s", check.field, check.got, check.want)
 		}
 	}
-	if !got.EndedAt.Equal(started.Add(12*time.Minute)) || got.WatchedSeconds != 700 {
-		t.Errorf("ended_at %v watched %v, want the furthest finalization", got.EndedAt, got.WatchedSeconds)
+	if !got.EndedAt.Equal(started.Add(12*time.Minute)) || got.EndPositionSeconds != 700 {
+		t.Errorf("ended_at %v watched %v, want the furthest finalization", got.EndedAt, got.EndPositionSeconds)
 	}
 
 	rows = list(started.Add(time.Hour), started.Add(2*time.Hour))
@@ -445,6 +445,35 @@ func (s *liveRowAdminStore) LiveSession(_ context.Context, sessionID string) (*p
 	}
 	live := *s.live
 	return &live, nil
+}
+
+// A session rebuilt from a stream token, whose card carries no client, takes
+// back the client its live row kept, never one from another account's row.
+func TestReconstructedSessionRestoresItsClient(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rowOwner               int
+		wantClient, wantDevice string
+	}{
+		"own row":               {rowOwner: 7, wantClient: "Silo Android", wantDevice: "device-1"},
+		"another account's row": {rowOwner: 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
+			h.AdminStore = &liveRowAdminStore{live: &playback.Session{
+				ID: "token-session", UserID: tc.rowOwner, ProfileID: "profile",
+				ClientName: "Silo Android", DeviceID: "device-1",
+			}}
+			card := playback.NewDirectRecipeCard("token-session", 7, "profile", 9)
+
+			got := h.tm.ReconstructSession(t.Context(), card.SessionID, 7, card)
+			if got == nil {
+				t.Fatal("the token's recipe was not reconstructed")
+			}
+			if got.ClientName != tc.wantClient || got.DeviceID != tc.wantDevice {
+				t.Fatalf("client = %q, device = %q, want %q, %q", got.ClientName, got.DeviceID, tc.wantClient, tc.wantDevice)
+			}
+		})
+	}
 }
 
 // TestEveryEndRecordsTheAdminLog covers ends that wrote no admin history: an
@@ -474,7 +503,7 @@ func TestEveryEndRecordsTheAdminLog(t *testing.T) {
 		name: "method switch",
 		end: func(r finishHistoryReplica, held *playback.Session) {
 			_ = r.mgr.StopSession(held.ID)
-			r.mgr.FinishDetached(playback.WithEndReason(context.Background(), string(playback.EndReasonReplaced)), *held)
+			r.mgr.FinishDetached(playback.WithEndReason(context.Background(), playback.EndReasonReplaced), *held)
 		},
 		wantReason: PlaybackEndReplaced,
 	}, {
@@ -502,8 +531,8 @@ func TestEveryEndRecordsTheAdminLog(t *testing.T) {
 				t.Fatalf("admin history = %+v, want one row", admin.history)
 			}
 			row := admin.history[0]
-			if row.EndReason != tc.wantReason || row.WatchedSeconds != 1800 {
-				t.Fatalf("admin row = reason %q at %v, want %q at 1800", row.EndReason, row.WatchedSeconds, tc.wantReason)
+			if row.EndReason != tc.wantReason || row.EndPositionSeconds != 1800 {
+				t.Fatalf("admin row = reason %q at %v, want %q at 1800", row.EndReason, row.EndPositionSeconds, tc.wantReason)
 			}
 			if tc.wantClient != "" && (row.ClientName != tc.wantClient || row.DeviceID != "browser-1" || row.StartedAt != started.Format(time.RFC3339Nano)) {
 				t.Fatalf("admin row = client %q device %q started %s, want the live row's", row.ClientName, row.DeviceID, row.StartedAt)
@@ -518,7 +547,7 @@ func TestEveryEndRecordsTheAdminLog(t *testing.T) {
 	store := newPlaybackTestStore(t)
 	admin := &liveRowAdminStore{}
 	replica := newFinishHistoryReplica(store, admin, finishHistoryFile())
-	replica.mgr.FinishDetached(playback.WithEndReason(context.Background(), string(playback.EndReasonReplaced)), compatFinishSession())
+	replica.mgr.FinishDetached(playback.WithEndReason(context.Background(), playback.EndReasonReplaced), compatFinishSession())
 	if len(admin.history) != 0 {
 		t.Fatalf("admin history = %+v, want none for a copy without progress", admin.history)
 	}
@@ -575,7 +604,7 @@ func TestStaleJellyfinCopyKeepsAnotherReplicasEnd(t *testing.T) {
 	newerCopy := newer.holdCopy(t, session, 3500)
 	older.handler.expireSessionCopy(context.Background(), olderCopy)
 	newer.handler.expireSessionCopy(context.Background(), newerCopy)
-	if len(admin.history) != 2 || admin.history[1].WatchedSeconds != 3500 {
+	if len(admin.history) != 2 || admin.history[1].EndPositionSeconds != 3500 {
 		t.Fatalf("admin history = %+v, want the newer copy's 3500 recorded after the older expiry", admin.history)
 	}
 }

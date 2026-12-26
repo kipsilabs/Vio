@@ -11,10 +11,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
-// ffmpegFilterSetupFailure is FFmpeg's graph-configuration error line, shared
-// with the bitmap subtitle composite classifier.
-const ffmpegFilterSetupFailure = "Error reinitializing filters!"
-
 // TranscodeStartFunc launches one FFmpeg attempt. StartTranscode is the
 // production implementation; callers substitute their own seams.
 type TranscodeStartFunc func(context.Context, TranscodeOpts) (*TranscodeSession, error)
@@ -22,6 +18,8 @@ type TranscodeStartFunc func(context.Context, TranscodeOpts) (*TranscodeSession,
 // TranscodeStartupRetry selects the single legacy retry a startup takes when
 // its automatic pipeline is not enabled and FFmpeg exits before its first
 // manifest. An enabled pipeline never takes it: its last stage is software.
+// When the hardware decoder rejected the source, every policy except
+// TranscodeStartupRetryNone walks NewSoftwareDecodeRetryPipeline instead.
 type TranscodeStartupRetry uint8
 
 const (
@@ -100,7 +98,9 @@ func StartReadyTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, s
 // directory. It differs from StartReadyTranscode in three ways:
 //   - With no fallback available (a disabled pipeline whose legacy retry does
 //     not apply) it starts once and returns without waiting, because segment
-//     requests already wait for a reconstructed process.
+//     requests already wait for a reconstructed process. A start that decodes
+//     on the GPU under an explicit hardware backend is the exception; see
+//     startReconstructOnce.
 //   - A process still running at the deadline is kept and returned.
 //   - A failed attempt followed by another is stopped with CloseProcess,
 //     keeping segments the client may still request; only the final failure
@@ -108,7 +108,7 @@ func StartReadyTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, s
 func StartReconstructTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, startup TranscodeStartup) (*TranscodeSession, error) {
 	if !pipeline.Enabled() {
 		if _, retryable := legacyStartupRetry(startup.LegacyRetry, pipeline.Current(), ""); !retryable {
-			return startup.start(context.WithoutCancel(ctx), pipeline.Current())
+			return startReconstructOnce(ctx, pipeline.Current(), startup)
 		}
 	}
 	return runTranscodeStartup(ctx, pipeline, startup, true)
@@ -189,30 +189,21 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 	// A fresh start stops waiting when its request ends: the caller holds the
 	// session lifecycle lock for the whole wait and discards the transport once
 	// its request is gone, so waiting on only delays the client's retry. A
-	// reconstruct serves every segment request waiting on it, so it outlives
-	// the one that triggered it — unless an overall startup budget bounds it,
-	// so a fallback chain cannot outlive the caller's request budget.
-	// Derived from the caller's ctx, so an explicit cancel still propagates.
-	waitCtx := ctx
-	if startup.Budget > 0 {
-		budgetCtx, cancel := context.WithTimeout(ctx, startup.Budget)
-		defer cancel()
-		ctx = budgetCtx
-		waitCtx = budgetCtx
-	} else if reconstruct {
-		waitCtx = context.WithoutCancel(ctx)
+	// reconstruct serves every segment request waiting on it, so each attempt's
+	// launch and wait outlive the one that triggered it. StartTranscode returns
+	// a canceled context's error for some recipes (an HEVC target, a capped
+	// VAAPI encode, burned-in text subtitles), which would fail the rebuild
+	// for all of them.
+	attemptCtx := ctx
+	if reconstruct {
+		attemptCtx = context.WithoutCancel(ctx)
 	}
 	attempt := pipeline.current(!reconstruct)
 	stageDeadline := startup.StageDeadline
 	attempt.vulkanQueue = !reconstruct && !pipeline.Enabled() && attempt.VulkanQueueCandidate()
 	legacyRetryUsed := false
 	for {
-		if ctx.Err() != nil {
-			// The overall budget ended between attempts: report it as a
-			// readiness failure so callers keep the same classification.
-			return nil, &TranscodeStartupError{Err: ctx.Err()}
-		}
-		session, err := startup.start(ctx, attempt)
+		session, err := startup.start(attemptCtx, attempt)
 		if err != nil {
 			// Validation, directory, and exec failures are not hardware
 			// failures; another path cannot fix them.
@@ -247,41 +238,21 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 			pipeline.RememberSuccess()
 			return session, nil
 		}
-		// A decoder-confirmed rejection is terminal for this candidate, not a
-		// hardware/safety failure another execution path can fix: advancing the
-		// auto pipeline (or the legacy retry) would rebuild the same undecodable
-		// bytes and multiply transcode starts. Surface the typed verdict so the
-		// caller's rotation loop substitutes a different provider candidate.
-		if errors.Is(err, ErrSourceDecodeRejected) {
-			_ = session.Close()
-			return nil, err
-		}
-		if ctx.Err() != nil {
-			// The overall budget ended during this attempt's wait (or the
-			// caller went away on a fresh start, where waitCtx is ctx).
-			// Either way this says nothing about the device, so the
-			// pipeline neither advances nor remembers a result. Report the
-			// budget/request cause so callers classify it as the request
-			// deadline, not as this attempt's unrelated per-attempt timeout.
-			// (A reconstruct whose shared lifetime outlives its trigger
-			// reports the per-attempt wait error below instead: the budget
-			// did not end, the trigger just left while others may wait.)
+		if attemptCtx.Err() != nil {
+			// A fresh start's requester left (a reconstruct's context never
+			// ends); this says nothing about the device, so the pipeline
+			// neither advances nor remembers a result.
 			wasRunning := session.IsRunning()
 			failedDevice := session.Opts().HWDevice
 			_ = session.Close()
-			return nil, &TranscodeStartupError{Err: ctx.Err(), WasRunning: wasRunning, FailedDevice: failedDevice}
+			return nil, &TranscodeStartupError{Err: err, WasRunning: wasRunning, FailedDevice: failedDevice}
 		}
 
-		// A generation that muxes segments without decoding a frame cannot show
-		// a picture on this path. It is still running, so the process-exit
-		// branch below would neither advance nor retry it: stop it and treat it
-		// as the failure it is.
-		frameLess := errors.Is(err, ErrTranscodeNoVideoFrames)
 		wasRunning := session.IsRunning()
-		if wasRunning && reconstruct && !frameLess {
+		if wasRunning && reconstruct {
 			slog.WarnContext(ctx, "reconstructed transcode slow to produce a manifest",
 				"component", "playback",
-				"playback_session_id", attempt.SessionID,
+				"playback_session_id", attempt.LogSessionID(),
 				"error", err,
 			)
 			return session, nil
@@ -325,10 +296,12 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 			return nil, &TranscodeStartupError{Err: err, WasRunning: wasRunning, FailedDevice: failedDevice}
 		}
 
-		slog.WarnContext(ctx, "transcode did not become ready during startup; trying a safer path",
-			"component", "playback", "playback_session_id", attempt.SessionID,
-			"failed_device", failedDevice, "no_video_frames", frameLess,
-			"next_hw_accel", attempt.HWAccel, "next_software_decode", attempt.SoftwareVideoDecode,
+		slog.WarnContext(ctx, "transcode exited during startup; trying a safer path",
+			"component", "playback",
+			"playback_session_id", attempt.LogSessionID(),
+			"failed_device", failedDevice,
+			"next_hw_accel", attempt.HWAccel,
+			"next_software_decode", attempt.SoftwareVideoDecode,
 			"error", err,
 		)
 	}
@@ -396,6 +369,10 @@ const ffmpegFormatNegotiationFailure = "Impossible to convert between the format
 // the line appears (see ffmpegStderrWriter) and the exit is classified like
 // any other decoder rejection.
 const ffmpegAV1HardwareDecodeUnavailable = "doesn't support hardware accelerated AV1 decoding"
+
+// ffmpegAV1DecoderLogPrefix starts every line the native AV1 decoder logs,
+// such as "[av1 @ 0x5581c2a0] Your platform doesn't support ...".
+const ffmpegAV1DecoderLogPrefix = "[av1 @ "
 
 // ErrHardwareDecodeUnsupported marks an FFmpeg failure whose diagnostics say
 // the hardware decoder cannot decode the source. errors.Is finds it on the

@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   reset: vi.fn(),
   userId: 1,
+  // Layout writes other pages still have running (see useDashboardLayoutWrites).
+  writesRunning: 0,
 }));
 
 vi.mock("@/hooks/queries/admin/dashboardLayout", async (importOriginal) => {
@@ -33,6 +35,10 @@ vi.mock("@/hooks/queries/admin/dashboardLayout", async (importOriginal) => {
     useAdminDashboardLayout: () => mocks.query,
     useSaveAdminDashboardLayout: () => ({ mutate: mocks.save, mutateCaptured }),
     useResetAdminDashboardLayout: () => ({ mutate: mocks.reset }),
+    useDashboardLayoutWrites: () => ({
+      running: mocks.writesRunning,
+      isRunning: () => mocks.writesRunning > 0,
+    }),
   };
 });
 
@@ -64,6 +70,7 @@ beforeEach(() => {
   setProfileToken("pin-a");
   mocks.userId = ADMIN_USER_ID;
   mocks.query = { data: undefined, isSuccess: false };
+  mocks.writesRunning = 0;
   mocks.save.mockReset();
   mocks.reset.mockReset();
 });

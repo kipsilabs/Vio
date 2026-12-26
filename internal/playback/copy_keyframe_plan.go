@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,11 +30,9 @@ import (
 // never sees a partial playlist: Safari's native HLS can fall back to one and
 // stop mid-stream.
 //
-// FFmpeg's HLS muxer, run from the start of the file, cuts copied video at
-// the planned keyframes (keyframes.PlanSegments), so its seg_NNNNN files are
-// the planned segments. A seek restart begins at the same planned boundary
-// (see ResolveSegmentRecoveryTarget), so it keeps cutting the same segments
-// under the same numbers and the VOD playlist the player holds stays valid.
+// The segments come from keyframe groups FFmpeg cuts at every keyframe,
+// joined by a copyGroupAssembler, so a restart can start FFmpeg anywhere and
+// still produce the planned segments.
 type copySegmentPlan struct {
 	durations []float64
 	// keyframes is the source's complete keyframe list, in seconds on the
@@ -73,10 +70,8 @@ type copySegmentPlan struct {
 	mpegts bool
 }
 
-// copySeekBiasSeconds is the largest offset added to a planned boundary when
-// asking FFmpeg to seek to it. The offset is clamped to half the gap to the
-// next keyframe so the request can never cross into the next interval.
-const copySeekBiasSeconds = 0.5
+// loadKeyframeIndex reads a source's keyframe index; tests replace it.
+var loadKeyframeIndex = keyframes.Load
 
 // probeInputStart returns the start time FFmpeg reads for a source; tests
 // replace it. ffprobe opens the file with the same demuxer as FFmpeg, so its
@@ -86,104 +81,7 @@ var probeInputStart = func(ctx context.Context, opts TranscodeOpts) (float64, er
 	if err != nil {
 		return 0, fmt.Errorf("probe start time: %w", err)
 	}
-	var total float64
-	for _, duration := range p.durations {
-		total += duration
-	}
-	return total
-}
-
-// segmentStart returns the source-timeline start of segment segNum.
-func (p *copySegmentPlan) segmentStart(segNum int) (float64, bool) {
-	if p == nil || segNum < 0 || segNum >= len(p.durations) {
-		return 0, false
-	}
-	start := p.origin
-	for i := 0; i < segNum; i++ {
-		start += p.durations[i]
-	}
-	return start, true
-}
-
-// seekTarget maps a requested source position to the planned segment that
-// contains it. A position before the first segment starts segment 0; one at or
-// after the end keeps the last segment so a player seeking to the very end
-// still gets bytes.
-func (p *copySegmentPlan) seekTarget(position float64) (float64, int, bool) {
-	if p == nil || len(p.durations) == 0 {
-		return 0, 0, false
-	}
-	if position <= p.origin {
-		return p.origin, 0, true
-	}
-	start := p.origin
-	for i, duration := range p.durations {
-		next := start + duration
-		if position < next || i == len(p.durations)-1 {
-			return start, i, true
-		}
-		start = next
-	}
-	return start, len(p.durations) - 1, true
-}
-
-// segmentSeekPosition returns the position to pass FFmpeg's -ss to begin
-// producing segment segNum. It is the segment's planned start plus its seek
-// bias, so the demuxer lands on the boundary keyframe rather than an earlier
-// cluster (see copySeekBias). Segment 0 needs no seek: FFmpeg's first keyframe
-// is the plan's origin.
-func (p *copySegmentPlan) segmentSeekPosition(segNum int) (float64, bool) {
-	start, ok := p.segmentStart(segNum)
-	if !ok {
-		return 0, false
-	}
-	if segNum == 0 || start <= 0 {
-		return 0, true
-	}
-	if segNum < len(p.seekBias) {
-		start += p.seekBias[segNum]
-	}
-	return start, true
-}
-
-// loadKeyframeIndex reads a source's keyframe index, and
-// loadVerifiedKeyframeIndex waits for its full check, stopping when ctx is
-// done; tests replace both. loadHTTPKeyframeIndex reads a remote relay's
-// Matroska index over HTTP Range without downloading the media; its quick
-// check leaves VideoEnd unknown, so the planner falls back to the container
-// duration for the final segment.
-var (
-	loadKeyframeIndex         = keyframes.Load
-	loadVerifiedKeyframeIndex = keyframes.LoadVerified
-	loadHTTPKeyframeIndex     = keyframes.ReadHTTP
-)
-
-// httpKeyframeTimeout bounds one remote index read. A relay that cannot
-// answer the small metadata ranges inside this budget falls back to FFmpeg's
-// growing playlist rather than delaying playback indefinitely.
-const httpKeyframeTimeout = 20 * time.Second
-
-var httpKeyframeClient = &http.Client{Timeout: httpKeyframeTimeout}
-
-func isHTTPSource(path string) bool {
-	lower := strings.ToLower(strings.TrimSpace(path))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
-}
-
-// loadCopyKeyframeIndex reads the index the plan is built from. A remote
-// source is read through its range-capable relay; local sources keep the
-// on-disk reader, and a rebuild waits for the full check so it reproduces the
-// playlist the player already holds.
-func loadCopyKeyframeIndex(ctx context.Context, opts TranscodeOpts) (keyframes.Index, error) {
-	if isHTTPSource(opts.InputPath) {
-		readCtx, cancel := context.WithTimeout(ctx, httpKeyframeTimeout)
-		defer cancel()
-		return loadHTTPKeyframeIndex(readCtx, httpKeyframeClient, opts.InputPath)
-	}
-	if opts.Reconstructed {
-		return loadVerifiedKeyframeIndex(ctx, opts.InputPath)
-	}
-	return loadKeyframeIndex(opts.InputPath)
+	return start.Seconds(), nil
 }
 
 // A file's start time is specific to the demuxer that read it. Keep one
@@ -378,20 +276,11 @@ func planFromKeyframeIndex(ctx context.Context, opts TranscodeOpts) (*copySegmen
 	if segmentSeconds <= 0 {
 		segmentSeconds = defaultSegmentDuration
 	}
-	starts := keyframes.PlanSegments(idx.Keyframes, segmentSeconds)
-	if len(starts) == 0 || len(starts) > maxSyntheticManifestSegments {
-		return nil, nil
-	}
 	// FFmpeg's last segment ends with the copied video, even when an audio
-	// or subtitle track runs on: the container's duration can be longer. A
-	// remote quick read cannot see the video's end, so it uses the container
-	// duration; the final playlist entry may then cover a trailing audio
-	// tail that FFmpeg's last fragment does not.
-	end := idx.VideoEnd
-	if end <= idx.Keyframes[len(idx.Keyframes)-1] {
-		end = idx.Duration
-	}
-	if end <= starts[len(starts)-1] {
+	// or subtitle track runs on: the container's duration can be longer.
+	if idx.VideoEnd <= idx.Keyframes[len(idx.Keyframes)-1] {
+		// The video's end is unknown, so the plan can't describe the last
+		// segment.
 		return nil, nil
 	}
 	// Without the start FFmpeg subtracts, its groups can't be placed.
@@ -415,11 +304,6 @@ func planFromKeyframeIndex(ctx context.Context, opts TranscodeOpts) (*copySegmen
 			log.Printf("playback: session %s: resume origin %.3fs is at no keyframe; using FFmpeg's playlist", opts.SessionID, opts.StreamOriginSeconds)
 			return nil, nil
 		}
-		nextKeyframe := math.Inf(1)
-		if next < len(sourceKeyframes) {
-			nextKeyframe = sourceKeyframes[next]
-		}
-		biases[i] = copySeekBias(nextKeyframe, start)
 	}
 	firstKey := keyframes.PlanSegmentIndices(idx.Keyframes[from:], segmentSeconds)
 	if len(firstKey) == 0 || len(firstKey) > maxSyntheticManifestSegments {
@@ -466,7 +350,7 @@ const copyPlanContainerMPEGTS = "mpegts"
 // resolveCopyPlan returns the plan a session serves. The first start decides
 // and records the decision; a rebuilt session follows the record, so it
 // serves the playlist its player already has. Deciding afresh could differ:
-// a file's index that was still being checked may be verified by then.
+// a playback may have rejected the file's index since (keyframes.Reject).
 //
 // The record lives in the output directory, which a clean shutdown removes.
 // A rebuilt session without one plans again from the index, which gives the
@@ -490,16 +374,18 @@ const copyPlanContainerMPEGTS = "mpegts"
 // serve that playlist.
 func resolveCopyPlan(ctx context.Context, opts TranscodeOpts) (*copySegmentPlan, error) {
 	if !opts.KeyframePlaylist || opts.OutputDir == "" {
-		plan, _ := planCopySegments(ctx, opts)
-		return plan
+		plan, err := planCopySegments(ctx, opts)
+		if err != nil {
+			log.Printf("playback: session %s: %v; using FFmpeg's playlist", opts.SessionID, err)
+		}
+		return plan, nil
 	}
 	resume := resumesAtAnchor(opts)
 	// A rebuilt recipe, a moved resume or a carried timeline can each
 	// establish that the player already holds the planned playlist.
 	mustPlan := resume && opts.KeyframePlanResume || opts.Reconstructed && opts.KeyframePlanned || validPlanTimeline(opts.KeyframePlanTimeline)
 	path := filepath.Join(opts.OutputDir, copyPlanRecordFile)
-	//nolint:nestif // upstream resolveCopyPlan in copy_keyframe_plan.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
-	if data, err := os.ReadFile(path); err == nil { //nolint:gosec // Path is the transcode output directory's own plan record.
+	if data, err := os.ReadFile(path); err == nil {
 		var rec copyPlanRecord
 		if err := json.Unmarshal(data, &rec); err == nil {
 			if !rec.Planned {
@@ -693,28 +579,32 @@ func writeCopyPlanRecord(path string, plan *copySegmentPlan) error {
 		}
 	}
 	data, err := json.Marshal(rec)
-	if err == nil {
-		tmp := path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o600); err == nil {
-			err = os.Rename(tmp, path)
-		}
-	}
 	if err != nil {
-		// Without a record a rebuilt session can't promise the same
-		// playlist, so don't serve a planned one.
-		log.Printf("playback: record keyframe plan for %s: %v; using FFmpeg's playlist", opts.SessionID, err)
-		return nil
+		return err
 	}
-	return plan
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil { //nolint:gosec // G306: the plan record sits in the session's output directory, readable like its segments.
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// durationsOnly reports a plan record from before plans kept their keyframe
+// groups: durations and nothing else.
+func (r copyPlanRecord) durationsOnly() bool {
+	return len(r.Durations) > 0 && len(r.Keyframes) == 0 && len(r.FirstKey) == 0 && r.InputStart == nil
 }
 
 // plan rebuilds a recorded plan, or nil if the record is inconsistent.
 func (r copyPlanRecord) plan() *copySegmentPlan {
-	if len(r.Durations) == 0 {
+	if len(r.Durations) == 0 || len(r.FirstKey) != len(r.Durations) || len(r.Keyframes) == 0 || r.InputStart == nil {
 		return nil
 	}
-	for _, d := range r.Durations {
-		if !(d > 0) || math.IsInf(d, 0) {
+	for i, k := range r.FirstKey {
+		if k < 0 || k >= len(r.Keyframes) || (i > 0 && k <= r.FirstKey[i-1]) {
+			return nil
+		}
+		if d := r.Durations[i]; !(d > 0) || math.IsInf(d, 0) {
 			return nil
 		}
 	}
@@ -813,36 +703,19 @@ func (p *copySegmentPlan) restartKeyframe(n int) int {
 const plannedWaitSegments = 10
 
 // plannedSegmentRecoveryDecision handles a missing segment in a planned
-// session. A segment just past the produced head is waited for and recorded
-// as the player's position so the throttler runs FFmpeg on to it. Anything
-// further away, or behind the produced window, is a real seek: FFmpeg is
-// restarted in place at the plan's segment boundary, and the complete VOD
-// playlist the client already holds stays valid. The transport is not rebuilt.
+// session. One the running FFmpeg is about to reach is waited for, and
+// recorded as the player's position so the throttler doesn't hold FFmpeg
+// back from it. Anything else restarts FFmpeg at that segment: segments
+// match the playlist wherever FFmpeg starts.
 func (s *TranscodeSession) plannedSegmentRecoveryDecision(segNum int, decision SegmentRecoveryDecision) SegmentRecoveryDecision {
 	progress := decision.Progress
 	switch {
+	case segNum < 0 || segNum >= len(s.copyPlan.durations):
+		// Not a segment of the playlist.
+		decision.Wait = false
+		decision.RestartOnTimeout = false
+		decision.Reason = "planned_segment_out_of_range"
 	case progress.Restarting:
-		// A request outside the restart in flight's own production that arrived
-		// after it is a newer seek the restart will not satisfy. It joins that
-		// restart's coalescing instead of waiting out the head budget and
-		// leaving the generation at the older target. A plan-level restart has
-		// no originating request, so its own target is the reference.
-		forwardSeek := segNum > progress.ProducedHead+plannedSegmentPrefetchSegments
-		// The plan's replacement only copies forward from its start, so a
-		// request behind it is a backward seek, not media the restart produces.
-		behindRestart := decision.RestartTargetSegment > 0 && segNum < decision.RestartTargetSegment
-		newerThanRestart := decision.RestartSuperseded ||
-			(decision.RestartPlanLevel &&
-				(behindRestart || segNum > decision.RestartTargetSegment+plannedSegmentPrefetchSegments))
-		if newerThanRestart && (forwardSeek || behindRestart) {
-			decision.BeyondWaitReach = forwardSeek
-			decision.SeekTarget = true
-			decision.Wait = false
-			decision.RestartOnTimeout = true
-			decision.Reason = "planned_segment_seek"
-			break
-		}
-		decision.SeekTarget = false
 		decision.Wait = true
 		decision.WaitTimeout = activeSegmentWait
 		decision.RestartOnTimeout = false
@@ -861,18 +734,13 @@ func (s *TranscodeSession) plannedSegmentRecoveryDecision(segNum int, decision S
 		segNum <= progress.ProducedHead+plannedWaitSegments:
 		s.notePlannedSegmentRequest(segNum)
 		decision.Wait = true
-		decision.WaitTimeout = plannedSegmentWait
-		decision.RestartOnTimeout = false
-		decision.Reason = "planned_segment_ahead"
+		decision.WaitTimeout = activeSegmentWait
+		decision.RestartOnTimeout = true
+		decision.Reason = "planned_segment_near_head"
 	default:
-		// A far forward target, a pruned segment behind the player, or a
-		// stopped producer: restart at the plan's exact segment start. Either
-		// direction names a viewer target, so it supersedes an older wait.
-		decision.BeyondWaitReach = segNum > progress.ProducedHead
-		decision.SeekTarget = true
 		decision.Wait = false
 		decision.RestartOnTimeout = true
-		decision.Reason = "planned_segment_seek"
+		decision.Reason = "planned_segment_restart"
 	}
 	return decision
 }

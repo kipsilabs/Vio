@@ -9,8 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
+	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/transcodenode"
 )
 
 func TestFetchRemoteTranscodeCapabilitiesDoesNotForwardJWTOnRedirect(t *testing.T) {
@@ -31,7 +34,7 @@ func TestFetchRemoteTranscodeCapabilitiesDoesNotForwardJWTOnRedirect(t *testing.
 	}))
 	defer source.Close()
 
-	_, err := fetchRemoteTranscodeCapabilities(context.Background(), source.URL, nil, jwt)
+	_, err := fetchRemoteNodeCapabilities(context.Background(), nodeauth.TargetTranscode, source.URL, nodeauthtest.NodeKey(jwt))
 	if !sourceSigned.Load() {
 		t.Fatal("source request was not signed with the shared secret")
 	}

@@ -47,7 +47,7 @@ type nonReservingCapacityPlanner struct {
 	reservationUsed bool
 }
 
-func (p *nonReservingCapacityPlanner) ReserveTranscodeWork(string, ...nodepool.JobKind) (*nodepool.Node, func()) {
+func (p *nonReservingCapacityPlanner) ReserveTranscodeWork(string, nodepool.JobKind) (*nodepool.Node, func()) {
 	return nil, nil
 }
 

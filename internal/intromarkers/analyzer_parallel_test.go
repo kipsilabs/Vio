@@ -9,17 +9,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 )
 
-// concurrencyProbeExtractor records how many extractions overlap. Each call
-// waits until another is in flight (or a timeout passes) so a serialized run
-// cannot look parallel by accident.
-type concurrencyProbeExtractor struct {
-	mu       sync.Mutex
-	inFlight int
-	peak     int
-	overlap  chan struct{}
-	once     sync.Once
-}
-
 // failingExtractor fails the listed files and finds no audio in the rest.
 type failingExtractor struct{ errFor map[int]error }
 

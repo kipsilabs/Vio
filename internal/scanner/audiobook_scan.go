@@ -382,7 +382,6 @@ func walkAudiobookDirectories(ctx context.Context, path string, scan *audiobookR
 	discsWhole := true
 	for _, directory := range dir.directories {
 		outcome := audiobookNotDisc
-		//nolint:nestif // The walk keeps each admission check where it is decided.
 		if !inLibraryRoot && !scan.libraryRoots[directory] && isAudiobookDiscDirName(filepath.Base(directory)) {
 			var err error
 			var disc *audiobookDirFiles
@@ -545,7 +544,6 @@ func readAudiobookDirectory(ctx context.Context, path string, scan *audiobookRoo
 		}
 		child := filepath.Join(path, entry.Name())
 		excluded := onlyAdmitted || ignoreRulesMatch(dir.childRules, child, entry.IsDir())
-		//nolint:nestif // The walk keeps each admission check where it is decided.
 		if excluded && !scan.admits(child) {
 			// An unresolved link could be a part or a disc folder; any
 			// other name is never read for parts.
@@ -1716,6 +1714,8 @@ const (
 	lockedFieldCast         = 4
 	lockedFieldCrew         = 5
 	lockedFieldReleaseDates = 13
+	lockedFieldSeries       = 18
+	lockedFieldLanguage     = 19
 )
 
 // applyBookToMediaItem copies parsed-audiobook tag fields onto the
@@ -1777,7 +1777,7 @@ func applyBookToMediaItem(item *models.MediaItem, book *parsedAudiobook, provide
 	if rd := normalizeReleaseDateForSQL(book.ReleaseDate); rd != "" && !releaseDatesLocked && (!providerMatched || item.ReleaseDate == nil || *item.ReleaseDate == "") {
 		item.ReleaseDate = &rd
 	}
-	if book.Language != "" && item.OriginalLanguage == "" {
+	if book.Language != "" && item.OriginalLanguage == "" && !slices.Contains(item.LockedFields, lockedFieldLanguage) {
 		item.OriginalLanguage = book.Language
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 // The repository lists the matched items a scan scope touches with the
 // folders of all their files, and stores fingerprints per target.
-func TestLocalSidecarRepositoryDB(t *testing.T) { //nolint:funlen,gocyclo // upstream function exceeds Vio's complexity-30 limit; refactor tracked separately
+func TestLocalSidecarRepositoryDB(t *testing.T) {
 	pool := localArtworkTestPool(t)
 	ctx := context.Background()
 	repo := NewLocalSidecarRepository(pool)
@@ -277,7 +277,7 @@ func TestLocalSidecarRepositoryDB(t *testing.T) { //nolint:funlen,gocyclo // ups
 		if time.Now().After(deadline) {
 			t.Fatal("the second check never waited for the item lock")
 		}
-		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // upstream test waits on observable state with a bounded sleep
+		time.Sleep(10 * time.Millisecond)
 	}
 	itemLockHeld = false
 	unlock()

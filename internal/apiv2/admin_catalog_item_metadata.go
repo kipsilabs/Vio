@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,8 +14,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	catalogsvc "github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/policy"
+	"github.com/Silo-Server/silo-server/internal/providerid"
 )
 
 type AdminItemMetadataService interface {
@@ -49,9 +52,9 @@ type AdminItemMetadataUpdate struct {
 	RatingTMDB       *float64  `json:"rating_tmdb,omitempty" nullable:"true" doc:"Null clears it, along with any TMDB score a metadata plugin stored"`
 	RatingRTCritic   *int      `json:"rating_rt_critic,omitempty" nullable:"true" doc:"Null clears it, along with any Rotten Tomatoes critic score a metadata plugin stored"`
 	RatingRTAudience *int      `json:"rating_rt_audience,omitempty" nullable:"true" doc:"Null clears it, along with any Rotten Tomatoes audience score a metadata plugin stored"`
-	ImdbID           *string   `json:"imdb_id,omitempty" nullable:"true"`
-	TmdbID           *string   `json:"tmdb_id,omitempty" nullable:"true"`
-	TvdbID           *string   `json:"tvdb_id,omitempty" nullable:"true"`
+	ImdbID           *string   `json:"imdb_id,omitempty" nullable:"true" doc:"IMDb title ID, stored trimmed and in lowercase; an empty string clears it"`
+	TmdbID           *string   `json:"tmdb_id,omitempty" nullable:"true" doc:"TMDB ID, stored trimmed and without a TMDB URL slug (550-fight-club saves as 550); an empty string clears it"`
+	TvdbID           *string   `json:"tvdb_id,omitempty" nullable:"true" doc:"TheTVDB ID, stored trimmed; an empty string clears it"`
 	SeasonNumber     *int      `json:"season_number,omitempty" nullable:"true"`
 	EpisodeNumber    *int      `json:"episode_number,omitempty" nullable:"true"`
 	LockedFields     *[]int    `json:"locked_fields,omitempty" nullable:"true"`
@@ -139,11 +142,23 @@ func (reg *Registry) refreshAdminItemMetadata(ctx context.Context, in *AdminItem
 	actingAdmin, _ := apimw.ActingAdmin(ctx)
 	return &AdminCatalogJobAcceptedOutput{Location: Prefix + "/admin/jobs/" + job.ID, RetryAfter: "5", Body: reg.adminTaskJobOf(ctx, job, actingAdmin)}, nil
 }
+
+// itemRefreshProblem answers a refresh that does not resolve. A reset of one
+// season or episode of a series with its own episode order is refused on
+// the mode: resetting the series works.
+func itemRefreshProblem(err error) *Problem {
+	if errors.Is(err, metadata.ErrResetReorderedChild) {
+		return validationProblem(locationBody+".mode", codeReorderedSeries,
+			"This series uses its own episode order. Reset the whole series instead of one season or episode.")
+	}
+	return collectionProblem(err)
+}
+
 func (reg *Registry) updateAdminItemMetadata(ctx context.Context, in *AdminItemMetadataUpdateInput) (*CatalogItemDetailOutput, error) {
 	if reg.deps.AdminItemMetadata == nil {
 		return nil, unavailable("item metadata")
 	}
-	if problem := rejectMalformedMetadataDates(in.Body); problem != nil {
+	if problem := rejectMalformedMetadata(&in.Body); problem != nil {
 		return nil, problem
 	}
 	detail, err := reg.deps.AdminItemMetadata.UpdateCatalogItemMetadata(ctx, in.ID, handlers.UpdateItemMetadataRequest(in.Body), clearedItemMetadataFields(in.RawBody))
@@ -153,24 +168,7 @@ func (reg *Registry) updateAdminItemMetadata(ctx context.Context, in *AdminItemM
 	// The operation is gated on metadata curation, so the editor gets every
 	// stored rating back.
 	detail.ViewerCurates = true
-	// The editor's document carries the same has_virtual_source hint the read
-	// detail shows — same item, same document shape, and the same rendering
-	// rule: leaf media only, and present only when the eligibility lookup
-	// answers that persisted virtual candidate groups exist.
-	var virtualSource *bool
-	if (detail.Type == themeOwnerMovie || detail.Type == themeOwnerEpisode) && reg.deps.VirtualCandidatesDiscovery != nil {
-		if hasVirtual, lookupErr := reg.deps.VirtualCandidatesDiscovery.HasVirtualSource(ctx, detail.ContentID); lookupErr == nil && hasVirtual {
-			virtualSource = &hasVirtual
-		}
-	}
-	out := catalogItemDetailOf(detail, reg.ratingSelection(ctx))
-	out.HasVirtualSource = virtualSource
-	// The editor sees the same collections row the read detail shows, so a save
-	// does not appear to drop the item's memberships until a refetch. Access
-	// comes from the scope the permission gate resolved; the route is not
-	// profile-scoped, so there is no declared profile to resolve.
-	out.Collections = NonNil(reg.itemCollections(ctx, detail, handlers.AccessFilterFromContext(ctx, "")))
-	return &CatalogItemDetailOutput{Body: out}, nil
+	return &CatalogItemDetailOutput{Body: catalogItemDetailOf(detail, reg.ratingSelection(ctx))}, nil
 }
 
 func (reg *Registry) patchAdminItemsCustomTags(ctx context.Context, in *AdminItemsCustomTagsPatchInput) (*AdminItemsCustomTagsPatchOutput, error) {
@@ -233,12 +231,18 @@ const (
 	memberAirDate      = "air_date"
 )
 
-// rejectMalformedMetadataDates refuses a date member that is not a
-// YYYY-MM-DD calendar date. The repositories write these members as text, so
-// PostgreSQL would otherwise fail the write (release_date and air_date, a
-// 500) or store the value as given (first_air_date and last_air_date). Null
-// decodes to nil and clears the date.
-func rejectMalformedMetadataDates(body AdminItemMetadataUpdate) *Problem {
+// rejectMalformedMetadata refuses a date member that is not a YYYY-MM-DD
+// calendar date, and a provider ID member that is not an ID of its provider.
+// The repositories write these members as text, so PostgreSQL would otherwise
+// fail the write (release_date and air_date, a 500) or store the value as
+// given. Null decodes to nil and clears the date.
+//
+// It first normalizes each provider ID in the body: trimmed, an IMDb ID in
+// lowercase, and a TMDB ID without the slug a TMDB URL carries. Lookups
+// compare these IDs exactly, so a padded or slugged value would miss the item,
+// and a refresh drops a value that fails these checks and restores the
+// item's previous ID. An empty ID stays an edit that clears it.
+func rejectMalformedMetadata(body *AdminItemMetadataUpdate) *Problem {
 	var errs []ProblemError
 	for _, date := range []struct {
 		member string
@@ -255,6 +259,29 @@ func rejectMalformedMetadataDates(body AdminItemMetadataUpdate) *Problem {
 		// PostgreSQL's date type has no year 0.
 		if parsed, err := time.Parse(time.DateOnly, *date.value); err != nil || parsed.Year() < 1 {
 			errs = append(errs, ProblemError{Location: locationBody + "." + date.member, Code: codeInvalid, Detail: "expected a calendar date, YYYY-MM-DD"})
+		}
+	}
+	for _, id := range []struct {
+		member    string
+		value     **string
+		normalize func(string) string
+		valid     func(string) bool
+		detail    string
+	}{
+		{"imdb_id", &body.ImdbID, strings.ToLower, providerid.IsIMDbID, "expected an IMDb ID, such as tt0137523"},
+		{"tmdb_id", &body.TmdbID, catalogsvc.NormalizeTMDBID, providerid.IsPositiveDecimal, "expected a TMDB ID, such as 550"},
+		{"tvdb_id", &body.TvdbID, nil, providerid.IsPositiveDecimal, "expected a TheTVDB ID, such as 81189"},
+	} {
+		if *id.value == nil {
+			continue
+		}
+		value := strings.TrimSpace(**id.value)
+		if id.normalize != nil {
+			value = id.normalize(value)
+		}
+		*id.value = &value
+		if value != "" && !id.valid(value) {
+			errs = append(errs, ProblemError{Location: locationBody + "." + id.member, Code: codeInvalid, Detail: id.detail})
 		}
 	}
 	if len(errs) == 0 {

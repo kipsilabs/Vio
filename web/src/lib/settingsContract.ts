@@ -255,12 +255,12 @@ export const SETTING_KEYS = {
   PLAYBACK_SHOW_MARKER_SOURCE: "playback.show_marker_source",
   /** Subtitle appearance */
   PLAYBACK_SUBTITLE_APPEARANCE: "playback.subtitle_appearance",
+  /** Subtitle brightness */
+  PLAYBACK_SUBTITLE_BRIGHTNESS: "playback.subtitle_brightness",
   /** Preferred subtitle language */
   PLAYBACK_SUBTITLE_LANGUAGE: "playback.subtitle_language",
   /** Subtitles */
   PLAYBACK_SUBTITLE_MODE: "playback.subtitle_mode",
-  /** Version order */
-  PLAYBACK_VERSION_SORT: "playback.version_sort",
   /** Audio sync offset */
   PLAYER_AUDIO_SYNC_MS: "player.audio_sync_ms",
   /** Audiobook rewind interval */
@@ -976,6 +976,22 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     category: "playback",
     control: "panel",
   },
+  "playback.subtitle_brightness": {
+    key: "playback.subtitle_brightness",
+    type: "object",
+    nullable: false,
+    persistence: "remote",
+    introducedIn: 32,
+    scopes: ["profile", "profile_device"],
+    scopeIntroducedIn: [32, 32],
+    resolutionOrder: ["profile_device", "profile", "default"],
+    defaultValue: { sdr: 100, hdr: 100, dolbyVision: 100 },
+    label: "Subtitle brightness",
+    description: "Set separate subtitle brightness for SDR, HDR, and Dolby Vision playback.",
+    category: "playback",
+    control: "panel",
+    platforms: ["web", "ios", "tvos", "macos", "android", "android_tv"],
+  },
   "playback.subtitle_language": {
     key: "playback.subtitle_language",
     type: "language_tag",
@@ -1012,22 +1028,6 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
       { value: "always", label: "Always on", introducedIn: 1 },
       { value: "off", label: "Off", introducedIn: 1 },
     ],
-  },
-  "playback.version_sort": {
-    key: "playback.version_sort",
-    type: "object",
-    nullable: true,
-    persistence: "remote",
-    introducedIn: 10,
-    scopes: ["profile"],
-    scopeIntroducedIn: [10],
-    resolutionOrder: ["profile", "default"],
-    defaultValue: "automatic",
-    label: "Version order",
-    description: "Choose how the versions of an item are ordered for you.",
-    category: "playback",
-    control: "panel",
-    platforms: ["ios", "tvos", "macos", "android", "android_tv"],
   },
   "player.audio_sync_ms": {
     key: "player.audio_sync_ms",

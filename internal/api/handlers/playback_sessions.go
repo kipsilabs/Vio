@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -139,12 +140,6 @@ type playbackRoutingCapabilitiesResponse struct {
 	EgressPreferences    []string `json:"egress_preferences"`
 }
 
-// HandleGetPlaybackRoutingCapabilities exposes the stable enum vocabulary
-// used by the atomic admin settings API.
-func (h *AdminHandler) HandleGetPlaybackRoutingCapabilities(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, AdminPlaybackRoutingCapabilities())
-}
-
 func AdminPlaybackRoutingCapabilities() playbackRoutingCapabilitiesResponse {
 	return playbackRoutingCapabilitiesResponse{
 		Features:             []string{"playback_node_routing_v1"},
@@ -194,16 +189,18 @@ func lifecycleIDParam(sessionID string) any {
 const lifecycleOnlySessions = `
 	SELECT (jsonb_populate_record(NULL::playback_sessions_sync, lc.start_facts || jsonb_build_object(
 		'reporting_node', '',
-		'updated_at', a.updated_at,
-		'last_sync_at', a.updated_at,
+		'updated_at', COALESCE(a.updated_at, r.last_sync_at),
+		'last_sync_at', COALESCE(a.updated_at, r.last_sync_at),
 		'is_paused', lc.state = 'paused',
 		'position_updated_at', NULL,
 		'media_transport', COALESCE(a.current_plan->>'media_transport', lc.start_facts->>'media_transport'),
 		'position_seconds', COALESCE((a.last_sample->>'position')::double precision, r.current_position_seconds,
 			(lc.start_facts->>'position_seconds')::double precision, 0)))).*
 	FROM playback_session_lifecycle lc
-	JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.stopped_at IS NULL AND a.expires_at > NOW()
+	LEFT JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.stopped_at IS NULL AND a.expires_at > NOW()
+	LEFT JOIN abs_playback_sessions r ON lc.frontend = 'abs' AND r.id = lc.session_id::text AND r.client_session_id IS NOT NULL AND r.closed_at IS NULL
 	WHERE lc.state <> 'stopped' AND lc.start_facts <> '{}'::jsonb
+	  AND (a.session_id IS NOT NULL OR r.id IS NOT NULL)
 	  AND NOT EXISTS (SELECT 1 FROM playback_sessions_sync live WHERE live.session_id = lc.session_id::text)`
 
 type playbackSessionsReader interface {
@@ -325,15 +322,17 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			COALESCE(mf.episode_id, mf.content_id, ''),
 			COALESCE(mi.title, ''),
 			COALESCE(mi.type, ''),
+			CASE WHEN e.content_id IS NOT NULL THEN COALESCE(e.title, '') END,
 			COALESCE(series_mi.title, ''),
-			COALESCE(e.title, ''),
 			e.season_number,
 			e.episode_number,
 			COALESCE(CASE WHEN e.series_id IS NOT NULL THEN series_mi.poster_path ELSE mi.poster_path END, ''),
+			COALESCE(CASE WHEN e.series_id IS NOT NULL THEN e.series_id ELSE mi.content_id END, ''),
 			s.play_method,
 			s.reporting_node,
 			COALESCE(remote_node.name, ''),
 			mf.duration,
+			ROUND(s.timeline_duration_seconds)::bigint,
 			s.started_at,
 			s.updated_at,
 			COALESCE(s.position_seconds, 0),
@@ -445,7 +444,8 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	var total int
 	for rows.Next() {
 		var s playbackSessionRow
-		var posterPath string
+		var posterPath, posterOwnerID string
+		var episodeTitle *string
 		var streamBitrateKbps *int
 		var targetAudioChannels *int
 		var targetBitrateKbps *int
@@ -454,11 +454,11 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		var audioTracksJSON []byte
 		if err := rows.Scan(
 			&total,
-			&s.SessionID, &s.UserID, &s.Username, &s.ProfileID, &s.MediaFileID, &s.RequestedMediaFileID, &s.ContentID,
-			&s.MediaTitle, &s.MediaType, &s.SeriesName, &s.EpisodeName, &s.SeasonNumber, &s.EpisodeNumber,
-			&posterPath,
-			&s.PlayMethod, &s.ReportingNode, &s.NodeDisplayName, &s.FileDuration, &s.StartedAt, &s.UpdatedAt,
-			&s.PositionSeconds, &s.PositionUpdatedAt, &s.IsPaused, &s.HasPlaybackControl, &s.ClientIP, &s.ClientName, &s.ClientVersion,
+			&s.SessionID, &s.UserID, &s.Username, &s.ProfileID, &s.MediaFileID, &s.RequestedMediaFileID, &s.MediaItemID,
+			&s.MediaTitle, &s.MediaType, &episodeTitle, &s.SeriesTitle, &s.SeasonNumber, &s.EpisodeNumber,
+			&posterPath, &posterOwnerID,
+			&s.PlayMethod, &s.ReportingNode, &s.NodeDisplayName, &s.FileDuration, &s.TimelineDuration, &s.StartedAt, &s.UpdatedAt,
+			&s.PositionSeconds, &s.IsPaused, &s.HasPlaybackControl, &s.ClientIP, &s.ClientName, &s.ClientVersion,
 			&s.ClientBuild, &s.ClientChannel,
 			&s.ClientUserAgent, &s.AudioTrackIndex, &s.TranscodeAudio, &streamBitrateKbps,
 			&s.TranscodeNodeURL, &s.TargetResolution, &s.TargetVideoCodec, &s.TargetAudioCodec,
@@ -473,10 +473,15 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning playback session: %w", err)
 		}
+		if episodeTitle != nil {
+			s.EpisodeFileItem = &evt.PlaybackFileItem{Title: s.MediaTitle, Type: s.MediaType}
+			s.MediaTitle, s.MediaType = *episodeTitle, itemTypeEpisode
+		}
 		if !summary {
-			s.PosterURL = l.presignPosterURL(ctx, posterPath)
+			s.PosterURL = l.posterURL(ctx, posterOwnerID, posterPath)
 		}
 		s.StreamBitrateKbps = streamBitrateKbps
+		s.TargetAudioChannels = targetAudioChannels
 		s.TargetBitrateKbps = targetBitrateKbps
 		s.SourceBitrateKbps = sourceBitrateKbps
 		s.SourceAudioChannels = sourceAudioChannels
@@ -502,9 +507,18 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 	return sessions, total, nil
 }
 
-func (l *PlaybackSessionsLoader) presignPosterURL(ctx context.Context, path string) string {
-	if l != nil && l.DetailSvc != nil {
-		return l.DetailSvc.PresignURL(ctx, cardThumbnailPath(path), "card")
+// posterURL applies the admin poster rule. A loader built without the rule
+// (one a handler makes for itself, with no signing secret) still names cached
+// art when its stored URL stays on this server, and names nothing otherwise: it
+// never hands out a provider's or off-server object store's URL.
+func (l *PlaybackSessionsLoader) posterURL(ctx context.Context, ownerID, path string) string {
+	if l.Posters != nil {
+		return l.Posters.URL(ctx, ownerID, path)
+	}
+	if l.DetailSvc != nil && artworkurl.IsStoredArtworkPath(path) {
+		if url := l.DetailSvc.PresignURL(ctx, artworkurl.StoredPosterVariant(path), "card"); artworkurl.IsSameServerPath(url) {
+			return url
+		}
 	}
 	return ""
 }
@@ -516,6 +530,13 @@ func enrichPlaybackSessionRow(row *playbackSessionRow, audioTracksJSON []byte) {
 
 	row.VideoDecision, row.AudioDecision = sessionComponentDecision(row.PlayMethod, row.TranscodeAudio, row.TargetVideoCodec)
 	row.EffectivePlayMethod = effectivePlayMethod(row.VideoDecision, row.AudioDecision)
+	// Direct play changes nothing; a stored value a newer server wrote is
+	// dropped rather than shown raw.
+	if row.PlayMethod == string(playback.PlayDirect) {
+		row.AdaptationReasons = nil
+	} else {
+		row.AdaptationReasons = playback.NormalizeAdaptationReasons(row.AdaptationReasons)
+	}
 	if row.PlayMethod == string(playback.PlayDirect) {
 		row.OutputContainer = row.SourceContainer
 		row.OutputProtocol = playback.OutputProtocolHTTP
@@ -626,13 +647,13 @@ func effectivePlayMethod(videoDecision, audioDecision string) string {
 	case videoDecision == "" && audioDecision == "":
 		return ""
 	case videoDecision == "transcode":
-		return "transcode"
+		return effectivePlayMethodTranscode
 	case audioDecision == "transcode":
-		return "audio"
+		return effectivePlayMethodAudio
 	case videoDecision == "direct" && audioDecision == "direct":
-		return "direct"
+		return effectivePlayMethodDirect
 	default:
-		return "remux"
+		return effectivePlayMethodRemux
 	}
 }
 
@@ -942,6 +963,16 @@ func (l *PlaybackSessionsLoader) populateProfileNames(ctx context.Context, sessi
 		}
 		sessions[i].ProfileName = names[sessions[i].ProfileID]
 	}
+}
+
+// MeasuredDuration is the length in seconds the session's position is
+// measured against: the whole timeline when the session has one, else the
+// file's duration.
+func (s playbackSessionRow) MeasuredDuration() *int {
+	if s.TimelineDuration != nil {
+		return s.TimelineDuration
+	}
+	return s.FileDuration
 }
 
 // AdminPlaybackSessionView is the shared enriched diagnostic read model. It does

@@ -32,7 +32,7 @@ export function attachBrowserEngine(options: {
     bytes: number,
     first: number,
     last: number,
-    spans?: [number, number][],
+    spans: [number, number][],
   ) => void;
 }): BrowserEngineSession {
   const { video, surface, source, onFailure, onMediaData } = options;

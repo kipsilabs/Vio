@@ -321,10 +321,6 @@ func (s *Scanner) SetEbookEnrichmentQueue(queue EbookEnrichmentQueue) {
 // libraries by ScanPodcastFolder; both bypass the per-file movie/TV
 // pipeline entirely.
 func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
-	folder, virtualOnly := filesystemScanFolder(folder)
-	if virtualOnly {
-		return s.skipVirtualOnlyFolder(ctx, folder)
-	}
 	watchCtx, stopWatch := s.watchFolderContext(ctx, folder.ID)
 	defer stopWatch()
 
@@ -371,10 +367,6 @@ func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*
 // folder's roots. A podcast library scans the whole show folder that holds
 // the subtree (see scanPodcastSubtree).
 func (s *Scanner) ScanSubtree(ctx context.Context, folder *models.MediaFolder, subtreePath string) (*ScanResult, error) {
-	if rootcheck.IsVirtualRoot(subtreePath) {
-		// A virtual subtree is catalog-backed; there is no filesystem walk.
-		return &ScanResult{}, nil
-	}
 	cleanSubtree := filepath.Clean(subtreePath)
 	if err := requirePathInLibrary(cleanSubtree, folder); err != nil {
 		return nil, err
@@ -454,12 +446,6 @@ func cleanScopedAudiobookScanRoot(path string) (string, error) {
 	}
 	return clean, nil
 }
-
-// probeVersion is the current shape version of probe-derived columns. It is
-// written on every probe; rows probed under an older shape (e.g. audio tracks
-// without a languages array) fail needsCriticalProbeRepairScanState and are
-// re-probed once.
-const probeVersion = 1
 
 // walkMode tells walkLogicalTree which file extensions to surface and
 // which library-specific filename heuristics (sample/extra skipping)
@@ -1097,13 +1083,6 @@ func collectLogicalFilePathsAndSidecars(ctx context.Context, walkRoots []string,
 		sidecars = newWalkSidecars()
 	}
 
-	readDir := fspath.ReadDir
-	if walkPrefetchEnabled {
-		prefetch := newWalkPrefetch(ctx, walkRoots, fspath.ReadDir)
-		defer prefetch.Close()
-		readDir = prefetch.read
-	}
-
 	for _, rootPath := range walkRoots {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -1476,7 +1455,7 @@ func (s *Scanner) scanPaths(
 		Errors:          result.Errors,
 	})
 
-	// If the scan was canceled, return partial results without marking
+	// If the scan was cancelled, return partial results without marking
 	// files as missing or deleting records — that would corrupt state.
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -1761,7 +1740,7 @@ func (s *Scanner) scanFolderByRoots(
 			//
 			// Suspect-empty children are protected unless the operator has
 			// explicitly confirmed cleanup — that confirmation is the
-			// deliberate way to retire an emptied root, and honoring it here
+			// deliberate way to retire an emptied root, and honouring it here
 			// is what stops the allowance being consumed to no effect.
 			// Unreachable roots are protected either way: an outage is never
 			// a confirmation to erase a root's catalog.
@@ -1973,7 +1952,7 @@ func (s *Scanner) scanFolderByRoots(
 	}
 
 	// Reuse the same protected set the scoped cleanup used, so membership
-	// removal and the trash sweep below honor roots the mid-loop re-probe
+	// removal and the trash sweep below honour roots the mid-loop re-probe
 	// found offline. Rebuilding from only the initial probe here would let a
 	// child that dropped during this scan have its already-missing rows hard
 	// deleted once they pass the removal grace — by the very scan that
@@ -2019,25 +1998,6 @@ func (s *Scanner) scanFolderByRoots(
 		return nil, fmt.Errorf("deleting stale files outside configured roots for folder %d: %w", folder.ID, err)
 	}
 	result.FilesDeleted += deletedOutsideRoots
-
-	// Configured roots include offline and protected paths. Only snapshots
-	// outside that full set belong to paths removed from the library. Each sweep
-	// also checks that the library paths are still the ones this scan loaded.
-	if s.groupSnapshotRepo != nil {
-		if err := s.groupSnapshotRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
-			return nil, fmt.Errorf("pruning scanned groups outside configured roots for folder %d: %w", folder.ID, err)
-		}
-	}
-	if s.locationRepo != nil {
-		if err := s.locationRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
-			return nil, fmt.Errorf("pruning observed locations outside configured roots for folder %d: %w", folder.ID, err)
-		}
-	}
-	if s.groupLocationRepo != nil {
-		if err := s.groupLocationRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
-			return nil, fmt.Errorf("pruning group locations outside configured roots for folder %d: %w", folder.ID, err)
-		}
-	}
 
 	// Configured roots include offline and protected paths. Only snapshots
 	// outside that full set belong to paths removed from the library. Each sweep
@@ -2235,7 +2195,7 @@ func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configure
 	// latter made this protection reactive: on the first scan after a mount
 	// dropped, the rows are still live, the root is not classified suspect,
 	// and the scan marks everything missing — the exact outage this guards
-	// against, recognized only in time to protect the wreckage.
+	// against, recognised only in time to protect the wreckage.
 	suspect, err := s.fileRepo.ListRootsWithCatalogedFiles(ctx, folderID, emptyRoots)
 	if err != nil {
 		return nil, fmt.Errorf("listing suspect-empty roots for folder %d: %w", folderID, err)
@@ -2255,10 +2215,7 @@ func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configure
 // destructive cleanup right now: probe-unreachable roots plus suspect-empty
 // ones. Callers must pass a folder whose Paths is the full configured list.
 func (s *Scanner) protectedConfiguredRoots(ctx context.Context, folder *models.MediaFolder) ([]string, error) {
-	configuredRoots, _ := filesystemRoots(cleanScanRoots(folder.Paths))
-	if len(configuredRoots) == 0 {
-		return nil, nil
-	}
+	configuredRoots := cleanScanRoots(folder.Paths)
 	unreachableRoots := probeUnreachableRoots(ctx, folder.ID, configuredRoots)
 	suspectRoots, err := s.suspectEmptyRoots(ctx, folder.ID, configuredRoots, unreachableRoots)
 	if err != nil {
@@ -2738,50 +2695,6 @@ func mergeCleanupResult(dst *ScanResult, src *ScanResult, priorErrors int) {
 // configured path: a child mount (/media/drive under /media) is dropped by
 // compactScanRoots for traversal, but can die independently and its files
 // must still be protected from deletion.
-// filesystemScanFolder drops virtual roots from a folder's configured paths.
-// It reports virtualOnly when no filesystem root remains: such a library is
-// served by the virtual catalog and has nothing to walk.
-func filesystemScanFolder(folder *models.MediaFolder) (*models.MediaFolder, bool) {
-	roots, hasVirtual := filesystemRoots(folder.Paths)
-	if !hasVirtual {
-		return folder, false
-	}
-	if len(roots) == 0 {
-		return folder, true
-	}
-	clone := *folder
-	clone.Paths = roots
-	return &clone, false
-}
-
-// skipVirtualOnlyFolder clears a scan warning left by a run that probed the
-// virtual root as a dead mount, and reports an empty scan without touching the
-// catalog.
-func (s *Scanner) skipVirtualOnlyFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
-	if s.folderRepo != nil {
-		if err := s.folderRepo.ClearScanWarning(ctx, folder.ID); err != nil {
-			return nil, err
-		}
-	}
-	return &ScanResult{}, nil
-}
-
-// filesystemRoots splits configured roots into filesystem roots and reports
-// whether any virtual catalog root was present. A virtual:// root is served by
-// the virtual library pipeline: it has no mount to probe, walk, or protect.
-func filesystemRoots(paths []string) ([]string, bool) {
-	roots := make([]string, 0, len(paths))
-	virtual := false
-	for _, path := range paths {
-		if rootcheck.IsVirtualRoot(path) {
-			virtual = true
-			continue
-		}
-		roots = append(roots, path)
-	}
-	return roots, virtual
-}
-
 func cleanScanRoots(paths []string) []string {
 	out := make([]string, 0, len(paths))
 	seen := make(map[string]bool, len(paths))
@@ -3237,11 +3150,6 @@ func audiobookFileScanIgnores(ctx context.Context, file string, libraryRoots []s
 // ScanFile scans a single file and upserts it into the database. filePath
 // must lie under one of folder's roots.
 func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.MediaFolder) error {
-	if rootcheck.IsVirtualRoot(filePath) {
-		// Virtual rows are probed and reconciled by the virtual pipeline, not
-		// by a filesystem scan.
-		return nil
-	}
 	if err := requirePathInLibrary(filepath.Clean(filePath), folder); err != nil {
 		return err
 	}
@@ -3943,12 +3851,12 @@ func (s *Scanner) processFile(
 		fileHash := hints.FileHash
 
 		// Try to get probe data.
-		probe, probeSource, probeRejected := s.probeFile(ctx, filePath)
+		rejectionStands := probeRejectionStands(existing, fileSize, fileModifiedAt)
+		probe, probeSource, probeRejected := s.probeFile(ctx, filePath, rejectionStands)
 		probe, noVideo := s.confirmNoVideo(ctx, folder, filePath, probe)
 		if noVideo {
 			return s.excludeNoVideoFile(ctx, folder, existing, noVideoFile{FilePath: filePath, FileSize: fileSize, FileModifiedAt: fileModifiedAt, FileHash: fileHash})
 		}
-		rejectionStands := probeRejectionStands(existing, fileSize, fileModifiedAt)
 		if shouldPreserveExistingProbeAfterProbeFailure(updateReasons, probe, rejectionStands) {
 			if probeRejected {
 				// Nothing else about the row changes here, so the rejection
@@ -4055,7 +3963,7 @@ func (s *Scanner) processFile(
 	}
 
 	// Try to get probe data.
-	probe, probeSource, probeRejected := s.probeFile(ctx, filePath)
+	probe, probeSource, probeRejected := s.probeFile(ctx, filePath, false)
 	probe, noVideo := s.confirmNoVideo(ctx, folder, filePath, probe)
 	if noVideo {
 		return s.excludeNoVideoFile(ctx, folder, nil, noVideoFile{FilePath: filePath, FileSize: fileSize, FileModifiedAt: fileModifiedAt, FileHash: fileHash})
@@ -4439,9 +4347,6 @@ func needsCriticalProbeRepairScanState(file *scanStateFile) bool {
 	if file.DVProvenanceCurrent != nil && !*file.DVProvenanceCurrent {
 		return true
 	}
-	if file.ProbeVersion < probeVersion {
-		return true
-	}
 	if strings.TrimSpace(file.ProbeSource) == "" || file.ProbeUpdatedAt == nil {
 		return true
 	}
@@ -4757,18 +4662,7 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string) 
 	mf.PreciseDuration = probe.PreciseDuration
 	mf.AudioDetails = probe.AudioDetails
 	mf.Bitrate = probe.Bitrate
-	if mf.Bitrate <= 0 && mf.Duration > 0 && mf.FileSize > 0 {
-		// ffprobe legitimately omits format.bit_rate for some containers. Size
-		// over duration is a conservative upper bound (it counts every stream
-		// plus container overhead) and satisfies the playback planner's
-		// completeness gate; without it such rows fail planning forever while
-		// looking healthy to NeedsCriticalProbeRepair. The walk always knows
-		// FileSize before this runs, so every reprobe of a flagged row
-		// converges instead of looping.
-		mf.Bitrate = int(impliedBitrateBps(mf.FileSize, float64(mf.Duration)) / 1000)
-	}
 	mf.ProbeSource = probeSource
-	mf.ProbeVersion = probeVersion
 
 	now := time.Now().UTC()
 	mf.ProbeUpdatedAt = &now
@@ -4817,11 +4711,9 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string) 
 	audioTracks := make([]models.AudioTrack, len(probe.AudioTracks))
 	for i, at := range probe.AudioTracks {
 		audioTracks[i] = models.AudioTrack{
-			Index:         at.Index,
 			Title:         at.Title,
 			EmbeddedTitle: at.EmbeddedTitle,
 			Language:      at.Language,
-			Languages:     append([]string(nil), at.Languages...),
 			Codec:         at.Codec,
 			Profile:       at.Profile,
 			Layout:        at.Layout,
@@ -4883,13 +4775,18 @@ const probeSourceLocal = "local"
 // probeFile attempts to get probe data by running local ffprobe. rejected
 // reports that ffprobe ran and refused the file (see IsProbeRejection), as
 // opposed to no probe having run or one failing for reasons unrelated to the
-// file.
-func (s *Scanner) probeFile(ctx context.Context, filePath string) (probe *ProbeData, probeSource string, rejected bool) {
+// file. marked reports that the stored row's damaged mark still stands for
+// these bytes (probeRejectionStands); see markedProbeLimits.
+func (s *Scanner) probeFile(ctx context.Context, filePath string, marked bool) (probe *ProbeData, probeSource string, rejected bool) {
 	probeSource = probeSourceLocal
 	if s.ffprobePath == "" {
 		return nil, probeSource, false
 	}
-	probe, err := ProbeFile(ctx, s.ffprobePath, filePath)
+	limits := defaultProbeLimits
+	if marked {
+		limits = markedProbeLimits(limits)
+	}
+	probe, err := probeFileWithin(ctx, s.ffprobePath, filePath, limits)
 	if err != nil {
 		slog.WarnContext(ctx, "scanner: ffprobe failed", "component", "scanner", "path", filePath, "error", err)
 		return nil, probeSource, IsProbeRejection(ctx, filePath, err)

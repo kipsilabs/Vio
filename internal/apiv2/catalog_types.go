@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/ratingsources"
 )
@@ -77,6 +78,7 @@ type CatalogItem struct {
 	WorkID                     string              `json:"work_id,omitempty" doc:"The work (book) an audiobook or ebook edition belongs to"`
 	WorkTitle                  string              `json:"work_title,omitempty"`
 	WorkFormats                []CatalogWorkFormat `json:"work_formats,omitempty" doc:"Sibling editions of the same work"`
+	Authors                    []string            `json:"authors,omitempty" maxItems:"3" doc:"On an audiobook or ebook card in a catalog browse listing: up to three author names in credit order, the names the book's detail page lists under authors. Absent for other types, on other listings, and when the book credits no author" example:"[\"Frank Herbert\"]"`
 	// An episode card's parent artwork, so a client can draw a hero from the
 	// series backdrop without fetching the episode's detail. There is no
 	// season backdrop member; Continue Watching and Next Up rows carry it as
@@ -87,6 +89,12 @@ type CatalogItem struct {
 	SeriesBackdropThumbhash string `json:"series_backdrop_thumbhash,omitempty" doc:"On an episode card: the series backdrop's ThumbHash"`
 	SeasonPosterURL         string `json:"season_poster_url,omitempty" format:"uri-reference" doc:"On an episode card: the season poster, at poster_url's size. Presigned, short-lived; absent when the season has none or the surface does not load it"`
 	SeasonPosterThumbhash   string `json:"season_poster_thumbhash,omitempty" doc:"On an episode card: the season poster's ThumbHash"`
+}
+
+// CatalogAvailability is the poster fraction for a series or season.
+type CatalogAvailability struct {
+	Have  int `json:"have" doc:"Complete seasons, or episodes in the library" example:"2"`
+	Total int `json:"total" doc:"Seasons that have aired, or known episodes" example:"3"`
 }
 
 // CatalogItemOverlay is the technical summary a card overlays.
@@ -155,6 +163,13 @@ type CatalogWorkFormat struct {
 	LibraryID ID     `json:"library_id,omitempty" doc:"Absent when the edition is not in a library"`
 }
 
+func catalogAvailabilityOf(a *catalogpkg.Availability) *CatalogAvailability {
+	if a == nil || a.Total <= 0 {
+		return nil
+	}
+	return &CatalogAvailability{Have: a.Have, Total: a.Total}
+}
+
 func catalogOverlayOf(o *models.OverlaySummary) *CatalogItemOverlay {
 	if o == nil {
 		return nil
@@ -214,7 +229,7 @@ func catalogItemOfSection(v handlers.SectionItemView, sel ratingsources.Selectio
 		SeriesID: v.SeriesID, SeriesTitle: v.SeriesTitle, SeasonNumber: v.SeasonNumber, EpisodeNumber: v.EpisodeNumber,
 		Year: v.Year, Runtime: v.Runtime, Genres: NonNil(v.Genres), Studios: v.Studios, Networks: v.Networks,
 		ContentRating: v.ContentRating, AdvisoryAge: v.AdvisoryAge, AdvisorySource: v.AdvisorySource,
-		Status: v.Status, ShowStatus: v.ShowStatus,
+		Status: v.Status, ShowStatus: v.ShowStatus, EpisodeLabels: v.EpisodeLabels, AirDate: datePtr(calendarDate(v.AirDate)),
 		RatingIMDB: v.RatingIMDB, RatingTMDB: v.RatingTMDB, RatingRTCritic: v.RatingRTCritic, RatingRTAudience: v.RatingRTAudience,
 		OriginalLanguage: v.OriginalLanguage, Overview: v.Overview, ReleaseDate: calendarDatePtr(v.ReleaseDate), LastAirDate: calendarDatePtr(v.LastAirDate),
 		PositionSeconds: v.PositionSeconds, DurationSeconds: v.DurationSeconds, ProgressUpdatedAt: instantOfRFC3339(v.ProgressUpdatedAt),
@@ -223,7 +238,7 @@ func catalogItemOfSection(v handlers.SectionItemView, sel ratingsources.Selectio
 		SeriesPosterURL: v.ParentArtwork.SeriesPosterURL, SeriesPosterThumbhash: v.ParentArtwork.SeriesPosterThumbhash,
 		SeriesBackdropURL: v.ParentArtwork.SeriesBackdropURL, SeriesBackdropThumbhash: v.ParentArtwork.SeriesBackdropThumbhash,
 		SeasonPosterURL: v.ParentArtwork.SeasonPosterURL, SeasonPosterThumbhash: v.ParentArtwork.SeasonPosterThumbhash,
-		OverlaySummary: catalogOverlayOf(v.OverlaySummary), Badges: v.Badges, ItemSource: v.ItemSource, UserState: catalogUserStateOf(v.UserState),
+		OverlaySummary: catalogOverlayOf(v.OverlaySummary), Availability: catalogAvailabilityOf(v.Availability), Badges: v.Badges, ItemSource: v.ItemSource, UserState: catalogUserStateOf(v.UserState),
 		PendingTranslationLanguage: v.PendingTranslationLanguage, MachineTranslatedFields: v.MachineTranslatedFields,
 	}
 	if e := v.UpcomingEvent; e != nil {
@@ -263,7 +278,7 @@ func catalogItemOfListing(v handlers.CollectionItemView, sel ratingsources.Selec
 		SeriesID: v.SeriesID, SeriesTitle: v.SeriesTitle, SeasonNumber: v.SeasonNumber, EpisodeNumber: v.EpisodeNumber,
 		Year: v.Year, Runtime: v.Runtime, Genres: NonNil(v.Genres), Studios: v.Studios, Networks: v.Networks,
 		ContentRating: v.ContentRating, AdvisoryAge: v.AdvisoryAge, AdvisorySource: v.AdvisorySource,
-		Status: v.Status, ShowStatus: v.ShowStatus,
+		Status: v.Status, ShowStatus: v.ShowStatus, EpisodeLabels: v.EpisodeLabels, AirDate: datePtr(calendarDate(v.AirDate)),
 		RatingIMDB: v.RatingIMDB, RatingTMDB: v.RatingTMDB, RatingRTCritic: v.RatingRTCritic, RatingRTAudience: v.RatingRTAudience,
 		ImdbID: v.ImdbID, TmdbID: v.TmdbID, TvdbID: v.TvdbID,
 		OriginalLanguage: v.OriginalLanguage, Overview: v.Overview, ReleaseDate: calendarDatePtr(v.ReleaseDate), LastAirDate: calendarDatePtr(v.LastAirDate), AddedAt: instantPtr(v.AddedAt),
@@ -273,8 +288,9 @@ func catalogItemOfListing(v handlers.CollectionItemView, sel ratingsources.Selec
 		SeriesBackdropURL: v.ParentArtwork.SeriesBackdropURL, SeriesBackdropThumbhash: v.ParentArtwork.SeriesBackdropThumbhash,
 		SeasonPosterURL: v.ParentArtwork.SeasonPosterURL, SeasonPosterThumbhash: v.ParentArtwork.SeasonPosterThumbhash,
 		MangaChapterCount: v.MangaChapterCount, MangaVolumeCount: v.MangaVolumeCount,
-		OverlaySummary: catalogOverlayOf(v.OverlaySummary), UserState: catalogUserStateOf(v.UserState),
-		WorkID: v.WorkID, WorkTitle: v.WorkTitle,
+		OverlaySummary: catalogOverlayOf(v.OverlaySummary), Availability: catalogAvailabilityOf(v.Availability), UserState: catalogUserStateOf(v.UserState),
+		WorkID: v.WorkID, WorkTitle: v.WorkTitle, Authors: v.Authors,
+		PositionSeconds: v.PositionSeconds, DurationSeconds: v.DurationSeconds,
 		ProgressUpdatedAt: instantOfRFC3339(v.ProgressUpdatedAt), ItemSource: v.ItemSource,
 	}
 	if m := v.SortMetrics; m != nil {

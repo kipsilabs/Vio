@@ -178,6 +178,7 @@ GET /api/v2/admin/collections/capabilities	non-media
 POST /api/v2/admin/collections/import/mdblist	non-media
 POST /api/v2/admin/collections/import/tmdb	non-media
 POST /api/v2/admin/collections/import/tmdb-list	non-media
+GET /api/v2/admin/collections/mdblist/lists	non-media
 GET /api/v2/admin/collections/order	non-media
 PUT /api/v2/admin/collections/order	non-media
 POST /api/v2/admin/collections/preview	non-media
@@ -214,6 +215,7 @@ DELETE /api/v2/admin/diagnostics/reports/{id}	non-media
 GET /api/v2/admin/diagnostics/reports/{id}	non-media
 GET /api/v2/admin/diagnostics/reports/{id}/download	non-media
 GET /api/v2/admin/direct-connections/capabilities	non-media
+GET /api/v2/admin/direct-connections/peers	non-media
 GET /api/v2/admin/direct-connections/status	non-media
 GET /api/v2/admin/downloads/devices	non-media
 GET /api/v2/admin/downloads/entries	non-media
@@ -371,6 +373,7 @@ PUT /api/v2/admin/nodes/{id}	non-media
 POST /api/v2/admin/nodes/{id}/check	non-media
 POST /api/v2/admin/nodes/{id}/drain	non-media
 POST /api/v2/admin/nodes/{id}/force-reload	non-media
+POST /api/v2/admin/nodes/{id}/key	non-media
 POST /api/v2/admin/nodes/{id}/reprobe	non-media
 POST /api/v2/admin/nodes/{id}/resume	non-media
 POST /api/v2/admin/notifications/discord/test	non-media
@@ -401,6 +404,7 @@ PATCH /api/v2/admin/people/{id}	non-media
 POST /api/v2/admin/people/{id}/refresh	non-media
 GET /api/v2/admin/playback-history	non-media
 GET /api/v2/admin/playback-history/capabilities	non-media
+GET /api/v2/admin/playback-history/{session_id}	non-media
 GET /api/v2/admin/playback-routing/capabilities	non-media
 GET /api/v2/admin/plugins/capabilities	non-media
 GET /api/v2/admin/plugins/catalog	non-media
@@ -415,6 +419,10 @@ PUT /api/v2/admin/plugins/installations/{id}/auth-binding	non-media
 POST /api/v2/admin/plugins/installations/{id}/auth-binding/test	non-media
 PUT /api/v2/admin/plugins/installations/{id}/config	non-media
 POST /api/v2/admin/plugins/installations/{id}/config/test	non-media
+GET /api/v2/admin/plugins/installations/{id}/group-mapping	non-media
+PUT /api/v2/admin/plugins/installations/{id}/group-mapping	non-media
+GET /api/v2/admin/plugins/installations/{id}/group-mapping/accounts	non-media
+POST /api/v2/admin/plugins/installations/{id}/group-mapping/adopt	non-media
 POST /api/v2/admin/plugins/installations/{id}/restart	non-media
 PUT /api/v2/admin/plugins/installations/{id}/task-bindings/{capability_id}	non-media
 POST /api/v2/admin/plugins/installations/{id}/update	non-media
@@ -642,6 +650,8 @@ GET /api/v2/admin/users/policy-defaults	non-media
 DELETE /api/v2/admin/users/{id}	non-media
 GET /api/v2/admin/users/{id}	non-media
 PUT /api/v2/admin/users/{id}	non-media
+GET /api/v2/admin/users/{id}/access-group-management	non-media
+PUT /api/v2/admin/users/{id}/access-group-management	non-media
 GET /api/v2/admin/users/{id}/api-keys	non-media
 GET /api/v2/admin/users/{id}/catalog/items/{item_id}/title-allowances	non-media
 GET /api/v2/admin/users/{id}/devices	non-media
@@ -664,12 +674,46 @@ PATCH /api/v2/admin/users/{id}/profiles/{profile_id}	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles	non-media
 POST /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/copy-collection	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/avatar	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/avatar	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/filters	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/items/{item_id}	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/query	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/mine	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/search	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/top	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb-list	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/preview	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/server	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preferences	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/image	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/batch	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/poster	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/sync	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}	non-media
@@ -679,6 +723,8 @@ PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/overrides/{field}	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/baseline	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/sections/preview	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/settled-edits/{field}	non-media
@@ -688,6 +734,7 @@ PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
 PUT /api/v2/admin/users/{id}/settings/values/batch	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
+POST /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media
 PUT /api/v2/admin/users/{id}/settings/values/{key}	non-media
 POST /api/v2/admin/users/{id}/transfer-ownership	non-media
@@ -752,6 +799,7 @@ GET /api/v2/auth/oauth/{install_id}/callback	non-media
 POST /api/v2/auth/oauth/{install_id}/init	non-media
 GET /api/v2/auth/oauth/{install_id}/native/start	non-media
 GET /api/v2/auth/oauth/{install_id}/start	non-media
+GET /api/v2/auth/password-policy	non-media
 POST /api/v2/auth/plugin-launch	non-media
 GET /api/v2/auth/provider-logout	non-media
 GET /api/v2/auth/providers	non-media
@@ -769,10 +817,9 @@ POST /api/v2/autoscan/webhooks/{token}	non-media
 GET /api/v2/branding/assets/{kind}	non-media
 HEAD /api/v2/branding/assets/{kind}	non-media
 GET /api/v2/calendar	non-media
+GET /api/v2/capabilities/direct-connections	non-media
 GET /api/v2/capabilities/downloads	non-media
 GET /api/v2/capabilities/ebooks	non-media
-GET /api/v2/capabilities/episode-release	non-media
-GET /api/v2/capabilities/item-collections	non-media
 GET /api/v2/capabilities/metadata-ai	non-media
 GET /api/v2/capabilities/not-interested	non-media
 GET /api/v2/capabilities/password-reset	non-media
@@ -816,7 +863,6 @@ GET /api/v2/catalog/series/{id}/seasons	non-media
 GET /api/v2/catalog/series/{id}/seasons/{num}	non-media
 GET /api/v2/catalog/series/{id}/seasons/{num}/episodes	non-media
 GET /api/v2/catalog/themes/capabilities	non-media
-POST /api/v2/catalog/versions/check	non-media
 GET /api/v2/catalog/works/{work_id}	non-media
 GET /api/v2/collections	non-media
 POST /api/v2/collections	non-media
@@ -867,6 +913,11 @@ POST /api/v2/diagnostics/reports/uploads	non-media
 DELETE /api/v2/diagnostics/reports/uploads/{upload_id}	non-media
 PUT /api/v2/diagnostics/reports/uploads/{upload_id}/chunks/{chunk_index}	non-media
 POST /api/v2/diagnostics/reports/uploads/{upload_id}/complete	non-media
+DELETE /api/v2/direct-connections/enrollment	non-media
+POST /api/v2/direct-connections/enrollment	non-media
+GET /api/v2/direct-connections/netmap	non-media
+POST /api/v2/direct-connections/registration	non-media
+GET /api/v2/direct-connections/signal	non-media
 GET /api/v2/direct-download	media	transfer	viewer_egress	false	true
 HEAD /api/v2/direct-download	media	transfer	viewer_egress	false	true
 GET /api/v2/direct-download-proxy	media	transfer	viewer_egress	false	true
@@ -940,6 +991,7 @@ GET /api/v2/images/capabilities	non-media
 POST /api/v2/invitations/accept	non-media
 POST /api/v2/invitations/app-code	non-media
 GET /api/v2/invitations/capabilities	non-media
+POST /api/v2/invitations/lookup	non-media
 GET /api/v2/invitations/{token}	non-media
 POST /api/v2/invitations/{token}/accept	non-media
 GET /api/v2/issues	non-media
@@ -996,10 +1048,6 @@ PUT /api/v2/markers/files/{file_id}	non-media
 DELETE /api/v2/markers/files/{file_id}/{segment}	non-media
 GET /api/v2/markers/items/{item_id}	non-media
 PUT /api/v2/markers/items/{item_id}	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:discover	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:refresh	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:refresh/cancel	non-media
-POST /api/v2/media/{media_id}/virtual-releases/{release_id}:request	non-media
 GET /api/v2/network-access/capabilities	non-media
 GET /api/v2/node-pairings/{id}/binary	non-media
 POST /api/v2/node-pairings/{id}/redeem	non-media
@@ -1023,6 +1071,12 @@ GET /api/v2/notifications/email-preferences/address/capabilities	non-media
 GET /api/v2/notifications/email/unsubscribe	non-media
 POST /api/v2/notifications/email/unsubscribe	non-media
 GET /api/v2/notifications/email/verify	non-media
+GET /api/v2/notifications/plugin-channels	non-media
+GET /api/v2/notifications/plugin-destinations	non-media
+POST /api/v2/notifications/plugin-destinations	non-media
+DELETE /api/v2/notifications/plugin-destinations/{id}	non-media
+PUT /api/v2/notifications/plugin-destinations/{id}	non-media
+POST /api/v2/notifications/plugin-destinations/{id}/test	non-media
 GET /api/v2/notifications/preferences	non-media
 PUT /api/v2/notifications/preferences	non-media
 GET /api/v2/notifications/push/apple/display/{delivery_id}	non-media
@@ -1034,6 +1088,8 @@ POST /api/v2/notifications/push/devices/{device_id}/retire	non-media
 POST /api/v2/notifications/read	non-media
 POST /api/v2/notifications/read-all	non-media
 GET /api/v2/notifications/series	non-media
+POST /api/v2/notifications/series/mute	non-media
+POST /api/v2/notifications/series/unmute	non-media
 DELETE /api/v2/notifications/series/{series_id}/mute	non-media
 PUT /api/v2/notifications/series/{series_id}/mute	non-media
 GET /api/v2/notifications/sync	non-media
@@ -1058,6 +1114,8 @@ GET /api/v2/openapi.json	non-media
 GET /api/v2/overlay-images/{ref}	non-media
 HEAD /api/v2/overlay-images/{ref}	non-media
 POST /api/v2/password-resets	non-media
+POST /api/v2/password-resets/complete	non-media
+POST /api/v2/password-resets/lookup	non-media
 GET /api/v2/password-resets/{token}	non-media
 POST /api/v2/password-resets/{token}/complete	non-media
 GET /api/v2/playback/bandwidth-probe	media	transfer	viewer_egress	false	true
@@ -1074,12 +1132,12 @@ GET /api/v2/playback/sessions/{session_id}/control/ws	non-media
 POST /api/v2/playback/sessions/{session_id}/control/ws-ticket	non-media
 POST /api/v2/playback/start	non-media
 GET /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
+HEAD /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/segment/{name}	non-media
 GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
 HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}	non-media
 DELETE /api/v2/playback/{session_id}	non-media
-GET /api/v2/playback/{session_id}/inventory	non-media
 POST /api/v2/playback/{session_id}/progress	non-media
 POST /api/v2/playback/{session_id}/replan	non-media
 GET /api/v2/plugin-content/capabilities	non-media
@@ -1125,6 +1183,9 @@ PATCH /api/v2/profiles/{id}	non-media
 GET /api/v2/profiles/{id}/allowed-collections	non-media
 DELETE /api/v2/profiles/{id}/allowed-collections/{collection_id}	non-media
 PUT /api/v2/profiles/{id}/allowed-collections/{collection_id}	non-media
+GET /api/v2/profiles/{id}/allowed-server-collections	non-media
+DELETE /api/v2/profiles/{id}/allowed-server-collections/{collection_id}	non-media
+PUT /api/v2/profiles/{id}/allowed-server-collections/{collection_id}	non-media
 GET /api/v2/profiles/{id}/allowed-titles	non-media
 PATCH /api/v2/profiles/{id}/allowed-titles	non-media
 POST /api/v2/profiles/{id}/allowed-titles/copy-collection	non-media
@@ -1358,8 +1419,6 @@ POST /api/v1/*	non-media
 PUT /api/v1/*	non-media
 QUERY /api/v1/*	non-media
 TRACE /api/v1/*	non-media
-POST /api/v1/admin/collections/purge-virtual	non-media
-DELETE /api/v1/admin/items/{id}	non-media
 CONNECT /api/v1/autoscan/webhooks/{token}	non-media
 DELETE /api/v1/autoscan/webhooks/{token}	non-media
 GET /api/v1/autoscan/webhooks/{token}	non-media
@@ -1519,6 +1578,7 @@ GET /api/v2/admin/collections/capabilities	non-media
 POST /api/v2/admin/collections/import/mdblist	non-media
 POST /api/v2/admin/collections/import/tmdb	non-media
 POST /api/v2/admin/collections/import/tmdb-list	non-media
+GET /api/v2/admin/collections/mdblist/lists	non-media
 GET /api/v2/admin/collections/order	non-media
 PUT /api/v2/admin/collections/order	non-media
 POST /api/v2/admin/collections/preview	non-media
@@ -1555,6 +1615,7 @@ DELETE /api/v2/admin/diagnostics/reports/{id}	non-media
 GET /api/v2/admin/diagnostics/reports/{id}	non-media
 GET /api/v2/admin/diagnostics/reports/{id}/download	non-media
 GET /api/v2/admin/direct-connections/capabilities	non-media
+GET /api/v2/admin/direct-connections/peers	non-media
 GET /api/v2/admin/direct-connections/status	non-media
 GET /api/v2/admin/downloads/devices	non-media
 GET /api/v2/admin/downloads/entries	non-media
@@ -1712,6 +1773,7 @@ PUT /api/v2/admin/nodes/{id}	non-media
 POST /api/v2/admin/nodes/{id}/check	non-media
 POST /api/v2/admin/nodes/{id}/drain	non-media
 POST /api/v2/admin/nodes/{id}/force-reload	non-media
+POST /api/v2/admin/nodes/{id}/key	non-media
 POST /api/v2/admin/nodes/{id}/reprobe	non-media
 POST /api/v2/admin/nodes/{id}/resume	non-media
 POST /api/v2/admin/notifications/discord/test	non-media
@@ -1742,6 +1804,7 @@ PATCH /api/v2/admin/people/{id}	non-media
 POST /api/v2/admin/people/{id}/refresh	non-media
 GET /api/v2/admin/playback-history	non-media
 GET /api/v2/admin/playback-history/capabilities	non-media
+GET /api/v2/admin/playback-history/{session_id}	non-media
 GET /api/v2/admin/playback-routing/capabilities	non-media
 GET /api/v2/admin/plugins/capabilities	non-media
 GET /api/v2/admin/plugins/catalog	non-media
@@ -1756,6 +1819,10 @@ PUT /api/v2/admin/plugins/installations/{id}/auth-binding	non-media
 POST /api/v2/admin/plugins/installations/{id}/auth-binding/test	non-media
 PUT /api/v2/admin/plugins/installations/{id}/config	non-media
 POST /api/v2/admin/plugins/installations/{id}/config/test	non-media
+GET /api/v2/admin/plugins/installations/{id}/group-mapping	non-media
+PUT /api/v2/admin/plugins/installations/{id}/group-mapping	non-media
+GET /api/v2/admin/plugins/installations/{id}/group-mapping/accounts	non-media
+POST /api/v2/admin/plugins/installations/{id}/group-mapping/adopt	non-media
 POST /api/v2/admin/plugins/installations/{id}/restart	non-media
 PUT /api/v2/admin/plugins/installations/{id}/task-bindings/{capability_id}	non-media
 POST /api/v2/admin/plugins/installations/{id}/update	non-media
@@ -1983,6 +2050,8 @@ GET /api/v2/admin/users/policy-defaults	non-media
 DELETE /api/v2/admin/users/{id}	non-media
 GET /api/v2/admin/users/{id}	non-media
 PUT /api/v2/admin/users/{id}	non-media
+GET /api/v2/admin/users/{id}/access-group-management	non-media
+PUT /api/v2/admin/users/{id}/access-group-management	non-media
 GET /api/v2/admin/users/{id}/api-keys	non-media
 GET /api/v2/admin/users/{id}/catalog/items/{item_id}/title-allowances	non-media
 GET /api/v2/admin/users/{id}/devices	non-media
@@ -2005,12 +2074,46 @@ PATCH /api/v2/admin/users/{id}/profiles/{profile_id}	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles	non-media
 POST /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/copy-collection	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/avatar	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/avatar	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/filters	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/items/{item_id}	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/query	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/mine	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/search	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/top	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb-list	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/preview	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/server	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preferences	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/image	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/batch	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order	non-media
+DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}	non-media
+PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/poster	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/sync	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}	non-media
@@ -2020,6 +2123,8 @@ PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/overrides/{field}	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections	non-media
+GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/baseline	non-media
+POST /api/v2/admin/users/{id}/profiles/{profile_id}/sections/preview	non-media
 GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings	non-media
 PUT /api/v2/admin/users/{id}/profiles/{profile_id}/settings/values/nav.shortcuts/item	non-media
 DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/settled-edits/{field}	non-media
@@ -2029,6 +2134,7 @@ PUT /api/v2/admin/users/{id}/settings/plugins/{installation_id}	non-media
 GET /api/v2/admin/users/{id}/settings/values	non-media
 PUT /api/v2/admin/users/{id}/settings/values/batch	non-media
 GET /api/v2/admin/users/{id}/settings/values/effective	non-media
+POST /api/v2/admin/users/{id}/settings/values/effective	non-media
 DELETE /api/v2/admin/users/{id}/settings/values/{key}	non-media
 PUT /api/v2/admin/users/{id}/settings/values/{key}	non-media
 POST /api/v2/admin/users/{id}/transfer-ownership	non-media
@@ -2093,6 +2199,7 @@ GET /api/v2/auth/oauth/{install_id}/callback	non-media
 POST /api/v2/auth/oauth/{install_id}/init	non-media
 GET /api/v2/auth/oauth/{install_id}/native/start	non-media
 GET /api/v2/auth/oauth/{install_id}/start	non-media
+GET /api/v2/auth/password-policy	non-media
 POST /api/v2/auth/plugin-launch	non-media
 GET /api/v2/auth/provider-logout	non-media
 GET /api/v2/auth/providers	non-media
@@ -2110,10 +2217,9 @@ POST /api/v2/autoscan/webhooks/{token}	non-media
 GET /api/v2/branding/assets/{kind}	non-media
 HEAD /api/v2/branding/assets/{kind}	non-media
 GET /api/v2/calendar	non-media
+GET /api/v2/capabilities/direct-connections	non-media
 GET /api/v2/capabilities/downloads	non-media
 GET /api/v2/capabilities/ebooks	non-media
-GET /api/v2/capabilities/episode-release	non-media
-GET /api/v2/capabilities/item-collections	non-media
 GET /api/v2/capabilities/metadata-ai	non-media
 GET /api/v2/capabilities/not-interested	non-media
 GET /api/v2/capabilities/password-reset	non-media
@@ -2157,7 +2263,6 @@ GET /api/v2/catalog/series/{id}/seasons	non-media
 GET /api/v2/catalog/series/{id}/seasons/{num}	non-media
 GET /api/v2/catalog/series/{id}/seasons/{num}/episodes	non-media
 GET /api/v2/catalog/themes/capabilities	non-media
-POST /api/v2/catalog/versions/check	non-media
 GET /api/v2/catalog/works/{work_id}	non-media
 GET /api/v2/collections	non-media
 POST /api/v2/collections	non-media
@@ -2208,6 +2313,11 @@ POST /api/v2/diagnostics/reports/uploads	non-media
 DELETE /api/v2/diagnostics/reports/uploads/{upload_id}	non-media
 PUT /api/v2/diagnostics/reports/uploads/{upload_id}/chunks/{chunk_index}	non-media
 POST /api/v2/diagnostics/reports/uploads/{upload_id}/complete	non-media
+DELETE /api/v2/direct-connections/enrollment	non-media
+POST /api/v2/direct-connections/enrollment	non-media
+GET /api/v2/direct-connections/netmap	non-media
+POST /api/v2/direct-connections/registration	non-media
+GET /api/v2/direct-connections/signal	non-media
 GET /api/v2/direct-download	media	transfer	viewer_egress	false	true
 HEAD /api/v2/direct-download	media	transfer	viewer_egress	false	true
 GET /api/v2/direct-download-proxy	media	transfer	viewer_egress	false	true
@@ -2281,6 +2391,7 @@ GET /api/v2/images/capabilities	non-media
 POST /api/v2/invitations/accept	non-media
 POST /api/v2/invitations/app-code	non-media
 GET /api/v2/invitations/capabilities	non-media
+POST /api/v2/invitations/lookup	non-media
 GET /api/v2/invitations/{token}	non-media
 POST /api/v2/invitations/{token}/accept	non-media
 GET /api/v2/issues	non-media
@@ -2337,10 +2448,6 @@ PUT /api/v2/markers/files/{file_id}	non-media
 DELETE /api/v2/markers/files/{file_id}/{segment}	non-media
 GET /api/v2/markers/items/{item_id}	non-media
 PUT /api/v2/markers/items/{item_id}	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:discover	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:refresh	non-media
-POST /api/v2/media/{media_id}/virtual-candidates:refresh/cancel	non-media
-POST /api/v2/media/{media_id}/virtual-releases/{release_id}:request	non-media
 GET /api/v2/network-access/capabilities	non-media
 GET /api/v2/node-pairings/{id}/binary	non-media
 POST /api/v2/node-pairings/{id}/redeem	non-media
@@ -2364,6 +2471,12 @@ GET /api/v2/notifications/email-preferences/address/capabilities	non-media
 GET /api/v2/notifications/email/unsubscribe	non-media
 POST /api/v2/notifications/email/unsubscribe	non-media
 GET /api/v2/notifications/email/verify	non-media
+GET /api/v2/notifications/plugin-channels	non-media
+GET /api/v2/notifications/plugin-destinations	non-media
+POST /api/v2/notifications/plugin-destinations	non-media
+DELETE /api/v2/notifications/plugin-destinations/{id}	non-media
+PUT /api/v2/notifications/plugin-destinations/{id}	non-media
+POST /api/v2/notifications/plugin-destinations/{id}/test	non-media
 GET /api/v2/notifications/preferences	non-media
 PUT /api/v2/notifications/preferences	non-media
 GET /api/v2/notifications/push/apple/display/{delivery_id}	non-media
@@ -2375,6 +2488,8 @@ POST /api/v2/notifications/push/devices/{device_id}/retire	non-media
 POST /api/v2/notifications/read	non-media
 POST /api/v2/notifications/read-all	non-media
 GET /api/v2/notifications/series	non-media
+POST /api/v2/notifications/series/mute	non-media
+POST /api/v2/notifications/series/unmute	non-media
 DELETE /api/v2/notifications/series/{series_id}/mute	non-media
 PUT /api/v2/notifications/series/{series_id}/mute	non-media
 GET /api/v2/notifications/sync	non-media
@@ -2399,6 +2514,8 @@ GET /api/v2/openapi.json	non-media
 GET /api/v2/overlay-images/{ref}	non-media
 HEAD /api/v2/overlay-images/{ref}	non-media
 POST /api/v2/password-resets	non-media
+POST /api/v2/password-resets/complete	non-media
+POST /api/v2/password-resets/lookup	non-media
 GET /api/v2/password-resets/{token}	non-media
 POST /api/v2/password-resets/{token}/complete	non-media
 GET /api/v2/playback/bandwidth-probe	media	transfer	viewer_egress	false	true
@@ -2415,12 +2532,12 @@ GET /api/v2/playback/sessions/{session_id}/control/ws	non-media
 POST /api/v2/playback/sessions/{session_id}/control/ws-ticket	non-media
 POST /api/v2/playback/start	non-media
 GET /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
+HEAD /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/segment/{name}	non-media
 GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
 HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}	non-media
 DELETE /api/v2/playback/{session_id}	non-media
-GET /api/v2/playback/{session_id}/inventory	non-media
 POST /api/v2/playback/{session_id}/progress	non-media
 POST /api/v2/playback/{session_id}/replan	non-media
 GET /api/v2/plugin-content/capabilities	non-media
@@ -2466,6 +2583,9 @@ PATCH /api/v2/profiles/{id}	non-media
 GET /api/v2/profiles/{id}/allowed-collections	non-media
 DELETE /api/v2/profiles/{id}/allowed-collections/{collection_id}	non-media
 PUT /api/v2/profiles/{id}/allowed-collections/{collection_id}	non-media
+GET /api/v2/profiles/{id}/allowed-server-collections	non-media
+DELETE /api/v2/profiles/{id}/allowed-server-collections/{collection_id}	non-media
+PUT /api/v2/profiles/{id}/allowed-server-collections/{collection_id}	non-media
 GET /api/v2/profiles/{id}/allowed-titles	non-media
 PATCH /api/v2/profiles/{id}/allowed-titles	non-media
 POST /api/v2/profiles/{id}/allowed-titles/copy-collection	non-media

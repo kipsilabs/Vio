@@ -8,6 +8,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -44,7 +45,7 @@ func (f *fakePersonalAPIKeys) ListPersonalAPIKeysPage(_ context.Context, user in
 	row.UserID = user
 	return []handlers.APIKeyListItem{{APIKeyConfiguration: row}}, after == nil, nil
 }
-func (f *fakePersonalAPIKeys) RevokePersonalAPIKey(_ context.Context, user int, id int64) error {
+func (f *fakePersonalAPIKeys) RevokePersonalAPIKey(_ context.Context, user int, _ string, id int64) error {
 	f.account = user
 	f.deleted = id
 	f.writes++

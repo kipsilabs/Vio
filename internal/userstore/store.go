@@ -106,7 +106,6 @@ type ProfileAvatarHashRecorder interface { //nolint:iface // implemented by pgst
 // UserStore defines the interface for per-user data storage.
 // Both SQLite and Postgres backends implement this interface.
 type UserStore interface {
-	VerifyPIN(ctx context.Context, profileID, pin string) (bool, error)
 	// Profiles
 	CreateProfile(ctx context.Context, p Profile) error
 	GetProfile(ctx context.Context, id string) (*Profile, error)
@@ -286,7 +285,11 @@ type UserStore interface {
 
 	// Section Overrides
 	ListSectionOverrides(ctx context.Context, profileID, scope, libraryID string) ([]SectionOverride, error)
-	SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, overrides []SectionOverride) error
+	// SaveSectionOverrides stores the profile's overrides for one page. A nil
+	// listed replaces the whole page; otherwise it replaces only the entries
+	// listed or named by a write (see MergeSectionOverrides) and keeps the rest.
+	// A refused merge returns its sentinel and leaves the stored set unchanged.
+	SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, listed []string, overrides []SectionOverride) error
 	ResetSectionOverrides(ctx context.Context, profileID, scope, libraryID string) error
 	// RenameCollectionRows retitles the account's profile-built rows for one
 	// collection (kind is CollectionKindLibrary or CollectionKindUser) whose
@@ -394,21 +397,6 @@ type UserStore interface {
 	// DeleteExpiredSettingMutations removes receipts that expired before the
 	// given instant and reports how many. expires_at is not self-enforcing.
 	DeleteExpiredSettingMutations(ctx context.Context, before time.Time) (int64, error)
-}
-
-// DeviceProfileRegistry stores the normalized per-device capability profile
-// used to rank virtual playback candidates for direct-play. It is additive to
-// DeviceRegistry; a store may implement either or both.
-type DeviceProfileRegistry interface {
-	// GetDeviceProfile returns the stored capability profile for one
-	// (profile, device), or nil when none has been reported.
-	GetDeviceProfile(ctx context.Context, profileID, deviceID string) (*DeviceCapabilityProfile, error)
-	// PutDeviceProfile upserts the capability profile for one (profile, device),
-	// recording the reported source. A fingerprint equal to the stored one
-	// leaves updated_at untouched so redundant reports do not churn the row.
-	PutDeviceProfile(ctx context.Context, profile DeviceCapabilityProfile) error
-	// ForgetDeviceProfile removes one (profile, device) capability profile.
-	ForgetDeviceProfile(ctx context.Context, profileID, deviceID string) error
 }
 
 // DeviceRegistry is implemented by stores that track observed devices even

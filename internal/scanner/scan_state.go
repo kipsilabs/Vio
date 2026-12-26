@@ -53,7 +53,6 @@ type scanStateFile struct {
 	ProbeSource            string
 	ProbeUpdatedAt         *time.Time
 	ProbeFailedAt          *time.Time
-	ProbeVersion           int
 	MissingSince           *time.Time
 	HasVideoTracks         bool
 	HasNonImageVideoTracks bool
@@ -81,7 +80,7 @@ const scanStateColumns = `id, content_id, episode_id, extra_id,
 	edition_raw, edition_key, edition_confidence, edition_source,
 	presentation_kind, presentation_group_key, presentation_part_index,
 	multi_episode_start, multi_episode_end,
-	probe_source, probe_updated_at, probe_failed_at, probe_version, missing_since,
+	probe_source, probe_updated_at, probe_failed_at, missing_since,
 	COALESCE(jsonb_typeof(video_tracks) = 'array' AND jsonb_array_length(video_tracks) > 0, FALSE) AS has_video_tracks,
 	COALESCE(jsonb_typeof(audio_tracks) = 'array' AND jsonb_array_length(audio_tracks) > 0, FALSE) AS has_audio_tracks,
 	chapters IS NOT NULL AS has_chapters,
@@ -121,7 +120,6 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 	var presentationKind, presentationGroupKey *string
 	var presentationPartIndex, multiEpisodeStart, multiEpisodeEnd *int
 	var probeSource *string
-	var probeVersion int
 	var externalSubtitlePathsJSON []byte
 	var videoFlags [3]bool
 
@@ -160,7 +158,6 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 		&probeSource,
 		&state.ProbeUpdatedAt,
 		&state.ProbeFailedAt,
-		&probeVersion,
 		&state.MissingSince,
 		&state.HasVideoTracks,
 		&state.HasAudioTracks,
@@ -256,7 +253,6 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 	if probeSource != nil {
 		state.ProbeSource = *probeSource
 	}
-	state.ProbeVersion = probeVersion
 	if len(externalSubtitlePathsJSON) > 0 {
 		if err := json.Unmarshal(externalSubtitlePathsJSON, &state.ExternalSubtitlePaths); err != nil {
 			return nil, fmt.Errorf("unmarshaling external subtitle paths: %w", err)
@@ -374,7 +370,6 @@ func scanStateFromMediaFile(file *models.MediaFile) *scanStateFile {
 		ProbeSource:            file.ProbeSource,
 		ProbeUpdatedAt:         file.ProbeUpdatedAt,
 		ProbeFailedAt:          file.ProbeFailedAt,
-		ProbeVersion:           file.ProbeVersion,
 		MissingSince:           file.MissingSince,
 		HasVideoTracks:         len(file.VideoTracks) > 0,
 		HasNonImageVideoTracks: probeFacts.HasNonImageVideoTracks,

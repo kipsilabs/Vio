@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
+	"github.com/Silo-Server/silo-server/internal/demomode"
 )
 
 // The auth domain: opening and closing login sessions. The token pair a
@@ -33,11 +35,19 @@ type LoginOutput struct {
 }
 
 // NetworkSignInInput signs in the overlay peer of the request. The body is
-// an empty JSON object: requiring it makes a cross-site form post fail the
-// media-type check, so a page the person visits cannot sign their device in.
+// an empty JSON object, so a cross-site form post fails the media-type check;
+// with SameOrigin, no preflight lets a page on another origin send the JSON.
 type NetworkSignInInput struct {
 	SignInDeviceHeaders
 	ID      ID `path:"id" pattern:"^[1-9][0-9]*$" doc:"The network provider's plugin installation, as listAuthProviders shows it" example:"5"`
+	RawBody []byte
+	Body    struct{}
+}
+
+// DemoLoginInput opens a public demo session. The body is an empty JSON object
+// so cross-site form posts fail the media-type check.
+type DemoLoginInput struct {
+	SignInDeviceHeaders
 	RawBody []byte
 	Body    struct{}
 }
@@ -57,10 +67,6 @@ type CompleteOAuthLoginInput struct {
 		CodeVerifier string `json:"code_verifier,omitempty" maxLength:"128" doc:"PKCE code verifier of the challenge a native start sent (RFC 7636: 43 to 128 unreserved characters). Required for a code from startNativeOAuthLogin, refused for a web code; either mismatch is 400 invalid_grant and leaves the code redeemable" example:"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"`
 	}
 	Browser string `cookie:"silo_oauth_complete" doc:"Completion cookie the callback set in the browser it sent to the web completion page (HttpOnly, path-scoped to this operation, two minutes). The browser sends it by itself; a web code redeemed without it, or with another browser's, is 400 invalid_grant and stays redeemable. Native codes ignore it"`
-	// BrowserLegacy is the fork's earlier cookie name. It stays on the wire
-	// (additive-only contract) and is accepted while clients and servers roll
-	// forward together.
-	BrowserLegacy string `cookie:"vio_oauth_complete" doc:"Deprecated completion cookie name; accepted during the transition"`
 }
 
 // OAuthCompletion is the credential the code redeemed, plus where the
@@ -83,6 +89,28 @@ type CompleteOAuthLoginOutput struct {
 // loginDomain names the login-session service in problems and the v1 rate
 // limit bucket of the login operation.
 const loginDomain = "login"
+
+// demoLoginBucket is the per-address rate-limit bucket of demo sign-in, kept
+// apart from the login bucket so demo visitors do not spend password
+// sign-in attempts.
+const demoLoginBucket = "demo_login"
+
+// demoLoginDomain names demo sign-in in its capability problems.
+const demoLoginDomain = "demo sign-in"
+
+// DemoLoginCapability is the demo sign-in capability: available only on a
+// public demo, a server with demo mode on and a demo account named.
+type DemoLoginCapability struct {
+	Capability
+}
+
+// DemoLoginCapabilityOutput answers getDemoLoginCapability.
+type DemoLoginCapabilityOutput struct {
+	Status       int
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         DemoLoginCapability
+}
 
 func registerAuth(reg *Registry) {
 	end := humaOp(http.MethodPost, Prefix+"/auth/impersonation/end", "endImpersonation", "auth",
@@ -131,12 +159,13 @@ func registerAuth(reg *Registry) {
 	Register(reg, Operation{Operation: complete, RetrySafety: RetrySafetyNonRetryable, Class: ClassPublic, ServiceBacked: true}, reg.completeOAuthLogin)
 	network := humaOp(http.MethodPost, Prefix+"/auth/network/{id}/sign-in", "signInWithNetworkIdentity", "auth",
 		"Sign in the owner of this device through a network identity provider and open a login session.")
-	network.Description = "For a network provider (mode network in listAuthProviders), such as the Tailscale network access plugin: the provider's network already knows who owns the device a request came from, so there is no password and no browser. Only a request that arrived through that provider's own network address can sign in; listAuthProviders lists the provider, with the owner's name, only to such a request. The provider's plugin is asked who the device belongs to, and the answer goes through the same account resolution as other providers: a linked account signs in, an unknown person gets a new account while the binding's account creation is on, and the provider may set the account's role. The session is re-checked with the provider like other provider sessions. Send an empty JSON object as the body. Refusals, by problem type: 403 network_identity_required (the request did not come through that provider's network); 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out, or the account's OIDC or LDAP provider refuses the account); 403 account_required; 403 permission_denied (the account is disabled); 409 email_in_use or identity_linked_elsewhere; 404 not_found (not an enabled network provider); 429 rate_limited; 503 provider_unavailable. Spends the login rate-limit budget."
+	network.Description = "For a network provider (mode network in listAuthProviders), such as the Tailscale network access plugin: the provider's network already knows who owns the device a request came from, so there is no password and no browser. Only a request that arrived through that provider's own network address can sign in; listAuthProviders lists the provider, with the owner's name, only to such a request. The provider's plugin is asked who the device belongs to, and the answer goes through the same account resolution as other providers: a linked account signs in, an unknown person gets a new account while the binding's account creation is on, and the provider may set the account's role. The session is re-checked with the provider like other provider sessions. Send an empty JSON object as the body. Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer: a page the person visits cannot sign their device in. Refusals, by problem type: 403 permission_denied (the request's Sec-Fetch-Site names another site); 403 network_identity_required (the request did not come through that provider's network); 403 not_permitted (the provider refuses this device, for example a tagged device or one its policy leaves out, or the account's OIDC or LDAP provider refuses the account); 403 account_required; 403 permission_denied (the account is disabled); 409 email_in_use or identity_linked_elsewhere; 404 not_found (not an enabled network provider); 429 rate_limited; 503 provider_unavailable. Spends the login rate-limit budget."
 	network.Errors = []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable}
 	Register(reg, Operation{
 		Operation:   network,
 		RetrySafety: RetrySafetyNonRetryable,
 		Class:       ClassPublic, ServiceBacked: true, RateLimitBucket: loginDomain,
+		SameOrigin: true,
 	}, reg.signInWithNetworkIdentity)
 	logout := humaOp(http.MethodPost, Prefix+"/auth/logout", "logout", "auth",
 		"Revoke the caller's login session.")
@@ -168,6 +197,50 @@ func (reg *Registry) login(ctx context.Context, in *LoginInput) (*LoginOutput, e
 		return nil, loginProblem(err)
 	}
 	return &LoginOutput{Body: tokenPairFromView(view)}, nil
+}
+
+func (reg *Registry) demoLogin(ctx context.Context, in *DemoLoginInput) (*LoginOutput, error) {
+	if p := rejectNonNullableNulls(in.RawBody, nil); p != nil {
+		return nil, p
+	}
+	if reg.deps.Sessions == nil {
+		return nil, unavailable(loginDomain)
+	}
+	input := handlers.DemoLoginInput{IP: clientip.FromContext(ctx)}
+	if r := requestFrom(ctx); r != nil {
+		input.DeviceName = r.UserAgent()
+	}
+	view, err := reg.deps.Sessions.DemoLogin(withClientDevice(ctx), input)
+	switch {
+	case errors.Is(err, auth.ErrDemoLoginDisabled):
+		return nil, CapabilityProblem(StateDisabled, demoLoginDomain)
+	case errors.Is(err, auth.ErrDemoLoginNotConfigured):
+		return nil, CapabilityProblem(StateNotConfigured, demoLoginDomain)
+	case err != nil:
+		return nil, serviceProblem(err)
+	}
+	return &LoginOutput{Body: tokenPairFromView(view)}, nil
+}
+
+func (reg *Registry) getDemoLoginCapability(ctx context.Context, _ *CapabilityInput) (*DemoLoginCapabilityOutput, error) {
+	return &DemoLoginCapabilityOutput{
+		CacheControl: cachePrivateNoCache,
+		Body:         DemoLoginCapability{Capability: Capability{State: demoLoginState(ctx, reg.deps.DemoSettings)}},
+	}, nil
+}
+
+// demoLoginState reads the demo settings through the shared demo mode reader.
+// A setting it can't read answers disabled, so a client does not offer a
+// sign-in the server may refuse.
+func demoLoginState(ctx context.Context, settings apimw.DemoSettingsReader) string {
+	username, on, err := demomode.DemoAccount(ctx, settings)
+	if err != nil || !on {
+		return StateDisabled
+	}
+	if username == "" {
+		return StateNotConfigured
+	}
+	return StateAvailable
 }
 
 func (reg *Registry) signInWithNetworkIdentity(ctx context.Context, in *NetworkSignInInput) (*LoginOutput, error) {
@@ -234,11 +307,7 @@ func (reg *Registry) completeOAuthLogin(ctx context.Context, in *CompleteOAuthLo
 	if reg.deps.OAuth == nil || reg.deps.Accounts == nil {
 		return nil, unavailable("oauth login")
 	}
-	browser := in.Browser
-	if browser == "" {
-		browser = in.BrowserLegacy
-	}
-	c, err := reg.deps.OAuth.Complete(withClientDevice(ctx), in.Body.Code, in.Body.CodeVerifier, browser)
+	c, err := reg.deps.OAuth.Complete(withClientDevice(ctx), in.Body.Code, in.Body.CodeVerifier, in.Browser)
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrOAuthCompletionUnavailable):

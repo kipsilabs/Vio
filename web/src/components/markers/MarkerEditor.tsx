@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import {
   Dialog,
@@ -10,11 +10,20 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type {
   FileMarkersResponse,
+  FileVersion,
   MarkerEditAuditEntry,
   MarkerKind,
   MarkerSegment,
+  PlaybackVariant,
   SetMarkersRequest,
 } from "@/api/types";
 import { MARKER_KINDS, MARKER_LABEL_KEYS, formatClock, parseClock } from "@/lib/markers";
@@ -28,14 +37,103 @@ import {
 } from "@/hooks/queries/markers";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { formatTime, preferredDateLocale } from "@/lib/datetime";
+import { buildDetailLine, buildQualitySummary } from "@/pages/ItemDetail/components/VersionFlyout";
+import { buildEditionOptions } from "@/pages/ItemDetail/components/versionOptions";
 
 interface MarkerEditorProps {
   itemId: string;
-  /** The version file the item page is showing; when set, markers load and
-   * save on that file instead of the item's default. */
-  fileId?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * The item's versions. Markers are stored per file, so with versions the
+   * editor edits one version's file, and offers a picker when there are
+   * several. Without them it edits the item's primary file.
+   */
+  versions?: FileVersion[];
+  playbackVariants?: PlaybackVariant[];
+  /** The version the editor starts on: the one the title page plays. */
+  defaultFileId?: number;
+}
+
+interface VersionOption {
+  fileId: number;
+  label: string;
+  fileName?: string;
+  /** Size and source, shown when another version has the same label. */
+  detail?: string;
+  /** The file name is shown too when label and detail still match another's. */
+  showFileName?: boolean;
+}
+
+/**
+ * The versions the editor offers, in the version picker's order and wording.
+ * Versions that would read the same add the picker's size and source line,
+ * and then their file name.
+ */
+function markerVersionOptions(
+  t: Translate,
+  versions: FileVersion[] | undefined,
+  playbackVariants: PlaybackVariant[] | undefined,
+): VersionOption[] {
+  if (!versions?.length) return [];
+  const editions = buildEditionOptions(t, playbackVariants, versions);
+  // Each version, then the later parts of split presentations: markers
+  // belong to each part's own file.
+  const options = editions.flatMap((edition) =>
+    [...edition.versions, ...edition.allVersions.filter((v) => !edition.versions.includes(v))].map(
+      (version) => {
+        const quality = buildQualitySummary(version);
+        const detail = buildDetailLine(version);
+        const summary =
+          quality || detail || t("web.detail.versions.fileIdFallback", { id: version.file_id });
+        let label = editions.length > 1 ? `${edition.label} · ${summary}` : summary;
+        // Parts of a split title share a quality; name the part.
+        const part = version.presentation_part_index;
+        if ((version.presentation_part_total ?? 0) > 1 && part != null) {
+          label = t("web.issues.version.part", { label, part });
+        }
+        return {
+          fileId: version.file_id,
+          label,
+          fileName: version.file_name,
+          detail: quality ? detail : "",
+        };
+      },
+    ),
+  );
+  const sameLabel = (a: VersionOption, b: VersionOption) => a !== b && a.label === b.label;
+  const withDetail = options.map((option) => ({
+    ...option,
+    detail: options.some((o) => sameLabel(o, option)) ? option.detail : undefined,
+  }));
+  return withDetail.map((option) => ({
+    ...option,
+    showFileName:
+      !!option.fileName &&
+      withDetail.some((o) => sameLabel(o, option) && o.detail === option.detail),
+  }));
+}
+
+/** Joins an option's parts, as the version picker does. */
+const SEPARATOR = " · ";
+
+/**
+ * An option's text, as one span so the select's flex row doesn't gap it; a
+ * file name reads in its own direction.
+ */
+function VersionOptionText({ option }: { option: VersionOption }) {
+  const text = [option.label, option.detail].filter(Boolean).join(SEPARATOR);
+  return (
+    <span>
+      {text}
+      {option.showFileName && (
+        <>
+          {SEPARATOR}
+          <span dir="auto">{option.fileName}</span>
+        </>
+      )}
+    </span>
+  );
 }
 
 type FieldState = Record<MarkerKind, { start: string; end: string }>;
@@ -50,28 +148,13 @@ function fieldsFromResponse(data: FileMarkersResponse): FieldState {
 }
 
 /**
- * Curator dialog for editing the markers of the item page's displayed file by
- * typing timecodes. Edits save as source="manual" via the authenticated
- * markers API; a file chosen in the version picker keeps its own markers.
+ * Curator dialog for editing a catalog item's intro/recap/credits/preview
+ * markers by typing timecodes. Markers belong to one file, so an item with
+ * several versions gets a version picker. Edits save as source="manual" via
+ * the authenticated markers API.
  */
-export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEditorProps) {
+export function MarkerEditor({ open, onOpenChange, ...body }: MarkerEditorProps) {
   const t = useT();
-  const isAdmin = useIsActingAdmin();
-  const itemMarkers = useItemMarkers(itemId, { enabled: open && fileId == null });
-  const fileMarkers = useFileMarkers(itemId, fileId, { enabled: open && fileId != null });
-  const { data, isLoading, isError } = fileId != null ? fileMarkers : itemMarkers;
-  const itemHistory = useItemMarkerHistory(itemId, {
-    enabled: open && isAdmin && fileId == null,
-    limit: 25,
-  });
-  const fileHistory = useFileMarkerHistory(itemId, fileId, {
-    enabled: open && isAdmin && fileId != null,
-    limit: 25,
-  });
-  const history = fileId != null ? fileHistory : itemHistory;
-  const setFileMarkers = useSetFileMarkers(itemId);
-  const saving = setFileMarkers.isPending;
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
@@ -79,31 +162,7 @@ export function MarkerEditor({ itemId, fileId, open, onOpenChange }: MarkerEdito
           <DialogTitle>{t("web.markers.editTitle")}</DialogTitle>
           <DialogDescription>{t("web.markers.dialog.description")}</DialogDescription>
         </DialogHeader>
-
-        {isLoading ? (
-          <div className="text-muted-foreground flex items-center justify-center py-8">
-            <Loader2 className="size-5 animate-spin" />
-          </div>
-        ) : isError || !data ? (
-          <p className="text-destructive py-6 text-center text-sm">
-            {t("web.markers.dialog.loadFailed")}
-          </p>
-        ) : (
-          // Keyed by file id so the form re-initializes from fresh data without
-          // a state-syncing effect.
-          <MarkerEditorForm
-            key={data.file_id}
-            data={data}
-            save={(body, onSaved) =>
-              setFileMarkers.mutate({ fileId: data.file_id, body }, { onSuccess: onSaved })
-            }
-            saving={saving}
-            history={isAdmin ? (history.data ?? []) : []}
-            historyLoading={isAdmin && history.isLoading}
-            showHistory={isAdmin}
-            onClose={() => onOpenChange(false)}
-          />
-        )}
+        <MarkerEditorBody {...body} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   );
@@ -226,7 +285,11 @@ function MarkerEditorForm({
   onClose: () => void;
 }) {
   const t = useT();
-  const [fields, setFields] = useState<FieldState>(() => fieldsFromResponse(data));
+  // The markers the fields started from. Save compares against these, not the
+  // latest query data, so a marker that changed elsewhere after the dialog
+  // opened isn't sent back as an edit.
+  const [initialMarkers] = useState(data);
+  const [fields, setFields] = useState<FieldState>(() => fieldsFromResponse(initialMarkers));
   const [error, setError] = useState<string | null>(null);
 
   const setField = (kind: MarkerKind, edge: "start" | "end", value: string) => {
@@ -243,7 +306,7 @@ function MarkerEditorForm({
     const body: SetMarkersRequest = {};
     for (const kind of MARKER_KINDS) {
       const { start: startStr, end: endStr } = fields[kind];
-      const original = data[kind];
+      const original = initialMarkers[kind];
       const hadValue = original.start != null || original.end != null;
 
       if (startStr.trim() === "" && endStr.trim() === "") {
@@ -274,7 +337,7 @@ function MarkerEditorForm({
       onClose();
       return;
     }
-    save(body, () => onClose());
+    save(body, onClose);
   };
 
   return (

@@ -40,6 +40,7 @@ type InvitationCapabilities struct {
 	Capability
 	DefaultProfile bool `json:"default_profile" doc:"Whether the selected profile store can atomically provision a requested default profile."`
 	Profileless    bool `json:"profileless"`
+	TokenInBody    bool `json:"token_in_body" required:"false" doc:"Whether lookupInvitationLink and acceptInvitationLink, which take the token in the request body, are available. Servers that predate them omit this; read an absent value as false and use the deprecated path operations there."`
 }
 type InvitationCapabilitiesOutput struct {
 	Status       int
@@ -65,6 +66,24 @@ type InvitationAcceptInput struct {
 	Token     string `path:"token" minLength:"1" maxLength:"128"`
 	UserAgent string `header:"User-Agent"`
 	Body      struct {
+		Email    string `json:"email,omitempty" maxLength:"254" doc:"The invitee's address. Required when the lookup reports email_required; ignored otherwise."`
+		Password string `json:"password" minLength:"8" maxLength:"72"`
+	}
+}
+
+// InvitationLinkInput names an invitation by its claim token in the body. A
+// URL would leave the token in the access logs of anything in front of the
+// server.
+type InvitationLinkInput struct {
+	Body struct {
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"The token from the invitation link's fragment"`
+	}
+}
+type InvitationLinkAcceptInput struct {
+	SignInDeviceHeaders
+	UserAgent string `header:"User-Agent"`
+	Body      struct {
+		Token    string `json:"token" minLength:"1" maxLength:"128" doc:"The token from the invitation link's fragment"`
 		Email    string `json:"email,omitempty" maxLength:"254" doc:"The invitee's address. Required when the lookup reports email_required; ignored otherwise."`
 		Password string `json:"password" minLength:"8" maxLength:"72"`
 	}
@@ -137,7 +156,7 @@ type AdminInvitationCreateInput struct {
 }
 type InvitationDelivery struct {
 	Invitation     AdminInvitation `json:"invitation"`
-	ClaimURL       string          `json:"claim_url" format:"uri" doc:"One-time disclosure; never retained for replay. Contains the bearer claim token."`
+	ClaimURL       string          `json:"claim_url" format:"uri" doc:"One-time disclosure; never retained for replay. Contains the bearer claim token as the URL's fragment, which browsers never send to the server."`
 	DeliveryStatus string          `json:"delivery_status" enum:"sent,not_configured,failed_or_unknown,not_requested" doc:"not_requested: a link invitation; nothing was emailed."`
 }
 type InvitationDeliveryOutput struct {
@@ -169,6 +188,9 @@ func invitationOf(inv *models.Invitation) AdminInvitation {
 	return out
 }
 func invitationProblem(err error, public bool) *Problem {
+	if p, ok := passwordRuleProblem(err, "password"); ok && public {
+		return p
+	}
 	switch {
 	case errors.Is(err, invitations.ErrNotFound):
 		return NewProblem(TypeNotFound, "Invitation not found or no longer available.")
@@ -257,7 +279,7 @@ func registerInvitations(reg *Registry) {
 			profile = reg.deps.Invitations.SupportsDefaultProfile()
 			profileless = true
 		}
-		return &InvitationCapabilitiesOutput{Body: InvitationCapabilities{Capability: Capability{State: state}, DefaultProfile: profile, Profileless: profileless}}, nil
+		return &InvitationCapabilitiesOutput{Body: InvitationCapabilities{Capability: Capability{State: state}, DefaultProfile: profile, Profileless: profileless, TokenInBody: true}}, nil
 	}
 	Register(reg, op(http.MethodGet, "/invitations/capabilities", "getInvitationCapabilities", true), capabilities)
 	Register(reg, op(http.MethodGet, "/admin/invitations/capabilities", "getAdminInvitationCapabilities", false), func(ctx context.Context, in *CapabilityInput) (*AdminInvitationCapabilitiesOutput, error) {
@@ -271,12 +293,12 @@ func registerInvitations(reg *Registry) {
 		}
 		return out, nil
 	})
-	Register(reg, op(http.MethodGet, "/invitations/{token}", "lookupInvitation", true), func(ctx context.Context, in *InvitationTokenInput) (*InvitationLookupOutput, error) {
+	lookup := func(ctx context.Context, token string) (*InvitationLookupOutput, error) {
 		svc, p := reg.invitationService()
 		if p != nil {
 			return nil, p
 		}
-		view, err := svc.Lookup(ctx, in.Token)
+		view, err := svc.Lookup(ctx, token)
 		if err != nil {
 			return nil, invitationProblem(err, true)
 		}
@@ -301,7 +323,7 @@ func registerInvitations(reg *Registry) {
 		if p != nil {
 			return nil, p
 		}
-		view, err := svc.AcceptInvitation(withClientDevice(ctx), in.Token, in.Body.Email, in.Body.Password, in.UserAgent, clientip.FromContext(ctx))
+		view, err := svc.AcceptInvitation(withClientDevice(ctx), token, email, password, userAgent, clientip.FromContext(ctx))
 		if err != nil && !errors.Is(err, invitations.ErrSessionStart) {
 			return nil, invitationProblem(err, true)
 		}
@@ -311,6 +333,48 @@ func registerInvitations(reg *Registry) {
 			out.Tokens = new(tokenPairFromView(*view.Tokens))
 		}
 		return &InvitationAcceptOutput{Body: out}, nil
+	}
+	acceptOp := func(path, id string) Operation {
+		o := op(http.MethodPost, path, id, true)
+		o.DefaultStatus = http.StatusCreated
+		// An invitation creates a local-password account: while the server
+		// turns local password sign-in off it is refused, unspent, with 403
+		// local_login_disabled.
+		o.Errors = append(o.Errors, http.StatusForbidden)
+		return o
+	}
+
+	// The claim screen sends the invitation's token in the body. An unknown,
+	// used, revoked, or expired invitation is 404; the path forms get that
+	// from the path parameter, so the body forms declare it.
+	lookupLink := op(http.MethodPost, "/invitations/lookup", "lookupInvitationLink", true)
+	lookupLink.Summary = "Describe an invitation link for the claim screen."
+	// A read sent as POST to keep the token out of the URL.
+	lookupLink.RetrySafety = RetrySafetyNaturalIdempotent
+	lookupLink.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests}
+	Register(reg, lookupLink, func(ctx context.Context, in *InvitationLinkInput) (*InvitationLookupOutput, error) {
+		return lookup(ctx, in.Body.Token)
+	})
+	acceptLink := acceptOp("/invitations/accept", "acceptInvitationLink")
+	acceptLink.Summary = "Create the invited account through an invitation link."
+	acceptLink.Errors = append(acceptLink.Errors, http.StatusNotFound)
+	Register(reg, acceptLink, func(ctx context.Context, in *InvitationLinkAcceptInput) (*InvitationAcceptOutput, error) {
+		return accept(ctx, in.Body.Token, in.Body.Email, in.Body.Password, in.UserAgent)
+	})
+
+	// The path forms stay for callers that predate the body forms; released
+	// Android builds claim invitations through them.
+	lookupPath := op(http.MethodGet, "/invitations/{token}", "lookupInvitation", true)
+	lookupPath.Description = "Deprecated: a token in the path reaches the access logs of anything in front of the server. Use lookupInvitationLink."
+	lookupPath.Deprecation = linkTokenPathDeprecation
+	Register(reg, lookupPath, func(ctx context.Context, in *InvitationTokenInput) (*InvitationLookupOutput, error) {
+		return lookup(ctx, in.Token)
+	})
+	acceptPath := acceptOp("/invitations/{token}/accept", "acceptInvitation")
+	acceptPath.Description = "Deprecated: a token in the path reaches the access logs of anything in front of the server. Use acceptInvitationLink."
+	acceptPath.Deprecation = linkTokenPathDeprecation
+	Register(reg, acceptPath, func(ctx context.Context, in *InvitationAcceptInput) (*InvitationAcceptOutput, error) {
+		return accept(ctx, in.Token, in.Body.Email, in.Body.Password, in.UserAgent)
 	})
 	cursors := NewCursors(reg.deps.CursorSecret)
 	Register(reg, op(http.MethodGet, "/admin/invitations", listAdminInvitationsOperation, false), func(ctx context.Context, in *CursorListInput) (*AdminInvitationListOutput, error) {

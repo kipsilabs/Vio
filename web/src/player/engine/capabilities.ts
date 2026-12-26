@@ -292,6 +292,8 @@ export function probeEngineCapabilities(): Promise<EngineCapabilities | null> {
 
 export function resetEngineCapabilitiesForTests(): void {
   probePromise = null;
+  cachedCapabilities = null;
+  capabilitiesResolved = false;
   presenterVerdict = undefined;
   hardwareAdapter = false;
   extendedOutput = false;

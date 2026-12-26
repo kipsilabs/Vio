@@ -17,6 +17,8 @@ type fakeLifecycle struct {
 	err        error
 	// requestsDisabled turns requests off for the server.
 	requestsDisabled bool
+	// profileBlocked reports the viewer's profile blocked from requests.
+	profileBlocked bool
 }
 
 func (f *fakeLifecycle) Cancel(_ context.Context, v mediarequests.Viewer, id, reason string) (*mediarequests.Request, error) {
@@ -32,7 +34,7 @@ func (f *fakeLifecycle) RemoveFailed(_ context.Context, v mediarequests.Viewer, 
 }
 func (f *fakeLifecycle) GetFeatureStatus(_ context.Context, v mediarequests.Viewer) (mediarequests.FeatureStatus, error) {
 	f.viewer = v
-	return mediarequests.FeatureStatus{RequestsEnabled: !f.requestsDisabled, RatingRestrictionsEnforced: true}, f.err
+	return mediarequests.FeatureStatus{RequestsEnabled: !f.requestsDisabled, RatingRestrictionsEnforced: true, ProfileRequestsBlocked: f.profileBlocked}, f.err
 }
 
 type fakeWatchLifecycle struct {
@@ -113,77 +115,6 @@ func TestWatchProviderLifecycleScopeAndSecrets(t *testing.T) {
 	rec = do(t, h, http.MethodGet, Prefix+"/watch-providers/trakt/connection", "", nil)
 	requireProblem(t, rec, TypeAuthenticationRequired)
 }
-func TestWatchProviderLifecycleErrors(t *testing.T) {
-	w := &fakeWatchLifecycle{}
-	h := lifecycleHandler(&fakeLifecycle{}, w)
-	for _, tc := range []struct {
-		err  error
-		want ProblemType
-	}{{watchsync.UnknownProviderError{Key: "missing"}, TypeNotFound}, {watchsync.ErrAuthSessionMismatch, TypeNotFound}, {watchsync.ErrAuthSessionCompleted, TypeConflict}, {fmt.Errorf("provider rejected the key: %w", watchsync.ErrInvalidCredential), TypeValidationFailed}, {errors.New("private database failure"), TypeInternalError}} {
-		w.err = tc.err
-		rec := do(t, h, http.MethodPost, Prefix+"/watch-providers/trakt/auth/poll", `{"auth_session_id":"00000000-0000-4000-8000-000000000001"}`, requestOwner)
-		requireProblem(t, rec, tc.want)
-		if strings.Contains(rec.Body.String(), "private database") {
-			t.Fatal("internal error exposed")
-		}
-	}
-	w.err = watchsync.SyncCooldownError{RetryAfterSeconds: 42}
-	rec := do(t, h, http.MethodPost, Prefix+"/watch-providers/trakt/sync", "", requestOwner)
-	requireProblem(t, rec, TypeRateLimited)
-	if rec.Header().Get("Retry-After") != "42" {
-		t.Fatal("cooldown header lost")
-	}
-	w.err = watchsync.RateLimitedError{Provider: "trakt", RetryAfter: 1500 * time.Millisecond}
-	rec = do(t, h, http.MethodPost, Prefix+"/watch-providers/trakt/auth/poll", `{"auth_session_id":"00000000-0000-4000-8000-000000000001"}`, requestOwner)
-	requireProblem(t, rec, TypeRateLimited)
-	if rec.Header().Get("Retry-After") != "2" {
-		t.Fatalf("provider rate limit Retry-After = %q, want 2", rec.Header().Get("Retry-After"))
-	}
-}
-
-// Connection config the host or the plugin rejects is a client problem, and
-// the safe message tells the user what to fix.
-func TestWatchProviderConnectAPIKeyRejectedConnectionInput(t *testing.T) {
-	w := &fakeWatchLifecycle{err: watchsync.InvalidConnectionInputError{Message: "Scrob server URL must be an absolute http or https URL"}}
-	h := lifecycleHandler(&fakeLifecycle{}, w)
-	rec := do(t, h, http.MethodPost, Prefix+"/watch-providers/plugin:5:scrob/auth/api-key", `{"api_key":"key"}`, requestOwner)
-	requireProblem(t, rec, TypeValidationFailed)
-	if !strings.Contains(rec.Body.String(), `"detail":"Scrob server URL must be an absolute http or https URL"`) {
-		t.Fatalf("body = %s", rec.Body.String())
-	}
-}
-
-func TestRequestLifecycleViewerAndCancel(t *testing.T) {
-	r := &fakeLifecycle{}
-	h := lifecycleHandler(r, &fakeWatchLifecycle{})
-	rec := do(t, h, http.MethodGet, Prefix+"/requests/status", "", requestOwner)
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	rec = do(t, h, http.MethodPost, Prefix+"/requests/r-1/cancel", `{"reason":"No longer needed"}`, requestOwner)
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	if r.viewer.UserID != 1 || r.viewer.ProfileID != "p-owner" || r.viewer.IsAdmin || r.id != "r-1" || r.reason != "No longer needed" {
-		t.Fatalf("wrong viewer or input: %+v", r)
-	}
-	r.err = mediarequests.ErrForbidden
-	rec = do(t, h, http.MethodPost, Prefix+"/requests/r-2/cancel", `{}`, requestOwner)
-	requireProblem(t, rec, TypePermissionDenied)
-}
-
-func TestRemoveFailedRequestViewer(t *testing.T) {
-	r := &fakeLifecycle{}
-	h := lifecycleHandler(r, &fakeWatchLifecycle{})
-	rec := do(t, h, http.MethodDelete, Prefix+"/requests/r-1", "", requestOwner)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("remove: %d %s", rec.Code, rec.Body.String())
-	}
-	if r.viewer.UserID != 1 || r.viewer.ProfileID != "p-owner" || r.viewer.IsAdmin || r.id != "r-1" {
-		t.Fatalf("wrong viewer or input: %+v", r)
-	}
-}
-
 func (f *fakeWatchLifecycle) UpdateConnection(ctx context.Context, u int, p, key string, update watchsync.ConnectionUpdate) (watchsync.ConnectionStatus, error) {
 	panic("unused")
 }

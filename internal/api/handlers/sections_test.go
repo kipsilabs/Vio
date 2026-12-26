@@ -1,16 +1,12 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
-	"database/sql"
-	"fmt"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
-	"github.com/Silo-Server/silo-server/internal/access"
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/sections"
@@ -39,33 +35,31 @@ func TestBulkCreateAdminSectionsValidatesLikeSingleCreate(t *testing.T) {
 	tests := []struct {
 		name        string
 		sectionType sections.SectionType
-		path        string
-		want        string
+		config      string
+		wantRows    int
 	}{
-		{
-			name:        "continue watching uses w1280",
-			sectionType: sections.SectionContinueWatching,
-			path:        "tmdb/movies/550/backdrop/original.webp",
-			want:        "tmdb/movies/550/backdrop/w1280.webp",
-		},
-		{
-			name:        "next up uses w1280",
-			sectionType: sections.SectionNextUp,
-			path:        "/tmdb/movies/550/backdrop/original.webp",
-			want:        "/tmdb/movies/550/backdrop/w1280.webp",
-		},
-		{
-			name:        "other sections use w1920",
-			sectionType: sections.SectionRecentlyAdded,
-			path:        "/tmdb/shows/1399/backdrop/original.jpg",
-			want:        "/tmdb/shows/1399/backdrop/w1920.jpg",
-		},
+		{"random sort", sections.SectionCustomFilter, `{"media_scope":"series","match":"all","groups":[],"sort":{"field":"random","order":"desc"}}`, 0},
+		{"valid custom filter", sections.SectionCustomFilter, `{"media_scope":"series","match":"all","groups":[],"sort":{"field":"added_at","order":"desc"}}`, 2},
+		{"New in 4K preset", sections.SectionFormatShowcase, `{"format":"4k","sort":"recent"}`, 2},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sectionBackdropPath(tt.sectionType, tt.path); got != tt.want {
-				t.Fatalf("sectionBackdropPath(%q) = %q, want %q", tt.path, got, tt.want)
+			repo := &recordingBulkSectionRepo{}
+			h := &SectionBulkHandler{Repo: repo}
+			_, err := h.BulkCreateAdminSections(context.Background(), AdminSectionBulkCreate{
+				Scope: adminSectionScopeLibrary, LibraryIDs: []int{1, 2}, SectionType: string(tt.sectionType),
+				Title: "Row", Config: json.RawMessage(tt.config), Enabled: true,
+			})
+			if tt.wantRows == 0 {
+				apiErr, ok := errors.AsType[*APIError](err)
+				if !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
+					t.Fatalf("err = %v, want 400 bad_request", err)
+				}
+			} else if err != nil {
+				t.Fatalf("bulk create failed: %v", err)
+			}
+			if len(repo.created) != tt.wantRows {
+				t.Errorf("rows stored = %d, want %d", len(repo.created), tt.wantRows)
 			}
 		})
 	}

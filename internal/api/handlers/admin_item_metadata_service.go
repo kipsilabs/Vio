@@ -63,6 +63,7 @@ func (h *AdminHandler) QueueItemMetadataRefresh(ctx context.Context, payload *ad
 		return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Item refresh jobs are not configured")
 	}
 	contentID := payload.RequestedContentID
+
 	// The job runs later, possibly on another node, so the curator's scope
 	// travels in its payload rather than on this request's context.
 	if scope, ok := access.MetadataCurationScopeFrom(ctx); ok {
@@ -88,16 +89,6 @@ func (h *AdminHandler) QueueItemMetadataRefresh(ctx context.Context, payload *ad
 
 // UpdateCatalogItemMetadata applies req's set fields and NULLs the fields
 // named in cleared (see catalog.ClearableMetadataFields).
-// CreateItemMetadataRefresh resolves and queues an item metadata refresh in
-// one call, for the routes that do not store anything first.
-func (h *AdminHandler) CreateItemMetadataRefresh(ctx context.Context, contentID string, mode adminjob.ItemRefreshMode, userID int) (*models.AdminJob, error) {
-	payload, err := h.ResolveItemMetadataRefresh(ctx, contentID, mode)
-	if err != nil {
-		return nil, err
-	}
-	return h.QueueItemMetadataRefresh(ctx, payload, userID)
-}
-
 func (h *AdminHandler) UpdateCatalogItemMetadata(ctx context.Context, contentID string, req UpdateItemMetadataRequest, cleared []string) (*catalog.ItemDetail, error) {
 	if h == nil || h.DetailSvc == nil {
 		return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Catalog metadata is not configured")
@@ -167,7 +158,7 @@ func (h *AdminHandler) UpdateCatalogItemMetadata(ctx context.Context, contentID 
 
 	if h.EventBus != nil {
 		_ = h.EventBus.Publish(ctx, cache.ChannelAdmin,
-			cache.Event{Type: "item:updated", Payload: contentID})
+			cache.Event{Type: cache.EventItemUpdated, Payload: contentID})
 	}
 	publishCatalogItemChanged(ctx, h.EventBus, contentID)
 	if h.RealtimeHub != nil {

@@ -97,45 +97,4 @@ describe("AdminPluginDetail", () => {
     expect(container.querySelector("script")).toBeNull();
     expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
   });
-
-  it("previews a catalog plugin that isn't installed and installs it", () => {
-    installationsQuery = query<PluginInstallation[]>([]);
-    catalogQuery = query([makeCatalogEntry()]);
-    renderPage("silo.manga-metadata");
-
-    expect(screen.getByRole("heading", { level: 1, name: "Manga Metadata" })).toBeInTheDocument();
-    expect(screen.getByText("Not installed")).toBeInTheDocument();
-    expect(screen.getByText("Dump storage path")).toBeInTheDocument();
-    expect(capturedSwitches).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
-    expect(installMock).toHaveBeenCalledWith({
-      repository_id: 1,
-      plugin_id: "silo.manga-metadata",
-      version: "0.1.1",
-    });
-  });
-
-  it("installs the catalog version selected from its tile", () => {
-    installationsQuery = query<PluginInstallation[]>([]);
-    catalogQuery = query([
-      makeCatalogEntry({ version: "0.1.0" }),
-      makeCatalogEntry({ version: "0.2.0" }),
-    ]);
-    renderPage("silo.manga-metadata", "?repository=1&version=0.2.0");
-    expect(screen.getByText("Version 0.2.0")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
-    expect(installMock).toHaveBeenCalledWith({
-      repository_id: 1,
-      plugin_id: "silo.manga-metadata",
-      version: "0.2.0",
-    });
-  });
-
-  it("offers a retry when the installations can't be read", () => {
-    const refetch = vi.fn();
-    installationsQuery = query<PluginInstallation[]>(undefined, { isError: true, refetch });
-    renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(refetch).toHaveBeenCalled();
-  });
 });

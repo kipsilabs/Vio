@@ -16,6 +16,7 @@
   "max_items_per_patch": 0,
   "template_summaries": true,
   "mdblist_search": true,
+  "mdblist_account_lists": false,
   "schedule_time_zone": {
     "utc_offset": "-05:00",
     "abbreviation": "CDT",

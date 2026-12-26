@@ -3,19 +3,41 @@ package transcodenode
 import (
 	"maps"
 	"math"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/Silo-Server/silo-server/internal/downloadprepare"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
+	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/workerprotocol"
 )
 
-// Vio keeps the node's job cap and the refusals it publishes, but not
-// upstream's admission lifecycle (preparations, starts, remux notes), which
-// the fork's DB-backed node does not use.
+// The node's own limits: what its operator set in its environment
+// (SILO_NODE_MAX_TRANSCODES, SILO_NODE_HW_ACCEL,
+// SILO_NODE_DOWNLOAD_ARTIFACT_MAX_BYTES). The core's planner reads the same
+// values from the node's row, which the node declares, but whoever runs the
+// core can change that row; these hold whatever it says. Without them the
+// node runs with what the core sends, as before. The refusal header and its
+// values live in nodepool (NodeRefusalHeader), which every caller of the
+// node's job routes already imports.
 
-// SetJobCap sets the node's own job cap, 0 for none. A cap above the int32
-// range is clamped: the value only ever guards an admission counter.
+// refusalRetryAfter is the Retry-After of a capacity or storage refusal, in
+// seconds. The core places the work elsewhere at once; the header is for a
+// player that reached the node through a relay.
+const refusalRetryAfter = "5"
+
+const (
+	errNodeAtCapacity  = "node is at its job limit"
+	errNodeStorageFull = "node's prepared-download directory is at its budget"
+)
+
+// SetJobCap sets the most jobs the node runs at once, counted as health
+// reports active_jobs; 0 is no cap. Set it before serving.
 func (s *Server) SetJobCap(limit int) {
 	s.jobCap.Store(int32(min(max(limit, 0), math.MaxInt32)))
 }

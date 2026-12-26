@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 // PlaybackEndReason is why a playback attempt ended. The empty reason marks a
@@ -29,9 +31,9 @@ const (
 	// PlaybackEndAborted: the server abandoned the play, because its media
 	// went missing or a replacement transport failed to commit.
 	PlaybackEndAborted PlaybackEndReason = "aborted"
-	// PlaybackEndReplaced: a Jellyfin client switched play method, and the
-	// play continues under a new session.
-	PlaybackEndReplaced PlaybackEndReason = PlaybackEndReason(playback.EndReasonReplaced)
+	// PlaybackEndReplaced: a Jellyfin client switched play method or
+	// version, and the play continues under a new session.
+	PlaybackEndReplaced PlaybackEndReason = playback.EndReasonReplaced
 )
 
 // PlaybackEndReasons lists every reason in its published order.
@@ -47,21 +49,25 @@ func (r PlaybackEndReason) userInitiated() bool {
 // AdminPlaybackHistoryEntry is the finalized admin-facing record for a
 // playback attempt.
 type AdminPlaybackHistoryEntry struct {
-	SessionID       string
-	UserID          int
-	ProfileID       string
-	ProfileName     string
-	MediaItemID     string
-	MediaFileID     int
-	PlayMethod      string
-	StartedAt       string
-	EndedAt         string
-	WatchedSeconds  float64
-	DurationSeconds *float64
-	Completed       bool
-	ClientIP        string
-	// Watch is the session's measured watch time. WatchedSeconds is where the
-	// play ended, not how much of it was watched.
+	SessionID            string
+	UserID               int
+	ProfileID            string
+	ProfileName          string
+	MediaItemID          string
+	MediaFileID          int
+	EffectiveMediaFileID int
+	AudioTrackIndex      *int
+	PlayMethod           string
+	StartedAt            string
+	EndedAt              string
+	// EndPositionSeconds is where the play ended, stored in the
+	// watched_seconds column.
+	EndPositionSeconds float64
+	DurationSeconds    *float64
+	Completed          bool
+	ClientIP           string
+	// Watch is the session's measured watch time. EndPositionSeconds is
+	// where the play ended, not how much of it was watched.
 	Watch playback.WatchTime
 	// DeviceID, DevicePlatform, ClientName, ClientVersion, ClientBuild,
 	// VideoDecision and AudioDecision describe the play itself, so the first finalization that
@@ -152,8 +158,9 @@ func (entry AdminPlaybackHistoryEntry) routeFactsAt() string {
 // records any the row lacks, whether or not it advanced the counters, and
 // never replaces one. The end reason is the latest finalization's: one that
 // ended no earlier than the finalization that recorded the current reason
-// replaces it, and one without a reason leaves it. That order is kept apart
-// from ended_at, which only moves when a finalization gets further.
+// replaces it, and one without a reason leaves it. The subtitle is ordered
+// the same way, on its own. Both orders are kept apart from ended_at, which
+// only moves when a finalization gets further.
 type PlaybackAdminStore interface {
 	RecordHistory(ctx context.Context, entry AdminPlaybackHistoryEntry) error
 	DeleteSession(ctx context.Context, sessionID string) error
@@ -191,6 +198,23 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 	// ended, so it watched a different stretch of the play.
 	const laterStretch = `(EXCLUDED.measured AND admin_playback_history.measured
 		AND EXCLUDED.measured_since > admin_playback_history.measured_until)`
+	// watchAdvanced: this copy knows more of the play than the row. Only such
+	// a copy moves ended_at; a route snapshot alone does not, so a sweep that
+	// ends a recorded play later keeps the recorded end.
+	const watchAdvanced = `(EXCLUDED.watched_seconds > admin_playback_history.watched_seconds
+		OR EXCLUDED.played_seconds > admin_playback_history.played_seconds
+		OR EXCLUDED.paused_seconds > admin_playback_history.paused_seconds
+		OR (EXCLUDED.measured AND NOT admin_playback_history.measured)
+		OR (EXCLUDED.completed AND NOT admin_playback_history.completed)
+		OR ` + laterStretch + `)`
+	// routeSnapshotReplace: a finalization carrying recorded route facts
+	// replaces the route snapshot atomically when the existing row has none or
+	// its facts are at least as recent as the row's (route_facts_at, or
+	// ended_at for a row recorded before that column). Replacing the whole
+	// tuple avoids mixing cleared node IDs or obsolete transcode targets from
+	// an earlier plan with a later replan.
+	const rowRouteFactsAt = `COALESCE(admin_playback_history.route_facts_at, admin_playback_history.ended_at)`
+	const routeSnapshotReplace = `(EXCLUDED.route_facts_recorded AND (NOT admin_playback_history.route_facts_recorded OR EXCLUDED.route_facts_at >= ` + rowRouteFactsAt + `))`
 	batch := &pgx.Batch{}
 	batch.Queue(`
 		INSERT INTO admin_playback_history
@@ -214,12 +238,26 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 			COALESCE(NULLIF(BTRIM($49::text), ''), (SELECT NULLIF(BTRIM(name), '') FROM stream_nodes WHERE id = $44)),
 			$50::timestamptz, CASE WHEN $45 THEN $51::timestamptz END, $52, $53)
 		ON CONFLICT (session_id) DO UPDATE SET
+			play_method = CASE WHEN `+routeSnapshotReplace+` AND EXCLUDED.play_method <> ''
+				THEN EXCLUDED.play_method ELSE admin_playback_history.play_method END,
+			video_decision = CASE WHEN `+routeSnapshotReplace+`
+				THEN EXCLUDED.video_decision ELSE admin_playback_history.video_decision END,
+			audio_decision = CASE WHEN `+routeSnapshotReplace+`
+				THEN EXCLUDED.audio_decision ELSE admin_playback_history.audio_decision END,
+			effective_media_file_id = CASE WHEN `+routeSnapshotReplace+`
+				THEN EXCLUDED.effective_media_file_id ELSE admin_playback_history.effective_media_file_id END,
+			audio_track_index = CASE WHEN `+routeSnapshotReplace+`
+				THEN EXCLUDED.audio_track_index ELSE admin_playback_history.audio_track_index END,
 			watched_seconds = GREATEST(admin_playback_history.watched_seconds, EXCLUDED.watched_seconds),
 			duration_seconds = CASE WHEN EXCLUDED.watched_seconds > admin_playback_history.watched_seconds
 				THEN COALESCE(EXCLUDED.duration_seconds, admin_playback_history.duration_seconds)
 				ELSE admin_playback_history.duration_seconds END,
 			completed = admin_playback_history.completed OR EXCLUDED.completed,
-			ended_at = GREATEST(admin_playback_history.ended_at, EXCLUDED.ended_at),
+			-- A row recorded before subtitle_at existed ordered its subtitle
+			-- by ended_at; keep that order before ended_at moves.
+			subtitle_at = COALESCE(admin_playback_history.subtitle_at, admin_playback_history.ended_at),
+			ended_at = CASE WHEN `+watchAdvanced+`
+				THEN GREATEST(admin_playback_history.ended_at, EXCLUDED.ended_at) ELSE admin_playback_history.ended_at END,
 			start_position_seconds = CASE
 				WHEN NOT admin_playback_history.measured THEN EXCLUDED.start_position_seconds
 				WHEN NOT EXCLUDED.measured OR `+laterStretch+` THEN admin_playback_history.start_position_seconds
@@ -270,7 +308,7 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 		entry.PlayMethod,
 		entry.StartedAt,
 		entry.EndedAt,
-		entry.WatchedSeconds,
+		entry.EndPositionSeconds,
 		duration,
 		entry.Completed,
 		nullableIP(entry.ClientIP),
@@ -321,17 +359,28 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 
 // LiveSession reads the shared live row for sessionID: the facts the replica
 // holding the session last synced, or, once no live row is left, the row
-// the session recorded when it started. ErrSessionNotFound when there is
-// neither.
+// the session recorded when it started. UpdatedAt is when the row was
+// synced. ErrSessionNotFound when there is neither.
 func (s *PGPlaybackAdminStore) LiveSession(ctx context.Context, sessionID string) (*playback.Session, error) {
+	live, _, err := s.LiveSessionWithOrigin(ctx, sessionID)
+	return live, err
+}
+
+// LiveSessionWithOrigin is LiveSession plus whether the returned row came from
+// the live playback_sessions_sync table (true) rather than the start-time
+// fallback in playback_session_lifecycle.start_facts (false).
+func (s *PGPlaybackAdminStore) LiveSessionWithOrigin(ctx context.Context, sessionID string) (*playback.Session, bool, error) {
 	if s == nil || s.pool == nil {
-		return nil, playback.ErrSessionNotFound
+		return nil, false, playback.ErrSessionNotFound
 	}
 	var live playback.Session
+	var source int
 	var playMethod string
-	var startedAt *time.Time
+	var toneMapMode string
+	var startedAt, syncedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, COALESCE(profile_id, ''), COALESCE(media_file_id, 0), COALESCE(requested_media_file_id, media_file_id, 0),
+		SELECT source, user_id, COALESCE(profile_id, ''), COALESCE(media_file_id, 0), COALESCE(requested_media_file_id, media_file_id, 0),
+			COALESCE(audio_track_index, 0),
 			COALESCE(play_method, ''), started_at, COALESCE(HOST(client_ip), ''),
 			COALESCE(client_name, ''), COALESCE(client_version, ''), COALESCE(client_build, ''),
 			COALESCE(client_channel, ''), COALESCE(client_user_agent, ''),
@@ -356,7 +405,8 @@ func (s *PGPlaybackAdminStore) LiveSession(ctx context.Context, sessionID string
 				'started_at', lc.started_at) || lc.start_facts)).*
 			FROM playback_session_lifecycle lc WHERE lc.session_id = $2::uuid
 		) s ORDER BY source LIMIT 1`, sessionID, lifecycleIDParam(sessionID)).Scan(
-		&live.UserID, &live.ProfileID, &live.MediaFileID, &live.RequestedMediaFileID,
+		&source, &live.UserID, &live.ProfileID, &live.MediaFileID, &live.RequestedMediaFileID,
+		&live.AudioTrackIndex,
 		&playMethod, &startedAt, &live.ClientIP,
 		&live.ClientName, &live.ClientVersion, &live.ClientBuild,
 		&live.ClientChannel, &live.ClientUserAgent,
@@ -369,19 +419,55 @@ func (s *PGPlaybackAdminStore) LiveSession(ctx context.Context, sessionID string
 		&live.RoutingExecution, &live.RoutingExecutionNodeID,
 		&live.RoutingEgress, &live.RoutingEgressNodeID,
 		&live.Position, &live.IsJellyfinCompat,
+		&live.TimelineDuration, &live.AdaptationReasons, &live.Subtitle,
+		&live.PlanID, &syncedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, playback.ErrSessionNotFound
+		return nil, false, playback.ErrSessionNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading live playback session: %w", err)
+		return nil, false, fmt.Errorf("reading live playback session: %w", err)
 	}
 	live.ID = sessionID
 	live.PlayMethod = playback.PlayMethod(playMethod)
+	live.ToneMapMode = tonemap.Mode(toneMapMode)
 	if startedAt != nil {
 		live.StartedAt = *startedAt
 	}
-	return &live, nil
+	if syncedAt != nil {
+		live.UpdatedAt = *syncedAt
+	}
+	return &live, source == 0, nil
+}
+
+// SessionWatch is the watch-time measurement the server holding sessionID
+// last saved on its lifecycle row (when it started, then on each live-session
+// sync). ok is false when none was saved.
+func (s *PGPlaybackAdminStore) SessionWatch(ctx context.Context, sessionID string) (watch playback.WatchTime, ok bool, err error) {
+	id := lifecycleIDParam(sessionID)
+	if s == nil || s.pool == nil || id == nil {
+		return playback.WatchTime{}, false, nil
+	}
+	var raw []byte
+	err = s.pool.QueryRow(ctx, `SELECT watch FROM playback_session_lifecycle WHERE session_id = $1`, id).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && raw == nil) {
+		return playback.WatchTime{}, false, nil
+	}
+	if err != nil {
+		return playback.WatchTime{}, false, fmt.Errorf("reading saved watch time: %w", err)
+	}
+	if err := json.Unmarshal(raw, &watch); err != nil {
+		return playback.WatchTime{}, false, fmt.Errorf("decoding saved watch time: %w", err)
+	}
+	return watch, watch.Measured, nil
+}
+
+// nullableJSON stores an absent document as NULL.
+func nullableJSON(data json.RawMessage) any {
+	if len(data) == 0 {
+		return nil
+	}
+	return string(data)
 }
 
 // HistoryEndReason is the end reason the admin log holds for sessionID, or
@@ -463,14 +549,46 @@ func nullableString(value string) any {
 	return value
 }
 
+func nullablePositiveInt(value int) any {
+	if value <= 0 {
+		return nil
+	}
+	return value
+}
+
+func nullableNonNegIntPtr(value *int) any {
+	if value == nil || *value < 0 {
+		return nil
+	}
+	return *value
+}
+
+func nullableStringSlice(values []string) any {
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
+func nullableTrueBool(value bool) any {
+	if !value {
+		return nil
+	}
+	return true
+}
+
 // queueHistoryFacts queues the statement that records the facts a
-// finalization knows and the row lacks, and its end reason.
+// finalization knows and the row lacks, and its end reason and subtitle.
 func queueHistoryFacts(batch *pgx.Batch, entry AdminPlaybackHistoryEntry) {
 	// The upsert above only touches a row this finalization advances. This
 	// one runs whether or not it did, so a copy that knows a fact the row
 	// lacks still records it. It runs in the batch's implicit transaction,
 	// after the upsert.
 	const laterReason = `$8::text IS NOT NULL AND (end_reason_at IS NULL OR $9::timestamptz >= end_reason_at)`
+	const backfillRoute = `(NOT route_facts_recorded AND $27)`
+	// A row written before subtitle_at existed ordered its subtitle by
+	// ended_at (the upsert keeps that order when it moves ended_at).
+	const laterSubtitle = `$33::timestamptz >= COALESCE(subtitle_at, ended_at)`
 	batch.Queue(`
 		UPDATE admin_playback_history SET
 			device_id = COALESCE(device_id, $2),
@@ -518,7 +636,9 @@ func queueHistoryFacts(batch *pgx.Batch, entry AdminPlaybackHistoryEntry) {
 			OR (client_build IS NULL AND $36::text IS NOT NULL)
 			OR (video_decision IS NULL AND $6::text IS NOT NULL)
 			OR (audio_decision IS NULL AND $7::text IS NOT NULL)
-			OR (`+laterReason+` AND (end_reason IS DISTINCT FROM $8 OR end_reason_at IS DISTINCT FROM $9::timestamptz)))
+			OR (`+laterReason+` AND (end_reason IS DISTINCT FROM $8 OR end_reason_at IS DISTINCT FROM $9::timestamptz))
+			OR `+backfillRoute+`
+			OR (`+laterSubtitle+` AND (subtitle IS DISTINCT FROM $32::jsonb OR subtitle_at IS DISTINCT FROM $33::timestamptz)))
 	`,
 		entry.SessionID,
 		nullableString(entry.DeviceID),

@@ -13,13 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Silo-Server/silo-server/internal/embeddedsub"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
 
 // onDemandTestTracks are three on-demand renditions, the second selected.
@@ -29,81 +26,6 @@ func onDemandTestTracks() []SubtitleRenditionTrack {
 		{StreamIndex: 3, TrackNumber: 4, Name: "English (Forced)", Language: "en", Forced: true, Default: true},
 		{StreamIndex: 4, TrackNumber: 7, Name: "Track \"7\""},
 	}
-}
-
-func TestSubtitleRenditionNames(t *testing.T) {
-	got := SubtitleRenditionNames(
-		[]string{"English", "english", "", "", "Say \"hi\"\n", "English"},
-		[]string{"en", "en", "fr", "", "", ""},
-	)
-	want := []string{"English", "english (2)", "fr", "Subtitles", "Say 'hi'", "English (3)"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("names = %q, want %q", got, want)
-	}
-
-	t.Run("existing suffixes and case", func(t *testing.T) {
-		got := SubtitleRenditionNames(
-			[]string{"English", "English (2)", "english", "ENGLISH", "english (2)", "Éclair", "ÉCLAIR"}, nil,
-		)
-		want := []string{"English", "English (2)", "english (3)", "ENGLISH (4)", "english (2) (2)", "Éclair", "ÉCLAIR (2)"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("names = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("bounded duplicate names", func(t *testing.T) {
-		for _, label := range []string{strings.Repeat("x", 8192), strings.Repeat("界", 2730), strings.Repeat("\xff", 8192)} {
-			labels := make([]string, 32)
-			for i := range labels {
-				labels[i] = label
-			}
-			// An empty label must apply the same limit to its language fallback.
-			labels[0] = ""
-			names := SubtitleRenditionNames(labels, []string{label})
-			seen := make(map[string]bool, len(names))
-			for i, name := range names {
-				if len(name) > 256 || !utf8.ValidString(name) || name == "" {
-					t.Fatalf("name %d has %d bytes, valid UTF-8: %v", i, len(name), utf8.ValidString(name))
-				}
-				key := strings.ToLower(name)
-				if seen[key] {
-					t.Fatalf("duplicate name %d: %q", i, name)
-				}
-				seen[key] = true
-			}
-		}
-	})
-
-	t.Run("many repeats", func(t *testing.T) {
-		// 1,000 tracks, the index's limit, all named alike; and labels that
-		// already hold the suffixes later repeats would take.
-		long := make([]string, 1000)
-		for i := range long {
-			long[i] = strings.Repeat("x", 8192)
-		}
-		taken := make([]string, 1000)
-		for i := range taken {
-			taken[i] = "English"
-			if i < 500 {
-				taken[i] = fmt.Sprintf("English (%d)", i+2)
-			}
-		}
-		for _, labels := range [][]string{long, taken} {
-			var names []string
-			// Each name costs a bounded number of allocations; a search that
-			// restarts at " (2)" costs one per earlier repeat.
-			if allocs := testing.AllocsPerRun(1, func() { names = SubtitleRenditionNames(labels, nil) }); allocs > float64(8*len(labels)) {
-				t.Fatalf("%d names took %.0f allocations", len(labels), allocs)
-			}
-			seen := make(map[string]bool, len(names))
-			for _, name := range names {
-				if seen[strings.ToLower(name)] {
-					t.Fatalf("duplicate name %q", name)
-				}
-				seen[strings.ToLower(name)] = true
-			}
-		}
-	})
 }
 
 func TestOnDemandSubtitleRenditionPlaylists(t *testing.T) {
@@ -168,140 +90,6 @@ func TestOnDemandSubtitleRenditionPlaylists(t *testing.T) {
 				t.Fatalf("segment of an unlisted track = %q, %v", body, err)
 			}
 		})
-	}
-}
-
-func TestOnDemandSubtitleRenditionsWriteNoCues(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		video string
-		want  []string
-	}{
-		{"transcode", "h264", nil},
-		// A copy still records the first video packet its cues' clock needs.
-		{"copy remux", "copy", []string{"-y", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-avoid_negative_ts", "disabled",
-			"-flush_packets", "1", "-f", "framecrc", "subtitles_2_video.crc"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			opts := subtitleRenditionTestOpts(dir)
-			opts.TargetCodecVideo = tc.video
-			opts.SubtitleRenditionTracks = onDemandTestTracks()
-			opts.subtitleCueFile = subtitleCueFileName(2)
-			args := buildFFmpegArgs(opts)
-			manifest := slices.Index(args, filepath.Join(dir, "stream.m3u8"))
-			if manifest < 0 {
-				t.Fatalf("HLS output missing: %v", args)
-			}
-			got := args[manifest+1:]
-			if len(got) > 0 {
-				got[len(got)-1] = filepath.Base(got[len(got)-1])
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("after the HLS output: %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestOnDemandSubtitleSegmentNames(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		track   uint64
-		segment int
-		ok      bool
-	}{
-		{"sub_4_00012.vtt", 4, 12, true},
-		{"segment/sub_12_00000.vtt", 12, 0, true},
-		{"sub_00012.vtt", 0, 12, false},
-		{"sub_0_00012.vtt", 0, 0, false},
-		{"sub_4_.vtt", 0, 0, false},
-		{"sub_x_00012.vtt", 0, 0, false},
-		{"seg_00012.ts", 0, 0, false},
-	} {
-		track, segment, ok := parseSubtitleTrackSegment(filepath.Base(tc.name))
-		if ok != tc.ok || ok && (track != tc.track || segment != tc.segment) {
-			t.Errorf("%s: track %d segment %d ok %v", tc.name, track, segment, ok)
-		}
-		if n, ok := ParseSubtitleSegmentNumber(tc.name); ok != (tc.ok || tc.name == "sub_00012.vtt") || ok && n != 12 && n != 0 {
-			t.Errorf("%s: ParseSubtitleSegmentNumber = %d, %v", tc.name, n, ok)
-		}
-	}
-}
-
-func TestOnDemandSubtitleRenditionSpansNeedNoCueFile(t *testing.T) {
-	dir := t.TempDir()
-	opts := subtitleRenditionTestOpts(dir)
-	opts.SubtitleRenditionTracks = onDemandTestTracks()
-	opts.subtitleCueFile = subtitleCueFileName(0)
-	writeSubtitleRenditionPlaylist(t, dir, 0, 4)
-	session := &TranscodeSession{outputDir: dir, opts: opts}
-	session.startSubtitleSpanLocked(opts)
-	session.closeSubtitleSpan()
-	session.saveSubtitleSpans()
-
-	// The selection moved while the stream played on, so a rebuilt recipe
-	// names another track; on-demand spans don't depend on it.
-	rebuilt := opts
-	rebuilt.SubtitleTrackIndex = 1
-	spans, next := loadSubtitleSpans(rebuilt, nil)
-	if len(spans) != 1 || spans[0].start != 0 || spans[0].end != 4 || next != 1 {
-		t.Fatalf("on-demand spans = %+v next %d", spans, next)
-	}
-	// A pipeline recipe on the same directory never serves them.
-	pipeline := opts
-	pipeline.SubtitleRenditionTracks = nil
-	if spans, _ := loadSubtitleSpans(pipeline, nil); len(spans) != 0 {
-		t.Fatalf("pipeline recipe kept on-demand spans: %+v", spans)
-	}
-}
-
-func TestRecipeCardCarriesOnDemandSubtitleRenditions(t *testing.T) {
-	opts := subtitleRenditionTestOpts(t.TempDir())
-	opts.SubtitleRenditionTracks, opts.SubtitleRenditionSource = onDemandTestTracks(), testRenditionSource
-	card := NewRecipeCard(1, "profile", 42, "", opts)
-	if got := card.TranscodeOpts(opts.OutputDir, "", nil); !slices.Equal(got.SubtitleRenditionTracks, opts.SubtitleRenditionTracks) ||
-		got.SubtitleRenditionSource != testRenditionSource {
-		t.Fatalf("card lost the renditions: %+v %+v", got.SubtitleRenditionTracks, got.SubtitleRenditionSource)
-	}
-	claims := card.ToClaims()
-	if !slices.Equal(claims.SubtitleRenditionTracks, []uint64{3, 4, 7}) || claims.SubtitleRenditionDefault != 4 ||
-		claims.SubtitleRenditionSourceSize != testRenditionSource.Size || claims.SubtitleRenditionSourceModTime != testRenditionSource.ModTimeUnixNano {
-		t.Fatalf("token renditions = %v, default %d, source %d/%d", claims.SubtitleRenditionTracks, claims.SubtitleRenditionDefault,
-			claims.SubtitleRenditionSourceSize, claims.SubtitleRenditionSourceModTime)
-	}
-	// Binaries that predate on-demand renditions refuse the token rather
-	// than rebuild the stream with one rendition.
-	if claims.PlayMethod != streamtoken.PlayMethodSubtitleRenditionsTranscode {
-		t.Fatalf("token method = %q", claims.PlayMethod)
-	}
-	fromClaims := RecipeCardFromClaims(&claims)
-	if fromClaims.PlayMethod != PlayTranscode || !fromClaims.IsTranscodeRecipe() {
-		t.Fatalf("method from the token = %q", fromClaims.PlayMethod)
-	}
-	rebuilt := fromClaims.TranscodeOpts(opts.OutputDir, "", nil)
-	want := []SubtitleRenditionTrack{
-		{StreamIndex: -1, TrackNumber: 3, Name: "English", Language: "eng"},
-		{StreamIndex: -1, TrackNumber: 4, Name: "English (Forced)", Language: "en", Forced: true, Default: true},
-		{StreamIndex: -1, TrackNumber: 7, Name: "Track \"7\""},
-	}
-	if !slices.Equal(rebuilt.SubtitleRenditionTracks, want) || !subtitleRenditionsOnDemand(rebuilt) || rebuilt.SubtitleRenditionSource != testRenditionSource {
-		t.Fatalf("renditions from the token = %+v %+v", rebuilt.SubtitleRenditionTracks, rebuilt.SubtitleRenditionSource)
-	}
-	copyOpts := opts
-	copyOpts.TargetCodecVideo = "copy"
-	copyClaims := NewRecipeCard(1, "profile", 42, "", copyOpts).ToClaims()
-	copyCard := RecipeCardFromClaims(&copyClaims)
-	if copyClaims.PlayMethod != streamtoken.PlayMethodSubtitleRenditionsCopyFMP4 || copyCard.PlayMethod != playMethodCopyFMP4V1 ||
-		ValidateCopyFMP4RecipeCard(copyCard) != nil {
-		t.Fatalf("copy token method = %q, card method %q", copyClaims.PlayMethod, copyCard.PlayMethod)
-	}
-	// A session rebuilt from the token names its renditions by number.
-	master := string(subtitleRenditionMultivariantPlaylist(rebuilt, ""))
-	if !strings.Contains(master, `NAME="English (Forced)",LANGUAGE="en",DEFAULT=YES`) ||
-		!strings.Contains(master, `FORCED=YES,URI="master.m3u8?silo_rendition=subtitles&silo_track=4"`) ||
-		!strings.Contains(master, "silo_rendition=subtitles&silo_track=7") {
-		t.Fatalf("rebuilt multivariant playlist:\n%s", master)
 	}
 }
 
@@ -378,108 +166,6 @@ func subtitleTrackNumbers(t *testing.T, path string) []uint64 {
 		numbers = append(numbers, track.Number)
 	}
 	return numbers
-}
-
-// TestOnDemandSubtitleRenditionsMatchThePipeline runs today's pipeline
-// rendition of each track and serves the same segments on demand from the
-// source's index on the generation it left: an encode and a copy remux in
-// both segment containers, from the start and after a seek, on a source
-// whose clock starts at zero and one whose video starts later than its
-// subtitles. Every segment must be byte-for-byte the pipeline's.
-func TestOnDemandSubtitleRenditionsMatchThePipeline(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real FFmpeg integration test")
-	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	if _, err := exec.LookPath(ffprobePathFromFFmpeg(ffmpeg)); err != nil {
-		t.Skip("ffprobe is not installed")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
-	defer cancel()
-	base, shifted := onDemandRealSources(ctx, t, ffmpeg)
-
-	type recipe struct {
-		name string
-		opts func(input string) TranscodeOpts
-	}
-	recipes := []recipe{
-		{"encode-ts/start", func(input string) TranscodeOpts {
-			return TranscodeOpts{InputPath: input, SourceVideoCodec: "h264", TargetCodecVideo: transcodeCodecH264}
-		}},
-		{"encode-ts/seek", func(input string) TranscodeOpts {
-			return TranscodeOpts{InputPath: input, SourceVideoCodec: "h264", TargetCodecVideo: transcodeCodecH264, SeekSeconds: 20, StartSegmentNumber: 10}
-		}},
-	}
-	for _, mpegts := range []bool{false, true} {
-		container := map[bool]string{false: "fmp4", true: "ts"}[mpegts]
-		recipes = append(recipes,
-			recipe{"copy-" + container + "/start", func(input string) TranscodeOpts {
-				return TranscodeOpts{InputPath: input, SourceVideoCodec: "h264", TargetCodecVideo: "copy", CopyVideoMPEGTS: mpegts, CopySeekAnchorResolved: true}
-			}},
-			recipe{"copy-" + container + "/seek", func(input string) TranscodeOpts {
-				return TranscodeOpts{InputPath: input, SourceVideoCodec: "h264", TargetCodecVideo: "copy", CopyVideoMPEGTS: mpegts,
-					SeekSeconds: 20.3, StreamOriginSeconds: 20, CopySeekAnchorResolved: true, StartSegmentNumber: 10}
-			}},
-		)
-	}
-	// TotalDuration is each source's length, which sets an encode's
-	// synthetic grid: the shifted source's video runs to 37 s.
-	for _, src := range []struct {
-		name, path string
-		duration   float64
-	}{{"zero", base, 30}, {"video-after-subtitles", shifted, 37}} {
-		numbers := subtitleTrackNumbers(t, src.path)
-		if len(numbers) != 2 {
-			t.Fatalf("%s: subtitle tracks %v", src.name, numbers)
-		}
-		tracks := []SubtitleRenditionTrack{{StreamIndex: 2, TrackNumber: numbers[0], Name: "A"}, {StreamIndex: 3, TrackNumber: numbers[1], Name: "B"}}
-		for _, r := range recipes {
-			for track := range tracks {
-				t.Run(fmt.Sprintf("%s/%s/track%d", src.name, r.name, track), func(t *testing.T) {
-					opts := r.opts(src.path)
-					opts.OutputDir, opts.FFmpegPath, opts.HWAccel = t.TempDir(), ffmpeg, HWAccelNone
-					opts.TargetCodecAudio, opts.SegmentDuration, opts.TotalDuration = "aac", 2, src.duration
-					opts.SubtitleTrackIndex, opts.SubtitleCodec, opts.SubtitleRendition = track, "subrip", true
-					opts.subtitleCueFile = subtitleCueFileName(0)
-					if output, err := exec.CommandContext(ctx, ffmpeg, buildFFmpegArgs(opts)...).CombinedOutput(); err != nil {
-						t.Fatalf("ffmpeg: %v\n%s", err, output)
-					}
-					pipeline := &TranscodeSession{outputDir: opts.OutputDir, opts: opts}
-					pipeline.startSubtitleSpanLocked(opts)
-					head, ok := pipeline.liveProducedHead()
-					if !ok || head < opts.StartSegmentNumber+3 {
-						t.Fatalf("produced through segment %d", head)
-					}
-
-					onDemandOpts := opts
-					onDemandOpts.SubtitleRenditionTracks = tracks
-					onDemand := &TranscodeSession{outputDir: opts.OutputDir, opts: onDemandOpts}
-					onDemand.startSubtitleSpanLocked(onDemandOpts)
-					cues := 0
-					for segment := opts.StartSegmentNumber; segment <= head; segment++ {
-						want, err := pipeline.SubtitleSegmentVTT(ctx, segment)
-						if err != nil {
-							t.Fatal(err)
-						}
-						got, err := onDemand.subtitleTrackSegmentVTT(ctx, tracks[track].TrackNumber, segment)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if string(got) != string(want) {
-							t.Fatalf("segment %d on demand:\n%s\npipeline:\n%s", segment, got, want)
-						}
-						cues += strings.Count(string(got), " --> ")
-					}
-					if cues == 0 {
-						t.Fatal("no segment carried a cue")
-					}
-				})
-			}
-		}
-	}
 }
 
 // TestOnDemandSubtitleSegmentsDoNotWaitForTheStream serves segments of a live
@@ -659,8 +345,9 @@ func TestOnDemandSegmentFailures(t *testing.T) {
 		t.Fatalf("failed conversion = %d %q, want 404", rr.Code, rr.Body.String())
 	}
 
+	// Versions compare at microseconds, as every check across hosts does.
 	replaced := planned
-	replaced.ModTimeUnixNano++
+	replaced.ModTimeUnixNano += int64(time.Microsecond)
 	body, err := session(ffmpeg, replaced).subtitleTrackSegmentVTT(ctx, numbers[0], 0)
 	if err != nil || strings.Contains(string(body), " --> ") || !strings.HasPrefix(string(body), "WEBVTT\n") {
 		t.Fatalf("segment of a replaced source = %q, %v", body, err)
@@ -740,32 +427,4 @@ func TestPlainSubRipConvertsWithoutFFmpeg(t *testing.T) {
 			t.Errorf("FFmpeg's conversion = %q, %v, want %q", got, err, want)
 		}
 	})
-}
-
-// Only packets that carry text make a cue-less conversion an error; empty
-// and clearing samples convert to no cue legitimately.
-func TestPacketCarriesText(t *testing.T) {
-	ass := "S_TEXT/ASS"
-	for _, tc := range []struct {
-		codec string
-		data  string
-		want  bool
-	}{
-		{subtitleCodecTx3g, "\x00\x00", false},
-		{subtitleCodecTx3g, "\x00\x02  ", false},
-		{subtitleCodecTx3g, "\x00\x02hi", true},
-		{subtitleCodecTx3g, "\x00", true}, // too short to read
-		{subtitleCodecTextV3, "\x00\x00", false},
-		{"S_TEXT/UTF8", "", false},
-		{"S_TEXT/UTF8", " \n", false},
-		{"S_TEXT/UTF8", "hello", true},
-		{ass, "0,0,Default,,0,0,0,,", false},
-		{ass, `0,0,Default,,0,0,0,,{\an8}`, false},
-		{ass, `0,0,Default,,0,0,0,,{\an8}Hello`, true},
-		{ass, "0,0,Default", true}, // not an event it can read
-	} {
-		if got := packetCarriesText(tc.codec, []byte(tc.data)); got != tc.want {
-			t.Errorf("packetCarriesText(%s, %q) = %v, want %v", tc.codec, tc.data, got, tc.want)
-		}
-	}
 }

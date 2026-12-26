@@ -7,6 +7,7 @@ import { bodiesSentTo, json, openLink, renderRoutes } from "./authPage.test-supp
 import InviteClaim from "./InviteClaim";
 import { expectNoLinkCarrying } from "@/components/appKeys/codeLinkGuard.test-support";
 import accepted from "../../../contracts/api/v2/fixtures/invitation_accepted.json";
+import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
 const auth = vi.hoisted(() => ({ completeLogin: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, loading: false, completeLogin: auth.completeLogin }),
@@ -35,7 +36,7 @@ const issuedCode = {
 };
 const linkInvitation = { ...invitation, email: "", email_required: true, note: "For Sam" };
 function posts() {
-  return fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+  return fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/v2/invitations/accept"));
 }
 function problem(status: number) {
   return new Response(
@@ -49,13 +50,14 @@ let lookup: () => Promise<Response>;
 const fetchMock = vi.fn<typeof fetch>();
 function Move() {
   const navigate = useNavigate();
-  return <button onClick={() => navigate("/invite/second-secret")}>Change invitation</button>;
+  return <button onClick={() => navigate("/login")}>Leave invitation</button>;
 }
-function mount() {
+function mount(link = "/invite#first-secret") {
+  openLink(link);
   return renderRoutes(
-    "/invite/first-secret",
+    "/invite",
     {
-      "/invite/:token": <InviteClaim />,
+      "/invite": <InviteClaim />,
       "/household-setup": <p>Household setup</p>,
       "/login": <p>Ordinary login</p>,
     },
@@ -83,6 +85,7 @@ beforeEach(() => {
     if (String(url).endsWith("/app-code")) return appCode();
     if (String(url).endsWith("/capabilities"))
       return json({ revision: "1", state: "available", default_profile: true, profileless: true });
+    if (String(url).endsWith("/auth/password-policy")) return json(policyFixture);
     return lookup();
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -101,7 +104,16 @@ it("installs the nested v2 session and continues household setup", async () => {
   expect(screen.getByLabelText("Email")).toBeDisabled();
   send();
   await screen.findByText("Household setup");
-  expect(JSON.parse(String(posts()[0]![1]!.body))).toEqual({ password: "password123" });
+  expect(bodiesSentTo(fetchMock, "/api/v2/invitations/lookup")).toEqual([
+    { token: "first-secret" },
+  ]);
+  expect(JSON.parse(String(posts()[0]![1]!.body))).toEqual({
+    token: "first-secret",
+    password: "password123",
+  });
+  // The token travels only in request bodies, and the address no longer has it.
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("first-secret"))).toBe(false);
+  expect(window.location.href).not.toContain("first-secret");
   expect(auth.completeLogin).toHaveBeenCalledWith(
     expect.objectContaining({
       access_token: accepted.tokens.access_token,
@@ -116,7 +128,7 @@ it("does not refresh or replay a 401 accept and requires explicit reload before 
   send();
   await screen.findByText(/We could not confirm the result/);
   send();
-  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(posts()).toHaveLength(1);
   expect(screen.getByLabelText("Password", { exact: true })).toHaveValue("password123");
   fireEvent.click(screen.getByRole("button", { name: "Reload invitation" }));
   await screen.findByLabelText("Email");
@@ -136,13 +148,11 @@ it.each(["account", "route"])(
     const form = screen.getByRole("button", { name: "Create account" }).closest("form")!;
     fireEvent.submit(form);
     fireEvent.submit(form);
-    await waitFor(() =>
-      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1),
-    );
+    await waitFor(() => expect(posts()).toHaveLength(1));
     if (change === "account") {
       setAccessToken("other-account");
       setAccessToken(null);
-    } else fireEvent.click(screen.getByRole("button", { name: "Change invitation" }));
+    } else fireEvent.click(screen.getByRole("button", { name: "Leave invitation" }));
     await act(async () => {
       resolve(json(accepted, 201));
     });

@@ -4,16 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/nodepool"
-	"github.com/Silo-Server/silo-server/internal/noderouting"
-	"github.com/Silo-Server/silo-server/internal/playback"
-	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 // dvStripProfile8Track is a Dolby Vision profile 8.1 video: HEVC Main 10
@@ -24,25 +19,6 @@ func dvStripProfile8Track() models.VideoTrack {
 		VideoRange: "HDR", VideoRangeType: "DOVIWithHDR10", DolbyVision: "Dolby Vision Profile 8.1",
 		DVProfile: 8, DVLevel: 6, DVBLCompatID: 1,
 		DVConfigPresent: true, DVBLCompatIDPresent: true, DVBLPresent: true, DVRPUPresent: true,
-		ColorRange: "tv", ColorPrimaries: "bt2020", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc",
-	}
-}
-
-// dvStripProfile8HDR10PlusTrack is a Dolby Vision profile 8.1 video whose
-// HDR10 base layer also carries HDR10+ dynamic metadata.
-func dvStripProfile8HDR10PlusTrack() models.VideoTrack {
-	track := dvStripProfile8Track()
-	track.HDR10Plus = true
-	track.VideoRangeType = "DOVIWithHDR10Plus"
-	return track
-}
-
-// hdr10PlusTrack is a plain HDR10+ video: an HDR10 stream with dynamic
-// metadata that a display without HDR10+ support ignores.
-func hdr10PlusTrack() models.VideoTrack {
-	return models.VideoTrack{
-		Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 1920, BitDepth: 10,
-		VideoRange: "HDR", VideoRangeType: "HDR10Plus", HDR10Plus: true,
 		ColorRange: "tv", ColorPrimaries: "bt2020", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc",
 	}
 }
@@ -84,11 +60,6 @@ func rangeProfileJSON(extraHEVC []map[string]any, unsupportedHEVC ...string) str
 
 var (
 	androidTVDVProfile8Disabled = []string{"DOVIInvalid", "DOVIWithEL", "DOVIWithELHDR10Plus", "DOVI", "DOVIWithHDR10", "DOVIWithHDR10Plus"}
-	androidTVSDRDisplay         = append(append([]string(nil), androidTVDVProfile8Disabled...), "HDR10Plus", "HDR10")
-	androidTVDolbyVisionDisplay = []string{"DOVIInvalid", "DOVIWithEL", "DOVIWithELHDR10Plus"}
-	// androidTVHDR10Display is what Jellyfin Android TV rejects on a display
-	// with HDR10 but neither Dolby Vision nor HDR10+.
-	androidTVHDR10Display = append(append([]string(nil), androidTVDVProfile8Disabled...), "HDR10Plus")
 )
 
 // newDVStripHandler serves one profile 8.1 version with tone mapping off,

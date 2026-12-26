@@ -38,15 +38,6 @@ import {
 
 const MIN_PICKS = 3;
 
-function subscribeToProfileChanges(notify: () => void) {
-  window.addEventListener("storage", notify);
-  return () => window.removeEventListener("storage", notify);
-}
-
-function activePickerKey() {
-  return JSON.stringify(tasteSeedItemsKey(captureProfileRequestContext()));
-}
-
 export default function TasteSeed() {
   // A different profile may already have cached cards, so the query need
   // never become empty. Give each profile its own draft and pending reads.

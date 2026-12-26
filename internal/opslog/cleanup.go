@@ -596,12 +596,12 @@ func scopeFilterArgs(component, level string) (string, []any, int) {
 
 func parseInt(s string) int {
 	var v int
-	_, _ = fmt.Sscanf(s, "%d", &v)
+	fmt.Sscanf(s, "%d", &v)
 	return v
 }
 
 func parseInt64(s string) int64 {
 	var v int64
-	_, _ = fmt.Sscanf(s, "%d", &v)
+	fmt.Sscanf(s, "%d", &v)
 	return v
 }

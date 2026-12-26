@@ -1,8 +1,10 @@
 package playback
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strconv"
@@ -12,7 +14,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
-const directPlayETagVersion = "dsr1"
+const (
+	// directPlayETagVersion prefixes every tag and its hash header, so a change
+	// to the tag's inputs starts a new tag family.
+	directPlayETagVersion = "dsr2"
 
 	// directPlaySampleBytes is the length read at each end of a file.
 	directPlaySampleBytes = 64 << 10
@@ -58,27 +63,118 @@ func DirectPlayEntityTag(file *os.File, info os.FileInfo) (string, error) {
 	header := directPlayTagHeader(info)
 	revision, _, ok := fspath.FileRevision(file, info)
 	if !ok {
-		return ""
+		return sampleDirectPlayTag(file, info.Size(), header)
 	}
 
-	hasher := sha256.New()
-	_, _ = io.WriteString(hasher, directPlayETagVersion+"\x00"+revision)
-	const sampleSize int64 = 64 << 10
-	size := info.Size()
-	offsets := []int64{0}
-	if size > sampleSize {
-		offsets = append(offsets, max(0, size/2-sampleSize/2), max(0, size-sampleSize))
+	key := file.Name() + "\x00" + revision + "\x00" + header
+	if tag, hit := directPlayTags.get(key); hit {
+		return tag, nil
 	}
-	buffer := make([]byte, sampleSize)
-	for _, offset := range offsets {
-		n, err := file.ReadAt(buffer, offset)
-		if n > 0 {
-			_, _ = hasher.Write(buffer[:n])
-		}
-		if err != nil && err != io.EOF {
-			return ""
+	tag, err := sampleDirectPlayTag(file, info.Size(), header)
+	if err != nil {
+		return "", err
+	}
+	directPlayTags.put(key, tag)
+	return tag, nil
+}
+
+// directPlayTagHeader is the part of the hashed input that comes from info.
+func directPlayTagHeader(info os.FileInfo) string {
+	mtime := models.NormalizeFileModifiedAt(info.ModTime()).UnixMicro()
+	return directPlayETagVersion + "\x00" + strconv.FormatInt(info.Size(), 10) + "\x00" + strconv.FormatInt(mtime, 10) + "\x00"
+}
+
+// sampleDirectPlayTag hashes header and the sampled bytes of file, a file of
+// size bytes. Reads use ReadAt, so the descriptor's offset stays where
+// http.ServeContent expects it.
+func sampleDirectPlayTag(file *os.File, size int64, header string) (string, error) {
+	digest := sha256.New()
+	_, _ = io.WriteString(digest, header)
+	for _, section := range directPlaySampleSections(size) {
+		if err := hashFileSection(digest, file, section.off, section.n); err != nil {
+			return "", err
 		}
 	}
-	digest := hasher.Sum(nil)
-	return fmt.Sprintf("\"%s-%x\"", directPlayETagVersion, digest)
+	return fmt.Sprintf("\"%s-%x\"", directPlayETagVersion, digest.Sum(nil)), nil
+}
+
+// sampleSection is a byte range of a file: n bytes from offset off.
+type sampleSection struct{ off, n int64 }
+
+// directPlaySampleSections lists the ranges of a size-byte file that the tag
+// hashes, in order: the whole file under 128 KiB, else its first and last
+// 64 KiB.
+func directPlaySampleSections(size int64) []sampleSection {
+	if size < directPlayWholeFileBytes {
+		return []sampleSection{{off: 0, n: size}}
+	}
+	return []sampleSection{
+		{off: 0, n: directPlaySampleBytes},
+		{off: size - directPlaySampleBytes, n: directPlaySampleBytes},
+	}
+}
+
+// hashFileSection feeds n bytes of file from off into digest. A file that
+// ends early is an error, so a short read is never hashed as complete.
+func hashFileSection(digest hash.Hash, file *os.File, off, n int64) error {
+	if _, err := io.CopyN(digest, io.NewSectionReader(file, off, n), n); err != nil {
+		return fmt.Errorf("read %d bytes at offset %d: %w", n, off, err)
+	}
+	return nil
+}
+
+// directPlayTags is the process-wide tag cache.
+var directPlayTags = newDirectPlayTagCache(directPlayTagCacheEntries)
+
+// directPlayTagCache is a least-recently-used map from a tag key to its tag.
+// The mutex covers only the map and list, never a file read.
+type directPlayTagCache struct {
+	mu       sync.Mutex
+	capacity int
+	order    *list.List // front is the most recently used
+	entries  map[string]*list.Element
+}
+
+type directPlayTagEntry struct {
+	key string
+	tag string
+}
+
+func newDirectPlayTagCache(capacity int) *directPlayTagCache {
+	return &directPlayTagCache{capacity: capacity, order: list.New(), entries: make(map[string]*list.Element, capacity)}
+}
+
+func (c *directPlayTagCache) get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	element, ok := c.entries[key]
+	if !ok {
+		return "", false
+	}
+	entry, ok := element.Value.(*directPlayTagEntry)
+	if !ok {
+		return "", false
+	}
+	c.order.MoveToFront(element)
+	return entry.tag, true
+}
+
+func (c *directPlayTagCache) put(key, tag string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if element, ok := c.entries[key]; ok {
+		if entry, ok := element.Value.(*directPlayTagEntry); ok {
+			entry.tag = tag
+		}
+		c.order.MoveToFront(element)
+		return
+	}
+	c.entries[key] = c.order.PushFront(&directPlayTagEntry{key: key, tag: tag})
+	if c.order.Len() > c.capacity {
+		oldest := c.order.Back()
+		c.order.Remove(oldest)
+		if entry, ok := oldest.Value.(*directPlayTagEntry); ok {
+			delete(c.entries, entry.key)
+		}
+	}
 }

@@ -13,6 +13,7 @@ import { isEpisodeStill, isEpisodeUnwatched, SPOILER_IMAGE_CLASS } from "@/lib/e
 import { overlayDataFromEpisodeListItem, type CardOverlayPrefs } from "@/lib/overlays";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
+import { episodeAirDateLabel } from "@/lib/episodeCardLabels";
 import EpisodeCardCaption from "./EpisodeCardCaption";
 import type { EpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
 import { episodeLinkLibraryId } from "../itemDetailLayout";
@@ -25,11 +26,10 @@ export default function EpisodeCard({
   preserveScroll,
   seriesId,
   libraryId,
+  episodeLabels,
   overlayPrefs,
   quickActionMode,
-  releaseSupported,
   spoilerPrefs,
-  onPrefetch,
 }: {
   episode: EpisodeListItem;
   playbackEpisode: EpisodeListItem;
@@ -37,21 +37,21 @@ export default function EpisodeCard({
   preserveScroll: boolean;
   seriesId: string;
   libraryId?: number;
+  episodeLabels?: string;
   overlayPrefs: CardOverlayPrefs | null;
   quickActionMode: CardQuickActionMode;
-  releaseSupported: boolean;
   spoilerPrefs: EpisodeSpoilerPrefs;
-  onPrefetch: () => void;
 }) {
   const t = useT();
   const cardRef = useRef<HTMLDivElement>(null);
-  const prefetchHandlers = useDwellPrefetch(onPrefetch);
   const hasPartialProgress =
     !episode.user_data?.played &&
     (episode.user_data?.position_seconds ?? 0) > 0 &&
     (episode.user_data?.duration_seconds ?? 0) > 0;
   const episodeTitle =
-    episode.title || t("web.detail.episodes.numbered", { episode: episode.episode_number });
+    episode.title ||
+    episodeAirDateLabel(episodeLabels, episode.air_date) ||
+    t("web.detail.episodes.numbered", { episode: episode.episode_number });
   const unwatched = isEpisodeUnwatched(episode.user_data);
   const hideImage =
     spoilerPrefs.hideImages && unwatched && isEpisodeStill(episode.still_is_episode_still);
@@ -95,19 +95,10 @@ export default function EpisodeCard({
                 decoding="async"
                 className={cn(
                   "h-full w-full object-cover transition-transform duration-300",
-                  upcoming && "opacity-45 saturate-50",
                   hideImage ? SPOILER_IMAGE_CLASS : "group-hover:scale-[1.03]",
                 )}
                 loading="lazy"
               />
-            ) : upcoming ? (
-              <div className="flex h-full w-full items-center justify-center">
-                <CalendarClock
-                  size={32}
-                  className="text-muted-foreground/50"
-                  aria-label="Upcoming"
-                />
-              </div>
             ) : (
               <div className="flex h-full w-full items-center justify-center">
                 <Play size={32} className="text-muted-foreground/30" />
@@ -123,23 +114,14 @@ export default function EpisodeCard({
             {/* Hover dim behind the play button */}
             {playable && <div className="media-card-hover-dim absolute inset-0" />}
             {hasPartialProgress && (
-              <div className="absolute inset-x-2 bottom-1.5 h-[3px] overflow-hidden rounded-full bg-black/40">
-                <div
-                  className="progress-fill h-full rounded-full"
-                  style={{
-                    width: `${Math.max(
-                      0,
-                      Math.min(
-                        100,
-                        ((episode.user_data?.position_seconds ?? 0) /
-                          (episode.user_data?.duration_seconds ?? 1)) *
-                          100,
-                      ),
-                    )}%`,
-                    background: "var(--primary)",
-                  }}
-                />
-              </div>
+              <WatchProgressBar
+                percent={
+                  ((episode.user_data?.position_seconds ?? 0) /
+                    (episode.user_data?.duration_seconds ?? 1)) *
+                  100
+                }
+                animate
+              />
             )}
           </div>
         </ViewTransitionLink>

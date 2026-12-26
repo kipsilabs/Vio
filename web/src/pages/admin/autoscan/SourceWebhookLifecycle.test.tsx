@@ -45,11 +45,7 @@ it("uncertain rotation hides old secret and disables copying and replacement", a
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Rotate webhook URL" }));
   fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Webhook delivery URL")).toHaveValue(
-      "Reload this page before using or replacing this URL",
-    ),
-  );
+  await waitFor(() => expectNotice("Reload this page before using or replacing this URL"));
   expect(screen.getByRole("button", { name: "Copy webhook URL" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Rotate webhook URL" })).toBeDisabled();
 });
@@ -61,10 +57,6 @@ it("confirmation opened under an old PIN cannot send or reveal the old secret", 
   act(() => setProfileToken("pin-b"));
   view.rerender(source);
   fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Webhook delivery URL")).toHaveValue(
-      "Select the original administrator profile to view this URL",
-    ),
-  );
+  await waitFor(() => expectNotice("Select the original administrator profile to view this URL"));
   expect(fetchMock).not.toHaveBeenCalled();
 });

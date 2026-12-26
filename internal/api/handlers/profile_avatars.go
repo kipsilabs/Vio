@@ -8,21 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
-	"github.com/go-chi/chi/v5"
-
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/artworkurl"
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/imageutil"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 const (
-	profileAvatarPresetPrefix = "preset:"
 	profileAvatarUploadPrefix = userstore.AvatarUploadPrefix
 	profileAvatarMaxFileSize  = 10 << 20
 )
@@ -42,179 +37,29 @@ func normalizePresetAvatarReference(profileID, raw string) (string, error) {
 	return value, nil
 }
 
-func isKnownPresetAvatarID(id string) bool {
-	if _, ok := legacyProfileAvatarIDs[id]; ok {
-		return true
-	}
-	_, _, ok := parseDiceBearPresetID(id)
-	return ok
+// avatarBusyError is the retryable 503 for an avatar write that could not take
+// the account's lock in time, lost it, or met a throttled store.
+func avatarBusyError(cause error) *APIError {
+	e := apiError(http.StatusServiceUnavailable, "service_unavailable", "The server is busy; try again in a moment")
+	e.RetryAfter = 30
+	return e.WithCause(cause)
 }
 
-func isUploadedAvatarRef(ref string) bool {
-	return userstore.IsUploadedAvatarRef(ref)
-}
-
-func avatarRefReplacesUpload(currentRef, nextRef string) bool {
-	return isUploadedAvatarRef(currentRef) && strings.TrimSpace(currentRef) != strings.TrimSpace(nextRef)
-}
-
-func resolveProfileAvatar(ctx context.Context, store profileAvatarStore, ttl time.Duration, ref string, resolvers ...artworkurl.Resolver) (source string, url string) {
-	trimmed := strings.TrimSpace(ref)
-	if trimmed == "" {
-		return "none", ""
+// avatarError renders an error from a callback run under the avatar lock: an
+// *APIError the callback chose stands, the lock's busy and lost errors become
+// the retryable 503, a missing account is the profile's 404, and any other
+// error is the caller's fallback.
+func avatarError(err error, fallback *APIError) *APIError {
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return apiErr
 	}
-	if strings.HasPrefix(trimmed, profileAvatarPresetPrefix) {
-		presetID := strings.TrimPrefix(trimmed, profileAvatarPresetPrefix)
-		if !isKnownPresetAvatarID(presetID) {
-			return "none", ""
-		}
-		return "preset", bundledProfileAvatarURL(presetID)
+	switch {
+	case errors.Is(err, profileavatar.ErrBusy), errors.Is(err, profileavatar.ErrLockLost), errors.Is(err, blobstore.ErrThrottled):
+		return avatarBusyError(err)
+	case errors.Is(err, profileavatar.ErrAccountGone):
+		return apiError(http.StatusNotFound, "not_found", "Profile not found")
 	}
-	if strings.HasPrefix(trimmed, profileAvatarUploadPrefix) {
-		if store == nil {
-			return "upload", ""
-		}
-		displayKey := uploadedAvatarDisplayKey(strings.TrimPrefix(trimmed, profileAvatarUploadPrefix))
-		presignTTL := ttl
-		if presignTTL <= 0 {
-			presignTTL = 15 * time.Minute
-		}
-		if direct, ok := store.(blobstore.DirectURLer); ok {
-			if resolved, _, err := direct.DirectURL(ctx, displayKey, presignTTL, 0); err == nil && resolved != "" {
-				return "upload", resolved
-			}
-			return "upload", ""
-		}
-		if len(resolvers) > 0 && resolvers[0] != nil {
-			if resolved, ok := artworkurl.ResolveURLFor(ctx, resolvers[0], displayKey, presignTTL); ok {
-				return "upload", resolved.URL
-			}
-		}
-		return "upload", ""
-	}
-	if isKnownPresetAvatarID(trimmed) {
-		return "preset", bundledProfileAvatarURL(trimmed)
-	}
-	return "none", ""
-}
-
-func bundledProfileAvatarURL(id string) string {
-	if style, seed, ok := parseDiceBearPresetID(id); ok {
-		return diceBearAvatarURL(style, seed)
-	}
-	return "/profile-avatars/" + id + ".svg"
-}
-
-func parseDiceBearPresetID(id string) (style string, seed string, ok bool) {
-	parts := strings.Split(id, ":")
-	if len(parts) != 3 || parts[0] != "dicebear" {
-		return "", "", false
-	}
-	style = strings.TrimSpace(parts[1])
-	seed = strings.TrimSpace(parts[2])
-	if _, supported := supportedDiceBearAvatarStyles[style]; !supported {
-		return "", "", false
-	}
-	if !isSafeAvatarSeed(seed) {
-		return "", "", false
-	}
-	return style, seed, true
-}
-
-func isSafeAvatarSeed(seed string) bool {
-	if seed == "" || len(seed) > 64 {
-		return false
-	}
-	for _, char := range seed {
-		switch {
-		case char >= 'a' && char <= 'z':
-		case char >= 'A' && char <= 'Z':
-		case char >= '0' && char <= '9':
-		case char == '-':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func diceBearAvatarURL(style string, seed string) string {
-	query := url.Values{}
-	query.Set("seed", seed)
-	query.Set("size", "128")
-	query.Set("radius", "24")
-	query.Set("backgroundType", "gradientLinear")
-	return "https://api.dicebear.com/9.x/" + style + "/svg?" + query.Encode()
-}
-
-func profileAvatarPrefix(userID int, profileID string) string {
-	return fmt.Sprintf("profile-avatars/%d/%s", userID, profileID)
-}
-
-func uploadedAvatarOriginalKey(userID int, profileID string) string {
-	return profileAvatarPrefix(userID, profileID) + "/original.webp"
-}
-
-func uploadedAvatarDisplayKey(originalKey string) string {
-	return userstore.AvatarDisplayKey(originalKey)
-}
-
-func deleteUploadedAvatarObjects(ctx context.Context, store profileAvatarStore, userID int, profileID string) error {
-	if store == nil {
-		return nil
-	}
-	_, err := store.DeletePrefix(ctx, profileAvatarPrefix(userID, profileID)+"/")
-	return err
-}
-
-func (h *ProfileHandler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-	if h.AvatarStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "Avatar upload storage is not configured")
-		return
-	}
-
-	profileID := chi.URLParam(r, "id")
-	if profileID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Profile ID is required")
-		return
-	}
-
-	store, err := h.storeProvider.ForUser(r.Context(), userID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to access user store")
-		return
-	}
-	profile, err := store.GetProfile(r.Context(), profileID)
-	if err != nil || profile == nil {
-		writeError(w, http.StatusNotFound, "not_found", "Profile not found")
-		return
-	}
-
-	if err := r.ParseMultipartForm(profileAvatarMaxFileSize); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid multipart form")
-		return
-	}
-
-	file, header, err := r.FormFile("avatar")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Missing avatar file")
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	view, err := h.UploadAvatar(r.Context(), ProfileAvatarUpload{
-		UserID: userID, ProfileID: profileID, ContentType: header.Header.Get("Content-Type"), File: file,
-	})
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
+	return fallback
 }
 
 // ProfileAvatarUpload is an avatar upload with its multipart part already
@@ -298,7 +143,7 @@ func authorizeAvatarWrite(
 // (AvatarUploadEnabled) so a missing store is a 503 rather than a bug.
 func (h *ProfileHandler) UploadAvatar(ctx context.Context, up ProfileAvatarUpload) (ProfileView, error) {
 	var none ProfileView
-	if h.AvatarStore == nil {
+	if !h.Avatars.Enabled() {
 		return none, apiError(http.StatusServiceUnavailable, "unavailable", "Avatar upload storage is not configured")
 	}
 	userID, profileID := up.UserID, up.ProfileID
@@ -327,16 +172,18 @@ func (h *ProfileHandler) UploadAvatar(ctx context.Context, up ProfileAvatarUploa
 	}
 
 	result, err := imageutil.GenerateSquareVariants(data, []int{256})
+	if errors.Is(err, imageutil.ErrBusy) {
+		return none, apiError(http.StatusServiceUnavailable, "unavailable", "Image processing is busy; try again shortly")
+	}
 	if err != nil {
 		return none, apiError(http.StatusBadRequest, "bad_request", "Invalid image file")
 	}
+	revision := result.Revision()
 
-	originalKey := uploadedAvatarOriginalKey(userID, profileID)
-	for _, variant := range result.Variants {
-		key := profileAvatarPrefix(userID, profileID) + "/" + variant.Key + result.Ext
-		if err := h.AvatarStore.Put(ctx, key, variant.Data); err != nil {
-			return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to store avatar")
-		}
+	// The storage identity is recorded before the lock takes a connection: the
+	// first write would otherwise need a second one for the settings row.
+	if err := h.Avatars.RecordIdentity(ctx); err != nil {
+		return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to store avatar")
 	}
 
 	sourceHash := up.SourceSHA256
@@ -371,27 +218,6 @@ func (h *ProfileHandler) UploadAvatar(ctx context.Context, up ProfileAvatarUploa
 	return h.toProfileResponse(ctx, store, *updatedProfile), nil
 }
 
-func (h *ProfileHandler) HandleDeleteAvatar(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	profileID := chi.URLParam(r, "id")
-	if profileID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Profile ID is required")
-		return
-	}
-
-	view, err := h.DeleteAvatar(r.Context(), userID, profileID)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
 // DeleteAvatar clears a profile's uploaded avatar (a preset reference is
 // left alone) and removes its objects, under the account's avatar lock, after
 // the household check (authorizeAvatarWrite). deleteProfileAvatar and
@@ -412,12 +238,22 @@ func (h *ProfileHandler) DeleteAvatar(ctx context.Context, cmd ProfileAvatarDele
 		return none, err
 	}
 
-	if isUploadedAvatarRef(profile.Avatar) {
-		emptyRef := ""
-		if err := store.UpdateProfile(ctx, profileID, userstore.UpdateProfileInput{Avatar: &emptyRef}); err != nil {
-			return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to clear avatar")
+	err = h.Avatars.WithLock(ctx, userID, store, func(ctx context.Context, held *profileavatar.Held) error {
+		locked, err := held.Store().GetProfile(ctx, profileID)
+		if err != nil || locked == nil {
+			return apiError(http.StatusNotFound, "not_found", "Profile not found")
 		}
-		_ = deleteUploadedAvatarObjects(ctx, h.AvatarStore, userID, profileID)
+		if userstore.IsUploadedAvatarRef(locked.Avatar) {
+			// A preset reference stays. A failed write deletes no file.
+			if err := held.WriteRef(ctx, profileID, ""); err != nil {
+				return avatarError(err, apiError(http.StatusInternalServerError, "internal_error", "Failed to clear avatar"))
+			}
+		}
+		held.Remove(ctx, profileID)
+		return nil
+	})
+	if err != nil {
+		return none, avatarError(err, apiError(http.StatusInternalServerError, "internal_error", "Failed to clear avatar"))
 	}
 
 	updatedProfile, err := store.GetProfile(ctx, profileID)

@@ -160,7 +160,7 @@ func writeSidecar(t *testing.T, path string) string {
 // week-long stable-failure delay, and waits longer when that repeats. A file
 // missing from a folder the server does see stays a stable failure, and
 // confinement still rejects a symlink escaping the root.
-func TestLocalArtworkRetriesWithoutLibraryRootDB(t *testing.T) { //nolint:funlen,gocyclo // upstream function exceeds Vio's complexity-30 limit; refactor tracked separately
+func TestLocalArtworkRetriesWithoutLibraryRootDB(t *testing.T) {
 	pool := imageCacheQueueTestPool(t)
 	ctx := context.Background()
 

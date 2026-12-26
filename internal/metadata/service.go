@@ -1079,7 +1079,7 @@ func (s *MetadataService) itemLibrariesAgreeOnLanguage(ctx context.Context, cont
 func parseProcessFolderID(raw string) int {
 	folderID := 0
 	if raw != "" {
-		_, _ = fmt.Sscanf(raw, "%d", &folderID)
+		fmt.Sscanf(raw, "%d", &folderID)
 	}
 	return folderID
 }
@@ -2920,15 +2920,6 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			return &ProcessResult{ContentID: result.ContentID}, err
 		}
 		s.recordEnrichedBy(ctx, result.ContentID, enrichedBy)
-		// A match can finish outside a scan: record the sidecars it applied so
-		// an NFO or artwork edit made after the match is seen as a change by
-		// the next sidecar check instead of becoming its baseline.
-		if !req.writesFieldsOnly() && !req.localReapply {
-			if err := s.recordLocalSidecarBaselineAfterMatch(ctx, result.ContentID); err != nil {
-				slog.WarnContext(ctx, "metadata: failed to record local sidecar baseline after match", "component", "metadata",
-					"content_id", result.ContentID, "error", err)
-			}
-		}
 	}
 
 	// Refresh stale ID records on successful refresh: clear anything explicitly
@@ -3410,7 +3401,7 @@ func (s *MetadataService) mergeAndPersist(
 	// be claimed underneath us; movies and first-match series move a handful of
 	// rows. Placed before the durableIDs merge below so the canonical row's
 	// provider IDs are folded into the accumulator. See canonicalizeLocalContentID.
-	if !req.writesFieldsOnly() && !isNew && contentid.IsLocal(contentID) { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
+	if !req.writesFieldsOnly() && !isNew && contentid.IsLocal(contentID) {
 		canonical, renamed, err := s.canonicalizeLocalContentID(
 			ctx, contentID, providerIDsStruct(accumulator.ProviderIDs), contentType, req.Mode == ModeIdentify)
 		if err != nil {
@@ -3847,7 +3838,6 @@ func (s *MetadataService) mergeAndPersist(
 			movieFileID:        req.movieFileID,
 			fieldsOnly:         req.writesFieldsOnly(),
 			identityChosen:     req.Mode == ModeIdentify,
-			preserveArtwork:    !handleArtwork,
 			clearLocalizations: clearLocalizations,
 			clearChildEdits:    replacesShow,
 			resetLocks:         resetsRow,
@@ -4028,7 +4018,7 @@ func (s *MetadataService) mergeAndPersist(
 	// so an enrichment write, which hears from one provider, leaves it alone.
 	// A local re-apply whose files list no people (artwork only, or an NFO
 	// without credits) leaves the stored cast as it is.
-	if !req.enrichmentOnly && (!req.localReapply || providersListPeople) && len(item.People) > 0 && s.personRepo != nil { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
+	if !req.enrichmentOnly && (!req.localReapply || providersListPeople) && len(item.People) > 0 && s.personRepo != nil {
 		persons := make([]models.Person, len(item.People))
 		for i := range item.People {
 			persons[i] = item.People[i].Person
@@ -4044,7 +4034,7 @@ func (s *MetadataService) mergeAndPersist(
 			slog.WarnContext(ctx, "metadata: batch find/create people failed; keeping stored people", "component", "metadata", "content_id", contentID, "error", err)
 		} else {
 			for i := range item.People {
-				item.People[i].ID = personIDs[i]
+				item.People[i].Person.ID = personIDs[i]
 			}
 			// Filter out entries where FindOrCreate failed (Person.ID stayed 0).
 			valid := item.People[:0]
@@ -4204,10 +4194,6 @@ type itemWriteSteps struct {
 	// absent or a skeleton (writeItemWithMatchRecord).
 	sidecar        *matchSidecars
 	identityChosen bool
-	// preserveArtwork leaves an existing row's artwork as stored, for a write
-	// that skipped the artwork pass. A retry on another row keeps it too: that
-	// row's artwork is its own.
-	preserveArtwork bool
 	// clearLocalizations empties the localized text and artwork a correction
 	// replaces (ClearMatchText); nil leaves them.
 	clearLocalizations *localizationClear
@@ -6032,7 +6018,7 @@ func (s *MetadataService) resolveSeriesRefreshProviderIDs(ctx context.Context, s
 	sanitizeCanonicalProviderIDsInPlace(accumulatedIDs)
 	suppressProviderIDValues(accumulatedIDs, recordedStaleIDs)
 
-	itemChain, err := s.resolveChainCached(ctx, folderID, series.Type)
+	itemChain, err := s.resolveChainCached(ctx, folderID, "series")
 	if err != nil {
 		return nil, fmt.Errorf("resolve series provider chain: %w", err)
 	}
@@ -6951,29 +6937,6 @@ func mergedImageThumbhash(previousPath, previousThumbhash, nextPath, nextThumbha
 }
 
 // SearchProviders runs only the search phase and returns results for the UI.
-// ProviderOption is a configured metadata provider's slug and display name.
-type ProviderOption struct {
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-}
-
-// ProviderOptions lists the configured search providers for a content level,
-// highest priority first.
-func (s *MetadataService) ProviderOptions(ctx context.Context, contentType string) ([]ProviderOption, error) {
-	chain, err := s.resolveChainCached(ctx, 0, providerChainContentLevel(contentType))
-	if err != nil {
-		return nil, fmt.Errorf("resolving provider chain: %w", err)
-	}
-	out := make([]ProviderOption, 0, len(chain))
-	for _, p := range chain {
-		if _, ok := p.(SearchProvider); !ok {
-			continue
-		}
-		out = append(out, ProviderOption{Slug: p.Slug(), Name: p.Name()})
-	}
-	return out, nil
-}
-
 func (s *MetadataService) SearchProviders(ctx context.Context, query SearchQuery, folderID int) ([]SearchResult, error) {
 	if strings.TrimSpace(query.Language) == "" && folderID > 0 {
 		query.Language = s.resolveFolderLanguage(ctx, folderID)
@@ -12570,16 +12533,13 @@ func ImageTypeToString(t ImageType) string {
 // ImageTypeFromString converts a string to an ImageType. It parses only the
 // types the admin image picker can apply; anything else stays a poster, as it
 // always has for that endpoint.
-// ImageTypeFromString converts a string to an ImageType. "titlecard" is the
-// client-facing name for an episode's still, so it maps to ImageStill: the
-// artwork target validation then accepts it only on episode scope.
 func ImageTypeFromString(s string) ImageType {
 	switch s {
 	case "backdrop":
 		return ImageBackdrop
 	case "logo":
 		return ImageLogo
-	case "still", "titlecard":
+	case "still":
 		return ImageStill
 	case "profile":
 		return ImageProfile

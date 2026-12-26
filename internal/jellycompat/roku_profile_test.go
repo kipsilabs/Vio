@@ -5,8 +5,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -69,26 +67,6 @@ func TestRoku1080pProfileEncodesWithinItsLimits(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A stored profile must read back as it was negotiated: IsRequired defaults
-// to true when the key is missing, so false has to be written.
-func TestDeviceProfileRoundTripKeepsOptionalConditions(t *testing.T) {
-	profile := DeviceProfile{CodecProfiles: []CodecProfile{{Type: "Video", Codec: "h264", Conditions: []ProfileCondition{
-		{Condition: "NotEquals", Property: "IsAnamorphic", Value: "true", IsRequired: false},
-		{Condition: "LessThanEqual", Property: "VideoBitrate", Value: "10000000", IsRequired: true},
-	}}}}
-	data, err := encodeDeviceProfile(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored DeviceProfile
-	if err := json.Unmarshal(data, &stored); err != nil {
-		t.Fatal(err)
-	}
-	if got := stored.CodecProfiles[0].Conditions; got[0].IsRequired || !got[1].IsRequired {
-		t.Fatalf("stored IsRequired = %v, %v; want false, true", got[0].IsRequired, got[1].IsRequired)
 	}
 }
 

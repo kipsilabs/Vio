@@ -19,11 +19,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Silo-Server/silo-server/internal/embeddedsub"
+	"github.com/Silo-Server/silo-server/internal/lang"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
-
-const executableRecipeVersionRenditionTracksV3 = executableRecipeVersionSubtitleRenditionV3
-
-const maxOnDemandSubtitleRenditions = 64
 
 // On-demand subtitle renditions list every embedded text track of the source
 // as a WebVTT SUBTITLES rendition of its own, in one group, instead of the one
@@ -80,9 +78,14 @@ type SubtitleRenditionSource struct {
 func (v SubtitleRenditionSource) IsZero() bool { return v == SubtitleRenditionSource{} }
 
 // matches reports whether idx describes version v; an unrecorded version
-// takes any.
+// takes any. The modification time compares at microseconds, the catalog's
+// precision, like every check across hosts: the API server records the
+// version from its own stat, and the executor, a transcode node, may see the
+// file through another mount, or through the core's relay, with another
+// sub-microsecond time.
 func (v SubtitleRenditionSource) matches(idx *embeddedsub.Index) bool {
-	return v.IsZero() || idx.Size == v.Size && idx.ModTime.UnixNano() == v.ModTimeUnixNano
+	return v.IsZero() || idx.Size == v.Size &&
+		models.NormalizeFileModifiedAt(idx.ModTime).Equal(models.NormalizeFileModifiedAt(time.Unix(0, v.ModTimeUnixNano)))
 }
 
 // SubtitleRenditionTrackQueryParam names the on-demand track, by container
@@ -232,11 +235,6 @@ func subtitleTrackSegmentPrefix(number uint64) string {
 
 // parseSubtitleTrackSegment parses an on-demand rendition segment name,
 // sub_<track>_<segment>.vtt.
-// ParseSubtitleTrackSegment parses an on-demand rendition segment name.
-func ParseSubtitleTrackSegment(name string) (number uint64, segNum int, ok bool) {
-	return parseSubtitleTrackSegment(name)
-}
-
 func parseSubtitleTrackSegment(name string) (number uint64, segNum int, ok bool) {
 	rest, ok := strings.CutPrefix(name, subtitleSegmentPrefix)
 	if !ok {
@@ -265,11 +263,62 @@ func allDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
+// parseSubtitleRenditionTrack reads an on-demand track number from a
+// SubtitleRenditionTrackQueryParam value.
+func parseSubtitleRenditionTrack(value string) (uint64, bool) {
+	if !allDigits(value) {
+		return 0, false
+	}
+	number, err := strconv.ParseUint(value, 10, 64)
+	return number, err == nil && number > 0
+}
+
+// subtitleRenditionsPlaylist is the multivariant playlist of a stream with
+// on-demand renditions: one EXT-X-MEDIA per track, in the recipe's order,
+// DEFAULT=YES only on the selected one.
+func subtitleRenditionsPlaylist(opts TranscodeOpts, uri func(rendition string) string) []byte {
+	var buf bytes.Buffer
+	for _, track := range opts.SubtitleRenditionTracks {
+		def := "NO"
+		if track.Default {
+			def = "YES"
+		}
+		forced := "NO"
+		if track.Forced {
+			forced = "YES"
+		}
+		name := hlsQuotedStringValue(track.Name)
+		if name == "" {
+			// A session rebuilt from a stream token knows its tracks only
+			// by number.
+			name = "Track " + strconv.FormatUint(track.TrackNumber, 10)
+		}
+		fmt.Fprintf(&buf, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=%q,NAME=\"%s\"", SubtitleRenditionGroupID, name)
+		if language := hlsLanguage(track.Language); language != "" {
+			fmt.Fprintf(&buf, ",LANGUAGE=\"%s\"", language)
+		}
+		fmt.Fprintf(&buf, ",DEFAULT=%s,AUTOSELECT=YES,FORCED=%s,URI=%q\n", def, forced,
+			uri(subtitleRenditionSubtitles+"&"+SubtitleRenditionTrackQueryParam+"="+strconv.FormatUint(track.TrackNumber, 10)))
+	}
+	return buf.Bytes()
+}
+
+// hlsLanguage is a rendition's LANGUAGE: the track's language as a canonical
+// BCP 47 tag ("eng" becomes "en"), as HLS asks, or "" when it is unknown or
+// isn't one.
+func hlsLanguage(language string) string {
+	tag := lang.CanonicalTag(language)
+	if strings.EqualFold(tag, "und") {
+		return ""
+	}
+	return tag
+}
+
 // SubtitleRenditionTrackCount is how many on-demand renditions the session
 // serves: 0 without them, or when its recipe can't carry a rendition at all.
 func (s *TranscodeSession) SubtitleRenditionTrackCount() int {
 	opts := s.Opts()
-	if !opts.SubtitleRendition || len(opts.SubtitleRenditionTracks) == 0 {
+	if !subtitleRenditionActive(opts) {
 		return 0
 	}
 	return len(opts.SubtitleRenditionTracks)
@@ -302,6 +351,7 @@ func (s *TranscodeSession) subtitleTrackSegmentVTT(ctx context.Context, number u
 	poll := subtitleCuePollInterval
 	for {
 		span, found, originPending, waitable, restarting := s.onDemandSegmentSpan(segNum)
+		waitable = waitable || s.plannedSegmentRestartable(segNum)
 		if restarting || s.copyPlan != nil {
 			// As long as its video segment would wait: a restart, or a
 			// planned copy, which runs on to every planned segment.
@@ -392,11 +442,11 @@ func onDemandSegmentDocument(ctx context.Context, opts TranscodeOpts, number uin
 		return nil, ctx.Err()
 	case renditionReadPermanent(err):
 		slog.WarnContext(ctx, "on-demand subtitle rendition track unreadable; segment answered empty", "component", "playback",
-			"playback_session_id", opts.SessionID, "track_number", number, "segment", segNum, "error", err)
+			"playback_session_id", opts.LogSessionID(), "track_number", number, "segment", segNum, "error", err)
 		cues = nil
 	default:
 		slog.WarnContext(ctx, "on-demand subtitle rendition segment not read in time", "component", "playback",
-			"playback_session_id", opts.SessionID, "track_number", number, "segment", segNum, "error", err)
+			"playback_session_id", opts.LogSessionID(), "track_number", number, "segment", segNum, "error", err)
 		return nil, ErrSegmentNotFound
 	}
 	return subtitleSegmentDocument(opts, segNum, window, cues), nil
@@ -468,7 +518,7 @@ func readOnDemandCues(ctx context.Context, opts TranscodeOpts, number uint64, se
 	}
 	// A copy remux's cues are on the source's clock less its start time
 	// (-start_at_zero), an encode's on the source's own (-copyts).
-	copyClock := strings.EqualFold(opts.TargetCodecVideo, "copy")
+	copyClock := copyMuxShiftsVideo(opts)
 	tsEpoch := window.observed && HLSOutputContainer(opts) == OutputContainerMPEGTS
 	kept, ref := keptRenditionWindowSource(opts, number)
 	var startTime time.Duration
@@ -517,7 +567,7 @@ func readOnDemandCues(ctx context.Context, opts TranscodeOpts, number uint64, se
 				return nil, ctx.Err()
 			}
 			slog.InfoContext(ctx, "on-demand subtitle rendition window not read from the kept track; reading the source", "component", "playback",
-				"playback_session_id", opts.SessionID, "track_number", number, "error", err)
+				"playback_session_id", opts.LogSessionID(), "track_number", number, "error", err)
 		}
 		res, err := embeddedsub.ReadPackets(ctx, opts.InputPath, idx, number, from, to, embeddedsub.ReadOptions{MaxBytes: renditionWindowMaxBytes})
 		var damaged *embeddedsub.DamagedError
@@ -525,7 +575,7 @@ func readOnDemandCues(ctx context.Context, opts TranscodeOpts, number uint64, se
 			// A window keeps what it could read; the rest of the file's
 			// cues are still worth showing.
 			slog.WarnContext(ctx, "on-demand subtitle rendition read damaged cues", "component", "playback",
-				"playback_session_id", opts.SessionID, "track_number", number, "error", err)
+				"playback_session_id", opts.LogSessionID(), "track_number", number, "error", err)
 			err = nil
 		}
 		if err != nil {

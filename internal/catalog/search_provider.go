@@ -36,7 +36,7 @@ const (
 	SearchSettingMeilisearchEmbedder         = "catalog.search.meilisearch.embedder"
 	SearchSettingMeilisearchBinaryQuantized  = "catalog.search.meilisearch.binary_quantized"
 
-	DefaultMeilisearchIndex            = "vio_media_items"
+	DefaultMeilisearchIndex            = "silo_media_items"
 	DefaultMeilisearchTimeoutMS        = 800
 	DefaultMeilisearchMatchingStrategy = "last"
 	// SearchMeilisearchSchemaVersion is the generation of the indexed
@@ -67,7 +67,7 @@ const (
 	DefaultMeilisearchRebuildQueueDepth = 16
 	DefaultMeilisearchSemanticEnabled   = false
 	DefaultMeilisearchSemanticRatio     = 0.50
-	DefaultMeilisearchEmbedder          = "vio_recommendations"
+	DefaultMeilisearchEmbedder          = "silo_recommendations"
 	DefaultMeilisearchBinaryQuantized   = false
 
 	MaxMeilisearchSyncBatchSize     = 10000
@@ -89,6 +89,17 @@ type CatalogSearchRequest struct {
 	Offset       int
 	Access       AccessFilter
 	SkipTotal    bool
+	// SessionAccount is the account whose retained search sessions store
+	// this search's ranking; zero uses Access.UserID.
+	SessionAccount int
+}
+
+// sessionAccount is the account whose search sessions hold the ranking.
+func (r CatalogSearchRequest) sessionAccount() int {
+	if r.SessionAccount != 0 {
+		return r.SessionAccount
+	}
+	return r.Access.UserID
 }
 
 type CatalogSearchResult struct {

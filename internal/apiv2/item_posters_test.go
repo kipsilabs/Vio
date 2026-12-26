@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
+	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest"
 	"github.com/Silo-Server/silo-server/internal/imagecache"
 )
@@ -42,8 +43,16 @@ func (f *posterFetcherFake) Fetch(_ context.Context, _, rawURL string) (imagecac
 }
 
 func newPosterHandler(source ItemPosterSource, fetcher RemotePosterFetcher) (http.Handler, *artworkurl.ItemPosters) {
-	posters := artworkurl.NewItemPosters("test-secret", time.Hour, &posterPresignFake{})
-	return NewHandler(Dependencies{ItemPosters: posters, ItemPosterSource: source, RemotePosters: fetcher}), posters
+	return newPosterHandlerWithStore(source, fetcher, nil)
+}
+
+func newPosterHandlerWithStore(source ItemPosterSource, fetcher RemotePosterFetcher, store blobstore.Store) (http.Handler, *artworkurl.ItemPosters) {
+	posters := newTestItemPosters(&posterPresignFake{})
+	return NewHandler(Dependencies{ItemPosters: posters, ItemPosterSource: source, RemotePosters: fetcher, ArtworkStore: store}), posters
+}
+
+func newTestItemPosters(presign artworkurl.PosterPresigner) *artworkurl.ItemPosters {
+	return artworkurl.NewItemPosters("test-secret", time.Hour, presign, artworkurl.NewSigner("test-secret", time.Hour))
 }
 
 // A poster link authorizes one item until it expires; nothing else about the
@@ -62,7 +71,7 @@ func TestItemPosterRejectsLinksItDidNotIssue(t *testing.T) {
 		"bad signature":     valid + "x",
 		"expired":           posters.Link("movie-a", time.Now().Add(-3*time.Hour)),
 		"other item":        forOther,
-		"other secret":      artworkurl.NewItemPosters("other-secret", time.Hour, nil).Link("movie-a", time.Now()),
+		"other secret":      artworkurl.NewItemPosters("other-secret", time.Hour, nil, nil).Link("movie-a", time.Now()),
 		"artwork signature": Prefix + "/item-posters/movie-a?" + strings.SplitN(artworkSignature(t, "movie-a"), "?", 2)[1],
 		"nested path":       Prefix + "/item-posters/movie-a/x?" + query,
 	} {
@@ -104,7 +113,7 @@ func TestItemPosterRefusesLocalNetworkPosterPaths(t *testing.T) {
 		"file":      "file:///etc/passwd",
 	}
 	source := &posterSourceFake{paths: paths}
-	posters := artworkurl.NewItemPosters("test-secret", time.Hour, &posterPresignFake{})
+	posters := newTestItemPosters(&posterPresignFake{})
 	h := NewHandler(Dependencies{
 		ItemPosters: posters, ItemPosterSource: source, RemotePosters: imagecache.NewRemoteFetcher(),
 		ArtworkStore: blobstoretest.NewDirect(local.URL + "/artwork"),
@@ -161,7 +170,7 @@ func (schemeRelativePresignFake) PresignURL(context.Context, string, string) str
 // A plugin answer of "//host/..." names another host, not a path on this
 // server, so the route must not redirect a tool that cannot reach it there.
 func TestItemPosterDoesNotRedirectToSchemeRelativeAnswer(t *testing.T) {
-	posters := artworkurl.NewItemPosters("test-secret", time.Hour, schemeRelativePresignFake{})
+	posters := newTestItemPosters(schemeRelativePresignFake{})
 	source := &posterSourceFake{paths: map[string]string{"movie-plugin": "tmdb://poster/1"}}
 	h := NewHandler(Dependencies{ItemPosters: posters, ItemPosterSource: source, RemotePosters: &posterFetcherFake{}})
 	requireProblem(t, do(t, h, http.MethodGet, posters.Link("movie-plugin", time.Now()), "", nil), TypeNotFound)

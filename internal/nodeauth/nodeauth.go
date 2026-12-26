@@ -144,21 +144,6 @@ func ReloadAfterRefusal(keys Keyring) {
 	}
 }
 
-// Sign authenticates req with a caller-supplied shared secret. Vio's
-// transcode nodes still share auth.jwt_secret rather than holding a per-node
-// key, so the fork's remote control calls sign this way.
-//
-// An empty secret means node auth is not configured on this deployment, which
-// is how the fork's worker links have always run: the request goes out
-// unsigned instead of failing. A receiver that does hold a key still refuses
-// it, so this cannot stand in for a configured secret.
-func Sign(req *http.Request, nodeURL, secret string) error {
-	if secret == "" {
-		return nil
-	}
-	return sign(req, nodeURL, secret, time.Now())
-}
-
 // SignTranscode authenticates req for the transcode node registered at
 // nodeURL with that node's own key. See SignWith.
 func SignTranscode(req *http.Request, nodeURL string, keys Keyring) error {
@@ -182,7 +167,7 @@ func SignWith(req *http.Request, target Target, nodeURL string, keys Keyring) er
 		return err
 	}
 	if key == "" {
-		return nil
+		return ErrNoSecret
 	}
 	return sign(req, nodeURL, key, time.Now())
 }

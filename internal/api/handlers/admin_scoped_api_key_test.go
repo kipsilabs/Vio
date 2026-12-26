@@ -3,15 +3,14 @@ package handlers
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -54,6 +53,11 @@ func (r *scopedKeyUserRepo) Update(_ context.Context, _ int, input models.Update
 }
 
 func (r *scopedKeyUserRepo) Delete(context.Context, int) error { return nil }
+
+// MutateAdminAccountIn is MutateAdminAccount; the fake has no session.
+func (r *scopedKeyUserRepo) MutateAdminAccountIn(ctx context.Context, _ pglock.Session, id int, revision int64, input *models.UpdateUserInput, validate func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error) {
+	return r.MutateAdminAccount(ctx, id, revision, input, validate)
+}
 
 // MutateAdminAccount runs the handler's checks against the stored account the
 // way the transactional repository does, without a transaction.
@@ -141,73 +145,74 @@ func jwtAdminClaims() *auth.Claims {
 	return &auth.Claims{UserID: 1, Role: "admin", TokenType: auth.TokenTypeAccess, SessionID: "s1"}
 }
 
-func decodeErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
-	t.Helper()
-	var body struct {
-		Error string `json:"error"`
+// A scoped admin-users API key manages ordinary accounts but cannot mint an
+// admin.
+func TestCreateAdminAccountRejectsScopedAPIKeyEscalation(t *testing.T) {
+	// The refusal comes before any database work; the pool never connects.
+	pool, err := pgxpool.New(t.Context(), "postgres://silo:silo@127.0.0.1:1/silo?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode error body %q: %v", rec.Body.String(), err)
+	t.Cleanup(pool.Close)
+	h, repo := newScopedKeyAdminHandler(models.RoleUser)
+	h.pool = pool
+
+	_, err = h.CreateAdminAccount(apimw.SetClaims(t.Context(), scopedKeyClaims()), auth.CreateAccountInput{User: models.CreateUserInput{
+		Username: "mallory", Email: "m@example.com", Password: "a-new-long-password", Role: models.RoleAdmin,
+	}})
+	requireAdminError(t, err, http.StatusForbidden, "insufficient_scope")
+	if repo.created != nil {
+		t.Fatal("scoped key created an admin")
 	}
-	return body.Error
 }
 
-func TestHandleCreateUserRejectsScopedAPIKeyEscalation(t *testing.T) {
-	tests := []struct {
+// A scoped key cannot grant admin or change an admin's credentials, recovery
+// email, or role; it can still manage ordinary accounts and admin policy
+// fields. Unscoped keys and signed-in admins keep full access. The rules run
+// against the account as the locked write reads it.
+func TestUpdateAdminAccountRejectsScopedAPIKeyEscalation(t *testing.T) {
+	password := "a-new-long-password"
+	attacker := "attacker@example.test"
+	ordinaryEmail := "new@example.test"
+	admin, user := models.RoleAdmin, models.RoleUser
+	for _, tt := range []struct {
 		name       string
 		claims     *auth.Claims
-		body       string
-		wantStatus int
-		wantCreate bool
+		targetRole string
+		self       bool
+		promote    bool
+		input      models.UpdateUserInput
+		allowed    bool
 	}{
-		{
-			name:       "scoped key cannot mint an admin",
-			claims:     scopedKeyClaims(),
-			body:       `{"username":"mallory","email":"m@example.com","password":"hunter2","role":"admin"}`,
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "scoped key may provision an ordinary account",
-			claims:     scopedKeyClaims(),
-			body:       `{"username":"ada","email":"ada@example.com","password":"hunter2","role":"user"}`,
-			wantStatus: http.StatusCreated,
-			wantCreate: true,
-		},
-		{
-			name:       "unscoped key keeps full access",
-			claims:     unscopedKeyClaims(),
-			body:       `{"username":"ada","email":"ada@example.com","password":"hunter2","role":"admin"}`,
-			wantStatus: http.StatusCreated,
-			wantCreate: true,
-		},
-		{
-			name:       "jwt admin keeps full access",
-			claims:     jwtAdminClaims(),
-			body:       `{"username":"ada","email":"ada@example.com","password":"hunter2","role":"admin"}`,
-			wantStatus: http.StatusCreated,
-			wantCreate: true,
-		},
-	}
-
-	for _, tt := range tests {
+		{name: "scoped key cannot promote to admin", claims: scopedKeyClaims(), targetRole: user, input: models.UpdateUserInput{Role: &admin}},
+		{name: "scoped key cannot take over an admin", claims: scopedKeyClaims(), targetRole: admin, input: models.UpdateUserInput{Password: &password}},
+		{name: "scoped key cannot demote an admin", claims: scopedKeyClaims(), targetRole: admin, input: models.UpdateUserInput{Role: &user}},
+		{name: "scoped key cannot redirect its admin owner's recovery email", claims: scopedKeyClaims(), targetRole: admin, self: true, input: models.UpdateUserInput{Email: &attacker}},
+		{name: "scoped key cannot redirect another admin's recovery email", claims: scopedKeyClaims(), targetRole: admin, input: models.UpdateUserInput{Email: &attacker}},
+		{name: "scoped key rechecks a password write against the locked account", claims: scopedKeyClaims(), targetRole: user, promote: true, input: models.UpdateUserInput{Password: &password}},
+		{name: "scoped key rechecks an email write against the locked account", claims: scopedKeyClaims(), targetRole: user, promote: true, input: models.UpdateUserInput{Email: &attacker}},
+		{name: "scoped key may edit an ordinary recovery email", claims: scopedKeyClaims(), targetRole: user, input: models.UpdateUserInput{Email: &ordinaryEmail}, allowed: true},
+		{name: "scoped key may reset an ordinary password", claims: scopedKeyClaims(), targetRole: user, input: models.UpdateUserInput{Password: &password}, allowed: true},
+		{name: "scoped key may still edit policy fields on an admin", claims: scopedKeyClaims(), targetRole: admin, input: models.UpdateUserInput{MaxStreams: models.SetValue(3)}, allowed: true},
+		{name: "unscoped key keeps full access", claims: unscopedKeyClaims(), targetRole: admin, input: models.UpdateUserInput{Password: &password, Role: &admin, Email: &ordinaryEmail}, allowed: true},
+		{name: "jwt admin keeps full access", claims: jwtAdminClaims(), targetRole: admin, input: models.UpdateUserInput{Password: &password, Role: &admin, Email: &ordinaryEmail}, allowed: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h, repo := newScopedKeyAdminHandler("user")
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users", strings.NewReader(tt.body))
-			req = req.WithContext(apimw.SetClaims(req.Context(), tt.claims))
-			rec := httptest.NewRecorder()
-
-			h.HandleCreateUser(rec, req)
-
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
+			h, repo := newScopedKeyAdminHandler(tt.targetRole)
+			repo.promoteBeforeMutate = tt.promote
+			if tt.self {
+				tt.claims.UserID = repo.user.ID
 			}
-			if tt.wantStatus == http.StatusForbidden {
-				if code := decodeErrorCode(t, rec); code != "insufficient_scope" {
-					t.Fatalf("error code = %q, want insufficient_scope", code)
+			_, err := h.UpdateAdminAccount(apimw.SetClaims(t.Context(), tt.claims), repo.user.ID, -1, 0, tt.input)
+			if tt.allowed {
+				if err != nil || repo.updated == nil {
+					t.Fatalf("err = %v, updated = %v; want the update written", err, repo.updated != nil)
 				}
+				return
 			}
-			if got := repo.created != nil; got != tt.wantCreate {
-				t.Fatalf("user created = %v, want %v", got, tt.wantCreate)
+			requireAdminError(t, err, http.StatusForbidden, "insufficient_scope")
+			if repo.updated != nil {
+				t.Fatal("refused update was written")
 			}
 		})
 	}

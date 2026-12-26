@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { setAccessToken, setProfileId } from "@/api/client";
 import type { AdminDeviceSetting } from "@/hooks/queries/admin/users";
 import { AdminSubtitleAppearanceDialog } from "./AdminSubtitleAppearanceDialog";
 
@@ -32,6 +33,7 @@ function deferred() {
 function renderDialog(
   onSave: (s: AdminDeviceSetting, value: string) => Promise<unknown>,
   onReset = vi.fn(),
+  inherited?: string,
 ) {
   return render(
     <AdminSubtitleAppearanceDialog
@@ -40,6 +42,7 @@ function renderDialog(
       onClose={vi.fn()}
       onSave={onSave}
       onReset={onReset}
+      inherited={inherited}
     />,
   );
 }

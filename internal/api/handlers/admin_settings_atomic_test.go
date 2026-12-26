@@ -2,9 +2,6 @@ package handlers
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,48 +80,49 @@ func cloneSettings(values map[string]string) map[string]string {
 	return cloned
 }
 
+// raceSaves runs two saves at once and reports how many were accepted and how
+// many refused as invalid.
+func raceSaves(t *testing.T, saves ...func() error) (accepted, refused int) {
+	t.Helper()
+	start := make(chan struct{})
+	results := make(chan error, len(saves))
+	for _, save := range saves {
+		go func() {
+			<-start
+			results <- save()
+		}()
+	}
+	close(start)
+	for range saves {
+		switch err := <-results; adminErrorStatus(err) {
+		case 200:
+			accepted++
+		case 400:
+			refused++
+		default:
+			t.Fatalf("unexpected result: %v", err)
+		}
+	}
+	return accepted, refused
+}
+
+// Two saves that are each valid but invalid together run one at a time, so
+// the second sees the first and is refused.
 func TestAdminSettingsAtomicUpdateSerializesCrossFieldValidation(t *testing.T) {
 	store := newSerializedSettingsStore(map[string]string{
 		"auth.access_token_expiry":  "8h",
 		"auth.refresh_token_expiry": "30d",
 	})
 	handler := &AdminHandler{SettingsRepo: store}
-	start := make(chan struct{})
-	responses := make(chan *httptest.ResponseRecorder, 2)
 
-	run := func(body string) {
-		<-start
-		req := httptest.NewRequest(http.MethodPut, "/admin/settings", strings.NewReader(body))
-		rec := httptest.NewRecorder()
-		handler.HandleUpdateSettings(rec, req)
-		responses <- rec
+	accepted, refused := raceSaves(t,
+		func() error { return saveAdminSetting(t, handler, "auth.access_token_expiry", "48h", false) },
+		func() error { return saveAdminSetting(t, handler, "auth.refresh_token_expiry", "24h", false) },
+	)
+	if accepted != 1 || refused != 1 {
+		t.Fatalf("accepted %d refused %d, want one of each", accepted, refused)
 	}
-	go run(`{"values":{"auth.access_token_expiry":"48h"}}`)
-	go run(`{"values":{"auth.refresh_token_expiry":"24h"}}`)
-	close(start)
-
-	first := <-responses
-	second := <-responses
-	okCount := 0
-	badRequestCount := 0
-	for _, response := range []*httptest.ResponseRecorder{first, second} {
-		switch response.Code {
-		case http.StatusOK:
-			okCount++
-		case http.StatusBadRequest:
-			badRequestCount++
-		default:
-			t.Fatalf("unexpected status = %d body=%s", response.Code, response.Body.String())
-		}
-	}
-	if okCount != 1 || badRequestCount != 1 {
-		t.Fatalf("statuses = [%d, %d], want one 200 and one 400", first.Code, second.Code)
-	}
-
-	current, err := store.GetAll(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	current, _ := store.GetAll(t.Context())
 	if err := validateProspectiveAdminSettings(current, false); err != nil {
 		t.Fatalf("serialized final settings are invalid: %v; values=%#v", err, current)
 	}

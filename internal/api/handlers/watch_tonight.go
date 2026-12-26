@@ -1,15 +1,15 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"sort"
-	"strconv"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
@@ -50,27 +50,6 @@ const (
 	watchTonightLimit = 5
 )
 
-// HandleWatchTonight handles GET /recommendations/watch-tonight.
-// It merges live Continue Watching / Next Up items with recommendation-engine
-// candidates, applies taste-profile boosts, enriches, and returns a unified list.
-func (h *RecommendationsHandler) HandleWatchTonight(w http.ResponseWriter, r *http.Request) {
-	limit := watchTonightLimit
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 20 {
-			limit = n
-		}
-	}
-	resp, err := h.watchTonight(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context()), requestAccessFilter(r), limit, true)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	for i := range resp.Items {
-		resp.Items[i].sectionItemResponse = resp.Items[i].v1WatchTonightCard()
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // WatchTonight is the Watch Tonight seam: the merged, boosted and enriched
 // list the v1 and v2 handlers both answer. limit must already be validated.
 func (h *RecommendationsHandler) WatchTonight(ctx context.Context, userID int, profileID string, filter catalog.AccessFilter, limit int) (WatchTonightView, error) {
@@ -80,7 +59,7 @@ func (h *RecommendationsHandler) WatchTonight(ctx context.Context, userID int, p
 // watchTonight is WatchTonight. With emptyOnFetchError, a failed item lookup
 // answers the list without items instead of an error, as the frozen v1 route
 // always has.
-func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, profileID string, filter catalog.AccessFilter, limit int, emptyOnFetchError bool) (WatchTonightView, error) { //nolint:funlen,gocyclo // upstream watchTonight exceeds Vio's 100-line and complexity-30 limits; refactor tracked separately
+func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, profileID string, filter catalog.AccessFilter, limit int, emptyOnFetchError bool) (WatchTonightView, error) {
 	// The reader and the filter below each leave out what the profile
 	// watched; read that once. Each Continue Watching page and Next Up leave
 	// out the series the profile dropped; read those once too.
@@ -133,11 +112,12 @@ func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, p
 	// Merge everything into a single scored list.
 	byID := make(map[string]mergedItem, len(recResult.Items)+len(cwItems)+len(nextUpItems))
 
-	// Insert recommendation items first.
-	for _, item := range recResult.Items {
+	// Insert recommendation items first, keeping the reader's order.
+	for i, item := range recResult.Items {
 		byID[item.MediaItemID] = mergedItem{
-			scored: item,
-			source: "recommendation",
+			scored:  item,
+			source:  "recommendation",
+			recRank: i,
 		}
 	}
 
@@ -159,8 +139,9 @@ func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, p
 					Score:       baseCWScore,
 					Reason:      "continue_watching",
 				},
-				source: "continue_watching",
-				meta:   &cw.meta,
+				source:  "continue_watching",
+				meta:    &cw.meta,
+				recRank: len(recResult.Items),
 			}
 		}
 	}
@@ -185,8 +166,9 @@ func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, p
 					Score:       baseNextUpScore,
 					Reason:      "next_up",
 				},
-				source: "next_up",
-				meta:   &nu.meta,
+				source:  "next_up",
+				meta:    &nu.meta,
+				recRank: len(recResult.Items),
 			}
 		}
 	}
@@ -196,9 +178,7 @@ func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, p
 	for _, m := range byID {
 		merged = append(merged, m)
 	}
-	sort.Slice(merged, func(i, j int) bool {
-		return merged[i].scored.Score > merged[j].scored.Score
-	})
+	slices.SortStableFunc(merged, compareWatchTonight)
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
@@ -255,7 +235,7 @@ func (h *RecommendationsHandler) watchTonight(ctx context.Context, userID int, p
 
 		// Fill in episode metadata from the enrichment step for items that came
 		// through the episodes table (CW/Next-Up episodes).
-		if epMeta, ok := enriched.episodeMeta[m.scored.MediaItemID]; ok { //nolint:nestif // upstream watchTonight in watch_tonight.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+		if epMeta, ok := enriched.episodeMeta[m.scored.MediaItemID]; ok {
 			if epMeta.SeriesID != nil && item.SeriesID == "" {
 				item.SeriesID = *epMeta.SeriesID
 			}
@@ -287,6 +267,37 @@ type mergedItem struct {
 	scored recommendations.ScoredItem
 	source string // "continue_watching", "next_up", "recommendation"
 	meta   *sections.SectionItemMeta
+	// recRank is the item's place in the reader's list; items not in it
+	// share the rank after the last.
+	recRank int
+}
+
+// compareWatchTonight orders Watch Tonight's merged items: highest score
+// first. Equal scores, such as every Continue Watching or Next Up item the
+// recommendations do not hold, go most recent activity first (progress for
+// Continue Watching; for Next Up the time its row ranks by, the last watch
+// or, with new releases first, a later release), then in the reader's
+// order, then by content ID, so every read answers the same list.
+func compareWatchTonight(a, b mergedItem) int {
+	if c := cmp.Compare(b.scored.Score, a.scored.Score); c != 0 {
+		return c
+	}
+	if c := b.activityAt().Compare(a.activityAt()); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.recRank, b.recRank); c != 0 {
+		return c
+	}
+	return strings.Compare(a.scored.MediaItemID, b.scored.MediaItemID)
+}
+
+// activityAt is when the profile last acted on the item's Continue Watching
+// or Next Up entry; zero for a recommendation only.
+func (m mergedItem) activityAt() time.Time {
+	if m.meta == nil {
+		return time.Time{}
+	}
+	return m.meta.SortTimestamp
 }
 
 type scoredCWItem struct {
@@ -385,6 +396,12 @@ func (h *RecommendationsHandler) fetchLiveCWAndNextUp(ctx context.Context, userI
 		position := entry.PositionSeconds
 		duration := entry.DurationSeconds
 		updatedAt := entry.UpdatedAt
+		// Stores that keep only the whole-second string leave
+		// UpdatedAtTime zero.
+		progressAt := entry.UpdatedAtTime
+		if progressAt.IsZero() {
+			progressAt, _ = time.Parse(time.RFC3339, entry.UpdatedAt)
+		}
 		cwItems = append(cwItems, scoredCWItem{
 			contentID: entry.MediaItemID,
 			meta: sections.SectionItemMeta{
@@ -392,6 +409,7 @@ func (h *RecommendationsHandler) fetchLiveCWAndNextUp(ctx context.Context, userI
 				DurationSeconds:   &duration,
 				ProgressUpdatedAt: &updatedAt,
 				ItemSource:        "in_progress",
+				SortTimestamp:     progressAt,
 			},
 		})
 	}

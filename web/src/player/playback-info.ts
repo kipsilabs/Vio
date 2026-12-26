@@ -9,6 +9,7 @@ import {
   formatSampleRate,
   mentionsAtmos,
 } from "@/lib/mediaFormat";
+import { t, type MessageKey, type TextValues } from "@/i18n";
 import { videoRangeLabel } from "@/lib/videoRange";
 import type { BrowserEngineOutput } from "./engine";
 import type { DeliveryV3, PlanV3 } from "./protocol-v3";
@@ -19,6 +20,10 @@ import {
   TRANSFORMATION_VIDEO_TO_H264_V3,
 } from "./protocol-v3";
 import type { PlayerAudioTrack, PlayerFileVersion, PlayerVideoTrack, QualityOption } from "./types";
+import { formatDecimal } from "@/lib/numberFormat";
+
+/** `t`, or a component's `useT()` result. */
+type Translate = (id: MessageKey, values?: TextValues) => string;
 
 export interface RuntimePlaybackStats {
   playerWidth?: number;
@@ -72,7 +77,7 @@ export function buildPlaybackInfoSections({
 
   return [
     {
-      title: "Player",
+      title: t("web.player.info.section.player"),
       rows: [
         {
           label: t("web.player.info.player"),
@@ -105,87 +110,87 @@ export function buildPlaybackInfoSections({
       ],
     },
     {
-      title: "Video Info",
+      title: t("web.player.info.section.video"),
       rows: [
         {
-          label: "Player dimensions",
+          label: t("web.player.info.playerDimensions"),
           value: formatDimensions(runtimeStats.playerWidth, runtimeStats.playerHeight),
         },
         {
-          label: "Video resolution",
+          label: t("web.player.info.videoResolution"),
           value: formatDimensions(runtimeStats.videoWidth, runtimeStats.videoHeight),
         },
         {
-          label: "Dropped frames",
+          label: t("web.player.info.droppedFrames"),
           value: formatFrameCount(runtimeStats.droppedFrames),
         },
         {
-          label: "Corrupted frames",
+          label: t("web.player.info.corruptedFrames"),
           value: formatFrameCount(runtimeStats.corruptedFrames),
         },
       ],
     },
     {
-      title: "Playback Stream Info",
+      title: t("web.player.info.section.stream"),
       rows: [
         {
-          label: "Video codec",
+          label: t("web.player.info.videoCodec"),
           value: formatDeliveredVideoCodec(plan),
         },
         {
-          label: "Audio codec",
+          label: t("web.player.info.audioCodec"),
           value: formatDeliveredAudioCodec(plan),
         },
       ],
     },
     {
-      title: "Current Source File",
+      title: t("web.player.info.section.source"),
       rows: [
         {
-          label: "Container",
+          label: t("web.player.info.container"),
           value: displayValue(currentSourceVersion?.container),
         },
         {
-          label: "Size",
+          label: t("web.player.info.size"),
           value: formatFileSize(currentSourceVersion?.file_size, {
             iecUnits: true,
             fallback: "—",
           }),
         },
         {
-          label: "Bitrate",
+          label: t("web.player.info.bitrate"),
           value: formatMbpsFromKbps(currentSourceVersion?.bitrate),
         },
         {
-          label: "Video codec",
+          label: t("web.player.info.videoCodec"),
           value: formatOriginalVideoCodec(currentSourceVersion, videoTrack),
         },
         {
-          label: "Video bitrate",
+          label: t("web.player.info.videoBitrate"),
           value: formatMbpsFromKbps(videoTrack?.bitrate),
         },
         {
-          label: "Video range type",
+          label: t("web.player.info.videoRangeType"),
           value: formatVideoRangeType(currentSourceVersion, videoTrack),
         },
         {
-          label: "Color range",
+          label: t("web.player.info.colorRange"),
           value: formatColorRange(videoTrack?.color_range),
         },
         {
-          label: "Audio codec",
+          label: t("web.player.info.audioCodec"),
           value: formatOriginalAudioCodec(currentSourceVersion, audioTrack),
         },
         {
-          label: "Audio bitrate",
+          label: t("web.player.info.audioBitrate"),
           value: formatBitrate(audioTrack?.bitrate, "—"),
         },
         {
-          label: "Audio channels",
+          label: t("web.player.info.audioChannels"),
           value: formatAudioChannels(currentSourceVersion, audioTrack),
         },
         {
-          label: "Audio sample rate",
+          label: t("web.player.info.audioSampleRate"),
           value: formatSampleRate(audioTrack?.sample_rate, "—"),
         },
       ],
@@ -202,15 +207,16 @@ export function buildPlaybackInfoSections({
  * not a rung, and it is also how the viewer returns to the source: Auto plays
  * the original file whenever the device and connection can carry it. Older
  * servers still list that source as an "original" entry, which is dropped
- * here.
+ * here. `translate` lets a component that memoizes the entries rebuild them
+ * when the language changes.
  */
-export function qualityOptionsFromPlanV3(plan: PlanV3): QualityOption[] {
+export function qualityOptionsFromPlanV3(plan: PlanV3, translate: Translate = t): QualityOption[] {
   const rungs = plan.available_qualities
     .filter((quality) => quality.label !== QUALITY_ORIGINAL_V3)
     .map((quality) => ({
       id: quality.label,
       label: quality.display_name || quality.label,
-      sublabel: formatQualityBitrate(quality.bitrate_kbps),
+      sublabel: formatQualityBitrate(translate, quality.bitrate_kbps),
       resolution: quality.height ? `${quality.height}p` : "",
       bitrateKbps: quality.bitrate_kbps ?? 0,
     }));
@@ -224,7 +230,9 @@ export function qualityOptionsFromPlanV3(plan: PlanV3): QualityOption[] {
   return [
     {
       id: "auto",
-      label: plan.bandwidth_limit ? "Auto · limited after buffering" : "Auto",
+      label: plan.bandwidth_limit
+        ? translate("bufferingQuality.autoLimited")
+        : translate("web.player.quality.auto"),
       sublabel: "",
       resolution: "",
       bitrateKbps: 0,
@@ -234,120 +242,41 @@ export function qualityOptionsFromPlanV3(plan: PlanV3): QualityOption[] {
 }
 
 /**
- * The menu entry the current plan delivers. An auto preference lights Auto.
- * Any other preference lights the entry the server names as the plan's
- * `active_quality`, or none when the plan delivers no entry on this menu, so
- * Auto stays selectable.
- *
- * `active_quality` is authoritative and is the only path a current server
- * takes. `delivered` and `source` are a fallback for older bridge servers that
- * do not publish `active_quality` yet: see `inferActiveQualityOptionId`.
+ * The status tags on a quality-menu version row: the version playing now and
+ * the one the viewer asked for, which differ after an automatic switch.
+ */
+export function buildVersionStatusLabels(version: {
+  isCurrentSource: boolean;
+  isRequestedSource: boolean;
+}): string[] {
+  if (version.isCurrentSource && version.isRequestedSource) {
+    return [t("web.player.quality.versionPlaying")];
+  }
+
+  const labels: string[] = [];
+  if (version.isCurrentSource) {
+    labels.push(t("web.player.quality.versionPlaying"));
+  }
+  if (version.isRequestedSource) {
+    labels.push(t("web.player.quality.versionRequested"));
+  }
+  return labels;
+}
+
+/**
+ * The menu entry the current plan delivers. An auto preference, including the
+ * legacy source labels, lights Auto. Any other preference lights the entry the
+ * server names as the plan's `active_quality`, or none when the plan delivers
+ * no entry on this menu, so Auto stays selectable.
  */
 export function resolveActiveQualityOptionId(
   options: QualityOption[],
   preference: string,
   activeQuality?: string,
-  delivered?: EffectiveRecipeV3,
-  source?: Pick<SourceDescriptorV3, "height" | "bitrate_kbps">,
 ): string | null {
   if (options.length === 0) return null;
   if (normalizeQualityPreferenceV3(preference) === "auto") return "auto";
-  // Primary path: the server names the delivered rung.
-  if (activeQuality) {
-    return options.find((option) => option.id === activeQuality)?.id ?? null;
-  }
-  // Fallback path: an older server does not publish `active_quality`. Infer
-  // the lit rung from the delivered recipe and the source it came from. This
-  // never runs when the server names a rung, so there is one source of truth.
-  return inferActiveQualityOptionId(options, preference, delivered, source);
-}
-
-// The server's bitrate ladder classes (bitrateLadder), smallest first.
-const LADDER_CLASS_BOXES = [
-  { width: 854, height: 480 },
-  { width: 960, height: 540 },
-  { width: 1280, height: 720 },
-  { width: 1920, height: 1080 },
-  { width: 3840, height: 2160 },
-] as const;
-
-/**
- * The ladder class an encoded frame belongs to: the smallest class box that
- * holds it, as the server's ladderClassForSize decides. A 1280x688 encode is
- * 720p and a 1920x800 scope encode is 1080p.
- */
-function ladderClassHeight(width?: number, height?: number): number | null {
-  if (!isPositive(height)) return null;
-  const box = LADDER_CLASS_BOXES.find(
-    (candidate) => height <= candidate.height && (!isPositive(width) || width <= candidate.width),
-  );
-  // A frame larger than every box is in the largest class.
-  return box?.height ?? 2160;
-}
-
-/**
- * The menu rung that encodes at a ladder class's Medium bitrate. The 540p
- * class, which a low bitrate cap can choose, has no menu rung.
- */
-function classMediumRungId(classHeight: number): string | null {
-  switch (classHeight) {
-    case 480:
-      return "480p";
-    case 540:
-      return null;
-    default:
-      return `${classHeight}p-medium`;
-  }
-}
-
-/**
- * FALLBACK-ONLY recipe inference for plans from servers that do not publish
- * `active_quality`. A plain 2160p/1080p/720p preference uses the ladder's
- * Medium bitrate; when that resolution cap is at or above the source, no rung
- * is lit because the source plays as-is (Auto is the source-preserving choice
- * on current servers). A reduced delivered bitrate or frame reveals a cap that
- * forced a lower class.
- */
-function inferActiveQualityOptionId(
-  options: QualityOption[],
-  preference: string,
-  delivered?: EffectiveRecipeV3,
-  source?: Pick<SourceDescriptorV3, "height" | "bitrate_kbps">,
-): string | null {
-  // No evidence to infer from: the caller has no recipe for this plan, so leave
-  // the menu unlit exactly as a plan without a named entry does today.
-  if (!delivered && !source) return null;
-
-  // A sole rung is effective regardless of the saved preference. Keep the
-  // preference unchanged so it applies again when more qualities are available.
-  if (options.length === 1) return options[0]!.id;
-
-  const normalized = normalizeQualityPreferenceV3(preference).toLowerCase();
-  const exact = options.find((option) => option.id.toLowerCase() === normalized);
-  if (exact) return exact.id;
-
-  const aliasHeight = qualityPreferenceHeight(normalized);
-  if (aliasHeight === null) return null;
-
-  const sourceHeight = source?.height;
-  const sourceKbps = source?.bitrate_kbps;
-  const deliveredKbps = delivered?.bitrate_kbps;
-  const deliveredHeight = delivered?.height;
-  // A smaller delivered frame shows a reduction even when the source bitrate
-  // is unknown.
-  const capped =
-    (isPositive(deliveredKbps) && isPositive(sourceKbps) && deliveredKbps < sourceKbps) ||
-    (isPositive(deliveredHeight) && isPositive(sourceHeight) && deliveredHeight < sourceHeight);
-  // No Original row on this menu (upstream retires it): a source inside the cap
-  // plays as-is, so no rung is lit.
-  if (!capped && isPositive(sourceHeight) && sourceHeight <= aliasHeight) return null;
-
-  // Otherwise the planner encodes at the Medium bitrate of a ladder class: the
-  // preferred one, or a lower one a bitrate cap chose. The delivered frame
-  // names the class; without it, assume the preferred one.
-  const classHeight = ladderClassHeight(delivered?.width, delivered?.height) ?? aliasHeight;
-  const rungId = classMediumRungId(classHeight);
-  return options.find((option) => option.id === rungId)?.id ?? null;
+  return options.find((option) => option.id === activeQuality)?.id ?? null;
 }
 
 /**
@@ -407,13 +336,15 @@ function qualityPreferenceHeight(preference: string): number | null {
 // Quality-menu bitrate label: Mbps with collapsed integers ("8 Mbps", not
 // "8.0 Mbps") — a deliberately different display policy than the canonical
 // formatBitrate/formatMbpsFromKbps in @/lib/mediaFormat.
-function formatQualityBitrate(kbps?: number): string {
+function formatQualityBitrate(translate: Translate, kbps?: number): string {
   if (!isPositive(kbps)) return "";
   if (kbps >= 1000) {
     const mbps = kbps / 1000;
-    return mbps % 1 === 0 ? `${mbps} Mbps` : `${mbps.toFixed(1)} Mbps`;
+    return translate("web.player.quality.bitrateMbps", {
+      mbps: formatDecimal(mbps, mbps % 1 === 0 ? 0 : 1),
+    });
   }
-  return `${kbps} kbps`;
+  return translate("web.player.quality.bitrateKbps", { kbps: kbps });
 }
 
 function formatRequestedSourceVersion(version: PlayerFileVersion): string {
@@ -433,12 +364,12 @@ function formatRequestedSourceVersion(version: PlayerFileVersion): string {
 export function formatDelivery(delivery: DeliveryV3): string {
   switch (delivery) {
     case "original_http":
-      return "Direct Play";
+      return t("web.player.info.delivery.directPlay");
     case "server_remux_progressive":
     case "server_remux_hls":
-      return "Direct Streaming";
+      return t("web.player.info.delivery.directStream");
     case "server_transcode_hls":
-      return "Transcode";
+      return t("web.player.info.delivery.transcode");
   }
 }
 
@@ -452,7 +383,7 @@ export function formatProtocol(streamUrl: string): string {
 }
 
 export function formatStreamType(plan: PlanV3): string {
-  return plan.stream.protocol === "hls" ? "HLS" : "Progressive";
+  return plan.stream.protocol === "hls" ? "HLS" : t("web.player.info.streamTypeProgressive");
 }
 
 export function formatDimensions(width?: number, height?: number): string {
@@ -479,17 +410,20 @@ export function formatFrameCount(value?: number | null): string {
 export function formatDeliveredVideoCodec(plan: PlanV3): string {
   const base = formatCodecLabel(plan.effective_recipe.video_codec);
   if (base === "—") return base;
-  if (plan.delivery === "original_http") return `${base} (direct)`;
-  const transcoded = planTransforms(plan, TRANSFORMATION_VIDEO_TO_H264_V3);
-  return `${base} (${transcoded ? "transcoded" : "copy"})`;
+  return formatDeliveredCodec(base, plan, TRANSFORMATION_VIDEO_TO_H264_V3);
 }
 
 export function formatDeliveredAudioCodec(plan: PlanV3): string {
   const base = formatCodecLabel(plan.effective_recipe.audio_codec);
   if (base === "—") return base;
-  if (plan.delivery === "original_http") return `${base} (direct)`;
-  const transcoded = planTransforms(plan, TRANSFORMATION_AUDIO_TO_AAC_V3);
-  return `${base} (${transcoded ? "transcoded" : "copy"})`;
+  return formatDeliveredCodec(base, plan, TRANSFORMATION_AUDIO_TO_AAC_V3);
+}
+
+function formatDeliveredCodec(codec: string, plan: PlanV3, transformation: string): string {
+  if (plan.delivery === "original_http") return t("web.player.info.codec.direct", { codec });
+  return planTransforms(plan, transformation)
+    ? t("web.player.info.codec.transcoded", { codec })
+    : t("web.player.info.codec.copy", { codec });
 }
 
 function planTransforms(plan: PlanV3, name: string): boolean {
@@ -529,11 +463,11 @@ export function formatVideoRangeType(
 export function formatColorRange(value?: string): string {
   switch (value?.trim().toLowerCase()) {
     case "tv":
-      return "Limited (tv)";
+      return t("web.player.info.colorRangeLimited");
     case "pc":
-      return "Full (pc)";
+      return t("web.player.info.colorRangeFull");
     case "unknown":
-      return "Unknown";
+      return t("web.player.info.colorRangeUnknown");
     default:
       return "—";
   }

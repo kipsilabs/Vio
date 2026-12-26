@@ -255,6 +255,7 @@ func registerProfiles(reg *Registry) {
 
 	update := humaOp(http.MethodPatch, Prefix+"/profiles/{id}", "updateProfile", "profiles",
 		"Update a household profile; omitted members are unchanged.")
+	update.Description = "Only an update that changes avatar takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, the update changes nothing and answers 503 dependency_unavailable with Retry-After: 30; repeat it then."
 	// v1 UpdateProfile answers a taken name with 409 name_conflict, which
 	// serviceProblem carries through as conflict; the status is this
 	// operation's own, not one the class implies.
@@ -283,6 +284,7 @@ func registerProfiles(reg *Registry) {
 
 	del := humaOp(http.MethodDelete, Prefix+"/profiles/{id}", "deleteProfile", "profiles",
 		"Delete a household profile; the primary profile cannot be deleted.")
+	del.Description = "The delete takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then."
 	del.DefaultStatus = http.StatusNoContent
 	// v1 DeleteProfile answers the primary profile with 409
 	// primary_profile_protected.
@@ -427,30 +429,29 @@ type PlaybackSession struct {
 	ProfileName              string  `json:"profile_name" doc:"Empty when unknown" example:"Laura"`
 	MediaFileID              ID      `json:"media_file_id" example:"42"`
 	RequestedMediaFileID     ID      `json:"requested_media_file_id" doc:"The file the client asked for before any version substitution" example:"42"`
-	ContentID                string  `json:"content_id" doc:"Catalog content id of the playing item; empty when unknown" example:"tt0111161"`
-	MediaTitle               string  `json:"media_title" example:"The Shawshank Redemption"`
-	MediaType                string  `json:"media_type" doc:"Catalog item type; empty when unknown" example:"movie"`
-	SeriesName               string  `json:"series_name" doc:"Empty unless an episode" example:""`
-	EpisodeName              string  `json:"episode_name" doc:"Empty unless an episode" example:""`
+	MediaItemID              string  `json:"media_item_id" doc:"Catalog content id of what is playing: the episode for an episode; empty when unknown" example:"tt0111161"`
+	MediaTitle               string  `json:"media_title" doc:"Episode or item title; empty when unknown" example:"The Shawshank Redemption"`
+	MediaType                string  `json:"media_type" doc:"episode, or the catalog item type; empty when unknown" example:"movie"`
+	SeriesTitle              string  `json:"series_title" doc:"Series title for an episode; empty otherwise" example:""`
 	SeasonNumber             *int    `json:"season_number" nullable:"true" doc:"null unless an episode" example:"1"`
 	EpisodeNumber            *int    `json:"episode_number" nullable:"true" doc:"null unless an episode" example:"1"`
-	PosterURL                string  `json:"poster_url" format:"uri-reference" doc:"Where to fetch the poster; empty when there is none" example:"https://media.example/poster.jpg"`
+	PosterURL                string  `json:"poster_url" format:"uri-reference" doc:"Card-size poster of the title as a path on this server (a signed getArtwork path for cached art, or a signed getItemPoster link); empty when there is none" example:"/api/v2/item-posters/movie-tmdb-278?exp=1795503600&sig=example"`
 	PlayMethod               string  `json:"play_method" doc:"The negotiated method as the node reported it" example:"direct"`
 	ReportingNode            string  `json:"reporting_node" doc:"Identifier of the node serving the stream" example:"api"`
 	NodeDisplayName          string  `json:"node_display_name" doc:"Empty when the node has no display name" example:""`
-	FileDuration             *int    `json:"file_duration" nullable:"true" doc:"Seconds; null when unknown" example:"8520"`
+	FileDuration             *int    `json:"file_duration" nullable:"true" doc:"Length in seconds of what position_seconds is measured against: the file, or the whole book for a multi-file audiobook; null when unknown" example:"8520"`
 	StartedAt                Instant `json:"started_at" example:"2026-01-02T03:04:05.000Z"`
 	UpdatedAt                Instant `json:"updated_at" example:"2026-01-02T03:04:05.000Z"`
 	PositionSeconds          float64 `json:"position_seconds" example:"1234.5"`
 	IsPaused                 bool    `json:"is_paused" example:"false"`
 	HasPlaybackControl       bool    `json:"has_playback_control" doc:"Whether the serving node accepts remote control of this session" example:"true"`
 	ClientIP                 string  `json:"client_ip" doc:"Empty when unknown" example:"192.0.2.10"`
-	ClientName               string  `json:"client_name" doc:"Empty when unknown" example:"Vio for Apple TV"`
+	ClientName               string  `json:"client_name" doc:"Empty when unknown" example:"Silo for Apple TV"`
 	ClientVersion            string  `json:"client_version" doc:"Empty when unknown" example:"1.4.0"`
 	ClientBuild              string  `json:"client_build" doc:"Empty when unknown" example:"1400"`
 	ClientChannel            string  `json:"client_channel" doc:"Empty when unknown" example:"release"`
-	ClientLabel              string  `json:"client_label" doc:"Display label derived from the client name and version; empty when unknown" example:"Vio for Apple TV 1.4"`
-	ClientLabelFull          string  `json:"client_label_full" doc:"Display label with the exact build; empty when unknown" example:"Vio for Apple TV 1.4.0 (1400)"`
+	ClientLabel              string  `json:"client_label" doc:"Display label derived from the client name and version; empty when unknown" example:"Silo for Apple TV 1.4"`
+	ClientLabelFull          string  `json:"client_label_full" doc:"Display label with the exact build; empty when unknown" example:"Silo for Apple TV 1.4.0 (1400)"`
 	ClientUserAgent          string  `json:"client_user_agent" doc:"Empty when unknown" example:""`
 	AudioTrackIndex          int     `json:"audio_track_index" example:"0"`
 	TranscodeAudio           bool    `json:"transcode_audio" example:"false"`
@@ -547,10 +548,10 @@ func playbackSessionOf(v handlers.PlaybackSessionView) PlaybackSession {
 		ID: ID(v.SessionID), UserID: IDFromInt(int64(v.UserID)), Username: v.Username,
 		ProfileID: optionalID(v.ProfileID), ProfileName: v.ProfileName,
 		MediaFileID: IDFromInt(int64(v.MediaFileID)), RequestedMediaFileID: IDFromInt(int64(v.RequestedMediaFileID)),
-		ContentID: v.ContentID, MediaTitle: v.MediaTitle, MediaType: v.MediaType,
-		SeriesName: v.SeriesName, EpisodeName: v.EpisodeName, SeasonNumber: v.SeasonNumber, EpisodeNumber: v.EpisodeNumber,
+		MediaItemID: v.MediaItemID, MediaTitle: v.MediaTitle, MediaType: v.MediaType,
+		SeriesTitle: v.SeriesTitle, SeasonNumber: v.SeasonNumber, EpisodeNumber: v.EpisodeNumber,
 		PosterURL: v.PosterURL, PlayMethod: v.PlayMethod, ReportingNode: v.ReportingNode, NodeDisplayName: v.NodeDisplayName,
-		FileDuration: v.FileDuration, StartedAt: NewInstant(v.StartedAt), UpdatedAt: NewInstant(v.UpdatedAt),
+		FileDuration: v.MeasuredDuration(), StartedAt: NewInstant(v.StartedAt), UpdatedAt: NewInstant(v.UpdatedAt),
 		PositionSeconds: v.PositionSeconds, IsPaused: v.IsPaused, HasPlaybackControl: v.HasPlaybackControl,
 		ClientIP: v.ClientIP, ClientName: v.ClientName, ClientVersion: v.ClientVersion, ClientBuild: v.ClientBuild,
 		ClientChannel: v.ClientChannel, ClientLabel: v.ClientLabel, ClientLabelFull: v.ClientLabelFull, ClientUserAgent: v.ClientUserAgent,
@@ -649,6 +650,9 @@ type ProfileAvatarUploadInput struct {
 // refused a part outside the declared image types (422 at avatar); the
 // service re-checks the type and the 10 MiB file limit.
 func (reg *Registry) uploadProfileAvatar(ctx context.Context, in *ProfileAvatarUploadInput) (*ProfileOutput, error) {
+	if reg.deps.Profiles == nil {
+		return nil, unavailable("profile")
+	}
 	claims := claimsFrom(ctx)
 	if claims == nil {
 		return nil, NewProblem(TypeAuthenticationRequired, "Authentication is required.")
@@ -705,6 +709,11 @@ func avatarProblem(err error) *Problem {
 	case http.StatusRequestEntityTooLarge:
 		return NewProblem(TypePayloadTooLarge, fmt.Sprintf("The avatar exceeds the %d-byte limit.", maxAvatarBytes))
 	case http.StatusServiceUnavailable:
+		// A busy avatar lock tells the caller when to retry; a missing upload
+		// store has no such hint.
+		if apiErr.RetryAfter > 0 {
+			return serviceProblem(err)
+		}
 		return unavailable("avatar upload")
 	}
 	return serviceProblem(err)
@@ -750,6 +759,10 @@ func (reg *Registry) listProfiles(ctx context.Context, _ *struct{}) (*ProfileCol
 		if claims.IsRemotePlayback() && v.ID != claims.ProfileID {
 			continue
 		}
+		// So does a profile-bound API key.
+		if claims.APIKeyProfileID != "" && v.ID != claims.APIKeyProfileID {
+			continue
+		}
 		profile, p := profileOf(v)
 		if p != nil {
 			return nil, p
@@ -760,7 +773,7 @@ func (reg *Registry) listProfiles(ctx context.Context, _ *struct{}) (*ProfileCol
 	var maxProfiles *int
 	// The handoff list is filtered to one profile, so its length says nothing
 	// about room left in the household.
-	if view.MaxProfiles >= 1 && !claims.IsRemotePlayback() {
+	if view.MaxProfiles >= 1 && !claims.IsRemotePlayback() && claims.APIKeyProfileID == "" {
 		maxProfiles = &view.MaxProfiles
 	}
 	return &ProfileCollectionOutput{Body: ProfileCollection{
@@ -1045,6 +1058,16 @@ func (u ProfileUpdate) toRequest() (handlers.ProfileUpdateRequest, *Problem) {
 		req.AllowedLibraryIDs = &ids
 	}
 	return req, nil
+}
+
+// negate lowers requests_allowed onto the stored block: nil stays nil (leave
+// it untouched), and a value flips.
+func negate(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := !*b
+	return &v
 }
 
 // advisoryAgePatch lowers the advisory-age member onto the v1 request, where

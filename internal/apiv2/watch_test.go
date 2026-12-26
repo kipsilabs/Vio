@@ -43,19 +43,10 @@ func (f *fakeWatch) WatchDetail(_ context.Context, userID int, profileID, conten
 		return nil, &handlers.APIError{Status: http.StatusBadRequest, Code: "invalid_watch_target", Message: "Content is not directly playable"}
 	case "movie:heat-1995":
 		three := 3
-		ranking := &catalogpkg.VirtualRanking{
-			ProfileLabel: "4K HDR",
-			Source:       catalogpkg.VirtualRankingSourceProfile,
-			Criteria: []catalogpkg.VirtualRankingCriterion{
-				{Attribute: "score", Direction: "desc"},
-				{Attribute: "resolution", Direction: "desc"},
-			},
-		}
 		detail := &catalogpkg.WatchDetail{
 			ContentID: contentID, Type: "movie", Title: "Heat", Year: 1995,
 			EffectiveSubtitleLanguage: "eng", HasEffectiveSubtitleLang: true,
-			VirtualRanking: ranking,
-			PosterURL:      "/api/images/poster/heat.jpg?size=medium", PosterThumbhash: "poster-hash",
+			PosterURL: "/api/images/poster/heat.jpg?size=medium", PosterThumbhash: "poster-hash",
 			BackdropURL: "/api/images/backdrop/heat.jpg?size=medium", BackdropThumbhash: "backdrop-hash",
 			Versions: []catalogpkg.FileVersion{{
 				FileID: 42, Resolution: "1080p", CodecVideo: "h264", CodecAudio: "eac3", Container: "mkv", FileSize: 1024, Duration: 10200, Bitrate: 8000000,
@@ -67,7 +58,7 @@ func (f *fakeWatch) WatchDetail(_ context.Context, userID int, profileID, conten
 				MarkerPreviews: []catalogpkg.VersionMarkerPreview{{MarkerSegment: models.MarkerSegment{Kind: "intro", StartSeconds: 0, EndSeconds: 90}, ThumbnailURL: "https://images.example.test/intro.webp", ThumbnailThumbhash: "AQID", ThumbnailCaptureSeconds: 0}},
 				Trickplay:      f.trickplay,
 			}},
-			PlaybackVariants: []catalogpkg.PlaybackVariant{{VariantID: "v1", PartCount: 1, DefaultFileID: 42, VirtualRanking: ranking, Parts: []catalogpkg.PlaybackVariantPart{{PartIndex: 0, DefaultFileID: 42}}}},
+			PlaybackVariants: []catalogpkg.PlaybackVariant{{VariantID: "v1", PartCount: 1, DefaultFileID: 42, Parts: []catalogpkg.PlaybackVariantPart{{PartIndex: 0, DefaultFileID: 42}}}},
 			Subtitles:        []catalogpkg.SubtitleInfo{{Source: "embedded", Language: "eng"}},
 			Credits:          &catalogpkg.Marker{Start: 10000, End: 10200},
 		}

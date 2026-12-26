@@ -35,7 +35,6 @@ const (
 // the others take database arrival order.
 const (
 	LifecycleFrontendNative   = "native"
-	LifecycleFrontendBridge   = "bridge"
 	LifecycleFrontendJellyfin = "jellyfin"
 	LifecycleFrontendABS      = "abs"
 )
@@ -86,6 +85,9 @@ type LifecycleStart struct {
 	// LiveRow is the session's playback_sessions_sync row as a sync would
 	// write it now (worker.SessionSyncRowJSON).
 	LiveRow json.RawMessage
+	// Watch is the session's watch-time measurement so far; nil when it has
+	// none yet.
+	Watch json.RawMessage
 }
 
 // playbackLifecycleStore is the admin store's side of session lifecycle.
@@ -97,6 +99,11 @@ type playbackLifecycleStore interface {
 	// a client sequence to paused or playing. ok is false when nothing
 	// changed.
 	SetLifecyclePaused(ctx context.Context, sessionID string, paused bool) (LifecycleTransition, bool, error)
+	// ConfirmLifecyclePause moves a native session to the pause state its
+	// player confirmed over the control socket, unless the attempt accepted
+	// progress after the confirmation was received at receivedSequence. ok
+	// is false when nothing changed.
+	ConfirmLifecyclePause(ctx context.Context, sessionID string, paused bool, receivedSequence int64) (LifecycleTransition, bool, error)
 	// RecordEnd ends the session's lifecycle and records its admin history
 	// row in one transaction. The row takes the reason of the end that
 	// stopped the lifecycle first, which may be an earlier one than entry's.
@@ -137,7 +144,7 @@ func writeLifecycleStart(ctx context.Context, db interface {
 		ON CONFLICT (session_id) DO NOTHING
 		RETURNING seq, updated_at, state`,
 		start.SessionID, start.Frontend, start.UserID, start.ProfileID, start.MediaFileID,
-		start.RequestedMediaFileID, start.PersistenceDisabled, start.StartedAt, string(facts)).Scan(&t.Seq, &t.At, &t.State)
+		start.RequestedMediaFileID, start.PersistenceDisabled, start.StartedAt, string(facts), nullableJSON(start.Watch)).Scan(&t.Seq, &t.At, &t.State)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LifecycleTransition{}, false, nil
 	}
@@ -162,6 +169,35 @@ func (s *PGPlaybackAdminStore) SetLifecyclePaused(ctx context.Context, sessionID
 	}
 	if err != nil {
 		return LifecycleTransition{}, false, fmt.Errorf("recording playback lifecycle pause: %w", err)
+	}
+	return t, true, nil
+}
+
+func (s *PGPlaybackAdminStore) ConfirmLifecyclePause(ctx context.Context, sessionID string, paused bool, receivedSequence int64) (LifecycleTransition, bool, error) {
+	if s == nil || s.pool == nil {
+		return LifecycleTransition{}, false, nil
+	}
+	t := LifecycleTransition{SessionID: sessionID, State: lifecycleState(paused)}
+	// The share lock on the attempt row orders the confirmation against
+	// ApplyProgress, which holds that row's lock while it writes the
+	// lifecycle: progress committed first and newer than the receipt fails
+	// the sequence check, and progress committed later sets its own state.
+	err := s.pool.QueryRow(ctx, `
+		WITH attempt AS (
+			SELECT 1 FROM playback_v3_attempts
+			WHERE session_id = $1::uuid AND expires_at > NOW() AND stopped_at IS NULL AND last_sequence <= $3
+			FOR SHARE
+		)
+		UPDATE playback_session_lifecycle
+		SET state = $2, seq = nextval('playback_session_lifecycle_seq'), updated_at = NOW()
+		WHERE session_id = $1 AND frontend = 'native' AND state NOT IN ('stopped', $2)
+		  AND EXISTS (SELECT 1 FROM attempt)
+		RETURNING seq, updated_at`, sessionID, t.State, receivedSequence).Scan(&t.Seq, &t.At)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return LifecycleTransition{}, false, nil
+	}
+	if err != nil {
+		return LifecycleTransition{}, false, fmt.Errorf("recording confirmed playback pause: %w", err)
 	}
 	return t, true, nil
 }
@@ -397,23 +433,23 @@ func lifecycleContext(ctx context.Context) (context.Context, context.CancelFunc)
 
 // recordEnd writes an end's admin history row through the lifecycle, and
 // announces the end when it is the one that stopped an announced session.
-// It reports false when this server keeps no lifecycle, so the caller
-// writes the history row the old way.
-func (h *PlaybackHandler) recordEnd(ctx context.Context, session *playback.Session, entry AdminPlaybackHistoryEntry) bool {
+// It reports handled false when this server keeps no lifecycle, so the
+// caller writes the history row the old way, and the write's error.
+func (h *PlaybackHandler) recordEnd(ctx context.Context, session *playback.Session, entry AdminPlaybackHistoryEntry) (handled bool, _ error) {
 	store, ok := h.AdminStore.(playbackLifecycleStore)
 	if !ok || lifecycleIDParam(session.ID) == nil {
-		return false
+		return false, nil
 	}
 	t, won, err := store.RecordEnd(ctx, entry, sessionFrontend(session))
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to record admin history", "component", "api", "session", session.ID, "error", err)
-		return true
+		return true, err
 	}
 	if !won {
-		return true
+		return true, nil
 	}
 	if _, ready := h.lifecycleEventsReady(); !ready {
-		return true
+		return true, nil
 	}
 	view := PlaybackLifecycleEventView{Transition: t}
 	if history, err := h.LifecycleViews.ReadAdminPlaybackHistoryEntry(ctx, session.ID); err != nil {
@@ -422,7 +458,7 @@ func (h *PlaybackHandler) recordEnd(ctx context.Context, session *playback.Sessi
 		view.History = history
 	}
 	h.publishLifecycleView(ctx, view)
-	return true
+	return true, nil
 }
 
 // sessionFrontend names the surface a session started from, for the
@@ -458,10 +494,14 @@ func (h *PlaybackHandler) publishLifecycle(ctx context.Context, t LifecycleTrans
 func (h *PlaybackHandler) publishLifecycleView(ctx context.Context, view PlaybackLifecycleEventView) {
 	t := view.Transition
 	event := t.eventName()
-	if err := h.EventsHub.PublishJSON(ctx, evt.ChannelSessions, event, h.LifecycleEncoder.EncodePlaybackLifecycleEvent(view), evt.PublishOptions{
+	opts := evt.PublishOptions{
 		AdminOnly: true,
 		EventID:   "playback-lifecycle:" + strconv.FormatInt(t.Seq, 10),
-	}); err != nil {
+	}
+	if view.Session != nil {
+		opts.EpisodeFileItem = view.Session.EpisodeFileItem
+	}
+	if err := h.EventsHub.PublishJSON(ctx, evt.ChannelSessions, event, h.LifecycleEncoder.EncodePlaybackLifecycleEvent(view), opts); err != nil {
 		slog.WarnContext(ctx, "failed to publish a playback lifecycle event", "component", "api", "session", t.SessionID, "event", event, "error", err)
 	}
 }

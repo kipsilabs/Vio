@@ -3,9 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/plugins"
 )

@@ -107,7 +107,7 @@ func createProfile(
 }
 
 func (s *PostgresUserStore) GetProfile(ctx context.Context, id string) (*userstore.Profile, error) {
-	return getProfile(ctx, s.pool, s.userID, id)
+	return getProfile(ctx, s.db, s.userID, id)
 }
 
 // ProfileInTransaction reuses the owning profile and library membership read.
@@ -572,10 +572,8 @@ var _ userstore.AuditedProfileDeleter = (*PostgresUserStore)(nil)
 // DeleteProfileAudited is DeleteProfile with audit run in the delete's
 // transaction before it commits; a nil audit records nothing. The profile row
 // is locked before it is read, so audit sees the image that was deleted.
-//
-//nolint:funlen // The audited delete keeps its checks in one transaction.
 func (s *PostgresUserStore) DeleteProfileAudited(ctx context.Context, id string, audit func(tx pgx.Tx, deleted *userstore.Profile) error) ([]string, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction for profile delete: %w", err)
 	}
@@ -743,30 +741,6 @@ func deleteProfileDataTx(ctx context.Context, tx pgx.Tx, userID int, id string) 
 		}
 	}
 	return collectionIDs, nil
-}
-
-func (s *PostgresUserStore) VerifyPIN(ctx context.Context, profileID, pin string) (bool, error) {
-	var pinHash string
-	err := s.pool.QueryRow(ctx, "SELECT pin_hash FROM user_profiles WHERE user_id = $1 AND id = $2", s.userID, profileID).Scan(&pinHash)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, fmt.Errorf("profile %s not found", profileID)
-	}
-	if err != nil {
-		return false, fmt.Errorf("querying PIN hash for profile %s: %w", profileID, err)
-	}
-	if pinHash == "" {
-		return false, fmt.Errorf("profile %s has no PIN set", profileID)
-	}
-	permit, err := passwordhash.AdmitAhead(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer permit.Release()
-	ok, err := permit.Matches([]byte(pinHash), []byte(pin))
-	if err != nil {
-		return false, fmt.Errorf("comparing PIN for profile %s: %w", profileID, err)
-	}
-	return ok, nil
 }
 
 // deleteProfileSectionOverrides takes a profile's entries out of the account's

@@ -134,7 +134,6 @@ These are the protocol-v3 feature strings this server version advertises:
 | `authorized_media_origins_v1` | Meaningful only with the token above: the client also honors credential-free absolute media URLs on server-designated proxy origins, which restores distributed egress for a header-authenticated attempt (§4.1) |
 | `software_video_decode_v1` | Exact/platform-attested clients may qualify bounded `video_decode[]` entries with `hardware: false` for direct/original delivery; without the opt-in those evidence tiers remain hardware-only (§3) |
 | `plan_invalidated_v1` | The client can be told mid-session that the plan it is playing was withdrawn, over the realtime `plan_invalidated` command, and replans off it. A session that did not negotiate it is stopped instead (§6.1) |
-| `default_audio_reconcile_response_v1` | A client can answer the `default_audio_reconciliation` withdrawal through the dedicated `answers_plan_invalidation` correlation instead of ordinary failure recovery |
 | `plan_source_duration_v1` | `source.duration_seconds` is populated when known, so its absence means *unknown* rather than *unsupported* (§5) |
 | `buffering_quality_v1` | An opted-in client may send the optional buffering fields on start and replan, and the server records and applies learned limits for it ([Buffering quality](#buffering-quality-native-v2)) |
 | `playback_plan_summary_v1` | `POST /playback/route-events` accepts the `plan_summary` event (§7.4, [Buffering quality](#buffering-quality-native-v2)) |
@@ -150,6 +149,7 @@ These are the protocol-v3 feature strings this server version advertises:
 | `hls_subtitle_renditions_all_v1` | Only with `hls_subtitle_renditions_v1` (and `hls_remux_subtitle_renditions_v1` for a remux). Every embedded text track the source's index can read, up to 64, becomes a WebVTT rendition of the HLS plan's stream, read on demand; those inventory rows carry `hls_rendition`, and switching among them keeps the stream (§8) |
 | `progressive_range_refusal_v1` | Sent by the client in `deliveries.progressive.features` rather than `client_features`. The client reopens a progressive remux at its current position when the stream refuses a mid-stream range. Its `server_remux_progressive` URLs then carry `remux_range=refuse`, except one served by a proxy that does not advertise `remux_range_refusal_v1` (§4.1), and a GET whose `Range` starts past byte 0, or is a suffix range, answers `409` before the remux starts instead of streaming from the origin, which a browser would read again from byte zero ([playback API](../playback-api.md#delivery)) |
 | `surround_bitstream_conversion_v1` | Advertised only. A client whose exact audio evidence shows it would decode a surround track to PCM, while its sink validates E-AC-3 or AC-3 5.1 but not the source codec, may receive a copy-video `server_remux_hls` that converts the track to that codec (`decision_reason: surround_bitstream_conversion`, §11) |
+| `hls_transport_marker_v1` | Sent by the client in `deliveries.hls.features` rather than `client_features`. The client accepts `silo_transport` on the HLS URLs a plan publishes and follows the playlist's URIs as given; a request from a playlist a replan replaced then answers `404 playback_transport_superseded` instead of driving the new transport. Without it the URLs stay unmarked (§6, superseded transports) |
 | `parallel_range_origin_v1` | The client sends it in `client_features`; the plan's `stream.parallel_range_url` may then name where to read the file's ranges over several connections (§4.2), unless the client also sends `header_authenticated_media_v1`. The client promises to use that URL exactly as given, adding no account token to it, and to read `stream.url` when the plan has none |
 | `paused_timeout_v1` | The client sends it in `client_features` and promises to leave the player, with its own notice, on `410 playback_session_paused_timeout`: the server ended the session because it stayed paused longer than the administrator allows (§6.3). A client without it gets `410 playback_session_ended` for the same end. Attempt-sticky |
 | `dv8_base_layer_compatibility_ids_v1` | The server honors `dv8_base_layer_compatibility_ids` on an `original_http` delivery, which limits `client_dv8_base_layer_fallback_v1` to the base-layer compatibility ids it names (§3). A server without it does not honor the list, and one whose delivery schema is closed rejects it as an unknown field, so a client sends the list only when this is advertised |
@@ -213,7 +213,12 @@ replays the original response verbatim. Reusing the id with a different body is
 this is, so reusing it for different intent is a client bug the server refuses to
 paper over. If the attempt is known but its session has since expired, the
 response is a `201` terminal with reason `session_expired` rather than a replay
-of a plan that no longer exists.
+of a plan that no longer exists. A stored decision whose primary `stream.url` is
+absolute is served by a media proxy; when the device has since become
+`direct_only`, its replay is a `201` terminal with reason `replacement_required`
+(retryable), and a replayed completed replan is the same terminal in a `200`. The
+stored attempt and the live session do not change. An enrollment that cannot be
+read answers `503 dependency_unavailable` with `Retry-After`.
 
 Playable and terminal decisions are both durable attempts. A terminal start has
 no `session_id` or plan identity, but its response and ownership are retained
@@ -335,8 +340,7 @@ client sending them is not an error, it just achieves nothing.
 ### 2.5 Session liveness
 
 A playback session lasts until the client stops it, the server stops it (for
-example an administrator's stop, or a withdrawn plan the client does not replan
-off, §6.1), or the server decides it was abandoned. The four endpoints above
+example an administrator's stop), or the server decides it was abandoned. The four endpoints above
 are not a heartbeat: a client that calls only those, while its player fetches
 no media from this server, loses its session 90 to 105 seconds after its
 `start` or its last `replan` that returned a playable plan (about five minutes
@@ -513,7 +517,9 @@ position or pause state. The client first mints a single-use ticket with
 `POST /playback/sessions/{session_id}/control/ws-ticket` and offers it in the
 WebSocket subprotocols; [Realtime API](../realtime-api.md#owner-bound-playback-control-handshake)
 defines the handshake and its problem answers (`404 not_found` for an unknown
-session, `410 playback_session_ended` for a stopped one). The server treats the
+session, `410 playback_session_ended` for a stopped one, and
+`410 playback_session_paused_timeout` for one the paused timeout ended when the
+attempt listed `paused_timeout_v1`). The server treats the
 socket as connected only after the player sends a valid `hello`:
 
 ```json
@@ -591,22 +597,6 @@ distinguishes "your evidence didn't support this" from "your device said no." A
 client advertising a strict tier must populate `video_decode[]`; the flat lists
 alone earn it nothing. On `declared` the flat lists grant eligibility and any
 `video_decode[]` entry only restricts it, so that tier never produces this signal.
-
-**A declared container claim does not earn direct play for Matroska.** A
-`containers` list says the player accepted the container *type*, not that it can
-render the particular bytes: one mkv file can carry any video or audio codec and
-arbitrary track layouts. When the route would be `original_http` on an mkv or
-matroska source and `video_evidence` is `declared`, the planner re-plans with
-direct play excluded and prefers a codec-copy MP4 remux (or the transcode that
-follows it), and logs the rule as `route_downgrade: unverified_container` beside
-`decision_reason`. A probed tier (`exact`, `platform_attested`) keeps direct
-play for containers it genuinely supports, which is what the ExoPlayer-class
-clients that play Matroska report; the Apple AVPlayer Matroska mis-advertisement
-is corrected separately by its device quirk. If no packaged route exists — a
-source only the original bytes can carry, such as a client-managed Dolby Vision
-Profile 7 file — the direct plan is kept rather than turning a playable file into
-a terminal. This is a server-side rule precisely because the clients that
-over-claim cannot all be updated.
 
 Note the precise trigger: the signal fires only when *no* entry named the codec.
 If an entry matched the codec but the source exceeded one of its bounds — a
@@ -789,7 +779,15 @@ not natively advertise the source range.
 The narrower claim `client_dv8_base_layer_fallback_v1`, also `original_http`
 only, asserts that the executor decodes a single-layer Dolby Vision Profile 8
 stream through an ordinary HEVC decoder and presents its standards-compatible
-base layer when the output lacks native Dolby Vision. The server keeps every
+base layer when the output lacks native Dolby Vision. The delivery may narrow
+the claim with `dv8_base_layer_compatibility_ids`, the base-layer
+compatibility ids its executor has been shown to present (at most 16, each
+0–15, no repeats); a source whose id it does not name is refused, and an
+absent or empty list keeps every standard id. Only a server that advertises
+`dv8_base_layer_compatibility_ids_v1` honors the list, and an older server
+with a closed delivery schema rejects the field, so a client sends the list,
+and a client that has shown only some ids to work makes the claim, only when
+that feature is advertised. The server keeps every
 other gate: the source must be Profile 8 with no enhancement layer and a
 compatibility id in the standard Profile 8 set (`1` is HDR10, `4` is HLG,
 `2` is BT.709 SDR; `0`, `3`, `5`, `6`, and unknown ids fail closed), scan-proven
@@ -1136,7 +1134,11 @@ request can start it again on the node. Without Redis the session exists only in
 the memory of the API process that started it, so it needs a single API replica
 or session affinity. A transcode the API executes itself (no transcode node) is
 only safe with one API replica or session affinity in any case: each replica
-that rebuilds it starts its own FFmpeg. Proxy-origin URLs
+that rebuilds it starts its own FFmpeg. A replica whose copy of the session
+predates a replan onto a transcode node made on another replica never starts
+FFmpeg for it: it relays the media request to the node the shared node recipe
+store names for the request's transport, or else the node the request's recipe
+card names, and answers 404 when that node can't be reached. Proxy-origin URLs
 (`authorized_media_origins_v1`) are unaffected: the proxy serves from the shared
 grant store rather than from an API process's memory.
 
@@ -1311,18 +1313,59 @@ copy-video serves FFmpeg's own playlist, which a seek re-cuts at other
 keyframes. The end holds for the audio track of the run that learned it, since another
 track can run longer.
 
-The segment layer therefore refuses a name whose writer has not finished it
-instead of serving what is on disk. That covers the HLS muxer's temp file still
-being present for the name and an `init.mp4` that is not a whole ISO-BMFF file
-(FFmpeg truncates and rewrites it in place at a restart, with no temp file).
-Such a request waits for the writer within the segment wait budget, then answers
-`503 unavailable` with `Retry-After: 1` (v2: `dependency_unavailable`), which
-hls.js retries. Once the writer finishes the same name, it is served normally.
+A video segment request past the learned end answers `200` with a segment that
+holds no media: the PAT and PMT of one of the session's MPEG-TS segments (a
+generic H.264 PAT and PMT when none can be read), or an fMP4 `moof` and empty
+`mdat` that gives each track of the init segment an empty run from the
+segment's start. It never waits and never restarts FFmpeg, because a restart
+past the end writes nothing and the player would request the segment again. A
+request that waited on the restart lock checks the end again first. A seek into
+the tail before any run has reached the end restarts FFmpeg there once; it
+writes nothing, and the request answers the same segment.
 
-A response that ends before the length it announced — a file that shrank or was
-replaced under the lease — is aborted instead of being closed cleanly, so the
-client sees a failed transfer and re-requests the segment rather than accepting
-a truncated fragment as delivered.
+A native encoded transcode that starts or reanchors in the tail would give the
+player only such segments, and a player whose first segment holds no media
+cannot prepare. So before the plan is returned, a start within 60 s of the
+stored duration's end probes the file's last video keyframe
+(`playback.ResolveTranscodeStart`); every earlier start reads nothing, since
+the stored metadata keeps no per-stream video length and media often lives on
+network storage. ffprobe lists the video packets from a seek to the later of
+the stored duration and the requested start, and when those hold no keyframe,
+from 10, 30 and then 120 s before that point, since MPEG-TS seeks forward. When the start's segment
+begins after that keyframe, the plan starts at the segment that holds it (an
+MPEG-TS transcode started after the last keyframe writes no video), and
+playback ends at the end of the video as above. A probe that fails, finds no
+video, or has no stored duration keeps the requested start, and so does a
+start more than 60 s before the stored end of a file whose tail is longer. The
+Jellyfin-compatible start path does not probe. A crash, a kill, a
+non-zero exit, or an exit after a demux error has not reached the end, so a
+request past its output restarts it as before. A keyframe-planned copy remux
+lists only the source's own segments and keeps its own rules. The integrated
+server, transcode nodes, and the Jellyfin-compatible transcode serve this the
+same way.
+
+Players differ in how many such segments they step over. hls.js 1.6.15 treats
+a segment with no media as a gap for two segments in a row and for the
+playlist's last; past that it raises a parsing error. A zero-byte body is worse
+there: it fails hls.js's format probe and is requested again without end, which
+is why the answer is a valid segment. To keep later plays off this path, the
+server that answers past the end also lowers the file's stored
+`media_files.duration` to where the run found the media ends, rounded up to a
+whole second (`playback.StreamEndRecorder`). It never lengthens a
+duration, applies only while the stored duration is still the one the transcode
+was planned with (so an end measured on a file since replaced or probed again
+changes nothing), leaves a file with more than one audio track alone (another
+track can run longer than the one the transcode read), and leaves
+`probe_updated_at` alone. Each API process writes a given end once per ten
+minutes; an end that rounds up to the stored duration writes nothing. A
+transcode node carries each transcode's learned end and planned duration in its
+session report from the moment it learns them (`stream_end_seconds`,
+`stream_planned_seconds`), whether or not a player has asked past the end yet,
+and the core stores it the same way, whichever server or proxy relayed the
+segments. Only the API server that holds the playback session
+stores it: with several API servers, a report another one receives changes
+nothing, and the duration stays until a report reaches the holder, a later
+transcode measures it again, or the file is probed again.
 
 ---
 
@@ -1337,8 +1380,7 @@ so explicitly.
 - `source_start_seconds` — where in the *media* this plan begins.
 - `stream_origin_seconds` — the source position that the *transport's* byte-zero
   corresponds to.
-- `player_start_seconds` — where the client should seek the player once its
-  media timeline exists.
+- `player_start_seconds` — where the client should seek the player after load.
 - `timeline_offset_seconds` — what to add to a player position to get a source
   position.
 
@@ -1348,19 +1390,6 @@ Three shapes exist:
 `stream_origin` and `timeline_offset` are `0`, `player_start` is the requested
 position, `can_seek_anywhere` is true when the runtime is known, and
 `seek_restoration` is `player_position` — the client seeks locally.
-
-A transcoded *resume* starts its generation at the segment boundary before the
-requested position, and the complete VOD playlist begins at that segment. The
-plan therefore puts the transport's clock zero there: `stream_origin` and
-`timeline_offset` are that boundary, `player_start` is the sub-segment
-remainder, `seek_window_start_seconds` is the boundary and
-`seek_window_end_seconds` the runtime, and `seek_restoration` is
-`source_position`. Every position at or after the boundary is served natively by
-the segment layer, which restarts FFmpeg in place when the target segment has
-not been produced yet. A target before the boundary belongs to another
-generation: advertising it would make the playlist name segments this
-generation never produces, and a client that prefetches the playlist's first
-entry would restart a healthy encoder for one of them.
 
 Source positions count from the start of the file: the container's first
 timestamp is position 0. Most files start at timestamp zero, but MPEG-TS
@@ -1430,117 +1459,6 @@ cleanly only when FFmpeg read the source to its end. If reading the source fails
 partway, or FFmpeg fails, the server aborts the response instead (no final chunk
 on HTTP/1.1, a stream reset on HTTP/2). A client must treat an incomplete
 response as a transport failure, never as the end of the title.
-
-### Copy-video seek anchor
-
-A copy-video transport copies the source's compressed video, so FFmpeg can only
-start it at a source keyframe. `stream_origin_seconds` is the keyframe FFmpeg's
-input seek actually uses: the last keyframe at or before
-`source_start_seconds`. The distance between them is the copied pre-roll, and it
-is bounded by the GOP that contains the requested position — at most one GOP,
-not a fixed number of seconds.
-
-A progressive copy remux is one forward-only response, so the client applies
-the plan's `player_start_seconds` — the requested position minus the resolved
-origin — as its start and advances past the copied pre-roll. A client must
-apply it once the element's media timeline exists (its `loadedmetadata`, or the
-first event where the element can serve the position): a `currentTime` written
-before metadata is not a seek, because assigning `src` queues the element's load
-algorithm, which resets the default playback start position to zero. The write
-is then lost and the first frame presented is the stream's own first frame.
-
-A browser that reports the response as unseekable — Chromium keeps the element's
-seekable range empty for a chunked body with no byte ranges — cannot be moved
-off that first frame, and the copied pre-roll stands. A non-seek replan that
-rebuilds onto the route (an audio switch, for example) inherits the same origin,
-so the switch lands at the preceding keyframe: up to one GOP behind the position
-that was playing. That offset is intended and is measured against the
-request-time position. A replan's fetch or anchor-probe latency must not move
-that baseline: the replacement starts from the plan's own start, not from the
-outgoing element's live playhead, which includes however long the replan took.
-A client must not try to correct the remaining pre-roll by seeking
-`video.currentTime` after playback: a seek on this stream restarts it at its
-origin (or is answered by a server reanchor) and cannot remove the copied
-pre-roll.
-
-The one-GOP bound is the source's own keyframe interval, not a fixed number of
-seconds. A long-GOP source (a 10 s HEVC interval, for example) legitimately
-anchors more than five seconds back; a check against a fixed 5 s bar would flag
-it as an overshoot.
-
-A progressive remux seek that cannot resolve its anchor inside the first-output
-window is refused with the retryable `transcode_start_failed` seek verdict. The
-viewer's next start at that refused target gets one extended probe window, still
-bounded by the probe's own timeout and the start deadline. The retry is
-recognized from the recorded refusal (profile, requested file, target), not from
-`force_relink`: that flag asks the provider for a fresh pin, which a seek retry
-does not need, and a forced re-query can fail in resolve before the anchor probe
-the grant exists to extend. If that retry still cannot anchor, the start answers
-the non-retryable `seek_anchor_unavailable` terminal instead of showing the same
-retry card again. The retry attempt is sized from that extended window directly;
-the first attempt's retry-reservation margin, which keeps room for a second try
-inside a short first-output window, does not shrink it. The extension is keyed to
-the requested file and target and is consumed by that retry, so a later track
-change, a different position, or a second retry keeps the first-attempt budget.
-
-Segmented HLS does not carry the same offset. Its player starts at the target
-segment rather than at the transport's first frame, because the segment layer
-waits for, or restarts FFmpeg at, that segment.
-
-**A segment restart belongs to the newest seek.** A seek can put several segment
-requests in flight at once: the new target ahead of the produced head, plus
-older waits that have not expired. Each recovery request is numbered when it
-arrives, not when its wait ends, and the newest position the produced window
-cannot reach becomes the viewer's target. A wait or restart issued before it is
-superseded: the wait ends at the fence and never restarts FFmpeg at the older
-position, and the supersession is checked again under the lock that owns the
-restart so a seek recorded in between cannot still move the generation. A
-request that arrives while an in-place restart is running is coalesced onto that
-restart when it lies outside the restart's own production: ahead of its target
-or behind it, because a replacement only produces forward and a backward seek
-must not wait for a forward target it will never satisfy. Otherwise it waits for
-the segment as before. The worker re-reads the coalesced target after each
-restart, so the final position is the last one the viewer asked for. A request
-farther past the produced head than the throttle's forward window is a seek
-rather than sequential prefetch, because a healthy encoder is allowed to run
-ahead of the client by at least that window.
-
-**A generation token rotates only when its replacement is published.** The
-numeric generation in `sgen` advances after the replacement FFmpeg process has
-spawned, not when the old one is killed. Until then the live token still names
-the session, so a request that outlasts the restart either waits or is served
-from the retained predecessor. A restart that fails to spawn leaves the token
-unchanged and answers a retryable `503 unavailable`; it must never answer
-`412 stale_generation` for a successor that does not exist, because the client
-would reload a playlist whose generation was never built and park.
-
-Re-encoding the leading GOP to remove the pre-roll was considered and rejected:
-it changes the delivery and play method — a CPU-cost and route decision, not a
-seek fix. Starting at the next keyframe instead would skip past the requested
-position, which is worse for the viewer than a short rewind. The pre-roll is
-therefore kept.
-
-### Encoded transcode starts in the tail
-
-A stored duration can run past the video: a subtitle track or a bad duration tag
-stretches the container. The synthetic VOD playlist of an encoded transcode
-lists segments up to that duration, so a resume saved at the end of the video
-can land in the tail, and FFmpeg started there writes a segment with no media. A
-player whose first segment has no samples cannot prepare (ExoPlayer stops with a
-parser error).
-
-So before the plan is returned, a start within 60 s of the stored duration's end
-probes the file's last video keyframe (`playback.ResolveTranscodeStart`). Every
-earlier start reads nothing: the stored metadata keeps no per-stream video
-length, and media often lives on network storage. ffprobe lists the video
-packets from a seek to the later of the stored duration and the requested start,
-and when those hold no keyframe, from 10, 30 and then 120 s before that point,
-since MPEG-TS seeks forward. When the start's segment begins after that
-keyframe, the plan starts at the segment that holds it, because an MPEG-TS
-transcode started after the last keyframe writes no video. A probe that fails,
-finds no video, or has no stored duration keeps the requested start, and so does
-a start more than 60 s before the stored end of a file whose tail is longer. The
-Jellyfin-compatible start path does not probe.
 
 ### `source.duration_seconds`
 
@@ -1666,42 +1584,6 @@ without it, if no version that keeps it can play. Malformed
 selections (a track identity that does not parse or names another file, or a
 negative index) are still rejected.
 
-**A rejected pick is an answer, not a silent success.** When a `track_change`
-names a subtitle the effective file's inventory cannot honor — an ordinal past
-the end of the combined space, or an identity minted for another file — the
-plan stays playable with `subtitle.mode: "off"`, but it also carries
-`claims.subtitles.reason: "selection_unavailable"`. That reason is the terminal
-signal for that pick: the client surfaces the failure, releases the optimistic
-menu marker, and must not replay the same `(file, subtitle identity)` again.
-Retrying it unchanged cannot succeed, because nothing about the request or the
-inventory changed. The identical retry keeps the reason (the server reuses the
-out-of-range outcome) and still carries the `subtitle_track_unavailable`
-degradation warning. A client that negotiated
-`subtitle_selection_rejected_v1` may read the reason as authoritative; one that
-did not keeps the pre-existing behavior of treating the plan as subtitles-off.
-The reason is only set by a rejected selection, never by an explicit
-`selected_tracks.subtitle: null` (subtitles off) or by a selection that was
-honored.
-
-An empty `subtitle.inventory` is not always "this file has no subtitles". A
-plan built from declared metadata, or after a probe that was deferred, canceled,
-or failed, has not established the inventory; it publishes
-`claims.subtitles.reason: "inventory_unavailable"` and, where the deferred
-lifecycle applies, `tracks_pending: true`. A verified-empty inventory carries no
-reason. Clients that negotiated `subtitle_inventory_unavailable_v1` keep the
-subtitle menu in its discovery state instead of presenting an empty list as
-final, and defer a menu pick until a verified inventory lands rather than
-sending a bare ordinal in an unknown ordinal space.
-
-**A non-seek replan keeps the live playhead.** `position_seconds` on a
-`track_change`, `quality_change`, or `output_change` is a client snapshot, and a
-client that rebuilds its media element for the change can report the route's
-start position (or a zero it has not filled in). The server therefore resumes a
-non-seek replan at the session's own live position when the session has
-reported one, and uses the request's value only when it has not. `seek_reanchor`
-and `seek_failure_recovery` keep the requested position: there the target is
-the intent.
-
 `local_mutations` (up to 8 entries, 64 chars each) reports client-side
 adjustments — a transport reopen, a PCM decode fallback — that change the
 effective route without changing the plan. They feed the attempt key, so a plan
@@ -1741,21 +1623,71 @@ request's hls delivery listed the feature, enabled or not. A replan that
 omits the hls delivery keeps the opt-in on a disabled hls entry, which plans
 like an absent one, so a later replan that offers HLS again still gets it.
 
+**Superseded transports.** A replan can answer with a new HLS transport under
+the same `session_id`, for example a burn-in transcode after the viewer picks an
+ASS subtitle, or a new quality rung. The new transport restarts FFmpeg with its
+own seek and start segment, while the player the client is replacing still
+holds the previous plan's playlist and keeps fetching numbered segments from
+the same `/playback/transcode/{session_id}/segment/{name}` path. Segment
+numbers alone cannot tell those requests apart, so the server binds every HLS
+URL to its transport:
+
+- When the attempt's hls delivery lists `hls_transport_marker_v1`, the
+  `master.m3u8` URL a plan publishes carries `silo_transport`, an opaque
+  token naming the transport generation (the plan's output directory, or its
+  transcode-node transport id). The playlist echoes its query into every
+  segment and rendition URI, so a client that follows playlist-relative URLs
+  carries the marker without knowing it exists. A client must not compose,
+  strip or move it (§4.2). Without the feature the URL carries no marker: a
+  client that checks a media URL's query against the parameters it knows
+  (header-authenticated clients do) would refuse it.
+- A replan that reuses the running transport (a sidecar-only track change, a
+  subtitle rendition switch) returns the same URL with the same marker. A
+  replan that starts a new transport returns a new marker, and a replan to a
+  delivery that is not HLS supersedes the last HLS transport as well. A seek restart
+  inside a transport and an executor move after a node failure keep it,
+  because the playlist the client holds stays valid across both.
+- A media request whose `silo_transport` names any other transport than the
+  session's current one answers `404` with the code
+  `playback_transport_superseded` (on `/api/v2`, the problem type of that
+  name; outside `/api/v2` the response also carries `X-Silo-Playback-Error`
+  with the code), before it can wait for, restart, relay to or reconstruct a
+  transport. The API origin and the proxy's `/stream/v3/{session_id}` family
+  enforce it. A proxy can only do so while it holds the session's grant: after
+  a replan moves egress to another origin, the old proxy answers the stale
+  request as it answers any grant it no longer holds, and still relays nothing.
+  A token route (`/stream/transcode/{token}/...`) is already bound to its
+  transport by the token. The answer is terminal for that URL, not for the
+  session: the client stops the superseded player and plays the current plan.
+  It must not treat the code as `playback_session_ended`. The server switches
+  to the new transport before the replan's response is sent, so while a
+  replan the client started is in flight, the player it is replacing can get
+  this answer first. Such a client waits for the replan's answer before it
+  acts: on success it plays the new plan; when the replan fails, the session
+  and any proxy grant go back to the previous transport, and the URL the
+  client holds is served again.
+- A request without the marker (a client without the feature, or a URL issued
+  before this rule) and a session
+  without a recorded transport keep the old behavior: the request is served
+  by, and can restart, the session's current transport. A session rebuilt
+  after an API restart has no recorded transport until its next replan; a
+  replan that reuses the running transport takes it from the URL it
+  republishes. One exception: a proxy grant that names no transport (written
+  when a proxied session replans away from HLS) refuses every marked HLS
+  request. Grants live outside the API process, so this holds after an API
+  restart too. Unmarked requests are unaffected.
+
 ### 6.1 `plan_invalidated_v1` — the server withdraws a plan
 
 Every other control message in this protocol travels client → server. This one
 does not: `plan_invalidated` is the protocol's **server-initiated control
-push** (administrator commands share the same socket, §2.5), and it exists
-because the server can learn a route is wrong *after* the plan is
-already playing.
+push** (administrator commands share the same socket, §2.5), for a server that
+learns a route is wrong *after* the plan is already playing.
 
-The concrete case is H.264 stream-copy safety. Some encoders redefine the same
-`pic_parameter_set_id` in-band with conflicting content, which cannot be copied
-into an avc1/fMP4 segment (§4). Detecting it means reading the opening seconds
-of the source, which on remote storage costs seconds — so the server no longer
-waits for it. An unresolved verdict plans **optimistically** (a remux is
-allowed), the scan runs behind the issued plan, and if it comes back unsafe the
-plan that was handed out has to be taken back.
+No server path sends it today. It was built for the H.264 copy-safety verdict,
+which no longer withdraws a playing copy (§6.1.1). The command, its reason
+`video_copy_unsafe` and the client contract below stay, so a later server-side
+withdrawal can use them without a client release.
 
 The push is a realtime **command** on the session control socket
 (`GET /playback/sessions/{session_id}/control/ws`) — acked and answered like
@@ -1783,9 +1715,8 @@ A client that advertises `plan_invalidated_v1` in `client_features` promises to:
 1. send `{"type":"ack","command_id":"…","session_id":"…","status":"accepted"}`
    immediately,
 2. run its ordinary recovery replan — `operation: "failure_recovery"`, with the
-   invalidated plan's `plan_attempt_key` in `attempted_plan_keys` so the copy
-   route is excluded deterministically (the now-persisted verdict excludes it
-   too), and
+   invalidated plan's `plan_attempt_key` in `attempted_plan_keys` so the
+   withdrawn route is excluded deterministically, and
 3. send `{"type":"result","command_id":"…","session_id":"…","status":"completed"}`
    when the replan is done.
 
@@ -1796,89 +1727,59 @@ alone does not stop the clock), or a `rejected` result, and the session is
 terminated instead. That is deliberate, and it is the whole
 backwards-compatibility story: a client shipped before this token sees its
 session end, runs the recovery it already has, and its fresh attempt is planned
-against the persisted verdict — which lands it on a transcode. No client has to
+against whatever made the server withdraw the plan. No client has to
 implement anything to stay correct; the feature only buys a seamless switch
 instead of a stopped session.
 
-An inconclusive scan changes nothing: nothing is persisted, no command is
-pushed, and live sessions keep the route they were given. Only a positive
-"this source cannot be copied" verdict withdraws a plan.
+#### 6.1.1 H.264 copy safety
 
-Three scoping rules keep the stop from firing where it cannot help:
+Some encoders redefine the same `pic_parameter_set_id` in-band with conflicting
+content. Decoders that apply in-band parameter sets (Media3 on Android, for
+example) play a stream copy of such a source. Decoders that use only the
+sample entry's parameter sets (VideoToolbox, browser Media Source Extensions)
+fail on it, the same way for every copy delivery.
 
-- **The verdict is about the effective file.** A session whose *requested*
-  edition turned out to be copy-unsafe, but which is streaming a different
-  edition after the 4K guard or a version replan, is left alone: the bytes it is
-  serving are copy-safe.
-- **A session still being established is given time.** A session exists in the
-  session manager before its attempt record is written and long before its
-  client can open a realtime channel. A verdict landing inside that window would
-  see a session it cannot tell and stop one that is mid-start, so a session that
-  would otherwise be stopped waits out `CopySafetySessionSettleWindow` and is
-  examined once more; by then it is normally reachable and gets the command.
-- **Jellyfin-compatibility sessions are exempt.** That surface decides direct
-  stream from the device profile and the catalog version, never from the
-  copy-safety verdict, so a stopped compat client reconnects onto the identical
-  remux. The stop is only correct for clients whose recovery re-decides the
-  route, which for a Silo client means planning against the persisted verdict.
+The source itself carries the conflict, so a strict decoder fails direct play
+of it as well as every copy. Streaming plans a copy-unsafe source
+(`source.video_copy_unsafe`) like any other and relies on ordinary recovery: a
+strict decoder reports the failure, each failed route's key joins the attempted
+keys, and the walk ends at the encode (`copy_routes_exhausted`) when the server
+can transcode. A strict decoder therefore fails each copy route it is offered
+(direct play when it accepts the source container, then the progressive and HLS
+copies) before it gets the encode.
 
-That persisted verdict is read from the `media_files` row on every path that
-plans a route — start, replan, and the v2 resolver — not only from the probe
-ensurer's in-memory stamp. A replan that did not see it would simply walk from
-one stream-copy delivery to the other.
+Web clients other than Firefox are the exception. Their decoders (Media Source
+Extensions, Safari's HLS) are treated as strict, and a track, quality or
+reconnect replan starts over with no attempted keys, so recovery alone would
+fail the copies again on every such change. The planner offers them neither
+direct play nor a copy of a copy-unsafe source (`strictParameterSetWebV3`), so
+they get the encode on the first plan. Firefox decodes these sources and keeps
+direct play and the copy.
 
-Delivery is in-process: the replica that owns the session owns its realtime
-connection, so a verdict resolved on one node acts on the sessions that node is
-serving.
+Downloads cannot recover, so the download policy
+(`playback.Resolve`) never remuxes these sources. A download keeps the original
+file when the client plays its container and codecs, and is encoded otherwise.
+When download transcoding is off, or the client sends no capabilities, it keeps
+the original file too.
 
-The row is what covers the gap that leaves. A signed stream URL is a durable
-capability the client replays on whichever replica answers next, and a replica
-that dies between persisting a verdict and pushing the invalidation takes the
-only notifier that knew about it with it. The replacement replica has no live
-session, so it rebuilds one from the recipe card — which would replay the exact
-remux the verdict condemned. The serve routes therefore re-read the persisted
-verdict for a video stream-copy recipe (a progressive remux, or an HLS transport
-whose video target is `copy`) and refuse with the ordinary playback-session
-not-found when the row says the source is unsafe. The client's existing recovery
-mints a fresh attempt, which plans against the same row and lands on a
-transcode. Transcode reconstruction is untouched: re-encoding the bitstream is
-unaffected by conflicting parameter sets.
+Detecting the condition means reading the opening seconds of the source, which
+on remote storage costs seconds, so a play never waits for it. An unresolved
+verdict plans as copy-safe. `CopySafetyRace` scans behind a remux plan (and
+when the watch page loads) and persists the verdict on the `media_files` row, where the download
+policy and the web exception above read it. The verdict never stops a copy that is playing, and a copy
+revived after a replica restart, a node loss or a rehome is rebuilt like any
+other recipe: a copy that plays has proven the decoder handles it, and one that
+does not reports the failure that starts the recovery.
 
-On the HLS routes the check runs *before* the session is rebuilt, not before the
-transport is. Rebuilding registers the playback session against the user's
-stream caps, so a later refusal would leave a session nobody serves holding a
-slot the replacement attempt needs; and an HLS recipe pinned to a transcode node
-is revived by proxying to that node, a path that never reaches a local transport
-rebuild at all. The progressive route decides after the load, because the same
-file lookup serves its other preflight checks, and tears the reconstructed
-session back down when it refuses.
+The verdict write is conditional on the row still holding the size and mtime
+that were scanned. When the catalog has recorded a rewrite of the file by the
+time the scan ends, the verdict describes a generation the row no longer holds
+and is not persisted. A
+scan request for the file that arrived during that scan gets one more scan when
+it ends.
 
-The row alone is not the whole answer, in two directions.
-
-A verdict can be **known but unwritten**: the scan reached it and the
-`media_files` write failed, so it lives only in the memo of the process that
-reached it, and the row cannot tell that apart from "never scanned". The revival
-gate therefore asks the row first and the local scanner second, and the scanner
-retries the failed write — without ffmpeg — while it answers.
-
-A verdict can be **not yet reached at all**, which is the ordinary optimistic
-case and is allowed. But the gate runs once, at the revival request, while a
-progressive remux is a single response that runs for the length of the title:
-nothing later re-examines it, and the replica that is racing for the verdict can
-only reach its own sessions. So a revival the verdict does not condemn
-*re-engages the race on the reviving replica*, which makes the session it just
-built the property of a race running here. That pass costs no ffmpeg when the
-answer is already known locally or on the row; it re-runs the notification for
-the sessions this replica now holds.
-
-Two smaller rules keep that machinery honest. A race request that arrives while
-a scan for the same file is running is folded into one follow-up pass rather
-than dropped, because the sessions a pass acts on are the ones that exist when
-it runs and a replan can commit a replacement stream-copy mid-scan. And the
-verdict write is conditional on the row still holding the size and mtime that
-were scanned: a file rewritten in place while the scan read it produces a
-verdict about bytes nobody is serving, which is neither persisted nor pushed at
-any session.
+The Jellyfin-compatibility surface does not read the verdict. It decides direct
+stream from the device profile and the catalog version.
 
 ### 6.2 A lost connection is not a failed route
 
@@ -1914,7 +1815,25 @@ route, so a direct-play viewer would come back on a transcode. The web player
    startup deadline, and the session would loop between the two. Adopting a
    reconnect's plan keeps the attempt's failed plan keys and recovery count, so
    a later `failure_recovery` still excludes the routes that already failed.
-3. A network failure, a 5xx, `408`, or `429` waits for the next attempt. Any other answer means the session did not survive (a
+   A reanchored remux starts on the keyframe FFmpeg's input seek lands on,
+   which with a long GOP is often the one it started on before, and the remux
+   writes the same bytes for the same origin, so a browser that cannot read
+   past one point in them drops there after every reopen. When the remux a
+   reconnect reopened drops again within 30 s of that reconnect, with no seek
+   in between, less than a second past the position it dropped at before, the
+   route failed: the client sends `failure_recovery` with
+   `failure.classification: "progressive_drop_repeated"` instead of starting
+   another cycle. That
+   excludes the route, and a refusal ends playback with the server's terminal
+   as for any failed route, rather than a fresh start that could pick the
+   same remux again. A server restart or a dead node can also drop the stream
+   there, so a failed request (a `404`, `installation_changed`, an unreachable
+   server) goes back to the reconnect cycle, and step 3 says what each of its
+   answers means.
+3. A network failure, a 5xx, `408`, or `429` waits for the next attempt. A
+   `410 playback_session_ended` or `410 playback_session_paused_timeout` means
+   the server ended the session for good: the client leaves playback (§6.3)
+   and starts nothing. Any other answer means the session did not survive (a
    server restart answers 404), and the client starts a new attempt at the
    saved position with the current tracks. That includes `installation_changed`:
    a replan always carries the old session's installation and cannot succeed,
@@ -1959,20 +1878,7 @@ failure path, even when an earlier transport of the same viewing played: the
 new route may be one this client cannot reach. If that recovery then cannot
 reach the server, it joins the reconnect and continues the same budget.
 
-The server applies the same distinction from its own evidence when a client
-reports the loss through `failure_recovery` anyway. A failure recovery whose
-classification is a connectivity loss (`transport_stall`, `network_error`,
-`network_failure`) on an attempt whose current transport already showed its
-first frame (`current_transport_rendered`) keeps the route that just played
-eligible for one reissue: same delivery and recipe, with a fresh plan id and
-stream token. The recovery chain's `attempt_count` bounds it, so the reissued
-transport's next failure retires the route as usual. A failure before the
-transport's own first frame keeps the ordinary ladder, because the new route may
-be one this client cannot reach, and any other classification is not a lost
-connection at all. If that history already excluded the source-preserving routes
-and only video adaptation remains while transcoding is disabled, the terminal is
-the retryable `routes_exhausted`; `transcoding_disabled` stays reserved for a
-first plan whose source really needs an encode.
+### 6.3 `paused_timeout_v1` — a session paused too long
 
 The server ends a native session that has stayed paused longer than the
 administrator's `playback.paused_session_timeout_minutes` (default 15 minutes,
@@ -1985,221 +1891,25 @@ so this setting and these exemptions decide how long a paused session lasts whil
 its client reports. [Playback lifecycle](playback-lifecycle.md#paused-timeout)
 gives the server side.
 
-- **The class is unusable.** Only the client's capabilities can establish that,
-  and they do at start: a class the device does not advertise is never planned.
-  An abort cannot prove it, because the client parsed the plan and started
-  fetching it.
-- **The recipe is unusable.** `decoder_failure`, `decode_error`, and
-  `parser_failure` name a property of the recipe — a codec, a pixel format, a
-  container — that the planner can act on. They retire the delivery class,
-  subject to the software-decode and candidate-rotation deferrals, because the
-  next recipe behind the same class would use the same decoders.
-- **The abort is unrelated to delivery.** `player_failure` and `http_failure`
-  are what a viewer backing out, a player-side glitch, and a transient fetch
-  error all produce. The server cannot tell those apart from a real route
-  failure, so it deliberately treats them as recipe-scoped: the class stays
-  eligible, because one class serves several recipes (`server_remux_hls` and
-  `server_transcode_hls` are both `hls`) and a spent copy recipe must not take
-  the transcode fallback with it.
+The end is recorded as `expired`, and the session's requests answer `410`:
 
-The plan attempt key is what keeps a failed recipe from coming back. The
-abandoned recipe's key is excluded from the replan that answers the failure and
-is recorded on the attempt (`recovery_state.recipe_exclusions`, bounded to
-sixteen keys). Every later same-output replan adds those keys to the planner's
-loop guard, because a `track_change` or `quality_change` echoes no attempted-key
-history of its own. An `output_change` is exempt: its `OutputContextID` is part
-of every attempt key, so a recipe retired for one output is a different question
-for another. Delivery stickiness is unchanged — it keeps a same-output replan on
-the class that is playing, which is a preference, not evidence about a recipe.
+| Request | Attempt listed `paused_timeout_v1` | Otherwise |
+| --- | --- | --- |
+| Progress | `playback_session_paused_timeout` | `playback_session_ended` |
+| Replan | `playback_session_paused_timeout` | `playback_session_ended` |
+| Control-socket ticket | `playback_session_paused_timeout` | `playback_session_ended` |
+| Media (HLS, ranges, sidecars, fonts) | `playback_session_ended` | `playback_session_ended` |
 
-An audio-output initialization failure is a verdict on the audio shape the
-recipe delivered (§6.2.1); once its one stereo retry is spent, the class retires
-as it always did.
-
-**A generation fence is not a failed recipe.** A segment request answered
-`412 stale_generation` names an FFmpeg generation the server has replaced; the
-bytes are gone, the recipe is not. A client may report it as
-`failure_recovery` with `failure.classification: "stale_generation"`, and the
-server keeps the current recipe eligible: neither the client's attempted-key
-history nor the durable recipe-exclusion chain records it, and the delivery
-class stays eligible. The replan answers with the same route for the rebuilt
-generation rather than walking the ladder, so fencing cannot reach
-`adaptation_exhausted`. A client that can reanchor or refetch on the fence should
-do that instead of spending a recovery at all; the classification exists so a
-fence that does arrive through the failure path still cannot retire a healthy
-recipe.
-
-**A failed direct play retires direct play for the attempt.** `original_http`
-ships the source container untouched, so it has no server-side executor that can
-transform the bytes around what a device could not render. Any recognized
-client-reported failure — decode, parser, `player_failure`, `http_failure`,
-`startup_timeout`, a connectivity loss before the transport's first frame, or an
-`unsupported_*` engine refusal — therefore disqualifies the direct class, not
-just the failed recipe. The next plan is a packaged route (a codec-copy remux or
-a transcode). This is stricter than the class-vs-recipe rule above on purpose:
-for a packaged class an abort cannot prove the class unusable, but for the
-original bytes it is the only route that can ever carry them, so handing the
-same file back is the loop that stalled a browser claiming Matroska. The
-documented connectivity reissue after a rendered first frame is unchanged, and
-the audio-shape retry keeps direct play while its one stereo retry is untried.
-The retirement is durable attempt evidence: every later replan in the attempt
-reads it, and a fresh start negotiates normally. When the packaged ladder is
-also spent, the terminal is the retryable `routes_exhausted` (a new start
-negotiates again) rather than a non-retryable exhaustion.
-
-The server applies one more distinction from its own evidence: whether the
-client ever read from the stream it is indicting. A `failure_recovery` that
-arrives after the server answered this attempt's playlist but before a single
-segment request is a client that stopped reading, not a verdict on the route:
-the player reached the stream, asked for no media, and then reported a failure.
-The server stops the session and answers it as `session_expired` instead of
-rotating, demoting the delivery, or persisting a failure for a recipe that was
-never exercised. A recovery that arrives before the playlist was served is a
-failure the client met inside the stream and keeps the ordinary ladder, and so
-does every session that already served a segment request.
-
-### 6.2.1 An audio-output failure is not a transport failure
-
-A player whose audio sink cannot initialize a track has not indicted the video
-route: the same stream can play once its audio is re-shaped for the device.
-`failure.diagnostics` therefore accepts the structured player evidence a client
-already reports on its `plan_failed` route event — `error_code`,
-`error_code_name`, and `error_cause` — and the recovery decision reads it
-directly. The asynchronous route-event stream stays diagnostics-only and is not
-authoritative for control.
-
-The failures the server treats as audio-output initialization failures are the
-Media3 audio-sink family (`5001 ERROR_CODE_AUDIO_TRACK_INIT_FAILED`,
-`5003`/`5004` offload write and init failures), the matching names in
-`failure.diagnostics` or `failure.message`, and the bare
-`failure.classification: "audio_renderer_error"` family classification.
-
-On such a failure the server does not demote the delivery. When the current
-plan delivers more than two channels, it re-plans the *same* delivery class once
-with a stereo AAC audio recipe: the video route is unchanged, and only the audio
-shape shrinks. The one retry is recorded on the attempt's delivery capability
-(`failure_reason: "audio_init_failed_shape_retry"`) and survives the client's
-capability overlay like a demotion, so a second audio-output failure on the
-already-stereo plan falls through to the ordinary demotion path instead of
-looping. A plan that already delivers stereo has nothing smaller to try and is
-handled exactly as before. A converted channel count that differs from the
-source's own layout participates in the plan identifier, so the stereo retry is
-a distinct plan from the surround recipe it replaces.
-
-When the ladder ends with no route left and the attempt's most recent failure
-was an audio-output initialization failure, the terminal is
-`audio_output_unsupported` (§7.3) rather than the generic
-`adaptation_unavailable`. A spent audio-shape retry retires the delivery class
-like a decoder failure: the failure named a property of the recipe, not the
-client's appetite.
-
-### 6.3 `source_committed_event_v1` — the committed version is published at commit
-
-A serve-layer rotation can move a live session to a sibling release without ever
-building a new plan: the pinned candidate stops resolving and the stream handler
-rebinds the session to a live sibling (§2.2, "Residual candidate-identity
-notes"). Until now the client learned about that move only indirectly — a
-subtitle fetch answered `409 subtitle_source_changed`, or a later replan — so a
-client with no subtitle traffic could keep naming the previous release and its
-tracks indefinitely.
-
-`source_committed` is the direct signal. The server pushes it as a realtime
-**event** (not a command; there is nothing to ack) on the session control socket
-the moment the transport commits to an effective version:
-
-```json
-{
-  "type": "event",
-  "session_id": "…",
-  "name": "source_committed",
-  "payload": {
-    "session_id": "…",
-    "effective_media_file_id": 200,
-    "effective_virtual_uri": "virtual://movie/…?result=B",
-    "virtual_source_revision": "",
-    "inventory_status": "declared",
-    "audio_tracks": [{"language": "deu", "codec": "eac3", "default": true}]
-  }
-}
-```
-
-`effective_virtual_uri` is the identity the version menu keys on; it is the
-live session binding, so it follows a rotation even though the plan still names
-release A. `audio_tracks` is the committed release's **declared** inventory and
-is always present (an empty release declares `[]`, never an absent field), and it
-is never the previous release's list. A client that adopts
-the payload re-keys its version and audio menus to the streamed release
-immediately and leaves the audio list provisional, exactly as it does for a plan
-with `inventory_provenance: "declared"`.
-
-The event carries the commit, not the probe. When the background ffprobe lands,
-its evidence is persisted to the catalog row and the client's existing inventory
-poll (or a verified replan) upgrades the declared list to real tracks: the same
-provenance path a deferred start already uses. A client that never receives the
-event — an older build, or a session without a live realtime connection — keeps
-its previous behavior and still converges through the subtitle `409` and replan
-paths.
-
-A `verified` `inventory_updated` revision is the server's own inventory for the
-live session, so the client applies it in place whenever its
-`effective_virtual_uri` names the candidate the session is bound to, even when
-its `effective_media_file_id` is a catalog row that appeared only after the plan
-committed. A differing `effective_virtual_uri` remains a foreign source and is
-dropped. This is what lets a cold plan whose inventory is empty or declared-only grow its
-audio and subtitle menus from the first verified push instead of staying empty
-until a stop/resume; it never replans, re-keys the transport, or reloads the
-element.
-
-The server pushes the event best-effort and does not gate it on a negotiated
-feature; a client that does not know the name ignores it. `/api/v2` advertises
-`source_committed_event_v1` in `features` so a client can tell a server that
-sends it apart from one that does not.
-
-**Inventory adoption is in place.** Folding the real video/audio/subtitle track
-lists from a deferred probe, a `source_committed`, or an `inventory_updated`
-push is menu data: it must never replan, switch rows or files, or reload the
-media element. What is already playing keeps playing, and only the lists the
-watch page and in-player menus render change. A client that adopts a *verified*
-inventory for a source must also refuse to regress it to a declared or pending
-list when a later plan for the same source is adopted — a replan can have been
-built before the probe persisted, and the menus must stay on the real evidence.
-
-### 6.3 `inventory_updated_event_v1` — a vanished pin still offers the row's menu
-
-A row pinned to a concrete `?result=` candidate can have the provider renumber
-or drop that candidate mid-session. The transport keeps playing the already-open
-relay, and every rotation path correctly refuses to swap a different release into
-the playing row, so the track menus would otherwise stay empty until a
-stop/resume. When the refused evidence is the row's own current listing, the
-server pushes it as a display-only `inventory_updated` revision:
-
-```json
-{
-  "type": "event",
-  "session_id": "…",
-  "name": "inventory_updated",
-  "payload": {
-    "session_id": "…",
-    "inventory_revision": "inv:…",
-    "inventory_status": "verified",
-    "effective_media_file_id": 200,
-    "offered_virtual_uri": "virtual://movie/…?result=C",
-    "audio_tracks": [{"language": "eng", "codec": "eac3", "default": true}],
-    "subtitle_inventory": []
-  }
-}
-```
-
-`offered_virtual_uri` names the candidate the row offers now. The payload
-deliberately omits `effective_virtual_uri` and carries only the bound row in
-`effective_media_file_id`, so a client can never mistake the offer for the
-playing identity: the transport, session and plan revisions are untouched and no
-replan is issued. A client that ignores the field keeps its existing behavior
-(the file-only revision is dropped as ambiguous). The offered track lists are
-display data; selecting a track from the offered release must go through the
-explicit rotation/replan path, never an in-place switch. The server pushes it
-best-effort and does not gate it on a negotiated feature; the field is additive
-and absent on every ordinary read.
+No control-socket frame announces it. A client that lists `paused_timeout_v1`
+leaves the player on `playback_session_paused_timeout` from progress, replan or
+the ticket mint, the way it leaves after an administrator's end, and tells the
+viewer playback stopped because it was paused too long, not that an
+administrator ended it. A media `410` goes through the client's usual recovery,
+a replan, which then reaches the same answer; a client whose recovery restarts
+playback directly must ask the server first (one progress post) and leave on
+`410`. The feature is attempt-sticky (§6). A client lists it only on the starts
+it can leave this way: the first-party clients leave it off Cast and audiobook
+starts.
 
 ---
 
@@ -2241,21 +1951,7 @@ The plan will play, but something the user might notice was given up.
 | `bandwidth_cap_applied` | `bandwidth_cap_kbps` limited the selection |
 | `evidence_insufficient_for_direct` | Evidence tier blocked a direct route |
 | `audio_track_unavailable` | The selected audio track is not on the effective file; its default track plays |
-| `audio_track_unverified` | The effective file's audio inventory could not be measured (a cross-release fallback onto an unprobed replacement). The selected ordinal is passed through unverified: it may name another stream, or none, in which case playback has no audio. The plan also sets `audio_selection_pending: true`, so a client that ignores degradation warnings still sees the selection is unconfirmed |
 | `subtitle_track_unavailable` | The selected subtitle has no equivalent on the effective file, or is on it but cannot be shown there; playback continues with subtitles off. `message` says which |
-
-`playback_plan.audio_selection_pending` makes the unverified-audio state
-explicit outside the warning list. It is set only when a cross-release fallback
-committed the request's audio ordinal onto a replacement whose inventory was
-never probed, and it is omitted otherwise (including a measured mismatch, which
-plays a known track and reports `audio_track_unavailable`). Like the other
-inventory hints it is set after plan identity is finalized and is excluded from
-`plan_id` and `plan_attempt_key`. A client that negotiated
-`audio_track_unverified_v1` must render the audio pick as pending/unverified
-while the flag is set instead of presenting the requested track as confirmed;
-the flag never changes stream selection. The Jellyfin-compatibility surface has
-no degradation channel and never takes this cross-release fallback, so it is
-unaffected.
 
 ### 7.3 Terminal reasons
 
@@ -2266,33 +1962,15 @@ help. Delivered inside a `201` (start) or `200` (replan), never a 4xx.
 `client_hls_unsupported`, `conversion_tool_unavailable`,
 `hdr_transcode_unsupported`, `no_alternate_version`,
 `source_metadata_incomplete`, `source_unavailable`, `source_unreadable`,
-`audio_conversion_unsupported`, `audio_output_unsupported`,
-`video_conversion_unsupported`,
+`audio_conversion_unsupported`, `video_conversion_unsupported`,
 `dv_conversion_unsupported`, `transcoding_disabled`,
 `audio_transcoding_disabled` (also a session refusal, below),
 `subtitle_conversion_unsupported`, `bitrate_policy_unavailable` (no route fits
-the administrator's local or remote per-stream bitrate limit), `routes_exhausted`
-(retryable: attempt history already retired the source-preserving routes — or the
-client reported the direct route failing — and the remaining route needs video
-adaptation; a fresh start negotiates again). `audio_conversion_unsupported` is not
+the administrator's local or remote per-stream bitrate limit). `audio_conversion_unsupported` is not
 retryable when the selected audio track has no codec FFmpeg can name, and so
 no decoder: the planner refuses it before any route is tried, and choosing
-another track is the remedy. `audio_output_unsupported` is the audio-output
-counterpart of a route refusal: the device's audio sink failed to initialize
-every recipe the server could build, and the terminal is retryable because
-choosing another audio track or changing the device's audio output setting can
-make the same source play. Its `detail` carries the client's own failing code
-(for example `media3 code 5001 ERROR_CODE_AUDIO_TRACK_INIT_FAILED`); without
-audio-output evidence the same exhaustion stays the non-retryable
-`adaptation_unavailable`. `source_metadata_incomplete` is retryable:
+another track is the remedy. `source_metadata_incomplete` is retryable:
 the file has not been probed yet or lacks a field a route needs.
-A caller that evaluates a row without probing it (the versions check's
-playability pass) answers `hdr_transcode_unsupported` instead when the declared
-facts already prove it: the client cannot present the source's HDR/DV range and
-no HDR-preserving or tone-map recipe is installed for that row, so the start
-would refuse the pick. A start keeps the retryable refusal because its own probe
-may still complete the route; a later probe can change the evaluation, and the
-next pass re-reads the row.
 `source_unreadable` is not: ffprobe rejected the effective file (empty,
 corrupt, truncated) and it carries no stream metadata. The scanner and the
 playback-time probe repair record the rejection in `media_files.probe_failed_at`
@@ -2328,24 +2006,27 @@ plays with subtitles off (§6).
 `audio_transcoding_disabled`,
 `transcode_start_failed`, `transcode_node_unavailable`,
 `transcode_node_capability_unavailable`, `track_unavailable`,
-`invalid_seek_position`, `invalid_replan`, `seek_reanchor_route_changed`,
-`seek_reanchor_recipe_unavailable`, `seek_anchor_unavailable`,
+`invalid_seek_position`, `invalid_replan`, `replacement_required`,
+`seek_reanchor_route_changed`,
+`seek_reanchor_recipe_unavailable`,
 `seek_reanchor_intent_mismatch`, `seek_failure_recovery_intent_mismatch`,
 `policy_denied`, `routing_policy_unsatisfied`, `route_capacity_unavailable`,
 `route_capability_unavailable`, `route_preparation_failed`.
+`replacement_required` is only a replay answer, always retryable: the stored
+decision is served by a media proxy and the device is now `direct_only`. A client
+starts a new attempt with a fresh `playback_attempt_id` (after a replan replay it
+stops the session first); the stored attempt and the session are untouched.
 `stream_limit_reached` and `transcode_limit_reached` mean the account has used
 its `max_streams` or `max_transcodes` allowance, not that the server is short of
 capacity, which is `capacity_unavailable`. Both are retryable: a new attempt with
 a fresh `playback_attempt_id` succeeds once another of the account's sessions
 ends, while the same id replays the stored terminal. Their `message` tells the
 viewer what to do.
-`seek_anchor_unavailable` is the non-retryable end of a progressive copy-video
-seek retry: the viewer's retry already spent its one extended anchor probe, so
-the same target would only repeat the failure. Its `message` asks for a
-different position or version.
 `routing_policy_unsatisfied` and `route_capacity_unavailable` come from the node-routing resolver:
 `routing_policy_unsatisfied` means no route shape is legal under the configured
-execution and egress policy and is never retryable, while
+execution and egress policy, or for the device (a device enrolled `direct_only`
+takes no proxy, so under `proxy_only` egress for every delivery it has none), and
+is never retryable, while
 `route_capacity_unavailable` means a legal shape exists but no node could serve
 it right now and is always retryable. Route preparation returns the other two,
 both retryable: `route_capability_unavailable` when no available worker can
@@ -2424,16 +2105,6 @@ so a client lists it as unavailable.
 `playback_plan.subtitle.inventory` is the authoritative list. A client selects a
 track by echoing an entry's `track_id` or `combined_index`. It must never derive
 an ordinal by counting tracks, summing array lengths, or taking `max(index)+1`.
-
-The list can be empty for two different reasons, and the plan distinguishes
-them. `claims.subtitles.reason: "inventory_unavailable"` means the effective
-source's inventory has not been established — declared metadata only, a
-deferred probe, or a probe that was canceled or failed — so the menu is still
-pending and a pick must wait for a verified inventory. No reason on an empty
-list means a verified inventory proved the file has no subtitles. On a
-`track_change`, a pick this inventory cannot honor answers with
-`claims.subtitles.reason: "selection_unavailable"` and subtitles off; that is a
-terminal answer for the pick, not a successful change.
 
 Each entry carries `source` (`external` | `embedded` | `downloaded`), `delivery`
 (`sidecar` | `burn_in_only`), the `forced` / `default` / `hearing_impaired`
@@ -2821,171 +2492,12 @@ their timing correction applied before any conversion (an `original=1` SRT
 included) and `Cache-Control: private, no-cache`, since a correction changes
 the bytes behind the same URL.
 
-An explicit bitmap window is a page. When a PGS `windowed=1` request starts off
-the page grid, the server extracts the page that contains it and stops on the
-last page boundary the requested range reaches, so the slice it stores is the
-same page a later request inside that range asks for; the response advertises
-the range actually extracted, which always contains the requested one. A
-client that already asks in whole pages (the web player) is unaffected. This is
-what makes a bitmap page reusable at all: a playhead-anchored slice is a range
-no later request computes, so every request re-demuxed the container and each
-page boundary showed a gap while the next slice was read.
-
-For an embedded track on a large or unknown-size virtual/remote release the
-default is a bounded first window rather than the complete track: extracting
-every byte of a multi-GB provider stream cannot finish within a client fetch
-deadline, and the aborted extraction commits nothing, so the whole-track default
-never converges. The server returns the playback-sized window described in §4.2
-and advertises it with `X-Subtitle-Coverage` and `X-Subtitle-Windowed`. This
-applies to converted text (WebVTT), lossless ASS/SSA, and PGS alike, and lasts
-only until a complete artifact has been committed; once one exists the whole
-artifact is served and both headers are absent.
-
-The implicit window starts on a fixed grid derived from its own length, not at
-the live playhead. A page anchored a few seconds behind the playhead is never
-reused: the next request's range runs past the page the previous one produced,
-no stored page contains it, and the server demuxes the source again for every
-request. Text and bitmap pages are both 120 s, the page the web player already
-requests, because a page can only be produced by demuxing the container up to
-its end: a 600 s text page measured 41-63 s per extract on a virtual source for
-a few kilobytes of output, and on a 50 GB / 2h52m release a 600 s bitmap page
-reads about 2.9 GB and measured 65-105 s per request, longer than the fetch that
-asked for it, so it was abandoned and never stored. The shorter text page also
-keeps an ASS retry inside a client fetch deadline instead of re-reading ten
-minutes of container for four kilobytes of script.
-
-The same grid is what a windowed request and the window prefetch use, so the page
-one stores is the page the client asks for next. Per class: a bitmap client asks
-for whole 120 s pages that start on the source-zero page grid, and a text client
-slides a 120 s window on a 30 s grid pulled 2 s back from the playhead. Both
-grids are mirrored from the first-party web player
-(`web/src/player/utils/subtitleWindows.ts`) by
-`playback.SubtitleRequestGridFor`, and the client and server ship together:
-changing one side without the other re-opens the miss-every-prefetch bug this
-grid exists to close.
-
-A client that requested the whole track therefore cannot assume a complete body:
-it reads the headers and requests subsequent windows from the advertised end, or
-treats the response as that one window. Explicit `position`/`duration` (and PGS
-`windowed=1` with bounds) always override the implicit window; a PGS
-`windowed=1` with no position or duration names no range, so it still receives
-the implicit first window. External and downloaded sidecars are always
-returned whole. First-party native clients that fetch a complete embedded
-sidecar in one request (`silo-apple`, `silo-android`) must handle the bounded
-default and are coordinated with this change.
-
-Complete embedded text, ASS/SSA, and PGS extracts are cached by source file
-identity, modification time, size, subtitle ordinal, and output format. Partial
-or failed extracts are never published. Text and ASS cache misses stream while
-extracting; repeated complete requests reuse the finished artifact. A windowed
-miss on a large virtual source starts detached fill work so later requests do
-not re-demux the source. A session still at the start warms the complete track
-(text and ASS while playing, a bitmap track while paused — a bitmap *page* starts
-its progressive fill while playing, see below), and later requests read the
-small cached artifact.
-
-A session past the start never builds a complete-track artifact on its own
-initiative, and that is a correctness rule rather than a capacity one: a complete
-extract always starts at source zero, so one started from a mid-file playhead
-would publish a tail slice as the whole track, with offsets that do not match the
-source timeline and without every cue before the seek. Playback there is served by
-bounded windows only. Such a session prefetches at most two bounded windows on the
-request grid above — the cell the live playhead falls in and the cell after it —
-and keeps them as last-good window slices. That bounded prefetch runs for a text
-track while playing. A
-warm that cannot reserve the track because a fill already owns it (typically the
-client's own whole-track request, or another warm) skips instead of queueing
-behind that fill and logs `subtitle cache warm skipped: a fill already owns this
-track`; it never duplicates a fill the request path is already doing. The
-prefetch skips while the relay is shedding client reads or
-when no detached capacity is free, and identical concurrent windows coalesce.
-While a full-track ASS warm is still filling, the server retains the script
-prefix it has produced and answers a window whose source range that prefix has
-already passed from memory. The
-prefix is served only once the warm's highest emitted event start has reached
-the requested end, so an event starting inside the window cannot still be
-missing; the body is the same header-plus-overlapping-events shape a windowed
-extract from the committed artifact produces, and the advertised coverage stays
-the requested range. A failed extraction returns an error response before
-output begins, or aborts an already-started stream so clients can distinguish
-failure from a complete track and retry.
-
-A bitmap (PGS) track is the exception, because a page is not a slice the source
-can produce cheaply. A bounded bitmap page that missed the cache starts the
-track's progressive fill while the viewer is playing: that one unbounded demux
-from source zero is what publishes the pages the client keeps asking for. It
-replaces the bounded prefetch for bitmap pages, which would read the same source
-again for pages the fill is already producing, and it goes through the cache's
-warm slot and detached relay budget, never the request path. It is single-flighted
-per source identity, track and format, so a burst of pages starts exactly one
-fill. Every other bitmap request keeps its existing admission rules: the
-full-track warm is paused-only, and a request whose window names a playhead uses
-the bounded prefetch.
-
-A bounded bitmap page is extracted with an input seek to its own start (`-ss
-<start>` before `-i`, `-copyts` after it), so against a source that honors Range
-and a container with a usable index it reads its window and not the container
-prefix before it. Measured with the production argument shape on a 3600 s,
-101 MB Matroska: a 120 s page at 3000 s read 13.0 MB, where the same page read
-without Range (or from an MKV with its cues stripped) read 94-114 MB and the
-whole file 102 MB.
-
-Before a page reads its source, the server therefore prices that window, not the
-prefix: its span times the container's byte rate (the row's declared size and
-runtime, or its bitrate), and in wall-clock terms the read rate the identity's
-own extracts have measured. Only a window that cannot be read inside one page
-extract (120 s at the measured rate) is refused before the extract, with
-`503 subtitle_page_too_costly`, `Retry-After`, and `X-Subtitle-Coverage`
-describing the progressive artifact's watermark; that refusal is what starts the
-fill when the handler does not already own one. An opening page always extracts
-normally. A page nothing can price (no size, runtime or bitrate) is not priced
-from the link's throughput, which says nothing about how many bytes a window
-holds.
-
-The extract itself is capped at 48 MB of fixed opening cost plus twice its
-window, floored at 64 MB and capped at 3 GB; an unpriceable window keeps the
-256 MB cap. A page killed that way, or one that runs out the two-minute window
-extract deadline without emitting a byte, answers the same retryable shape
-instead of a 500. The cap stops the case the seek cannot help — a container
-without an index, or a provider that answers every range request with 200.
-
-A windowed text extract is held until it completes, so a slice cut short by that
-deadline or by a canceled request is never committed as a 200 carrying a header
-and half a cue: nothing is written and the client receives the retryable
-answer.
-
-A page whose start the artifact has parsed is served from it even while the page's
-own end is still ahead of the watermark: the display sets that show in the parsed
-prefix are complete on disk, so the response answers them as a 200 and its
-`X-Subtitle-Coverage` reports the shorter range it really produced. The watermark
-is the last display set read in full (`PCS … END`), so a run still arriving never
-travels with a page. A page that starts at or past the watermark is not ready, not
-unavailable: it answers `503 subtitle_page_not_ready` with `Retry-After` and the
-same coverage header, which is a distinct code from `subtitle_source_unavailable`
-because the source was never the problem. A client that receives less than it
-asked for keeps the covered range only and asks for the same page again, so the
-part the server had not parsed is never treated as delivered.
-
-A text or ASS window the client is waiting on is bounded: an extract started for
-a relay input that has not finished after 20 s is killed. If it produced
-nothing, the answer is `503 subtitle_window_budget_exceeded` with `Retry-After`
-and the identity enters its usual extraction cooldown so a retry does not repeat
-the read; if part of the slice had already streamed, the response is aborted
-rather than completed. The code is distinct from `subtitle_source_unavailable`
-because the source is reachable and only this window is too expensive for one
-request. The breach also
-starts a detached recovery warm for the breached window extended by one client
-grid cell, so both an exact retry and the shifted window the client asks for
-next are covered; a retry whose range lies inside an in-flight warm joins that
-warm instead of starting a second read. The recovery warm is exempt from the
-cooldown the breach armed and is not bounded by the 20 s request budget. The
-budget never applies to a whole-track extract, to a window read from a committed
-artifact, or to a bitmap page (PGS keeps its own page path and bounds), and the
-detached warm may run to the window timeout because it is what fills the window
-cache. 20 s sits under the web player's 30 s subtitle fetch stall deadline, so
-the server answers before the client gives up. An opening window is attempted
-like any other rather than refused up front, so a relay too slow to deliver a
-page still gets the retryable answer instead of silence.
+Complete embedded text and PGS extracts are cached by source file identity,
+modification time, size, subtitle ordinal, and output format. Partial or failed
+extracts are never published. Text cache misses stream while extracting; repeated
+complete text requests reuse the finished artifact. A failed extraction returns
+an error response before output begins, or aborts an already-started stream so
+clients can distinguish failure from a complete track and retry.
 
 ---
 
@@ -3280,13 +2792,61 @@ webOS) drop to HDR10 for `dvh1`. There is no MPEG-TS or progressive form.
 `video_to_h264` only when `playback.allow_hevc_encoding` is on and the client's
 HLS delivery lists HEVC and can decode that output.
 
-`video_to_h264` and `video_to_hevc` deinterlace the frames an executor decodes
-on the CPU: FFmpeg's `bwdif` converts each frame the decoder flags as interlaced
-and passes the others through, one output frame per input frame. Frames from a
-hardware decoder, and every tone-mapped transcode, are encoded as decoded, so
-an interlaced source can still reach the client with both fields in each frame.
+`video_to_h264` and `video_to_hevc` deinterlace frames flagged as interlaced in
+SDR transcodes:
+
+- CPU-decoded streams and SDR VideoToolbox (whose decoded frames land in system
+  memory without `-hwaccel_output_format`) run `bwdif=mode=send_frame:deint=interlaced`.
+- NVENC/CUDA hardware-decoded streams run `bwdif_cuda=mode=send_frame:deint=interlaced`
+  (falling back to `yadif_cuda=mode=send_frame:deint=interlaced` when `bwdif_cuda`
+  is absent or fails its probe) on GPU-only graphs, and CPU `bwdif` after
+  `hwdownload` on subtitle burn-in graphs that already download to CPU.
+- VAAPI and QSV hardware-decoded streams run `deinterlace_vaapi=rate=frame:auto=1`
+  on the VAAPI surface before scaling, `overlay_vaapi`, `hwdownload`, or
+  `hwmap=derive_device=qsv`, but only when the catalog flags the source's video
+  track interlaced or has no video track for it.
+- `bwdif`, `bwdif_cuda`, and `yadif_cuda` emit one output frame per input frame
+  and pass progressive frames through unchanged, so they also run on sources
+  the catalog does not flag. `deinterlace_vaapi` instead copies every
+  progressive frame through a VPP pass, and holds back the reference frames its
+  driver asks for, so each FFmpeg run loses that many frames at its start or
+  end. The catalog flags a track interlaced only when the probe reports an
+  interlaced field order, so on VAAPI and QSV a source whose field order is
+  unknown is not deinterlaced.
+- The skip travels as `source_video_progressive` in frozen recipes, recipe
+  cards, stream tokens, transcode-node start requests, and download prepare
+  requests. A request without it keeps `deinterlace_vaapi`. Download execution
+  fingerprints leave it out, so existing artifacts keep their keys.
+- Hardware deinterlace filters are probed per FFmpeg binary, device, and surface
+  bit depth; when a build or driver lacks them, GPU-only graphs skip hardware
+  deinterlacing (and VAAPI/QSV text burn-in falls back to CPU `bwdif` after
+  `hwdownload`) so startup never fails.
+- Tone-mapped transcodes keep their frozen, preflight-verified conversion graphs
+  without a deinterlacer.
+
 The recipe versions did not change for this: an executor from before it serves
-the same plans and differs only in the pictures of interlaced sources.
+the same plans and differs in the pictures of interlaced sources and, on VAAPI
+and QSV, in the frames `deinterlace_vaapi` holds back from sources the catalog
+flags interlaced or has no video track for.
+
+A CUDA-decoded NVENC transcode, tone-mapped or not, ends its graph with
+`scale_cuda` at a fixed output size and passes `-noautoscale`. When the CUDA
+decoder replaces its frames context mid-stream (a switch between 8- and 10-bit
+HEVC, or a new resolution), FFmpeg rebuilds the graph and would otherwise
+append a software scale that cannot take CUDA frames, so the run fails at the
+same frame on every restart. The size is the target height with the width
+`w=-2` derives from the source aspect, or the source size when there is no
+target height; frames that already have it pass through untouched, and a
+frame of a different shape is stretched to it, as FFmpeg's own scale would.
+
+- The size comes from the catalog's coded size of the source's first video
+  track, which travels as `source_video_width` and `source_video_height` in
+  frozen recipes, recipe cards, stream tokens, transcode-node start requests,
+  and download prepare requests. Download execution fingerprints leave them
+  out, so existing artifacts keep their keys.
+- A request without the size, CPU decode (FFmpeg rotates those frames by a
+  display matrix the catalog does not record), and a software encode behind a
+  GPU graph keep FFmpeg's automatic scale.
 
 `audio_to_aac` recipe version 4 treats the selected source channel count as a
 byte-affecting input, as version 2 began doing, and passes every AAC encode,

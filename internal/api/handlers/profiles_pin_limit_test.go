@@ -2,10 +2,8 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -61,58 +59,47 @@ func storedPIN(t *testing.T, pin string) *string {
 	return new(string(hash))
 }
 
-func postVerifyPIN(t *testing.T, h *ProfileHandler, profileID, pin string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := newAuthorizedProfileRequestWithSession(http.MethodPost, "/profiles/"+profileID+"/verify-pin",
-		`{"pin":"`+pin+`"}`, "user", "", "sess-1")
-	req = withProfileRouteParam(req, "id", profileID)
-	rr := httptest.NewRecorder()
-	h.HandleVerifyPIN(rr, req)
-	return rr
+// verifyPIN checks pin for profileID from the account's login session sess-1,
+// as both listeners call the shared seam.
+func verifyPIN(h *ProfileHandler, profileID, pin string) (ProfileVerification, error) {
+	return h.VerifyPIN(profileServiceContext(""), ProfileVerifyPINCommand{
+		UserID: 1, SessionID: "sess-1", ProfileID: profileID, PIN: pin,
+	})
 }
 
-func requireVerifyPIN(t *testing.T, rr *httptest.ResponseRecorder, wantValid bool) {
+func requireVerifyPIN(t *testing.T, h *ProfileHandler, profileID, pin string, wantValid bool) {
 	t.Helper()
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s; want 200", rr.Code, rr.Body.String())
+	got, err := verifyPIN(h, profileID, pin)
+	if err != nil {
+		t.Fatalf("verify %s: %v", profileID, err)
 	}
-	var resp verifyPINResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
+	if got.Valid != wantValid {
+		t.Fatalf("verify %s: valid = %v, want %v", profileID, got.Valid, wantValid)
 	}
-	if resp.Valid != wantValid {
-		t.Fatalf("valid = %v, want %v", resp.Valid, wantValid)
-	}
-}
-
-func requirePINLocked(t *testing.T, rr *httptest.ResponseRecorder) {
-	t.Helper()
-	if rr.Code != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, body = %s; want 429", rr.Code, rr.Body.String())
-	}
-	if got := rr.Header().Get("Retry-After"); got != "300" {
-		t.Fatalf("Retry-After = %q, want 300", got)
-	}
-	var body errorResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if body.Error != "rate_limited" || body.Message == "" {
-		t.Fatalf("body = %+v, want rate_limited with a message", body)
+	if wantValid && got.ProfileToken == "" {
+		t.Fatalf("verify %s: a matching PIN issued no profile token", profileID)
 	}
 }
 
-func TestHandleVerifyPIN_LocksProfileAfterFiveWrongPINs(t *testing.T) {
+func requirePINLocked(t *testing.T, h *ProfileHandler, profileID, pin string) {
+	t.Helper()
+	_, err := verifyPIN(h, profileID, pin)
+	if apiErr := requireAPIStatus(t, err, http.StatusTooManyRequests); apiErr.Code != "rate_limited" || apiErr.RetryAfter != 300 {
+		t.Fatalf("locked verify = %+v, want rate_limited with Retry-After 300", apiErr)
+	}
+}
+
+func TestVerifyPIN_LocksProfileAfterFiveWrongPINs(t *testing.T) {
 	h := newPINLimitHandler(t, newPINLimitStore(t), ratelimit.NewMemoryAttemptLimiter(ratelimit.ProfilePINPolicy))
 
 	for range 5 {
-		requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "0000"), false)
+		requireVerifyPIN(t, h, "profile-1", "0000", false)
 	}
-	requirePINLocked(t, postVerifyPIN(t, h, "profile-1", "0000"))
+	requirePINLocked(t, h, "profile-1", "0000")
 	// The right PIN is refused too while the profile is locked.
-	requirePINLocked(t, postVerifyPIN(t, h, "profile-1", "1234"))
+	requirePINLocked(t, h, "profile-1", "1234")
 	// Another profile on the same account keeps its own budget.
-	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-2", "5678"), true)
+	requireVerifyPIN(t, h, "profile-2", "5678", true)
 }
 
 // A server administrator resets a forgotten primary PIN through the admin
@@ -124,9 +111,9 @@ func TestUpdateProfile_AccountAdminResetsPrimaryPIN(t *testing.T) {
 	ctx := context.Background()
 
 	for range 5 {
-		requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "0000"), false)
+		requireVerifyPIN(t, h, "profile-1", "0000", false)
 	}
-	requirePINLocked(t, postVerifyPIN(t, h, "profile-1", "1234"))
+	requirePINLocked(t, h, "profile-1", "1234")
 
 	cmd := ProfileUpdateCommand{UserID: 1, ProfileID: "profile-1", Request: ProfileUpdateRequest{PIN: new("2468")}}
 	var refused *APIError
@@ -137,7 +124,7 @@ func TestUpdateProfile_AccountAdminResetsPrimaryPIN(t *testing.T) {
 	if _, err := h.UpdateProfile(ctx, cmd); err != nil {
 		t.Fatalf("admin PIN reset: %v", err)
 	}
-	requireVerifyPIN(t, postVerifyPIN(t, h, "profile-1", "2468"), true)
+	requireVerifyPIN(t, h, "profile-1", "2468", true)
 
 	cmd.Request = ProfileUpdateRequest{PIN: new("")}
 	view, err := h.UpdateProfile(ctx, cmd)

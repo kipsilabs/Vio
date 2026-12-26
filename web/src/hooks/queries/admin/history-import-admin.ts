@@ -235,13 +235,7 @@ export function useAdminHistoryImportRuns(sourceId?: number, enabled = true) {
       last.nextCursor && !params.includes(last.nextCursor) ? last.nextCursor : undefined,
     retry: false,
     staleTime: 5000,
-    refetchInterval: (query) => {
-      if (query.state.status === "error") return false;
-      const active = (query.state.data?.pages.flatMap((page) => page.items) ?? []).filter(
-        importRunActive,
-      );
-      return active.length ? Math.min(...active.map((run) => run.retryAfterMs ?? 5000)) : false;
-    },
+    refetchInterval: (query) => adminImportRunsPollInterval(query.state),
   });
   // Events update only the monitors. Writing to the infinite query would
   // restart its poll timer and race with retained pages during pagination.

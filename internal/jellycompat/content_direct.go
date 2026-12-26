@@ -2,7 +2,6 @@ package jellycompat
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -28,28 +27,37 @@ import (
 // AccessFilterResolver resolves catalog access constraints for a compat user.
 type AccessFilterResolver func(ctx context.Context, userID int, profileID string) catalog.AccessFilter
 
-// LibraryPosterPresigner generates presigned URLs for library poster S3 keys.
-type LibraryPosterPresigner interface {
-	PresignGetURL(ctx context.Context, bucket, key string, expiry time.Duration) (string, error)
-	Bucket() string
+// LibraryArtworkResolver resolves the artwork-store key of a library poster or
+// a collection image to its link. The value carries the key it read, that the
+// key was asked for by name (Exact), and the issuer's link expiry, so the image
+// route can serve the bytes or bound a redirect. An empty URL means the key
+// has no link.
+type LibraryArtworkResolver interface {
+	ResolveLibraryArtwork(ctx context.Context, key string) catalog.ResolvedImageURL
 }
 
-type resolverPosterPresigner struct{ resolver artworkurl.Resolver }
+type artworkResolverAdapter struct{ resolver artworkurl.Resolver }
 
-func NewResolverPosterPresigner(resolver artworkurl.Resolver) LibraryPosterPresigner {
+// NewLibraryArtworkResolver adapts the artwork resolver to a
+// LibraryArtworkResolver. It returns nil for a nil resolver.
+//
+//nolint:iface // a nil resolver must give a nil interface, which a concrete return type cannot
+func NewLibraryArtworkResolver(resolver artworkurl.Resolver) LibraryArtworkResolver {
 	if resolver == nil {
 		return nil
 	}
-	return resolverPosterPresigner{resolver: resolver}
+	return artworkResolverAdapter{resolver: resolver}
 }
-func (p resolverPosterPresigner) PresignGetURL(ctx context.Context, _ string, key string, _ time.Duration) (string, error) {
-	urls := p.resolver.ResolveURLs(ctx, []string{key})
-	if value := urls[key]; value.URL != "" {
-		return value.URL, nil
+
+func (a artworkResolverAdapter) ResolveLibraryArtwork(ctx context.Context, key string) catalog.ResolvedImageURL {
+	resolved := a.resolver.ResolveURLs(ctx, []string{key})[key]
+	if resolved.URL == "" {
+		return catalog.ResolvedImageURL{}
 	}
-	return "", fmt.Errorf("artwork URL unavailable")
+	resolved.Key = key
+	resolved.Exact = true
+	return resolved
 }
-func (resolverPosterPresigner) Bucket() string { return "" }
 
 // browseSource is the subset of *catalog.BrowseRepository that
 // directContentService relies on. Defined as an interface so tests can
@@ -345,14 +353,8 @@ func (s *directContentService) ListUserLibraries(ctx context.Context, session *S
 			PosterPath:         f.PosterPath,
 			RealtimeMonitoring: f.RealtimeMonitoring,
 		}
-		if f.PosterPath != "" && s.posterPresigner != nil {
-			ttl := s.presignTTL
-			if ttl <= 0 {
-				ttl = 4 * time.Hour
-			}
-			if u, err := s.posterPresigner.PresignGetURL(ctx, s.posterPresigner.Bucket(), f.PosterPath, ttl); err == nil {
-				lib.PosterURL = u
-			}
+		if f.PosterPath != "" && s.libraryArtwork != nil {
+			lib.PosterURL = s.libraryArtwork.ResolveLibraryArtwork(ctx, f.PosterPath).URL
 		}
 		libraries = append(libraries, lib)
 	}
@@ -451,6 +453,7 @@ func (s *directContentService) BrowseItems(ctx context.Context, session *Session
 		Studios:                 splitNonemptyGenres(params.Get("studios")),
 		OfficialRatings:         splitNonemptyGenres(params.Get("official_ratings")),
 		MinCommunityRating:      parseFloatParam(params.Get("min_community_rating")),
+		MinCriticRating:         parseFloatParam(params.Get("min_critic_rating")),
 		MinPremiereDate:         params.Get("min_premiere_date"),
 		MaxPremiereDate:         params.Get("max_premiere_date"),
 		LibraryID:               catalog.ParseIntParam(params.Get("library_id")),
@@ -1256,16 +1259,7 @@ func (s *directContentService) ListEpisodes(ctx context.Context, session *Sessio
 func (s *directContentService) ListEpisodesBySeasonID(ctx context.Context, session *Session, seasonID string, libraryID *int) ([]upstreamEpisode, error) {
 	season, err := s.seasonRepo.GetByID(ctx, seasonID)
 	if err != nil {
-		if !errors.Is(err, catalog.ErrSeasonNotFound) {
-			return nil, wrapCatalogError(err)
-		}
-		// A synthetic season has no seasons row; its id carries the durable
-		// (series, season number) coordinates the episode listing uses.
-		seriesID, seasonNumber, ok := catalog.ParseSyntheticSeasonID(seasonID)
-		if !ok {
-			return nil, wrapCatalogError(err)
-		}
-		return s.ListEpisodes(ctx, session, seriesID, seasonNumber, libraryID)
+		return nil, wrapCatalogError(err)
 	}
 	return s.ListEpisodes(ctx, session, season.SeriesID, season.SeasonNumber, libraryID)
 }
@@ -1508,8 +1502,6 @@ func applySeasonUserData(season *upstreamSeason, episodes []*models.Episode, pro
 }
 
 // enrichEpisodeUserData adds user data for a single episode.
-//
-//nolint:unused // Retained for compatibility with dormant integration paths.
 func (s *directContentService) enrichEpisodeUserData(ctx context.Context, session *Session, ep *upstreamEpisode) {
 	if progressMap, err := s.progressForContentIDs(ctx, session, []string{ep.ContentID}); err == nil {
 		if progress, ok := progressMap[ep.ContentID]; ok {
@@ -1527,7 +1519,6 @@ func (s *directContentService) userStore(ctx context.Context, session *Session) 
 	return s.storeProvider.ForUser(ctx, session.StreamAppUserID)
 }
 
-//nolint:unused // Retained for compatibility with dormant integration paths.
 func (s *directContentService) progressForContentIDs(ctx context.Context, session *Session, contentIDs []string) (map[string]userstore.WatchProgress, error) {
 	store, err := s.userStore(ctx, session)
 	if err != nil {
@@ -1606,39 +1597,38 @@ func (s *directContentService) presignEpisodes(ctx context.Context, episodes []u
 
 func mediaItemToListItem(mi *models.MediaItem) upstreamListItem {
 	item := upstreamListItem{
-		ContentID:         mi.ContentID,
-		Type:              mi.Type,
-		Title:             mi.Title,
-		SortTitle:         mi.SortTitle,
-		OriginalLanguage:  mi.OriginalLanguage,
-		Year:              mi.Year,
-		Genres:            mi.Genres,
-		ContentRating:     mi.ContentRating,
-		Status:            mi.Status,
-		RatingIMDB:        mi.RatingIMDB,
-		RatingTMDB:        mi.RatingTMDB,
-		ImdbID:            mi.ImdbID,
-		TmdbID:            mi.TmdbID,
-		TvdbID:            mi.TvdbID,
-		Overview:          mi.Overview,
-		Tagline:           mi.Tagline,
-		PosterURL:         mi.PosterPath,
-		BackdropURL:       mi.BackdropPath,
-		LogoURL:           mi.LogoPath,
-		PosterPath:        mi.PosterPath,
-		PosterThumbhash:   mi.PosterThumbhash,
-		BackdropPath:      mi.BackdropPath,
-		BackdropThumbhash: mi.BackdropThumbhash,
-		LogoPath:          mi.LogoPath,
-		BannerPath:        mi.BannerPath,
-		ThumbPath:         mi.ThumbPath,
-		ClearArtPath:      mi.ClearArtPath,
-		DiscPath:          mi.DiscPath,
-		UpdatedAt:         mi.UpdatedAt,
-		Runtime:           mi.Runtime,
-		SeasonCount:       mi.SeasonCount,
-		Studios:           mi.Studios,
-		Countries:         mi.Countries,
+		ContentID:        mi.ContentID,
+		Type:             mi.Type,
+		Title:            mi.Title,
+		SortTitle:        mi.SortTitle,
+		OriginalLanguage: mi.OriginalLanguage,
+		Year:             mi.Year,
+		Genres:           mi.Genres,
+		ContentRating:    mi.ContentRating,
+		Status:           mi.Status,
+		RatingIMDB:       mi.RatingIMDB,
+		RatingTMDB:       mi.RatingTMDB,
+		RatingRTCritic:   mi.RatingRTCritic,
+		ImdbID:           mi.ImdbID,
+		TmdbID:           mi.TmdbID,
+		TvdbID:           mi.TvdbID,
+		Overview:         mi.Overview,
+		Tagline:          mi.Tagline,
+		PosterURL:        mi.PosterPath,
+		BackdropURL:      mi.BackdropPath,
+		LogoURL:          mi.LogoPath,
+		PosterPath:       mi.PosterPath,
+		BackdropPath:     mi.BackdropPath,
+		LogoPath:         mi.LogoPath,
+		BannerPath:       mi.BannerPath,
+		ThumbPath:        mi.ThumbPath,
+		ClearArtPath:     mi.ClearArtPath,
+		DiscPath:         mi.DiscPath,
+		UpdatedAt:        mi.UpdatedAt,
+		Runtime:          mi.Runtime,
+		SeasonCount:      mi.SeasonCount,
+		Studios:          mi.Studios,
+		Countries:        mi.Countries,
 	}
 	if premiereDate := compatPremiereDateString(mi.ReleaseDate, mi.FirstAirDate); premiereDate != "" {
 		item.AirDate = premiereDate
@@ -1681,6 +1671,7 @@ func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 		Genres:           d.Genres,
 		RatingIMDB:       d.RatingIMDB,
 		RatingTMDB:       d.RatingTMDB,
+		RatingRTCritic:   d.RatingRTCritic,
 		ImdbID:           d.ImdbID,
 		TmdbID:           d.TmdbID,
 		TvdbID:           d.TvdbID,
@@ -1714,22 +1705,12 @@ func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 		ClearArtPath:       d.ClearArtPath,
 		DiscPath:           d.DiscPath,
 		ExtraBackdropPaths: d.ExtraBackdropPaths,
-		// The stored paths seed the image tags alongside UpdatedAt; without
-		// them the timestamp alone would give every language's artwork, and
-		// every artwork update that leaves the item row alone, the same tag.
+		// The stored paths seed the image tags: every kind of detail carries
+		// the path of each image it shows, so its tags equal the list rows'.
 		PosterPath:   d.PosterPath,
 		BackdropPath: d.BackdropPath,
 		LogoPath:     d.LogoPath,
 		UpdatedAt:    d.UpdatedAt,
-	}
-	// A thumbhash joins the seed only with its stored path. Episode and season
-	// details carry no paths, and a thumbhash alone would keep a replaced
-	// image's tag; without either their tags follow the presigned URL.
-	if d.PosterPath != "" {
-		detail.PosterThumbhash = d.PosterThumbhash
-	}
-	if d.BackdropPath != "" {
-		detail.BackdropThumbhash = d.BackdropThumbhash
 	}
 	if detail.Genres == nil {
 		detail.Genres = []string{}
@@ -1779,16 +1760,14 @@ func compatPremiereDatePtr(dates ...*string) *string {
 
 func modelSeasonToUpstream(s *models.Season, episodeCount int) upstreamSeason {
 	us := upstreamSeason{
-		ContentID:       s.ContentID,
-		SeasonNumber:    s.SeasonNumber,
-		Title:           s.Title,
-		Overview:        s.Overview,
-		EpisodeCount:    episodeCount,
-		PosterURL:       s.PosterPath,
-		PosterPath:      s.PosterPath,
-		PosterThumbhash: s.PosterThumbhash,
-		UpdatedAt:       s.UpdatedAt,
-		IsSpecials:      s.SeasonNumber == 0,
+		ContentID:    s.ContentID,
+		SeasonNumber: s.SeasonNumber,
+		Title:        s.Title,
+		Overview:     s.Overview,
+		EpisodeCount: episodeCount,
+		PosterURL:    s.PosterPath,
+		PosterPath:   s.PosterPath,
+		IsSpecials:   s.SeasonNumber == 0,
 	}
 	if s.AirDate != nil {
 		us.AirDate = s.AirDate.Format(time.DateOnly)
@@ -1814,21 +1793,19 @@ func syntheticSeason(seriesID string, seasonNumber, episodeCount int) upstreamSe
 
 func modelEpisodeToUpstream(ep *models.Episode, seriesID string) upstreamEpisode {
 	ue := upstreamEpisode{
-		ContentID:      ep.ContentID,
-		SeasonNumber:   ep.SeasonNumber,
-		EpisodeNumber:  ep.EpisodeNumber,
-		Title:          ep.Title,
-		Overview:       ep.Overview,
-		Runtime:        ep.Runtime,
-		ImdbID:         ep.ImdbID,
-		TmdbID:         ep.TmdbID,
-		TvdbID:         ep.TvdbID,
-		StillURL:       ep.StillPath,
-		StillPath:      ep.StillPath,
-		StillThumbhash: ep.StillThumbhash,
-		UpdatedAt:      ep.UpdatedAt,
-		SeriesID:       seriesID,
-		SeasonID:       ep.SeasonID,
+		ContentID:     ep.ContentID,
+		SeasonNumber:  ep.SeasonNumber,
+		EpisodeNumber: ep.EpisodeNumber,
+		Title:         ep.Title,
+		Overview:      ep.Overview,
+		Runtime:       ep.Runtime,
+		ImdbID:        ep.ImdbID,
+		TmdbID:        ep.TmdbID,
+		TvdbID:        ep.TvdbID,
+		StillURL:      ep.StillPath,
+		StillPath:     ep.StillPath,
+		SeriesID:      seriesID,
+		SeasonID:      ep.SeasonID,
 	}
 	if ep.AirDate != nil {
 		ue.AirDate = ep.AirDate.Format(time.DateOnly)

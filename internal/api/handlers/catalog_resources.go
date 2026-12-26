@@ -3,19 +3,14 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
-	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/dialogue/companion"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -44,225 +39,18 @@ func (h *CatalogResourceHandler) SetWatchlistPromoter(p WatchlistItemPromoter) {
 	h.watchlistPromoter = p
 }
 
+// promotesWatchlist reports whether item detail promotes the viewer's
+// watchlist title entry for detail before reading in_watchlist: only for a
+// movie or series, and never on a read that opts out
+// (ItemViewer.SkipWatchlistPromotion).
+func (h *CatalogResourceHandler) promotesWatchlist(v ItemViewer, detail *catalog.ItemDetail) bool {
+	return h.watchlistPromoter != nil && !v.SkipWatchlistPromotion &&
+		(detail.Type == itemTypeMovie || detail.Type == itemTypeSeries)
+}
+
 // NewCatalogResourceHandler creates a new canonical catalog resource handler.
 func NewCatalogResourceHandler(items *ItemsHandler) *CatalogResourceHandler {
 	return &CatalogResourceHandler{items: items}
-}
-
-// SetVersionPlayability wires the client-specific playability pass onto the
-// versions check. Nil keeps the check's existing liveness-only answer.
-func (h *CatalogResourceHandler) SetVersionPlayability(e VersionPlayabilityEvaluator) {
-	if h == nil {
-		return
-	}
-	h.VersionPlayability = e
-}
-
-func (h *CatalogResourceHandler) HandleGetItemDetail(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	view, err := h.ItemDetail(r.Context(), viewerFromRequest(r, filter), id)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	h.prefetchItemDetailVirtual(r.Context(), view, requestProfileID(r))
-	writeJSON(w, http.StatusOK, view)
-}
-
-// prefetchItemDetailVirtual warms virtual listings for a movie/episode detail
-// view. Series details carry no versions and are skipped; per-episode warming
-// happens on the season-episodes read instead.
-func (h *CatalogResourceHandler) prefetchItemDetailVirtual(ctx context.Context, view *catalog.ItemDetail, profileID string) {
-	if h == nil || h.items == nil || view == nil {
-		return
-	}
-	h.prefetchVersionsVirtual(ctx, view.Versions, profileID)
-}
-
-// PrefetchItemVersionsVirtual warms the metadata-only virtual candidate
-// listings a versions read surfaced. It is the same detached cap-2 warm the
-// detail read uses: the read answers from the persisted rows and never waits
-// for a provider listing. Both the v1 route and the v2 operation call it.
-func (h *CatalogResourceHandler) PrefetchItemVersionsVirtual(ctx context.Context, versions []catalog.FileVersion, profileID string) {
-	if h == nil || h.items == nil || len(versions) == 0 {
-		return
-	}
-	h.prefetchVersionsVirtual(ctx, versions, profileID)
-}
-
-// prefetchVersionsVirtual shares the cap-2 warm between the detail and
-// versions reads. nil items or an unwired prefetcher makes it a no-op.
-func (h *CatalogResourceHandler) prefetchVersionsVirtual(ctx context.Context, versions []catalog.FileVersion, profileID string) {
-	fileIDs := make([]int, 0, 2)
-	for _, v := range versions {
-		if v.FileID != 0 {
-			fileIDs = append(fileIDs, v.FileID)
-		}
-		if len(fileIDs) >= 2 {
-			break
-		}
-	}
-	h.items.prefetchVirtualFileIDs(ctx, fileIDs, profileID)
-}
-
-// prefetchEpisodeViewsVirtual warms the first episode's files only: it is the
-// likely next play (autoplay/next-up order), and warming a whole season would
-// fan out provider listings per episode. Bounded to 2 file rows like the
-// other triggers.
-func (h *CatalogResourceHandler) prefetchEpisodeViewsVirtual(ctx context.Context, views []EpisodeView, profileID string) {
-	if h == nil || h.items == nil || len(views) == 0 {
-		return
-	}
-	fileIDs := make([]int, 0, 2)
-	for _, f := range views[0].Files {
-		if f.FileID != 0 {
-			fileIDs = append(fileIDs, f.FileID)
-		}
-		if len(fileIDs) >= 2 {
-			break
-		}
-	}
-	h.items.prefetchVirtualFileIDs(ctx, fileIDs, profileID)
-}
-
-func (h *CatalogResourceHandler) HandleGetItemVersions(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	view, err := h.ItemVersions(r.Context(), viewerFromRequest(r, filter), id)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	h.PrefetchItemVersionsVirtual(r.Context(), view, requestProfileID(r))
-	writeJSON(w, http.StatusOK, view)
-}
-
-// HandleGetMangaFiles returns the local file listing for a manga series (the
-// series "View Details" dialog): folder paths plus per-chapter file rows.
-func (h *CatalogResourceHandler) HandleGetMangaFiles(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	view, err := h.MangaFiles(r.Context(), viewerFromRequest(r, filter), id)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (h *CatalogResourceHandler) HandleGetItemEpisodes(w http.ResponseWriter, r *http.Request) {
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
-		return
-	}
-	view, err := h.ItemEpisodes(r.Context(), viewerFromRequest(r, filter), id)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	h.prefetchEpisodeViewsVirtual(r.Context(), view, requestProfileID(r))
-	writeJSON(w, http.StatusOK, episodesListResponse{Episodes: view})
-}
-
-func (h *CatalogResourceHandler) HandleGetSeasons(w http.ResponseWriter, r *http.Request) {
-	includeArtwork, valid := seasonListArtwork(r)
-	if !valid {
-		writeError(w, http.StatusBadRequest, "invalid_include_artwork", "include_artwork must be true or false")
-		return
-	}
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Series ID is required")
-		return
-	}
-	view, err := h.seriesSeasons(r.Context(), viewerFromRequest(r, filter), id, includeArtwork)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, seasonsResponse{Seasons: view})
-}
-
-func (h *CatalogResourceHandler) HandleGetSeason(w http.ResponseWriter, r *http.Request) {
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	id := chi.URLParam(r, "id")
-	numStr := chi.URLParam(r, "num")
-	if id == "" || numStr == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Series ID and season number are required")
-		return
-	}
-
-	num, err := strconv.Atoi(numStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid season number")
-		return
-	}
-	view, err := h.SeriesSeason(r.Context(), viewerFromRequest(r, filter), id, num)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, seasonDetailResponse{Season: view})
-}
-
-func (h *CatalogResourceHandler) HandleGetEpisodes(w http.ResponseWriter, r *http.Request) {
-	filter, ok := h.items.accessFilterOrError(w, r)
-	if !ok {
-		return
-	}
-	id := chi.URLParam(r, "id")
-	numStr := chi.URLParam(r, "num")
-	if id == "" || numStr == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Series ID and season number are required")
-		return
-	}
-
-	num, err := strconv.Atoi(numStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid season number")
-		return
-	}
-	view, err := h.SeasonEpisodes(r.Context(), viewerFromRequest(r, filter), id, num)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	h.prefetchEpisodeViewsVirtual(r.Context(), view, requestProfileID(r))
-	writeJSON(w, http.StatusOK, episodesListResponse{Episodes: view})
 }
 
 func (h *CatalogResourceHandler) syntheticSeasonDetail(ctx context.Context, v ItemViewer, seasonID string) (*catalog.ItemDetail, error) {
@@ -281,7 +69,7 @@ func (h *CatalogResourceHandler) syntheticSeasonDetail(ctx context.Context, v It
 		return nil, err
 	}
 
-	episodes, err := h.items.seasonEpisodesForRead(ctx, seriesID, seasonNum)
+	episodes, err := h.items.episodeRepo.ListBySeason(ctx, seriesID, seasonNum)
 	if err != nil {
 		return nil, fmt.Errorf("listing season episodes: %w", err)
 	}
@@ -315,6 +103,7 @@ func (h *CatalogResourceHandler) syntheticSeasonDetail(ctx context.Context, v It
 		Overview:          seasonResp.Overview,
 		SeriesID:          seriesID,
 		SeriesTitle:       seriesDetail.Title,
+		EpisodeLabels:     seriesDetail.EpisodeLabels,
 		SeasonNumber:      &seasonNum,
 		EpisodeCount:      &seasonResp.EpisodeCount,
 		IsSpecials:        seasonNum == 0,
@@ -334,32 +123,8 @@ func parseSyntheticSeasonID(contentID string) (string, int, bool) {
 }
 
 // enrichItemDetail adds the viewer's state to detail. curates is
-// canViewFilePaths for the request; paths are stripped without it.
-// enrichSeasonDetailUserData folds the same season read the season page uses,
-// so a metadata-only or partly linked season reports progress over the listed
-// episode set instead of only the row-linked one.
-func (h *CatalogResourceHandler) enrichSeasonDetailUserData(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) {
-	if h.items.episodeRepo == nil || detail.SeriesID == "" || detail.SeasonNumber == nil {
-		return
-	}
-	episodes, err := h.items.seasonEpisodesForRead(ctx, detail.SeriesID, *detail.SeasonNumber)
-	if err != nil || len(episodes) == 0 {
-		if userData, ok := h.items.parentRollupUserData(ctx, v, "season", detail.ContentID); ok && userData != nil {
-			detail.SeasonUserData = userData
-		}
-		return
-	}
-	var userData *catalog.SeasonUserData
-	rolledUp := false
-	if episodesAllLinkedToSeason(episodes, detail.ContentID) {
-		userData, rolledUp = h.items.parentRollupUserData(ctx, v, "season", detail.ContentID)
-	}
-	if !rolledUp || userData == nil {
-		userData = h.items.getAggregateUserData(ctx, v, episodes)
-	}
-	detail.SeasonUserData = userData
-}
-
+// CanViewFilePaths for the request; file paths and names are stripped
+// without it.
 func (h *CatalogResourceHandler) enrichItemDetail(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail, curates bool) {
 	if detail == nil {
 		return
@@ -379,7 +144,13 @@ func (h *CatalogResourceHandler) enrichItemDetail(ctx context.Context, v ItemVie
 	state, batched := h.batchedViewerState(ctx, v, detail)
 	switch detail.Type {
 	case "season":
-		h.enrichSeasonDetailUserData(ctx, v, detail)
+		if h.items.episodeRepo != nil {
+			if userData, ok := h.items.parentRollupUserData(ctx, v, detail.Type, detail.ContentID); ok {
+				detail.SeasonUserData = userData
+			} else if episodes, err := h.items.episodeRepo.ListBySeasonID(ctx, detail.ContentID); err == nil {
+				detail.SeasonUserData = h.items.getAggregateUserData(ctx, v, episodes)
+			}
+		}
 	case "series":
 		if h.items.episodeRepo != nil {
 			if userData, ok := h.items.parentRollupUserData(ctx, v, detail.Type, detail.ContentID); ok {
@@ -395,14 +166,17 @@ func (h *CatalogResourceHandler) enrichItemDetail(ctx context.Context, v ItemVie
 			detail.SeasonUserData = h.items.getLeafUserData(ctx, v, detail.ContentID, detail.Type)
 		}
 		applyEffectiveEditionPreference(detail.SeasonUserData, &detail.EffectiveVersionEditionKey)
+		projectEditionPreference(detail.EditionAliases, detail.SeasonUserData, &detail.EffectiveVersionEditionKey)
+		catalog.OrderPlaybackVariants(detail.PlaybackVariants, v.Access.SelectedFileID, detail.EffectiveVersionEditionKey, detail.SeasonUserData)
+		detail.Intro, detail.Credits, detail.Recap, detail.Preview = catalog.SelectPlaybackMarkers(
+			detail.Versions, detail.PlaybackVariants, v.Access.SelectedFileID,
+			detail.Intro, detail.Credits, detail.Recap, detail.Preview,
+		)
 	}
 
 	detail.ViewerCurates = curates
 	if !detail.ViewerCurates {
-		for i := range detail.Versions {
-			detail.Versions[i].FilePath = ""
-		}
-		detail.FolderPaths = nil
+		detail.HideFileIdentity()
 	}
 
 	if batched {
@@ -445,7 +219,7 @@ func (s detailViewerState) applyTo(detail *catalog.ItemDetail) {
 // needs a store whose state lives beside the catalog; batched is false
 // otherwise, and the caller reads one at a time.
 func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) (state detailViewerState, batched bool) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || h.items.browseRepo == nil || h.items.browseRepo.Pool() == nil {
 		return state, false
 	}
@@ -461,7 +235,7 @@ func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemV
 	}, &viewer) {
 		return state, false
 	}
-	userID := apimw.GetUserID(ctx)
+	userID := v.accountID(ctx)
 	var rating *catalog.UserRating
 	if h.items.ratingsRepo != nil {
 		catalog.QueueUserRating(&batch, userID, profileID, detail.ContentID, &rating)
@@ -469,7 +243,7 @@ func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemV
 	promoteAccess := v.Access
 	promoteAccess.UserID, promoteAccess.ProfileID = userID, profileID
 	var promotable bool
-	if h.watchlistPromoter != nil && (detail.Type == itemTypeMovie || detail.Type == itemTypeSeries) {
+	if h.promotesWatchlist(v, detail) {
 		h.watchlistPromoter.QueuePromotable(&batch, promoteAccess, &promotable)
 	}
 	if err := h.items.browseRepo.Pool().SendBatch(ctx, &batch).Close(); err != nil {
@@ -504,7 +278,7 @@ func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemV
 }
 
 func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || detail == nil {
 		return
 	}
@@ -513,9 +287,9 @@ func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemVi
 	if err != nil {
 		return
 	}
-	if h.watchlistPromoter != nil && (detail.Type == "movie" || detail.Type == "series") {
+	if h.promotesWatchlist(v, detail) {
 		promoteAccess := v.Access
-		promoteAccess.UserID, promoteAccess.ProfileID = apimw.GetUserID(ctx), profileID
+		promoteAccess.UserID, promoteAccess.ProfileID = v.accountID(ctx), profileID
 		h.watchlistPromoter.PromoteWatchlistItem(ctx, promoteAccess, detail.ContentID)
 	}
 	inWatchlist, err := store.InWatchlist(ctx, profileID, detail.ContentID)
@@ -538,7 +312,7 @@ func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemVi
 		return
 	}
 
-	userID := apimw.GetUserID(ctx)
+	userID := v.accountID(ctx)
 	if userID == 0 {
 		return
 	}
@@ -554,13 +328,3 @@ func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemVi
 // seasonListArtworkParam is the series-seasons query parameter advertised by
 // the images capability; false omits all poster preparation.
 const seasonListArtworkParam = "include_artwork"
-
-// seasonListArtwork allows text-only selectors to omit all poster preparation.
-func seasonListArtwork(r *http.Request) (bool, bool) {
-	value := r.URL.Query().Get(seasonListArtworkParam)
-	if value == "" {
-		return true, true
-	}
-	include, err := strconv.ParseBool(value)
-	return include, err == nil
-}

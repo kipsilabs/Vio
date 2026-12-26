@@ -1,23 +1,18 @@
 import type { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
-  Info,
+  AudioLines,
   ListVideo,
   Maximize,
   Minimize,
   MoreHorizontal,
   Pause,
-  PictureInPicture2,
   Play,
-  RotateCcw,
-  RotateCw,
-  Scaling,
   SkipBack,
   SkipForward,
-  Tags,
-  AudioLines,
 } from "lucide-react";
-import { CircleButton } from "./CircleButton";
+import "@/styles/player-hud.css";
+import { findActiveChapterIndex } from "../utils/chapters";
 import { SeekBar } from "./SeekBar";
 import { formatTime } from "../utils/formatTime";
 import { VolumeControl } from "./VolumeControl";
@@ -30,18 +25,28 @@ import type {
   MarkerRegionView,
   PlayerAudioTrack,
   PlayerChapter,
-  PlayerIndexerRelease,
   PlayerSubtitleInfo,
   QualityOption,
   VideoFitMode,
 } from "../types";
 import type { PlayerTrickplay } from "../trickplay";
 import type { VersionInfo } from "./QualityMenu";
-import type { EffectiveRecipeV3, SourceDescriptorV3 } from "../protocol-v3";
 import type { PlayerConfig } from "../context/PlayerConfigContext";
 import type { SubtitleSync } from "../hooks/useSubtitleSync";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { PlayerMenuSurface } from "./PlayerMenuSurface";
+import { portraitDock } from "../utils/portraitDock";
+import { AmbientLetterbox, type AmbientSource } from "./AmbientLetterbox";
+import {
+  MoreMenu,
+  MoreMenuItems,
+  OverflowAction,
+  SkipGlyph,
+  TitleBlock,
+  TransportButton,
+} from "./PlayerControlsParts";
+import { useT } from "@/i18n";
+import { usePlayerEndTime } from "../hooks/usePlayerEndTime";
 
 interface PlayerControlsProps {
   /** The profile's rewind/fast-forward intervals, shown on the transport buttons. */
@@ -50,6 +55,7 @@ interface PlayerControlsProps {
   onSkip: { back: () => void; forward: () => void };
   // Visibility
   visible: boolean;
+
   // Video state
   playing: boolean;
   currentTime: number;
@@ -71,29 +77,25 @@ interface PlayerControlsProps {
   markerEditAvailable?: boolean;
   markerEditActive?: boolean;
   onToggleMarkerEdit?: () => void;
+  /** Opens "Report a problem" from the More menu. */
+  onReportProblem?: () => void;
   volume: number;
   muted: boolean;
   isFullscreen: boolean;
   videoFit: VideoFitMode;
+  /** The video's width / height; places the touch dock under a letterboxed picture. */
+  videoAspect?: number;
+  /** The element showing the picture, for the upright-phone letterbox glow. */
+  getAmbientSource?: () => AmbientSource | null;
+
   onVideoFitToggle: () => void;
   // Subtitles
   subtitleTracks: PlayerSubtitleInfo[];
+  activeDynamicRange?: SubtitleDynamicRange;
   activeSubtitleIndex: number | null;
   onSubtitleSelect: (index: number | null) => void;
   subtitleDelayMs: number;
   onSubtitleDelayChange: (ms: number) => void;
-  /** True while the server's subtitle inventory is declared, not probed. */
-  subtitleInventoryProvisional?: boolean;
-  /** True while deferred track enumeration is still running. */
-  inventoryPending?: boolean;
-  /** True when track discovery terminally failed or timed out. */
-  inventoryFailed?: boolean;
-  /**
-   * Re-runs track discovery for both menus after a stalled or failed
-   * provisional inventory. Absent means the menu only restarts its own
-   * discovery window.
-   */
-  onRetryInventory?: () => void;
   preferredSubtitleLanguage?: string | null;
   mediaFileId?: number;
   playerConfig?: PlayerConfig;
@@ -104,42 +106,20 @@ interface PlayerControlsProps {
   subtitleSync?: SubtitleSync;
   // Audio
   audioTracks: PlayerAudioTrack[];
-  /** The applied row, or null when no row matched the committed selection. */
-  activeAudioIndex: number | null;
+  activeAudioIndex: number;
   onAudioSelect?: (index: number, currentPosition: number) => void;
-  /**
-   * True while a replace or replan is in flight and the on-screen track
-   * inventory still belongs to the outgoing plan. Keeps the audio and subtitle
-   * menus shut so a pick cannot be read off that stale inventory.
-   */
-  trackMenusLocked?: boolean;
-  /** True while the server's audio inventory is declared, not probed. */
-  audioInventoryProvisional?: boolean;
   // Quality
   qualityOptions: QualityOption[];
   activeQualityId: string;
   /** The plan's `active_quality`, the menu entry it delivers. */
   activeQuality?: string;
-  /** Fallback inputs for servers that do not publish `active_quality`. */
-  deliveredRecipe?: EffectiveRecipeV3;
-  playbackSource?: Pick<SourceDescriptorV3, "height" | "bitrate_kbps">;
   isTranscoding: boolean;
   qualityError: string | null;
   onQualitySelect: (id: string) => void;
   // Version switching
   versions?: VersionInfo[];
-  /** Releases on the indexers that are not downloaded on the provider yet. */
-  indexerReleases?: PlayerIndexerRelease[];
-  /** The item id, so the menu can request an indexer release. */
-  contentId?: string;
   versionLocked?: boolean;
   onSwitchVersion?: (fileId: number) => void;
-  /** Arms automatic version fallback from the version menu's Auto row. */
-  onSelectAutoVersion?: () => void;
-  /** Whether automatic version fallback is currently armed. */
-  autoFallback?: boolean;
-  onRefreshVersions?: () => Promise<void>;
-  onCancelRefresh?: () => Promise<void> | void;
   // Speed. Omitted while something else owns the rate (a Watch Party room).
   playbackSpeed?: number;
   onPlaybackSpeedChange?: (rate: number) => void;
@@ -221,20 +201,20 @@ export function PlayerControls({
   markerEditAvailable = false,
   markerEditActive = false,
   onToggleMarkerEdit,
+  onReportProblem,
   volume,
   muted,
   isFullscreen,
   videoFit,
+  videoAspect = 0,
+  getAmbientSource,
   onVideoFitToggle,
   subtitleTracks,
+  activeDynamicRange,
   activeSubtitleIndex,
   onSubtitleSelect,
   subtitleDelayMs,
   onSubtitleDelayChange,
-  subtitleInventoryProvisional = false,
-  inventoryPending = false,
-  inventoryFailed = false,
-  onRetryInventory,
   preferredSubtitleLanguage,
   mediaFileId,
   playerConfig,
@@ -246,25 +226,15 @@ export function PlayerControls({
   audioTracks,
   activeAudioIndex,
   onAudioSelect,
-  trackMenusLocked = false,
-  audioInventoryProvisional = false,
   qualityOptions,
   activeQualityId,
   activeQuality,
-  deliveredRecipe,
-  playbackSource,
   isTranscoding,
   qualityError,
   onQualitySelect,
   versions,
-  indexerReleases,
-  contentId,
   versionLocked,
   onSwitchVersion,
-  onSelectAutoVersion,
-  autoFallback,
-  onRefreshVersions,
-  onCancelRefresh,
   playbackSpeed,
   onPlaybackSpeedChange,
   onTogglePiP,
@@ -288,9 +258,13 @@ export function PlayerControls({
   onSurfaceTap,
   companionButton,
 }: PlayerControlsProps) {
+  const t = useT();
   const isCoarsePointer = useCoarsePointer();
   const controlsRef = useRef<HTMLDivElement>(null);
-  const [narrowPlayer, setNarrowPlayer] = useState(false);
+  const remProbeRef = useRef<HTMLSpanElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0, rem: 16, dock: 0 });
+  const narrowPlayer = size.width > 0 && size.width < FULL_LAYOUT_MIN_REM * size.rem;
   const compactControls = isCoarsePointer || narrowPlayer;
   const companionCrowded =
     Boolean(companionButton) && size.width > 0 && size.width < COMPANION_ROW_MIN_REM * size.rem;
@@ -308,24 +282,36 @@ export function PlayerControls({
   useLayoutEffect(() => {
     const element = controlsRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
-    const measure = () => setNarrowPlayer(element.clientWidth < 1536);
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setSize({
+        width: element.clientWidth,
+        height: element.clientHeight,
+        rem,
+        dock: dockRef.current?.offsetHeight ?? 0,
+      });
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    // A 1rem probe resizes when the reader changes their text size, which
+    // moves the layout threshold without resizing the player.
+    if (remProbeRef.current) observer.observe(remProbeRef.current);
+    if (dockRef.current) observer.observe(dockRef.current);
     return () => observer.disconnect();
   }, []);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
-  // Discard compact menus when switching layouts so they cannot reappear
-  // after a resize or fullscreen round trip.
-  if (!compactControls && (overflowOpen || audioOpen || chaptersOpen)) {
+  // Discard compact-only menus when switching layouts so they cannot
+  // reappear after a resize or fullscreen round trip.
+  const [menusLayout, setMenusLayout] = useState(compactControls);
+  if (menusLayout !== compactControls) {
+    setMenusLayout(compactControls);
     setOverflowOpen(false);
     setAudioOpen(false);
     setChaptersOpen(false);
   }
-  const handleSkipBack = onSkip.back;
-  const handleSkipForward = onSkip.forward;
   // When playing any episode in a series (even the first or last), reserve
   // both prev/next slots so the cluster remains symmetric around the play
   // button. Movies (no episode nav at all) skip the slots entirely.
@@ -492,75 +478,52 @@ export function PlayerControls({
       }`}
       onClick={onSurfaceTap ?? onPlayPause}
     >
-      {/* Gradient scrim — darkens the bottom of the frame just enough that
-          white controls stay legible without washing out the picture. */}
-      <div className="player-scrim pointer-events-none absolute inset-0" />
+      <span
+        ref={remProbeRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute h-px w-[1rem]"
+      />
+      {dock && getAmbientSource ? (
+        <AmbientLetterbox
+          getSource={getAmbientSource}
+          pictureTop={dock.pictureTop}
+          pictureBottom={dock.pictureBottom}
+          height={size.height}
+          active={visible}
+        />
+      ) : null}
+      {/* Scrims darken only where controls sit, so text stays legible on a
+          white frame without dimming the middle of the picture. */}
+      <div
+        aria-hidden="true"
+        className="hud-scrim-top pointer-events-none absolute inset-x-0 top-0"
+      />
+      <div
+        aria-hidden="true"
+        className="hud-scrim-bottom pointer-events-none absolute inset-x-0 bottom-0"
+      />
 
-      {/* Touch transport cluster. pointer-events pass through the empty area
-          so surface taps still toggle controls / double-tap-seek; only the
-          cluster itself is interactive. */}
-      {compactControls && (
-        <div className="player-compact-transport pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-[max(0.75rem,env(safe-area-inset-left))]">
+      {/* Touch and narrow players: transport over the picture. pointer-events
+          pass through the empty area so surface taps still toggle controls /
+          double-tap-seek; only the cluster itself is interactive. */}
+      {compactControls && !inlineTransport && dockTop === null && (
+        <div
+          className="player-compact-transport pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-[max(0.75rem,env(safe-area-inset-left))]"
+          // On touch the transport centres on the screen; when that would
+          // reach the dock, it centres between the top bar and the dock.
+          style={
+            isCoarsePointer && dockTop === null && size.dock > 0 && !transportCentred
+              ? { top: `${4 * size.rem}px`, bottom: `${size.dock}px` }
+              : undefined
+          }
+        >
+          {/* Transport reads left to right in every language, like the timeline. */}
           <div
-            className={`flex items-center gap-2 ${visible ? "pointer-events-auto" : ""}`}
+            dir="ltr"
+            className={`flex items-center gap-3 sm:gap-5 ${visible ? "pointer-events-auto" : ""}`}
             onClick={(event) => event.stopPropagation()}
           >
-            {showEpisodeSlots ? (
-              hasPrevEpisode ? (
-                <CircleButton
-                  size="md"
-                  variant="secondary"
-                  ariaLabel="Previous episode"
-                  onClick={onPrevEpisode}
-                >
-                  <SkipBack className="h-5 w-5" fill="currentColor" />
-                </CircleButton>
-              ) : (
-                <ClusterSlotSpacer size="md" />
-              )
-            ) : null}
-            <CircleButton
-              size="md"
-              variant="secondary"
-              ariaLabel={`Back ${skipSeconds.back} seconds`}
-              onClick={handleSkipBack}
-            >
-              <SkipIcon direction="back" seconds={skipSeconds.back} />
-            </CircleButton>
-            <button
-              type="button"
-              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-              aria-label={playing ? "Pause" : "Play"}
-              onClick={onPlayPause}
-            >
-              {playing ? (
-                <Pause className="h-7 w-7" fill="currentColor" strokeWidth={0} />
-              ) : (
-                <Play className="ml-1 h-7 w-7" fill="currentColor" strokeWidth={0} />
-              )}
-            </button>
-            <CircleButton
-              size="md"
-              variant="secondary"
-              ariaLabel={`Forward ${skipSeconds.forward} seconds`}
-              onClick={handleSkipForward}
-            >
-              <SkipIcon direction="forward" seconds={skipSeconds.forward} />
-            </CircleButton>
-            {showEpisodeSlots ? (
-              hasNextEpisode ? (
-                <CircleButton
-                  size="md"
-                  variant="secondary"
-                  ariaLabel="Next episode"
-                  onClick={onNextEpisode}
-                >
-                  <SkipForward className="h-5 w-5" fill="currentColor" />
-                </CircleButton>
-              ) : (
-                <ClusterSlotSpacer size="md" />
-              )
-            ) : null}
+            {transport(false)}
           </div>
         </div>
       )}
@@ -575,7 +538,10 @@ export function PlayerControls({
       ) : null}
 
       <div
-        className="player-hud player-rise absolute inset-x-0 bottom-0 z-10 px-[max(0.75rem,env(safe-area-inset-left))] pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+        ref={dockRef}
+        data-docked={dockTop !== null ? "true" : undefined}
+        style={dockTop !== null ? { top: dockTop, bottom: "auto" } : undefined}
+        className="player-hud absolute inset-x-0 bottom-0 z-10 pt-4 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(2rem,env(safe-area-inset-right))] sm:pb-[max(2rem,env(safe-area-inset-bottom))] sm:pl-[max(2rem,env(safe-area-inset-left))]"
         onClick={(e) => e.stopPropagation()}
       >
         {liveHeader ? <div className="mb-2 min-w-0 px-1">{liveHeader}</div> : null}
@@ -631,20 +597,18 @@ export function PlayerControls({
         ) : null}
 
         {compactControls ? (
-          <div className="player-compact-row mt-2 flex min-w-0 items-center gap-2">
-            <div className="player-compact-metadata flex min-w-0 flex-1 flex-col gap-0.5">
-              {title ? (
-                <div
-                  className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white"
-                  title={title}
-                >
-                  {title}
+          <div
+            className={`player-compact-row mt-1 flex min-w-0 flex-wrap items-center gap-1 ${
+              dockTop !== null ? "justify-center gap-3" : "justify-end"
+            }`}
+          >
+            {inlineTransport ? (
+              // The margin follows the row's direction; the transport inside
+              // reads left to right.
+              <div className="me-auto">
+                <div dir="ltr" className="hud-inline-transport flex items-center gap-2">
+                  {transport(false)}
                 </div>
-              ) : null}
-              <div className="font-mono text-[11px] tracking-[0.12em] text-white/75 tabular-nums">
-                {formatTime(currentTime)}
-                <span className="mx-1 text-white/30">/</span>
-                {formatTime(duration)}
               </div>
             ) : isCoarsePointer && !landscapeTouch ? (
               dockTop === null ? (
@@ -658,159 +622,51 @@ export function PlayerControls({
             {qualityMenu}
             <button
               type="button"
-              className="player-utility-btn"
-              aria-label="More player options"
+              className="hud-icon-btn"
+              aria-label={t("web.player.controls.moreOptions")}
               aria-expanded={overflowOpen}
               aria-haspopup="menu"
               onClick={() => setOverflowOpen(true)}
             >
-              <MoreHorizontal className="h-5 w-5" />
+              <MoreHorizontal />
             </button>
-            {onFullscreenToggle && (
-              <button
-                type="button"
-                className="player-utility-btn"
-                onClick={onFullscreenToggle}
-                aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-              >
-                {isFullscreen ? (
-                  <Minimize className="h-[18px] w-[18px]" />
-                ) : (
-                  <Maximize className="h-[18px] w-[18px]" />
-                )}
-              </button>
-            )}
+            {fullscreenButton}
           </div>
         ) : (
-          <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-5">
-            {/* ─── Left: Title / episode / time ─── */}
-            <div className="flex min-w-0 flex-col gap-0.5">
-              {title ? (
-                <div
-                  className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white sm:text-base"
-                  title={title}
-                >
-                  {title}
-                </div>
-              ) : null}
-              <div className="flex items-center gap-2 text-[10px] leading-tight text-white/55 uppercase">
-                {subtitleLabel ? (
-                  <>
-                    <span
-                      className="truncate tracking-[0.22em]"
-                      style={{ maxWidth: "38ch" }}
-                      title={subtitleLabel}
-                    >
-                      {subtitleLabel}
-                    </span>
-                    <span className="text-white/25">·</span>
-                  </>
-                ) : null}
-                <span className="shrink-0 font-mono text-[11px] tracking-[0.12em] whitespace-nowrap text-white/75 normal-case tabular-nums">
-                  {formatTime(currentTime)}
-                  <span className="mx-1 text-white/30">/</span>
-                  {formatTime(duration)}
-                </span>
-              </div>
+          <div className="player-full-row mt-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-center gap-6">
+            {/* What is playing at the start, the transport on the centreline,
+                settings at the end. When the settings need more room the title
+                gives it up first. The transport reads left to right in every
+                language. */}
+            <TitleBlock
+              {...titleProps}
+              times={{
+                elapsed: formatTime(currentTime),
+                total: duration > 0 ? formatTime(duration) : undefined,
+              }}
+            />
+            <div dir="ltr" className="flex items-center gap-3">
+              {transport(false)}
             </div>
 
-            {/* ─── Center: Main playback cluster ─── */}
-            {/* When ANY episode navigation exists (series context), both the
-              prev and next slots are reserved so the play button stays
-              exactly on the cluster's centerline even at the first or last
-              episode. For movies the slots are omitted entirely, leaving a
-              symmetric 3-button cluster that's also perfectly centered. */}
-            <div className="flex items-center justify-center gap-2 sm:gap-3">
-              {showEpisodeSlots ? (
-                hasPrevEpisode ? (
-                  <CircleButton
-                    size="sm"
-                    variant="secondary"
-                    ariaLabel="Previous episode"
-                    onClick={onPrevEpisode}
-                  >
-                    <SkipBack className="h-[18px] w-[18px]" fill="currentColor" />
-                  </CircleButton>
-                ) : (
-                  <ClusterSlotSpacer size="sm" />
-                )
-              ) : null}
-
-              <CircleButton
-                size="sm"
-                variant="secondary"
-                ariaLabel={`Back ${skipSeconds.back} seconds`}
-                onClick={handleSkipBack}
-              >
-                <SkipIcon direction="back" seconds={skipSeconds.back} />
-              </CircleButton>
-
-              <CircleButton
-                size="md"
-                variant="primary"
-                ariaLabel={playing ? "Pause" : "Play"}
-                onClick={onPlayPause}
-                data-paused={!playing}
-              >
-                {playing ? (
-                  <Pause className="h-6 w-6" strokeWidth={0} fill="currentColor" />
-                ) : (
-                  <Play className="ml-[2px] h-6 w-6" strokeWidth={0} fill="currentColor" />
-                )}
-              </CircleButton>
-
-              <CircleButton
-                size="sm"
-                variant="secondary"
-                ariaLabel={`Forward ${skipSeconds.forward} seconds`}
-                onClick={handleSkipForward}
-              >
-                <SkipIcon direction="forward" seconds={skipSeconds.forward} />
-              </CircleButton>
-
-              {showEpisodeSlots ? (
-                hasNextEpisode ? (
-                  <CircleButton
-                    size="sm"
-                    variant="secondary"
-                    ariaLabel="Next episode"
-                    onClick={onNextEpisode}
-                  >
-                    <SkipForward className="h-[18px] w-[18px]" fill="currentColor" />
-                  </CircleButton>
-                ) : (
-                  <ClusterSlotSpacer size="sm" />
-                )
-              ) : null}
-            </div>
-
-            {/* ─── Right: Utility rail ─── */}
-            <div className="flex items-center justify-end gap-0.5">
-              <div className="shrink-0">
-                <VolumeControl
-                  volume={volume}
-                  muted={muted}
-                  onVolumeChange={onVolumeChange}
-                  onMutedChange={onMutedChange}
-                />
-              </div>
-
-              <div className="player-hud-divider mx-1" />
-
+            <div className="flex items-center justify-end gap-1.5">
+              <VolumeControl
+                tone="hud"
+                volume={volume}
+                muted={muted}
+                onVolumeChange={onVolumeChange}
+                onMutedChange={onMutedChange}
+              />
+              <span aria-hidden="true" className="mx-1.5 h-6 w-px bg-white/15" />
               {onAudioSelect && (
                 <AudioTrackMenu
                   tracks={audioTracks}
-                  activeIndex={appliedAudioIndex}
+                  activeIndex={activeAudioIndex}
                   onSelect={onAudioSelect}
                   currentPosition={currentTime}
-                  locked={trackMenusLocked}
-                  provisional={audioInventoryProvisional}
-                  pending={inventoryPending}
-                  failed={inventoryFailed}
-                  onRetryDiscovery={onRetryInventory}
                 />
               )}
-
+              {subtitleMenu}
               <ChaptersMenu chapters={chapters ?? []} currentTime={currentTime} onSeek={onSeek} />
               {companionButton}
               <span aria-hidden="true" className="mx-1.5 h-6 w-px bg-white/15" />
@@ -829,91 +685,7 @@ export function PlayerControls({
                 onToggleMarkerEdit={onToggleMarkerEdit}
                 onReportProblem={onReportProblem}
               />
-
-              <QualityMenu
-                options={qualityOptions}
-                activeId={activeQualityId}
-                activeQuality={activeQuality}
-                deliveredRecipe={deliveredRecipe}
-                source={playbackSource}
-                isTranscoding={isTranscoding}
-                error={qualityError}
-                onSelect={onQualitySelect}
-                versions={versions}
-                indexerReleases={indexerReleases}
-                contentId={contentId}
-                versionLocked={versionLocked}
-                onSwitchVersion={onSwitchVersion}
-                onSelectAutoVersion={onSelectAutoVersion}
-                autoFallback={autoFallback}
-                onRefreshVersions={onRefreshVersions}
-                onCancelRefresh={onCancelRefresh}
-                playbackSpeed={playbackSpeed}
-                onPlaybackSpeedChange={onPlaybackSpeedChange}
-              />
-
-              {markerEditAvailable && onToggleMarkerEdit && (
-                <button
-                  type="button"
-                  className="player-utility-btn"
-                  onClick={onToggleMarkerEdit}
-                  aria-label="Edit markers"
-                  aria-pressed={markerEditActive}
-                  title="Edit markers"
-                  data-active={markerEditActive ? "true" : "false"}
-                >
-                  <Tags className="h-[18px] w-[18px]" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="player-utility-btn"
-                onClick={onTogglePlaybackInfo}
-                aria-label="Playback info"
-                data-active={showPlaybackInfo ? "true" : "false"}
-              >
-                <Info className="h-[18px] w-[18px]" />
-              </button>
-
-              {onTogglePiP && document.pictureInPictureEnabled && (
-                <button
-                  type="button"
-                  className="player-utility-btn"
-                  onClick={onTogglePiP}
-                  aria-label="Picture in Picture (P)"
-                  title="Picture in Picture (P)"
-                >
-                  <PictureInPicture2 className="h-[18px] w-[18px]" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="player-utility-btn"
-                onClick={onVideoFitToggle}
-                aria-label="Fill screen"
-                aria-pressed={videoFit === "cover"}
-                title="Fill screen"
-                data-active={videoFit === "cover" ? "true" : "false"}
-              >
-                <Scaling className="h-[18px] w-[18px]" />
-              </button>
-
-              {onFullscreenToggle && (
-                <button
-                  type="button"
-                  className="player-utility-btn"
-                  onClick={onFullscreenToggle}
-                  aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-                >
-                  {isFullscreen ? (
-                    <Minimize className="h-[18px] w-[18px]" />
-                  ) : (
-                    <Maximize className="h-[18px] w-[18px]" />
-                  )}
-                </button>
-              )}
+              {fullscreenButton}
             </div>
           </div>
         )}
@@ -923,7 +695,7 @@ export function PlayerControls({
         <button
           type="button"
           className="absolute inset-0 z-40"
-          aria-label="Close menu"
+          aria-label={t("web.player.menu.close")}
           onClick={(event) => {
             event.stopPropagation();
             setOverflowOpen(false);
@@ -931,85 +703,66 @@ export function PlayerControls({
         />
       )}
       {compactControls && overflowOpen && (
-        <PlayerMenuSurface className="player-overflow-menu" onClose={() => setOverflowOpen(false)}>
-          <div className="py-1">
-            {!isCoarsePointer && (
-              <div className="flex items-center justify-between border-b border-white/10 px-5 py-3 text-sm text-white/80">
-                <span>Volume</span>
-                <VolumeControl
-                  volume={volume}
-                  muted={muted}
-                  onVolumeChange={onVolumeChange}
-                  onMutedChange={onMutedChange}
-                />
-              </div>
-            )}
-            {(chapters?.length ?? 0) > 0 && (
-              <OverflowAction
-                icon={<ListVideo className="h-5 w-5" />}
-                label="Chapters"
-                onClick={() => {
-                  setOverflowOpen(false);
-                  setChaptersOpen(true);
-                }}
+        <PlayerMenuSurface
+          title={t("web.player.controls.more")}
+          onClose={() => setOverflowOpen(false)}
+        >
+          {!isCoarsePointer && (
+            <div className="flex items-center justify-between gap-4 px-4 py-1.5 text-sm">
+              <span>{t("web.player.controls.volume")}</span>
+              <VolumeControl
+                tone="hud"
+                volume={volume}
+                muted={muted}
+                onVolumeChange={onVolumeChange}
+                onMutedChange={onMutedChange}
               />
-            )}
+            </div>
+          )}
+          {onAudioSelect && audioTracks.length > 0 && (
             <OverflowAction
-              icon={<Info className="h-5 w-5" />}
-              label="Playback info"
-              active={showPlaybackInfo}
+              icon={<AudioLines />}
+              label={t("web.player.audioMenu.trigger")}
               onClick={() => {
-                onTogglePlaybackInfo();
                 setOverflowOpen(false);
+                setAudioOpen(true);
               }}
             />
-            {onTogglePiP && document.pictureInPictureEnabled && (
-              <OverflowAction
-                icon={<PictureInPicture2 className="h-5 w-5" />}
-                label="Picture in Picture"
-                onClick={() => {
-                  onTogglePiP();
-                  setOverflowOpen(false);
-                }}
-              />
-            )}
+          )}
+          {(chapters?.length ?? 0) > 0 && (
             <OverflowAction
-              icon={<Scaling className="h-5 w-5" />}
-              label="Fill screen"
-              active={videoFit === "cover"}
+              icon={<ListVideo />}
+              label={t("web.player.chaptersMenu.trigger")}
               onClick={() => {
-                onVideoFitToggle();
                 setOverflowOpen(false);
+                setChaptersOpen(true);
               }}
             />
-            {markerEditAvailable && onToggleMarkerEdit && (
-              <OverflowAction
-                icon={<Tags className="h-5 w-5" />}
-                label="Edit markers"
-                active={markerEditActive}
-                onClick={() => {
-                  onToggleMarkerEdit();
-                  setOverflowOpen(false);
-                }}
-              />
-            )}
-          </div>
+          )}
+          <MoreMenuItems
+            close={() => setOverflowOpen(false)}
+            pipAvailable={pipAvailable}
+            onTogglePiP={onTogglePiP}
+            videoFit={videoFit}
+            onVideoFitToggle={onVideoFitToggle}
+            showPlaybackInfo={showPlaybackInfo}
+            onTogglePlaybackInfo={onTogglePlaybackInfo}
+            markerEditAvailable={markerEditAvailable}
+            markerEditActive={markerEditActive}
+            onToggleMarkerEdit={onToggleMarkerEdit}
+            onReportProblem={onReportProblem}
+          />
         </PlayerMenuSurface>
       )}
       {compactControls && onAudioSelect && (
         <AudioTrackMenu
           tracks={audioTracks}
-          activeIndex={appliedAudioIndex}
+          activeIndex={activeAudioIndex}
           onSelect={onAudioSelect}
           currentPosition={currentTime}
           open={audioOpen}
           onOpenChange={setAudioOpen}
           hideTrigger
-          locked={trackMenusLocked}
-          provisional={audioInventoryProvisional}
-          pending={inventoryPending}
-          failed={inventoryFailed}
-          onRetryDiscovery={onRetryInventory}
         />
       )}
       {compactControls && (
@@ -1023,57 +776,5 @@ export function PlayerControls({
         />
       )}
     </div>
-  );
-}
-
-function OverflowAction({
-  icon,
-  label,
-  active = false,
-  disabled = false,
-  onClick,
-}: {
-  icon: ReactNode;
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      role="menuitem"
-      type="button"
-      disabled={disabled}
-      className={`flex min-h-12 w-full items-center gap-3 px-5 py-3 text-left text-sm disabled:cursor-not-allowed disabled:opacity-40 ${active ? "bg-white/10 text-white" : "text-white/80"}`}
-      onClick={onClick}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-}
-
-/* ─────────────────────────────────────────────────────────────────────
-   Internal building blocks
-   ───────────────────────────────────────────────────────────────────── */
-
-/** Invisible placeholder that reserves the exact footprint of a CircleButton
- *  so the playback cluster stays symmetric when a neighboring episode isn't
- *  available (first/last episode in a series). */
-function ClusterSlotSpacer({ size }: { size: "sm" | "md" }) {
-  const sizing = size === "md" ? "h-12 w-12 sm:h-14 sm:w-14" : "h-10 w-10 sm:h-11 sm:w-11";
-  return <div aria-hidden="true" className={sizing} />;
-}
-
-/** Curved arrow with the skip-seconds number centered in the loop. */
-function SkipIcon({ direction, seconds }: { direction: "back" | "forward"; seconds: number }) {
-  const Arrow = direction === "back" ? RotateCcw : RotateCw;
-  return (
-    <span className="relative flex h-7 w-7 items-center justify-center">
-      <Arrow className="h-7 w-7" strokeWidth={1.6} />
-      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[8.5px] font-semibold tracking-tight tabular-nums">
-        {seconds}
-      </span>
-    </span>
   );
 }

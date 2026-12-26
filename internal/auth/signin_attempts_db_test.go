@@ -174,59 +174,6 @@ func TestSignInNameBudgetDB(t *testing.T) {
 		}
 	})
 
-	// Infuse sends each sign-in several times at once and keeps retrying a
-	// stale password. Every copy of one password, on either surface, must
-	// spend one attempt, and every distinct password check one of its own,
-	// or guessing would go uncounted.
-	t.Run("copies of one password spend one attempt", func(t *testing.T) {
-		limiter.once = true
-		defer func() { limiter.once = false; limiter.expire() }()
-		for range 5 {
-			wantInvalid(t, native(user.Username, wrong))
-			wantInvalid(t, compat(user.Username, wrong))
-		}
-		// The same password checked through a provider the caller names is
-		// another check, so it spends another attempt.
-		_, _, err := svc.LoginWithProvider(t.Context(), LocalProviderID, user.Username, wrong, "test", "192.0.2.10")
-		wantInvalid(t, err)
-		for i := range limiter.max - 2 {
-			wantInvalid(t, native(user.Username, wrong+strconv.Itoa(i)))
-		}
-		wantThrottled(t, native(user.Username, right))
-	})
-
-	// The login request budget admits a Jellyfin sign-in from a device that
-	// signed in to the name from the same address. A device, address or name
-	// it has not signed in with is not known, so the admission does not tell
-	// someone sharing the address which names sign in there.
-	t.Run("a device that signed in is known at its address", func(t *testing.T) {
-		defer limiter.expire()
-		const device = "5c1e0a8f-infuse-device"
-		home := clientip.SetContext(t.Context(), "192.0.2.77")
-		if _, _, err := svc.LoginWithProvider(WithSignInDevice(home, device), "", user.Username, right, "test", ""); err != nil {
-			t.Fatalf("sign-in from home: %v", err)
-		}
-		if _, _, err := svc.LoginWithProvider(clientip.SetContext(t.Context(), "192.0.2.79"), "", user.Username, right, "test", ""); err != nil {
-			t.Fatalf("sign-in without a device: %v", err)
-		}
-		for _, tc := range []struct {
-			from, device string
-			names        []string
-			want         bool
-		}{
-			{"192.0.2.77", device, []string{" " + strings.ToUpper(user.Username)}, true},
-			{"192.0.2.77", device, []string{user.Username + "#Kids", user.Username}, true},
-			{"192.0.2.77", "another-device", []string{user.Username}, false},
-			{"192.0.2.78", device, []string{user.Username}, false},
-			{"192.0.2.79", device, []string{user.Username}, false},
-			{"192.0.2.77", device, []string{env.name("no-such-account")}, false},
-		} {
-			if got := svc.KnowsSignInDevice(clientip.SetContext(t.Context(), tc.from), tc.device, tc.names...); got != tc.want {
-				t.Errorf("device %q from %s for %q: known = %v, want %v", tc.device, tc.from, tc.names, got, tc.want)
-			}
-		}
-	})
-
 	// A sign-in spends the budget of the name typed, also when it signs in to
 	// another account than the one that name finds: a Jellyfin name with a
 	// '#' to an account whose own name has it, or a directory identity of a

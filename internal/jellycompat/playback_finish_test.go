@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -148,11 +146,6 @@ func (w *headerSignalingRecorder) WriteHeader(code int) {
 // ffmpeg writes nothing and runs for 30 seconds, which is how long the
 // response would stay open without the stop reaching it.
 func TestProgressiveRemuxEndsWhenItsSessionStops(t *testing.T) {
-	// The fork keeps its deferred progressive-remux engine; its first-output
-	// wait consumes the stop but returns only after its 15 s + 10 s budget, so
-	// this upstream test observes a 502 instead of the ended response. Wiring
-	// that abort belongs to the deferred remux rework, not to this hook.
-	t.Skip("the deferred remux engine observes the transport stop only after its first-output budget")
 	handler, encodedID, _ := newStaticDirectPlayHandler(t)
 	sessions := playback.NewSessionManager(0, 0)
 	handler.sessionMgr = sessions
@@ -194,5 +187,70 @@ func TestProgressiveRemuxEndsWhenItsSessionStops(t *testing.T) {
 	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("remux status = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCrashedTranscodeKeepsTheNativeSession covers #5336 for the
+// Jellyfin-compatible surface. When the local FFmpeg exits with an error, the
+// exit monitor drops the dead transcode but keeps the play's native session
+// and reports no pause, so the client's next playlist request rebuilds the
+// transcode under the same session.
+func TestCrashedTranscodeKeepsTheNativeSession(t *testing.T) {
+	const upstreamID = "upstream-1"
+	// A title this short gets a generated playlist, so the request does not
+	// wait on the stand-in FFmpeg, which writes none.
+	source := PlaybackMediaSource{ID: "source-42", FileID: 42, Version: catalog.FileVersion{FileID: 42, Duration: 3600}}
+	card := playback.NewRecipeCard(1, "profile-1", 42, "", playback.TranscodeOpts{
+		SessionID: upstreamID, InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		AudioTrackIndex: compatAudioTrackIndexOrDefault(source), SegmentDuration: 2, TotalDuration: 3600,
+	})
+	sessions := playback.NewSessionManager(0, 0)
+	sessions.RegisterReconstructed(&playback.Session{
+		ID: upstreamID, UserID: 1, ProfileID: "profile-1", MediaFileID: 42,
+		PlayMethod: playback.PlayTranscode, BasePlayMethod: playback.PlayTranscode, IsJellyfinCompat: true,
+	})
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", ItemID: "item-1", RouteItemID: "item", UpstreamSessionID: upstreamID,
+		UpstreamPlayMethod: "transcode", ProgressPersistenceKnown: true, MediaSources: []PlaybackMediaSource{source},
+		Recipe: &card, RoutingAssignment: compatLocalVideoAPIRoutingAssignment(),
+	})
+	handler := NewPlaybackHandler(nil, nil, nil, nil, store, sessions, nil, nil)
+	handler.TranscodeDir, handler.FFmpegPath, handler.HWAccel = t.TempDir(), writeCompatTestFFmpeg(t), playback.HWAccelNone
+	scrobbler := &recordingCompatWatchScrobbler{}
+	handler.WatchScrobbler = scrobbler
+	tm := handler.tm
+	t.Cleanup(func() { tm.CloseTranscodeSession(upstreamID, "") })
+
+	dead := playback.NewExitedTranscodeSessionForTest(t.TempDir(), errors.New("signal: killed"))
+	tm.RegisterTranscodeSession(upstreamID, dead)
+	synctest.Test(t, func(t *testing.T) {
+		tm.MonitorLocalTranscodeExit(upstreamID, dead)
+		time.Sleep(3 * time.Second) //nolint:forbidigo // synctest advances virtual time past the monitor's two-second delay
+		synctest.Wait()
+	})
+	if tm.GetTranscodeSession(upstreamID) != nil {
+		t.Fatal("the crashed transcode is still registered")
+	}
+	if _, err := sessions.GetSession(upstreamID); err != nil {
+		t.Fatalf("the crash ended the native session: %v", err)
+	}
+	if len(scrobbler.calls) != 0 {
+		t.Errorf("scrobbles for a crashed play = %+v, want none", scrobbler.calls)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/Videos/item/hls/play-1/stream.m3u8", nil)
+	routeCtx := chi.NewRouteContext()
+	routeCtx.URLParams.Add("id", "item")
+	routeCtx.URLParams.Add("playlistId", "play-1")
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
+	ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"})
+	rec := httptest.NewRecorder()
+	handler.HandleHLSManifest(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("playlist after the crash = %d %s", rec.Code, rec.Body.String())
+	}
+	if tm.GetTranscodeSession(upstreamID) == nil {
+		t.Fatal("the playlist request did not rebuild the transcode")
 	}
 }

@@ -2,16 +2,33 @@ package apiv2
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamlocation"
+	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
 )
 
 type AdminPlaybackSessionService interface {
 	AdminPlaybackSessionsAvailable() bool
 	ReadAdminPlaybackSessions(context.Context, handlers.PlaybackSessionsQuery, string, int) ([]handlers.AdminPlaybackSessionView, error)
 	ReadAdminPlaybackSummary(context.Context, handlers.PlaybackSessionsQuery, int) ([]handlers.AdminPlaybackSessionView, int, error)
+}
+
+// AdminSessionEgressService is the merged stream-telemetry view's per-session
+// egress projection (*streamtelemetry.ViewCache), wired only while stream
+// telemetry is enabled.
+type AdminSessionEgressService interface {
+	SessionEgress(context.Context) (streamtelemetry.EgressView, streamtelemetry.ViewCacheStatus)
+}
+
+// AdminPlaybackSessionEgress is a playback session's cumulative viewer egress.
+type AdminPlaybackSessionEgress struct {
+	Bytes      int64   `json:"bytes" minimum:"0" doc:"Bytes Silo has sent to the viewer for this playback session so far, summed across every API server and proxy node; hops between Silo's own nodes are not counted"`
+	MeasuredAt Instant `json:"measured_at" doc:"When the newest of the counting servers took its count, on that server's clock; the same on every API server for the same reports. Servers report about once a second and their clocks can differ slightly, so rates over short intervals jitter. Divide a change in bytes by the change in this, not by the time between polls"`
+	Series     string  `json:"series" doc:"Opaque token naming the set of servers that make up bytes. Ignore an observation whose measured_at is not newer than the baseline's, whatever its series. Otherwise start a new baseline when series differs from the baseline's or bytes fell, and compare bytes only within one series"`
 }
 
 // AdminPlaybackSession is an observation, not a sequenced control receipt.
@@ -129,18 +146,17 @@ func adminPlaybackSessionOf(v handlers.AdminPlaybackSessionView) AdminPlaybackSe
 		ProfileName:              v.ProfileName,
 		MediaFileID:              IDFromInt(int64(v.MediaFileID)),
 		RequestedMediaFileID:     IDFromInt(int64(v.RequestedMediaFileID)),
-		ContentID:                v.ContentID,
+		MediaItemID:              v.MediaItemID,
 		MediaTitle:               v.MediaTitle,
 		MediaType:                v.MediaType,
-		SeriesName:               v.SeriesName,
-		EpisodeName:              v.EpisodeName,
+		SeriesTitle:              v.SeriesTitle,
 		SeasonNumber:             v.SeasonNumber,
 		EpisodeNumber:            v.EpisodeNumber,
 		PosterURL:                v.PosterURL,
 		PlayMethod:               v.PlayMethod,
 		ReportingNode:            v.ReportingNode,
 		NodeDisplayName:          v.NodeDisplayName,
-		FileDuration:             v.FileDuration,
+		FileDuration:             v.MeasuredDuration(),
 		StartedAt:                NewInstant(v.StartedAt),
 		UpdatedAt:                NewInstant(v.UpdatedAt),
 		PositionSeconds:          v.PositionSeconds,
@@ -186,6 +202,7 @@ func adminPlaybackSessionOf(v handlers.AdminPlaybackSessionView) AdminPlaybackSe
 		VideoDecision:            v.VideoDecision,
 		AudioDecision:            v.AudioDecision,
 		EffectivePlayMethod:      nativeEffectivePlayMethod(v.EffectivePlayMethod),
+		AdaptationReasons:        v.AdaptationReasons,
 		IsJellyfinClient:         v.IsJellyfinClient,
 		RoutingNetworkProvider:   v.RoutingNetworkProvider,
 		MediaTransport:           v.MediaTransport,
@@ -196,14 +213,16 @@ func adminPlaybackSessionOf(v handlers.AdminPlaybackSessionView) AdminPlaybackSe
 		RoutingEgress:            v.RoutingEgress,
 		RoutingEgressNodeID:      adminSessionNodeID(v.RoutingEgressNodeID),
 		RoutingEgressNodeName:    v.RoutingEgressNodeName,
+		Subtitle:                 playbackSessionSubtitleOf(v.Subtitle),
 		LifecycleSeq:             v.LifecycleSeq,
 	}
 }
 
 type AdminPlaybackSessionsInput struct {
 	LimitParam
-	Cursor string `query:"cursor" maxLength:"8192"`
-	UserID ID     `query:"user_id" doc:"Only live observations belonging to this login account"`
+	Cursor        string `query:"cursor" maxLength:"8192"`
+	UserID        ID     `query:"user_id" doc:"Only live observations belonging to this login account"`
+	IncludeEgress bool   `query:"include_egress" doc:"Add egress to the rows. Send it only when the capabilities report egress true."`
 }
 type AdminPlaybackSessionsOutput struct {
 	Body Collection[AdminPlaybackSession]
@@ -250,10 +269,10 @@ const opListAdminPlaybackSessions = "listAdminPlaybackSessions"
 
 func registerAdminPlaybackSessions(reg *Registry) {
 	cursors := NewCursors(reg.deps.CursorSecret)
-	op := func(path, id string) Operation {
-		return Operation{Operation: humaOp("GET", Prefix+"/admin/sessions"+path, id, "admin", "Read live playback observations; these do not confer control authority. Pagination bounds the SQL source and response using session identity."), Class: ClassActingAdmin, ServiceBacked: true}
+	op := func(path, id, summary string) Operation {
+		return Operation{Operation: humaOp("GET", Prefix+"/admin/sessions"+path, id, "admin", summary), Class: ClassActingAdmin, ServiceBacked: true}
 	}
-	Register(reg, op("/capabilities", "getAdminPlaybackSessionCapabilities"), func(_ context.Context, _ *CapabilityInput) (*AdminPlaybackSessionCapabilitiesOutput, error) {
+	Register(reg, op("/capabilities", "getAdminPlaybackSessionCapabilities", "Discover live playback observation features and supported row fields on this server."), func(_ context.Context, _ *CapabilityInput) (*AdminPlaybackSessionCapabilitiesOutput, error) {
 		out := new(AdminPlaybackSessionCapabilitiesOutput)
 		out.Body.Available = reg.deps.AdminPlaybackSessions != nil && reg.deps.AdminPlaybackSessions.AdminPlaybackSessionsAvailable()
 		out.Body.UserFilter = out.Body.Available
@@ -288,7 +307,7 @@ func registerAdminPlaybackSessions(reg *Registry) {
 		out.Body.MediaTransfers = reg.deps.AdminMediaTransfers != nil
 		return out, nil
 	})
-	Register(reg, op("", opListAdminPlaybackSessions), func(ctx context.Context, in *AdminPlaybackSessionsInput) (*AdminPlaybackSessionsOutput, error) {
+	Register(reg, op("", opListAdminPlaybackSessions, "Read live playback observations; these do not confer control authority. Pagination bounds the SQL source and response using session identity."), func(ctx context.Context, in *AdminPlaybackSessionsInput) (*AdminPlaybackSessionsOutput, error) {
 		if reg.deps.AdminPlaybackSessions == nil || !reg.deps.AdminPlaybackSessions.AdminPlaybackSessionsAvailable() {
 			return nil, unavailable("administrator playback sessions")
 		}
@@ -325,9 +344,12 @@ func registerAdminPlaybackSessions(reg *Registry) {
 			}
 			items = append(items, adminPlaybackSessionOf(row))
 		}
+		if in.IncludeEgress && len(items) > 0 && reg.deps.AdminSessionEgress != nil {
+			addAdminSessionEgress(ctx, reg.deps.AdminSessionEgress, items)
+		}
 		return &AdminPlaybackSessionsOutput{Body: Paginated(items, next)}, nil
 	})
-	summary := op("/summary", "getAdminPlaybackSummary")
+	summary := op("/summary", "getAdminPlaybackSummary", "Read a bounded sample and total count of live playback observations without session identifiers or diagnostic metadata.")
 	summary.Description = "Read a bounded sample and total count of live playback observations, optionally filtered by account, without session identifiers or diagnostic metadata."
 	Register(reg, summary, func(ctx context.Context, in *AdminPlaybackSummaryInput) (*AdminPlaybackSummaryOutput, error) {
 		if reg.deps.AdminPlaybackSessions == nil || !reg.deps.AdminPlaybackSessions.AdminPlaybackSessionsAvailable() {
@@ -347,7 +369,7 @@ func registerAdminPlaybackSessions(reg *Registry) {
 		for _, row := range rows {
 			out.Body.Items = append(out.Body.Items, AdminPlaybackSummaryItem{
 				UserID: IDFromInt(int64(row.UserID)), MediaTitle: row.MediaTitle, MediaType: row.MediaType,
-				SeriesName: row.SeriesName, EpisodeName: row.EpisodeName, SeasonNumber: row.SeasonNumber,
+				SeriesTitle: row.SeriesTitle, SeasonNumber: row.SeasonNumber,
 				EpisodeNumber: row.EpisodeNumber, IsPaused: row.IsPaused,
 			})
 		}
@@ -355,13 +377,38 @@ func registerAdminPlaybackSessions(reg *Registry) {
 	})
 }
 
+// addAdminSessionEgress fills egress on the rows the merged telemetry view can
+// vouch for. Egress is omitted, never zero, when the count is unknown: no view
+// yet, a failed refresh (the cache serves the last good view, whose counters a
+// client would diff against newer ones), a session whose routes were capped or
+// whose counting server's clock runs ahead, a session telemetry has no record
+// of, or, when telemetry is local to this process, a session a proxy node
+// served, whose bytes the view cannot see.
+//
+// A stale or missing publisher does not blank the list: it drops out of each
+// session it served, which changes that session's series. A view served stale
+// only because a rebuild is in flight still counts: each row's measured_at
+// comes from the publishers, so a client diffs it correctly.
+func addAdminSessionEgress(ctx context.Context, source AdminSessionEgressService, items []AdminPlaybackSession) {
+	view, status := source.SessionEgress(ctx)
+	if !status.Available || status.LastError != "" {
+		return
+	}
+	for i := range items {
+		egress, ok := view.Sessions[items[i].SessionID]
+		if !ok || egress.Degraded || (!view.Distributed && items[i].RoutingEgressNodeID != nil) {
+			continue
+		}
+		items[i].Egress = &AdminPlaybackSessionEgress{Bytes: egress.Bytes, MeasuredAt: NewInstant(egress.MeasuredAt), Series: egress.Series}
+	}
+}
+
 // A fixed projection keeps diagnostic identifiers and network details out of summary credentials.
 type AdminPlaybackSummaryItem struct {
 	UserID        ID     `json:"user_id"`
-	MediaTitle    string `json:"media_title"`
-	MediaType     string `json:"media_type"`
-	SeriesName    string `json:"series_name,omitempty"`
-	EpisodeName   string `json:"episode_name,omitempty"`
+	MediaTitle    string `json:"media_title" doc:"Episode or item title, as the session row names it"`
+	MediaType     string `json:"media_type" doc:"episode, or the catalog item type; empty when unknown"`
+	SeriesTitle   string `json:"series_title,omitempty" doc:"Series title for an episode; absent otherwise"`
 	SeasonNumber  *int   `json:"season_number,omitempty"`
 	EpisodeNumber *int   `json:"episode_number,omitempty"`
 	IsPaused      bool   `json:"is_paused"`

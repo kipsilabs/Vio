@@ -20,7 +20,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile",
-  getDeviceId: () => "device",
+  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
 };
 const capabilities = {
   installation_id: "7f7d1c6e-3b2f-4b7e-9a3d-2a4c7e1f0b11",
@@ -301,7 +301,7 @@ describe("startPlaybackV2", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(await first).toMatchObject({ outcome: "playable" });
     // Once they are stale, a refresh that times out starts with the last ones at once.
-    vi.advanceTimersByTime(61_000);
+    vi.advanceTimersByTime(601_000);
     fetcher.mockImplementationOnce(timedOut).mockResolvedValueOnce(json(wireDecision(), 201));
     expect(await startPlaybackV2(config, fixtureStartRequestV3())).toMatchObject({
       outcome: "playable",

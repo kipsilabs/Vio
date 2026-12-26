@@ -43,6 +43,7 @@ type Library struct {
 	BoxSetsInSearch            bool     `json:"box_sets_in_search" doc:"List matching box sets of this library in search, ahead of their movies" example:"true"`
 	TrailerKinds               []string `json:"trailer_kinds" doc:"Remote video kinds fetched during metadata refresh; empty disables them" example:"[\"trailer\"]"`
 	RealtimeMonitoring         bool     `json:"realtime_monitoring" doc:"Scan automatically when files in the library's folders change. Takes effect only while the server-wide scanner.realtime_monitoring setting is on." example:"true"`
+	EpisodeOrderProvider       string   `json:"episode_order_provider" pattern:"^(?:tvdb|tmdb)?$" doc:"Metadata provider whose seasons and episode numbers the library's shows follow: tvdb or tmdb. Empty follows the library's provider order for episodes (TVDB first on a default install). A show the provider has no episodes for falls back to the other enabled provider" example:"tvdb"`
 	SortOrder                  int      `json:"sort_order" doc:"Position among libraries, lowest first" example:"0"`
 	PosterURL                  string   `json:"poster_url,omitempty" format:"uri-reference" doc:"Presigned poster URL; absent when the library has no poster"`
 	LastScannedAt              *Instant `json:"last_scanned_at,omitempty" doc:"Absent until the first scan completes"`
@@ -382,7 +383,7 @@ type UnmatchedItem struct {
 	ContentType string   `json:"content_type" example:"movie"`
 	LibraryID   ID       `json:"library_id" doc:"\"0\" when the item is in no library" example:"1"`
 	LibraryName string   `json:"library_name" example:"Movies"`
-	Status      string   `json:"status" doc:"unmatched, pending or ambiguous" example:"unmatched"`
+	Status      string   `json:"status" doc:"unmatched, pending or ambiguous. An audiobook without a provider match is unmatched" example:"unmatched"`
 	IgnoredAt   *Instant `json:"ignored_at,omitempty" doc:"When an admin marked the item as intentionally unmatched; absent unless it is ignored"`
 }
 
@@ -1681,6 +1682,7 @@ func libraryOf(v handlers.LibraryView) Library {
 		BoxSetsInSearch:            v.BoxSetsInSearch,
 		TrailerKinds:               NonNil(v.TrailerKinds),
 		RealtimeMonitoring:         v.RealtimeMonitoring,
+		EpisodeOrderProvider:       v.EpisodeOrderProvider,
 		SortOrder:                  v.SortOrder,
 		PosterURL:                  v.PosterURL,
 		LastScannedAt:              instantPtr(v.LastScannedAt),

@@ -19,6 +19,7 @@ import { buildCrewGroups } from "@/components/castCrewGroups";
 import EpisodeOrderSummary from "@/components/EpisodeOrderSummary";
 import PageBack from "@/components/PageBack";
 import RecommendationGrid from "@/components/RecommendationGrid";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import DetailHero from "./DetailHero";
 import DetailLayout, { DetailSection } from "./DetailLayout";
 import { useSeriesDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
@@ -35,7 +36,6 @@ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import ExtrasSection from "./components/ExtrasSection";
-import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
 import MediaUserActionBar from "./components/MediaUserActionBar";
@@ -112,6 +112,7 @@ export default function SeriesContent({
   const [editOpen, setEditOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
+  const [orderOpen, setOrderOpen] = useState(false);
   const [requestSeasonsOpen, setRequestSeasonsOpen] = useState(false);
   // Lazy dialogs mount on first open and stay mounted (see useOpenedOnce).
   const matchMounted = useOpenedOnce(matchOpen);

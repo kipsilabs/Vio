@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -108,12 +106,6 @@ func TestPushSenderRenewsExpiredCapabilityAndRetriesStableDelivery(t *testing.T)
 
 func TestPushSenderRegistersRelayOnFirstSendWithoutCredential(t *testing.T) {
 	token := strings.Repeat("a", 64)
-	// The relay's expiry is relative to a pinned clock. A fixed calendar date
-	// eventually falls inside RelayCredentialNeedsRenewal's seven-to-eight-day
-	// window, and the second send below then renews instead of reusing the
-	// stored capability.
-	now := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
-	expiresAt := now.Add(30 * 24 * time.Hour)
 	var registerCalls int
 	var sendAuth []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +120,9 @@ func TestPushSenderRegistersRelayOnFirstSendWithoutCredential(t *testing.T) {
 				"deployment_id": "deployment-auto",
 				"api_key":       "auto-capability",
 				"key_prefix":    "cap_v1_auto",
-				"expires_at":    expiresAt.Format(time.RFC3339),
+				// Well past the renewal window from any run date, so the
+				// first send uses this credential instead of renewing it.
+				"expires_at": time.Now().Add(90 * 24 * time.Hour).UTC().Format(time.RFC3339),
 			})
 		case relayAppleSendPath:
 			sendAuth = append(sendAuth, r.Header.Get("Authorization"))
@@ -136,16 +130,6 @@ func TestPushSenderRegistersRelayOnFirstSendWithoutCredential(t *testing.T) {
 				RequestID: "relay-request-auto",
 				APNsID:    "apns-auto",
 				Status:    "accepted",
-			})
-		case relayRenewPath:
-			// The registration expires inside the renewal window, so the
-			// first send renews it before sending.
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"request_id":    "renew-request-auto",
-				"deployment_id": "deployment-auto",
-				"api_key":       "auto-capability-renewed",
-				"key_prefix":    "cap_v1_auto",
-				"expires_at":    "2027-06-01T00:00:00Z",
 			})
 		default:
 			t.Fatalf("unexpected relay path %q", r.URL.Path)
@@ -157,7 +141,6 @@ func TestPushSenderRegistersRelayOnFirstSendWithoutCredential(t *testing.T) {
 	sender := newPushSender(nil, nil, nil, NewSettings(store))
 	sender.client = server.Client()
 	sender.developmentRelayURL = server.URL
-	sender.now = func() time.Time { return now }
 	device := &PushDevice{
 		APNsEnvironment: APNsEnvironmentSandbox,
 		APNsTopic:       ApplePushTopicSilo,

@@ -16,6 +16,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 )
 
 // The rest of the auth domain: provider discovery, token refresh, the
@@ -26,8 +27,8 @@ import (
 // AuthProvider is one way to sign in.
 type AuthProvider struct {
 	ID                string `json:"id" doc:"Provider id; the value login takes as provider" example:"local"`
-	DisplayName       string `json:"display_name" doc:"Label for the sign-in button" example:"Vio account"`
-	Mode              string `json:"mode" doc:"How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network). Clients ignore modes they do not know" example:"credentials"`
+	DisplayName       string `json:"display_name" doc:"Label for the sign-in button" example:"Silo account"`
+	Mode              string `json:"mode" doc:"How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network, and never to a browser request from a page on another origin). Clients ignore modes they do not know" example:"credentials"`
 	Default           bool   `json:"default" doc:"Whether this is the provider login uses when none is named" example:"true"`
 	IconURL           string `json:"icon_url,omitempty" format:"uri-reference" doc:"Icon shown next to the button; absent when the provider ships none" example:"https://plugins.example.test/icon.svg"`
 	InstallationID    ID     `json:"installation_id,omitempty" doc:"Plugin installation backing the provider; absent for the built-in provider" example:"3"`
@@ -147,7 +148,7 @@ type SetupServerInput struct {
 	Body    struct {
 		Username             string `json:"username" minLength:"1" maxLength:"254" doc:"Login name of the administrator" example:"admin"`
 		Email                string `json:"email" minLength:"1" maxLength:"254" doc:"Contact email of the administrator" example:"admin@example.test"`
-		Password             string `json:"password" minLength:"8" maxLength:"72" doc:"Account password; at least 8 characters and at most 72 UTF-8 bytes" example:"correct horse battery staple"`
+		Password             string `json:"password" minLength:"8" maxLength:"72" doc:"Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it" example:"correct horse battery staple"`
 		CreateDefaultProfile bool   `json:"create_default_profile,omitempty" doc:"Also create the household's first profile" example:"true"`
 		DefaultProfileName   string `json:"default_profile_name,omitempty" maxLength:"128" doc:"Name of that profile; the username when empty" example:"Alice"`
 	}
@@ -156,6 +157,21 @@ type SetupServerInput struct {
 // SignupStatus reports whether public invited signup is on.
 type SignupStatus struct {
 	Enabled bool `json:"enabled" doc:"True when signup accepts invite codes" example:"false"`
+}
+
+// PasswordPolicy is the rule set a new local password must meet. It applies
+// to setupServer, signup, changePassword, a password reset and an
+// administrator setting a password; passwords already stored keep working.
+type PasswordPolicy struct {
+	MinimumLength    int  `json:"minimum_length" doc:"Fewest characters a new password may have; never fewer than 8" example:"8"`
+	MaximumBytes     int  `json:"maximum_bytes" doc:"Most UTF-8 bytes a new password may have" example:"72"`
+	RequireUppercase bool `json:"require_uppercase" doc:"Whether a new password needs a capital letter (Unicode category Lu)" example:"false"`
+	RequireSpecial   bool `json:"require_special" doc:"Whether a new password needs a punctuation mark or symbol (Unicode categories P and S); letters, digits and spaces do not count" example:"false"`
+}
+
+// PasswordPolicyOutput is the getPasswordPolicy response.
+type PasswordPolicyOutput struct {
+	Body PasswordPolicy
 }
 
 // SignupStatusOutput is the getSignupStatus response.
@@ -170,7 +186,7 @@ type SignupInput struct {
 	Body    struct {
 		Username             string `json:"username" minLength:"1" maxLength:"254" doc:"Login name" example:"alice"`
 		Email                string `json:"email" minLength:"1" maxLength:"254" doc:"Contact email" example:"alice@example.test"`
-		Password             string `json:"password" minLength:"8" maxLength:"72" doc:"Account password; at least 8 characters and at most 72 UTF-8 bytes" example:"correct horse battery staple"`
+		Password             string `json:"password" minLength:"8" maxLength:"72" doc:"Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it" example:"correct horse battery staple"`
 		InviteCode           string `json:"invite_code" minLength:"1" maxLength:"128" doc:"An active invite code" example:"WELCOME-2026"`
 		CreateDefaultProfile bool   `json:"create_default_profile,omitempty" doc:"Also create the household's first profile" example:"true"`
 		DefaultProfileName   string `json:"default_profile_name,omitempty" maxLength:"128" doc:"Name of that profile; the username when empty" example:"Alice"`
@@ -208,6 +224,9 @@ func registerAuthSessions(reg *Registry) {
 	// Retry-After; the token was not judged and the client keeps it.
 	refresh.Errors = []int{http.StatusUnauthorized, http.StatusServiceUnavailable}
 	Register(reg, Operation{Operation: refresh, RetrySafety: RetrySafetyDomainIdentity, Class: ClassPublic, ServiceBacked: true}, reg.refreshSession)
+	list := humaOp(http.MethodGet, Prefix+"/auth/sessions", opListSessions, "auth",
+		"List the caller's live login sessions, newest first.")
+	list.Description = sessionReachListDescription + " " + sessionReachDemoListDescription
 	Register(reg, Operation{
 		Operation: list,
 		Class:     ClassAuthenticated, ServiceBacked: true,
@@ -225,14 +244,20 @@ func registerAuthSessions(reg *Registry) {
 	setup := humaOp(http.MethodPost, Prefix+"/auth/setup", "setupServer", "system",
 		"Create the first administrator account and open its session.")
 	setup.DefaultStatus = http.StatusCreated
+	setup.Description = "Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer. A request whose Sec-Fetch-Site names another site is refused with 403 permission_denied before anything else is judged, and a body whose media type is not JSON is refused with 415: a page someone visits cannot claim a server that has no administrator yet."
 	// Setup already completed is 409 conflict (v1: 401 setup_complete).
 	setup.Errors = []int{http.StatusConflict}
-	Register(reg, Operation{Operation: setup, RetrySafety: RetrySafetyNonRetryable, Class: ClassPublic, ServiceBacked: true, RateLimitBucket: setupDomain}, reg.setupServer)
+	Register(reg, Operation{Operation: setup, RetrySafety: RetrySafetyNonRetryable, Class: ClassPublic, ServiceBacked: true, RateLimitBucket: setupDomain, SameOrigin: true}, reg.setupServer)
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodGet, Prefix+"/auth/signup", "getSignupStatus", "auth",
 			"Report whether public invited signup is enabled."),
 		Class: ClassPublic, ServiceBacked: true,
 	}, reg.getSignupStatus)
+	Register(reg, Operation{
+		Operation: humaOp(http.MethodGet, Prefix+"/auth/password-policy", "getPasswordPolicy", "auth",
+			"Describe the rules a new password must meet."),
+		Class: ClassPublic, ServiceBacked: true,
+	}, reg.getPasswordPolicy)
 	signup := humaOp(http.MethodPost, Prefix+"/auth/signup", opSignup, "auth",
 		"Create an account from an invite code and open its session.")
 	signup.DefaultStatus = http.StatusCreated
@@ -246,6 +271,12 @@ func registerAuthSessions(reg *Registry) {
 func (reg *Registry) listAuthProviders(ctx context.Context, _ *struct{}) (*AuthProviderCollectionOutput, error) {
 	if reg.deps.Sessions == nil {
 		return nil, unavailable(loginDomain)
+	}
+	if r := requestFrom(ctx); r != nil && crossSiteBrowserRequest(r) {
+		// A page on another origin learns nothing about the device that sent
+		// the request: no network provider, no owner's name, and no peer
+		// lookup to time. Its sign-in would be refused anyway (SameOrigin).
+		ctx = netaccess.WithPath(ctx, netaccess.Path{})
 	}
 	discovery, err := reg.deps.Sessions.DiscoverProviders(ctx)
 	if err != nil {
@@ -319,6 +350,19 @@ func (reg *Registry) listSessions(ctx context.Context, cursors *Cursors, in *Log
 		Sort:        loginSessionCursorSort,
 		Tiebreaker:  "id",
 	}
+	limited, err := reg.deps.Sessions.SessionLimitedToItself(ctx, claims.SessionID)
+	if err != nil {
+		return nil, serviceProblem(err)
+	}
+	if !limited {
+		var p *Problem
+		if limited, p = demoVisitorListing(ctx, reg.deps.DemoSettings, claims); p != nil {
+			return nil, p
+		}
+	}
+	if limited {
+		return reg.limitedLoginSessionPage(ctx, cursors, claims, in)
+	}
 	after, p := decodeLoginSessionCursor(cursors, scope, in.Cursor)
 	if p != nil {
 		return nil, p
@@ -390,7 +434,33 @@ func (reg *Registry) deleteSession(ctx context.Context, in *DeleteSessionInput) 
 	if claims == nil {
 		return nil, NewProblem(TypeAuthenticationRequired, "Authentication is required.")
 	}
-	if err := reg.deps.Sessions.RevokeSession(ctx, string(in.ID), claims.UserID); err != nil {
+	// Read before the revocation's transaction, so no setting read waits
+	// under its row lock.
+	restricted, demoErr := demoRestricted(ctx, reg.deps.DemoSettings)
+	// The check runs after the ownership check, in the revocation's
+	// transaction, so an unknown session or another account's is 404 as
+	// without demo mode.
+	var refused *Problem
+	check := func(session *models.AuthSession) error {
+		// Demo visitors share one account, so its other sessions are other
+		// visitors': they may sign themselves out, not each other.
+		if session.ID != claims.SessionID {
+			if demoErr != nil {
+				refused = serviceProblem(demoErr)
+			} else if restricted {
+				refused = demoRestrictedProblem()
+			}
+		}
+		if refused != nil {
+			return refused
+		}
+		return nil
+	}
+	err := reg.deps.Sessions.RevokeSessionChecked(ctx, string(in.ID), claims.UserID, check)
+	if refused != nil {
+		return nil, refused
+	}
+	if err != nil {
 		return nil, serviceProblem(err)
 	}
 	return nil, nil
@@ -441,6 +511,22 @@ func (reg *Registry) getSignupStatus(ctx context.Context, _ *struct{}) (*SignupS
 	return &SignupStatusOutput{Body: SignupStatus{Enabled: enabled}}, nil
 }
 
+func (reg *Registry) getPasswordPolicy(ctx context.Context, _ *struct{}) (*PasswordPolicyOutput, error) {
+	if reg.deps.Sessions == nil {
+		return nil, unavailable("account")
+	}
+	policy, err := reg.deps.Sessions.PasswordPolicy(ctx)
+	if err != nil {
+		return nil, serviceProblem(err)
+	}
+	return &PasswordPolicyOutput{Body: PasswordPolicy{
+		MinimumLength:    policy.MinimumLength,
+		MaximumBytes:     auth.MaximumPasswordBytes,
+		RequireUppercase: policy.RequireUppercase,
+		RequireSpecial:   policy.RequireSpecial,
+	}}, nil
+}
+
 func (reg *Registry) signup(ctx context.Context, in *SignupInput) (*TokenPairOutput, error) {
 	if p := rejectNonNullableNulls(in.RawBody, nil); p != nil {
 		return nil, p
@@ -478,6 +564,10 @@ func invalidEmailProblem(email string) *Problem {
 // (an invite code the store refused) is a validation problem at that member;
 // everything else follows the v1 status.
 func registrationProblem(err error) *Problem {
+	// A password the policy refused reads as on every other password path.
+	if p, ok := passwordRuleProblem(err, "password"); ok {
+		return p
+	}
 	var apiErr *handlers.APIError
 	if errors.As(err, &apiErr) && apiErr.Field != "" {
 		return NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").

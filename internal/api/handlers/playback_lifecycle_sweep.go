@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -34,6 +33,10 @@ const (
 	// An Audiobookshelf (beta) session nobody holds ends after the ABS
 	// abandoned-session window.
 	lifecycleABSGrace = 24 * time.Hour
+	// An Audiobookshelf play a client only reports through its local
+	// session ends this long after its last report. Such clients send no
+	// stop, so silence is the only end there is.
+	lifecycleReportedGrace = 90 * time.Second
 	// Stopped rows are kept this long so a late start or pause for the
 	// same session announces nothing: longer than an attempt's life.
 	lifecycleTombstoneRetention = 25 * time.Hour
@@ -56,6 +59,14 @@ type lifecycleCandidate struct {
 	finalized    bool
 	noSample     bool
 	stopID       string
+	// reported is an Audiobookshelf play a client only reports; the rest is
+	// its row, which the end records.
+	reported          bool
+	reportedOpen      bool
+	reportedPosition  float64
+	reportedListening float64
+	reportedStartedAt time.Time
+	reportedLastSync  time.Time
 }
 
 // StartLifecycleSweep runs the sweep on every API server until ctx ends.
@@ -96,25 +107,6 @@ func (h *PlaybackHandler) StartLifecycleSweep(ctx context.Context, pool *pgxpool
 			timer.Reset(lifecycleSweepInterval)
 		}
 	}()
-}
-
-// heldNativeSessionIDs is the ids of this server's live copies that can
-// have an attempt row.
-func (h *PlaybackHandler) heldNativeSessionIDs() []string {
-	lister, ok := h.sessionMgr.(interface{ AllSessions() []*playback.Session })
-	if !ok {
-		return nil
-	}
-	var ids []string
-	for _, s := range lister.AllSessions() {
-		if s == nil || s.IsJellyfinCompat {
-			continue
-		}
-		if _, err := uuid.Parse(s.ID); err == nil {
-			ids = append(ids, s.ID)
-		}
-	}
-	return ids
 }
 
 func (h *PlaybackHandler) sweepLifecycle(ctx context.Context, pool *pgxpool.Pool, now time.Time) {
@@ -163,6 +155,7 @@ func (h *PlaybackHandler) sweepLifecycle(ctx context.Context, pool *pgxpool.Pool
 	if len(candidates) == lifecycleSweepBatch {
 		h.lifecycleCursor = candidates[len(candidates)-1].sessionID
 	}
+	h.sweepPausedTimeouts(ctx, pool)
 }
 
 // needsDelivery reports whether a node can be sending c's media.
@@ -178,7 +171,8 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 	rows, err := pool.Query(ctx, `
 		WITH live AS (
 			SELECT lc.session_id, lc.frontend, lc.user_id, lc.profile_id, lc.state = 'paused' AS paused,
-				GREATEST(lc.updated_at, COALESCE(lc.activity_at, lc.updated_at), COALESCE(a.updated_at, lc.updated_at)) AS activity,
+				GREATEST(lc.updated_at, COALESCE(lc.activity_at, lc.updated_at), COALESCE(a.updated_at, lc.updated_at),
+					COALESCE(r.last_sync_at, lc.updated_at)) AS activity,
 				a.session_id IS NOT NULL AS attempt_found, a.session_id IS NOT NULL AND a.stopped_at IS NULL AS attempt_live,
 				-- A native play whose last report was a pause is the paused timeout's.
 				COALESCE(`+playback.SharedProgressSQL+` < NOW() - $8::interval, FALSE)
@@ -190,6 +184,7 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 				COALESCE(r.started_at, lc.started_at) AS reported_started_at, COALESCE(r.last_sync_at, lc.updated_at) AS reported_last_sync
 			FROM playback_session_lifecycle lc
 			LEFT JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.expires_at > $1
+			LEFT JOIN abs_playback_sessions r ON lc.frontend = 'abs' AND r.id = lc.session_id::text AND r.client_session_id IS NOT NULL
 			WHERE lc.state <> 'stopped' AND lc.updated_at < $2
 			  AND NOT EXISTS (SELECT 1 FROM playback_sessions_sync s
 				WHERE s.session_id = lc.session_id::text AND s.last_sync_at > $2)
@@ -202,6 +197,7 @@ func loadLifecycleCandidates(ctx context.Context, pool *pgxpool.Pool, now time.T
 		WHERE ((attempt_found AND NOT attempt_live)
 		   OR ((attempt_live OR frontend = 'jellyfin') AND stalled)
 		   OR activity < $1 - CASE
+				WHEN reported THEN $7::interval
 				WHEN frontend = 'abs' THEN $3::interval
 				WHEN paused THEN $4::interval
 				ELSE $5::interval END)
@@ -246,16 +242,13 @@ func (h *PlaybackHandler) sweepLifecycleCandidate(ctx context.Context, pool *pgx
 		if c.activity.Before(now.Add(-lifecycleReportedGrace)) {
 			h.endReportedPlay(ctx, pool, c, now)
 		}
-		h.endLifecycleFromFacts(ctx, c.sessionID, endReasonForStop(c.sessionID, c.stopID))
-	case c.frontend == LifecycleFrontendJellyfin:
-		h.expireIdleJellyfinSession(ctx, pool, c, idleBefore)
 	case c.frontend == LifecycleFrontendABS:
 		if c.activity.Before(now.Add(-lifecycleABSGrace)) {
-			h.endLifecycleFromFacts(ctx, c.sessionID, PlaybackEndExpired)
+			h.endLifecycleFromFacts(ctx, pool, c.sessionID, PlaybackEndExpired, now)
 		}
 	case c.activity.Before(idleBefore):
 		// A native session whose attempt is gone (expired and cleaned up).
-		h.endLifecycleFromFacts(ctx, c.sessionID, PlaybackEndExpired)
+		h.endLifecycleFromFacts(ctx, pool, c.sessionID, PlaybackEndExpired, now)
 	}
 }
 
@@ -414,7 +407,7 @@ func (h *PlaybackHandler) expireIdleJellyfinSession(ctx context.Context, pool *p
 		// not show, and the server that saw any progress saves it.
 		return
 	}
-	h.endLifecycleFromFacts(ctx, c.sessionID, PlaybackEndExpired)
+	h.endLifecycleFromFacts(ctx, pool, c.sessionID, PlaybackEndExpired, now)
 }
 
 // endLifecycleFromFacts records the end of a session nothing richer is left
@@ -479,12 +472,18 @@ func (h *PlaybackHandler) endLifecycleWith(ctx context.Context, pool *pgxpool.Po
 		}
 		session, err = reader.LiveSession(ctx, sessionID)
 	}
-	session, err := reader.LiveSession(ctx, sessionID)
 	if err != nil {
 		if !errors.Is(err, playback.ErrSessionNotFound) {
 			slog.WarnContext(ctx, "lifecycle sweep could not read a session's start", "component", "api", "session", sessionID, "error", err)
 		}
 		return
+	}
+	// Without the attempt, the subtitle is the one the row last synced, and
+	// counts from then, or from the play's start when the row has no sync
+	// time: a finalization that ended later keeps its own.
+	subtitleAt := session.UpdatedAt
+	if subtitleAt.IsZero() {
+		subtitleAt = session.StartedAt
 	}
 	// The attempt's last accepted sample is the play's position, including a
 	// seek back past where the shared row last saw it.
@@ -510,5 +509,4 @@ func (h *PlaybackHandler) endLifecycleWith(ctx context.Context, pool *pgxpool.Po
 	if err := h.recordAdminEnd(ctx, session, reason, subtitleAt); err != nil {
 		backOffLifecycleEnd(ctx, pool, sessionID, now)
 	}
-	h.recordAdminStopHistory(ctx, session, reason)
 }

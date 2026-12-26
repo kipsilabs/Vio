@@ -24,7 +24,12 @@ import (
 type healthResponse struct {
 	Status     string `json:"status"`
 	ActiveJobs int    `json:"active_jobs"`
-	EgressKbps int    `json:"egress_kbps"`
+	// ActiveJobsByKind breaks ActiveJobs down by JobKind. It is stored with
+	// the resource sample (see marshalLastStats), so every API server's
+	// planner reads it from the node row without a column of its own. A node
+	// that predates job kinds omits it.
+	ActiveJobsByKind json.RawMessage `json:"active_jobs_by_kind"`
+	EgressKbps       int             `json:"egress_kbps"`
 	// CapabilitiesHash identifies the node's current hardware capability
 	// snapshot. A node that predates capability snapshots reports none, which
 	// is how the sweep tells "nothing changed" from "cannot say".
@@ -111,8 +116,9 @@ const maxHealthResponseBytes = 256 << 10
 
 // maxLastStatsBytes bounds the resource blob that is persisted and served.
 //
-// Past this, the stats are dropped and the health verdict is kept: whether a
-// node is alive routes streams, while its dashboard numbers do not, and an
+// Past this, the stats are dropped and the health verdict and the job
+// breakdown are kept: whether a node is alive and how many jobs of each kind it
+// runs route streams, while its dashboard numbers do not, and an
 // oversized blob would otherwise be rewritten into a jsonb column every sweep
 // and echoed to every admin listing nodes.
 const maxLastStatsBytes = 32 << 10
@@ -209,7 +215,7 @@ func checkNodeReport(ctx context.Context, n *Node) HealthReport {
 	if err != nil {
 		return unreachable
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		return unreachable
@@ -338,6 +344,23 @@ func marshalLastStats(ctx context.Context, n *Node, hr healthResponse) []byte {
 		slog.WarnContext(ctx, "node resource sample too large to store", "component", "nodepool",
 			"id", n.ID, "name", n.Name, "url", n.URL,
 			"bytes", len(encoded), "limit_bytes", maxLastStatsBytes)
+		return routingStatsOnly(jobsByKind)
+	}
+	return encoded
+}
+
+// routingStatsOnly keeps the part of an oversized sample that routes work: the
+// job breakdown is a few dozen bytes, and dropping it with the dashboard
+// numbers would return every placement this node is eligible for to total
+// jobs. nil when there is none, or when it is itself too large.
+func routingStatsOnly(jobsByKind json.RawMessage) []byte {
+	if jobsByKind == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(struct {
+		ActiveJobsByKind json.RawMessage `json:"active_jobs_by_kind"`
+	}{jobsByKind})
+	if err != nil || len(encoded) > maxLastStatsBytes {
 		return nil
 	}
 	return encoded
@@ -442,7 +465,7 @@ type HealthChecker struct {
 
 	// ctx is the context Start ran with; the rechecks started between sweeps
 	// end with it. Guarded by mu.
-	ctx context.Context //nolint:containedctx // Health checker owns the lifetime context Start set; it is guarded by mu.
+	ctx context.Context
 	// broadcastUnreachable tells other API servers about a transcode node this
 	// one could not connect to. Guarded by mu.
 	broadcastUnreachable func(payload string)
@@ -649,7 +672,7 @@ func (hc *HealthChecker) publishHealth(ctx context.Context, n *Node, report Heal
 			"drain_state", report.DrainState, "active_jobs", report.ActiveJobs)
 	}
 
-	if hc.repo != nil { //nolint:nestif // upstream publishHealth in health.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+	if hc.repo != nil {
 		// Fenced on the URL that was checked: last_stats feeds transcode
 		// admission, so one worker's disk reading must never land on a
 		// row an administrator has since repointed at another.

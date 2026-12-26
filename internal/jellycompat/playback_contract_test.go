@@ -3,6 +3,9 @@ package jellycompat
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/playback"
 
 	"context"
@@ -99,7 +103,7 @@ func TestServerBitrateCapNegotiatesAndFreezesCompliantSource(t *testing.T) {
 
 func TestRemuxOnlyPublishedURLIsNotStatic(t *testing.T) {
 	h := &PlaybackHandler{codec: NewResourceIDCodec()}
-	dto := h.mediaSourceDTO("item", "play", "", PlaybackMediaSource{ID: "source", SupportsDirectStream: true})
+	dto := h.mediaSourceDTO("item", "play", PlaybackMediaSource{ID: "source", SupportsDirectStream: true})
 	u, err := url.Parse(dto.DirectStreamURL)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +111,7 @@ func TestRemuxOnlyPublishedURLIsNotStatic(t *testing.T) {
 	if u.Query().Get("static") != "false" {
 		t.Fatalf("URL=%s", dto.DirectStreamURL)
 	}
-	dto = h.mediaSourceDTO("item", "play", "", PlaybackMediaSource{ID: "source", SupportsDirectPlay: true})
+	dto = h.mediaSourceDTO("item", "play", PlaybackMediaSource{ID: "source", SupportsDirectPlay: true})
 	u, _ = url.Parse(dto.DirectStreamURL)
 	if u.Query().Get("static") != "true" {
 		t.Fatalf("URL=%s", dto.DirectStreamURL)
@@ -128,7 +132,7 @@ func TestJellyfinAndroidTVRetriesCopyVideo(t *testing.T) {
 		DirectPlayProfiles:  []DirectPlayProfile{{Type: "Video", Container: "mkv,mp4,ts", VideoCodec: "h264,hevc", AudioCodec: "aac,ac3,eac3,flac"}},
 		TranscodingProfiles: []TranscodingProfile{{Type: "Video", Protocol: "hls", Container: "ts", VideoCodec: "hevc,h264", AudioCodec: "aac,ac3,eac3"}},
 	}
-	h := &PlaybackHandler{codec: NewResourceIDCodec(), JWTSecret: "secret"}
+	h := &PlaybackHandler{codec: NewResourceIDCodec(), JWTSecret: "secret", NodeKeys: nodeauthtest.SameKey("secret")}
 	stereoAAC := version
 	stereoAAC.CodecAudio = "aac"
 	stereoAAC.AudioTracks = []models.AudioTrack{{Codec: "aac", Channels: 2, Default: true}}
@@ -178,7 +182,7 @@ func TestJellyfinAndroidTVRetriesCopyVideo(t *testing.T) {
 				t.Fatalf("transcoding=%v copies video=%v audio encode=%v, want copies video=%v audio encode=%v",
 					source.SupportsTranscoding, compatHLSCopiesVideo(source), source.TranscodeAudio, tc.wantVideoCopy, tc.wantAudioEncode)
 			}
-			dto := h.mediaSourceDTO("item", "play", "", source)
+			dto := h.mediaSourceDTO("item", "play", source)
 			if dto.DirectStreamURL != "" || dto.TranscodingURL == "" || len(tc.version.AudioTracks) > 0 && dto.DefaultAudioStreamIndex == nil {
 				t.Fatalf("DirectStreamUrl=%q TranscodingUrl=%q DefaultAudioStreamIndex=%v", dto.DirectStreamURL, dto.TranscodingURL, dto.DefaultAudioStreamIndex)
 			}
@@ -190,24 +194,12 @@ func TestJellyfinAndroidTVRetriesCopyVideo(t *testing.T) {
 // hls.js, even when it plays the static direct URL, so only a source played
 // through its TranscodingUrl may say hls (#2879).
 func TestTranscodingSubProtocolFollowsPlayedURL(t *testing.T) {
+	// The direct-play and transcode-only cases are in
+	// TestMediaSourceDTOOmitsTranscodingURLOnDirectPlaySources.
 	h := &PlaybackHandler{codec: NewResourceIDCodec()}
-	for _, tc := range []struct {
-		name   string
-		source PlaybackMediaSource
-		want   string
-	}{
-		{"direct play with transcode fallback", PlaybackMediaSource{SupportsDirectPlay: true, SupportsDirectStream: true, SupportsTranscoding: true}, "http"},
-		{"direct stream with transcode fallback", PlaybackMediaSource{SupportsDirectStream: true, SupportsTranscoding: true}, "http"},
-		{"transcode only", PlaybackMediaSource{SupportsTranscoding: true}, "hls"},
-		{"nothing playable", PlaybackMediaSource{}, "http"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.source.ID = "source"
-			dto := h.mediaSourceDTO("item", "play", "", tc.source)
-			if dto.TranscodingSubProtocol != tc.want {
-				t.Fatalf("TranscodingSubProtocol = %q, want %q", dto.TranscodingSubProtocol, tc.want)
-			}
-		})
+	dto := h.mediaSourceDTO("item", "play", PlaybackMediaSource{ID: "source"})
+	if dto.TranscodingSubProtocol != "http" {
+		t.Fatalf("nothing playable: TranscodingSubProtocol = %q, want http", dto.TranscodingSubProtocol)
 	}
 }
 

@@ -161,7 +161,7 @@ func TestRelayToTranscodeNodeCarriesLongTitleTokenOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler := &PlaybackHandler{JWTSecret: secret}
+			handler := &PlaybackHandler{JWTSecret: secret, NodeKeys: nodeauthtest.SameKey(secret)}
 			req := withPlaybackRouteParam(
 				httptest.NewRequest(http.MethodGet, "/playback/transcode/public/master.m3u8?st="+token, nil),
 				"session_id",
@@ -265,7 +265,7 @@ func TestRelayToTranscodeNodeRefusesNodeRedirectsOnNativeV2(t *testing.T) {
 			}))
 			defer node.Close()
 
-			handler := &PlaybackHandler{JWTSecret: "proxy-test-secret"}
+			handler := &PlaybackHandler{JWTSecret: "proxy-test-secret", NodeKeys: nodeauthtest.SameKey("proxy-test-secret")}
 			serve := RefuseRelayRedirects(func(w http.ResponseWriter, r *http.Request) {
 				if err := handler.relayToTranscodeNode(w, r, node.URL, "/transcode/remote/master.m3u8"); err != nil {
 					t.Fatalf("relay error = %v", err)

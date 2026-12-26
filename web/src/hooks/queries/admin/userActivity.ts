@@ -71,7 +71,7 @@ export function useAdminUserProfileActivity(userId: number) {
 
 export function useAdminUserDevices(userId: number, enabled = true) {
   return useAccountQuery(
-    ["account-devices", userId],
+    [ACCOUNT_DEVICES_QUERY, userId],
     (ctx, signal) => listAdminUserDevices(userId, ctx, signal),
     enabled,
   );

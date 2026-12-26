@@ -51,7 +51,7 @@ export function SettingJsonDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
-          <p className="text-muted-foreground text-[12.5px]">{description}</p>
+          <p className="text-muted-foreground text-[0.78125rem]">{description}</p>
           <textarea
             spellCheck={false}
             aria-label={t("web.admin.users.detail.preferences.json.rawValueAria")}

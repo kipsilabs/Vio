@@ -55,18 +55,6 @@ vi.mock("@/hooks/queries/admin/taskJobs", () => ({
   useAdminTaskJobs: () => ({ data: [], isFetching: false, refetch: vi.fn() }),
 }));
 
-vi.mock("@/hooks/queries/admin/collections", () => ({
-  usePurgeVirtualPlaybackItems: () => ({
-    isPending: false,
-    variables: undefined,
-    mutate: purgeVirtualMutateMock,
-  }),
-}));
-
-vi.mock("@/hooks/queries/admin/libraries", () => ({
-  useAdminLibraries: () => adminLibrariesMock(),
-}));
-
 const serverStatus: {
   current:
     | {
@@ -195,15 +183,17 @@ describe("StorageSettings", () => {
     createStorageTransitionMock.mockResolvedValueOnce({ job: { id: "transition-1" } });
     render(<StorageSettings />);
 
-    await userEvent.click(screen.getByRole("combobox", { name: "Backend" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Storage backend" }));
     await userEvent.click(screen.getByRole("option", { name: "Local disk" }));
 
     expect(sourceHealthMock).toHaveBeenCalledWith(true, true);
     expect(
-      screen.getByText("Backfill Metadata Images downloads from saved provider URLs, not old S3."),
+      screen.getByText(
+        "The Backfill Metadata Images task downloads from saved provider URLs, not your old S3 bucket.",
+      ),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: /Start fresh/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Queue transition" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start migration" }));
 
     await waitFor(() =>
       expect(createStorageTransitionMock).toHaveBeenCalledWith({
@@ -239,16 +229,16 @@ describe("StorageSettings", () => {
     createStorageTransitionMock.mockResolvedValueOnce({ job: { id: "transition-s3" } });
     render(<StorageSettings />);
 
-    await userEvent.click(screen.getByRole("button", { name: "Review transition" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review migration" }));
 
     const dialog = screen.getByRole("dialog", { name: "Change artwork storage" });
-    expect(within(dialog).getByRole("group", { name: "Target" })).toHaveTextContent(
+    expect(within(dialog).getByRole("group", { name: "Destination" })).toHaveTextContent(
       "New S3 location",
     );
-    expect(within(dialog).getByRole("group", { name: "Target" })).toHaveTextContent(
+    expect(within(dialog).getByRole("group", { name: "Destination" })).toHaveTextContent(
       "new-artwork · https://new-s3.example",
     );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Queue transition" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start migration" }));
 
     await waitFor(() =>
       expect(createStorageTransitionMock).toHaveBeenCalledWith({
@@ -280,13 +270,13 @@ describe("StorageSettings", () => {
     render(<StorageSettings />);
 
     expect(screen.getByLabelText("Local storage path")).toBeEnabled();
-    await userEvent.click(screen.getByRole("button", { name: "Review transition" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review migration" }));
 
     const dialog = screen.getByRole("dialog", { name: "Change artwork storage" });
-    expect(within(dialog).getByLabelText("Local artwork path")).toHaveValue(
+    expect(within(dialog).getByLabelText("Local storage path")).toHaveValue(
       "/srv/silo/artwork-new",
     );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Queue transition" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start migration" }));
     await waitFor(() =>
       expect(createStorageTransitionMock).toHaveBeenCalledWith({
         policy: "preserve_uploads",
@@ -314,7 +304,7 @@ describe("StorageSettings", () => {
     render(<StorageSettings />);
 
     const publicGroup = within(screen.getByRole("group", { name: "Public storage" }));
-    const input = publicGroup.getByLabelText("Access Key");
+    const input = publicGroup.getByLabelText("Access key");
 
     // Deleting the draft means "keep the saved secret", never "clear it".
     await userEvent.clear(input);

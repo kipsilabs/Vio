@@ -1399,18 +1399,6 @@ func (m matchedMatcherStub) Match(context.Context, historyimport.Record) (*histo
 	return &historyimport.Match{MediaItemID: m.mediaItemID}, "", nil
 }
 
-type watchedLeafMatcherStub struct {
-	matches []historyimport.Match
-}
-
-func (m watchedLeafMatcherStub) Match(context.Context, historyimport.Record) (*historyimport.Match, string, error) {
-	return nil, "unexpected single-item match", nil
-}
-
-func (m watchedLeafMatcherStub) MatchLeaves(context.Context, historyimport.Record) ([]historyimport.Match, string, error) {
-	return m.matches, "", nil
-}
-
 type recordingWatchState struct {
 	sources   []userstore.WatchHistorySource
 	updatedAt []time.Time

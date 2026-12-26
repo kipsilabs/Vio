@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -33,30 +32,7 @@ const (
 	RealtimeEventSubtitleTranslationDone  RealtimeEventName = "subtitle_translation_completed"
 	RealtimeEventSubtitleTranslationFail  RealtimeEventName = "subtitle_translation_failed"
 	RealtimeEventSubtitleTimingChanged    RealtimeEventName = "subtitle_timing_changed"
-	// RealtimeEventSourceCommitted publishes the effective version a transport
-	// has committed to — a fresh start or a serve-layer rotation — together
-	// with that release's declared (not yet probed) track inventory. It is sent
-	// the moment the commit happens so a playing client can re-key its version
-	// menu and refresh its track list without waiting for a plan rebuild or the
-	// background ffprobe. The existing inventory poll and provenance upgrade
-	// then replace the declared list with probe evidence when it lands.
-	RealtimeEventSourceCommitted RealtimeEventName = "source_committed"
-	// RealtimeEventInventoryUpdated publishes the probe-verified audio and
-	// subtitle inventory of a live session once the background probe has
-	// persisted its evidence. source_committed carries the release's declared
-	// snapshot the moment a transport commits; this event is the upgrade that
-	// follows when the full probe lands, so a client can replace its declared
-	// track menu without waiting for the inventory poll or a replan. It is
-	// advisory menu data: it never carries an executable recipe and never
-	// changes plan generation, transport choice, or the streamed bytes.
-	RealtimeEventInventoryUpdated RealtimeEventName = "inventory_updated"
-	// RealtimeEventDownloadProgress reports a provider-side cache fill for a
-	// release a session is pinned to. It is best-effort telemetry: a client
-	// shows a "preparing" state from it, but losing the event must never stop
-	// playback. The cached copy becoming servable is what drives the in-session
-	// handoff; the event only tells the client how far along the fill is.
-	RealtimeEventDownloadProgress    RealtimeEventName = "download.progress"
-	RealtimeEventSubtitleSyncUpdated RealtimeEventName = "subtitle_sync_updated"
+	RealtimeEventSubtitleSyncUpdated      RealtimeEventName = "subtitle_sync_updated"
 )
 
 var supportedRealtimeEventNameSet = map[RealtimeEventName]struct{}{
@@ -69,9 +45,6 @@ var supportedRealtimeEventNameSet = map[RealtimeEventName]struct{}{
 	RealtimeEventSubtitleTranslationDone:  {},
 	RealtimeEventSubtitleTranslationFail:  {},
 	RealtimeEventSubtitleTimingChanged:    {},
-	RealtimeEventSourceCommitted:          {},
-	RealtimeEventInventoryUpdated:         {},
-	RealtimeEventDownloadProgress:         {},
 	RealtimeEventSubtitleSyncUpdated:      {},
 }
 
@@ -94,10 +67,11 @@ const (
 	CommandSetSubtitleTrack   CommandName = "set_subtitle_track"
 	// CommandPlanInvalidated tells a playing client that the plan it is running
 	// can no longer serve this source, so it must replan off that plan. It is
-	// the first server-initiated control push in the v3 protocol, and it is only
-	// sent to a session whose attempt negotiated FeaturePlanInvalidatedV3 and
-	// which has a live realtime connection; every other session is stopped
-	// instead. See CopySafetyNotifier.
+	// the first server-initiated control push in the v3 protocol, and it may
+	// only be sent to a session whose attempt negotiated
+	// FeaturePlanInvalidatedV3 and which has a live realtime connection; every
+	// other session is stopped instead. No server path sends it today (see
+	// §6.1 of the v3 protocol doc).
 	CommandPlanInvalidated CommandName = "plan_invalidated"
 )
 
@@ -261,45 +235,6 @@ type SubtitleTranslationFailedPayload struct {
 	JobID     int64  `json:"job_id"`
 	TrackKey  string `json:"track_key"`
 	Message   string `json:"message,omitempty"`
-}
-
-// SourceCommittedPayload publishes the effective version a transport has
-// committed to and its declared track inventory. It is sent at commit time,
-// before the background probe has produced verified evidence: AudioTracks is
-// provider-declared metadata (possibly empty), and InventoryStatus says so.
-// Clients use it to follow a serve-layer rotation immediately; a later
-// inventory poll or replan upgrades the list to probe evidence.
-type SourceCommittedPayload struct {
-	SessionID string `json:"session_id"`
-	// EffectiveMediaFileID is the catalog row of the committed release.
-	EffectiveMediaFileID int `json:"effective_media_file_id,omitempty"`
-	// EffectiveVirtualURI is the provider-neutral candidate URI the session is
-	// bound to, and is the identity the version menu keys on.
-	EffectiveVirtualURI string `json:"effective_virtual_uri,omitempty"`
-	// VirtualSourceRevision is the plan's opaque media-generation revision. It
-	// is empty after a rotation (the sibling is not probed yet).
-	VirtualSourceRevision string `json:"virtual_source_revision,omitempty"`
-	// InventoryStatus is "declared" or "verified", matching the plan's field.
-	InventoryStatus string `json:"inventory_status,omitempty"`
-	// AudioTracks is the committed release's audio inventory. It is declared
-	// metadata until a probe upgrades it. The tag deliberately has no
-	// omitempty: an empty inventory must encode as [] so a client can tell
-	// "this release declares no audio tracks" from a missing field.
-	AudioTracks []AudioInventoryItemV3 `json:"audio_tracks"`
-}
-
-// InventoryUpdatedPayload is the probe-verified track inventory of a live
-// playback session, pushed when the background probe persists evidence for the
-// release that session is bound to.
-//
-// Its wire shape is exactly the GET /api/v2/playback/{session_id}/inventory
-// body (PlaybackInventoryV3, embedded here so the two cannot drift apart). It
-// carries the session id, the audio and subtitle lists, and the inventory
-// status and revision. A client applies it with the same reducer it uses for an
-// inventory poll and gates on InventoryRevision: a duplicate push, or one that
-// names the revision the client already holds, is a no-op.
-type InventoryUpdatedPayload struct {
-	PlaybackInventoryV3
 }
 
 // NewEventEnvelope creates a validated realtime event envelope.
@@ -555,21 +490,10 @@ type CommandIssuedBy struct {
 
 // PlanInvalidationReason values a plan_invalidated command can carry.
 const (
-	// PlanInvalidatedVideoCopyUnsafe means the asynchronous H.264 copy-safety
-	// scan came back multi-PPS after the plan was already playing, so the video
-	// stream-copy route it named cannot serve this source.
+	// PlanInvalidatedVideoCopyUnsafe means the H.264 copy-safety scan came back
+	// multi-PPS after the plan was already playing. The server no longer
+	// withdraws a copy for it; the value stays part of the wire contract.
 	PlanInvalidatedVideoCopyUnsafe = "video_copy_unsafe"
-	// PlanInvalidatedDefaultAudioReconciliation means the verified probe
-	// inventory that landed after the plan was issued moved the server-resolved
-	// default audio selection to a different stream, so the committed recipe no
-	// longer plays the preferred language. The corrected inventory and the
-	// decision naming the target index are already durable when this is
-	// pushed; only the client's replacement replan commits the new recipe.
-	//
-	// It is a second reason on the existing command rather than a new one, so
-	// the wire contract, the command-name vocabulary and the client's decoder
-	// are unchanged.
-	PlanInvalidatedDefaultAudioReconciliation = "default_audio_reconciliation"
 )
 
 // PlanInvalidatedPayload names the plan the server withdrew and why.
@@ -584,45 +508,14 @@ type PlanInvalidatedPayload struct {
 
 // NewPlanInvalidatedCommand builds a validated plan_invalidated command.
 func NewPlanInvalidatedCommand(sessionID, commandID, planID, reason string) (CommandEnvelope, error) {
-	command, err := NewPlanInvalidatedCommandForGeneration(sessionID, commandID, planID, reason, "")
-	return command, err
-}
-
-// NewPlanInvalidatedCommandForGeneration is NewPlanInvalidatedCommand with the
-// verified generation the withdrawal was decided against.
-//
-// The envelope's top-level reason and the payload's plan_id and reason are the
-// existing contract, unchanged. The generation is an ADDITIVE payload field: a
-// client that does not read it ignores it, and one that does can tell an
-// in-flight duplicate for a generation it already replanned from a correction
-// that landed afterwards. An empty generation leaves the payload exactly the
-// two-field shape a pre-existing client expects.
-func NewPlanInvalidatedCommandForGeneration(sessionID, commandID, planID, reason, generation string) (CommandEnvelope, error) {
 	if planID == "" || reason == "" {
 		return CommandEnvelope{}, ErrInvalidRealtimePayload
 	}
-	payload := PlanInvalidatedPayload{Reason: reason, PlanID: planID}
-	body, err := json.Marshal(payload)
+	payload, err := json.Marshal(PlanInvalidatedPayload{Reason: reason, PlanID: planID})
 	if err != nil {
 		return CommandEnvelope{}, err
 	}
-	if strings.TrimSpace(generation) != "" {
-		extended := struct {
-			PlanInvalidatedPayload
-			Generation string `json:"generation,omitempty"`
-		}{PlanInvalidatedPayload: payload, Generation: generation}
-		if body, err = json.Marshal(extended); err != nil {
-			return CommandEnvelope{}, err
-		}
-	}
-	command, err := NewCommandEnvelope(sessionID, commandID, CommandPlanInvalidated, body)
-	if err != nil {
-		return CommandEnvelope{}, err
-	}
-	// The reason rides in both places the contract already defines it: the
-	// envelope field and the payload. A client reads either.
-	command.Reason = reason
-	return command, nil
+	return NewCommandEnvelope(sessionID, commandID, CommandPlanInvalidated, payload)
 }
 
 // NewCommandEnvelope creates a validated command envelope.

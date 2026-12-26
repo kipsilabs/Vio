@@ -60,9 +60,7 @@ type RealtimeHub struct {
 // NewRealtimeHub creates an empty realtime hub.
 func NewRealtimeHub() *RealtimeHub {
 	return &RealtimeHub{
-		connections:            make(map[string]*sessionLane),
-		recentlyReleased:       make(map[string]time.Time),
-		recentReleaseRetention: 10 * time.Minute,
+		connections: make(map[string]*sessionLane),
 	}
 }
 
@@ -78,30 +76,17 @@ func (h *RealtimeHub) Register(sessionID string, conn RealtimeConnection) *Realt
 	if lane == nil {
 		lane = &sessionLane{conn: conn, generation: 1, connectedAt: time.Now()}
 		h.connections[sessionID] = lane
-		// Whether this is the session's first connection or a reconnect after a
-		// disconnect cannot be told apart from the lane map alone: Unregister
-		// DELETES the lane, so a reconnecting client lands in exactly this
-		// branch. Deciding by "had a lane before" would miss the common case, so
-		// the reconnect signal is the registration itself.
-		releasedAt, reconnected := h.recentlyReleased[sessionID]
-		if reconnected && time.Since(releasedAt) > h.recentReleaseRetention {
-			// Too old to be a reconnect this can rely on; treat it as a first
-			// connection rather than re-arming an exhausted budget on it.
-			reconnected = false
-		}
-		delete(h.recentlyReleased, sessionID)
+		observer := h.laneObserver
 		h.mu.Unlock()
 		if h.onInitialRegister != nil {
 			h.onInitialRegister()
 		}
-		if reconnected && h.onNewConnection != nil {
-			h.onNewConnection(sessionID)
-		}
-		if observer := h.laneObserver; observer != nil {
+		if observer != nil {
 			observer(sessionID, true)
 		}
 		return &RealtimeRegistration{sessionID: sessionID, lane: lane, generation: 1}
 	}
+	observer := h.laneObserver
 	h.mu.Unlock()
 
 	lane.mu.Lock()
@@ -121,115 +106,11 @@ func (h *RealtimeHub) Register(sessionID string, conn RealtimeConnection) *Realt
 		generation: lane.generation,
 	}
 	lane.mu.Unlock()
-
-	if h.onNewConnection != nil {
-		// This connection replaced a live one, so a consumer that gives up on
-		// an undeliverable command (audio withdrawal, download telemetry) can
-		// rearm here: a reconnecting client is a fresh delivery candidate.
-		h.onNewConnection(sessionID)
-	}
-	if observer := h.laneObserver; observer != nil {
+	if observer != nil {
 		observer(sessionID, true)
 	}
+
 	return reg
-}
-
-// EmitNewConnectionForTest fires the new-connection hook for one session so a
-// test can exercise rearm behavior without synthesizing a lane takeover. It
-// reports whether a hook was installed.
-func (h *RealtimeHub) EmitNewConnectionForTest(sessionID string) bool {
-	if h == nil || sessionID == "" {
-		return false
-	}
-	h.mu.RLock()
-	hook := h.onNewConnection
-	h.mu.RUnlock()
-	if hook == nil {
-		return false
-	}
-	hook(sessionID)
-	return true
-}
-
-// sweepRecentReleasesLocked drops reconnect marks older than the retention
-// window. The caller holds h.mu.
-func (h *RealtimeHub) sweepRecentReleasesLocked(now time.Time) {
-	for sessionID, releasedAt := range h.recentlyReleased {
-		if now.Sub(releasedAt) > h.recentReleaseRetention {
-			delete(h.recentlyReleased, sessionID)
-		}
-	}
-}
-
-// SetOnNewConnection installs a hook that fires only when a registration takes
-// over an existing lane (a reconnect), never for a session's first registration
-// and never for another replica's lane lookup. It lets a consumer that gives up
-// on undeliverable per-session commands rearm itself on reconnect. Only the
-// latest hook is retained.
-func (h *RealtimeHub) SetOnNewConnection(hook func(sessionID string)) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.onNewConnection = hook
-}
-
-// SetLaneObserver installs a callback for lane connect/disconnect transitions.
-func (h *RealtimeHub) SetLaneObserver(observer func(string, bool)) {
-	if h != nil {
-		h.mu.Lock()
-		h.laneObserver = observer
-		h.mu.Unlock()
-	}
-}
-func (h *RealtimeHub) HasLane(id string) bool {
-	if h == nil || id == "" {
-		return false
-	}
-	h.mu.RLock()
-	l := h.connections[id]
-	h.mu.RUnlock()
-	if l == nil {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return !l.closed && l.conn != nil
-}
-func (h *RealtimeHub) LaneConnectedAt(id string) (time.Time, bool) {
-	if h == nil || id == "" {
-		return time.Time{}, false
-	}
-	h.mu.RLock()
-	l := h.connections[id]
-	h.mu.RUnlock()
-	if l == nil {
-		return time.Time{}, false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed || l.conn == nil {
-		return time.Time{}, false
-	}
-	return l.connectedAt, true
-}
-func (h *RealtimeHub) LaneSessionIDs() []string {
-	if h == nil {
-		return nil
-	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	ids := make([]string, 0, len(h.connections))
-	for id, l := range h.connections {
-		l.mu.Lock()
-		live := !l.closed && l.conn != nil
-		l.mu.Unlock()
-		if live {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // Unregister removes the active realtime connection for the given registration
@@ -259,17 +140,10 @@ func (h *RealtimeHub) Unregister(reg *RealtimeRegistration) bool {
 	if h.connections[reg.sessionID] == lane {
 		delete(h.connections, reg.sessionID)
 	}
-	// This session had a live lane, so the next registration for it is a
-	// reconnect rather than a first connection. The mark is what lets the hook
-	// fire for the disconnect-then-reconnect lifecycle, which is the common one.
-	// Register consumes it and re-arms on the actual registration; releasing a
-	// lane is not itself a delivery event, so no hook fires here.
-	now := time.Now()
-	h.recentlyReleased[reg.sessionID] = now
-	h.sweepRecentReleasesLocked(now)
+	observer := h.laneObserver
 	h.mu.Unlock()
 	lane.mu.Unlock()
-	if observer := h.laneObserver; observer != nil {
+	if observer != nil {
 		observer(reg.sessionID, false)
 	}
 
@@ -410,19 +284,4 @@ func (h *RealtimeHub) send(sessionID string, message any, admit func() error) er
 		}
 	}
 	return lane.conn.WriteJSON(message)
-}
-
-// PublishDownloadProgress builds and sends a download.progress event to the
-// active connection for a session. It is best-effort telemetry: a session with
-// no live connection (or a write failure) reports false and the caller keeps
-// playing. A malformed payload also reports false rather than panicking.
-func (h *RealtimeHub) PublishDownloadProgress(sessionID string, payload DownloadProgressPayload) bool {
-	if h == nil || sessionID == "" {
-		return false
-	}
-	event, err := NewDownloadProgressEvent(sessionID, payload)
-	if err != nil {
-		return false
-	}
-	return h.Send(sessionID, event) == nil
 }

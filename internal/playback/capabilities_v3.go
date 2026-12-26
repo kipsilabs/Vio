@@ -31,7 +31,7 @@ func SourceDescriptorFromFileV3(file *models.MediaFile, audioIndex int) SourceDe
 	source := SourceDescriptorV3{
 		MediaFileID:        file.ID,
 		DurationSeconds:    SourceDurationSecondsV3(file),
-		Container:          normalizeContainerV3(file.Container),
+		Container:          normalizeCodecV3(file.Container),
 		VideoCodec:         normalizeCodecV3(file.CodecVideo),
 		AudioCodec:         normalizeCodecV3(file.CodecAudio),
 		AudioChannels:      file.AudioChannels,
@@ -81,21 +81,6 @@ func SourceDescriptorFromFileV3(file *models.MediaFile, audioIndex int) SourceDe
 		default:
 			source.DVEnhancementLayer = EnhancementUnknownV3
 		}
-		// A Dolby Vision claim is only possible on a bitstream that can carry a
-		// DV RPU. AV1 and HEVC can; an H.264, VP9 or MPEG-2 row that claims a
-		// DV profile is mislabeled evidence (a "DV" release tag or an older
-		// listing write), and believing it plans a tone-mapped HDR transcode of
-		// an SDR file instead of the direct play or remux its real range
-		// allows. Keep every other range signal the track carries and drop only
-		// the impossible DV decoration.
-		if source.DynamicRange == DynamicRangeDolbyVisionV3 && !CodecCarriesDolbyVisionV3(source.VideoCodec) {
-			source.DynamicRange = rangeWithoutDolbyVisionV3(track)
-			source.DVProfile = 0
-			source.DVLevel = 0
-			source.DVBLCompatID = 0
-			source.DVBaseLayerProven = false
-			source.DVEnhancementLayer = EnhancementNoneV3
-		}
 	}
 	if !audioOnly && (source.Width == 0 || source.Height == 0) {
 		source.Width, source.Height = dimensionsFromResolutionV3(file.Resolution)
@@ -138,6 +123,8 @@ const h264BaselineProfileV3 = "baseline"
 // result reports that the route was blocked by insufficient evidence for the
 // tier — the client claims the codec in its flat lists but the tier's
 // validation could not confirm the stream — rather than by device facts.
+// An exact decoder's frame rate may trade against its size up to
+// maxTradedFrameRateV3 (see decoderTakesFrameV3).
 func videoEligibleV3(source SourceDescriptorV3, request StartRequestV3) (bool, bool) {
 	if !routeVideoMetadataCompleteV3(source) {
 		return false, false
@@ -146,37 +133,25 @@ func videoEligibleV3(source SourceDescriptorV3, request StartRequestV3) (bool, b
 		containsFoldV3(request.Capabilities.CodecsVideoHardware, source.VideoCodec)
 	switch request.Capabilities.VideoEvidence {
 	case EvidenceDeclaredV3:
-		// A declared decode entry narrows the flat codec claim when present.
-		// Unlike exact evidence it does not assert profile/level support, but
-		// its explicit bit-depth and envelope limits are still meaningful.
-		if len(request.Capabilities.VideoDecode) == 0 {
-			return flatClaims, false
+		// Boolean support statements: copy routes are granted on a flat codec
+		// match (container and dynamic range are gated separately by the
+		// planner). A declared decode entry can only narrow that claim: the
+		// web names the bit depths its codec probes accepted, so a browser
+		// that refuses H.264 High 10 is not handed a 10-bit copy.
+		if !flatClaims {
+			return false, false
 		}
-		matchedCodec := false
+		named := false
 		for _, capability := range request.Capabilities.VideoDecode {
 			if !strings.EqualFold(capability.Codec, source.VideoCodec) {
 				continue
 			}
-			matchedCodec = true
-			if len(capability.BitDepths) > 0 && !containsIntV3(capability.BitDepths, source.BitDepth) {
-				continue
+			named = true
+			if videoDecodeTakesSourceV3(capability, source, false, false, false) {
+				return true, false
 			}
-			if len(capability.Levels) > 0 && (source.VideoLevel <= 0 || !containsAtLeastV3(capability.Levels, source.VideoLevel)) {
-				continue
-			}
-			if request.Capabilities.VideoEvidence != EvidenceExactV3 && capability.MaxFrameRate > 0 && source.FrameRate > capability.MaxFrameRate {
-				continue
-			}
-			if !decoderEnvelopeFitsV3(source, capability, request.Capabilities.VideoEvidence == EvidenceExactV3) {
-				continue
-			}
-			return flatClaims, false
 		}
-		if matchedCodec {
-			return false, flatClaims
-		}
-		return flatClaims, false
-
+		return !named, false
 	case EvidenceExactV3, EvidencePlatformAttestedV3:
 		softwareDecodeOptIn := HasFeatureV3(request.ClientFeatures, FeatureSoftwareVideoDecodeV3)
 		matchedCodec := false
@@ -206,27 +181,6 @@ func videoEligibleV3(source SourceDescriptorV3, request StartRequestV3) (bool, b
 	default:
 		return false, false
 	}
-}
-
-func decoderEnvelopeFitsV3(source SourceDescriptorV3, capability VideoDecodeCapabilityV3, rateAtMaxSize bool) bool {
-	if capability.MaxWidth > 0 && source.Width > capability.MaxWidth || capability.MaxHeight > 0 && source.Height > capability.MaxHeight || capability.MaxBitrateKbps > 0 && source.BitrateKbps > capability.MaxBitrateKbps {
-		return false
-	}
-	if capability.MaxFrameRate > 0 && source.FrameRate > capability.MaxFrameRate {
-		// A decoder's maximum frame rate trades against resolution. Preserve
-		// the pixel-rate envelope, but never allow more than double the stated
-		// rate (the protocol deliberately does not claim a general range).
-		if capability.MaxWidth <= 0 || capability.MaxHeight <= 0 || source.FrameRate > capability.MaxFrameRate*2 ||
-			// A reported rate is an exact ceiling at the largest size. Do not
-			// infer a 4K decoder's behavior for a 1080p source; the supported
-			// trade is between adjacent tested sizes (for example 1080p30 ->
-			// 720p60).
-			(!rateAtMaxSize && capability.MaxWidth >= 3840 && capability.MaxHeight >= 2160 && source.Width >= 1920 && source.Height >= 1080) ||
-			float64(source.Width*source.Height)*source.FrameRate > float64(capability.MaxWidth*capability.MaxHeight)*capability.MaxFrameRate {
-			return false
-		}
-	}
-	return true
 }
 
 // videoDecodeTakesSourceV3 reports whether one decode entry's bounds admit
@@ -435,88 +389,6 @@ func routeVideoMetadataCompleteV3(source SourceDescriptorV3) bool {
 		source.BitrateKbps > 0
 }
 
-// VirtualRouteVideoMetadataCompleteV3 is the row-level form of
-// routeVideoMetadataCompleteV3 for a media file that has not yet been planned.
-// The virtual playback fast paths use it so a stored-URL resume cannot skip the
-// resolve+probe the planner depends on: a row whose video fields are not
-// planner-complete must fall through to a real probe. Audio-only files have no
-// video route to validate, so they report false here and callers exempt them
-// explicitly. Frame rate is parsed through the same parseFrameRateV3 the source
-// descriptor uses, so the stored "30000/1001"-style strings stay compatible.
-func VirtualRouteVideoMetadataCompleteV3(file *models.MediaFile) bool {
-	if file == nil || file.IsAudioOnly() {
-		return false
-	}
-	source := SourceDescriptorFromFileV3(file, -1)
-	if DVProvenancePendingV3(file, source) {
-		return false
-	}
-	return routeVideoMetadataCompleteV3(source)
-}
-
-// DVProvenancePendingV3 reports whether a row labels a Dolby Vision source but
-// has not recorded the base-layer facts a DV route or a tone-map recipe needs,
-// while a probe can still supply them. A provider-declared virtual row (or an
-// import not yet probed) carries no DOVI configuration record, profile,
-// compatibility id, or base-layer evidence. Reading that absence as "no DV
-// base layer" refuses a source a capable client could present before any route
-// is tried, which is the opposite of the intended DV-first order.
-//
-// Only an unprobed row is pending. A probed row already looked for the DOVI
-// record, so the missing fields are then a fact about the bitstream rather than
-// an unread row; it keeps the existing terminal instead of asking for a probe
-// that cannot change the answer.
-func DVProvenancePendingV3(file *models.MediaFile, source SourceDescriptorV3) bool {
-	if !isVirtualCatalogFileV3(file) || source.DynamicRange != DynamicRangeDolbyVisionV3 {
-		return false
-	}
-	// A known profile is the probe's own answer about a local row, and the
-	// legacy-provenance repair already owns that case. Only a row that names DV
-	// but carries no profile at all can still gain one from the virtual probe.
-	if source.DVProfile > 0 || source.DVBaseLayerProven {
-		return false
-	}
-	return file.ProbeUpdatedAt == nil
-}
-
-// isVirtualCatalogFileV3 reports whether the row is a plugin-provided virtual
-// source, read through its resolved provider URL rather than a local path.
-func isVirtualCatalogFileV3(file *models.MediaFile) bool {
-	if file == nil {
-		return false
-	}
-	return strings.HasPrefix(strings.TrimSpace(file.FilePath), "virtual://") ||
-		strings.EqualFold(file.Container, "virtual")
-}
-
-// DVProvenancePendingDetailV3 names the base-layer facts a probe has not
-// recorded yet, in the same detail style the source_metadata_incomplete
-// terminal uses for static video fields.
-func DVProvenancePendingDetailV3(source SourceDescriptorV3) string {
-	var missing []string
-	if source.DVProfile <= 0 {
-		missing = append(missing, "dolby vision profile")
-	}
-	if !source.DVBaseLayerProven {
-		missing = append(missing, "dolby vision base-layer provenance")
-	}
-	if len(missing) == 0 {
-		return ""
-	}
-	return "missing: " + strings.Join(missing, ", ")
-}
-
-// VirtualRouteVideoMetadataGapsV3 is the row-level counterpart of
-// routeVideoMetadataGapsDetailV3. It names the missing video fields in the same
-// order and wording the source_metadata_incomplete terminal uses, so a
-// fast-path skip log can be correlated with the terminal it prevents.
-func VirtualRouteVideoMetadataGapsV3(file *models.MediaFile) string {
-	if file == nil || file.IsAudioOnly() {
-		return ""
-	}
-	return routeVideoMetadataGapsDetailV3(SourceDescriptorFromFileV3(file, -1))
-}
-
 // nativeOutputHDRV3 resolves the HDR facts a native HDR/DV presentation may be
 // planned against. output.hdr_details is the authority. The device-level
 // capability is a fallback only for clients that predate the output display
@@ -686,21 +558,8 @@ func outputRangeEligibleV3(source SourceDescriptorV3, request StartRequestV3) (b
 // says the original-file executor can inspect the source and choose its own
 // display presentation after delivery; it does not make the same HDR source
 // safe for a server-produced progressive or HLS stream.
-//
-// Dolby Vision takes a narrower path: presentation depends on a compatible
-// base layer, so the generic claim is not enough. The source row must prove its
-// base layer and carry an explicit compatibility id, and the client must claim
-// that exact id. An absent or unknown id has no claim and fails closed.
 func clientManagesOriginalDynamicRangeV3(source SourceDescriptorV3, request StartRequestV3) bool {
 	if source.DynamicRange == "" || source.DynamicRange == DynamicRangeSDRV3 {
-		return false
-	}
-	// A client that manages its own dynamic-range presentation still needs a
-	// decodable base layer for Dolby Vision. Compatibility IDs 1 (HDR10),
-	// 2 (SDR), 4 (HLG) and 6 (HDR10) guarantee one. An absent ID or any other
-	// value (for example profile 5) does not, so the claim is refused and the
-	// planner keeps the routes that carry a validated range.
-	if source.DynamicRange == DynamicRangeDolbyVisionV3 && !crossCompatibleDVBaseLayerV3(source.DVBLCompatID) {
 		return false
 	}
 	delivery, ok := request.ClientPlaybackContext.Deliveries[DeliveryClassOriginalHTTPV3]
@@ -856,82 +715,32 @@ func dolbyVisionBaseLayerRangeV3(compatID int) (string, bool) {
 	}
 }
 
-// crossCompatibleDVBaseLayerV3 reports whether a Dolby Vision base-layer
-// compatibility ID guarantees a decodable base layer (compatibility IDs 1,
-// 2, 4, or 6) that an executor can present without a specialized decoder.
-func crossCompatibleDVBaseLayerV3(compatID int) bool {
-	switch compatID {
-	case 1, 2, 4, 6:
-		return true
-	}
-	return false
-}
-
-// audioRenderModeV3 classifies how a client can render an audio codec without a
-// server transform.
-type audioRenderModeV3 int
-
-const (
-	audioRenderUnsupportedV3 audioRenderModeV3 = iota
-	audioRenderDecodeV3
-	audioRenderPassthroughV3
-)
-
-// audioRenderModeForTrackV3 is the single rule shared by the planner's
-// audioEligibilityV3 and the track selector's playability predicate, so both
-// agree on exactly which codecs/channels/layouts are directly renderable.
-//
-// Passthrough claims require exact audio evidence and the layout-passthrough
-// feature: only a client that can attest real sink layouts (Android audio HAL
-// enumeration) may earn a validated passthrough claim, and it must still name a
-// matching channel/layout entry. platform_attested and declared decode evidence
-// still qualifies for the decode path.
-func audioRenderModeForTrackV3(codec string, channels int, layout string, request StartRequestV3) audioRenderModeV3 {
-	passthroughCaps := request.ClientPlaybackContext.Output.AudioPassthrough
-	if passthroughCaps == nil {
-		passthroughCaps = request.Capabilities.AudioPassthrough
-	}
-	if request.Capabilities.AudioEvidence == EvidenceExactV3 &&
-		passthroughCaps != nil && containsFoldV3(passthroughCaps.PassthroughCodecs, codec) &&
-		HasFeatureV3(request.ClientFeatures, FeatureLayoutPassthrough) {
-		for _, entry := range passthroughCaps.Entries {
-			if !strings.EqualFold(entry.Codec, codec) || len(entry.ChannelCounts) == 0 || len(entry.Layouts) == 0 ||
-				!containsIntV3(entry.ChannelCounts, channels) || !containsFoldV3(entry.Layouts, layout) {
-				continue
-			}
-			return audioRenderPassthroughV3
-		}
-	}
-	if containsFoldV3(request.Capabilities.CodecsAudio, codec) {
-		return audioRenderDecodeV3
-	}
-	return audioRenderUnsupportedV3
-}
-
-// AudioTrackPlayableFuncV3 returns a predicate reporting whether the client can
-// render an audio track without a server transform. The track selector uses it
-// so it prefers exactly the tracks audioEligibilityV3 would accept, including
-// only the passthrough claims that pass the evidence/layout/feature gate.
-func AudioTrackPlayableFuncV3(request StartRequestV3) func(models.AudioTrack) bool {
-	return func(track models.AudioTrack) bool {
-		return audioRenderModeForTrackV3(track.Codec, track.Channels, track.Layout, request) != audioRenderUnsupportedV3
-	}
-}
-
 func audioEligibilityV3(source SourceDescriptorV3, request StartRequestV3) (copyOK, passthrough bool, claim AudioClaimsV3) {
 	claim.Codec = source.AudioCodec
 	passthroughCaps := request.ClientPlaybackContext.Output.AudioPassthrough
 	if passthroughCaps == nil {
 		passthroughCaps = request.Capabilities.AudioPassthrough
 	}
-	switch audioRenderModeForTrackV3(source.AudioCodec, source.AudioChannels, source.AudioLayout, request) {
-	case audioRenderPassthroughV3:
-		claim.Passthrough = true
-		claim.AtmosPreserved = strings.Contains(strings.ToLower(source.AudioLayout), "joc") || strings.Contains(strings.ToLower(source.AudioLayout), "atmos")
-		claim.Reason = "sink_passthrough_validated"
-		return true, true, claim
-	case audioRenderDecodeV3:
-		claim.Reason = "client_decode_supported"
+	// Passthrough claims require exact audio evidence: only a client that can
+	// attest real sink layouts (Android audio HAL enumeration) may earn a
+	// validated passthrough claim. platform_attested and declared decode
+	// evidence still qualifies for copy routes below.
+	if request.Capabilities.AudioEvidence == EvidenceExactV3 &&
+		passthroughCaps != nil && containsFoldV3(passthroughCaps.PassthroughCodecs, source.AudioCodec) &&
+		HasFeatureV3(request.ClientFeatures, FeatureLayoutPassthrough) {
+		for _, entry := range passthroughCaps.Entries {
+			if !strings.EqualFold(entry.Codec, source.AudioCodec) || len(entry.ChannelCounts) == 0 || len(entry.Layouts) == 0 ||
+				!containsIntV3(entry.ChannelCounts, source.AudioChannels) || !containsFoldV3(entry.Layouts, source.AudioLayout) {
+				continue
+			}
+			claim.Passthrough = true
+			claim.AtmosPreserved = strings.Contains(strings.ToLower(source.AudioLayout), "joc") || strings.Contains(strings.ToLower(source.AudioLayout), "atmos")
+			claim.Reason = "sink_passthrough_validated"
+			return true, true, claim
+		}
+	}
+	if containsFoldV3(request.Capabilities.CodecsAudio, source.AudioCodec) {
+		claim.Reason = audioClaimClientDecodeV3
 		return true, false, claim
 	}
 	if passthroughCaps != nil && containsFoldV3(passthroughCaps.PassthroughCodecs, source.AudioCodec) {
@@ -945,47 +754,6 @@ func audioEligibilityV3(source SourceDescriptorV3, request StartRequestV3) (copy
 // normalizeDynamicRangeV3 returns the protocol dynamic-range label for a track.
 func normalizeDynamicRangeV3(track models.VideoTrack) string {
 	return tonemap.DynamicRangeForVideoTrack(track)
-}
-
-// Codecs whose bitstreams cannot carry a Dolby Vision RPU and are named in the
-// DV guard. The rest of the package compares normalized names inline.
-const (
-	codecMPEG2Video = "mpeg2video"
-	codecMPEG2      = "mpeg2"
-	codecVC1        = "vc1"
-	codecMPEG4      = "mpeg4"
-)
-
-// CodecCarriesDolbyVisionV3 reports whether a video bitstream codec can carry a
-// Dolby Vision RPU. Dolby Vision is defined on HEVC (profiles 5/7/8) and AV1
-// (profile 10); no AVC, VP9, or MPEG-2 bitstream can. A codec this function
-// does not recognize returns true: an unknown codec is not evidence against the
-// row's DV claim, so only a positive "cannot" verdict rewrites anything.
-func CodecCarriesDolbyVisionV3(codec string) bool {
-	switch normalizeCodecV3(codec) {
-	case TargetVideoCodecH264V3, codecMPEG2Video, codecMPEG2, codecVP9, codecVC1, codecMPEG4:
-		return false
-	default:
-		return true
-	}
-}
-
-// rangeWithoutDolbyVisionV3 derives the range a track really carries once its
-// impossible Dolby Vision decoration is dropped: the next-strongest signal the
-// same track observed, and SDR when DV was the only HDR claim it made.
-func rangeWithoutDolbyVisionV3(track models.VideoTrack) string {
-	if track.HDR10Plus || tonemap.VideoRangeTypeIsHDR10Plus(track.VideoRangeType) {
-		return DynamicRangeHDR10PlusV3
-	}
-	joined := strings.ToLower(strings.Join([]string{track.VideoRange, track.VideoRangeType, track.ColorTransfer}, " "))
-	switch {
-	case strings.Contains(joined, "hlg"):
-		return DynamicRangeHLGV3
-	case strings.Contains(joined, "hdr10") || strings.Contains(joined, "smpte2084") || strings.Contains(joined, "pq"):
-		return DynamicRangeHDR10V3
-	default:
-		return DynamicRangeSDRV3
-	}
 }
 
 func parseFrameRateV3(value string) float64 {
@@ -1013,26 +781,17 @@ func SourceVideoKbps(fileKbps, videoTrackKbps int) int {
 	return normalizeBitrateKbpsV3(fileKbps)
 }
 
+// NormalizeBitrateKbps converts legacy bps values stored in media_files.bitrate
+// (> 10_000_000) to kbps while passing kbps values through unchanged.
+func NormalizeBitrateKbps(value int) int {
+	return normalizeBitrateKbpsV3(value)
+}
+
 func normalizeBitrateKbpsV3(value int) int {
 	if value > 10_000_000 {
 		return value / 1000
 	}
 	return value
-}
-
-// parseWxHResolution parses a "WIDTHxHEIGHT" resolution string.
-func parseWxHResolution(value string) (int, int, bool) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	left, right, ok := strings.Cut(value, "x")
-	if !ok {
-		return 0, 0, false
-	}
-	w, err1 := strconv.Atoi(left)
-	h, err2 := strconv.Atoi(right)
-	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w > 32768 || h > 32768 || right != strconv.Itoa(h) {
-		return 0, 0, false
-	}
-	return w, h, true
 }
 
 func dimensionsFromResolutionV3(value string) (int, int) {
@@ -1048,37 +807,8 @@ func dimensionsFromResolutionV3(value string) (int, int) {
 	case "480p", "sd":
 		return 854, 480
 	default:
-		if w, h, ok := parseWxHResolution(value); ok {
-			return w, h
-		}
 		return 0, 0
 	}
-}
-
-func normalizeContainerV3(value string) string {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(value)), ",")
-	for _, part := range parts {
-		switch strings.TrimSpace(part) {
-		case "matroska", "webm":
-			return "mkv"
-		case "mov", "m4a":
-			return "mp4"
-		case "mpegts", "mpeg-ts":
-			return "ts"
-		case "mp4", "mkv", "ts", "m2ts", "avi", "flv", "wmv", "mpeg", "mpg", "ogv", "3gp":
-			return strings.TrimSpace(part)
-		}
-	}
-	return strings.ToLower(strings.TrimSpace(value))
-}
-
-// CodecsAgreeV3 reports whether two codec spellings name the same codec under
-// the planner's own normalization, so "h265"/"hevc" and "h264"/"avc" compare
-// equal. Callers outside the playback package use it to refuse to mix a
-// declared codec with descriptor evidence for a different one instead of
-// duplicating the normalization table.
-func CodecsAgreeV3(left, right string) bool {
-	return normalizeCodecV3(left) == normalizeCodecV3(right)
 }
 
 func normalizeCodecV3(value string) string {
@@ -1135,33 +865,6 @@ func containsAtLeastV3(values []int, wanted int) bool {
 		}
 	}
 	return false
-}
-
-// routeVideoMetadataGapsDetailV3 names the descriptor fields that left a
-// source unroutable, so terminals and decision logs identify the probe
-// deficiency directly instead of leaving every report to guess which field
-// the scanner never filled.
-func routeVideoMetadataGapsDetailV3(source SourceDescriptorV3) string {
-	var missing []string
-	if source.VideoCodec == "" {
-		missing = append(missing, "video codec")
-	}
-	if source.BitDepth <= 0 {
-		missing = append(missing, "bit depth")
-	}
-	if source.Width <= 0 || source.Height <= 0 {
-		missing = append(missing, "resolution")
-	}
-	if source.FrameRate <= 0 {
-		missing = append(missing, "frame rate")
-	}
-	if source.BitrateKbps <= 0 {
-		missing = append(missing, "bitrate")
-	}
-	if len(missing) == 0 {
-		return ""
-	}
-	return "missing: " + strings.Join(missing, ", ")
 }
 
 func tighterBoundV3(a, b int) int {

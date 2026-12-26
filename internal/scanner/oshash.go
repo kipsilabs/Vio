@@ -30,7 +30,7 @@ func ComputeOSHash(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("oshash: open %s: %w", path, err)
 	}
-	defer func() { _ = f.Close() }()
+	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil {

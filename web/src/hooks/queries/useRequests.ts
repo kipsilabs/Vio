@@ -12,21 +12,6 @@ import { V2ProblemError } from "@/api/v2/request";
 import { t } from "@/i18n";
 import { v2, type V2Body } from "@/api/v2/request";
 import {
-  getAdminRequestSettingsV2,
-  putAdminRequestSettingsV2,
-  getAdminRequestUserLimitV2,
-  putAdminRequestUserLimitV2,
-  listAdminRequestIntegrationsV2,
-  saveAdminRequestIntegrationV2,
-  deleteAdminRequestIntegrationV2,
-  listAdminMediaRequestsV2,
-  approveAdminRequestV2,
-  declineAdminRequestV2,
-  retryAdminRequestV2,
-  loadAdminRequestIntegrationOptionsV2,
-} from "@/api/v2/adminRequests";
-
-import {
   browseDiscoverV2,
   cancelMediaRequestV2,
   removeFailedMediaRequestV2,
@@ -48,15 +33,12 @@ import type {
   CreateMediaRequestInput,
   DiscoverBrowseKind,
   DiscoverBrowseResponse,
-  LoadRequestIntegrationOptionsRequest,
   MediaRequest,
   RequestDiscoverySection,
-  RequestIntegration,
   RequestListParams,
   RequestMediaPage,
   RequestSearchMediaType,
   RequestMediaType,
-  RequestUserLimit,
 } from "@/api/types";
 import { tmdbPageCount } from "@/lib/mediaRequests";
 import { useUnavailableEpisodesAvailable } from "./catalogRead";
@@ -240,11 +222,11 @@ function nextBrowsePage(
 export function useRequestMediaDetail(
   mediaType: RequestMediaType,
   tmdbID: number,
-  options: { enabled?: boolean; seasonSource?: "tvdb" | "tmdb" } = {},
+  options: { enabled?: boolean } = {},
 ) {
   return useQuery({
-    queryKey: requestKeys.detail(mediaType, tmdbID, options.seasonSource ?? ""),
-    queryFn: () => getRequestMediaDetailV2(mediaType, tmdbID, options.seasonSource),
+    queryKey: requestKeys.detail(mediaType, tmdbID),
+    queryFn: () => getRequestMediaDetailV2(mediaType, tmdbID),
     enabled: tmdbID > 0 && (options.enabled ?? true),
     staleTime: REQUESTS_STALE_TIME,
     refetchInterval: (query) =>

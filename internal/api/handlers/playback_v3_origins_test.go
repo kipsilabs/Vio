@@ -1,11 +1,9 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,8 +83,9 @@ func authorizedOriginsModeV3() mediaAuthModeV3 {
 // again. The URL must name the proxy and carry no credential of any kind, and
 // the proxy must have been handed the recipe it will serve from.
 func TestPrepareTransportV3AuthorizedOriginsRestoreDirectPlayProxyEgress(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	planner := &recordingNodePlannerV3{plan: nodepool.Plan{ProxyNode: &nodepool.Node{ID: 51, URL: "http://proxy-1"}}}
 	handler.NodePlanner = planner
 	grants := &recordingRecipeCardStoreV3{}
@@ -138,8 +137,9 @@ func TestPrepareTransportV3AuthorizedOriginsRestoreDirectPlayProxyEgress(t *test
 // URL — which only resolves while the OLD grant exists. Rolling back therefore
 // has to put the displaced grant back, not revoke it.
 func TestPrepareTransportV3AuthorizedOriginsRollbackRestoresTheDisplacedGrant(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{ProxyNode: &nodepool.Node{URL: "http://proxy-1"}}}
 	priorCard := playback.RecipeCard{SessionID: "session-origin-replan", UserID: 7, InputPath: "/media/previous-plan.mkv"}
 	grants := &recordingRecipeCardStoreV3{cards: map[string]playback.RecipeCard{"session-origin-replan": priorCard}}
@@ -181,8 +181,9 @@ func TestPrepareTransportV3AuthorizedOriginsRollbackRestoresTheDisplacedGrant(t 
 // would keep the proxy authorized to serve the previous recipe for the rest of
 // its TTL, so committing off the proxy revokes it.
 func TestPrepareTransportV3AuthorizedOriginsCommitOffTheProxyRevokesTheGrant(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	// No proxy in the plan: direct play needs no server work, so this attempt
 	// legitimately commits onto the API-local identity route.
 	handler.NodePlanner = &recordingNodePlannerV3{}
@@ -270,8 +271,9 @@ func TestPrepareTransportV3AuthorizedOriginsPublishGrantBackedHLSManifest(t *tes
 	}))
 	defer node.Close()
 
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	planner := &recordingNodePlannerV3{plan: nodepool.Plan{TranscodeNode: &nodepool.Node{URL: node.URL}, ProxyNode: &nodepool.Node{ID: 52, URL: "http://proxy-1"}}}
 	handler.NodePlanner = planner
 	grants := &recordingRecipeCardStoreV3{}
@@ -321,35 +323,5 @@ func assertNoPlaybackCredentialV3(t *testing.T, rawURL string) {
 	if strings.Contains(rawURL, streamTokenParam+"=") || strings.Contains(rawURL, "/stream/direct/") ||
 		strings.Contains(rawURL, "/stream/remux/") || strings.Contains(rawURL, "/stream/transcode/") {
 		t.Fatalf("URL %q carries a playback credential", rawURL)
-	}
-}
-
-// A deployment with no proxy is not a degraded pool: the planned recipe is meant
-// to run on the API there, so warning on every plan, start and replan (production
-// logged eight per session) trains operators to ignore the line. Only a pool that
-// exists but is behind deserves the warning.
-func TestIdentityProxyEligibilityWithoutProxyStaysQuiet(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-
-	handler := &PlaybackHandler{NodePlanner: &recordingNodePlannerV3{}}
-	plan := identityProxyPlanV3(playback.DeliveryRemuxProgressiveV3,
-		playback.TransformationV3{Name: playback.TransformationAudioToAACV3, Executor: playback.ExecutorServerV3})
-	eligible := handler.identityProxyEligibilityV3(context.Background(), playback.PlannerResultV3{Plan: plan})
-	if eligible == nil {
-		t.Fatal("a recipe plan must still return an eligibility predicate")
-	}
-	node := &nodepool.Node{ID: 1, URL: "http://proxy-1"}
-	if eligible(node) {
-		t.Fatal("no proxy advertises the recipe, so none may be eligible")
-	}
-	got := logs.String()
-	if strings.Contains(got, "no proxy advertises the planned recipe") {
-		t.Fatalf("a deployment with no proxy warned about it: %s", got)
-	}
-	if !strings.Contains(got, "no proxy configured") {
-		t.Fatalf("the expected no-proxy case was not recorded: %s", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,6 @@ import (
 
 type testCompatSessionManager struct {
 	sessions            map[string]*playback.Session
-	startErr            error
-	detached            []compatDetachedEnd
 	audioTrackCalls     []compatAudioTrackCall
 	progressCalls       int
 	progressUpdates     []compatProgressCall
@@ -44,8 +43,12 @@ type testCompatSessionManager struct {
 }
 
 type compatDetachedEnd struct {
-	session *playback.Session
-	reason  playback.PlaybackEndReason
+	session playback.Session
+	reason  string
+}
+
+func (m *testCompatSessionManager) FinishDetached(ctx context.Context, s playback.Session) {
+	m.detached = append(m.detached, compatDetachedEnd{session: s, reason: playback.EndReasonFromContext(ctx)})
 }
 
 type compatAudioTrackCall struct {
@@ -93,10 +96,6 @@ func (m *testCompatSessionManager) StartSession(userID int, profileID string, fi
 	}
 	m.sessions[session.ID] = session
 	return session, nil
-}
-
-func (m *testCompatSessionManager) FinishDetached(ctx context.Context, session playback.Session) {
-	m.detached = append(m.detached, compatDetachedEnd{session: &session, reason: playback.EndReasonReplaced})
 }
 
 func (m *testCompatSessionManager) MarkStopReported(sessionID string) error {
@@ -213,10 +212,11 @@ func (m *testCompatSessionManager) SetTranscodeStreamDetails(sessionID, targetVi
 
 type testCompatFileResolver struct {
 	file *models.MediaFile
+	err  error
 }
 
 func (r testCompatFileResolver) GetByID(context.Context, int) (*models.MediaFile, error) {
-	return r.file, nil
+	return r.file, r.err
 }
 
 func writeCompatTestFFmpeg(t *testing.T) string {
@@ -268,38 +268,33 @@ func testCompatSource(codec *ResourceIDCodec, version catalog.FileVersion) Playb
 	}
 }
 
-func TestBuildPlaybackSource_SeedsRequestedAudioStreamIndex(t *testing.T) {
-	handler := &PlaybackHandler{codec: NewResourceIDCodec()}
-	version := testCompatVersion()
-	requestedAudioStreamIndex := len(version.VideoTracks) + 1
-
-	source := handler.buildPlaybackSource(
-		"route-1",
-		"play-1",
-		version,
-		DeviceProfile{},
-		playbackInfoRequest{AudioStreamIndex: compatIntValuePtr(requestedAudioStreamIndex)},
-		true,
-	)
-
-	if source.SelectedAudioStreamIndex == nil {
-		t.Fatal("expected selected audio stream index")
+func TestPlaybackInfoRequest_DecodesLenientStreamIndexes(t *testing.T) {
+	// Jellyfin reads an empty string as an unset nullable number, and Jellyfin
+	// Web sends "SubtitleStreamIndex":"" when Play starts from a series page.
+	describe := func(v compatIntValue) string {
+		if index, ok := v.get(); ok {
+			return strconv.Itoa(index)
+		}
+		return "unset"
 	}
-	if got := *source.SelectedAudioStreamIndex; got != requestedAudioStreamIndex {
-		t.Fatalf("SelectedAudioStreamIndex = %d, want %d", got, requestedAudioStreamIndex)
-	}
-}
-
-func TestPlaybackInfoRequest_AcceptsStringAudioStreamIndex(t *testing.T) {
-	var req playbackInfoRequest
-	if err := json.Unmarshal([]byte(`{"AudioStreamIndex":"1"}`), &req); err != nil {
-		t.Fatalf("unmarshal playback request: %v", err)
-	}
-	if req.AudioStreamIndex == nil {
-		t.Fatal("expected audio stream index")
-	}
-	if got := req.AudioStreamIndex.value; got != 1 {
-		t.Fatalf("AudioStreamIndex = %d, want 1", got)
+	for _, tc := range []struct {
+		body, audio, subtitle string
+	}{
+		{body: `{"AudioStreamIndex":"1"}`, audio: "1", subtitle: "unset"},
+		{body: `{"AudioStreamIndex":1,"SubtitleStreamIndex":"3"}`, audio: "1", subtitle: "3"},
+		{body: `{"AudioStreamIndex":0,"SubtitleStreamIndex":null}`, audio: "0", subtitle: "unset"},
+		{body: `{"AudioStreamIndex":" ","SubtitleStreamIndex":""}`, audio: "unset", subtitle: "unset"},
+	} {
+		var req playbackInfoRequest
+		if err := json.Unmarshal([]byte(tc.body), &req); err != nil {
+			t.Fatalf("%s: unmarshal playback request: %v", tc.body, err)
+		}
+		if got := describe(req.AudioStreamIndex); got != tc.audio {
+			t.Errorf("%s: AudioStreamIndex = %s, want %s", tc.body, got, tc.audio)
+		}
+		if got := describe(req.SubtitleStreamIndex); got != tc.subtitle {
+			t.Errorf("%s: SubtitleStreamIndex = %s, want %s", tc.body, got, tc.subtitle)
+		}
 	}
 }
 
@@ -331,7 +326,7 @@ func TestHandlePlaybackReport_UpdatesSelectedAudioStreamAndUpstreamTrack(t *test
 	handler := &PlaybackHandler{
 		playbackStore: playbackStore,
 		sessionMgr:    sessionMgr,
-		tm:            playback.NewTranscodeManager(),
+		tm:            keyedTranscodeManager(),
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Progress", strings.NewReader(`{"PlaySessionId":"play-1","MediaSourceId":"`+source.ID+`","AudioStreamIndex":2,"PositionTicks":30000000}`))
@@ -402,10 +397,11 @@ func TestHandlePlaybackReportRollsBackRemoteAttestationFailureAndRetries(t *test
 	}}
 	handler := &PlaybackHandler{
 		JWTSecret:     "secret",
+		NodeKeys:      nodeauthtest.SameKey("secret"),
 		playbackStore: store,
 		sessionMgr:    manager,
 		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: "/media/movie.mkv"}},
-		tm:            playback.NewTranscodeManager(),
+		tm:            keyedTranscodeManager(),
 	}
 
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -593,37 +589,26 @@ func TestRestartCompatAudioSelectionKeepsANodeSessionsKeyframePlan(t *testing.T)
 			}
 		})
 	}
-	store := NewPlaybackSessionStore(time.Hour, nil)
-	store.Put(PlaybackSession{
-		ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode",
-		MediaSources: []PlaybackMediaSource{source},
-	})
-	handler := &PlaybackHandler{
-		playbackStore: store,
-		sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
-			"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode},
-		}},
-		fileResolver: testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: inputPath}},
-		TranscodeDir: t.TempDir(),
-		FFmpegPath:   writeCompatTestFFmpeg(t),
-		HWAccel:      playback.HWAccelNone,
-		tm:           playback.NewTranscodeManager(),
-	}
-	transcodeSession, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = transcodeSession.Close() })
+}
 
-	playSession, _ := store.Get("play-1")
-	source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 1)
-	restarted, err := handler.restartCompatTranscodeForAudioSelection(t.Context(), playSession, source, 125.5)
-	if err != nil || !restarted {
-		t.Fatalf("audio restart = %t, %v; want restarted", restarted, err)
+// checkKeyframePlanLossRefused checks that an audio switch refused a node
+// replacement that lost the keyframe plan: the switch failed, the node's job
+// was stopped, and the recipe still records the planned session on track 0.
+func checkKeyframePlanLossRefused(t *testing.T, restarted bool, err error, stopped <-chan string, recipe *playback.RecipeCard) {
+	t.Helper()
+	if restarted || !errors.Is(err, errRemoteKeyframePlanLost) || !errors.Is(err, errRemoteTranscodeStartFailed) {
+		t.Fatalf("audio restart = %t, %v; want the lost plan refused", restarted, err)
 	}
-	if opts := transcodeSession.Opts(); opts.AudioTrackIndex != 1 || opts.SeekSeconds != 124 || opts.StartSegmentNumber != 62 {
-		t.Fatalf("restart = track %d, seek %v, segment %d; want track 1, seek 124, segment 62",
-			opts.AudioTrackIndex, opts.SeekSeconds, opts.StartSegmentNumber)
+	select {
+	case path := <-stopped:
+		if path != "/transcode/upstream-1" {
+			t.Fatalf("stopped %q, want /transcode/upstream-1", path)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the unplanned replacement was not stopped")
+	}
+	if recipe == nil || recipe.AudioTrackIndex != 0 || !recipe.KeyframePlanned {
+		t.Fatalf("persisted recipe = %+v, want the planned recipe on track 0 kept", recipe)
 	}
 }
 

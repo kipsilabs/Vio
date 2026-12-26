@@ -64,7 +64,7 @@ export interface DeviceSettingGroupsProps {
   disabled?: boolean;
   onChange: (key: SettingKey, value: unknown) => void;
   onReset: (key: SettingKey) => void;
-  /** Opens the subtitle appearance panel, which is not an inline control. */
+  /** Opens the editor for a structured setting. */
   onOpenPanel?: (key: SettingKey) => void;
 }
 
@@ -217,16 +217,16 @@ function DeviceSettingRow({
               </span>
             ) : null}
           </div>
-          <p className="text-muted-foreground text-[13px] leading-relaxed">
+          <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
             {settingDescription(definition)}
           </p>
           {constrained ? (
-            <p className="text-[13px] leading-relaxed text-amber-300/90">
+            <p className="text-[0.8125rem] leading-relaxed text-amber-300/90">
               {constraintExplanation(t, effective)}
             </p>
           ) : null}
           {profileWide ? (
-            <p className="text-muted-foreground text-[13px] leading-relaxed">
+            <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
               {retainedHere
                 ? t("web.settings.deviceSettingGroups.profileWideRetained", {
                     value: retainedValueLabel(settingKey, storedOnDevice?.[settingKey]),
@@ -369,9 +369,11 @@ function DeviceSettingControl({
         variant="outline"
         disabled={disabled}
         onClick={() => onOpenPanel?.(settingKey)}
-        className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:px-3 sm:text-sm @lg:w-auto"
+        className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:px-3 sm:text-sm @lg:w-auto"
       >
-        {t("web.settings.deviceSettingGroups.changeAppearance")}
+        {settingKey === SETTING_KEYS.PLAYBACK_SUBTITLE_BRIGHTNESS
+          ? t("web.settings.device.changeBrightness")
+          : t("web.settings.deviceSettingGroups.changeAppearance")}
       </Button>
     );
   }

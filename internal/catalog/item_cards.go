@@ -203,6 +203,7 @@ func (s *DetailService) mediaItemCards(ctx context.Context, items []*models.Medi
 			LastAirDate:       localized.LastAirDate,
 			ReleaseDate:       localized.ReleaseDate,
 			ShowStatus:        localized.ShowStatus,
+			EpisodeLabels:     localized.EpisodeLabels,
 			SeasonCount:       localized.SeasonCount,
 			PosterThumbhash:   localized.PosterThumbhash,
 			BackdropThumbhash: localized.BackdropThumbhash,

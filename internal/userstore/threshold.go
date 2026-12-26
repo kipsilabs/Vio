@@ -74,9 +74,11 @@ func MinResumeFraction(pct int) float64 {
 }
 
 // ResolveProgressState classifies one progress event against the thresholds:
-// skip (below the min-resume floor — discard entirely), completed (above the
-// watched threshold — the returned position resets to 0 so completed rows
-// hold no resume point, matching MarkWatched), or a plain in-progress update.
+// completed (Watched — the returned position resets to 0 so completed rows
+// hold no resume point, matching MarkWatched), skip (below the min-resume
+// floor — discard entirely), or a plain in-progress update. Completion is
+// decided first, so credits that start below the min-resume floor still
+// finish the item.
 // The single home of the rule shared by both store backends and the
 // offline-sync ingest; `completed` remains a one-way latch at the write site.
 func ResolveProgressState(position, duration float64, t ProgressThresholds) (pos float64, completed, skip bool) {
@@ -88,10 +90,7 @@ func ResolveProgressState(position, duration float64, t ProgressThresholds) (pos
 	if duration < 0 {
 		duration = 0
 	}
-	// Finishing wins over the floor: a clip shorter than a fixed-time floor
-	// watched to the end is completed, not discarded.
-	completed = duration > 0 && position/duration > WatchedFraction(t.WatchedPct)
-	if completed {
+	if t.Watched(position, duration) {
 		return 0, true, false
 	}
 	if position > 0 && t.belowMinResume(position, duration) {

@@ -103,7 +103,6 @@ func (s *Scanner) scanPodcastFolderInto(ctx context.Context, folder *models.Medi
 		if skip {
 			continue
 		}
-
 		for _, entry := range entries {
 			if !entry.IsDir() || SkippedDirName(entry.Name()) {
 				continue

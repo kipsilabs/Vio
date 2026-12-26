@@ -1,16 +1,10 @@
 package opslog
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/logfilter"
 )
 
 // A shipped node batch is filed under the node the core authenticated,

@@ -30,7 +30,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/downloadprepare"
 	"github.com/Silo-Server/silo-server/internal/downloads"
-	"github.com/Silo-Server/silo-server/internal/httpheader"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/logthrottle"
@@ -111,6 +110,12 @@ type Server struct {
 	// by /health without probing. Nil until the first snapshot or capability
 	// request completes.
 	capabilityHash atomic.Pointer[string]
+
+	// cachedCapability holds the last complete capability snapshot assembled for
+	// the active ffmpeg config and node identity. /hw-capabilities serves it
+	// directly instead of re-running ffmpeg smoke probes on every API fetch,
+	// while the 15-minute background refresh and operator re-probe rebuild live.
+	cachedCapability atomic.Pointer[cachedProxyCapabilitySnapshot]
 
 	// metrics samples host and GPU resources in the background. Nil until
 	// StartMetricsSampler runs, which leaves health exactly as it was before.
@@ -344,7 +349,22 @@ func skipProxyMediaCompression(r *http.Request) bool {
 // every proxy a full GPU smoke-encode matrix every 15 minutes to produce an
 // answer no planner consults.
 func (s *Server) handleHWCapabilities(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() != nil {
+		http.Error(w, "capability probe unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if snap := s.cachedCapability.Load(); snap != nil && snap.key == s.currentCapabilityKey() {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(snap.info); err != nil {
+			slog.WarnContext(r.Context(), "encode proxy capabilities", "component", "proxy", "error", err)
+		}
+		return
+	}
 	info, err := s.buildCapabilitySnapshot(r.Context())
+	if errors.Is(err, errCapabilitySnapshotSuperseded) {
+		// The configuration or identity changed mid-build; describe the new one.
+		info, err = s.buildCapabilitySnapshot(r.Context())
+	}
 	if err != nil {
 		// An incomplete probe would hash differently from the same ffmpeg probed
 		// successfully, so serving it would announce a capability change that did
@@ -353,9 +373,6 @@ func (s *Server) handleHWCapabilities(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "capability probe unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	// A served report is as authoritative as a scheduled snapshot, so health
-	// starts advertising this hash immediately rather than at the next tick.
-	s.storeCapabilityHash(info.CapabilityHash)
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(info); err != nil {
 		slog.WarnContext(r.Context(), "encode proxy capabilities", "component", "proxy", "error", err)
@@ -374,8 +391,22 @@ func (s *Server) handleHWCapabilities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildCapabilitySnapshot(ctx context.Context) (playback.HWAccelInfo, error) {
 	s.capabilityBuildMu.Lock()
 	defer s.capabilityBuildMu.Unlock()
-	return s.buildCapabilitySnapshotLocked(ctx)
+	key := s.currentCapabilityKey()
+	info, err := s.buildCapabilitySnapshotLocked(ctx)
+	if err != nil {
+		return playback.HWAccelInfo{}, err
+	}
+	// A built report is as authoritative as a scheduled snapshot, so health
+	// starts advertising its hash immediately rather than at the next tick.
+	if !s.storeCapabilitySnapshotLocked(key, info) {
+		return playback.HWAccelInfo{}, errCapabilitySnapshotSuperseded
+	}
+	return info, nil
 }
+
+// errCapabilitySnapshotSuperseded reports a build whose configuration or
+// identity changed before it could be stored.
+var errCapabilitySnapshotSuperseded = errors.New("capability snapshot superseded by a configuration change")
 
 // buildCapabilitySnapshotLocked is buildCapabilitySnapshot's body. Callers must
 // hold capabilityBuildMu; the re-probe takes it itself so its cache
@@ -466,6 +497,7 @@ func (s *Server) StartCapabilitySnapshots(ctx context.Context) {
 }
 
 func (s *Server) refreshCapabilitySnapshot(ctx context.Context) {
+	previous := s.storedCapabilityHash()
 	info, err := s.buildCapabilitySnapshot(ctx)
 	if err != nil {
 		// Keep the previous hash: a failed probe is not evidence this proxy's
@@ -474,11 +506,50 @@ func (s *Server) refreshCapabilitySnapshot(ctx context.Context) {
 		slog.WarnContext(ctx, "proxy capability snapshot incomplete", "component", "proxy", "error", err)
 		return
 	}
-	if previous := s.storedCapabilityHash(); previous != "" && previous != info.CapabilityHash {
+	if previous != "" && previous != info.CapabilityHash {
 		slog.InfoContext(ctx, "proxy capabilities changed", "component", "proxy",
 			"previous_hash", previous, "hash", info.CapabilityHash, "resolved", info.Resolved)
 	}
+}
+
+type proxyCapabilityKey struct {
+	ffmpegPath   string
+	nodeRowID    int
+	nodeRowKnown bool
+}
+
+type cachedProxyCapabilitySnapshot struct {
+	key  proxyCapabilityKey
+	info playback.HWAccelInfo
+}
+
+func (s *Server) currentCapabilityKey() proxyCapabilityKey {
+	key := proxyCapabilityKey{}
+	if s.watcher != nil {
+		if cfg := s.watcher.Config(); cfg != nil {
+			key.ffmpegPath = cfg.Playback.FFmpegPath
+		}
+	}
+	key.nodeRowID, key.nodeRowKnown = s.currentNodeRowID()
+	return key
+}
+
+// storeCapabilitySnapshotLocked caches info as the report for key, the
+// configuration and identity read before the build, and publishes its hash.
+// The caller holds capabilityBuildMu, so a scheduled refresh cannot overwrite a
+// re-probe that finished after it. Nothing is published unless key is still
+// current: a build that read configuration changing underneath it describes
+// neither the old key nor the new one.
+func (s *Server) storeCapabilitySnapshotLocked(key proxyCapabilityKey, info playback.HWAccelInfo) bool {
+	if key != s.currentCapabilityKey() {
+		// Health keeps the previous hash: the next build describes the new
+		// key, and advertising this one would move the hash twice.
+		s.cachedCapability.Store(nil)
+		return false
+	}
 	s.storeCapabilityHash(info.CapabilityHash)
+	s.cachedCapability.Store(&cachedProxyCapabilitySnapshot{key: key, info: info})
+	return true
 }
 
 // storedCapabilityHash returns the last published capability hash, or empty
@@ -1301,7 +1372,7 @@ func (s *Server) handleSubtitleFonts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fonts, err := playback.ExtractAttachedSubtitleFonts(r.Context(), claims.MediaPath, cfg.Playback.FFmpegPath)
+	fonts, err := playback.ExtractAttachedSubtitleFonts(r.Context(), claims.MediaPath, cfg.Playback.FFmpegPath, trackIndex, s.subCache)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "extract subtitle fonts", "component", "proxy", "error", err, "track", trackIndex, "path", claims.MediaPath, "playback_session_id", claims.SessionID)
 		http.Error(w, "subtitle font extraction failed", http.StatusInternalServerError)

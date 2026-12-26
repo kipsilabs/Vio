@@ -66,7 +66,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, dir stri
 	if err != nil {
 		return err
 	}
-	defer func() { _ = provider.Close() }()
+	defer provider.Close()
 
 	if err := applyMigrationsLogged(ctx, provider, slog.Default(), migrationHeartbeatInterval); err != nil {
 		return err
@@ -145,7 +145,7 @@ func MigrationStatuses(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, dir 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = provider.Close() }()
+	defer provider.Close()
 
 	gooseStatuses, err := provider.Status(ctx)
 	if err != nil {
@@ -370,7 +370,7 @@ func verifyLegacyVersions(ctx context.Context, conn *sql.Conn) error {
 	if err != nil {
 		return fmt.Errorf("verifying legacy schema_versions rows: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	var missing []int
 	for rows.Next() {

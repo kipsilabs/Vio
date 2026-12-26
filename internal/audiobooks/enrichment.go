@@ -43,7 +43,6 @@ type audiobookCoverCacher interface {
 
 const (
 	audiobookMetadataImageProviderID = "audiobook-metadata"
-	audiobookContentType             = "audiobooks"
 
 	// defaultEnrichBatchSize is the maximum number of audiobook items claimed
 	// per batch. A sweep runs batches back to back while books are due (see
@@ -591,7 +590,7 @@ func (e *Enricher) enrichItem(ctx context.Context, item enrichmentItemRow) error
 	// Nothing found.
 	if !accumulator.HasMetadata && accumulator.PosterPath == "" && accumulator.Overview == "" {
 		if err := ctx.Err(); err != nil {
-			// A canceled sweep says nothing about the item or the providers.
+			// A cancelled sweep says nothing about the item or the providers.
 			return err
 		}
 		if len(providerErrs) > 0 {
@@ -893,7 +892,7 @@ func (e *Enricher) resolvePeople(ctx context.Context, people []models.ItemPerson
 			continue
 		}
 		ip := people[i]
-		ip.ID = personIDs[i]
+		ip.Person.ID = personIDs[i]
 		linked = append(linked, ip)
 	}
 	return linked, nil

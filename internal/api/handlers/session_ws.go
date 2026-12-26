@@ -5,15 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"sync"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/playback"
-	"github.com/Silo-Server/silo-server/internal/wsconn"
 )
 
 type realtimeClientMessage struct {
@@ -68,14 +64,6 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(from *playback.RealtimeReg
 			h.syncSessionsNow(context.Background(), "realtime_hello")
 		}
 		h.touchSessionActivity(sessionID)
-		if session, err := h.sessionMgr.GetSession(sessionID); err == nil && session != nil {
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			publishCtx, cancel := context.WithTimeout(ctx, inventoryUpdatedPublishBudget)
-			h.publishInventoryUpdatedToSession(publishCtx, session, 0, "", nil)
-			cancel()
-		}
 		return nil
 	case playback.RealtimeMessageTypeAck:
 		var ack playback.AckEnvelope
@@ -105,17 +93,25 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(from *playback.RealtimeReg
 			return playback.ErrInvalidRealtimePayload
 		}
 		h.touchSessionActivity(sessionID)
+		// An administrator's message waits for this to report whether the
+		// player received it (admin_playback_commands.go).
+		h.signalRealtimeResult(sessionID, result.CommandID, result.Status)
+		// Establish ownership before mutating anything: a result naming another
+		// session's command must be rejected without canceling that command's
+		// deadline or dropping its record. An unknown command_id is not an
+		// error — a duplicate or late result for an already-completed command
+		// is normal traffic.
+		record, ok := h.getRealtimeCommand(result.CommandID)
+		if ok && record.SessionID != sessionID {
+			return playback.ErrInvalidRealtimePayload
+		}
 		if h.CommandTracker != nil {
 			h.CommandTracker.Result(result.CommandID)
 		}
-		record, ok := h.getRealtimeCommand(result.CommandID)
 		if !ok {
 			return nil
 		}
 		h.forgetRealtimeCommand(result.CommandID)
-		if record.SessionID != sessionID {
-			return playback.ErrInvalidRealtimePayload
-		}
 		if result.Status != playback.RealtimeResultStatusCompleted {
 			// A rejected plan_invalidated leaves the client running a route the
 			// server has withdrawn, and the tracker's deadline was already
@@ -123,10 +119,10 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(from *playback.RealtimeReg
 			// unnegotiated client gets; its recovery replans against the
 			// persisted verdict.
 			if record.Name == playback.CommandPlanInvalidated {
-				slog.WarnContext(ctx, "client rejected a plan invalidation; stopping the session",
+				slog.Warn("client rejected a plan invalidation; stopping the session",
 					"session", sessionID, "playback_session_id", sessionID, "error", result.Error)
 				if err := h.stopPlaybackSessionByID(context.Background(), sessionID, ""); err != nil && !errors.Is(err, playback.ErrSessionNotFound) {
-					slog.ErrorContext(ctx, "failed to stop playback after a rejected plan invalidation", "session", sessionID, "playback_session_id", sessionID, "error", err)
+					slog.Error("failed to stop playback after a rejected plan invalidation", "session", sessionID, "playback_session_id", sessionID, "error", err)
 				}
 			}
 			return nil
@@ -174,7 +170,7 @@ func (h *PlaybackHandler) handleRealtimeClientMessage(from *playback.RealtimeReg
 			attempt, err := h.realtimeProgressAttempt(ctx, sessionID)
 			cancel()
 			if err != nil {
-				slog.WarnContext(ctx, "failed to read progress sequence at realtime confirmation", "session", sessionID, "error", err)
+				slog.Warn("failed to read progress sequence at realtime confirmation", "session", sessionID, "error", err)
 				return nil
 			}
 			var sequence int64

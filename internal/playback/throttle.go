@@ -188,28 +188,7 @@ func (t *TranscodeThrottler) checkInterval() time.Duration {
 // CheckOnce performs a single throttle check. Exported for testing.
 func (t *TranscodeThrottler) CheckOnce() {
 	progress := t.session.SegmentProgress(time.Now())
-	// Measure the forward buffer against media the CURRENT generation actually
-	// produced, not against every segment the shared output directory holds. On
-	// a restart that keeps an identical recipe's segments, ProducedHead includes
-	// the retained window ahead of the replacement process; pausing on it would
-	// stop a stable play before the new process wrote anything, and the manifest
-	// would never refresh, deadlocking the stream until the user seeks. The
-	// per-segment mtime fence (see SegmentProgress.ProducedHeadCurrentGeneration)
-	// is generation-aware even when the manifest's own mtime looks fresh.
-	head := progress.ProducedHead
-	if !progress.GenerationStartedAt.IsZero() {
-		head = progress.ProducedHeadCurrentGeneration
-	}
-	if head < progress.StartSegmentNumber {
-		// This generation has produced nothing yet. Resume if an earlier check
-		// paused on a prior generation's output, then wait for real progress.
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if t.paused {
-			log.Printf("playback: throttler resuming ffmpeg (produced output predates current generation)")
-			t.sendResume()
-			t.paused = false
-		}
+	if progress.ProducedHead < progress.StartSegmentNumber {
 		return
 	}
 
@@ -332,7 +311,7 @@ func progressPredatesGeneration(progress SegmentProgress) bool {
 	if progress.GenerationStartedAt.IsZero() || !progress.HasManifest {
 		return false
 	}
-	return progress.ProducedHeadCurrentGeneration < progress.StartSegmentNumber
+	return progress.ManifestModTime.Before(progress.GenerationStartedAt)
 }
 
 func (t *TranscodeThrottler) sendPause() {

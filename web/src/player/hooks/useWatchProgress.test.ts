@@ -1,60 +1,69 @@
-import { act, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlayerConfigProvider, type PlayerConfig } from "../context/PlayerConfigContext";
 import { PlayerFetchError } from "../player-fetch";
+import { useWatchProgress } from "./useWatchProgress";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn() }));
-
 vi.mock("../session-mutations", () => ({
-  sendSessionProgress: (...args: unknown[]) => mocks.send(...args),
+  sendSessionProgress: mocks.send,
   observeSessionProgress: () => () => {},
   captureSessionProgress: () => {},
 }));
 
-import { useWatchProgress } from "./useWatchProgress";
-
-const playerConfig: PlayerConfig = {
-  apiBaseUrl: "/api/v1",
+const config: PlayerConfig = {
+  apiBaseUrl: "https://silo.example.test/api/v1",
   getAccessToken: () => "token",
-  getProfileId: () => "profile-1",
-  getDeviceId: () => "test-device",
-  getProfileToken: () => null,
+  getProfileId: () => "profile",
+  getDeviceHeaders: () => ({}),
 };
+const wrapper = ({ children }: { children: React.ReactNode }) =>
+  createElement(PlayerConfigProvider, { config, children });
 
-function wrapper({ children }: { children: ReactNode }) {
-  return createElement(PlayerConfigProvider, { config: playerConfig, children });
+// A video element with metadata loaded, at 42 s, whose pause state the test sets.
+function loadedVideo() {
+  const video = document.createElement("video");
+  let paused = false;
+  Object.defineProperty(video, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
+  Object.defineProperty(video, "currentTime", { value: 42 });
+  Object.defineProperty(video, "paused", { get: () => paused });
+  const fire = (event: "play" | "pause") => {
+    paused = event === "pause";
+    video.dispatchEvent(new Event(event));
+  };
+  return { video, fire };
 }
 
-const endedProblem = JSON.stringify({
-  type: "https://siloserver.org/docs/api/v2/problems/playback_session_ended",
-  title: "Playback session ended",
-  status: 410,
-  detail: "An administrator ended this playback session",
+const sentPauseStates = () =>
+  mocks.send.mock.calls.map(([, , sample]) => (sample as { is_paused: boolean }).is_paused);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  mocks.send.mockReset();
+  mocks.send.mockResolvedValue(undefined);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
 });
 
-async function reportOnce(error: Error) {
-  mocks.send.mockReset();
-  mocks.send.mockRejectedValue(error);
-  const onSessionEnded = vi.fn();
-  const video = document.createElement("video");
-  Object.defineProperty(video, "currentTime", { value: 30 });
-  Object.defineProperty(video, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
-  const videoRef = { current: video };
-  vi.useFakeTimers();
-  const rendered = renderHook(
-    () => useWatchProgress("session-1", videoRef, undefined, undefined, 0, onSessionEnded),
-    { wrapper },
-  );
+// The server's paused timeout must hear of a resume when it happens, not up
+// to a report interval later.
+it("reports a pause and a resume at once, once each, and keeps the interval", async () => {
+  const { video, fire } = loadedVideo();
+  renderHook(() => useWatchProgress("session", { current: video }), { wrapper });
+
+  act(() => fire("pause"));
+  expect(sentPauseStates()).toEqual([true]);
+  act(() => fire("play"));
+  expect(sentPauseStates()).toEqual([true, false]);
+
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
   });
-  expect(mocks.send).toHaveBeenCalled();
-  mocks.send.mockResolvedValue(undefined);
-  rendered.unmount();
-  return onSessionEnded;
-}
+  expect(sentPauseStates()).toEqual([true, false, false]);
+});
 
 // A session that expired while the player could not reach the server answers
 // 404 once sign-in is renewed. The player starts over instead of reporting

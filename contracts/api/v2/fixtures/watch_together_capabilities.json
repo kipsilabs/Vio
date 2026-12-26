@@ -12,5 +12,5 @@
   "vote_host_override": true,
   "stop_playback": true,
   "max_member_state_ids": 200,
-  "socket_protocol": "vio.room.v2"
+  "socket_protocol": "silo.room.v2"
 }

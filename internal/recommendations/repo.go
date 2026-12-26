@@ -209,7 +209,7 @@ func (r *Repo) withHNSWCandidateScan(ctx context.Context, fn func(pgx.Tx) error)
 	if err != nil {
 		return fmt.Errorf("begin hnsw candidate scan tx: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	// Each scan is planned for its own arguments. A connection's cached
 	// statement can otherwise switch to a generic plan, which cannot see how
@@ -1044,9 +1044,12 @@ func (r *Repo) Now(ctx context.Context) (time.Time, error) {
 // updatedAt is when the refresh that built it started reading signals, so a
 // stale mark written after that stays newer than the profile.
 func (r *Repo) UpsertTasteProfile(ctx context.Context, userID int, profileID string, embedding []float32, signalCounts map[string]int, maxContentRating string, updatedAt time.Time) error {
-	countsJSON, _ := json.Marshal(signalCounts)
+	countsJSON, err := json.Marshal(signalCounts)
+	if err != nil {
+		return fmt.Errorf("marshaling signal counts: %w", err)
+	}
 
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO user_taste_profiles
 			(user_id, profile_id, embedding, signal_counts, max_content_rating, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
@@ -1094,7 +1097,10 @@ const createClearedTasteProfileQuery = `
 // profile its user store still lists, so the row a profile deletion purged
 // does not come back. updatedAt is as for UpsertTasteProfile.
 func (r *Repo) ClearTasteProfile(ctx context.Context, userID int, profileID string, signalCounts map[string]int, maxContentRating string, updatedAt time.Time, create bool) error {
-	countsJSON, _ := json.Marshal(signalCounts)
+	countsJSON, err := json.Marshal(signalCounts)
+	if err != nil {
+		return fmt.Errorf("marshaling signal counts: %w", err)
+	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1476,7 +1482,7 @@ func (r *Repo) UpsertTasteClusters(ctx context.Context, userID int, profileID st
 	if err != nil {
 		return fmt.Errorf("begin tx for taste clusters: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	if err := lockTasteClusters(ctx, tx, userID, profileID); err != nil {
 		return err
@@ -1591,7 +1597,7 @@ func (r *Repo) UpsertCowatchPairs(ctx context.Context, pairs []CowatchPair) erro
 		itemIDs[i] = p.ItemID
 		similarIDs[i] = p.SimilarItemID
 		scores[i] = p.JaccardScore
-		counts[i] = int32(p.CowatchCount) //nolint:gosec // upstream code keeps a bounded, non-secret value; reviewed
+		counts[i] = int32(p.CowatchCount)
 	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO item_cowatch (item_id, similar_item_id, jaccard_score, cowatch_count, updated_at)
@@ -3029,34 +3035,4 @@ func (r *Repo) GetSimilarSource(ctx context.Context, itemID string) ([]float32, 
 		return nil, nil, fmt.Errorf("get similar source %s: %w", itemID, err)
 	}
 	return v.Slice(), &m, nil
-}
-
-// ExistingItemIDs returns the subset of itemIDs that currently exist in
-// media_items. It is an existence check only: no viewer, library, or content
-// rating filtering is applied, so a derived source cannot resurrect an item
-// the catalog no longer has.
-func (r *Repo) ExistingItemIDs(ctx context.Context, itemIDs []string) (map[string]struct{}, error) {
-	if len(itemIDs) == 0 {
-		return map[string]struct{}{}, nil
-	}
-	rows, err := r.pool.Query(ctx, `
-		SELECT content_id
-		FROM   media_items
-		WHERE  content_id = ANY($1)`, itemIDs)
-	if err != nil {
-		return nil, fmt.Errorf("query existing item ids: %w", err)
-	}
-	defer rows.Close()
-	existing := make(map[string]struct{}, len(itemIDs))
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan existing item id: %w", err)
-		}
-		existing[id] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate existing item ids: %w", err)
-	}
-	return existing, nil
 }

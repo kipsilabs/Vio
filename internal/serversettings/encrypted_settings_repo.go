@@ -221,7 +221,7 @@ func (r *EncryptedSettingsRepo) UpdateValueAtomic(ctx context.Context, key strin
 		UpdateValueAtomic(context.Context, string, func(string) (string, error)) error
 	})
 	if !ok {
-		return errors.New("settings store does not support atomic value updates")
+		return fmt.Errorf("settings store does not support atomic value updates")
 	}
 	return inner.UpdateValueAtomic(ctx, key, func(raw string) (string, error) {
 		plain, err := r.cipher.DecryptIfEncrypted(raw, secret.SettingsAAD(key))

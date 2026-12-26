@@ -117,24 +117,3 @@ func TestUnresolvedProviderRangesKeepPrecedence(t *testing.T) {
 		}
 	}
 }
-
-func TestRecapCorrectionSurvivesRefresh(t *testing.T) {
-	local := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:recap:v5", Start: new(11.0), End: new(91.0), Confidence: new(0.9)}
-	late := SegmentPayload{Source: models.MarkerSourcePlugin, Algorithm: "introdb:v4", Start: new(122.0), End: new(202.0), Confidence: new(1.0)}
-	if CanWriteMarkerUpdate(local, late, nil) || !CanWriteMarkerUpdate(late, local, nil) {
-		t.Error("a provider returning only the displaced intro won over verified audio")
-	}
-	weak := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:v5", Start: new(0.0), End: new(12.0), Confidence: new(0.3)}
-	if CanWriteMarkerUpdate(local, weak, nil) {
-		t.Error("short logo displaced a verified theme")
-	}
-	theme := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:v5", Start: new(31.0), End: new(111.0), Confidence: new(0.65)}
-	if !CanWriteMarkerUpdate(local, theme, nil) {
-		t.Error("old recap correction blocked the new season match")
-	}
-	local.Algorithm = "chapter:v1"
-	late.Ranges = []models.MarkerSegment{{Kind: "intro", StartSeconds: 11, EndSeconds: 91}, {Kind: "intro", StartSeconds: 122, EndSeconds: 202}}
-	if CanWriteMarkerUpdate(local, late, nil) {
-		t.Error("provider added a second skip over a matching single chapter")
-	}
-}

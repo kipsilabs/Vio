@@ -37,9 +37,14 @@ type hungNode struct {
 	released chan struct{}
 }
 
-func newHungNode(t *testing.T, freezeAt string) *hungNode {
+func newHungNode(t *testing.T, freezeAt string, freezeDuringBody bool) *hungNode {
 	t.Helper()
-	node := &hungNode{freezeAt: freezeAt, arrival: make(chan struct{}), released: make(chan struct{})}
+	node := &hungNode{
+		freezeAt:         freezeAt,
+		freezeDuringBody: freezeDuringBody,
+		arrival:          make(chan struct{}),
+		released:         make(chan struct{}),
+	}
 	node.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		segment := strings.TrimPrefix(r.URL.Path, "/transcode/"+rehomeTestTransport+"/segment/")
 		node.mu.Lock()
@@ -157,10 +162,11 @@ func fetchSegment(t *testing.T, api *httptest.Server, f *rehomeFixture, name str
 // numbering must continue at the requested segment, the frozen node must stop
 // being selected, and it must be told to drop the transport.
 func TestRelayMovesTranscodeOffHungNode(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"headers", "body"} {
 		t.Run(phase, func(t *testing.T) {
-			hung := newHungNode(t, "seg_00003.ts")
-			hung.freezeDuringBody = phase == "body"
+			t.Parallel()
+			hung := newHungNode(t, "seg_00003.ts", phase == "body")
 			healthy := newFakeRehomeNode(t, false)
 			f := newRehomeFixture(t, []*nodepool.Node{
 				pooledNode(1, hung.server.URL),

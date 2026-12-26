@@ -63,6 +63,10 @@ const (
 	playbackControlSocketProtocolPath = "/{session_id}/control/ws"
 	playbackControlSocketTicketPath   = "/{session_id}/control/ws-ticket"
 	playbackControlSocketMaxSeconds   = 4 * 60 * 60
+	// playbackControlSocketResumeRetrySeconds is the Retry-After for a live
+	// session this replica has not rebuilt yet: the player's next media
+	// request does that, normally within a few seconds.
+	playbackControlSocketResumeRetrySeconds = 5
 )
 
 func registerPlaybackControlSocket(reg *Registry) {
@@ -117,6 +121,12 @@ func playbackControlSocketProblem(err error) *Problem {
 		return unavailable("playback control")
 	case errors.Is(err, playback.ErrSessionNotFound):
 		return NewProblem(TypeNotFound, "Playback session not found.")
+	case errors.Is(err, handlers.ErrPlaybackControlSocketSessionEnded):
+		return NewProblem(TypePlaybackSessionEnded, "The playback session has ended; start a new one.")
+	case errors.Is(err, handlers.ErrPlaybackControlSocketPausedTimeout):
+		return NewProblem(TypePlaybackSessionPausedTimeout, "Playback stopped because it was paused for too long.")
+	case errors.Is(err, handlers.ErrPlaybackControlSocketSessionResuming):
+		return NewProblem(TypeDependencyUnavailable, "The playback session is not active on this server yet; retry shortly.").WithRetryAfter(playbackControlSocketResumeRetrySeconds)
 	case errors.Is(err, handlers.ErrPlaybackControlSocketNotOwner):
 		return NewProblem(TypePermissionDenied, "The playback session belongs to another account or profile.")
 	case errors.Is(err, handlers.ErrPlaybackControlSocketInstallation):
@@ -131,6 +141,9 @@ func playbackControlSocketProblem(err error) *Problem {
 		return NewProblem(TypeSessionExpired, "The login session is no longer valid.")
 	case errors.Is(err, evt.ErrSocketTicket):
 		return NewProblem(TypePermissionDenied, "Realtime authority could not be delegated.")
+	}
+	if p := socketAuthorityUnavailable(err); p != nil {
+		return p
 	}
 	return serviceProblem(err)
 }

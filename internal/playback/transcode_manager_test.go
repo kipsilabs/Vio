@@ -329,33 +329,6 @@ func TestCloseTranscodeSessionIf_GateContract(t *testing.T) {
 	}
 }
 
-// fastResumeSeek must apply the seg×dur fast resume only for encoded transcodes;
-// copy-mode cards have variable-duration segments so the fast seek is unsafe.
-func TestFastResumeSeek(t *testing.T) {
-	encoded := RecipeCard{TargetCodecVideo: "h264", SegmentDuration: 4, StartSegmentNumber: 0}
-	if seg, seek, ok := fastResumeSeek(encoded, 10); !ok || seg != 10 || seek != 40 {
-		t.Fatalf("encoded fast resume = (%d, %v, %v), want (10, 40, true)", seg, seek, ok)
-	}
-
-	// Copy-mode: never apply the seg×dur seek regardless of how far the client advanced.
-	copyCard := RecipeCard{TargetCodecVideo: "copy", SegmentDuration: 4, StartSegmentNumber: 0}
-	if _, _, ok := fastResumeSeek(copyCard, 10); ok {
-		t.Fatal("copy-mode must not apply the fast seg×dur resume seek")
-	}
-	// Case-insensitive guard.
-	if _, _, ok := fastResumeSeek(RecipeCard{TargetCodecVideo: "COPY", SegmentDuration: 4}, 10); ok {
-		t.Fatal("copy-mode detection must be case-insensitive")
-	}
-
-	// Manifest path (negative segment) and a non-advanced client take no fast seek.
-	if _, _, ok := fastResumeSeek(encoded, -1); ok {
-		t.Fatal("manifest path (negative segment) must not fast-seek")
-	}
-	if _, _, ok := fastResumeSeek(encoded, 0); ok {
-		t.Fatal("non-advanced client must not fast-seek")
-	}
-}
-
 // ReconstructSession admission contract. A genuine over-cap rejection must
 // STILL refuse even after the fail-open change: the ErrTooManyStreams /
 // ErrTooManyTranscodes sentinels are not provider errors. The authless
@@ -411,45 +384,35 @@ func TestReconstructSessionAdmission(t *testing.T) {
 func TestReconstructTranscodeOutlivesTriggeringRequest(t *testing.T) {
 	m := NewTranscodeManager()
 	m.Config = func() TranscodeRuntimeConfig {
-		return TranscodeRuntimeConfig{TranscodeDir: transcodeDir, HWAccel: hwAccelAuto}
+		return TranscodeRuntimeConfig{TranscodeDir: t.TempDir(), HWAccel: transcodeHWQSV}
 	}
-	m.autoTranscodePipeline = func(_ context.Context, opts TranscodeOpts) *AutoTranscodePipeline {
-		if opts.HWAccel != hwAccelAuto {
-			t.Errorf("pipeline built from HWAccel %q, want live auto config", opts.HWAccel)
-		}
-		opts.HWAccel = transcodeHWNVENC
-		return newResolvedAutoTranscodePipeline(opts, newAutoTranscodePipelineCache())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The first step after admission: the request ends here.
+	m.resolveToneMapExecutor = func(stepCtx context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
+		cancel()
+		return opts, stepCtx.Err()
 	}
-	var attempts []TranscodeOpts
-	m.startTranscode = func(_ context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
-		attempts = append(attempts, opts)
-		if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
-			t.Fatal(err)
+	m.autoTranscodePipeline = func(stepCtx context.Context, opts TranscodeOpts) *AutoTranscodePipeline {
+		if stepCtx.Err() != nil {
+			t.Error("fallback order resolved on the ended request's context")
 		}
-		// The full-hardware attempt exits before its manifest; the mixed one
-		// writes into the same directory, which must still exist.
-		return fakeStartupSession(t, opts, opts.OutputDir, len(attempts) == 2, false), nil
+		return NewAutoTranscodePipeline(stepCtx, opts)
+	}
+	m.startTranscode = func(stepCtx context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
+		if err := stepCtx.Err(); err != nil {
+			return nil, err
+		}
+		return &TranscodeSession{opts: opts, stderr: newBoundedTailBuffer(stderrTailMaxBytes)}, nil
 	}
 	card := NewRecipeCard(5, "p", 77, "", TranscodeOpts{
 		SessionID: "s", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", TargetResolution: "720p", SegmentDuration: 2,
+		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
 	})
 
-	got, err := m.ReconstructTranscodeWithError(context.Background(), "s", -1, card)
+	got, err := m.ReconstructTranscodeWithError(ctx, "s", -1, card)
 	if err != nil || got == nil {
-		t.Fatalf("reconstruct = %v, %v; want the mixed-stage session", got, err)
-	}
-	if len(attempts) != 2 {
-		t.Fatalf("attempts = %d, want full hardware then mixed", len(attempts))
-	}
-	if attempts[0].SoftwareVideoDecode || !attempts[1].SoftwareVideoDecode || attempts[1].HWAccel != transcodeHWNVENC {
-		t.Fatalf("attempt paths = %+v / %+v, want GPU decode then CPU decode with NVENC", attempts[0], attempts[1])
-	}
-	if live := m.GetTranscodeSession("s"); live != got {
-		t.Fatalf("registered session = %p, want %p", live, got)
-	}
-	if _, statErr := os.Stat(attempts[1].OutputDir); statErr != nil {
-		t.Fatalf("reconstruct output dir removed: %v", statErr)
+		t.Fatalf("reconstruct = %v, %v; want the session the other requests wait for", got, err)
 	}
 }
 

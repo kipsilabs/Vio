@@ -12,10 +12,21 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
+// compatNVDECRejection is what FFmpeg prints when the card has no decoder for
+// the source, as a GTX 970 does for HEVC.
+const compatNVDECRejection = "[hevc @ 0x1] Hardware is lacking required capabilities"
+
 // writeCompatFFmpegFailingOn writes a fake FFmpeg that exits before its first
 // manifest when a transcode's arguments contain failPattern and otherwise
 // writes a playable manifest and keeps running. Every transcode is logged.
 func writeCompatFFmpegFailingOn(t *testing.T, failPattern string) (ffmpegPath, logPath string) {
+	t.Helper()
+	return writeCompatFFmpegFailingWith(t, failPattern, "intentional hardware failure")
+}
+
+// writeCompatFFmpegFailingWith is writeCompatFFmpegFailingOn with the stderr
+// line the failing attempt prints.
+func writeCompatFFmpegFailingWith(t *testing.T, failPattern, stderr string) (ffmpegPath, logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	ffmpegPath = filepath.Join(dir, "fake-ffmpeg.sh")
@@ -25,15 +36,14 @@ func writeCompatFFmpegFailingOn(t *testing.T, failPattern string) (ffmpegPath, l
 		"for arg in \"$@\"; do last=\"$arg\"; done\n" +
 		"case \"$last\" in *.m3u8) ;; *) exit 0 ;; esac\n" +
 		"printf '%s\\n' \"$*\" >> \"" + logPath + "\"\n" +
-		"case \"$*\" in *'" + failPattern + "'*) echo 'intentional hardware failure' >&2; exit 1 ;; esac\n" +
+		"case \"$*\" in *'" + failPattern + "'*) echo '" + stderr + "' >&2; exit 1 ;; esac\n" +
 		"out=\"$(dirname \"$last\")\"; mkdir -p \"$out\"\n" +
-		"printf '\\000\\000\\000\\010ftyp\\000\\000\\000\\010moov' > \"$out/init.mp4\"; printf x > \"$out/seg_0.m4s\"; " +
+		"printf x > \"$out/init.mp4\"; printf x > \"$out/seg_0.m4s\"; " +
 		"printf x > \"$out/seg_1.m4s\"; printf x > \"$out/seg_2.m4s\"\n" +
 		"printf '#EXTM3U\\n#EXT-X-VERSION:7\\n#EXT-X-TARGETDURATION:2\\n" +
 		"#EXT-X-MEDIA-SEQUENCE:0\\n#EXT-X-MAP:URI=\"init.mp4\"\\n" +
 		"#EXTINF:2.0,\\nseg_0.m4s\\n#EXTINF:2.0,\\nseg_1.m4s\\n" +
 		"#EXTINF:2.0,\\nseg_2.m4s\\n' > \"$last\"\n" +
-		compatTestFFmpegProgress +
 		"exec sleep 30\n"
 	if err := os.WriteFile(ffmpegPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -71,7 +81,7 @@ func newAutoCompatLocalHandler(t *testing.T, ffmpegPath string) (*PlaybackHandle
 		TranscodeDir: t.TempDir(),
 		FFmpegPath:   ffmpegPath,
 		HWAccel:      "auto",
-		tm:           playback.NewTranscodeManager(),
+		tm:           keyedTranscodeManager(),
 	}
 	handler.compatAutoTranscodePipeline = func(_ context.Context, opts playback.TranscodeOpts) *playback.AutoTranscodePipeline {
 		if opts.HWAccel != "auto" {

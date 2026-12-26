@@ -22,9 +22,6 @@ type fakePlaybackService struct {
 	session  string
 	response playback.DecisionResponseV3
 	err      error
-	// inventoryStatus, when set, is the status the inventory endpoint reports;
-	// empty keeps the default verified fixture.
-	inventoryStatus string
 }
 
 func (f *fakePlaybackService) PlaybackCapabilities(context.Context, int, string) (handlers.PlaybackCapabilitiesView, error) {
@@ -54,23 +51,6 @@ func (f *fakePlaybackService) ReportRouteEventV2(_ context.Context, caller handl
 }
 func (f *fakePlaybackService) StopPlaybackV2(_ context.Context, caller handlers.PlaybackCaller, session string, command handlers.PlaybackStopCommand) (handlers.PlaybackMutationView, error) {
 	panic("unused")
-}
-func (f *fakePlaybackService) GetPlaybackInventoryV2(_ context.Context, caller handlers.PlaybackCaller, session string) (playback.PlaybackInventoryV3, error) {
-	f.calls++
-	f.caller = caller
-	f.session = session
-	if f.err != nil {
-		return playback.PlaybackInventoryV3{}, f.err
-	}
-	status := f.inventoryStatus
-	if status == "" {
-		status = "verified"
-	}
-	return playback.PlaybackInventoryV3{
-		SessionID:         session,
-		InventoryRevision: "inv:test1234",
-		InventoryStatus:   status,
-	}, nil
 }
 
 func playbackStartFixture(t *testing.T) map[string]any {

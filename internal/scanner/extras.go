@@ -53,13 +53,7 @@ const showEvidenceDepth = 3
 // depth ("movies/other/<Movie>/...", "tv/Kids/Shorts/<files>") own no media
 // directly and are no show's folder, so the titles beneath them stay primary.
 type extrasClassifier struct {
-	folderType string
-	// libraryRoots are the library's configured roots. Filename parsing is
-	// root-aware: the root decides where library organization ends and media
-	// identity begins, so the same path can parse as a movie or a series
-	// depending on it. The classifier must parse exactly as the migrated
-	// root-aware call sites do, or its extras decision diverges from the rest
-	// of the scan pipeline.
+	folderType   string
 	libraryRoots []string
 	rootSet      map[string]bool
 	// walkRoots are the roots the walked path list covers. A title folder

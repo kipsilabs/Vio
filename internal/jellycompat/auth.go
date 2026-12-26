@@ -10,17 +10,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/profileedits"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/Silo-Server/silo-server/internal/activitylog"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
+	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 )
@@ -36,15 +37,6 @@ const (
 )
 
 var mediaBrowserTokenPattern = regexp.MustCompile(`(?i)token="?([^",\s]+)"?`)
-
-// compatAPIKeyParam is Jellyfin's current query-param token spelling. Clients,
-// Jellyfin Web and the Android TV app among them, append it to the media URLs
-// they build, and PlaybackInfo appends it to the ones it hands out.
-const compatAPIKeyParam = "ApiKey"
-
-// compatLegacyAPIKeyParam is Jellyfin's legacy query-param token spelling,
-// honored when EnableLegacyAuthorization is set on a real server.
-const compatLegacyAPIKeyParam = "api_key"
 
 const (
 	tokenRefreshBuffer  = 5 * time.Minute
@@ -64,35 +56,6 @@ type Authenticator struct {
 	// keep their Silo tokens unrefreshed.
 	refresher tokenRefresher
 	now       func() time.Time
-	// unknownSessionWarned tracks the last warn per dead-token prefix so one
-	// client retrying a stale token (socket reconnect bursts hit this path
-	// several times per second) logs once per window instead of per request.
-	unknownSessionWarnedMu sync.Mutex
-	unknownSessionWarned   map[string]time.Time
-}
-
-// unknownSessionWarnWindow bounds repeat warnings for the same dead token.
-// The first sighting stays at warn (a new dead token is signal); a client
-// hammering the same token is noise.
-const unknownSessionWarnWindow = 5 * time.Minute
-
-// noteUnknownSession returns true when a dead-token sighting deserves a warn
-// log (first sighting inside the window), false when it should stay quiet.
-func (a *Authenticator) noteUnknownSession(prefix string) bool {
-	if a == nil {
-		return true
-	}
-	now := time.Now()
-	a.unknownSessionWarnedMu.Lock()
-	defer a.unknownSessionWarnedMu.Unlock()
-	if a.unknownSessionWarned == nil {
-		a.unknownSessionWarned = make(map[string]time.Time)
-	}
-	if last, ok := a.unknownSessionWarned[prefix]; ok && now.Sub(last) < unknownSessionWarnWindow {
-		return false
-	}
-	a.unknownSessionWarned[prefix] = now
-	return true
 }
 
 // NewAuthenticator creates a new compat authenticator.
@@ -132,14 +95,13 @@ func ExtractToken(r *http.Request) (string, bool) {
 	if token := strings.TrimSpace(r.Header.Get("X-Mediabrowser-Token")); token != "" {
 		return token, true
 	}
-	// Query-param token. Jellyfin's current spelling is compatAPIKeyParam
-	// (PascalCase, always enabled); "api_key" is the legacy spelling (gated
-	// behind EnableLegacyAuthorization on a real server). Clients vary the
-	// casing further (Api_Key / API_KEY), so match both keys
-	// case-insensitively.
+	// Query-param token. Jellyfin's current spelling is "ApiKey" (PascalCase,
+	// always enabled); "api_key" is the legacy spelling (gated behind
+	// EnableLegacyAuthorization on a real server). Clients vary the casing
+	// further (Api_Key / API_KEY), so match both keys case-insensitively.
 	// Ref: jellyfin Jellyfin.Server.Implementations/Security/AuthorizationContext.cs.
 	query := newCaseInsensitiveQuery(r.URL.Query())
-	for _, key := range []string{compatAPIKeyParam, compatLegacyAPIKeyParam} {
+	for _, key := range []string{"ApiKey", "api_key"} {
 		if token := strings.TrimSpace(query.Get(key)); token != "" {
 			return token, true
 		}
@@ -168,18 +130,10 @@ func (a *Authenticator) RequireSession(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			prefix := safeTokenPrefix(token)
-			if a.noteUnknownSession(prefix) {
-				slog.WarnContext(r.Context(), "jellycompat auth: session not found", "component", "jellycompat",
-					"path", r.URL.Path,
-					"token_prefix", prefix,
-				)
-			} else {
-				slog.DebugContext(r.Context(), "jellycompat auth: session still not found", "component", "jellycompat",
-					"path", r.URL.Path,
-					"token_prefix", prefix,
-				)
-			}
+			slog.WarnContext(r.Context(), "jellycompat auth: session not found", "component", "jellycompat",
+				"path", r.URL.Path,
+				"token_prefix", safeTokenPrefix(token),
+			)
 			writeError(w, http.StatusUnauthorized, "Unauthorized", "Invalid or expired authentication token")
 			return
 		}
@@ -187,9 +141,11 @@ func (a *Authenticator) RequireSession(next http.Handler) http.Handler {
 		// Refresh underlying Silo tokens if they're about to expire.
 		// Use a detached context so a client aborting the request mid-refresh
 		// (common on flaky mobile networks) doesn't revoke the compat session.
+		// It keeps the request's values, so the refresh records the client's
+		// address as one the account signs in from.
 		if a.refresher != nil && !session.StreamAppTokenExpiry.IsZero() &&
 			session.StreamAppTokenExpiry.Before(a.now().Add(tokenRefreshBuffer)) {
-			refreshCtx, cancel := context.WithTimeout(context.Background(), tokenRefreshTimeout)
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), tokenRefreshTimeout)
 			newPair, err := a.refresher.Refresh(refreshCtx, session.StreamAppRefreshToken)
 			cancel()
 			if errors.Is(err, auth.ErrSessionCheckUnavailable) || errors.Is(err, auth.ErrProviderUnavailable) {
@@ -260,6 +216,19 @@ func writeSessionLookupFailed(w http.ResponseWriter, r *http.Request, token stri
 		slog.WarnContext(r.Context(), "jellycompat auth: session lookup failed; answering 503", "component", "jellycompat",
 			"path", redactHLSPlaySessionID(r.URL.Path),
 			"token_prefix", safeTokenPrefix(token),
+			"error", logredact.SanitizeText(err.Error()),
+		)
+	}
+	writeSessionCheckUnavailable(w)
+}
+
+// writePlaySessionLookupFailed answers a request whose play session could not
+// be read from the playback store.
+func writePlaySessionLookupFailed(w http.ResponseWriter, r *http.Request, playSessionID string, err error) {
+	if r.Context().Err() == nil {
+		slog.WarnContext(r.Context(), "jellycompat: play session lookup failed; answering 503", "component", "jellycompat",
+			"path", redactHLSPlaySessionID(r.URL.Path),
+			"play_session", playSessionFingerprint(playSessionID),
 			"error", logredact.SanitizeText(err.Error()),
 		)
 	}
@@ -410,18 +379,11 @@ func PlaybackSessionAuth(sessions *SessionStore, playbackStore CompatPlaybackSto
 			// builds its own direct-play URL with a lowercase "playSessionId"
 			// (and no api_key / auth header), so a case-sensitive match would
 			// miss it and 401 the stream — forcing a needless transcode fallback.
-			if playSessionID := newCaseInsensitiveQuery(r.URL.Query()).Get("PlaySessionId"); playSessionID != "" && playbackStore != nil {
-				if playSession, found := playbackStore.Get(playSessionID); found && playbackGrantMatchesRequest(r, playSession) {
-					session, ok, err := resolveCompatToken(r.Context(), sessions, keyAuth, playSession.CompatToken)
-					if err != nil {
-						writeSessionLookupFailed(w, r, playSession.CompatToken, err)
-						return
-					}
-					if ok {
-						serveWithSession(next, w, r.WithContext(context.WithValue(r.Context(), compatPlaybackGrantKey, playSession)), session)
-						return
-					}
-					writeError(w, http.StatusUnauthorized, "Unauthorized", "Session expired")
+			playSessionID := newCaseInsensitiveQuery(r.URL.Query()).Get("PlaySessionId")
+			var playSessionErr error
+			if playSessionID != "" && playbackStore != nil {
+				var handled bool
+				if handled, playSessionErr = servePlaySessionGrant(next, w, r, sessions, playbackStore, keyAuth, playSessionID); handled {
 					return
 				}
 			}
@@ -446,6 +408,17 @@ func PlaybackSessionAuth(sessions *SessionStore, playbackStore CompatPlaybackSto
 				return
 			}
 
+			if playSessionErr != nil {
+				// The PlaySessionId grant was not judged: answer a retryable
+				// 503, not a 401 that reads as a revoked play session.
+				writePlaySessionLookupFailed(w, r, playSessionID, playSessionErr)
+				return
+			}
+			if tagErr != nil {
+				// Likewise for the play session a per-play tag names.
+				writePlaySessionLookupFailed(w, r, tagSessionID, tagErr)
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "Unauthorized", "Missing authentication token")
 		})
 	}
@@ -744,22 +717,61 @@ func queryMediaSourceID(query url.Values) (string, bool) {
 	return sourceID, true
 }
 
+// playbackSessionReservedSourceID returns the single media source bound to a
+// Static=true session created without PlaybackInfo, or "" for negotiated
+// sessions whose MediaSources were all offered to the client.
+func playbackSessionReservedSourceID(session *PlaybackSession) string {
+	if session == nil || session.StaticSourceID == "" {
+		return ""
+	}
+	if bound := boundMediaSource(session); bound != nil {
+		return bound.ID
+	}
+	return session.StaticSourceID
+}
+
+// playbackSessionAcceptsSource reports whether sourceID names a source allowed
+// by session: any offered source for a negotiated session, or only the
+// reserved source for a Static=true session created without PlaybackInfo.
+func playbackSessionAcceptsSource(session *PlaybackSession, sourceID string) bool {
+	if reserved := playbackSessionReservedSourceID(session); reserved != "" && !mediaSourceIDsEqual(sourceID, reserved) {
+		return false
+	}
+	return findMediaSource(session, sourceID) != nil
+}
+
+// playbackRouteMatches reports whether routeItemID names session's negotiated
+// route item or one of its offered media sources, and sourceID (when non-empty)
+// does not contradict a media-source route.
+//
+// In Jellyfin each version's MediaSource.Id is also a playable item ID, so
+// clients such as Kodi's JellyCon negotiate PlaybackInfo on the item ID and
+// then open /Videos/{mediaSourceId}/stream (or /master.m3u8) using that same
+// PlaySessionId.
+func playbackRouteMatches(session *PlaybackSession, routeItemID, sourceID string) bool {
+	if session == nil || routeItemID == "" {
+		return false
+	}
+	if mediaSourceIDsEqual(routeItemID, session.RouteItemID) {
+		return true
+	}
+	if !playbackSessionAcceptsSource(session, routeItemID) {
+		return false
+	}
+	return sourceID == "" || mediaSourceIDsEqual(sourceID, routeItemID)
+}
+
 // playbackGrantCovers reports whether a live negotiation authorizes media
-// requests for routeItemID, the item as the request path names it, and for
-// sourceID when the request names one.
+// requests for routeItemID, the item or offered media source as the request
+// path names it, and for sourceID when the request names one.
 func playbackGrantCovers(session *PlaybackSession, routeItemID, sourceID string) bool {
-	if session == nil || session.Terminal || routeItemID == "" || !mediaSourceIDsEqual(routeItemID, session.RouteItemID) {
+	if session == nil || session.Terminal || !playbackRouteMatches(session, routeItemID, sourceID) {
 		return false
 	}
 	if sourceID == "" {
 		return true
 	}
-	for _, source := range session.MediaSources {
-		if mediaSourceIDsEqual(source.ID, sourceID) {
-			return true
-		}
-	}
-	return false
+	return playbackSessionAcceptsSource(session, sourceID)
 }
 
 // playbackGrantFromContext returns the negotiation that authorized the request

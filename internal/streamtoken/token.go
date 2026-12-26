@@ -10,9 +10,6 @@ import (
 )
 
 const (
-	// PlayMethodBandwidthProbe identifies a token used only for a bounded
-	// connection-speed measurement. It must not be accepted as a media
-	// playback token by older routes.
 	PlayMethodBandwidthProbe = "bandwidth_probe_v1"
 	// PlayMethodDownload identifies a token minted only after the API has
 	// authorized a file download. Proxy download routes reject playback tokens.
@@ -36,9 +33,12 @@ const (
 	// PlayMethodCopyFMP4Transcode makes the versioned copy-video timestamp and
 	// bitstream recipe fail closed on readers predating that recipe.
 	PlayMethodCopyFMP4Transcode = "transcode_copy_fmp4_v1"
-	// PlayMethodSubtitleRenditionsTranscode and PlayMethodSubtitleRenditionsCopyFMP4
-	// mark tokens that carry on-demand subtitle rendition metadata. Older readers
-	// must reject them rather than rebuilding an incomplete playlist.
+	// PlayMethodSubtitleRenditionsTranscode and
+	// PlayMethodSubtitleRenditionsCopyFMP4 mark a transcode, or a copy-video
+	// transcode, that serves on-demand subtitle renditions. Readers predating
+	// them refuse the token instead of rebuilding the stream with the selected
+	// track's rendition alone, which would answer every other track's
+	// playlist with that track's cues.
 	PlayMethodSubtitleRenditionsTranscode = "transcode_subtitle_renditions_v1"
 	PlayMethodSubtitleRenditionsCopyFMP4  = "transcode_copy_fmp4_subtitle_renditions_v1"
 	// PlayMethodThemeDirect and PlayMethodThemeAAC authorize a detail-page
@@ -47,7 +47,25 @@ const (
 	// a theme token can never reach a video route or an older worker.
 	PlayMethodThemeDirect = "theme_direct_v1"
 	PlayMethodThemeAAC    = "theme_aac_v1"
+	// PlayMethodConnectionReceipt marks a receipt: the signed statement a host
+	// sends with the probe bytes it served, naming the account, the device and
+	// the connection class that carried them. It authorizes no media route.
+	PlayMethodConnectionReceipt = "connection_receipt"
 )
+
+// ConnectionReceiptHeader is the response header that carries a connection
+// receipt.
+const ConnectionReceiptHeader = "Silo-Connection-Receipt"
+
+// Connection classes a receipt names.
+const (
+	ConnectionClassRegular = "regular"
+	ConnectionClassDirect  = "direct"
+)
+
+// ConnectionReceiptHostAPI is the receipt host of the API server. A media proxy
+// is "node:<id>".
+const ConnectionReceiptHostAPI = "api"
 
 // Claims holds everything a stateless proxy or transcode node needs
 // to serve a streaming session without database access.
@@ -82,18 +100,15 @@ type Claims struct {
 	RoutingEgressNodeID    int     `json:"renid,omitempty"`
 	TargetCodec            string  `json:"tc,omitempty"`
 	TargetRes              string  `json:"tres,omitempty"`
-	// SourceFrameRate and SourceHeight let a token-carried reconstruction keep
-	// the frame-accurate GOP and detect a no-op scale. Zero decodes to the
-	// historical 30 fps / unknown-height behavior.
-	SourceFrameRate         float64 `json:"sfr,omitempty"`
-	SourceHeight            int     `json:"sh,omitempty"`
-	AudioCodec              string  `json:"ac,omitempty"`
-	CopyAudioCodec          string  `json:"cac,omitempty"`
-	HLSVariableSubstitution bool    `json:"hlsvs,omitempty"`
-	AudioChannels           int     `json:"ach,omitempty"`
-	AudioTrackIndex         int     `json:"ati,omitempty"`
-	RequireAudioTrack       bool    `json:"rat,omitempty"`
-	AudioOnly               bool    `json:"ao,omitempty"`
+	AudioCodec             string  `json:"ac,omitempty"`
+	AudioChannels          int     `json:"ach,omitempty"`
+	AudioTrackIndex        int     `json:"ati,omitempty"`
+	RequireAudioTrack      bool    `json:"rat,omitempty"`
+	AudioOnly              bool    `json:"ao,omitempty"`
+	// CopyAudioCodec is the codec of the source audio track a remux copies.
+	// The progressive remux and fMP4 HLS segments add aac_adtstoasc for a
+	// copied AAC track. Absent in older tokens, which keep the plain copy.
+	CopyAudioCodec string `json:"cac,omitempty"`
 	// DVProfile is the file's Dolby Vision profile (0 = none); remux nodes
 	// use it to strip dangling profile 7 RPUs. Absent in older tokens, which
 	// decodes as 0 (no strip — the pre-existing behavior).
@@ -114,8 +129,7 @@ type Claims struct {
 	// OriginalStartedAtUnixNano is decoded directly into int64 by golang-jwt,
 	// preserving nanosecond precision. A future map[string]any decode path must
 	// not pass this through float64, which cannot represent this magnitude exactly.
-	OriginalStartedAtUnixNano        int64 `json:"ostn,omitempty"`
-	VirtualSourceOwnerInstallationID int   `json:"vowner,omitempty"`
+	OriginalStartedAtUnixNano int64 `json:"ostn,omitempty"`
 	// DownloadArtifactID is an opaque transcode-node artifact handle. For
 	// download tokens TranscodeNode is its authenticated origin; MediaPath stays
 	// empty so node-local filesystem paths never leave the owning node.
@@ -169,7 +183,7 @@ type Claims struct {
 	ToneMapDVRPUPresent        bool    `json:"tmdr,omitempty"`
 	VideoBitstreamFilter       string  `json:"vbsf,omitempty"`
 	VideoSampleEntry           string  `json:"vse,omitempty"`
-	VideoRange                 string  `json:"vr,omitempty"`
+	VideoRange                 string  `json:"vrg,omitempty"`
 	CopyVideoMPEGTS            bool    `json:"cvts,omitempty"`
 	KeyframePlaylist           bool    `json:"kfp,omitempty"`
 	KeyframePlanResume         bool    `json:"kfpr,omitempty"`
@@ -205,9 +219,6 @@ type Claims struct {
 	// SubtitleRenditionSourceModTime the source version they read. A token
 	// that carries them has a PlayMethodSubtitleRenditions* method.
 	SubtitleRenditionTracks        []uint64 `json:"srt,omitempty"`
-	SubtitleRenditionNames         []string `json:"srnms,omitempty"`
-	SubtitleRenditionLanguages     []string `json:"srl,omitempty"`
-	SubtitleRenditionForced        []bool   `json:"srf,omitempty"`
 	SubtitleRenditionDefault       uint64   `json:"srd,omitempty"`
 	SubtitleRenditionSourceSize    int64    `json:"srs,omitempty"`
 	SubtitleRenditionSourceModTime int64    `json:"srm,omitempty"`

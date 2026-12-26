@@ -115,7 +115,10 @@ func (f fakeSettings) Get(_ context.Context, key string) (string, error) {
 }
 func (f fakeSettings) Set(context.Context, string, string) error { return nil }
 func (f fakeSettings) GetAll(context.Context) (map[string]string, error) {
-	return map[string]string{"ratelimit.ip.requests_per_second": "1", "ratelimit.ip.requests_per_minute": "1", "ratelimit.ip.burst": "1"}, nil
+	return map[string]string{
+		"ratelimit.ip.requests_per_second": "1", "ratelimit.ip.requests_per_minute": "1", "ratelimit.ip.burst": "1",
+		"ratelimit.auth.item_poster.requests_per_minute": "2", "ratelimit.auth.item_poster.burst": "2",
+	}, nil
 }
 
 const (

@@ -3,7 +3,6 @@ package apiv2
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -26,7 +25,6 @@ const (
 	playbackIntegerFormat = "int64"
 
 	playbackMediaBinary        = "application/octet-stream"
-	playbackMediaOperation     = "getPlaybackMedia"
 	playbackSegmentOperation   = "getPlaybackSegment"
 	playbackSubtitleOperation  = "getPlaybackSubtitle"
 	playbackSubtitleHead       = "headPlaybackSubtitle"
@@ -39,6 +37,7 @@ const (
 	playbackSubtitleSSA        = "text/x-ssa"
 	playbackParamPath          = "path"
 	playbackParamQuery         = "query"
+	playbackParamHeader        = "header"
 	playbackSegmentName        = "name"
 	playbackBinaryFormat       = "binary"
 	playbackCacheControlHeader = "Cache-Control"
@@ -70,14 +69,7 @@ type PlaybackMediaHandlers struct {
 }
 
 type SubtitleFontService interface {
-	SubtitleFonts(context.Context, apihandlers.SubtitleFontRequest) ([]playback.SubtitleFontBundleItem, bool, error)
-}
-
-// SubtitleFontFallbackService is the optional extension of SubtitleFontService
-// that reports an explicit system-font fallback reason. A transport checks for
-// it by assertion so older fakes keep the two-result contract.
-type SubtitleFontFallbackService interface {
-	SubtitleFontsWithFallback(context.Context, apihandlers.SubtitleFontRequest) ([]playback.SubtitleFontBundleItem, bool, string, error)
+	SubtitleFonts(context.Context, apihandlers.SubtitleFontRequest) ([]playback.SubtitleFontBundleItem, error)
 }
 
 type PlaybackSubtitleFont struct {
@@ -102,17 +94,7 @@ func (in *PlaybackSubtitleFontsInput) Resolve(ctx huma.Context) []error {
 
 type PlaybackSubtitleFontsOutput struct {
 	CacheControl string `header:"Cache-Control"`
-	// FontBundlePending marks an in-flight extraction: the body is a valid
-	// empty bundle the client must not retain as a definitive font-less
-	// result. Empty on definitive answers. The header name matches the bridge
-	// API's pending marker so one client constant covers both surfaces.
-	FontBundlePending string `header:"X-Vio-Font-Bundle-Pending"`
-	// FontBundleFallback names an explicit system-font fallback: subsetting an
-	// oversized font pack was the only path to a bundle and failed. Empty on
-	// an ordinary empty bundle and on a still-running extraction. The header
-	// name matches the bridge API's fallback marker.
-	FontBundleFallback string `header:"X-Vio-Font-Bundle-Fallback"`
-	Body               Collection[PlaybackSubtitleFont]
+	Body         Collection[PlaybackSubtitleFont]
 }
 
 func registerPlaybackDelivery(reg *Registry) {
@@ -153,7 +135,7 @@ func registerPlaybackDelivery(reg *Registry) {
 		} else {
 			params = append(params, &huma.Param{Name: "st", In: playbackParamQuery, Description: "Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast.", Schema: &huma.Schema{Type: huma.TypeString}})
 		}
-		if route.protocol == "media-bytes" {
+		if route.protocol == playbackMediaBytesProtocol {
 			params = append(params, &huma.Param{Name: playback.RemuxRangeQueryParam, In: playbackParamQuery, Description: "Set to refuse by the server on a server_remux_progressive URL whose attempt listed progressive_range_refusal_v1 in deliveries.progressive.features. A progressive remux streams from its seek origin and cannot resume: with it, a GET whose Range starts past byte 0 (or is a suffix range) answers 409 before the remux starts, and the client reopens the stream at its current position. Without it such a range streams from the origin with 200.", Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{playback.RemuxRangeRefuse}}})
 		}
 		if route.protocol == protocolHLS {
@@ -192,9 +174,6 @@ func registerPlaybackDelivery(reg *Registry) {
 			responses["304"] = &huma.Response{Description: "The authorized representation has not changed"}
 			params = append(params, &huma.Param{Name: ifMatchField, In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}}, &huma.Param{Name: "If-Unmodified-Since", In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}}, &huma.Param{Name: "Range", In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}}, &huma.Param{Name: "If-Range", In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}}, &huma.Param{Name: ifNoneMatchField, In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}}, &huma.Param{Name: "If-Modified-Since", In: paramInHeader, Schema: &huma.Schema{Type: huma.TypeString}})
 		}
-		// 503 covers a v1 handler's own 503 dependency failure and its
-		// retryable 502 upstream failures, which playbackDeliveryProblemType
-		// remaps onto dependency_unavailable.
 		statuses := []int{400, 404, 409, 410, 422, 500, 503}
 		if route.ranges {
 			statuses = append(statuses, 412, 416)
@@ -238,16 +217,9 @@ func registerPlaybackDelivery(reg *Registry) {
 		if reg.deps.PlaybackMedia == nil || reg.deps.PlaybackMedia.SubtitleFonts == nil {
 			return nil, NewProblem(TypeDependencyUnavailable, "Playback delivery is not configured.")
 		}
-		items, pending, fallback, err := func() ([]playback.SubtitleFontBundleItem, bool, string, error) {
-			request := apihandlers.SubtitleFontRequest{
-				SessionID: string(in.SessionID), Track: in.Track, Query: in.query,
-			}
-			if detailed, ok := reg.deps.PlaybackMedia.SubtitleFonts.(SubtitleFontFallbackService); ok {
-				return detailed.SubtitleFontsWithFallback(ctx, request)
-			}
-			items, pending, err := reg.deps.PlaybackMedia.SubtitleFonts.SubtitleFonts(ctx, request)
-			return items, pending, "", err
-		}()
+		items, err := reg.deps.PlaybackMedia.SubtitleFonts.SubtitleFonts(ctx, apihandlers.SubtitleFontRequest{
+			SessionID: string(in.SessionID), Track: in.Track, Query: in.query,
+		})
 		if err != nil {
 			return nil, playbackSubtitleFontProblem(err)
 		}
@@ -255,22 +227,7 @@ func registerPlaybackDelivery(reg *Registry) {
 		for _, item := range items {
 			fonts = append(fonts, PlaybackSubtitleFont{Name: item.Name, Data: item.Data})
 		}
-		out := &PlaybackSubtitleFontsOutput{Body: NewCollection(fonts)}
-		if pending {
-			// In-flight extraction: uncacheable empty bundle plus the pending
-			// marker, mirroring the bridge API. The client falls back to
-			// default fonts immediately and re-fetches for the completed
-			// bundle instead of retaining the empty state.
-			out.CacheControl = "no-store"
-			out.FontBundlePending = "true"
-			out.FontBundleFallback = fallback
-		} else {
-			// Definitive answer (fonts or a genuinely font-less file):
-			// cacheable, so the client stops after one fetch instead of
-			// treating every response as pending.
-			out.CacheControl = "private, max-age=600"
-		}
-		return out, nil
+		return &PlaybackSubtitleFontsOutput{CacheControl: playbackCacheControl, Body: NewCollection(fonts)}, nil
 	})
 }
 
@@ -290,102 +247,53 @@ func playbackSubtitleFontProblem(err error) *Problem {
 	return NewProblem(kind, detail)
 }
 
-// playbackDeliveryWriter carries the v1 handler's machine-readable error code
-// to the v2 delivery adapter so a semantic problem (e.g. a retryable
-// provider_unavailable) survives the status-only adaptation. The v1 handler
-// writes its code into the response body, which the adapter discards before
-// commitment, so the code is captured out of band.
+// Playback success bytes pass through immediately. A pre-body transport error
+// becomes a safe v2 problem; its legacy JSON/text body is never exposed. Once
+// bytes have begun, a transport failure must end the stream, not append JSON.
 type playbackDeliveryWriter struct {
 	http.ResponseWriter
-	request      *http.Request
-	inner        *streamResponseWriter
-	problemCode  string
-	problemCause error
-}
-
-// SetPlaybackProblemCode records the v1 error code for the next pre-body
-// WriteHeader. It is a no-op after the response is committed.
-func (w *playbackDeliveryWriter) SetPlaybackProblemCode(code string) {
-	if w.problemCode == "" {
-		w.problemCode = code
-	}
-}
-
-// SetPlaybackProblemCause records the underlying stream failure behind the v1
-// handler's generic error body, so the request log and the discarded-body log
-// name it. Like SetPlaybackProblemCode the cause is carried out of band and
-// never reaches the response body. It is a no-op after the response is
-// committed.
-func (w *playbackDeliveryWriter) SetPlaybackProblemCause(err error) {
-	if w.problemCause == nil {
-		w.problemCause = err
-	}
+	request *http.Request
+	inner   *streamResponseWriter
 }
 
 func (w *playbackDeliveryWriter) transport() *streamResponseWriter {
 	if w.inner == nil {
-		w.inner = &streamResponseWriter{ResponseWriter: w.ResponseWriter, request: w.request, problemType: func(status int) ProblemType {
-			return playbackDeliveryProblemType(status, w.problemCode)
-		}, redactHeaders: []string{playbackContentLength, playbackContentEncoding, directDisposition, jobLocationHeader, etagField, playbackLastModified}, cause: w.problemCause}
+		w.inner = &streamResponseWriter{ResponseWriter: w.ResponseWriter, request: w.request, problemType: w.problemType, redactHeaders: []string{playbackContentLength, playbackContentEncoding, directDisposition, jobLocationHeader, etagField, playbackLastModified}}
 	}
 	return w.inner
 }
 
+// problemType maps a pre-body failure and drops playback.ErrorHeader: on v2 the
+// problem type carries that code, and the header is not part of the contract.
+func (w *playbackDeliveryWriter) problemType(status int) ProblemType {
+	kind := playbackDeliveryProblemType(status, w.Header())
+	w.Header().Del(playback.ErrorHeader)
+	return kind
+}
+
 // playbackDeliveryProblemType maps a pre-body failure status of a v1 media
-// handler onto the catalog. A 410 is the stream deny marker (the session was
-// stopped or expired), which has its own corrective action: start again. A 502
-// is a retryable upstream/dependency failure (a virtual source resolve, relay,
-// or transcode node), not a server defect: the catalog represents temporary
-// dependency unavailability as 503 dependency_unavailable, so map it there
-// rather than letting the catalog's internal_error default report a server bug.
-// The v2 route declares 503 for exactly this reason.
+// handler onto the catalog. A 410 is the stream deny marker for a session an
+// administrator or the paused timeout ended, which the player leaves; any
+// other ended session is a plain 404 (see writeDeniedPlaybackSession). A
+// 502 is a relay whose transcode node could not serve it (unreachable, keyless,
+// or refusing the relay's signature): the node is unavailable, not the server.
 //
-// A v1 handler may also write a 503 with a machine-readable code that deserves
-// its own v2 type: provider_unavailable distinguishes a transient provider
-// outage (keep retrying this release) from a missing server dependency, and
-// subtitle_source_unavailable distinguishes a subtitle sidecar whose live layout
-// could not be verified (retry after the advertised delay) from a broken
-// delivery route. Matching the catalog by code keeps every such type additive:
-// an operation only needs a catalog entry, not an adapter special case. The code
-// is matched only at 503 so a mismatched handler can never mint a type whose
-// status disagrees with the response.
-func playbackDeliveryProblemType(status int, code string) ProblemType {
+// A 404 whose handler named playback.TransportSupersededCode is a request
+// from a playlist a replan replaced (playback protocol v3 §6).
+func playbackDeliveryProblemType(status int, header http.Header) ProblemType {
+	if status == http.StatusNotFound && header.Get(playback.ErrorHeader) == playback.TransportSupersededCode {
+		return TypePlaybackTransportSuperseded
+	}
 	switch status {
 	case http.StatusGone:
 		return TypePlaybackSessionEnded
 	case http.StatusBadGateway:
 		return TypeDependencyUnavailable
-	case http.StatusServiceUnavailable:
-		for _, candidate := range Catalog() {
-			if candidate.ID == code && candidate.Status == http.StatusServiceUnavailable {
-				return candidate
-			}
-		}
 	}
 	return TypeForStatus(status)
 }
-func (w *playbackDeliveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func (w *playbackDeliveryWriter) WriteHeader(status int) {
-	// A raw byte handler writes its own error envelope and discards the
-	// detail; the v2 request log would otherwise record only a bare 500. The
-	// v1 machine-readable code was captured by SetPlaybackProblemCode, so
-	// record it (with the request ID already on the context) before the
-	// adapter collapses the body into a problem envelope.
-	if status >= http.StatusInternalServerError {
-		code := w.problemCode
-		if code == "" {
-			code = TypeInternalError.ID
-		}
-		message := fmt.Sprintf("playback delivery failed: status=%d code=%s", status, code)
-		if w.problemCause != nil {
-			message = fmt.Sprintf("%s: %v", message, w.problemCause)
-		}
-		noteOperationError(w.request.Context(), errors.New(message))
-	}
-	w.transport().WriteHeader(status)
-}
-
+func (w *playbackDeliveryWriter) Unwrap() http.ResponseWriter    { return w.ResponseWriter }
+func (w *playbackDeliveryWriter) WriteHeader(status int)         { w.transport().WriteHeader(status) }
 func (w *playbackDeliveryWriter) Write(data []byte) (int, error) { return w.transport().Write(data) }
 func (w *playbackDeliveryWriter) FlushError() error              { return w.transport().FlushError() }
 func (w *playbackDeliveryWriter) ReadFrom(src io.Reader) (int64, error) {

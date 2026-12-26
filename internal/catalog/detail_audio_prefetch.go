@@ -9,20 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Silo-Server/silo-server/internal/ctxerr"
+	"github.com/Silo-Server/silo-server/internal/mediatrack"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/settingskeys"
 	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
-
-// audioPreferenceBatchReader is the optional user-store capability that reads
-// a profile's stored audio preferences for several items in one query, each
-// identical to what GetAudioPreference returns for it. The Postgres store
-// implements it.
-type audioPreferenceBatchReader interface {
-	ListAudioPreferences(ctx context.Context, profileID string, seriesIDs []string) (map[string]*userstore.AudioPreference, error)
-}
 
 // prefetchAudioResolvers resolves, for a page of items, the lookups each
 // item's audioPrefResolver would otherwise make one item at a time: the
@@ -33,9 +25,9 @@ type audioPreferenceBatchReader interface {
 //
 // Every value is the one the lazy resolver would compute for the same item,
 // so versions built with these resolvers match the per-item path. A lookup
-// that cannot be batched (a store without audioPreferenceBatchReader, or a
-// failed batch) is left unresolved and the resolver falls back to its own
-// lazy query, as it does for a library no file named here.
+// that cannot be batched (a store that cannot answer the batched preference
+// read, or a failed batch) is left unresolved and the resolver falls back to
+// its own lazy query, as it does for a library no file named here.
 func (s *DetailService) prefetchAudioResolvers(
 	ctx context.Context,
 	items []*models.MediaItem,
@@ -155,7 +147,7 @@ func (s *DetailService) prefetchMoviePlaybackDefaults(
 	if audio, subtitle, read := s.readPlaybackPreferences(ctx, r.store, filter.ProfileID, item.ContentID); read {
 		r.audioDone = true
 		if audio != nil {
-			r.audioPref = &playback.AudioTrackPreference{
+			r.audioPref = &mediatrack.AudioTrackPreference{
 				AudioTrackIndex: audio.AudioTrackIndex,
 				AudioLanguage:   audio.AudioLanguage,
 				TrackSignature:  audio.TrackSignature,
@@ -203,22 +195,25 @@ func effectiveForKey(resolved []settingsresolve.Effective, key string) []setting
 }
 
 // prefillAudioPreferences hands each resolver its stored audio preference
-// from one batched read. Without a batch reader, or when the read fails, the
-// resolvers keep looking theirs up lazily.
+// from one batched read. When the store cannot answer it, or the read fails,
+// the resolvers keep looking theirs up lazily.
 func prefillAudioPreferences(ctx context.Context, store userstore.UserStore, profileID string, contentIDs []string, resolvers map[string]*audioPrefResolver) {
-	reader, ok := store.(audioPreferenceBatchReader)
+	reader, ok := store.(userstore.AudioPreferenceBatchReader)
 	if !ok {
 		return
 	}
-	prefs, err := reader.ListAudioPreferences(ctx, profileID, contentIDs)
+	prefs, ok, err := reader.ListAudioPreferences(ctx, profileID, contentIDs)
 	if err != nil {
 		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "batched audio preference read failed; resolving per item", "component", "catalog", "error", err)
+		return
+	}
+	if !ok {
 		return
 	}
 	for id, r := range resolvers {
 		r.audioDone = true
 		if pref := prefs[id]; pref != nil {
-			r.audioPref = &playback.AudioTrackPreference{
+			r.audioPref = &mediatrack.AudioTrackPreference{
 				AudioTrackIndex: pref.AudioTrackIndex,
 				AudioLanguage:   pref.AudioLanguage,
 				TrackSignature:  pref.TrackSignature,

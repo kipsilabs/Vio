@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -35,8 +34,8 @@ func (h *ItemsHandler) WatchDetail(ctx context.Context, userID int, profileID, c
 		return nil, err
 	}
 
-	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
-		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
+	if !h.CanViewFilePaths(ctx) {
+		detail.HideFileIdentity()
 	}
 	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode || detail.Type == itemTypeEbook || detail.Type == itemTypeAudiobook {
 		h.orderWatchVariants(ctx, userID, profileID, detail, filter)
@@ -48,7 +47,6 @@ func (h *ItemsHandler) WatchDetail(ctx context.Context, userID int, profileID, c
 	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
 		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
 	}
-	h.scheduleSelectedVirtualProbe(detail.ContentID, detail.Type, detail.Versions, filter)
 	return detail, nil
 }
 
@@ -159,30 +157,13 @@ func (h *ItemsHandler) SetWatchedState(ctx context.Context, userID int, profileI
 		return WatchedStateView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to update watched state")
 	}
 	if !played && h.watchState != nil && (targetType == watchstate.ParentSeries || targetType == watchstate.ParentSeason) {
-		var ids []string
-		if targetType == watchstate.ParentSeason {
-			// Expand by the season's durable identity, not its mutable row:
-			// synthetic seasons have no row and partly linked/unlinked seasons
-			// can carry watched file-less episodes outside the season_id group.
-			seasonTarget, lookupErr := h.lookupWatchedTarget(ctx, contentID, filter)
-			if lookupErr != nil || seasonTarget.Season == nil {
-				return WatchedStateView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to update watched state")
-			}
-			ids, err = h.watchState.ParentUnwatchTargetsForSeason(ctx, userID, profileID, h.episodeRepo, seasonTarget.Season.SeriesID, seasonTarget.Season.SeasonNumber)
-		} else {
-			ids, err = h.watchState.ParentUnwatchTargets(ctx, userID, profileID, h.episodeRepo, targetType, contentID)
-		}
+		ids, err := h.watchState.ParentUnwatchTargets(ctx, userID, profileID, h.episodeRepo, targetType, contentID)
 		if err != nil {
 			return WatchedStateView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to update watched state")
 		}
 		for _, id := range ids {
 			targets = append(targets, watchedLeafTarget{ContentID: id})
 		}
-		// A partly linked season can return the same available episode from
-		// both the resolved leaf set and the parent expansion. PostgreSQL
-		// de-duplicates history deletes, but AffectedCount must count distinct
-		// episodes too.
-		targets = dedupeWatchedLeafTargets(targets)
 	}
 
 	switch {
@@ -289,11 +270,4 @@ func (h *ItemsHandler) markLeafTargetsUnwatched(ctx context.Context, userID int,
 		targetIDs = append(targetIDs, target.ContentID)
 	}
 	return h.watchState.RecordManualMarkUnwatched(ctx, userID, profileID, targetIDs)
-}
-
-// versionCarriesProbeInventory reports whether a version row has any track
-// evidence to show. A row can be stamped without it (see the selection probe
-// gate): the stamp says a probe ran, not that its evidence was adopted.
-func versionCarriesProbeInventory(version catalog.FileVersion) bool {
-	return len(version.VideoTracks) > 0 || len(version.AudioTracks) > 0 || len(version.SubtitleTracks) > 0
 }

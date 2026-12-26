@@ -63,6 +63,63 @@ func TestObjectMatchesWaitsForTheFence(t *testing.T) {
 	})
 }
 
+// PutObjectChecked runs its check after the fence's wait, not before it, so a
+// lock that died while the write queued stops it before the request is sent.
+func TestPutObjectCheckedRunsCheckAfterTheFence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var puts atomic.Int32
+		client := newMutationFenceTestClient(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPut {
+				puts.Add(1)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+		})
+		errLost := errors.New("lock lost")
+		var lost atomic.Bool
+		check := func(context.Context) error {
+			if lost.Load() {
+				return errLost
+			}
+			return nil
+		}
+		put := func() <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				done <- client.PutObjectChecked(t.Context(), client.Bucket(), "k.webp", []byte("image"), PutOptions{}, check)
+			}()
+			return done
+		}
+
+		release, err := client.BeginMutationFence(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := put()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("PutObjectChecked() passed an active fence: %v", err)
+		default:
+		}
+		lost.Store(true)
+		release()
+		if err := <-done; !errors.Is(err, errLost) {
+			t.Fatalf("PutObjectChecked() after the lock died = %v, want the check's error", err)
+		}
+		if got := puts.Load(); got != 0 {
+			t.Fatalf("%d PUT requests were sent after the check failed, want 0", got)
+		}
+
+		lost.Store(false)
+		if err := <-put(); err != nil {
+			t.Fatalf("PutObjectChecked() with a passing check = %v", err)
+		}
+		if got := puts.Load(); got != 1 {
+			t.Fatalf("%d PUT requests were sent, want 1", got)
+		}
+	})
+}
+
 type s3TestServer struct {
 	server   *httptest.Server
 	mu       sync.Mutex
@@ -89,7 +146,7 @@ func newS3TestServer(t *testing.T) *s3TestServer {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 			prefix := r.URL.Query().Get("prefix")
-			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
   <Contents><Key>%s/export.json.gz</Key><Size>123</Size></Contents>
 </ListBucketResult>`, prefix)
@@ -395,75 +452,50 @@ func TestDeleteObjectsCheckedStopsBeforeSend(t *testing.T) {
 				out = append(out, req)
 			}
 		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := client.ObjectMatches(t.Context(), client.Bucket(), "k.webp", []byte("image"))
-			done <- err
-		}()
-		synctest.Wait()
-		if got := heads.Load(); got != 0 {
-			t.Fatalf("ObjectMatches passed an active fence: %d requests", got)
+		return out
+	}
+	newClient := func(server *s3TestServer) *Client {
+		return NewClient(BucketConfig{Endpoint: server.URL(), Region: "us-east-1", Bucket: "silo", PathStyle: true, AccessKey: "test", SecretKey: "test"})
+	}
+	errLost := errors.New("lock lost")
+
+	t.Run("first check fails", func(t *testing.T) {
+		server := newS3TestServer(t)
+		client := newClient(server)
+		deleted, err := client.DeleteObjectsChecked(t.Context(), client.Bucket(), []string{"a.webp", "b.webp"},
+			func(context.Context) error { return errLost })
+		if !errors.Is(err, errLost) || deleted != 0 {
+			t.Fatalf("DeleteObjectsChecked() = %d, %v; want 0 and the check's error", deleted, err)
 		}
-		release()
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		if got := len(batchRequests(server)); got != 0 {
+			t.Fatalf("%d batch requests were sent, want 0", got)
 		}
 	})
-}
 
-// PutObjectChecked runs its check after the fence's wait, not before it, so a
-// lock that died while the write queued stops it before the request is sent.
-func TestPutObjectCheckedRunsCheckAfterTheFence(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var puts atomic.Int32
-		client := newMutationFenceTestClient(func(r *http.Request) (*http.Response, error) {
-			if r.Method == http.MethodPut {
-				puts.Add(1)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-		})
-		errLost := errors.New("lock lost")
-		var lost atomic.Bool
-		check := func(context.Context) error {
-			if lost.Load() {
+	t.Run("second check fails", func(t *testing.T) {
+		server := newS3TestServer(t)
+		client := newClient(server)
+		keys := make([]string, 1001)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("k%04d.webp", i)
+		}
+		calls := 0
+		deleted, err := client.DeleteObjectsChecked(t.Context(), client.Bucket(), keys, func(context.Context) error {
+			calls++
+			if calls == 2 {
 				return errLost
 			}
 			return nil
+		})
+		if !errors.Is(err, errLost) || deleted != 1000 {
+			t.Fatalf("DeleteObjectsChecked() = %d, %v; want 1000 and the check's error", deleted, err)
 		}
-		put := func() <-chan error {
-			done := make(chan error, 1)
-			go func() {
-				done <- client.PutObjectChecked(t.Context(), client.Bucket(), "k.webp", []byte("image"), PutOptions{}, check)
-			}()
-			return done
+		requests := batchRequests(server)
+		if len(requests) != 1 {
+			t.Fatalf("%d batch requests were sent, want 1", len(requests))
 		}
-
-		release, err := client.BeginMutationFence(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := put()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("PutObjectChecked() passed an active fence: %v", err)
-		default:
-		}
-		lost.Store(true)
-		release()
-		if err := <-done; !errors.Is(err, errLost) {
-			t.Fatalf("PutObjectChecked() after the lock died = %v, want the check's error", err)
-		}
-		if got := puts.Load(); got != 0 {
-			t.Fatalf("%d PUT requests were sent after the check failed, want 0", got)
-		}
-
-		lost.Store(false)
-		if err := <-put(); err != nil {
-			t.Fatalf("PutObjectChecked() with a passing check = %v", err)
-		}
-		if got := puts.Load(); got != 1 {
-			t.Fatalf("%d PUT requests were sent, want 1", got)
+		if got := strings.Count(requests[0].Body, "<Key>"); got != 1000 {
+			t.Fatalf("the batch named %d keys, want 1000", got)
 		}
 	})
 }

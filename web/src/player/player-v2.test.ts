@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { t } from "@/i18n";
 import type { PlayerConfig } from "./context/PlayerConfigContext";
 import { PlayerFetchError } from "./player-fetch";
 import { playerV2 } from "./player-v2";
@@ -8,7 +9,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v2",
   getAccessToken: () => "token-1",
   getProfileId: () => "profile-1",
-  getDeviceId: () => "web-player-device",
+  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "web-player-device" }),
 };
 
 afterEach(() => {

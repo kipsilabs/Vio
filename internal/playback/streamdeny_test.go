@@ -78,6 +78,10 @@ func (f *fakeStreamDenyClient) Get(ctx context.Context, key string) *redis.Strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gets++
+	if err := ctx.Err(); err != nil {
+		cmd.SetErr(err)
+		return cmd
+	}
 	if f.err != nil {
 		cmd.SetErr(f.err)
 		return cmd
@@ -172,7 +176,7 @@ func newTestStreamDeny(t *testing.T) (*StreamDeny, *fakeStreamDenyClient, *strea
 func TestStreamDenyWritesMarkerWithTokenLifetime(t *testing.T) {
 	deny, client, _, _ := newTestStreamDeny(t)
 	deny.Deny(t.Context(), "sid-1")
-	key, ok := client.keys["vio:streamauth:sid-1"]
+	key, ok := client.keys["silo:streamauth:sid-1"]
 	if !ok {
 		t.Fatalf("marker key missing; keys = %v", client.keys)
 	}

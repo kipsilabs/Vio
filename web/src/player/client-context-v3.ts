@@ -18,7 +18,6 @@ import {
   FEATURE_H264_8BIT_ONLY_V3,
   FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3,
   PROTOCOL_V3,
-  claimClientManagedDVBaseLayerV3,
   type ClientCodecCapabilitiesV3,
   type ClientPlaybackContextV3,
   type DeliveryCapabilityV3,
@@ -32,7 +31,6 @@ import { detectFormFactor } from "./form-factor";
 import { isSafariBrowserV3, selectHLSEngineV3 } from "./utils/hlsEngine";
 import { isChromiumUserAgent } from "./utils/browser";
 import type { EngineCapabilities } from "./engine/capabilities";
-import { ENGINE_DV_BL_COMPAT_IDS } from "./engine/routing";
 
 /** App version reported to the server for diagnostics. */
 const WEB_APP_VERSION = "web";
@@ -222,13 +220,6 @@ function engineOriginalOverrides(
   original: Partial<DeliveryCapabilityV3>,
   engine: EngineCapabilities,
 ): Partial<DeliveryCapabilityV3> {
-  const toneMapsHDR = engine.hdr && !probe.hdr;
-  const dvClaims = toneMapsHDR
-    ? ENGINE_DV_BL_COMPAT_IDS.flatMap((compatID) => {
-        const claim = claimClientManagedDVBaseLayerV3(compatID);
-        return claim ? [claim] : [];
-      })
-    : [];
   return {
     ...original,
     containers: union(probe.containers, engine.containers),

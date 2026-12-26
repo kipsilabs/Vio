@@ -433,6 +433,22 @@ func compatScrobbleSource(
 	upstreamSession *playback.Session,
 	preferredSource *PlaybackMediaSource,
 ) *PlaybackMediaSource {
+	if source := identifiedScrobbleSource(playSession, upstreamSession, preferredSource); source != nil {
+		return source
+	}
+	if playSession == nil {
+		return nil
+	}
+	return firstMediaSource(playSession)
+}
+
+// identifiedScrobbleSource is compatScrobbleSource without its last resort,
+// the first listed source: nil when nothing identifies the played version.
+func identifiedScrobbleSource(
+	playSession *PlaybackSession,
+	upstreamSession *playback.Session,
+	preferredSource *PlaybackMediaSource,
+) *PlaybackMediaSource {
 	if preferredSource != nil {
 		return preferredSource
 	}
@@ -444,10 +460,7 @@ func compatScrobbleSource(
 			return source
 		}
 	}
-	if source := playedMediaSource(playSession, ""); source != nil {
-		return source
-	}
-	return firstMediaSource(playSession)
+	return playedMediaSource(playSession, "")
 }
 
 // compatScrobbleFallbackSession preserves enough authenticated report state to
@@ -464,7 +477,9 @@ func compatScrobbleFallbackSession(
 	if compatSession == nil || playSession == nil || playSession.UpstreamSessionID == "" || !positionKnown {
 		return nil
 	}
-	source := compatScrobbleSource(playSession, nil, preferredSource)
+	// Only a source the play identifies names the file; a guess at the first
+	// listed one would make the stop scrobble judge credits of another cut.
+	source := identifiedScrobbleSource(playSession, nil, preferredSource)
 	fileID := 0
 	if source != nil {
 		fileID = source.FileID

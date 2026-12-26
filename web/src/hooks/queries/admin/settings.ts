@@ -563,8 +563,7 @@ export function useCheckAdminSettingsConnection() {
       });
       return {
         ...result,
-        // The server sends the check's sentence; there is no keyed copy for it.
-        message: result.message,
+        message: serverText(result.message_key, result.message_args, result.message),
       };
     },
     retry: false,

@@ -16,7 +16,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/mediaprobe"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -133,7 +132,6 @@ func TestEnsureTranscodeSessionDoesNotHoldLifecycleLockWhileWaitingForManifest(t
 		"eval \"last=\\\"\\${$#}\\\"\"\n" +
 		"if [ \"$last\" = '-' ]; then exit 0; fi\n" +
 		"touch " + startedMarker + "\n" +
-		compatTestFFmpegProgress +
 		"exec sleep 30\n"
 	if err := os.WriteFile(ffmpegPath, []byte(ffmpegScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -163,7 +161,7 @@ func TestEnsureTranscodeSessionDoesNotHoldLifecycleLockWhileWaitingForManifest(t
 		TranscodeDir: dir,
 		FFmpegPath:   ffmpegPath,
 		HWAccel:      playback.HWAccelNone,
-		tm:           playback.NewTranscodeManager(),
+		tm:           keyedTranscodeManager(),
 	}
 
 	type ensureResult struct {
@@ -291,6 +289,63 @@ func TestRewriteManifest_PreservesPlaybackAndMediaSourceIDs(t *testing.T) {
 	}
 }
 
+// slotFreeingSessionManager frees a slot just before a fresh session starts,
+// as when another transcode ends on this server at that moment.
+type slotFreeingSessionManager struct {
+	*playback.SessionManager
+	beforeStart func()
+}
+
+func (m *slotFreeingSessionManager) StartSessionWithContext(ctx context.Context, userID int, profileID string, fileID int, method playback.PlayMethod, transcodeAudio bool) (*playback.Session, error) {
+	if m.beforeStart != nil {
+		m.beforeStart()
+		m.beforeStart = nil
+	}
+	return m.SessionManager.StartSessionWithContext(ctx, userID, profileID, fileID, method, transcodeAudio)
+}
+
+// A transcode play whose recipe was never saved must not come back as a
+// direct-play session that skips the user's transcode limit, and a refused
+// rebuild must keep the play's upstream session id.
+func TestEnsureUpstreamPlayback_TranscodeWithoutRecipeCountsAsTranscode(t *testing.T) {
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID:                 "ps-1",
+		CompatToken:        "tok",
+		UpstreamSessionID:  "lost-upstream",
+		UpstreamPlayMethod: "transcode",
+	})
+	mgr := playback.NewSessionManager(0, 1)
+	other, err := mgr.StartSession(7, "profile-1", 41, playback.PlayTranscode, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := keyedTranscodeManager()
+	tm.Sessions = mgr
+	sessions := &slotFreeingSessionManager{SessionManager: mgr, beforeStart: func() { _ = mgr.StopSession(other.ID) }}
+	h := &PlaybackHandler{playbackStore: store, sessionMgr: sessions, tm: tm}
+	compatSession := &Session{Token: "tok", StreamAppUserID: 7, ProfileID: "profile-1"}
+
+	_, err = h.ensureUpstreamPlayback(t.Context(), compatSession, "ps-1", PlaybackMediaSource{FileID: 42}, "transcode")
+	if !errors.Is(err, playback.ErrTooManyTranscodes) {
+		t.Fatalf("over the limit: error = %v, want %v", err, playback.ErrTooManyTranscodes)
+	}
+	if row, _ := store.Get("ps-1"); row.UpstreamSessionID != "lost-upstream" {
+		t.Fatalf("over the limit: play upstream = %q, want lost-upstream kept", row.UpstreamSessionID)
+	}
+
+	// Under the limit the play keeps its session, which counts as a transcode.
+	_ = mgr.StopSession(other.ID)
+	got, err := h.ensureUpstreamPlayback(t.Context(), compatSession, "ps-1", PlaybackMediaSource{FileID: 42}, "transcode")
+	if err != nil {
+		t.Fatalf("under the limit: %v", err)
+	}
+	rebuilt, err := mgr.GetSession("lost-upstream")
+	if got.UpstreamSessionID != "lost-upstream" || err != nil || rebuilt.PlayMethod != playback.PlayTranscode {
+		t.Fatalf("play upstream = %q, rebuilt session = %+v (%v); want lost-upstream rebuilt as a transcode", got.UpstreamSessionID, rebuilt, err)
+	}
+}
+
 // newActiveEncodingsHandler builds a PlaybackHandler literal directly (not
 // NewPlaybackHandler, which touches the filesystem) with a transcode manager
 // wired — teardown calls tm.CloseTranscodeSession and would nil-panic otherwise.
@@ -299,7 +354,7 @@ func newActiveEncodingsHandler(mgr *testCompatSessionManager) (*PlaybackHandler,
 	h := &PlaybackHandler{
 		playbackStore: store,
 		sessionMgr:    mgr,
-		tm:            playback.NewTranscodeManager(),
+		tm:            keyedTranscodeManager(),
 	}
 	return h, store
 }
@@ -384,142 +439,107 @@ func TestRouteRequestsAnswer503WhenPlaySessionStoreUnavailable(t *testing.T) {
 		{"attachment", "/Videos/itm/src/Attachments/0",
 			map[string]string{"routeItemId": "itm", "routeMediaSourceId": "src", "index": "0"}, (*PlaybackHandler).HandleAttachment},
 	}
-	upstream, err := manager.GetSession(playSession.UpstreamSessionID)
-	if err != nil || upstream.StreamLocation != "remote" || upstream.ClientIP != "192.168.1.8" {
-		t.Fatalf("upstream policy location = %v, err = %v", upstream, err)
-	}
-	card := h.upstreamRecipeCard(playSession, &Session{StreamAppUserID: 7, ProfileID: "profile"}, source, "direct")
-	if card.StreamLocation != "remote" {
-		t.Fatalf("reconstruction location = %q", card.StreamLocation)
-	}
-}
-
-func TestGenerateCompatCopyVideoMasterManifestJellyfin12DolbyVisionVariant(t *testing.T) {
-	source := PlaybackMediaSource{
-		ID: "source-1",
-		Version: catalog.FileVersion{
-			Bitrate: 18_000,
-			VideoTracks: []models.VideoTrack{{
-				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
-				DVProfile: 5, DVLevel: 6, VideoRangeType: compatRangeDOVI,
-			}},
-			AudioTracks: []models.AudioTrack{{Codec: "eac3", Default: true}},
-		},
-		HLSRemux:    true,
-		DOVIVariant: true,
-	}
-
-	got := string(generateCompatCopyVideoMasterManifest(source, "item-1", "play-1", ""))
-	variants := strings.Split(strings.TrimSpace(got), "#EXT-X-STREAM-INF:")
-	if len(variants) != 3 {
-		t.Fatalf("want a Dolby Vision variant plus the hvc1 fallback:\n%s", got)
-	}
-	if !strings.Contains(variants[1], `VIDEO-RANGE=PQ,CODECS="dvh1.05.06,ec-3",RESOLUTION=3840x2160`) {
-		t.Fatalf("first variant must be the spec-compliant dvh1 stream:\n%s", got)
-	}
-	if !strings.Contains(variants[2], `CODECS="hvc1.2.4.L153.B0,ec-3"`) {
-		t.Fatalf("second variant must stay the hvc1 fallback:\n%s", got)
-	}
-
-	source.HLSRemuxMPEGTS = true
-	if ts := string(generateCompatCopyVideoMasterManifest(source, "item-1", "play-1", "")); strings.Contains(ts, "dvh1") {
-		t.Fatalf("MPEG-TS remuxes cannot carry the Dolby Vision variant:\n%s", ts)
-	}
-}
-
-// A copy master's CODECS must list every format the variant carries or be
-// absent: Media3's chunkless preparation and AVPlayer build their tracks from
-// it, so an audio-only list plays sound over a black screen.
-func TestGenerateCompatCopyVideoMasterManifestCodecsListEveryFormat(t *testing.T) {
-	aac := []models.AudioTrack{{Codec: "aac", Profile: "LC", Default: true}}
-	cases := []struct {
-		name   string
-		video  models.VideoTrack
-		audio  []models.AudioTrack
-		dovi   bool
-		codecs string // "" means no CODECS or SUPPLEMENTAL-CODECS at all
-	}{
-		{"av1 8-bit", models.VideoTrack{Codec: "av1", Profile: "Main", Level: 1, BitDepth: 8, Width: 640, Height: 360}, aac, false, "av01.0.01M.08,mp4a.40.2"},
-		{"av1 10-bit", models.VideoTrack{Codec: "av1", Profile: "Main", Level: 8, BitDepth: 10, Width: 1920, Height: 1080}, aac, false, "av01.0.08M.10,mp4a.40.2"},
-		// The catalog drops a zero level, so level 2.0 reads like an unknown one.
-		{"av1 level 0", models.VideoTrack{Codec: "av1", Profile: "Main", Level: 0, BitDepth: 8, Width: 3840, Height: 2160}, aac, false, ""},
-		{"av1 unknown level", models.VideoTrack{Codec: "av1", Profile: "Main", Level: -99, BitDepth: 8, Width: 640, Height: 360}, aac, false, ""},
-		{"av1 hdr10", models.VideoTrack{
-			Codec: "av1", Profile: "Main", Level: 12, BitDepth: 10, Width: 3840, Height: 2160,
-			ColorPrimaries: "bt2020", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc", ColorRange: "tv",
-		}, aac, false, ""},
-		{"av1 monochrome", models.VideoTrack{Codec: "av1", Profile: "Main", Level: 1, BitDepth: 10, PixelFormat: "gray10le", Width: 640, Height: 360}, aac, false, ""},
-		{"av1 high profile", models.VideoTrack{Codec: "av1", Profile: "High", Level: 8, BitDepth: 8, Width: 1920, Height: 1080}, aac, false, ""},
-		{"vp9 profile 0", models.VideoTrack{Codec: "vp9", Profile: "Profile 0", Level: -99, BitDepth: 8, Width: 640, Height: 360, FrameRate: "24.000"}, aac, false, "vp09.00.21.08,mp4a.40.2"},
-		// FFmpeg's vpcC level ignores the frame rate; 1080p60 stays level 4.
-		{"vp9 profile 2", models.VideoTrack{Codec: "vp9", Profile: "Profile 2", Level: -99, BitDepth: 10, Width: 1920, Height: 1080, FrameRate: "60.000"}, aac, false, "vp09.02.40.10,mp4a.40.2"},
-		{"vp9 probed level", models.VideoTrack{Codec: "vp9", Profile: "Profile 0", Level: 41, BitDepth: 8, Width: 1920, Height: 1080}, aac, false, "vp09.00.41.08,mp4a.40.2"},
-		{"vp9 hlg", models.VideoTrack{
-			Codec: "vp9", Profile: "Profile 2", Level: -99, BitDepth: 10, Width: 1920, Height: 1080,
-			ColorPrimaries: "bt2020", ColorTransfer: "arib-std-b67", ColorSpace: "bt2020nc", ColorRange: "tv",
-		}, aac, false, ""},
-		{"vp9 profile 1", models.VideoTrack{Codec: "vp9", Profile: "Profile 1", Level: -99, BitDepth: 8, Width: 640, Height: 360}, aac, false, ""},
-		{"vp9 unknown size", models.VideoTrack{Codec: "vp9", Profile: "Profile 0", Level: -99, BitDepth: 8}, aac, false, ""},
-		{"h264 unknown level", models.VideoTrack{Codec: "h264", Profile: "High", Width: 1920, Height: 1080}, aac, false, ""},
-		{"hevc unknown level", models.VideoTrack{
-			Codec: "hevc", Profile: "Main 10", Width: 3840, Height: 2160,
-			DVProfile: 8, DVLevel: 6, VideoRangeType: compatRangeDOVIWithHDR,
-		}, aac, false, ""},
-		{"no audio track", models.VideoTrack{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080}, nil, false, "avc1.640028"},
-		{"audio without an entry", models.VideoTrack{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080}, []models.AudioTrack{{Codec: "vorbis", Default: true}}, false, ""},
-		{"audio without a codec name", models.VideoTrack{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080}, []models.AudioTrack{{Default: true}}, false, ""},
-		{"dolby vision audio without an entry", models.VideoTrack{
-			Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
-			DVProfile: 5, DVLevel: 6, VideoRangeType: compatRangeDOVI,
-		}, []models.AudioTrack{{Codec: "vorbis", Default: true}}, true, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			source := PlaybackMediaSource{
-				ID: "source-1",
-				Version: catalog.FileVersion{
-					Bitrate:     8_000,
-					VideoTracks: []models.VideoTrack{tc.video},
-					AudioTracks: tc.audio,
-				},
-				HLSRemux:    true,
-				DOVIVariant: tc.dovi,
+	for _, route := range routes {
+		for _, tc := range []struct {
+			name     string
+			store    CompatPlaybackStore
+			wantCode int
+		}{
+			{"store unreadable", cold, http.StatusServiceUnavailable},
+			{"session absent", NewPlaybackSessionStore(time.Hour, nil), http.StatusNotFound},
+			{"session of another token", other, http.StatusNotFound},
+		} {
+			if strings.HasPrefix(route.name, "static") && tc.wantCode == http.StatusNotFound {
+				continue // an absent session sends Static=true to on-the-fly creation
 			}
-			got := string(generateCompatCopyVideoMasterManifest(source, "item-1", "play-1", ""))
-			if tc.codecs == "" {
-				if strings.Contains(got, "CODECS=") || strings.Count(got, "#EXT-X-STREAM-INF:") != 1 {
-					t.Fatalf("want one variant and no CODECS:\n%s", got)
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				handler := &PlaybackHandler{playbackStore: tc.store}
+				req := httptest.NewRequest(http.MethodGet, route.path, nil)
+				routeCtx := chi.NewRouteContext()
+				for k, v := range route.params {
+					routeCtx.URLParams.Add(k, v)
 				}
-				return
-			}
-			if !strings.Contains(got, fmt.Sprintf(",CODECS=%q", tc.codecs)) {
-				t.Fatalf("want CODECS=%q:\n%s", tc.codecs, got)
-			}
-		})
+				ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
+				ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "compat-tok", StreamAppUserID: 1})
+				rec := httptest.NewRecorder()
+				route.serve(handler, rec, req.WithContext(ctx))
+				if rec.Code != tc.wantCode {
+					t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantCode, rec.Body.String())
+				}
+				if tc.wantCode == http.StatusServiceUnavailable && rec.Header().Get("Retry-After") == "" {
+					t.Fatal("503 carries no Retry-After")
+				}
+			})
+		}
 	}
+
+	// An ID-less static request that two started plays match can't be bound to
+	// either: that stays the 404 it was, not a retryable outage.
+	t.Run("static stream without a play session/two started plays", func(t *testing.T) {
+		ambiguous := NewPlaybackSessionStore(time.Hour, nil)
+		for _, id := range []string{"ps-one", "ps-two"} {
+			ambiguous.Put(PlaybackSession{ID: id, CompatToken: "compat-tok", RouteItemID: "itm", UpstreamSessionID: "up-" + id})
+		}
+		handler := &PlaybackHandler{playbackStore: ambiguous}
+		req := httptest.NewRequest(http.MethodGet, "/Videos/itm/stream?Static=true", nil)
+		routeCtx := chi.NewRouteContext()
+		routeCtx.URLParams.Add("id", "itm")
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
+		ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "compat-tok", StreamAppUserID: 1})
+		rec := httptest.NewRecorder()
+		handler.HandleVideoStream(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
+		}
+	})
 }
 
-func TestCompatMasterAudioCodecJellyfin12Strings(t *testing.T) {
-	cases := []struct {
-		codec, profile string
-		transcode      bool
-		want           string
+// A token-authenticated HLS request whose play session cannot be read from
+// the store answers a retryable 503, not a 404 that ends playback (#4008).
+// An absent play session, or one owned by another token, still answers 404.
+func TestHLSRoutesAnswer503WhenPlaySessionStoreUnavailable(t *testing.T) {
+	cold := NewDurableCompatPlaybackStore(newUnreachableCompatPool(t), time.Hour, nil)
+	other := NewPlaybackSessionStore(time.Hour, nil)
+	other.Put(PlaybackSession{ID: "ps-abc", CompatToken: "someone-else", RouteItemID: "itm", UpstreamSessionID: "up"})
+
+	routes := []struct {
+		name   string
+		path   string
+		params map[string]string
+		serve  func(*PlaybackHandler, http.ResponseWriter, *http.Request)
 	}{
-		{"aac", "HE-AAC", false, "mp4a.40.5"},
-		{"aac", "HE-AACv2", false, "mp4a.40.29"},
-		{"aac", "LC", false, "mp4a.40.2"},
-		{"aac", "HE-AAC", true, "mp4a.40.2"},
-		{"truehd", "", false, "mlpa"},
-		{"dts", "DTS-HD MA + DTS:X", false, "dtsh"},
-		{"dts", "DTS-HD HRA", false, "dtsh"},
-		{"dts", "DTS-HD HRA + DTS:X", false, "dtsh"},
-		{"dts", "DTS Express", false, "dtse"},
-		{"dts", "", false, "dtsc"},
+		{"master", "/Videos/itm/master.m3u8?PlaySessionId=ps-abc", map[string]string{"id": "itm"}, (*PlaybackHandler).HandleMasterManifest},
+		{"playlist", "/Videos/itm/hls/ps-abc/stream.m3u8", map[string]string{"id": "itm", "playlistId": "ps-abc"}, (*PlaybackHandler).HandleHLSManifest},
+		{"segment", "/Videos/itm/hls/ps-abc/seg_00000.ts", map[string]string{"id": "itm", "playlistId": "ps-abc", "segmentId": "seg_00000", "segmentContainer": "ts"}, (*PlaybackHandler).HandleHLSSegment},
 	}
-	for _, tc := range cases {
-		source := PlaybackMediaSource{HLSRemux: true, TranscodeAudio: tc.transcode}
-		if got := compatMasterAudioCodec(source, models.AudioTrack{Codec: tc.codec, Profile: tc.profile}); got != tc.want {
-			t.Errorf("%s/%s transcode=%v = %q, want %q", tc.codec, tc.profile, tc.transcode, got, tc.want)
+	for _, route := range routes {
+		for _, tc := range []struct {
+			name     string
+			store    CompatPlaybackStore
+			wantCode int
+		}{
+			{"store unreadable", cold, http.StatusServiceUnavailable},
+			{"session absent", NewPlaybackSessionStore(time.Hour, nil), http.StatusNotFound},
+			{"session of another token", other, http.StatusNotFound},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				handler := &PlaybackHandler{playbackStore: tc.store}
+				req := httptest.NewRequest(http.MethodGet, route.path, nil)
+				routeCtx := chi.NewRouteContext()
+				for k, v := range route.params {
+					routeCtx.URLParams.Add(k, v)
+				}
+				ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
+				ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "compat-tok", StreamAppUserID: 1})
+				rec := httptest.NewRecorder()
+				route.serve(handler, rec, req.WithContext(ctx))
+				if rec.Code != tc.wantCode {
+					t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantCode, rec.Body.String())
+				}
+				if tc.wantCode == http.StatusServiceUnavailable && rec.Header().Get("Retry-After") == "" {
+					t.Fatal("503 carries no Retry-After")
+				}
+			})
 		}
 	}
 }

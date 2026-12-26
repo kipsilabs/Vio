@@ -49,7 +49,6 @@ func hevcTranscodePlannerInputV3(allowHEVC, hlsHEVC, hevcAvailable bool) Planner
 	}
 	request := validStartRequestV3()
 	request.Capabilities.CodecsVideo = []string{"hevc"}
-	request.Capabilities.CodecsVideoHardware = []string{"hevc"}
 	request.Capabilities.VideoDecode = []VideoDecodeCapabilityV3{{Codec: "hevc", Profiles: []string{"Main"}, BitDepths: []int{8}, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, MaxBitrateKbps: 10_000, Hardware: true}}
 	hls := request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3]
 	hls.Containers = []string{"hls"}
@@ -68,18 +67,4 @@ func hevcTranscodePlannerInputV3(allowHEVC, hlsHEVC, hevcAvailable bool) Planner
 		registry = append(registry, TransformationSpecV3{Name: TransformationVideoToHEVCV3, RecipeVersion: TransformationVideoToHEVCRecipeVersionV3, Available: true})
 	}
 	return PlannerInputV3{Request: request, RequestedFile: file, EffectiveFile: file, AudioTrackIndex: 0, Settings: PlannerSettingsV3{TranscodeEnabled: true, AllowHEVCEncoding: allowHEVC}, Registry: NewTransformationRegistryV3(registry)}
-}
-
-// setHEVCTestSourceV3 replaces the planner input's source with a copy that
-// has one video track and, when set, a new file codec and bitrate.
-func setHEVCTestSourceV3(input *PlannerInputV3, codec string, bitrateKbps int, track models.VideoTrack) {
-	file := *input.RequestedFile
-	if codec != "" {
-		file.CodecVideo = codec
-	}
-	if bitrateKbps > 0 {
-		file.Bitrate = bitrateKbps
-	}
-	file.VideoTracks = []models.VideoTrack{track}
-	input.RequestedFile, input.EffectiveFile = &file, &file
 }

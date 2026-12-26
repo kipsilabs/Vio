@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,21 +15,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
-
-func TestMediaMIMETypesListsEveryKnownTypeOnce(t *testing.T) {
-	got := MediaMIMETypes()
-	if !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) {
-		t.Fatalf("MediaMIMETypes() = %v, want sorted and unique", got)
-	}
-	for ext, mime := range mediaMIMETypes {
-		if !slices.Contains(got, mime) {
-			t.Errorf("MediaMIMETypes() is missing %q (for %s)", mime, ext)
-		}
-	}
-	if slices.Contains(got, "application/octet-stream") {
-		t.Error("MediaMIMETypes() must list only types of known extensions")
-	}
-}
 
 func TestServeDirectPlayHTTPContract(t *testing.T) {
 	const content = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -60,14 +44,10 @@ func TestServeDirectPlayHTTPContract(t *testing.T) {
 		t.Fatalf("Accept-Ranges = %q, want bytes", got)
 	}
 	etag := full.Header().Get("ETag")
-	validatorRequired := platformRequiresDirectPlayValidator()
-	if validatorRequired && etag == "" {
-		t.Fatalf("ETag omitted on supported platform %s", runtime.GOOS)
+	if etag == "" {
+		t.Fatalf("ETag omitted on %s", runtime.GOOS)
 	}
-	if !validatorRequired && etag != "" {
-		t.Fatalf("ETag = %q on unsupported platform %s, want omitted validator", etag, runtime.GOOS)
-	}
-	if etag != "" && (strings.HasPrefix(etag, "W/") || !strings.HasPrefix(etag, "\"") || !strings.HasSuffix(etag, "\"")) {
+	if strings.HasPrefix(etag, "W/") || !strings.HasPrefix(etag, "\"") || !strings.HasSuffix(etag, "\"") {
 		t.Fatalf("ETag = %q, want a strong quoted validator", etag)
 	}
 

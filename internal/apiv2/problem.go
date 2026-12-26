@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/danielgtaylor/huma/v2"
 	chimw "github.com/go-chi/chi/v5/middleware"
 )
@@ -37,21 +38,6 @@ var (
 	TypeBreakGlassRequired      = ProblemType{"break_glass_required", http.StatusConflict, "Break-glass account required"}
 	TypeLastSignInMethod        = ProblemType{"last_sign_in_method", http.StatusConflict, "Last sign-in method"}
 	TypeProviderUnavailable     = ProblemType{"provider_unavailable", http.StatusServiceUnavailable, "Provider unavailable"}
-	// TypeSubtitleSourceUnavailable is a subtitle sidecar whose live source
-	// layout could not be verified before the response would commit. It is
-	// retryable: the client waits for Retry-After and asks again once the
-	// provider settles. It mirrors the v1 subtitle handler's
-	// subtitle_source_unavailable code so the retryable shape survives the
-	// byte-delivery adapter instead of collapsing into dependency_unavailable.
-	TypeSubtitleSourceUnavailable = ProblemType{"subtitle_source_unavailable", http.StatusServiceUnavailable, "Subtitle source unavailable"}
-	// TypeSubtitlePageUnavailable is a bitmap subtitle page the track's
-	// progressive artifact cannot reach inside its recovery budget (or whose
-	// artifact stopped advancing toward it). Unlike the retryable page codes it is
-	// final: the same page and artifact pay the same container prefix again, so
-	// the client ends that track's fetch loop and reports it once instead of
-	// retrying to its budget. It rides the 503 the byte-delivery adapter already
-	// maps catalog codes at.
-	TypeSubtitlePageUnavailable = ProblemType{"subtitle_page_unavailable", http.StatusServiceUnavailable, "Subtitle page unavailable"}
 	// Directory linking (linkAccountIdentityWithCredentials) refusals.
 	TypeAccountDisabled       = ProblemType{"account_disabled", http.StatusForbidden, "Account disabled"}
 	TypeLocalPasswordRequired = ProblemType{"local_password_required", http.StatusConflict, "Local password required"}
@@ -64,6 +50,11 @@ var (
 	// verifier that does not fit it (RFC 6749 invalid_grant).
 	TypeInvalidGrant = ProblemType{"invalid_grant", http.StatusBadRequest, "Invalid grant"}
 )
+
+// TypeSignInProviderRequired: local password sign-in cannot be turned off
+// while no OIDC or LDAP sign-in provider is on, since only break-glass
+// admins could still sign in.
+var TypeSignInProviderRequired = ProblemType{"sign_in_provider_required", http.StatusConflict, "Sign-in provider required"}
 
 // TypePreparedFileExpired: a finished download's prepared file was cleaned up
 // from the server. The client keeps its copy and calls prepareDownloadAgain
@@ -164,6 +155,13 @@ func (t ProblemType) URI() string { return ProblemTypeOrigin + t.ID }
 var (
 	TypePlaybackInstallationChanged = ProblemType{"installation_changed", http.StatusConflict, "Playback installation changed"}
 	TypePlaybackSessionEnded        = ProblemType{"playback_session_ended", http.StatusGone, "Playback session ended"}
+	// TypePlaybackSessionPausedTimeout is the end of a session the server
+	// stopped after it stayed paused too long, for a client that advertised
+	// paused_timeout_v1; it leaves the player with its own notice.
+	TypePlaybackSessionPausedTimeout = ProblemType{handlers.PlaybackCodeSessionPausedTimeout, http.StatusGone, "Playback session paused too long"}
+	// TypePlaybackTransportSuperseded: a media request from a playlist whose
+	// transport a replan replaced. The session lives on; play the current plan.
+	TypePlaybackTransportSuperseded = ProblemType{playback.TransportSupersededCode, http.StatusNotFound, "Playback transport superseded"}
 	TypePlaybackProgressConflict    = ProblemType{handlers.PlaybackCodeProgressConflict, http.StatusConflict, "Playback progress conflict"}
 	TypeDeviceLoginExpired          = ProblemType{"device_login_expired", http.StatusGone, "Device login expired"}
 	TypeNodePairingClosed           = ProblemType{"node_pairing_closed", http.StatusGone, "Node pairing closed"}
@@ -254,25 +252,30 @@ type Problem struct {
 	Reason   string         `json:"reason,omitempty" enum:"admin,no_progress" doc:"Who ended the session, on playback_session_ended from progress and replan when the server knows. admin: an administrator ended it. no_progress: the server ended it because it made no playback progress. Absent otherwise; more values may be added."`
 
 	headers http.Header
-	cause   error
 }
+
+// validationSummary is the detail of a validation failure whose reasons are
+// only in its field errors.
+const validationSummary = "The request did not pass validation; see errors."
 
 // NewProblem builds an application problem of type t.
 func NewProblem(t ProblemType, detail string) *Problem {
 	return &Problem{Type: t.URI(), Title: t.Title, Status: t.Status, Detail: detail}
 }
 
-func (p *Problem) withCause(err error) *Problem {
-	if p != nil && err != nil && p.cause == nil {
-		p.cause = err
-	}
-	return p
-}
-
 // WithErrors attaches validation details.
 func (p *Problem) WithErrors(errs ...ProblemError) *Problem {
 	p.Errors = append(p.Errors, errs...)
 	return p
+}
+
+// promoteSoleFieldDetail gives a validation failure that says only "see
+// errors" its one field error's reason as the detail, so a client that shows
+// the detail (as English clients do) tells the user what to fix.
+func (p *Problem) promoteSoleFieldDetail() {
+	if p.Detail == validationSummary && len(p.Errors) == 1 && p.Errors[0].Detail != "" {
+		p.Detail = p.Errors[0].Detail
+	}
 }
 
 // WithHeader adds a response header (Retry-After, Location, ...).
@@ -360,17 +363,6 @@ func fromHumaError(requestID string, status int, msg string, errs []error, bodyL
 	t := humaStatusType(status, msg)
 	p := NewProblem(t, humaDetail(t, msg, bodyLimit))
 	p.Instance = requestInstance(requestID)
-	// Huma converts handler errors into its status error before the response
-	// transformer sees them. Preserve the original error as an out-of-band
-	// cause so request observation can still log it; never serialize it.
-	if status >= http.StatusInternalServerError {
-		for _, err := range errs {
-			if err != nil {
-				_ = p.withCause(err)
-				break
-			}
-		}
-	}
 	if status != http.StatusUnprocessableEntity && status != http.StatusBadRequest {
 		// Only validation-shaped failures carry field details; a 406 or 413
 		// has nothing field-level to say and Huma's message would leak.
@@ -464,7 +456,7 @@ func humaStatusType(status int, msg string) ProblemType {
 func humaDetail(t ProblemType, msg string, bodyLimit int64) string {
 	switch t.ID {
 	case TypeValidationFailed.ID:
-		return "The request did not pass validation; see errors."
+		return validationSummary
 	case TypeMalformedRequest.ID:
 		return "The request could not be parsed."
 	case TypeNotAcceptable.ID:
@@ -487,11 +479,14 @@ func humaDetail(t ProblemType, msg string, bodyLimit int64) string {
 // Error codes carried in Problem.errors[].code. They are contract values
 // (docs/architecture/api-contract.md, "Problem Details"); add, never rename.
 const (
-	codeInvalid          = "invalid"
-	codeInvalidType      = "invalid_type"
-	codeInvalidEnum      = "invalid_enum"
-	codeRequired         = "required"
-	codeOutOfRange       = "out_of_range"
+	codeInvalid     = "invalid"
+	codeInvalidType = "invalid_type"
+	codeInvalidEnum = "invalid_enum"
+	codeRequired    = "required"
+	codeOutOfRange  = "out_of_range"
+	// codeDuplicate: the value, such as a name, is already taken by another
+	// item of the same kind.
+	codeDuplicate        = "duplicate"
 	codeUnknownField     = "unknown_field"
 	codeUnknownParameter = "unknown_parameter"
 	codeMalformedJSON    = "malformed_json"
@@ -606,16 +601,6 @@ func installErrorAdapter() {
 		if ctx != nil {
 			requestID = requestIDFrom(ctx.Context())
 			limit = operationBodyLimit(ctx.Operation())
-			// A handler that returned a plain (non-StatusError) error reaches
-			// Huma here, which would otherwise reduce it to the fixed 500
-			// envelope with the cause discarded. Record it so the request log
-			// carries the actual failure under the same request ID. Validation
-			// failures are left out: their text echoes client input.
-			if status >= http.StatusInternalServerError {
-				for _, err := range errs {
-					noteOperationError(ctx.Context(), err)
-				}
-			}
 		}
 		return fromHumaError(requestID, status, msg, errs, limit)
 	}
@@ -648,6 +633,7 @@ func problemTransformer(ctx huma.Context, _ string, v any) (any, error) {
 	if p.Instance == "" {
 		p.Instance = requestInstance(requestIDFrom(ctx.Context()))
 	}
+	p.promoteSoleFieldDetail()
 	noteProblem(ctx.Context(), p)
 	return p, nil
 }
@@ -658,6 +644,7 @@ func writeProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	if p.Instance == "" {
 		p.Instance = requestInstance(requestIDFrom(r.Context()))
 	}
+	p.promoteSoleFieldDetail()
 	noteProblem(r.Context(), p)
 	h := w.Header()
 	for name, values := range p.GetHeaders() {

@@ -12,14 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/watchtogether"
-	"github.com/go-chi/chi/v5"
-	"github.com/gorilla/websocket"
 )
 
 type roomSocketFakeTickets struct {
@@ -87,7 +88,6 @@ func roomSocketServer(t *testing.T, h *WatchTogetherSocketV2) *httptest.Server {
 	mux.Get("/rooms/{room_id}/ws", h.ServeHTTP)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	h.PublicOrigin = server.URL
 	return server
 }
 func TestRoomSocketV2AdmissionAndCallbacks(t *testing.T) {
@@ -97,14 +97,6 @@ func TestRoomSocketV2AdmissionAndCallbacks(t *testing.T) {
 	dialer := websocket.Dialer{Subprotocols: []string{watchtogether.RoomSocketProtocol, eventsTicketProtocolPrefix + ticket}}
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/rooms/room/ws"
 	conn, resp, err := dialer.DialContext(t.Context(), endpoint, http.Header{"Origin": []string{"https://foreign.example.test"}})
-	if conn != nil {
-		_ = conn.Close()
-	}
-	if err == nil || resp.StatusCode != 403 {
-		t.Fatal("foreign origin admitted")
-	}
-	_ = resp.Body.Close()
-	conn, resp, err = dialer.DialContext(t.Context(), endpoint, http.Header{"Origin": []string{server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}

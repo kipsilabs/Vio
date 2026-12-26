@@ -14,7 +14,7 @@ import (
 
 // settleControlledMatcher simulates a TV match drainer whose provider lookup is
 // still in flight when the settle window expires. The batch only returns once
-// the test releases it, so the test can catch stopDrainers canceling the active
+// the test releases it, so the test can catch stopDrainers cancelling the active
 // batch context instead of only stopping the drainer loop.
 type settleControlledMatcher struct {
 	batchCalls            atomic.Int64
@@ -114,7 +114,7 @@ func (m *retryRecordingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(_ conte
 
 // TestIngestFolderLetsActiveDrainerBatchFinishAfterSettleWindow is a regression
 // test for the settle-window cancellation bug: a TV library full scan was
-// recorded with the terminal status because stopDrainers canceled a drainer batch that
+// recorded as "cancelled" because stopDrainers cancelled a drainer batch that
 // was already in flight. The active batch must be allowed to finish; otherwise
 // rows it already claimed can be excluded from the final scoped matcher by the
 // runStartedAt attempt window.
@@ -164,7 +164,7 @@ func TestIngestFolderLetsActiveDrainerBatchFinishAfterSettleWindow(t *testing.T)
 		t.Fatal("drainer never ran a batch; test did not exercise the settle-window shutdown path")
 	}
 	if matcher.batchCtxCanceled.Load() {
-		t.Fatal("settle-window shutdown canceled the active drainer batch context")
+		t.Fatal("settle-window shutdown cancelled the active drainer batch context")
 	}
 	if matcher.processAllBeforeBatch.Load() {
 		t.Fatal("final scoped matcher ran before the active drainer batch completed")
@@ -212,83 +212,5 @@ func TestLibraryIngestSkipsUnreachableRootsAfterScan(t *testing.T) {
 	want := []string{"/online", "/offline2"}
 	if !slices.Equal(matcher.retriedScopes, want) || !slices.Equal(checker.scopes, want) {
 		t.Fatalf("retried %v, checked sidecars in %v, want only %v", matcher.retriedScopes, checker.scopes, want)
-	}
-}
-
-// flushingMatcher records a quiet-window flush instead of waiting the settle
-// window after a finished scan.
-type flushingMatcher struct {
-	flushed []struct {
-		folderID int
-		path     string
-	}
-}
-
-func (m *flushingMatcher) ProcessBatchByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
-	return 0, nil
-}
-func (m *flushingMatcher) ProcessAllByFolderAndPathPrefix(context.Context, int, string, time.Time) (int, error) {
-	return 0, nil
-}
-func (m *flushingMatcher) RetryUnmatchedItemsByFolderAndPathPrefix(context.Context, int, string) (int, int, error) {
-	return 0, 0, nil
-}
-func (m *flushingMatcher) FlushTVQuietWindow(_ context.Context, folderID int, pathPrefix string) error {
-	m.flushed = append(m.flushed, struct {
-		folderID int
-		path     string
-	}{folderID, pathPrefix})
-	return nil
-}
-
-func TestIngestFolderFlushesTVQuietWindowInsteadOfWaiting(t *testing.T) {
-	matcher := &flushingMatcher{}
-	exec := &Executor{
-		scanner: &settleStubScanner{result: &scanner.ScanResult{New: 1}},
-		matcher: matcher,
-		now:     time.Now,
-	}
-	folder := &models.MediaFolder{ID: 5, Type: "series", Paths: []string{"/tv"}}
-	started := time.Now()
-	if _, err := exec.IngestFolder(context.Background(), folder); err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-	if len(matcher.flushed) == 0 {
-		t.Fatal("a matcher with FlushTVQuietWindow must be flushed, not waited on")
-	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("ingest took %v; the 11s settle wait should not run when flush is available", elapsed)
-	}
-}
-
-// The steps after a library scan read files under each scope with no timeout,
-// so a root the scan found unreachable must not reach them: on a hung mount
-// the ingest would never finish.
-func TestLibraryIngestSkipsUnreachableRootsAfterScan(t *testing.T) {
-	matcher := &retryRecordingMatcher{}
-	checker := &sidecarRecordingChecker{}
-	exec := &Executor{
-		scanner:       &settleStubScanner{result: &scanner.ScanResult{UnreachableRoots: []string{"/offline"}}},
-		matcher:       matcher,
-		localSidecars: checker,
-		now:           time.Now,
-	}
-	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/online", "/offline/", "/offline/nested", "/offline2"}}
-
-	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-	want := []string{"/online", "/offline2"}
-	if !slices.Equal(matcher.retriedScopes, want) || !slices.Equal(checker.scopes, want) {
-		t.Fatalf("retried %v, checked sidecars in %v, want only %v", matcher.retriedScopes, checker.scopes, want)
-	}
-}
-
-func TestDeferredExtrasReadFailureDoesNotFailIngest(t *testing.T) {
-	scan := &finalizeRecordingScanner{extraErr: errors.New("cannot read extra scan state")}
-	exec := NewExecutor(scan, &retryRecordingMatcher{}, nil, nil, nil, nil)
-	folder := &models.MediaFolder{ID: 5, Type: "movies", Paths: []string{"/movies"}}
-	if _, err := exec.IngestFolder(t.Context(), folder); err != nil {
-		t.Fatal(err)
 	}
 }

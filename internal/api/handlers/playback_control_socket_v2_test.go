@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
 	"github.com/Silo-Server/silo-server/internal/access"
@@ -48,7 +49,7 @@ func newControlSocketFixture(t *testing.T) *controlSocketFixture {
 	hub := playback.NewRealtimeHub()
 	tracker := playback.NewCommandTracker()
 	t.Cleanup(tracker.Close)
-	pb := NewPlaybackHandler(manager)
+	pb := newKeyedPlaybackHandler(manager)
 	pb.RealtimeHub = hub
 	pb.CommandTracker = tracker
 	pb.CommandDispatcher = playback.NewCommandDispatcher(manager, hub, tracker)
@@ -67,7 +68,6 @@ func newControlSocketFixture(t *testing.T) *controlSocketFixture {
 	router.Get("/api/v2/playback/sessions/{session_id}/control/ws", h.ServeHTTP)
 	f.server = httptest.NewServer(router)
 	t.Cleanup(f.server.Close)
-	h.PublicOrigin = f.server.URL
 	return f
 }
 
@@ -213,14 +213,9 @@ func TestControlSocketHandshakeProofOriginReplayAndStaleBinding(t *testing.T) {
 	f := newControlSocketFixture(t)
 	ticket := f.mint(t, controlInstallation)
 
-	// Foreign origin is refused before the credential is consumed.
-	conn, resp, err := f.dial(t, ticket, http.Header{"Origin": []string{"https://other.example.test"}}) //nolint:bodyclose // dial registers t.Cleanup to close the response body
-	if err == nil || conn != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatal("foreign origin accepted")
-	}
 	// Proof in the URL is refused before the credential is consumed.
 	bad := websocket.Dialer{Subprotocols: []string{PlaybackControlSocketProtocol, eventsTicketProtocolPrefix + ticket}}
-	_, resp, err = bad.DialContext(t.Context(), "ws"+strings.TrimPrefix(f.server.URL, "http")+"/api/v2/playback/sessions/"+f.session.ID+"/control/ws?token=x", nil)
+	_, resp, err := bad.DialContext(t.Context(), "ws"+strings.TrimPrefix(f.server.URL, "http")+"/api/v2/playback/sessions/"+f.session.ID+"/control/ws?token=x", nil)
 	if err == nil || resp.StatusCode != http.StatusBadRequest {
 		t.Fatal("token in URL accepted")
 	}
@@ -229,7 +224,7 @@ func TestControlSocketHandshakeProofOriginReplayAndStaleBinding(t *testing.T) {
 	// The installation changed between mint and upgrade: stale, and the
 	// credential is spent.
 	f.pb.InstallationID = controlOtherInstallation
-	conn, resp, err = f.dial(t, ticket, nil) //nolint:bodyclose // dial registers t.Cleanup to close the response body
+	conn, resp, err := f.dial(t, ticket, nil) //nolint:bodyclose // dial registers t.Cleanup to close the response body
 	if err == nil || conn != nil || resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stale installation accepted: %v %v", err, resp)
 	}
@@ -308,24 +303,14 @@ func TestControlSocketReconnectResumesOnlySameOwnerAndInstallation(t *testing.T)
 		t.Fatal(err)
 	}
 	f.hello(t, second)
-	// Lane-ownership barrier. The server registers the replacement at upgrade
-	// and closes the previous connection only after the swap, so observing
-	// that close proves the replacement owns the lane before the broadcast
-	// below. The session's control-ready flag cannot provide this on a
-	// reconnect: the first connection already set it, so hello returns before
-	// the replacement's registration is guaranteed and the command can race
-	// the swap and be delivered to the old connection instead.
-	if err := first.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := first.ReadMessage(); err == nil {
-		t.Fatal("first connection still receives frames after takeover")
-	} else {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			t.Fatal("first connection was not closed by the takeover")
-		}
-	}
+	// The client's dial returns once the upgrade response arrives, before the
+	// server registers the new connection, and hello cannot tell: the session
+	// is already control-ready through the first connection. Wait for the
+	// takeover so the command below is routed to the second connection.
+	waitForCondition(t, func() bool {
+		current := f.lane()
+		return current != nil && current != firstLane
+	}, "second connection did not take over the lane")
 	command, err := playback.NewCommandEnvelope(f.session.ID, "11111111-1111-4111-8111-111111111111", playback.CommandPause, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +318,7 @@ func TestControlSocketReconnectResumesOnlySameOwnerAndInstallation(t *testing.T)
 	if err := f.hub.Send(f.session.ID, command); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := second.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	_, data, err := second.ReadMessage()

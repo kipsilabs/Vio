@@ -38,6 +38,7 @@
   "create_description": true,
   "mdblist_search": true,
   "mdblist_account_lists": false,
+  "mdblist_account_lists_connectable": false,
   "schedule_time_zone": {
     "utc_offset": "-05:00",
     "abbreviation": "CDT",

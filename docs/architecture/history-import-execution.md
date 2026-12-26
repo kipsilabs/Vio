@@ -32,13 +32,6 @@ series has those provider numbers does it try the displayed numbers on
 episodes without provider numbering. Batch and single-record imports use
 the same two indexed lookups.
 
-For a series and episode number lookup, the importer checks listed episodes
-at the provider’s season and episode numbers first. It keeps all matches
-so the matcher can detect ambiguity. Only when no listed episode in that
-series has those provider numbers does it try the displayed numbers on
-episodes without provider numbering. Batch and single-record imports use
-the same two indexed lookups.
-
 ## Source coverage
 
 - Jellyfin: played and resumable movies and episodes, plus favorite movies, shows, and

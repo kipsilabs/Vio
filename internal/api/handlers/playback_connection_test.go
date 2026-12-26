@@ -56,6 +56,7 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 	requestCtx := apimw.SetClaims(WithNativeAPIV2(ctx), &auth.Claims{UserID: user, Role: "user", TokenType: auth.TokenTypeAccess})
 	requestCtx = context.WithValue(clientip.SetContext(requestCtx, "192.168.1.10"), playbackConnectionDeviceContextKey{}, "tv-1")
 	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(requestCtx)
+	key, _ := connectionstore.Key(requestCtx, h.JWTSecret, connectionstore.ClassRegular, "")
 	request := func(source string, estimate *int, control string) playback.StartRequestV3 {
 		return playback.StartRequestV3{QualityPreference: playback.QualityAutoV3, ClientFeatures: []string{playback.FeatureBufferingQualityV1},
 			BandwidthEstimateKbps: estimate, BandwidthEstimateSource: source, LearnedLimit: control}
@@ -72,8 +73,11 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 		return *kbps, *observed, true
 	}
 
+	// Only a request that would record asks whether a transcode paced it:
+	// for a remote transcode that is a call to its node.
+	notAsked := func() bool { t.Fatal("asked whether a transcode paced a request that records nothing"); return false }
 	lowered := request(playback.BandwidthEstimateObservedRebufferV3, new(44100), "")
-	if limit, err := h.applyLearnedLimit(r, &lowered, true, nil); err != nil || limit == nil || limit.Kbps != 44100 {
+	if limit, err := h.applyLearnedLimit(r, &lowered, true, key, key, nil); err != nil || limit == nil || limit.Kbps != 44100 {
 		t.Fatalf("client lowering: limit=%+v err=%v", limit, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE playback_connections SET observed_at = now() - interval '1 hour' WHERE user_id = $1`, user); err != nil {
@@ -84,7 +88,7 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 	// it plans with min(estimate, limit) and records nothing.
 	for _, tc := range []struct{ sent, planned int }{{50000, 44100}, {44100, 44100}, {30000, 30000}} {
 		kept := request("", new(tc.sent), "")
-		if _, err := h.applyLearnedLimit(r, &kept, true, nil); err != nil || kept.BandwidthEstimateKbps == nil || *kept.BandwidthEstimateKbps != tc.planned {
+		if _, err := h.applyLearnedLimit(r, &kept, true, key, key, notAsked); err != nil || kept.BandwidthEstimateKbps == nil || *kept.BandwidthEstimateKbps != tc.planned {
 			t.Fatalf("kept estimate %d planned %v, want %d (err %v)", tc.sent, kept.BandwidthEstimateKbps, tc.planned, err)
 		}
 	}
@@ -92,11 +96,11 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 		t.Fatalf("a kept estimate changed the limit: kbps=%d observed=%v", kbps, observed)
 	}
 	probed := request(playback.BandwidthEstimateProbeV3, new(20000), "")
-	if limit, err := h.applyLearnedLimit(r, &probed, true, nil); err != nil || limit != nil {
+	if limit, err := h.applyLearnedLimit(r, &probed, true, key, key, notAsked); err != nil || limit != nil {
 		t.Fatalf("lower probe: limit=%+v err=%v", limit, err)
 	}
 	for _, replay := range []playback.StartRequestV3{lowered, probed} {
-		if _, err := h.applyLearnedLimit(r, &replay, false, nil); err != nil {
+		if _, err := h.applyLearnedLimit(r, &replay, false, key, key, notAsked); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -106,13 +110,13 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 
 	cleared := request("", nil, playback.LearnedLimitClearV3)
 	replayedClear := cleared
-	if _, err := h.applyLearnedLimit(r, &replayedClear, false, nil); err != nil {
+	if _, err := h.applyLearnedLimit(r, &replayedClear, false, key, key, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok := stored(); !ok {
 		t.Fatal("a replayed clear removed the limit")
 	}
-	if _, err := h.applyLearnedLimit(r, &cleared, true, nil); err != nil {
+	if _, err := h.applyLearnedLimit(r, &cleared, true, key, key, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok := stored(); ok {
@@ -122,7 +126,7 @@ func TestSeekReplayKeepsLearnedLimitDB(t *testing.T) {
 	// estimate plans with, and records, the throughput.
 	measured := request(playback.BandwidthEstimateObservedRebufferV3, new(44100), "")
 	measured.ObservedThroughputKbps = new(31000)
-	if _, err := h.applyLearnedLimit(r, &measured, true, nil); err != nil {
+	if _, err := h.applyLearnedLimit(r, &measured, true, key, key, nil); err != nil {
 		t.Fatal(err)
 	}
 	if kbps, _, _ := stored(); kbps != 31000 || *measured.BandwidthEstimateKbps != 31000 {
@@ -158,10 +162,10 @@ func TestConnectionReadingsDB(t *testing.T) {
 	t.Cleanup(func() { _, _ = pool.Exec(context.WithoutCancel(ctx), `DELETE FROM users WHERE id = $1`, user) })
 
 	connections := &connectionstore.Store{Pool: pool}
-	h := &PlaybackHandler{Connections: connections, JWTSecret: "connection-readings-secret"}
+	h := &PlaybackHandler{Connections: connections, JWTSecret: "connection-readings-secret", NodeKeys: nodeauthtest.SameKey("connection-readings-secret")}
 	remote := clientip.SetContext(apimw.SetClaims(ctx, &auth.Claims{UserID: user, Role: "user", TokenType: auth.TokenTypeAccess}), "203.0.113.7")
-	key, _ := connectionstore.Key(remote, h.JWTSecret)
-	if err := h.ReportPlaybackProbe(remote, "tv-1", connectionstore.ProbeResult{Kbps: 48000, Bytes: 3000000, DurationMS: 500, Transport: "ethernet", LowerBound: true}); err != nil {
+	key, _ := connectionstore.Key(remote, h.JWTSecret, connectionstore.ClassRegular, "")
+	if err := h.ReportPlaybackProbe(remote, "tv-1", connectionstore.ProbeResult{Kbps: 48000, Bytes: 3000000, DurationMS: 500, Transport: "ethernet", LowerBound: true}, ""); err != nil {
 		t.Fatal(err)
 	}
 	summary := func(throughput string) {
@@ -188,7 +192,7 @@ func TestConnectionReadingsDB(t *testing.T) {
 	estimated := func(estimate *int, control string) *int {
 		t.Helper()
 		req := playback.StartRequestV3{QualityPreference: playback.QualityAutoV3, ClientFeatures: []string{playback.FeatureBufferingQualityV1}, BandwidthEstimateKbps: estimate, LearnedLimit: control}
-		if err := h.applyConnectionReading(r, &req); err != nil {
+		if err := h.applyConnectionReading(r, &req, key); err != nil {
 			t.Fatal(err)
 		}
 		if req.BandwidthEstimateKbps != nil && estimate == nil && req.BandwidthEstimateSource != playback.BandwidthEstimateProbeV3 {

@@ -252,19 +252,20 @@ func clusterKeyframes(ctx context.Context, r io.ReaderAt, off, segEnd int64, vid
 }
 
 // readBlockHeader reads a (Simple)Block's track number, timestamp relative
-// to its cluster, and flags.
-func readBlockHeader(r io.ReaderAt, off, size int64) (track uint64, rel int64, flags byte, err error) {
+// to its cluster, flags, and the header's length, after which the frame
+// data starts.
+func readBlockHeader(r io.ReaderAt, off, size int64) (track uint64, rel int64, flags byte, headerLen int64, err error) {
 	var buf [12]byte
 	n := min(int64(len(buf)), size)
 	if _, err := r.ReadAt(buf[:n], off); err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, 0, err
 	}
 	track, trackLen, ok := matroska.ReadVint(buf[:n], false)
 	if !ok || int64(trackLen+3) > n {
-		return 0, 0, 0, fmt.Errorf("short block header at %d", off)
+		return 0, 0, 0, 0, fmt.Errorf("short block header at %d", off)
 	}
-	rel = int64(int16(binary.BigEndian.Uint16(buf[trackLen:]))) //nolint:gosec // Block relative timestamp is a signed 16-bit value; this is its two-complement interpretation.
-	return track, rel, buf[trackLen+2], nil
+	rel = int64(int16(binary.BigEndian.Uint16(buf[trackLen:])))
+	return track, rel, buf[trackLen+2], int64(trackLen + 3), nil
 }
 
 // readBlockGroupContext reads a BlockGroup's block header, whether it is a
@@ -331,25 +332,6 @@ func readBlockGroupContext(ctx context.Context, r io.ReaderAt, off, size int64, 
 	return track, rel, key, duration, children, padding, nil
 }
 
-// VerifyMatroska reads a Matroska file's index like ReadMatroska and then
-// checks it against every cluster: each video keyframe must have a cue, and
-// each video cue must be a keyframe. Only then does the index list exactly
-// the keyframes FFmpeg cuts at. It reads every block's header, which on a
-// large file can take as long as reading the file, so callers run it once per
-// file in the background (see Load).
-func VerifyMatroska(r io.ReaderAt, size int64) (Index, error) {
-	m, err := readMatroska(r, size)
-	if err != nil {
-		return Index{}, err
-	}
-	end, err := verifyAllClusters(r, m)
-	if err != nil {
-		return Index{}, err
-	}
-	m.VideoEnd = end.seconds(m.timescale, m.frameSeconds)
-	return m.Index, nil
-}
-
 // videoEnd keeps the two latest distinct timestamps of a track's frames, and
 // the latest frame's own duration when its block gives one.
 type videoEnd struct {
@@ -380,7 +362,7 @@ func (v *videoEnd) add(t, duration int64) {
 // seconds returns when the last frame ends: its timestamp plus its block's
 // duration, else the track's default frame duration, else the gap to the
 // frame before. It returns 0 when that can't be worked out.
-func (v *videoEnd) seconds(timescale int64, frame float64) float64 {
+func (v videoEnd) seconds(timescale int64, frame float64) float64 {
 	if v.n == 0 {
 		return 0
 	}
@@ -464,24 +446,12 @@ func (m *matroskaIndex) tailVideoEnd(ctx context.Context, r io.ReaderAt, checkAl
 			if isShortRead(err) {
 				break
 			}
-			return end, err
+			return end, fmt.Errorf("keyframes: read the end of the file at %d: %w", at, err)
 		}
-		if id == idCluster { //nolint:nestif // upstream verifyAllClusters in coverage.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
-			keys, next, err := clusterKeyframes(r, at, m.segEnd, m.video, &end)
-			if err != nil {
-				return end, err
-			}
-			for _, k := range keys {
-				i, ok := slices.BinarySearch(m.ticks, k)
-				if !ok {
-					return end, ErrIncompleteIndex
-				}
-				if !found[i] {
-					found[i] = true
-					nFound++
-				}
-			}
-			if next <= at {
+		if id != idCluster {
+			if size == unknownSize {
+				// It can't be skipped, so the clusters after it, if any,
+				// can't be read.
 				return end, ErrIncompleteIndex
 			}
 			if size > m.segEnd-(at+headerLen) {
@@ -511,7 +481,7 @@ func (m *matroskaIndex) tailVideoEnd(ctx context.Context, r io.ReaderAt, checkAl
 		if next <= at {
 			return end, ErrIncompleteIndex
 		}
-		at += headerLen + size
+		at = next
 	}
 	if !cued || slices.Contains(matched, false) {
 		return end, ErrIncompleteIndex

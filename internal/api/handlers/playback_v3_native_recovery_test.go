@@ -63,8 +63,9 @@ func TestRemapSubtitleSelectionAcrossSubtitleFormats(t *testing.T) {
 
 	request := playback.StartRequestV3{SubtitleTrackIndex: new(1)}
 	other := &models.MediaFile{ID: 3, SubtitleTracks: []models.SubtitleTrack{{Language: "eng", Codec: "subrip"}}}
-	if _, err := (&PlaybackHandler{}).remapSubtitleSelectionV3(t.Context(), source, other, &request); err == nil {
-		t.Fatal("a language the effective file lacks was remapped")
+	dropped, err := (&PlaybackHandler{}).remapSubtitleSelectionV3(t.Context(), source, other, &request)
+	if err != nil || !dropped || request.SubtitleTrackIndex != nil || request.SubtitleTrackID != "" {
+		t.Fatalf("a language the effective file lacks must drop the selection: dropped=%v err=%v request=%+v", dropped, err, request)
 	}
 }
 
@@ -74,9 +75,9 @@ func TestRemapSubtitleSelectionAcrossSubtitleFormats(t *testing.T) {
 // The client then applies the plan in place.
 func TestNativeSubtitleSwitchReplansTheSameMedia(t *testing.T) {
 	for name, replan := range map[string]func(*playback.ReplanRequestV3){
-		failureSubtitleTrackChangedV3: func(r *playback.ReplanRequestV3) {
+		"subtitle_track_changed": func(r *playback.ReplanRequestV3) {
 			r.Operation = playback.ReplanOperationFailureRecoveryV3
-			r.Failure = playback.FailureV3{Classification: failureSubtitleTrackChangedV3}
+			r.Failure = playback.FailureV3{Classification: "subtitle_track_changed"}
 		},
 		"track_change": func(r *playback.ReplanRequestV3) {
 			r.Operation = playback.ReplanOperationTrackChangeV3
@@ -91,7 +92,7 @@ func TestNativeSubtitleSwitchReplansTheSameMedia(t *testing.T) {
 				{Index: 2, ContainerTrackID: "3", Codec: "subrip", Language: "eng"},
 				{Index: 3, ContainerTrackID: "4", Codec: "subrip", Language: "spa"},
 			}
-			handler := NewPlaybackHandler(playback.NewSessionManager(0, 0), testPlaybackFileResolver{file: file})
+			handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0), testPlaybackFileResolver{file: file})
 			handler.ItemAccess = allowAllPlaybackItemAccess{}
 			handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{"allow_4k_transcode": "true"}}
 			// A proxy URL carries its stream token in the path, so signing it
@@ -142,7 +143,7 @@ func TestNativeSubtitleSwitchReplansTheSameMedia(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rr := servePlaybackReplanNativeV3(handler, started.SessionID, body)
+			rr := replanPlaybackRecorderV2(t, handler, started.SessionID, body)
 			var switched playback.DecisionResponseV3
 			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &switched) != nil || switched.PlaybackPlan == nil {
 				t.Fatalf("switch status = %d, body = %s", rr.Code, rr.Body.String())

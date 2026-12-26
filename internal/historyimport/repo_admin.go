@@ -75,7 +75,7 @@ func (r *Repository) ListMappings(ctx context.Context, sourceID *int) ([]UserMap
 		WHERE $1::integer IS NULL OR m.source_id = $1
 		ORDER BY m.external_user_name ASC, m.id ASC`, sourceID)
 	if err != nil {
-		return nil, fmt.Errorf("listing mappings for source %d: %w", sourceID, err)
+		return nil, fmt.Errorf("listing mappings: %w", err)
 	}
 	defer rows.Close()
 

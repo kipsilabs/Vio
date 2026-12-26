@@ -111,6 +111,13 @@ type resetProgressStore struct {
 	deletes int
 }
 
+func (s *resetProgressStore) GetProgress(_ context.Context, userID, profileID, contentID string) (*ProgressRow, error) {
+	if contentID != "book" || s.deletes > 0 {
+		return nil, nil
+	}
+	return &ProgressRow{UserID: userID, ProfileID: profileID, ContentID: contentID, CurrentSeconds: 30}, nil
+}
+
 func (s *resetProgressStore) DeleteProgress(context.Context, string, string, string) error {
 	s.deletes++
 	return nil
@@ -123,7 +130,7 @@ func TestResetProgressRequiresAccessibleAudiobook(t *testing.T) {
 		libs []int
 		want int
 	}{
-		{"accessible book", "book", []int{1}, http.StatusNoContent},
+		{"accessible book", "book", []int{1}, http.StatusOK},
 		{"unknown identifier", "unknown", []int{1}, http.StatusNotFound},
 		{"denied book", "book", []int{2}, http.StatusNotFound},
 	} {
@@ -137,11 +144,12 @@ func TestResetProgressRequiresAccessibleAudiobook(t *testing.T) {
 				ProgressStore:  progress,
 				AccessResolver: newFakeOwnerResolver().set("1", "p1", catalog.AccessFilter{AllowedLibraryIDs: tc.libs}),
 			})
-			for range 2 {
+			// As in ABS, a second reset finds no progress.
+			for i, want := range []int{tc.want, http.StatusNotFound} {
 				rec := dispatchABSWithParams(http.MethodDelete, "/api/me/progress/"+tc.id,
 					map[string]string{"libraryItemId": tc.id}, nil, "1", "p1", h.handleDeleteItemProgress)
-				if rec.Code != tc.want {
-					t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+				if rec.Code != want {
+					t.Fatalf("reset %d status = %d, want %d; body=%s", i+1, rec.Code, want, rec.Body.String())
 				}
 			}
 			if tc.want == http.StatusNotFound && progress.deletes != 0 {

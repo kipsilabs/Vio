@@ -192,26 +192,3 @@ func TestDetectChapterCreditsEndingSong(t *testing.T) {
 		})
 	}
 }
-
-func TestDetectChapterCreditsEndingSong(t *testing.T) {
-	for _, tc := range []struct {
-		title string
-		want  bool
-	}{
-		{"5. ED", true},
-		{"05 - ED2\u2014Blue Sky", true},
-		{"5. Ed\u2014Blue Sky", false},
-		{"5. EDIT", false},
-		{"05 - Opening Credits", false},
-		{"05 - Post \u2013 Credits", false},
-	} {
-		t.Run(tc.title, func(t *testing.T) {
-			// A run over three minutes requires an explicit credits title.
-			chapters := []models.MediaChapter{chapter(tc.title, 1200, 1410)}
-			segment, ok := DetectChapterCredits(chapters, 1410, false)
-			if ok != tc.want {
-				t.Fatalf("ok = %v, want %v (segment %+v)", ok, tc.want, segment)
-			}
-		})
-	}
-}

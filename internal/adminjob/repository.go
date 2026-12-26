@@ -26,9 +26,7 @@ const (
 	StatusRunning   = "running"
 	StatusCompleted = "completed"
 	StatusFailed    = "failed"
-	// The stored status and the API contract use this spelling; renaming it
-	// needs a migration and a client release.
-	StatusCancelled = "cancelled" //nolint:misspell // persisted status value.
+	StatusCancelled = "cancelled"
 )
 
 var (
@@ -40,7 +38,7 @@ var (
 
 // cancellableJobTypes are the job types RequestCancellation accepts. Every v2
 // job resource that reports such a job as cancelable accepts its cancellation.
-var cancellableJobTypes = []string{JobTypeLibraryRefresh, JobTypeStorageTransition, JobTypeImageCacheCleanup, JobTypeBackupRestore, JobTypeVirtualCandidatesRefresh}
+var cancellableJobTypes = []string{JobTypeLibraryRefresh, JobTypeStorageTransition, JobTypeImageCacheCleanup, JobTypeBackupRestore}
 
 // IsCancellableJobType reports whether jobs of this type accept cancellation
 // while queued or running.
@@ -649,7 +647,7 @@ func (r *Repository) Fail(ctx context.Context, id string, input FailJobInput) er
 
 func (r *Repository) Cancel(ctx context.Context, id, message string, expiresAt time.Time) (*models.AdminJob, error) {
 	if message == "" {
-		message = "Admin job canceled"
+		message = "Admin job cancelled"
 	}
 	job, err := scanAdminJob(r.pool.QueryRow(ctx, `
 		UPDATE admin_jobs
@@ -730,7 +728,7 @@ func (r *Repository) CancelState(ctx context.Context, id string) (cancelRequeste
 
 func (r *Repository) CancelQueued(ctx context.Context, id, message string, expiresAt time.Time) (*models.AdminJob, error) {
 	if message == "" {
-		message = "Admin job canceled"
+		message = "Admin job cancelled"
 	}
 	job, err := scanAdminJob(r.pool.QueryRow(ctx, `
 		UPDATE admin_jobs
@@ -984,130 +982,4 @@ func (r *Repository) CreateLibraryDeletion(ctx context.Context, userID int, req 
 		return nil, err
 	}
 	return job, nil
-}
-
-// CreateVirtualCandidatesRefresh persists one Refresh List job for a title.
-// A unique index (job_type, request_payload->>'content_id') enforces one active
-// job per title; a duplicate returns ActiveJobConflictError carrying the
-// already-active job so the caller can answer it like a coalesced command.
-func (r *Repository) CreateVirtualCandidatesRefresh(ctx context.Context, createdByUserID int, req VirtualCandidatesRefreshRequest, message string) (*models.AdminJob, error) {
-	payload, err := marshalPayload(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshaling virtual candidates refresh payload: %w", err)
-	}
-
-	id, err := idgen.NextID()
-	if err != nil {
-		return nil, fmt.Errorf("generate job id: %w", err)
-	}
-	job, err := scanAdminJob(r.pool.QueryRow(ctx, `
-		INSERT INTO admin_jobs (
-			id, job_type, status, created_by_user_id, request_payload, message
-		) VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING `+adminJobColumns,
-		id,
-		JobTypeVirtualCandidatesRefresh,
-		StatusQueued,
-		createdByUserID,
-		payload,
-		message,
-	))
-	if err == nil {
-		return job, nil
-	}
-
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		activeJob, lookupErr := r.GetActiveVirtualRefreshByContentID(ctx, req.ContentID)
-		if lookupErr != nil && !errors.Is(lookupErr, ErrJobNotFound) {
-			return nil, lookupErr
-		}
-		return nil, &ActiveJobConflictError{Job: activeJob}
-	}
-
-	return nil, fmt.Errorf("creating virtual candidates refresh job: %w", err)
-}
-
-// GetActiveVirtualRefreshByContentID returns the queued or running Refresh
-// List job for a title, so a duplicate request coalesces onto it.
-func (r *Repository) GetActiveVirtualRefreshByContentID(ctx context.Context, contentID string) (*models.AdminJob, error) {
-	return scanAdminJob(r.pool.QueryRow(ctx, `
-		SELECT `+adminJobColumns+`
-		FROM admin_jobs
-		WHERE job_type = $1
-		  AND status IN ($2, $3)
-		  AND request_payload->>'content_id' = $4
-		ORDER BY requested_at ASC
-		LIMIT 1`,
-		JobTypeVirtualCandidatesRefresh,
-		StatusQueued,
-		StatusRunning,
-		contentID,
-	))
-}
-
-// HasFinishedJobOfType reports whether a job of this kind has reached a
-// terminal state the operator did not ask to retry: completed, or canceled.
-func (r *Repository) HasFinishedJobOfType(ctx context.Context, jobType string) (bool, error) {
-	var exists bool
-	if err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM admin_jobs WHERE job_type = $1 AND status IN ($2, $3)
-		)`,
-		jobType, StatusCompleted, StatusCancelled,
-	).Scan(&exists); err != nil {
-		return false, fmt.Errorf("check finished admin job of type: %w", err)
-	}
-	return exists, nil
-}
-
-// LatestJobRequestedAt reports when a job of this kind was last requested.
-func (r *Repository) LatestJobRequestedAt(ctx context.Context, jobType string) (time.Time, bool, error) {
-	var requestedAt time.Time
-	err := r.pool.QueryRow(ctx, `
-		SELECT requested_at FROM admin_jobs
-		WHERE job_type = $1
-		ORDER BY requested_at DESC, id DESC
-		LIMIT 1`,
-		jobType,
-	).Scan(&requestedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("latest admin job of type: %w", err)
-	}
-	return requestedAt, true, nil
-}
-
-// RequeueLatestFailedOfType re-queues the newest failed job of this kind for a
-// retry, unless one is already queued or running.
-func (r *Repository) RequeueLatestFailedOfType(ctx context.Context, jobType string) (bool, error) {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE admin_jobs
-		SET status = $2,
-			message = 'Requeued after a partial run',
-			error_message = '',
-			started_at = NULL,
-			completed_at = NULL,
-			heartbeat_at = NULL,
-			expires_at = NULL,
-			updated_at = NOW()
-		WHERE id = (
-			SELECT id FROM admin_jobs
-			WHERE job_type = $1 AND status = $3
-			ORDER BY requested_at DESC, id DESC
-			LIMIT 1
-		)
-		  AND status = $3
-		  AND NOT EXISTS (
-			SELECT 1 FROM admin_jobs
-			WHERE job_type = $1 AND status IN ($2, $4)
-		)`,
-		jobType, StatusQueued, StatusFailed, StatusRunning,
-	)
-	if err != nil {
-		return false, fmt.Errorf("requeueing latest failed admin job of type: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
 }

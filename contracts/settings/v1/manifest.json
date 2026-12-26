@@ -511,6 +511,21 @@
       "notes": "Renamed from the unprefixed legacy key \"subtitle_appearance\". Every other canonical key carries a domain prefix, and preserving accidental key names is an explicit non-goal of the design. The rename touches three URL paths in internal/api/router.go, the admin device-settings routes, and the key constant in every client, so it cannot land without them. Migration copies the account-level legacy fallback to every existing profile and leaves device overrides unchanged, rewriting the key on each row. Revision 6 changes the fallback background from shadow to a 75% opaque box, matching the previous intended web default and the current Apple fallback. Connected clients receive the complete effective default from the server; clients should adopt revision 6 so their local and sparse-object decoding fallbacks match it. Stored profile and device overrides remain authoritative. Revision 14 adds the optional textOpacity property (1-100, default 100) controlling the opacity of the subtitle text itself, independent of backgroundOpacity; a value stored without it resolves to fully opaque text, matching pre-14 rendering."
     },
     {
+      "key": "playback.subtitle_brightness",
+      "introduced_in": 32,
+      "persistence": "remote",
+      "allowed_scopes": ["profile", "profile_device"],
+      "resolution_order": ["profile_device", "profile", "default"],
+      "value_schema": { "type": "object", "schema_ref": "subtitle-brightness.json" },
+      "default_value": { "sdr": 100, "hdr": 100, "dolbyVision": 100 },
+      "platforms": ["web", "ios", "tvos", "macos", "android", "android_tv"],
+      "category": "playback",
+      "label": "Subtitle brightness",
+      "description": "Set separate subtitle brightness for SDR, HDR, and Dolby Vision playback.",
+      "recommended_control": "panel",
+      "notes": "Revision 32 adds independent per-dynamic-range subtitle luminance scaling (10-100%) for SDR, HDR (HDR10/HDR10+/HLG), and Dolby Vision. Kept separate from playback.subtitle_appearance so older clients editing appearance never clobber brightness, and so each device (for example an OLED TV) can override HDR/Dolby Vision brightness independently while keeping the profile's font, size, and layout."
+    },
+    {
       "key": "playback.preferred_quality",
       "introduced_in": 1,
       "persistence": "remote",
@@ -1359,21 +1374,6 @@
       "notes": "null means the profile has not chosen whether quick actions are enabled, so the server-wide default from the overlay-config endpoint applies. An explicit profile choice overrides the server-wide default in either direction."
     },
     {
-      "key": "ui.card_unstarted_episode_counts",
-      "introduced_in": 34,
-      "persistence": "remote",
-      "allowed_scopes": ["profile"],
-      "resolution_order": ["profile", "default"],
-      "value_schema": { "type": "boolean" },
-      "default_value": false,
-      "platforms": ["web"],
-      "category": "appearance",
-      "label": "Episode counts on unstarted shows",
-      "description": "Show how many episodes a series or season has on its poster before you start watching it.",
-      "recommended_control": "switch",
-      "notes": "Off: a poster's top-right corner shows the episodes left only once the profile has watched an episode of that series or season. On: a series or season the profile has not started shows its episode count there too, from the same unplayed_count the card carries. The watched check and badges are unaffected. Default false because a count on every new show is clutter most viewers do not want."
-    },
-    {
       "key": "ui.theme_music_enabled",
       "introduced_in": 11,
       "persistence": "remote",
@@ -1752,20 +1752,18 @@
       "notes": "The server reads it when the profile creates a Watch Party room and starts the room with this guest_control_policy instead of always host_only. The server also writes it at profile scope whenever the host changes a room's policy (updateWatchTogetherRoomPolicy), so the choice made in any client's party options carries to the next party on every client without each client storing or sending it. Profile scope because each household member hosts with their own choice. The enum members are the room's guest_control_policy values. The guest_play_pause value grants play and pause only. The party_options room message saves a separate explicit seek grant and the host's auto_advance choice in watch_party_host_options. A legacy policy write clears the seek grant. Party autoplay is independent of solo Next Up."
     },
     {
-      "key": "playback.version_sort",
-      "introduced_in": 10,
-      "persistence": "remote",
-      "allowed_scopes": [
-        "profile"
-      ],
-      "resolution_order": [
-        "profile",
-        "default"
-      ],
+      "key": "playback.connection_path",
+      "introduced_in": 31,
+      "persistence": "client_local",
+      "allowed_scopes": ["client_local"],
+      "resolution_order": ["client_local", "default"],
       "value_schema": {
-        "type": "object",
-        "schema_ref": "version-sort.json",
-        "nullable": true
+        "type": "enum",
+        "ordered": false,
+        "values": [
+          { "value": "automatic", "label": "Automatic" },
+          { "value": "direct_only", "label": "Direct only" }
+        ]
       },
       "default_value": "automatic",
       "platforms": ["ios", "tvos", "macos", "android", "android_tv"],

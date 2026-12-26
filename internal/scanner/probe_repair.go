@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,36 +15,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 	"golang.org/x/sync/singleflight"
 )
-
-// isVirtualMediaFile reports whether a row is a plugin-provided virtual source
-// (virtual:// URI, container "virtual"). Such rows are read through their
-// resolved provider URL by the virtual playback pipeline, never through the
-// virtual:// path as a local file.
-func isVirtualMediaFile(file *models.MediaFile) bool {
-	return file != nil &&
-		(strings.HasPrefix(file.FilePath, "virtual://") || strings.EqualFold(file.Container, "virtual"))
-}
-
-// nonVirtualFileSQL excludes provider-backed rows from local-file passes.
-// Their file_path is a virtual:// handle and their bytes live with the
-// provider; ffprobe and the Matroska reader open file_path directly and can
-// never read them.
-const nonVirtualFileSQL = `
-	  AND mf.file_path NOT LIKE 'virtual://%'
-	  AND COALESCE(mf.container, '') <> 'virtual'`
-
-// isLocalFilesystemFile reports whether a media file is stored on the local
-// filesystem rather than served from a remote stream or virtual URL.
-func isLocalFilesystemFile(file *models.MediaFile) bool {
-	if file == nil || isVirtualMediaFile(file) {
-		return false
-	}
-	path := strings.TrimSpace(file.FilePath)
-	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		return false
-	}
-	return filepath.IsAbs(path)
-}
 
 // NeedsCriticalProbeRepair reports whether playback-critical probe metadata is
 // missing and the file should be reprobed before making playback decisions.
@@ -59,14 +28,6 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 	// them, so requiring probe metadata re-ran ffprobe on every detail/watch
 	// load and never converged.
 	if file.BaseType == "ebook" {
-		return false
-	}
-	// Virtual rows (virtual:// URIs, container "virtual") are probed by the
-	// virtual playback pipeline with the provider's resolved URL, never by
-	// local ffprobe: the virtual:// URI is not a readable file. Requiring
-	// repair here re-ran a doomed local ffprobe on every replay/replan and
-	// logged "ffprobe failed for virtual://..." each time without converging.
-	if isVirtualMediaFile(file) {
 		return false
 	}
 	if file.HasLegacyAttachedPictureVideo() {
@@ -128,11 +89,6 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 
 // chapterSourceEmbedded marks a chapter read from the file's container.
 const chapterSourceEmbedded = "embedded"
-
-// chapterSourceSynthesized marks the chapter the scanner adds to each part of
-// a multipart book from its file name. It is not in the container, so it must
-// not be reported as an embedded chapter.
-const chapterSourceSynthesized = "synthesized"
 
 // carryUnprobedChapters keeps chapters a reprobe cannot reproduce. The
 // audiobook scanner synthesizes one chapter per part of a multipart book from
@@ -263,7 +219,9 @@ type PlaybackProbeEnsurer struct {
 	ffmpegPath  string
 	livePaths   atomic.Pointer[probeBinaries]
 	timeout     time.Duration
-	// probeFile is the ffprobe entry point; nil means probeFileStreamsOnly.
+	// probeFile is the ffprobe entry point; nil means ProbeAudioFile for an
+	// audio file and probeFileStreamsOnly otherwise, or their marked variants
+	// for a row marked damaged (markedProbeLimits).
 	// Tests substitute it to drive the coalescing behavior deterministically.
 	probeFile func(context.Context, string, string) (*ProbeData, error)
 	// probeRepair collapses concurrent repairs of the same source revision so a
@@ -305,198 +263,6 @@ func (r copySafetyResult) matches(file *models.MediaFile) bool {
 		return r.mtime == nil && file.FileModifiedAt == nil
 	}
 	return sameFileModifiedAt(r.mtime, *file.FileModifiedAt)
-}
-
-// ErrVirtualProbeNoTracks reports that ffprobe exited successfully against a
-// virtual source but described no audio and no video stream. Remote relays can
-// return a parseable but empty stream table when the analysis window is too
-// short; treating that as success stamps a never-probed row with ProbeSource and
-// a fresh ProbeUpdatedAt, so the row looks probed while carrying empty track
-// arrays. A real virtual source always carries at least one stream, so a
-// fully-empty result is inconclusive and must surface as a failure. It is the
-// one probe error the playback handler can classify as a candidate-specific
-// rejection; every other probe error leaves the verdict unknown or repeated.
-var ErrVirtualProbeNoTracks = errors.New("virtual probe returned no audio or video streams")
-
-// ErrVirtualProbePartial reports that ffprobe exited successfully against a
-// virtual source but enumerated only part of its track table. A relay that
-// serves a partial byte range, an analysis budget that lapses, or an early
-// return can leave ffprobe with a parseable stream list that is missing whole
-// stream kinds: the production signature is an audiovisual source that comes
-// back with video and subtitles but no audio track at all. Such a result is not
-// a verdict about the candidate's bytes, so callers must hold it at pending (or
-// fail it after a bound) and must never publish it as verified.
-var ErrVirtualProbePartial = errors.New("virtual probe returned an incomplete stream enumeration")
-
-// virtualSourceExpectsAudio reports whether the item's own declared metadata
-// says the source carries audio. It is the expected-audio evidence a partial
-// read is judged against: video-only sources exist, so a video stream with no
-// audio is only an incomplete enumeration when something independent of the
-// probe declared audio for this item. A row that declares no audio codec and
-// holds no declared audio tracks is not expected to enumerate one, and a
-// video-only probe of it is a valid complete answer.
-//
-// The expectation is deliberately read from the row being probed, not from a
-// single observed track: finding one audio track does not prove the rest of
-// the table was read, so the probe result cannot be its own completeness
-// oracle.
-func virtualSourceExpectsAudio(file *models.MediaFile) bool {
-	if file == nil {
-		return false
-	}
-	if strings.TrimSpace(file.CodecAudio) != "" {
-		return true
-	}
-	return len(file.AudioTracks) > 0
-}
-
-// virtualProbeEnumerationPartial reports whether a successful ffprobe result
-// enumerated only part of a virtual source's streams. The stream table is
-// complete when every stream kind the container carries was read; the one
-// structural gap ffprobe can leave behind is a missing audio track on a file
-// the item declared to carry audio, because ffprobe reads video first. A
-// video-only result is a partial read only when expectAudio says the item
-// carries audio; a genuinely video-only source is a complete answer.
-//
-// A subtitle set is complete whether it holds tracks or is empty: provider
-// content is commonly delivered without embedded subtitles, so an empty
-// subtitle inventory is a valid closed answer and is deliberately not a signal
-// here. Enumerated tracks must carry a real container stream index; ffprobe
-// numbers every stream it sees, so a track without one (index < 0) did not come
-// from the container's stream table either.
-func virtualProbeEnumerationPartial(probe *ProbeData, expectAudio bool) bool {
-	if probe == nil {
-		return false
-	}
-	if expectAudio && len(probe.VideoTracks) > 0 && len(probe.AudioTracks) == 0 {
-		return true
-	}
-	for _, track := range probe.AudioTracks {
-		if track.Index < 0 {
-			return true
-		}
-	}
-	for _, track := range probe.SubtitleTracks {
-		if track.Index < 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// virtualFastProbeUsable reports whether a fast preprobe result can stand in
-// for the full metadata probe. The fast argv deliberately reads almost none of
-// the container, so its result is only trusted when it already carries
-// everything the caller's gates consume:
-//
-//   - a non-empty stream table (an empty one previously meant "no tracks",
-//     which is a verdict about the file rather than about the read);
-//   - both format-level identity fields, duration and size, because the playback
-//     handler compares the served bytes against the row's declared release with
-//     them (ClassifyVirtualServedEvidence);
-//   - a complete enumeration, since a video-only read of an item that declared
-//     audio is exactly the partial read ErrVirtualProbePartial exists for.
-//
-// Anything else escalates to the full probe, so the fast path never changes a
-// verdict; a missing duration additionally avoids the packet-scan fallback the
-// full probe would have run.
-func virtualFastProbeUsable(probe *ProbeData, expectAudio bool) bool {
-	if probe == nil {
-		return false
-	}
-	if len(probe.VideoTracks) == 0 && len(probe.AudioTracks) == 0 {
-		return false
-	}
-	if probe.Duration <= 0 || probe.FormatSize <= 0 {
-		return false
-	}
-	return !virtualProbeEnumerationPartial(probe, expectAudio)
-}
-
-// probeVirtualSourceFastFirst runs the version-candidate preprobe argv first
-// and escalates to the full metadata probe when its result cannot support the
-// identity and completeness gates. The fast run is the same code path the full
-// probe used to take from the caller's point of view: a fast error, a missing
-// identity field, an empty stream table, or a partial enumeration falls through
-// to ProbeFile, whose result (including its packet-scan fallback) is returned
-// as before.
-func probeVirtualSourceFastFirst(ctx context.Context, ffprobePath, sourceURL string, file *models.MediaFile) (*ProbeData, error) {
-	fast, fastErr := probeFileFast(ctx, ffprobePath, sourceURL)
-	if fastErr == nil && virtualFastProbeUsable(fast, virtualSourceExpectsAudio(file)) {
-		return fast, nil
-	}
-	if ctx.Err() != nil {
-		// The caller is gone; starting a second probe would only burn a slot
-		// the full probe cannot use. Report what the fast run learned.
-		if fastErr != nil {
-			return nil, fastErr
-		}
-		return fast, nil
-	}
-	slog.DebugContext(ctx, "scanner: virtual fast preprobe escalated to the full metadata probe",
-		"component", "scanner", "file_id", file.ID, "error", fastErr)
-	return ProbeFile(ctx, ffprobePath, sourceURL)
-}
-
-// ProbeVirtualSource probes a virtual (plugin-provided) stream for playback
-// metadata without letting the provider's signed URL replace the canonical
-// virtual URI on the resulting row.
-func ProbeVirtualSource(
-	ctx context.Context,
-	ffprobePath, ffmpegPath, sourceURL string,
-	file *models.MediaFile,
-	dvStripProbe func(context.Context, string) bool,
-) (*models.MediaFile, error) {
-	if file == nil {
-		return nil, nil
-	}
-	probe, err := probeVirtualSourceFastFirst(ctx, ffprobePath, sourceURL, file)
-	if err != nil {
-		return file, err
-	}
-	if probe == nil || (len(probe.AudioTracks) == 0 && len(probe.VideoTracks) == 0) {
-		return file, ErrVirtualProbeNoTracks
-	}
-	if virtualProbeEnumerationPartial(probe, virtualSourceExpectsAudio(file)) {
-		// The enumeration is incomplete, so the result must not be persisted,
-		// stamped, or published as verified. Returning the original file keeps
-		// the caller's row unchanged; the distinct sentinel lets the playback
-		// handler tell a partial read (retry / hold pending) from a definitive
-		// content rejection.
-		return file, ErrVirtualProbePartial
-	}
-	updated := *file
-	applyProbeData(&updated, probe, "virtual")
-	// Carry what the provider actually served so the playback handler can
-	// compare it with the row's declared size. It is deliberately not written
-	// to FileSize: that column is the release's declared size, not the size of
-	// whichever bytes this probe happened to read.
-	updated.ProbedFormatSize = probe.FormatSize
-	// Technical metadata belongs to this playback attempt, but the source
-	// identity must remain the canonical virtual URI. Persisting or carrying a
-	// provider's signed URL beyond the probe makes restart/resume depend on an
-	// expiring credential and can leak it through plans and recipe cards.
-	updated.FilePath = file.FilePath
-	if needsCopySafetyProbe(&updated) {
-		scanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		multi, scanErr := DetectMultiplePPSH264(scanCtx, ffmpegPath, sourceURL)
-		cancel()
-		if scanErr != nil {
-			updated = *fileWithCopySafety(&updated, nil, true)
-		} else {
-			updated = *fileWithMultiplePPS(&updated, multi)
-		}
-	}
-	if dvStripProbe != nil && len(updated.VideoTracks) > 0 {
-		track := updated.VideoTracks[0]
-		if track.DVProfile == 7 || track.DVProfile == 8 {
-			value := dvStripProbe(ctx, sourceURL)
-			tracks := append([]models.VideoTrack(nil), updated.VideoTracks...)
-			tracks[0].DVRPUStrippable = &value
-			updated.VideoTracks = tracks
-		}
-	}
-	return &updated, nil
 }
 
 func NewPlaybackProbeEnsurer(fileRepo *FileRepository, ffprobePath, ffmpegPath string, timeout time.Duration) *PlaybackProbeEnsurer {
@@ -585,9 +351,9 @@ func (e *PlaybackProbeEnsurer) EnsureProbeOnly(ctx context.Context, file *models
 //
 // An unknown verdict is left unknown: VideoTrack.MultiplePPS stays nil and
 // VideoCopyUnsafe stays false, which the planner reads as "stream copy is
-// allowed". That is the optimistic half of the race — the caller is expected to
-// kick off ScanCopySafety asynchronously and switch live sessions off the copy
-// route if the scan comes back multi-PPS.
+// allowed". The caller is expected to kick off ScanCopySafety asynchronously so
+// the verdict reaches the row the download policy and the planner's strict web
+// decoder check read.
 func (e *PlaybackProbeEnsurer) EnsureCopySafetyCached(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error) {
 	current, err := e.ensureProbeRepair(ctx, file)
 	if err != nil || current == nil || e == nil {
@@ -640,10 +406,8 @@ func (e *PlaybackProbeEnsurer) ScanCopySafety(ctx context.Context, file *models.
 //
 // It exists because "unknown" and "known but unpersisted" are different states
 // that the media_files row cannot tell apart. A verdict whose write failed is
-// authoritative on this replica and invisible everywhere else, so the paths
-// that gate a revived stream-copy — and the race that withdraws one — have to
-// be able to ask this process what it already knows rather than only asking the
-// row.
+// authoritative on this replica and invisible everywhere else, so the race
+// calls this to land that write on the row the replans read.
 func (e *PlaybackProbeEnsurer) KnownCopySafetyVerdict(ctx context.Context, file *models.MediaFile) (bool, bool) {
 	if e == nil || file == nil {
 		return false, false
@@ -746,9 +510,15 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 		}
 		probeFile := e.probeFile
 		if probeFile == nil {
-			if models.IsAudioBaseType(current.BaseType) {
+			marked := current.ProbeFailedAt != nil
+			switch audio := models.IsAudioBaseType(current.BaseType); {
+			case audio && marked:
+				probeFile = probeMarkedAudioFile
+			case audio:
 				probeFile = ProbeAudioFile
-			} else {
+			case marked:
+				probeFile = probeMarkedFileStreamsOnly
+			default:
 				probeFile = probeFileStreamsOnly
 			}
 		}
@@ -842,12 +612,6 @@ func (e *PlaybackProbeEnsurer) recordProbeRejection(ctx context.Context, current
 // media_files row, and only then runs the bitstream scan — so a restart no
 // longer re-reads the opening seconds of every browsed H.264 file.
 func (e *PlaybackProbeEnsurer) ensureCopySafety(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error) {
-	// Virtual rows are scanned by the virtual pipeline (ProbeVirtualSource)
-	// against the resolved provider URL, never against the local virtual://
-	// URI. A scan here would exec ffmpeg on an unreadable path.
-	if isVirtualMediaFile(file) {
-		return file, nil
-	}
 	ffmpegPath := strings.TrimSpace(e.binaries().ffmpegPath)
 	if !needsCopySafetyProbe(file) || ffmpegPath == "" {
 		return file, nil

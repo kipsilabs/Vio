@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
@@ -85,58 +84,4 @@ func (manualMarkIdentityFixture) GetByContentID(_ context.Context, id string) ([
 }
 func (manualMarkIdentityFixture) FindContentIDByProviderIDs(context.Context, map[string]string, string, string) (string, error) {
 	return "movie-1", nil
-}
-
-// selectionWarmRecorder records the pre-play work a detail read schedules.
-type selectionWarmRecorder struct {
-	probes []int
-	warms  []int
-}
-
-func (r *selectionWarmRecorder) ScheduleSelectedFileProbe(_ string, fileID int, _ catalog.AccessFilter) {
-	r.probes = append(r.probes, fileID)
-}
-
-func (r *selectionWarmRecorder) ScheduleSelectedFileWarm(_ string, fileID int, _ catalog.AccessFilter) {
-	r.warms = append(r.warms, fileID)
-}
-
-// TestScheduleSelectedVirtualProbeOnlyWarmsOnDetailRead pins that a detail
-// read never probes a version: opening a page is not a Play, and the client
-// sends ?file_id= for the row it resolved (which can differ from the row Play
-// later selects). The listing warm-up still runs for the selected row.
-func TestScheduleSelectedVirtualProbeOnlyWarmsOnDetailRead(t *testing.T) {
-	probedAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	for _, tc := range []struct {
-		name    string
-		version catalog.FileVersion
-	}{
-		{
-			name:    "stamped empty",
-			version: catalog.FileVersion{FileID: 7, FilePath: "virtual://movie/tt0113277?result=a", ProbedAt: &probedAt},
-		},
-		{
-			name: "stamped with tracks",
-			version: catalog.FileVersion{FileID: 8, FilePath: "virtual://movie/tt0113277?result=b", ProbedAt: &probedAt,
-				AudioTracks: []models.AudioTrack{{Index: 1, Codec: "ac3"}}},
-		},
-		{
-			name:    "unstamped",
-			version: catalog.FileVersion{FileID: 9, FilePath: "virtual://movie/tt0113277?result=c"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			recorder := &selectionWarmRecorder{}
-			h := &ItemsHandler{virtualSelectionProber: recorder}
-			defaultRow := catalog.FileVersion{FileID: 99, FilePath: "virtual://movie/tt0113277?result=default"}
-			h.scheduleSelectedVirtualProbe("movie:tt0113277", itemTypeMovie, []catalog.FileVersion{defaultRow, tc.version},
-				catalog.AccessFilter{SelectedFileID: tc.version.FileID})
-			if len(recorder.probes) != 0 {
-				t.Fatalf("detail read scheduled probes %v, want none (a page open must not queue a release)", recorder.probes)
-			}
-			if len(recorder.warms) != 1 {
-				t.Fatalf("warm scheduled %v times, want 1", len(recorder.warms))
-			}
-		})
-	}
 }

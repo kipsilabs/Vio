@@ -271,7 +271,7 @@ func (p *EmbyProvider) ParseWebhook(_ context.Context, conn *Connection, r *http
 	}
 	eventName := strings.ToLower(strings.TrimSpace(payload.Event))
 	if eventName == "" {
-		return nil, errors.New("invalid Emby webhook payload")
+		return nil, fmt.Errorf("invalid Emby webhook payload")
 	}
 	action, ok := embyWebhookAction(eventName)
 	if !ok {
@@ -284,7 +284,7 @@ func (p *EmbyProvider) ParseWebhook(_ context.Context, conn *Connection, r *http
 	// Only the events Silo applies need a user and an item. The Test
 	// Notification and server events carry neither.
 	if payload.User.ID == "" || payload.Item.ID == "" || payload.Item.Type == "" {
-		return nil, errors.New("invalid Emby webhook payload")
+		return nil, fmt.Errorf("invalid Emby webhook payload")
 	}
 	record, mediaKind, ok := embyLikeRecord(payload.Item.Type, payload.Item.Name, payload.Item.SeriesName, payload.Item.ProductionYear, payload.Item.IndexNumber, payload.Item.ParentIndexNumber, payload.Item.RunTimeTicks, payload.PlaybackInfo.PositionTicks, payload.PlaybackInfo.PlayedToCompletion || action == ActionImportProgress && isEmbyMarkPlayedEvent(eventName), payload.Item.ProviderIDs, payload.Item.ID, payload.Date, actionAllowsSeries(action))
 	if !ok {
@@ -716,7 +716,7 @@ func isEmbyFavoriteRemovedEvent(eventName string) bool {
 }
 
 func containsEmbyFavoriteToken(eventName string) bool {
-	return strings.Contains(eventName, "favorite") || strings.Contains(eventName, "favourite") //nolint:misspell // provider event spelling.
+	return strings.Contains(eventName, "favorite") || strings.Contains(eventName, "favourite")
 }
 
 func actionAllowsSeries(action string) bool {

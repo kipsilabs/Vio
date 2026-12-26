@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -54,7 +53,9 @@ const (
 	metaClass           = "silo.class"
 	metaQuietLog        = "silo.quiet_log"
 	metaPermission      = "silo.permission"
+	metaLibraryScoped   = "silo.library_scoped"
 	metaDemoRestricted  = "silo.demo_restricted"
+	metaSameOrigin      = "silo.same_origin"
 	metaProfileOptional = "silo.profile_optional"
 	metaHouseholdGate   = "silo.household_profile_gate"
 	metaMaxBodyBytes    = "silo.max_body_bytes"
@@ -150,6 +151,11 @@ type Operation struct {
 	// engine's permissions. metadata_curation is item-scoped: its gate reads
 	// the {id} path parameter, so an operation naming it must declare one.
 	Permission string
+	// LibraryScoped runs the permission's library gate instead of its item
+	// gate, for an operation with no single target item, such as a listing.
+	// The gate records the caller's library scope (for metadata_curation,
+	// access.MetadataCurationScope) and the handler holds its results to it.
+	LibraryScoped bool
 	// DemoRestricted marks a mutation that demo mode refuses to non-admins.
 	// It is refused on reads and on ClassPublic, where no gate runs.
 	DemoRestricted bool
@@ -271,6 +277,10 @@ type Operation struct {
 	// details"). Every /admin operation records them already; any other
 	// operation, and every v1 route, records request rows only.
 	Audited bool
+	// BodyMayLackMediaType accepts a body sent with no Content-Type header, for
+	// a client whose HTTP stack sends none. The operation must read and decode
+	// the body itself; a Content-Type that is present is still checked.
+	BodyMayLackMediaType bool
 }
 
 type routeKey struct {
@@ -297,29 +307,6 @@ type Registry struct {
 	sameOriginPaths         []string
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
-
-	// preplayDiscoverySeen coalesces repeated detail reads for the same
-	// viewer/item/selected version. The player inventory poll deliberately
-	// bypasses the client cache and re-reads watch detail every few seconds;
-	// without this memo each poll re-lists and re-persists every provider
-	// candidate, advancing media_files.updated_at while a probe is writing its
-	// evidence. The map is bounded and entries are only a short-lived hint.
-	preplayDiscoveryMu   sync.Mutex
-	preplayDiscoverySeen map[string]time.Time
-	// preplayDiscoveryRunning marks the same keys while a detached listing for
-	// them is still running. A catalog detail read never waits for discovery,
-	// so without it a page refresh during a cold provider scrape would start a
-	// second listing for work that is already in flight.
-	preplayDiscoveryRunning map[string]struct{}
-
-	// virtualWarmSeen coalesces repeated detail reads that would schedule the
-	// same version's probe/warm chain. The playback handler already refuses a
-	// duplicate live chain; this memo also keeps a burst of reads (the client
-	// opens the page, the player polls inventory) from re-entering admission
-	// after a chain finishes. Entries are a short-lived hint, bounded like the
-	// discovery memo.
-	virtualWarmMu   sync.Mutex
-	virtualWarmSeen map[string]time.Time
 }
 
 // Declared is what the registry recorded for one operation; the runtime
@@ -384,6 +371,7 @@ func (reg *Registry) prepareOperation(op *Operation, inType, outType reflect.Typ
 	}
 	op.Metadata[metaClass] = op.Class
 	op.Metadata[metaPermission] = op.Permission
+	op.Metadata[metaLibraryScoped] = op.LibraryScoped
 	op.Metadata[metaDemoRestricted] = op.DemoRestricted
 	recordOriginDecisions(op)
 	op.Metadata[metaSameOrigin] = op.SameOrigin
@@ -423,6 +411,11 @@ func (reg *Registry) prepareOperation(op *Operation, inType, outType reflect.Typ
 	}
 	reg.recordDeclared(Declared{Method: op.Method, Path: op.Path, OperationID: op.OperationID, Class: op.Class,
 		Guarded: op.Guarded, Conditional: op.Conditional, CreateOnly: op.CreateOnly, RetrySafety: op.RetrySafety, Audited: op.Audited})
+	if op.SameOrigin {
+		reg.mu.Lock()
+		reg.sameOriginPaths = append(reg.sameOriginPaths, op.Path)
+		reg.mu.Unlock()
+	}
 	// Huma's defineErrors rewrites every status in Errors with the bare
 	// http.StatusText, and the registration's Responses map is shared with
 	// the copy it rewrites, so the declared descriptions are read first and
@@ -517,7 +510,10 @@ func checkOperation(op Operation) error {
 	if op.Permission != "" && !knownPermissions[op.Permission] {
 		return fmt.Errorf("permission %q is not a policy permission; a name the policy engine does not know decides nothing", op.Permission)
 	}
-	if op.Permission == policy.PermissionMetadataCuration && !declaresPathParam(op.Path, "id") {
+	if op.LibraryScoped && op.Permission != policy.PermissionMetadataCuration {
+		return fmt.Errorf("library scope is only defined for permission %s", policy.PermissionMetadataCuration)
+	}
+	if op.Permission == policy.PermissionMetadataCuration && !op.LibraryScoped && !declaresPathParam(op.Path, "id") {
 		return fmt.Errorf("permission %s is item scoped and its gate reads the {id} path parameter, "+
 			"but path %q declares none", policy.PermissionMetadataCuration, op.Path)
 	}
@@ -890,6 +886,18 @@ func (reg *Registry) AllowedMethods(path string) []string {
 	}
 	sort.Strings(rest)
 	return append(out, rest...)
+}
+
+// sameOriginPath reports whether path is an instance of a SameOrigin
+// operation's path. Few operations set it, so the scan is cheap enough for
+// every request.
+func (reg *Registry) sameOriginPath(path string) bool {
+	for _, pattern := range reg.sameOriginPaths {
+		if pathMatches(pattern, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // pathMatches reports whether a concrete request path is an instance of a

@@ -1,7 +1,26 @@
-import { RotateCcw, RotateCw } from "lucide-react";
+import { useRef, type ReactNode } from "react";
+import {
+  Flag,
+  Info,
+  MoreHorizontal,
+  PictureInPicture2,
+  RotateCcw,
+  RotateCw,
+  Scaling,
+  Tags,
+} from "lucide-react";
+import type { VideoFitMode } from "../types";
+import { PlayerMenuSurface } from "./PlayerMenuSurface";
+import { numberText, useT } from "@/i18n";
+import { cn } from "@/lib/utils";
+
+/** Decorative separator between values; not text, so not translated. */
+const SEPARATOR = "·";
+/** Between elapsed time and length, as in "10:00 / 41:42"; not text either. */
+const TIME_SEPARATOR = "/";
 
 /* ─────────────────────────────────────────────────────────────────────
-   Internal building blocks
+   Building blocks of the player controls
    ───────────────────────────────────────────────────────────────────── */
 
 export function TitleBlock({
@@ -107,7 +126,7 @@ export function TransportButton({
 }
 
 /** Curved arrow with the skip-seconds number centered in the loop. */
-export function SkipIcon({
+export function SkipGlyph({
   direction,
   seconds,
 }: {
@@ -116,11 +135,171 @@ export function SkipIcon({
 }) {
   const Arrow = direction === "back" ? RotateCcw : RotateCw;
   return (
-    <span className="relative flex h-7 w-7 items-center justify-center">
-      <Arrow className="h-7 w-7" strokeWidth={1.6} />
-      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[8.5px] font-semibold tracking-tight tabular-nums">
-        {seconds}
-      </span>
+    <span className="hud-skip-glyph" aria-hidden="true">
+      <Arrow />
+      <span>{numberText(seconds)}</span>
     </span>
+  );
+}
+
+interface MoreMenuItemsProps {
+  close: () => void;
+  pipAvailable: boolean;
+  onTogglePiP?: () => void;
+  videoFit: VideoFitMode;
+  onVideoFitToggle: () => void;
+  showPlaybackInfo: boolean;
+  onTogglePlaybackInfo: () => void;
+  markerEditAvailable: boolean;
+  markerEditActive: boolean;
+  onToggleMarkerEdit?: () => void;
+  onReportProblem?: () => void;
+}
+
+/** The less frequent controls, shared by the desktop More menu and the compact overflow. */
+export function MoreMenuItems({
+  close,
+  pipAvailable,
+  onTogglePiP,
+  videoFit,
+  onVideoFitToggle,
+  showPlaybackInfo,
+  onTogglePlaybackInfo,
+  markerEditAvailable,
+  markerEditActive,
+  onToggleMarkerEdit,
+  onReportProblem,
+}: MoreMenuItemsProps) {
+  const t = useT();
+  return (
+    <>
+      <OverflowToggle
+        icon={<Scaling />}
+        label={t("web.player.controls.fillScreen")}
+        checked={videoFit === "cover"}
+        onClick={onVideoFitToggle}
+      />
+      <OverflowToggle
+        icon={<Info />}
+        label={t("web.player.controls.playbackInfo")}
+        checked={showPlaybackInfo}
+        onClick={() => {
+          onTogglePlaybackInfo();
+          close();
+        }}
+      />
+      {markerEditAvailable && onToggleMarkerEdit && (
+        <OverflowToggle
+          icon={<Tags />}
+          label={t("web.player.controls.editMarkers")}
+          checked={markerEditActive}
+          onClick={() => {
+            onToggleMarkerEdit();
+            close();
+          }}
+        />
+      )}
+      {pipAvailable && onTogglePiP && (
+        <OverflowAction
+          icon={<PictureInPicture2 />}
+          label={t("web.player.controls.pictureInPictureItem")}
+          onClick={() => {
+            onTogglePiP();
+            close();
+          }}
+        />
+      )}
+      {onReportProblem && (
+        <OverflowAction
+          icon={<Flag />}
+          label={t("web.issues.actions.reportProblem")}
+          onClick={() => {
+            close();
+            onReportProblem();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+export function MoreMenu({
+  open,
+  onOpenChange,
+  ...items
+}: Omit<MoreMenuItemsProps, "close"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT();
+  const menuRef = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={menuRef} className="relative">
+      <button
+        type="button"
+        className="hud-icon-btn"
+        aria-label={t("web.player.controls.moreOptions")}
+        title={t("web.player.controls.more")}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => onOpenChange(!open)}
+      >
+        <MoreHorizontal />
+      </button>
+      {open && (
+        <PlayerMenuSurface
+          title={t("web.player.controls.more")}
+          anchorRef={menuRef}
+          className="hud-popover"
+          onClose={() => onOpenChange(false)}
+        >
+          <MoreMenuItems close={() => onOpenChange(false)} {...items} />
+        </PlayerMenuSurface>
+      )}
+    </div>
+  );
+}
+
+export function OverflowAction({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button role="menuitem" type="button" className="hud-item" onClick={onClick}>
+      <span aria-hidden="true" className="hud-item-icon">
+        {icon}
+      </span>
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function OverflowToggle({
+  icon,
+  label,
+  checked,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  checked: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      role="menuitemcheckbox"
+      type="button"
+      aria-checked={checked}
+      className="hud-item"
+      onClick={onClick}
+    >
+      <span aria-hidden="true" className="hud-item-icon">
+        {icon}
+      </span>
+      <span>{label}</span>
+      <span aria-hidden="true" className="hud-switch" />
+    </button>
   );
 }

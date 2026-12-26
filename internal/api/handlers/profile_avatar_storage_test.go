@@ -10,6 +10,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/s3client"
 )
 
@@ -30,7 +31,8 @@ func TestProfileAvatarStoreAllowsOnlyLocalWithoutPrivateS3(t *testing.T) {
 		t.Fatal("local storage advertises direct URLs")
 	}
 	signer := artworkurl.NewSigner("test-secret", time.Minute)
-	_, rawURL := resolveProfileAvatar(context.Background(), store, time.Minute, "upload:profile-avatars/1/main/original.webp", artworkurl.NewServerResolver(signer))
+	avatars := profileavatar.New(profileavatar.Config{Store: store, Resolver: artworkurl.NewServerResolver(signer), LegacyTTL: time.Minute})
+	_, rawURL := avatars.URL(context.Background(), "upload:profile-avatars/1/main/original.webp")
 	signed, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)

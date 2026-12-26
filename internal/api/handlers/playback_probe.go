@@ -20,8 +20,13 @@ import (
 
 // PlaybackProbeRedirect chooses client egress with the playback routing policy.
 // The discovery URL stays stable; each download gets a fresh short-lived token.
-func (h *PlaybackHandler) PlaybackProbeRedirect(ctx context.Context, user int, size int) (string, error) {
+// device is the caller's X-Silo-Device-Id and transport the media_transport the
+// probe asked for; a direct_only device is never sent to a proxy. The probe
+// token names the device, so the proxy can send its receipt.
+func (h *PlaybackHandler) PlaybackProbeRedirect(ctx context.Context, user int, size int, device, transport string) (string, error) {
+	ctx = h.withDirectProbeV3(ctx, user, device, transport)
 	path := netaccess.PathFromContext(ctx)
+	direct := directMediaFromContext(ctx)
 	servesProbes, someLack := h.proxyTransportFeatureEligibilityV3(ctx, playback.TransportFeatureBandwidthProbeV1)
 	if d := directRequestFromContext(ctx); d != nil && d.enrolled {
 		// An enrolled device must send back a receipt, so a proxy that sends none
@@ -52,9 +57,9 @@ func (h *PlaybackHandler) PlaybackProbeRedirect(ctx context.Context, user int, s
 		defer releaser.ReleaseSession(id)
 	}
 	resolve := func(eligible func(*nodepool.Node) bool) (noderouting.Decision, error) {
-		return noderouting.Resolve(planner, noderouting.ResolveRequest{Request: noderouting.Request{
+		return resolveRouteV3(ctx, planner, noderouting.ResolveRequest{Request: noderouting.Request{
 			Workload: noderouting.WorkloadDirectPlay, Delivery: noderouting.DeliveryDirect, Policy: h.playbackRoutingPolicyForContextV3(ctx), ProxyAllowed: h.JWTSecret != "",
-		}, SessionID: id, ProxyEligible: nodepool.ClientReachableVia(path, eligible)})
+		}, SessionID: id, ProxyEligible: nodepool.MediaReachableVia(path, direct, eligible)})
 	}
 	decision, err := resolve(servesProbes)
 	if err != nil || !decision.Selected() {
@@ -93,5 +98,5 @@ func (h *PlaybackHandler) PlaybackProbeRedirect(ctx context.Context, user int, s
 		}
 		return "", nil
 	}
-	return fmt.Sprintf("%s/stream/bandwidth-probe/%s?size=%d", decision.Plan.ProxyNode.ClientURLFor(path), token, size), nil
+	return fmt.Sprintf("%s/stream/bandwidth-probe/%s?size=%d", decision.Plan.ProxyNode.MediaURLFor(path, direct), token, size), nil
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
-	"github.com/Silo-Server/silo-server/internal/netaccess"
 )
 
 func newLoginRateLimitTestRouter(t *testing.T) (http.Handler, *Handler, *LoginLimiter, string) {

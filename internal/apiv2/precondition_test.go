@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/Silo-Server/silo-server/internal/httpetag"
 )
 
 func TestEvaluateIfMatch(t *testing.T) {

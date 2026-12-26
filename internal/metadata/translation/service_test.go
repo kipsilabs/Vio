@@ -3,7 +3,6 @@ package translation
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"fmt"
 	"strings"
@@ -280,12 +279,6 @@ func (c *upperChat) fn(_ context.Context, _ string, user string) (string, error)
 	return string(b), nil
 }
 
-func (c *upperChat) callCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.calls
-}
-
 // --- helpers ---
 
 func testService(t *testing.T, repo *fakeRepo, content *fakeContent, locs *fakeLocs, chat *upperChat) *Service {
@@ -377,7 +370,7 @@ func TestLibraryPrewarmStopsOnProviderFailure(t *testing.T) {
 	var calls atomic.Int32
 	failing := func(context.Context, string, string) (string, error) {
 		calls.Add(1)
-		return "", errors.New("quota exceeded")
+		return "", fmt.Errorf("quota exceeded")
 	}
 	svc := newService(t, repo, content, locs, failing, jobrunner.NewSemaphore(1))
 

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
+	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/directconn"
@@ -154,16 +156,11 @@ func TestValidateSeekReanchorPlanV3RejectsRouteDrift(t *testing.T) {
 			value.EffectiveRecipe.AudioChannels = &changed
 		}},
 		{name: "subtitle artifact format", mutate: func(value *playback.PlanV3) {
-			copy := *value.Subtitle.Artifact
-			copy.Format = "vtt"
-			value.Subtitle.Artifact = &copy
+			artifact := *value.Subtitle.Artifact
+			artifact.Format = "vtt"
+			value.Subtitle.Artifact = &artifact
 		}},
 		{name: "effective version", mutate: func(value *playback.PlanV3) { value.EffectiveMediaFileID = 84 }},
-		{name: "effective virtual URI", mutate: func(value *playback.PlanV3) { value.EffectiveVirtualURI = "virtual://movie/x?result=b" }},
-		// Source substitution: every route field, track, and claim is unchanged,
-		// only the bytes the plan names differ. A seek reanchor replays the
-		// running plan, so this must be refused like any other route drift.
-		{name: "source descriptor", mutate: func(value *playback.PlanV3) { value.Source.BitDepth = 10 }},
 		{name: "track", mutate: func(value *playback.PlanV3) {
 			index := 1
 			value.SelectedTracks.Audio = &playback.TrackIdentityV3{ID: playback.TrackIDV3(42, "audio", index), Index: &index}
@@ -184,7 +181,7 @@ func TestFrozenSubtitleIdentityV3RejectsExternalAndEmbeddedInventoryDrift(t *tes
 	file := v3HandlerFixtureFile(t)
 	file.ExternalSubtitles = []models.ExternalSubtitle{{Path: "/subs/en.srt", Format: "srt"}, {Path: "/subs/de.srt", Format: "srt"}}
 	file.SubtitleTracks = []models.SubtitleTrack{{Index: 3, Codec: "ass"}}
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 
 	externalIndex := 1 // /subs/de.srt
 	externalResult := playback.PlannerResultV3{Plan: &playback.PlanV3{PlanID: "plan:external"}, PlayMethod: playback.PlayDirect, SubtitleTrackIndex: externalIndex, SubtitleTransportTrackIndex: externalIndex}
@@ -309,7 +306,7 @@ func TestPrepareTransportV3KeepsCastHLSStreamTokenInQuery(t *testing.T) {
 
 func TestPrepareLocalTransportV3ReturnsStableTerminalWhenFFmpegExitsBeforeReady(t *testing.T) {
 	manager := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(manager)
+	handler := newKeyedPlaybackHandler(manager)
 	handler.PlaybackConfig = playbackTestConfig(writePlaybackTestFFmpegAlwaysFailing(t), t.TempDir())
 	file := v3HandlerFixtureFile(t)
 	plan := &playback.PlanV3{PlanID: "plan:startup-failure", Delivery: playback.DeliveryTranscodeHLSV3}
@@ -346,7 +343,7 @@ func TestSessionStartErrorV3SeparatesAccountLimitsFromServerCapacity(t *testing.
 	}{
 		{err: playback.ErrTooManyStreams, reason: "stream_limit_reached", retryable: true},
 		{err: playback.ErrTooManyTranscodes, reason: "transcode_limit_reached", retryable: true},
-		{err: playback.ErrTranscodingDisabled, reason: transcodingDisabledCode},
+		{err: playback.ErrTranscodingDisabled, reason: "transcoding_disabled"},
 		{err: playback.ErrPlaybackNotAllowed, reason: "policy_denied"},
 	} {
 		got := sessionStartErrorV3(fmt.Errorf("wrapped: %w", tc.err))
@@ -400,333 +397,8 @@ func TestSanitizeDiagnosticsV3PreservesPlayerFailureEvidence(t *testing.T) {
 	}
 }
 
-func TestRemapSubtitleSelectionV3RejectsNegativeIndex(t *testing.T) {
-	index := -1
-	request := playback.StartRequestV3{SubtitleTrackIndex: &index}
-	source := &models.MediaFile{ID: 1, ExternalSubtitles: []models.ExternalSubtitle{{Language: "eng", Format: "srt"}}}
-	target := &models.MediaFile{ID: 2, ExternalSubtitles: []models.ExternalSubtitle{{Language: "eng", Format: "srt"}}}
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
-	dropped, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request)
-	if err != nil || dropped {
-		t.Fatalf("explicit off remap = (dropped=%v, err=%v), want it preserved", dropped, err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != playback.SubtitleTrackOffIndexV3 {
-		t.Fatalf("explicit off remap mutated the selection to %v", request.SubtitleTrackIndex)
-	}
-
-	invalid := playback.SubtitleTrackOffIndexV3 - 1
-	request = playback.StartRequestV3{SubtitleTrackIndex: &invalid}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err == nil {
-		t.Fatal("subtitle index below the off sentinel was accepted")
-	}
-}
-
-// The identity remap covers a carried selection by language/format. When it
-// cannot find a counterpart it reports a non-terminal miss and leaves the
-// selection in place, so the handler can keep hunting among the other
-// candidates for one that honors it and degrade to subtitles-off only after
-// all of them have been tried. The prod failure was a carried ordinal (20+)
-// resumed onto a 3-track edition, where nothing matches; the handler's degrade
-// path keeps playback alive instead of hard-failing the start.
-func TestRemapSubtitleSelectionV3MissSignalsDegrade(t *testing.T) {
-	source := &models.MediaFile{ID: 1, SubtitleTracks: []models.SubtitleTrack{{Language: "eng", Codec: "subrip"}}}
-	target := &models.MediaFile{ID: 2, SubtitleTracks: []models.SubtitleTrack{{Language: "fra", Codec: "subrip"}}}
-	request := playback.StartRequestV3{
-		SubtitleTrackIndex: new(0),
-		SubtitleTrackID:    playback.TrackIDV3(source.ID, "subtitle", 0),
-	}
-	handler := &PlaybackHandler{}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); !errors.Is(err, errSubtitleUnavailableInTargetV3) {
-		t.Fatalf("remap miss err = %v, want errSubtitleUnavailableInTargetV3", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 0 || request.SubtitleTrackID == "" {
-		t.Fatalf("remap miss must preserve the selection for the caller: index=%v id=%q", request.SubtitleTrackIndex, request.SubtitleTrackID)
-	}
-}
-
-// Two sidecars in the same language/format/flags are distinct physical tracks.
-// The edition-switch matcher must prefer the one whose displayed title the
-// viewer selected instead of collapsing onto the first identity match.
-func TestRemapSubtitleSelectionV3UsesTitleTiebreakForExternalTracks(t *testing.T) {
-	source := &models.MediaFile{ID: 1, ExternalSubtitles: []models.ExternalSubtitle{
-		{Path: "/subs/a.en.srt", Language: "eng", Format: "srt", Title: "Commentary"},
-	}}
-	target := &models.MediaFile{ID: 2, ExternalSubtitles: []models.ExternalSubtitle{
-		{Path: "/subs/main.en.srt", Language: "eng", Format: "srt", Title: "Main"},
-		{Path: "/subs/commentary.en.srt", Language: "eng", Format: "srt", Title: "Commentary"},
-	}}
-	handler := &PlaybackHandler{}
-	request := playback.StartRequestV3{
-		SubtitleTrackIndex: new(0),
-		SubtitleTrackID:    playback.TrackIDV3(source.ID, "subtitle", 0),
-	}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err != nil {
-		t.Fatalf("remap: %v", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 1 {
-		t.Fatalf("external remap index = %v, want 1 (the Commentary sidecar, not the first English one)", request.SubtitleTrackIndex)
-	}
-}
-
-func TestRemapSubtitleSelectionV3UsesTitleTiebreakForEmbeddedTracks(t *testing.T) {
-	source := &models.MediaFile{ID: 1, SubtitleTracks: []models.SubtitleTrack{
-		{Index: 0, Language: "eng", Codec: "subrip", Title: "Commentary"},
-	}}
-	target := &models.MediaFile{ID: 2, SubtitleTracks: []models.SubtitleTrack{
-		{Index: 0, Language: "eng", Codec: "subrip", Title: "Main"},
-		{Index: 1, Language: "eng", Codec: "subrip", Title: "Commentary"},
-	}}
-	handler := &PlaybackHandler{}
-	request := playback.StartRequestV3{
-		SubtitleTrackIndex: new(0),
-		SubtitleTrackID:    playback.TrackIDV3(source.ID, "subtitle", 0),
-	}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err != nil {
-		t.Fatalf("remap: %v", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 1 {
-		t.Fatalf("embedded remap index = %v, want 1 (the Commentary track, not the first English one)", request.SubtitleTrackIndex)
-	}
-}
-
-// An untitled selection carries no title evidence, so the historical
-// first-identity-match behavior remains.
-func TestRemapSubtitleSelectionV3UntitledSelectionKeepsFirstMatch(t *testing.T) {
-	source := &models.MediaFile{ID: 1, SubtitleTracks: []models.SubtitleTrack{
-		{Index: 0, Language: "eng", Codec: "subrip"},
-	}}
-	target := &models.MediaFile{ID: 2, SubtitleTracks: []models.SubtitleTrack{
-		{Index: 0, Language: "eng", Codec: "subrip", Title: "Main"},
-		{Index: 1, Language: "eng", Codec: "subrip", Title: "Commentary"},
-	}}
-	handler := &PlaybackHandler{}
-	request := playback.StartRequestV3{SubtitleTrackIndex: new(0)}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err != nil {
-		t.Fatalf("remap: %v", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 0 {
-		t.Fatalf("untitled remap index = %v, want 0 (first identity match)", request.SubtitleTrackIndex)
-	}
-}
-
-// A carried audio ordinal from a richer version (or an explicit pick the
-// effective edition lacks) degrades to the file's default track instead of
-// failing the start. Only a malformed identity stays a client error.
-func TestResolveV3AudioIndexOutOfRangeDegradesToDefault(t *testing.T) {
-	file := &models.MediaFile{ID: 7, AudioTracks: []models.AudioTrack{
-		{Codec: "aac", Language: "eng", Channels: 2},
-		{Codec: "ac3", Language: "fra", Channels: 6, Default: true},
-	}}
-	index := 20
-	got, _, err := resolveV3AudioIndex(file, "", &index)
-	if err != nil {
-		t.Fatalf("out-of-range audio index must degrade, not error: %v", err)
-	}
-	if want := directPlayAudioTrackIndex(file); got != want {
-		t.Fatalf("index = %d, want default %d", got, want)
-	}
-	if _, _, err := resolveV3AudioIndex(file, "junk", nil); err == nil {
-		t.Fatal("malformed audio identity was accepted")
-	}
-}
-
-// The carried-audio path mirrors subtitles: a missing source version or a
-// malformed identity degrades to the server's already-resolved track (ok=false)
-// instead of returning an error that would terminal the start.
-func TestResolveCarriedAudioTrackV3DegradesWhenSourceMissing(t *testing.T) {
-	target := &models.MediaFile{ID: 5, AudioTracks: []models.AudioTrack{
-		{Codec: "aac", Default: true}, {Codec: "ac3"},
-	}}
-	handler := &PlaybackHandler{}
-	if got, ok := handler.resolveCarriedAudioTrackV3(context.Background(), playback.TrackIDV3(target.ID, "audio", 1), target, nil); !ok || got != 1 {
-		t.Fatalf("same-file carried audio = (%d, %v), want (1, true)", got, ok)
-	}
-	if got, ok := handler.resolveCarriedAudioTrackV3(context.Background(), playback.TrackIDV3(999, "audio", 0), target, nil); ok {
-		t.Fatalf("missing source version = (%d, true), want ok=false", got)
-	}
-	if _, ok := handler.resolveCarriedAudioTrackV3(context.Background(), "not-a-track-id", target, nil); ok {
-		t.Fatal("malformed carried identity must not resolve")
-	}
-}
-
-// The start path must surface the lost explicit choice as a degradation
-// warning: a carried English selection on a version that only has French plays
-// that version's default, but the client is told the selection was not honored.
-func TestHandleStartPlaybackV3WarnsWhenCarriedAudioHasNoEquivalent(t *testing.T) {
-	source := v3HandlerFixtureFile(t)
-	source.ID = 100
-	source.AudioTracks = []models.AudioTrack{{Index: 0, Language: "en", Codec: "aac", Channels: 2, Default: true}}
-	target := v3HandlerFixtureFile(t)
-	target.ID = 200
-	target.AudioTracks = []models.AudioTrack{{Index: 0, Language: "fr", Codec: "aac", Channels: 2, Default: true}}
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0), mapPlaybackFileResolver{files: map[int]*models.MediaFile{source.ID: source, target.ID: target}})
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-	handler.FileVersionFetcher = testPlaybackFileVersionFetcher{byContent: map[string][]*models.MediaFile{"movie-1": {source, target}}}
-
-	request := v3HandlerStartRequest()
-	request.FileID = target.ID
-	request.FileSelection = playback.FileSelectionExplicitV3
-	request.CarriedAudioTrackID = playback.TrackIDV3(source.ID, "audio", 0)
-	started := startV3PlaybackForHandlerTest(t, handler, request)
-	if started.PlaybackPlan == nil || started.PlaybackPlan.SelectedTracks.Audio == nil ||
-		started.PlaybackPlan.SelectedTracks.Audio.Index == nil || *started.PlaybackPlan.SelectedTracks.Audio.Index != 0 {
-		t.Fatalf("plan audio = %#v, want the target's default track at 0", started.PlaybackPlan)
-	}
-	found := false
-	for _, warning := range started.PlaybackPlan.DegradationWarnings {
-		if warning.Code == playback.DegradationWarningAudioTrackUnavailableV3 {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("degradation warnings = %+v, want audio_track_unavailable for the lost carried choice", started.PlaybackPlan.DegradationWarnings)
-	}
-}
-
-// A version switch carries the viewer's explicit audio choice by language
-// family. When the target has no track carrying that language,
-// MatchAudioTrackAcrossVersions falls back to the target's default; reporting
-// that as a successful carry would play another language silently. The carry
-// must fail so the caller degrades with a warning.
-func TestResolveCarriedAudioTrackV3DegradesWhenVersionLacksSelection(t *testing.T) {
-	source := &models.MediaFile{ID: 100, AudioTracks: []models.AudioTrack{
-		{Index: 0, Language: "en", Codec: "aac", Channels: 2},
-		{Index: 1, Language: "ja", Codec: "aac", Channels: 2},
-	}}
-	missing := &models.MediaFile{ID: 200, AudioTracks: []models.AudioTrack{
-		{Index: 0, Language: "fr", Codec: "ac3", Channels: 6, Default: true},
-	}}
-	handler := &PlaybackHandler{}
-	if got, ok := handler.resolveCarriedAudioTrackV3(context.Background(), playback.TrackIDV3(source.ID, "audio", 0), missing, source); ok {
-		t.Fatalf("carried English onto a French-only version = (%d, true), want ok=false", got)
-	}
-
-	// A different codec/layout is fine: identity is the concrete language.
-	sameLanguage := &models.MediaFile{ID: 300, AudioTracks: []models.AudioTrack{
-		{Index: 0, Language: "ja", Codec: "aac", Channels: 2, Default: true},
-		{Index: 1, Language: "en", Codec: "ac3", Channels: 6},
-	}}
-	got, ok := handler.resolveCarriedAudioTrackV3(context.Background(), playback.TrackIDV3(source.ID, "audio", 0), sameLanguage, source)
-	if !ok || got != 1 {
-		t.Fatalf("carried English onto an English AC3 track = (%d, %v), want (1, true)", got, ok)
-	}
-}
-
-// downloadedSubtitleRepoByFile returns a distinct downloaded-subtitle list per
-// media file, unlike handlerMockSubtitleRepo which returns one list regardless
-// of file. Remap tests need the two versions' rows to differ.
-type downloadedSubtitleRepoByFile struct {
-	subtitles.Repository
-	byFile map[int][]subtitles.DownloadedSubtitle
-}
-
-func (r downloadedSubtitleRepoByFile) ListDownloadedSubtitles(_ context.Context, mediaFileID int) ([]subtitles.DownloadedSubtitle, error) {
-	return append([]subtitles.DownloadedSubtitle(nil), r.byFile[mediaFileID]...), nil
-}
-
-func (r downloadedSubtitleRepoByFile) GetDownloadedSubtitle(_ context.Context, id int) (*subtitles.DownloadedSubtitle, error) {
-	for _, list := range r.byFile {
-		for i := range list {
-			if list[i].ID == id {
-				copy := list[i]
-				return &copy, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
-func TestRemapSubtitleSelectionV3PrefersDownloadedSubtitleID(t *testing.T) {
-	source := &models.MediaFile{ID: 1}
-	target := &models.MediaFile{ID: 2}
-	repo := downloadedSubtitleRepoByFile{byFile: map[int][]subtitles.DownloadedSubtitle{
-		source.ID: {{ID: 71, MediaFileID: source.ID, Language: "eng", Format: subtitles.FormatSRT}},
-		// Two same-language/format rows with the empty release name virtual
-		// rows persist. Only the stable id distinguishes them.
-		target.ID: {
-			{ID: 72, MediaFileID: target.ID, Language: "eng", Format: subtitles.FormatSRT},
-			{ID: 71, MediaFileID: target.ID, Language: "eng", Format: subtitles.FormatSRT},
-		},
-	}}
-	handler := &PlaybackHandler{SubtitleRepo: repo}
-	index := 0
-	request := playback.StartRequestV3{SubtitleTrackIndex: &index}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err != nil {
-		t.Fatalf("remap failed: %v", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 1 {
-		t.Fatalf("remap index = %v, want 1 (id-matched row)", request.SubtitleTrackIndex)
-	}
-	if request.SubtitleTrackID != playback.TrackIDV3(target.ID, "subtitle", 1) {
-		t.Fatalf("remap id = %q, want target index 1 identity", request.SubtitleTrackID)
-	}
-}
-
-func TestRemapSubtitleSelectionV3FallsBackToReleaseNameWithoutIDs(t *testing.T) {
-	source := &models.MediaFile{ID: 3}
-	target := &models.MediaFile{ID: 4}
-	repo := downloadedSubtitleRepoByFile{byFile: map[int][]subtitles.DownloadedSubtitle{
-		source.ID: {{Language: "eng", Format: subtitles.FormatSRT, ReleaseName: "release-a"}},
-		target.ID: {
-			{Language: "eng", Format: subtitles.FormatSRT, ReleaseName: "release-b"},
-			{Language: "eng", Format: subtitles.FormatSRT, ReleaseName: "release-a"},
-		},
-	}}
-	handler := &PlaybackHandler{SubtitleRepo: repo}
-	index := 0
-	request := playback.StartRequestV3{SubtitleTrackIndex: &index}
-	if _, err := handler.remapSubtitleSelectionV3(context.Background(), source, target, &request); err != nil {
-		t.Fatalf("remap failed: %v", err)
-	}
-	if request.SubtitleTrackIndex == nil || *request.SubtitleTrackIndex != 1 {
-		t.Fatalf("remap index = %v, want 1 (release-name match)", request.SubtitleTrackIndex)
-	}
-}
-
-// Audio cannot simply be dropped the way subtitles can, so it falls back to the
-// file's own default rather than refusing to play.
-func TestResolveV3AudioIndexFallsBackWhenSelectionIsOutOfRange(t *testing.T) {
-	out := 7
-	file := &models.MediaFile{ID: 1, AudioTracks: []models.AudioTrack{{Language: "eng"}, {Language: "swe"}}}
-
-	index, degraded, err := resolveV3AudioIndex(file, "", &out)
-	if err != nil {
-		t.Fatalf("an out-of-range audio selection must not fail the start: %v", err)
-	}
-	if !degraded {
-		t.Fatal("falling back was not reported as a degradation")
-	}
-	if want := normalizeAudioTrackIndex(file, out); index != want {
-		t.Fatalf("fell back to %d, want the file default %d", index, want)
-	}
-}
-
-// The fallback never lands on a track FFmpeg cannot decode, while an explicit
-// choice of one is kept for the planner to refuse by name.
-func TestResolveV3AudioIndexAvoidsUndecodableFallback(t *testing.T) {
-	file := &models.MediaFile{ID: 1, AudioTracks: []models.AudioTrack{{Codec: "", Default: true}, {Codec: "eac3"}}}
-
-	out := 7
-	if index, degraded, err := resolveV3AudioIndex(file, "", &out); err != nil || !degraded || index != 1 {
-		t.Fatalf("out-of-range fallback = %d degraded=%v err=%v, want the decodable track 1", index, degraded, err)
-	}
-	explicit := 0
-	if index, degraded, err := resolveV3AudioIndex(file, "", &explicit); err != nil || degraded || index != 0 {
-		t.Fatalf("explicit undecodable choice = %d degraded=%v err=%v, want it kept", index, degraded, err)
-	}
-}
-
-func TestResolveV3AudioIndexRejectsNegativeIndex(t *testing.T) {
-	negative := -1
-	file := &models.MediaFile{ID: 1, AudioTracks: []models.AudioTrack{{Language: "eng"}}}
-	if _, degraded, err := resolveV3AudioIndex(file, "", &negative); err == nil || degraded {
-		t.Fatalf("a negative audio index must be rejected, not degraded: degraded=%v err=%v", degraded, err)
-	}
-}
-
 func TestRouteEventV3HasPerUserLimitAcrossAttemptIDs(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	for i := 0; i < 600; i++ {
 		attemptID := "attempt-" + strconv.Itoa(i/100)
 		if !handler.allowRouteEventV3(7, attemptID) {
@@ -740,7 +412,7 @@ func TestRouteEventV3HasPerUserLimitAcrossAttemptIDs(t *testing.T) {
 
 func v3HandlerFixtureFile(t *testing.T) *models.MediaFile {
 	t.Helper()
-	return &models.MediaFile{ID: 42, ContentID: "movie-1", FilePath: writePlaybackTestMediaFile(t, "movie.mp4"), Container: "mp4", CodecVideo: "h264", CodecAudio: "aac", Resolution: "1080p", Bitrate: 8_000, AudioChannels: 2, Duration: 3600, VideoTracks: []models.VideoTrack{{Codec: "h264", Profile: "high", Level: 41, Width: 1920, Height: 1080, FrameRate: "24000/1001", Bitrate: 8_000, BitDepth: 8, VideoRange: videoRangeSDR, VideoRangeType: videoRangeSDR}}, AudioTracks: []models.AudioTrack{{Codec: "aac", Channels: 2, Layout: "stereo", Default: true}}}
+	return &models.MediaFile{ID: 42, ContentID: "movie-1", FilePath: writePlaybackTestMediaFile(t, "movie.mp4"), Container: "mp4", CodecVideo: "h264", CodecAudio: "aac", Resolution: "1080p", Bitrate: 8_000, AudioChannels: 2, Duration: 3600, VideoTracks: []models.VideoTrack{{Codec: "h264", Profile: "high", Level: 41, Width: 1920, Height: 1080, FrameRate: "24000/1001", Bitrate: 8_000, BitDepth: 8, VideoRange: "SDR", VideoRangeType: "SDR"}}, AudioTracks: []models.AudioTrack{{Codec: "aac", Channels: 2, Layout: "stereo", Default: true}}}
 }
 
 func stubCopySeekAnchorV3(handler *PlaybackHandler) {
@@ -766,112 +438,6 @@ func lowerAlternateFileV3(source *models.MediaFile) *models.MediaFile {
 
 func v3HandlerStartRequest() playback.StartRequestV3 {
 	return playback.StartRequestV3{ProtocolVersion: playback.ProtocolV3, ClientFeatures: []string{playback.FeaturePlaybackPlanV3}, FileID: 42, ProfileID: "profile-1", PlaybackAttemptID: "attempt-handler-0001", QualityPreference: "original", SubtitleFidelityPreference: playback.SubtitleFidelityCompatibleV3, Capabilities: playback.ClientCodecCapabilitiesV3{VideoEvidence: playback.EvidenceExactV3, AudioEvidence: playback.EvidenceExactV3, CodecsVideo: []string{"h264"}, CodecsVideoHardware: []string{"h264"}, CodecsAudio: []string{"aac"}, Containers: []string{"mp4"}, MaxResolution: "1080p", VideoDecode: []playback.VideoDecodeCapabilityV3{{Codec: "h264", Profiles: []string{"high"}, Levels: []int{41}, BitDepths: []int{8}, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, MaxBitrateKbps: 20_000, Hardware: true}}}, ClientPlaybackContext: playback.ClientPlaybackContextV3{ProtocolVersion: playback.ProtocolV3, FormFactor: "tv", AppVersion: "test", Device: playback.DeviceContextV3{Platform: "android"}, Output: playback.OutputContextV3{OutputContextID: "route-1"}, Deliveries: map[string]playback.DeliveryCapabilityV3{playback.DeliveryClassOriginalHTTPV3: {Enabled: true, SupportedOnDevice: true, Subtitles: playback.DeliverySubtitleCapabilitiesV3{EmbeddedText: true, SidecarText: true}}}}}
-}
-
-// A file ffprobe rejected is refused with a non-retryable reason that names the
-// file, and a readable version of the same item plays in its place.
-func TestHandleStartPlaybackV3RefusesUnreadableFileAndFallsBackToReadableVersion(t *testing.T) {
-	failedAt := time.Now().UTC()
-	broken := &models.MediaFile{ID: 42, ContentID: "movie-1", FilePath: writePlaybackTestMediaFile(t, "broken.mkv"), ProbeFailedAt: &failedAt}
-	start := func(t *testing.T, files ...*models.MediaFile) playback.DecisionResponseV3 {
-		t.Helper()
-		byID := make(map[int]*models.MediaFile, len(files))
-		for _, file := range files {
-			byID[file.ID] = file
-		}
-		handler := NewPlaybackHandler(playback.NewSessionManager(0, 0), mapPlaybackFileResolver{files: byID})
-		handler.FileVersionFetcher = testPlaybackFileVersionFetcher{byContent: map[string][]*models.MediaFile{"movie-1": files}}
-		handler.ItemAccess = allowAllPlaybackItemAccess{}
-		request := v3HandlerStartRequest()
-		request.QualityPreference = "auto"
-		response := postPlaybackStartV3(t, handler, marshalV3StartRequest(t, request))
-		return response
-	}
-
-	response := start(t, broken)
-	if response.Terminal == nil || response.Terminal.Reason != playback.TerminalSourceUnreadableV3 || response.Terminal.Retryable {
-		t.Fatalf("terminal = %#v, plan = %#v", response.Terminal, response.PlaybackPlan)
-	}
-
-	readable := v3HandlerFixtureFile(t)
-	readable.ID = 84
-	response = start(t, broken, readable)
-	if response.Terminal != nil || response.PlaybackPlan == nil || response.PlaybackPlan.EffectiveMediaFileID != readable.ID {
-		t.Fatalf("fallback terminal = %#v, plan = %#v", response.Terminal, response.PlaybackPlan)
-	}
-}
-
-// The alternate-version fallback only considers versions the viewer may play.
-// The sibling lookup is unfiltered, so a version in a library the viewer
-// cannot open, or above their playback-quality ceiling, must never stand in
-// for the requested one.
-func TestHandleStartPlaybackV3AlternateFallbackHonorsViewerAccess(t *testing.T) {
-	failedAt := time.Now().UTC()
-	broken := &models.MediaFile{ID: 42, ContentID: "movie-1", MediaFolderID: 1, FilePath: writePlaybackTestMediaFile(t, "broken.mkv"), ProbeFailedAt: &failedAt}
-	restricted := v3HandlerFixtureFile(t)
-	restricted.ID, restricted.MediaFolderID = 84, 2
-	// The client could direct-play this 4K version; only the viewer's
-	// playback-quality ceiling rules it out.
-	overCeiling := v3HandlerFixtureFile(t)
-	overCeiling.ID, overCeiling.MediaFolderID, overCeiling.Resolution = 85, 1, "2160p"
-	overCeiling.VideoTracks = append([]models.VideoTrack(nil), overCeiling.VideoTracks...)
-	overCeiling.VideoTracks[0].Width, overCeiling.VideoTracks[0].Height, overCeiling.VideoTracks[0].Level = 3840, 2160, 51
-	allowed := v3HandlerFixtureFile(t)
-	allowed.ID, allowed.MediaFolderID = 86, 1
-	scope := access.Scope{UserID: 1, ProfileID: "profile-1", AllowedLibraryIDs: []int{1}, LibrariesRestricted: true, MaxPlaybackQuality: access.PlaybackQualityStandard}
-	var probeEnsurer PlaybackProbeEnsurer
-
-	start := func(t *testing.T, files ...*models.MediaFile) playback.DecisionResponseV3 {
-		t.Helper()
-		byID := make(map[int]*models.MediaFile, len(files))
-		for _, file := range files {
-			byID[file.ID] = file
-		}
-		handler := NewPlaybackHandler(playback.NewSessionManager(0, 0), mapPlaybackFileResolver{files: byID})
-		handler.FileVersionFetcher = testPlaybackFileVersionFetcher{byContent: map[string][]*models.MediaFile{"movie-1": files}}
-		handler.ItemAccess = allowAllPlaybackItemAccess{}
-		handler.ProbeEnsurer = probeEnsurer
-		request := v3HandlerStartRequest()
-		request.QualityPreference = "auto"
-		request.Capabilities.MaxResolution = "2160p"
-		request.Capabilities.VideoDecode[0].Levels = []int{51}
-		request.Capabilities.VideoDecode[0].MaxWidth = 3840
-		request.Capabilities.VideoDecode[0].MaxHeight = 2160
-		ctx := access.SetScope(newAuthorizedPlaybackContext(), scope)
-		rr := httptest.NewRecorder()
-		handler.HandleStartPlayback(rr, httptest.NewRequest(http.MethodPost, "/api/v1/playback/start", strings.NewReader(marshalV3StartRequest(t, request))).WithContext(ctx))
-		if rr.Code != http.StatusCreated {
-			t.Fatalf("start status = %d, body = %s", rr.Code, rr.Body.String())
-		}
-		var response playback.DecisionResponseV3
-		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-			t.Fatal(err)
-		}
-		return response
-	}
-
-	for name, sibling := range map[string]*models.MediaFile{"restricted library": restricted, "over quality ceiling": overCeiling} {
-		response := start(t, broken, sibling)
-		if response.Terminal == nil || response.Terminal.Reason != playback.TerminalSourceUnreadableV3 {
-			t.Fatalf("%s sibling: terminal = %#v, plan = %#v", name, response.Terminal, response.PlaybackPlan)
-		}
-	}
-
-	response := start(t, broken, restricted, overCeiling, allowed)
-	if response.Terminal != nil || response.PlaybackPlan == nil || response.PlaybackPlan.EffectiveMediaFileID != allowed.ID {
-		t.Fatalf("allowed sibling: terminal = %#v, plan = %#v", response.Terminal, response.PlaybackPlan)
-	}
-
-	// A sibling that was never probed has no stored resolution, so it passes
-	// the ceiling until the probe repair run on it as a candidate reports 4K.
-	unprobedValue := *overCeiling
-	unprobed := &unprobedValue
-	unprobed.Resolution = ""
-	probeEnsurer = repairingProbeEnsurer{repaired: map[int]*models.MediaFile{unprobed.ID: overCeiling}}
-	response = start(t, broken, unprobed)
-	if response.Terminal == nil || response.Terminal.Reason != playback.TerminalSourceUnreadableV3 {
-		t.Fatalf("sibling probed above the ceiling: terminal = %#v, plan = %#v", response.Terminal, response.PlaybackPlan)
-	}
 }
 
 // repairingProbeEnsurer answers a probe repair with the stored repaired row
@@ -1084,8 +650,9 @@ func identityProxyPlanV3(delivery playback.DeliveryV3, transformations ...playba
 }
 
 func TestPrepareTransportV3RunsProgressiveRemuxOnTranscodeNodeThroughProxy(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	stubCopySeekAnchorV3(handler)
 	proxyServer := capableProxyStubV3(t)
 	transcodeServer := progressiveRemuxExecutionStubV3(t)
@@ -1169,75 +736,36 @@ func progressiveRemuxExecutionStubV3(t *testing.T) *httptest.Server {
 	return server
 }
 
-func TestHandleReplanPlaybackV3VirtualRehydrationAllAlternatesFailReturnsVirtualSourceUnavailable(t *testing.T) {
-	source := v3HandlerFixtureFile(t)
-	source.ID = 310
-	source.FilePath = "virtual://movie/replan-source-310"
-	source.VirtualOwnerInstallationID = 5
-
+func TestPrepareTransportV3MarksProxySessionsAsRemotelyTransported(t *testing.T) {
 	manager := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(manager, mapPlaybackFileResolver{files: map[int]*models.MediaFile{source.ID: source}})
-	handler.FileVersionFetcher = testPlaybackFileVersionFetcher{byContent: map[string][]*models.MediaFile{
-		source.ContentID: {source},
-	}}
-	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{}}
-	handler.PlaybackConfig = playbackTestConfig("", "")
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-	failPinned := false
-	handler.VirtualPlaybackResolver = VirtualPlaybackResolverFunc(func(_ context.Context, path string, _ int, _ string, _ int) (string, error) {
-		if failPinned && strings.Contains(path, "replan-source-310") {
-			return "", errors.New("provider stream permanently down")
-		}
-		return "http://127.0.0.1:8080/stream?path=" + path, nil
-	})
-	// The provider lists a result=-suffixed candidate, so the session binds to
-	// a URI that differs from the catalog row. The replan rehydration then
-	// takes the fall-through path (candidate changed) instead of the
-	// unchanged-candidate skip, exercising the failure handling.
-	handler.VirtualPlaybackStreamLister = VirtualPlaybackStreamListerFunc(func(_ context.Context, path string, _ int, _ string, _ int) ([]VirtualPlaybackStream, error) {
-		return []VirtualPlaybackStream{{
-			URI: path + "?result=pinned", Resolution: source.Resolution, CodecVideo: source.CodecVideo, CodecAudio: source.CodecAudio, Container: "mp4",
-		}}, nil
-	})
+	handler := newKeyedPlaybackHandler(manager)
+	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
+	handler.NodePlanner = &recordingNodePlannerV3{plan: nodepool.Plan{ProxyNode: &nodepool.Node{URL: "http://proxy-1"}}}
 
-	startRequest := v3HandlerStartRequest()
-	startRequest.FileID = source.ID
-	started := startV3PlaybackForHandlerTest(t, handler, startRequest)
-	failPinned = true
-
-	currentKey := playback.PlanAttemptKeyV3(*started.PlaybackPlan, startRequest.ClientPlaybackContext.Output.OutputContextID, nil)
-	replanReq := playback.ReplanRequestV3{
-		ProtocolVersion:       playback.ProtocolV3,
-		Operation:             playback.ReplanOperationFailureRecoveryV3,
-		PlaybackAttemptID:     startRequest.PlaybackAttemptID,
-		ReplanRequestID:       "virtual-exhaust-0001",
-		FailedPlanID:          started.PlaybackPlan.PlanID,
-		PlanAttemptID:         "virtual-plan-exhaust-0001",
-		PlanAttemptKey:        currentKey,
-		AttemptedPlanKeys:     []string{currentKey},
-		AttemptCount:          1,
-		QualityPreference:     "auto",
-		SelectedTracks:        started.PlaybackPlan.SelectedTracks,
-		Failure:               playback.FailureV3{Classification: "playback_error"},
-		Capabilities:          startRequest.Capabilities,
-		ClientPlaybackContext: startRequest.ClientPlaybackContext,
-	}
-	response := postPlaybackReplanV3(t, handler, started.SessionID, replanReq)
-	if response.Terminal == nil || response.Terminal.Reason != virtualSourceUnavailableReasonV3 || !response.Terminal.Retryable {
-		t.Fatalf("expected retryable virtual_source_unavailable terminal, got %#v", response)
-	}
-
-	record, err := handler.PlanStoreV3.GetAttempt(context.Background(), started.SessionID)
+	session, err := manager.StartSession(7, "profile-1", 42, playback.PlayDirect, false)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if record.CurrentReplanRequestID != replanReq.ReplanRequestID {
-		t.Fatalf("current replan request id = %q, want %q", record.CurrentReplanRequestID, replanReq.ReplanRequestID)
+		t.Fatalf("start session: %v", err)
 	}
 
-	replayed := postPlaybackReplanV3(t, handler, started.SessionID, replanReq)
-	if replayed.Terminal == nil || replayed.Terminal.Reason != virtualSourceUnavailableReasonV3 {
-		t.Fatalf("idempotent replay failed, got %#v", replayed)
+	transport, transportErr := handler.prepareTransportV3(
+		httptest.NewRequest(http.MethodPost, "/", nil),
+		session,
+		v3HandlerFixtureFile(t),
+		playback.PlannerResultV3{Plan: identityProxyPlanV3(playback.DeliveryOriginalHTTPV3), PlayMethod: playback.PlayDirect}, mediaAuthModeV3{})
+	if transportErr != nil {
+		t.Fatalf("prepare identity transport: %v", transportErr)
+	}
+	transport.commit()
+
+	// The client talks to the proxy, so this server sees no transport request.
+	// Without the remote-transport mark the idle sweep would reap a healthy
+	// stream as soon as heartbeats lapsed.
+	if expired := manager.CleanInactive(time.Nanosecond, time.Nanosecond); len(expired) != 0 {
+		t.Fatalf("expired %d proxy-served sessions, want them preserved", len(expired))
+	}
+	if _, err := manager.GetSession(session.ID); err != nil {
+		t.Fatalf("proxy-served session was reaped: %v", err)
 	}
 }
 
@@ -1253,18 +781,53 @@ func waitForCachedNodeCapabilitiesV3(t *testing.T, handler *PlaybackHandler, nod
 		if ok && entry.err == nil {
 			return entry
 		}
-		// A seek failure recovery is not a user-intent operation: it still
-		// re-resolves, and an offline pin surfaces as a retryable source
-		// terminal rather than a silent release swap.
-		if response.Terminal == nil || (response.Terminal.Reason != virtualSourceUnavailableReasonV3 && response.Terminal.Reason != sourceUnavailableReason) {
-			t.Fatalf("seek operation %q should have produced source unavailable terminal, got terminal=%#v", op, response.Terminal)
+		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // polls until the asynchronous write lands
+	}
+	t.Fatal("no node capability report was cached before the deadline")
+	return v3NodeCapabilityCache{}
+}
+
+// A report fetched before the health sweep reported the node's hardware changed
+// must not be installed after the invalidation that change fired, and the
+// invalidation still owes a re-probe: a cache that outlives the hardware it
+// describes plans transcodes onto a GPU that is gone.
+func TestRefreshNodeCapabilitiesDropsReportFetchedBeforeInvalidation(t *testing.T) {
+	var requests atomic.Int64
+	firstRequest := make(chan struct{})
+	release := make(chan struct{})
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		transformation := "post_change"
+		if requests.Add(1) == 1 {
+			close(firstRequest)
+			<-release
+			transformation = "pre_change"
 		}
+		_ = json.NewEncoder(w).Encode(playback.HWAccelInfo{
+			Transformations: []playback.TransformationV3{{Name: transformation}},
+		})
+	}))
+	defer remote.Close()
+
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler.refreshRemoteCapabilitiesV3(transcodeCapabilityKey(remote.URL))
+	<-firstRequest
+
+	// The sweep's callback lands while the earlier probe is still outstanding.
+	handler.RefreshNodeCapabilitiesV3(remote.URL)
+	close(release)
+
+	entry := waitForCachedNodeCapabilitiesV3(t, handler, remote.URL)
+	if len(entry.transformations) != 1 || entry.transformations[0].Name != "post_change" {
+		t.Fatalf("cached transformations = %v, want the report fetched after the invalidation", entry.transformations)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("node was probed %d time(s), want the invalidation's own re-probe and no more", got)
 	}
 }
 
 func TestSavedProgressV3PropagatesProgressReadFailure(t *testing.T) {
 	wantErr := errors.New("progress store unavailable")
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.StoreProvider = testUserStoreProvider{store: failingProgressStoreV3{err: wantErr}}
 	file := &models.MediaFile{ContentID: "movie-1"}
 
@@ -2063,44 +1626,95 @@ func TestReplanPlaybackV2SupersedesThePreviousTransportsURLs(t *testing.T) {
 	stubCopySeekAnchorV3(handler)
 
 	start := v3HandlerStartRequest()
-	start.FileID = source.ID
-	start.QualityPreference = playback.QualityAutoV3
-	start.Capabilities.MaxResolution = "2160p"
-	start.Capabilities.VideoDecode[0].Levels = []int{51}
-	start.Capabilities.VideoDecode[0].MaxWidth = 3840
-	start.Capabilities.VideoDecode[0].MaxHeight = 2160
-	start.Capabilities.VideoDecode[0].MaxBitrateKbps = 50_000
-	start.Capabilities.Containers = []string{"m3u8", "hls"}
-	start.ClientPlaybackContext.Deliveries = map[string]playback.DeliveryCapabilityV3{
-		playback.DeliveryClassHLSV3: {
-			Enabled: true, SupportedOnDevice: true, Containers: []string{"hls"},
-			VideoCodecs: []string{"h264"}, AudioDecodeCodecs: []string{"aac"},
-		},
+	start.ClientFeatures = append(start.ClientFeatures, playback.FeatureHeaderAuthenticatedMediaV3)
+	start.ClientPlaybackContext.Deliveries = map[string]playback.DeliveryCapabilityV3{playback.DeliveryClassHLSV3: {
+		Enabled: true, SupportedOnDevice: true, Containers: []string{"hls"},
+		VideoCodecs: []string{"h264"}, AudioDecodeCodecs: []string{"aac"}, Features: []string{playback.FeatureHLSTransportMarkerV3},
+	}}
+	started := startPlayableDecisionV2(t, handler, marshalV3StartRequest(t, start))
+	t.Cleanup(func() {
+		if ts := handler.tm.GetTranscodeSession(started.SessionID); ts != nil {
+			_ = ts.Close()
+		}
+	})
+	transportMarker := func(streamURL string) string {
+		t.Helper()
+		parsed, err := url.Parse(streamURL)
+		if err != nil || !strings.HasSuffix(parsed.Path, "/master.m3u8") {
+			t.Fatalf("stream URL = %q, want an HLS playlist (parse error %v)", streamURL, err)
+		}
+		marker := parsed.Query().Get(playback.TransportQueryParam)
+		session, err := manager.GetSession(started.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if marker == "" || marker != playback.TransportMarker(session.ID, session.TransportGeneration) {
+			t.Fatalf("stream URL %q marker = %q, session transport generation = %q", streamURL, marker, session.TransportGeneration)
+		}
+		return marker
 	}
-	return &pausedVersionSwitchFixtureV3{handler: handler, source: source, alternate: alternate, start: start}
-}
+	before := transportMarker(started.PlaybackPlan.Stream.URL)
 
-// pausePlaybackAtV3 pauses a live session through the wire progress route, so
-// the pause is the same state a player reports rather than a manager shortcut.
-func pausePlaybackAtV3(t *testing.T, handler *PlaybackHandler, sessionID string, position float64) {
-	t.Helper()
-	body, err := json.Marshal(progressRequest{Position: position, IsPaused: true})
-	if err != nil {
-		t.Fatal(err)
+	replanned := replanPlaybackDecisionV2(t, handler, started.SessionID, playback.ReplanRequestV3{
+		ProtocolVersion:       playback.ProtocolV3,
+		Operation:             playback.ReplanOperationQualityChangeV3,
+		QualityPreference:     "720p-medium",
+		PlaybackAttemptID:     start.PlaybackAttemptID,
+		ReplanRequestID:       "superseded-transport-replan-0001",
+		FailedPlanID:          started.PlaybackPlan.PlanID,
+		PlanAttemptID:         "superseded-transport-attempt-0001",
+		PlanAttemptKey:        started.PlaybackPlan.PlanAttemptKey,
+		AttemptCount:          1,
+		PositionSeconds:       12,
+		SelectedTracks:        started.PlaybackPlan.SelectedTracks,
+		Capabilities:          start.Capabilities,
+		ClientPlaybackContext: start.ClientPlaybackContext,
+	})
+	if replanned.PlaybackPlan == nil {
+		t.Fatalf("replan terminal = %#v", replanned.Terminal)
 	}
-	rec := httptest.NewRecorder()
-	handler.HandleUpdateProgress(rec, playbackTestRequest(
-		http.MethodPost, "/api/v1/playback/"+sessionID+"/progress", body,
-		map[string]string{"session_id": sessionID}))
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("progress status = %d, body = %s", rec.Code, rec.Body.String())
+	after := transportMarker(replanned.PlaybackPlan.Stream.URL)
+	if after == before {
+		t.Fatalf("replan kept transport marker %q; the test needs a replan that starts a new transport", after)
 	}
-	live, err := handler.sessionMgr.GetSession(sessionID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
+
+	requireSuperseded := func(marker string) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		req := playbackTestRequest(http.MethodGet, "/api/v2/playback/transcode/"+started.SessionID+"/segment/seg_00072.ts?"+playback.TransportQueryParam+"="+marker,
+			nil, map[string]string{"session_id": started.SessionID, "name": "seg_00072.ts"})
+		handler.HandleGetTranscodeSegment(rr, req)
+		if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), playback.TransportSupersededCode) {
+			t.Fatalf("superseded segment status = %d body = %s, want 404 %s", rr.Code, rr.Body.String(), playback.TransportSupersededCode)
+		}
 	}
-	if !live.IsPaused || live.Position != position {
-		t.Fatalf("session pause/position = %v/%v, want paused at %v", live.IsPaused, live.Position, position)
+	requireSuperseded(before)
+
+	// Leaving HLS altogether supersedes the last HLS transport too: its player
+	// must not revive the transcode from the recipe its URLs carry.
+	direct := start.ClientPlaybackContext
+	direct.Deliveries = map[string]playback.DeliveryCapabilityV3{playback.DeliveryClassOriginalHTTPV3: {Enabled: true, SupportedOnDevice: true}}
+	directPlan := replanPlaybackDecisionV2(t, handler, started.SessionID, playback.ReplanRequestV3{
+		ProtocolVersion:       playback.ProtocolV3,
+		Operation:             playback.ReplanOperationQualityChangeV3,
+		QualityPreference:     "original",
+		PlaybackAttemptID:     start.PlaybackAttemptID,
+		ReplanRequestID:       "superseded-transport-replan-0002",
+		FailedPlanID:          replanned.PlaybackPlan.PlanID,
+		PlanAttemptID:         "superseded-transport-attempt-0002",
+		PlanAttemptKey:        replanned.PlaybackPlan.PlanAttemptKey,
+		AttemptCount:          1,
+		PositionSeconds:       30,
+		SelectedTracks:        replanned.PlaybackPlan.SelectedTracks,
+		Capabilities:          start.Capabilities,
+		ClientPlaybackContext: direct,
+	})
+	if directPlan.PlaybackPlan == nil || directPlan.PlaybackPlan.Delivery != playback.DeliveryOriginalHTTPV3 {
+		t.Fatalf("direct replan = %#v", directPlan)
+	}
+	requireSuperseded(after)
+	if handler.tm.GetTranscodeSession(started.SessionID) != nil {
+		t.Fatal("a superseded HLS request revived a transcode after the move to direct play")
 	}
 }
 

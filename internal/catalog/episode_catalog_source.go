@@ -46,6 +46,7 @@ const episodeCatalogSelectBody = `(
 		e.content_id,
 		e.air_date AS episode_air_date,
 		e.series_id AS episode_series_id,
+		si.title AS episode_series_title,
 		LOWER(COALESCE(NULLIF(BTRIM(si.sort_title), ''), si.title)) AS episode_series_sort_key,
 		e.season_number AS episode_season_number,
 		e.episode_number,
@@ -101,6 +102,7 @@ const episodeCatalogSelectBody = `(
 		si.air_time,
 		si.air_timezone,
 		COALESCE(si.show_status, '') AS show_status,
+		COALESCE(si.episode_labels, '') AS episode_labels,
 		si.matched_at,
 		si.last_refreshed,
 		si.refresh_failures,
@@ -128,63 +130,13 @@ const episodeCatalogSeriesParentGuard = `EXISTS (
 		  AND si.type = 'series'
 	)`
 
-// episodeLibraryMembershipClausesSQL renders the two ways an episode can hold a
-// library membership: the episode row itself has an episode_libraries row, or
-// one of its alias rows does. libraryAlias names the inner episode_libraries
-// alias and is package-owned. folderCondition optionally narrows both branches
-// and must reference that alias.
-//
-// The clauses are returned separately so a negated library scope renders as two
-// NOT EXISTS probes instead of one OR-ed predicate.
-func episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition string) (string, string) {
-	folder := ""
-	if folderCondition != "" {
-		folder = "\n\t\t  AND " + folderCondition
-	}
-	direct := fmt.Sprintf(`EXISTS (
+const episodeCatalogActiveLibraryExists = `EXISTS (
 		SELECT 1
-		FROM episode_libraries %[1]s
-		WHERE %[1]s.episode_id = %[2]s%[3]s
-	)`, libraryAlias, episodeIDExpr, folder)
-	aliased := fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM episode_aliases ea
-		JOIN episode_libraries %[1]s ON %[1]s.episode_id = ea.alias_episode_id
-		WHERE ea.canonical_episode_id = %[2]s%[3]s
-	)`, libraryAlias, episodeIDExpr, folder)
-	return direct, aliased
-}
+		FROM episode_libraries el
+		WHERE el.episode_id = e.content_id
+	)`
 
-// episodeLibraryMembershipSQL accepts an episode through its own membership or
-// an alias row's membership. Membership alone is enough: the alias file does
-// not have to be present for the canonical episode to stay visible.
-func episodeLibraryMembershipSQL(episodeIDExpr, libraryAlias, folderCondition string) string {
-	direct, aliased := episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition)
-	return "(" + direct + "\n\tOR " + aliased + ")"
-}
-
-// episodeLibraryExclusionSQL rejects an episode that has any membership, direct
-// or alias-owned, inside the excluded library scope.
-func episodeLibraryExclusionSQL(episodeIDExpr, libraryAlias, folderCondition string) string {
-	direct, aliased := episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition)
-	return "NOT " + direct + "\n\tAND NOT " + aliased
-}
-
-var episodeCatalogActiveLibraryExists = episodeLibraryMembershipSQL("e.content_id", "el", "")
-
-// episodeCatalogConditionsSQL wraps a render's scope predicates with the alias
-// exclusion every episode-catalog render must apply. A row named by
-// episode_aliases.alias_episode_id is a layout duplicate carrying another
-// episode's files; the catalog displays only its canonical row.
-func episodeCatalogConditionsSQL(scopePredicates string) string {
-	return "(" + scopePredicates + `)
-	  AND ` + EpisodeAliasExclusionSQL("e.content_id")
-}
-
-var episodeCatalogBaseRelation = fmt.Sprintf(
-	episodeCatalogSelectBody,
-	episodeCatalogConditionsSQL(episodeCatalogActiveLibraryExists),
-)
+var episodeCatalogBaseRelation = fmt.Sprintf(episodeCatalogSelectBody, episodeCatalogActiveLibraryExists)
 
 // Only an unrestricted History query joined to the viewer's own watches
 // can name an episode after its last library membership was removed.

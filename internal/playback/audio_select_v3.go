@@ -2,6 +2,7 @@ package playback
 
 import (
 	"github.com/Silo-Server/silo-server/internal/lang"
+	"github.com/Silo-Server/silo-server/internal/mediatrack"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -83,26 +84,7 @@ func sameAudioLanguage(a, b string) bool {
 	if lang.CompatibleTag(a) == lang.CompatibleTag(b) {
 		return true
 	}
-	return langMatch(a, b)
-}
-
-// SavedAudioTrackChosen reports whether SelectAudioTrack chose the track by
-// the viewer's saved series identity (its first two steps: the exact
-// signature, or the saved index still in the same language) rather than by
-// language or the file's default flag.
-func SavedAudioTrackChosen(tracks []models.AudioTrack, pref *AudioTrackPreference, chosen int) bool {
-	if pref == nil || chosen < 0 || chosen >= len(tracks) {
-		return false
-	}
-	if findExactAudioTrack(tracks, pref.TrackSignature) == chosen {
-		return true
-	}
-	return pref.AudioTrackIndex == chosen && langMatch(tracks[chosen].Language, pref.AudioLanguage)
-}
-
-func AtmosAudioTrack(track models.AudioTrack) bool {
-	detail := strings.ToLower(track.Profile + " " + track.Layout)
-	return strings.Contains(detail, "atmos") || strings.Contains(detail, "joc")
+	return mediatrack.LangMatch(a, b)
 }
 
 func betterUnconvertedAudioTrack(candidate StartAudioOutcomeV3, track models.AudioTrack, current StartAudioOutcomeV3, currentTrack models.AudioTrack) bool {

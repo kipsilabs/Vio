@@ -133,6 +133,7 @@ export function TagInput({
         </span>
       ))}
       <input
+        id={id}
         ref={inputRef}
         type="text"
         aria-label={ariaLabel}

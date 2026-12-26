@@ -1,13 +1,11 @@
 package playback
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,352 +13,125 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 func TestServeExtractConcurrentViewersShareOneFill(t *testing.T) {
 	for _, tc := range []struct {
-		track int
-		codec string
+		codec, format string
+		failTemp      bool
 	}{
-		{0, "subrip"},
-		{1, "ass"},
-		{2, "hdmv_pgs_subtitle"},
+		{codec: "subrip", format: "vtt"},
+		{codec: "hdmv_pgs_subtitle", format: "sup"},
+		// The temp file fails after the second viewer has the first cues: it
+		// extracts the rest itself without repeating them.
+		{codec: "subrip", format: "vtt", failTemp: true},
 	} {
-		if !c.HasCommittedEntry(source, "", tc.track, tc.codec, "") {
-			t.Fatalf("committed %s track %d not visible", tc.codec, tc.track)
-		}
-	}
-	if c.HasCommittedEntry(source, "", 0, "hdmv_pgs_subtitle", "") {
-		t.Fatal("PGS must not read the VTT entry at the same ordinal")
-	}
-	var nilCache *SubtitleCache
-	if nilCache.HasCommittedEntry(source, "", 0, "subrip", "") {
-		t.Fatal("nil cache must read as a miss")
-	}
-}
+		t.Run(fmt.Sprintf("%s/failTemp=%v", tc.codec, tc.failTemp), func(t *testing.T) {
+			c, source := newTestCache(t)
+			opts := StreamExtractOpts{InputPath: source, SourceCodec: tc.codec}
+			const track = "first cues, rest of the track"
+			secondGotCues := make(chan struct{})
+			var calls atomic.Int32
+			extract := func(ctx context.Context, opts StreamExtractOpts) error {
+				if calls.Add(1) > 1 {
+					_, err := io.WriteString(opts.Writer, track)
+					return err
+				}
+				fill := inflightFill(c)
+				if _, err := io.WriteString(opts.Writer, "first cues, "); err != nil {
+					return err
+				}
+				select {
+				case <-secondGotCues:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if tc.failTemp {
+					fill.mu.Lock()
+					_ = fill.tmp.Close()
+					fill.mu.Unlock()
+				}
+				_, err := io.WriteString(opts.Writer, "rest of the track")
+				return err
+			}
+			// The first viewer's client stops reading.
+			stalled := &stalledResponse{ResponseRecorder: httptest.NewRecorder(), wrote: make(chan struct{}), release: make(chan struct{})}
+			firstCtx, leave := context.WithCancel(t.Context())
+			firstDone := make(chan error, 1)
+			go func() {
+				firstDone <- c.ServeExtract(stalled, httptest.NewRequestWithContext(firstCtx, http.MethodGet, "/subtitle", nil), opts, extract)
+			}()
+			defer func() {
+				leave()
+				close(stalled.release)
+				<-firstDone
+			}()
+			// Stall the first viewer before the second can break the temp file.
+			<-stalled.wrote
 
-// HasCommittedTextEntry is identity-keyed for a virtual source: the same
-// generation bucket and identity that a warm commits under is what the serve
-// path queries, so a handler can trust a hit to be the artifact it will read.
-// The cache identity carries the row's probed subtitle layout, so an artifact
-// committed against one inventory is not served under another. An unchanged
-// layout keeps the same identity (the cache survives ordinary re-probing);
-// a changed one re-keys it.
-
-func TestHasCommittedTextEntryVirtualIdentity(t *testing.T) {
-	c, source := newTestCache(t)
-	const identity = "virtual-result-window-1"
-	fill := c.beginFill(source, identity, 0, subtitleFormatASS)
-	if fill == nil {
-		t.Fatal("failed to reserve identity-keyed fill")
-	}
-	if _, err := fill.Tee(io.Discard).Write([]byte("[Script Info]\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := fill.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
-	if !c.HasCommittedTextEntry(source, identity, 0, "ass", "") {
-		t.Fatal("committed ass entry must be visible under its virtual identity")
-	}
-	if c.HasCommittedTextEntry(source, "virtual-result-other", 0, "ass", "") {
-		t.Fatal("a different virtual identity must not read the entry")
-	}
-}
-
-// A duplicate request that joins an in-flight fill which outlives its bounded
-// wait must answer retryable instead of holding the connection open and then
-// stacking a second full extract for the same key. This is the production
-// shape: a 16 s remote demux and a client that refetches the same track.
-func TestServeExtractTextBusyFillAnswersRetryableWithoutStacking(t *testing.T) {
-	c, source := newTestCache(t)
-	c.fillWaitTimeout = 30 * time.Millisecond
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-
-	held := c.beginFill(source, "", 0, SubtitleFormatVTTV3)
-	if held == nil {
-		t.Fatal("failed to hold the in-flight fill")
-	}
-	defer held.Discard()
-
-	extracted := false
-	err := c.ServeExtract(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts,
-		func(context.Context, StreamExtractOpts) error {
-			extracted = true
-			return nil
+			second := &signalingResponse{ResponseRecorder: httptest.NewRecorder(), wrote: secondGotCues}
+			if err := c.ServeExtract(second, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/subtitle", nil), opts, extract); err != nil {
+				t.Fatal(err)
+			}
+			if got := second.Body.String(); got != track {
+				t.Fatalf("second viewer body = %q, want %q", got, track)
+			}
+			wantCalls := int32(1)
+			if tc.failTemp {
+				wantCalls = 2
+			}
+			if got := calls.Load(); got != wantCalls {
+				t.Fatalf("extract ran %d times, want %d", got, wantCalls)
+			}
+			f, _, ok := c.lookup(source, 0, tc.format)
+			if ok == tc.failTemp {
+				t.Fatalf("cached=%v with failed temp file=%v", ok, tc.failTemp)
+			}
+			if ok {
+				if got := readAllAndClose(t, f); got != track {
+					t.Fatalf("cached track = %q", got)
+				}
+			}
 		})
-	var retry *SubtitleExtractionRetryError
-	if !errors.As(err, &retry) {
-		t.Fatalf("duplicate extract error = %v, want the retryable busy answer", err)
-	}
-	if retry.RetryAfter != subtitleFillBusyRetryAfter {
-		t.Fatalf("Retry-After = %s, want %s", retry.RetryAfter, subtitleFillBusyRetryAfter)
-	}
-	if extracted {
-		t.Fatal("the duplicate request ran its own extraction while another fill was in flight")
-	}
-	select {
-	case <-held.done:
-		t.Fatal("the duplicate request settled the fill it was waiting on")
-	default:
 	}
 }
 
-// The cached VTT is served without running ffmpeg again: the identity that
-// committed the artifact is the identity the next request resolves.
-func TestServeExtractTextCachedArtifactSkipsExtract(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-	const payload = "WEBVTT\n\n00:00.000 --> 00:01.000\ncached\n"
-
-	calls := 0
-	first := httptest.NewRecorder()
-	if err := c.ServeExtract(first, httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts,
-		func(_ context.Context, o StreamExtractOpts) error {
-			calls++
-			_, err := io.WriteString(o.Writer, payload)
-			return err
-		}); err != nil {
-		t.Fatal(err)
+// inflightFill returns the one fill in flight.
+func inflightFill(c *SubtitleCache) *SubtitleCacheFill {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, fill := range c.inflight {
+		return fill
 	}
-
-	second := httptest.NewRecorder()
-	if err := c.ServeExtract(second, httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts,
-		func(context.Context, StreamExtractOpts) error {
-			calls++
-			return errors.New("the cached artifact must be served without a re-extract")
-		}); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatalf("extract calls = %d, want 1 (the fill)", calls)
-	}
-	if got := second.Body.String(); got != payload {
-		t.Fatalf("cached body = %q, want %q", got, payload)
-	}
+	return nil
 }
 
-// A fill that misses the cache while another fill for the same key is in flight
-// must wait for that fill and serve its committed bytes — a plan-time warm is
-// not duplicated by the first client fetch. Exactly one extract (the warm)
-// runs.
-func TestServeExtractTextWaitsForInFlightFillAndServesCommitted(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-
-	var (
-		mu    sync.Mutex
-		calls int
-	)
-	started, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseFn)
-	done := c.WarmTrackInBackground(opts, func(ctx context.Context, o StreamExtractOpts) error {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		close(started)
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		_, err := io.WriteString(o.Writer, "WARM TRACK")
-		return err
-	}, "")
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background warm did not start")
-	}
-
-	clientDone := make(chan error, 1)
-	rec := httptest.NewRecorder()
-	go func() {
-		clientDone <- c.ServeExtract(rec, httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts, func(_ context.Context, o StreamExtractOpts) error {
-			mu.Lock()
-			calls++
-			mu.Unlock()
-			_, err := io.WriteString(o.Writer, "CLIENT TRACK")
-			return err
-		})
-	}()
-
-	// The client must be waiting on the warm, not running its own demux.
-	select {
-	case err := <-clientDone:
-		t.Fatalf("client returned before the warm committed: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	releaseFn()
-	if err := <-clientDone; err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background warm did not finish")
-	}
-
-	if got := rec.Body.String(); got != "WARM TRACK" {
-		t.Fatalf("client body = %q, want the warm's committed bytes", got)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("extract ran %d times, want exactly 1 (the warm)", calls)
-	}
+// stalledResponse signals its write, blocks until release is closed, then fails it.
+type stalledResponse struct {
+	*httptest.ResponseRecorder
+	wrote   chan struct{}
+	release chan struct{}
 }
 
-// With no in-flight fill the cold path streams from its own extract unchanged.
-func TestServeExtractTextColdPathStreamsImmediately(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-	calls := 0
-	rec := httptest.NewRecorder()
-	if err := c.ServeExtract(rec, httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts, func(_ context.Context, o StreamExtractOpts) error {
-		calls++
-		_, err := io.WriteString(o.Writer, "COLD TRACK")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatalf("cold path extract calls = %d, want 1", calls)
-	}
-	if got := rec.Body.String(); got != "COLD TRACK" {
-		t.Fatalf("cold body = %q", got)
-	}
+func (s *stalledResponse) Write([]byte) (int, error) {
+	close(s.wrote)
+	<-s.release
+	return 0, errors.New("client stopped reading")
 }
 
-// When the fill a request is waiting on fails without committing, the waiter
-// must take over the reservation and extract its own response rather than
-// hanging or dereferencing a nil fill.
-func TestServeExtractTextInFlightFillFailureRetries(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-
-	held := c.beginFill(source, "", 0, SubtitleFormatVTTV3)
-	if held == nil {
-		t.Fatal("failed to hold the in-flight fill")
-	}
-
-	clientDone := make(chan error, 1)
-	rec := httptest.NewRecorder()
-	go func() {
-		clientDone <- c.ServeExtract(rec, httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts, func(_ context.Context, o StreamExtractOpts) error {
-			_, err := io.WriteString(o.Writer, "CLIENT TRACK")
-			return err
-		})
-	}()
-
-	select {
-	case err := <-clientDone:
-		t.Fatalf("client returned before the held fill settled: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// The holder fails: no entry lands, so the waiter re-attempts the fill.
-	held.Discard()
-
-	if err := <-clientDone; err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.Body.String(); got != "CLIENT TRACK" {
-		t.Fatalf("body = %q", got)
-	}
-	f, _, ok := c.lookup(source, "", 0, SubtitleFormatVTTV3)
-	if !ok {
-		t.Fatal("waiter's takeover extract was not committed")
-	}
-	_ = f.Close()
+// signalingResponse closes wrote after its first write.
+type signalingResponse struct {
+	*httptest.ResponseRecorder
+	wrote chan struct{}
+	once  sync.Once
 }
 
-// A canceled waiter returns its context error instead of blocking until the
-// in-flight fill finishes, and must not touch the holder's fill.
-func TestServeExtractTextWaitHonorsContextCancel(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := StreamExtractOpts{InputPath: source, SourceCodec: "subrip"}
-
-	held := c.beginFill(source, "", 0, SubtitleFormatVTTV3)
-	if held == nil {
-		t.Fatal("failed to hold the in-flight fill")
-	}
-	defer held.Discard()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	extracted := false
-	err := c.ServeExtract(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/subtitle", nil), opts, func(context.Context, StreamExtractOpts) error {
-		extracted = true
-		return nil
-	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want context deadline", err)
-	}
-	if extracted {
-		t.Fatal("canceled waiter must not extract")
-	}
-}
-
-// The SUP full-track path gets the same treatment: a request arriving while a
-// fill is in flight waits and serves the committed .sup instead of running a
-// duplicate full demux.
-func TestServeSUPExtractWaitsForInFlightFill(t *testing.T) {
-	c, source := newTestCache(t)
-	opts := supExtractOpts(source, 0)
-
-	held := c.beginFill(source, "", 0, subtitleFormatSUP)
-	if held == nil {
-		t.Fatal("failed to hold the in-flight fill")
-	}
-
-	extracted := false
-	clientDone := make(chan error, 1)
-	rec := httptest.NewRecorder()
-	go func() {
-		clientDone <- c.ServeSUPExtract(rec, httptest.NewRequest(http.MethodGet, "/sub.sup", nil), opts, func(_ context.Context, o StreamExtractOpts) error {
-			extracted = true
-			_, err := o.Writer.Write([]byte("CLIENT SUP"))
-			return err
-		})
-	}()
-
-	select {
-	case err := <-clientDone:
-		t.Fatalf("client returned before the fill committed: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// The holder commits: the waiter must serve these bytes from cache.
-	if _, err := held.Tee(io.Discard).Write([]byte("SUP PAYLOAD")); err != nil {
-		t.Fatal(err)
-	}
-	if err := held.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := <-clientDone; err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.Body.String(); got != "SUP PAYLOAD" {
-		t.Fatalf("client body = %q, want the committed .sup", got)
-	}
-	// A committed entry is served with Last-Modified, never a streamed 200.
-	if rec.Header().Get("Last-Modified") == "" {
-		t.Fatal("waited serve must be a cached ServeContent response")
-	}
-	if extracted {
-		t.Fatal("waited request must not run its own extract")
-	}
+func (s *signalingResponse) Write(p []byte) (int, error) {
+	n, err := s.ResponseRecorder.Write(p)
+	s.once.Do(func() { close(s.wrote) })
+	return n, err
 }
 
 // newTestCache builds a cache rooted under a temp transcode dir and returns
@@ -412,7 +183,7 @@ func windowedSupOpts(source string, track int, seek, duration float64) StreamExt
 
 func readAllAndClose(t *testing.T, f *os.File) string {
 	t.Helper()
-	defer func() { _ = f.Close() }()
+	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
 		t.Fatal(err)
@@ -541,33 +312,6 @@ func TestServeSUPExtractWindowedStartsAtDecoderReset(t *testing.T) {
 					got.SeekSeconds, got.DurationSeconds, tc.wantPosition, tc.wantDuration)
 			}
 		})
-	}
-}
-
-func TestServeSUPExtractNilCacheStreams(t *testing.T) {
-	var c *SubtitleCache
-	extract := func(_ context.Context, opts StreamExtractOpts) error {
-		_, err := opts.Writer.Write([]byte("UNCACHED"))
-		return err
-	}
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/sub.sup", nil)
-	if err := c.ServeSUPExtract(rec, req, supExtractOpts("/nonexistent.mkv", 0), extract); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Body.String() != "UNCACHED" {
-		t.Fatalf("body = %q", rec.Body.String())
-	}
-
-	// Windowed requests on a nil cache stream too (no lookup, no warm).
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/sub.sup?windowed=1&position=10", nil)
-	if err := c.ServeSUPExtract(rec, req, windowedSupOpts("/nonexistent.mkv", 0, 10, 3600), extract); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Body.String() != "UNCACHED" {
-		t.Fatalf("windowed body = %q", rec.Body.String())
 	}
 }
 

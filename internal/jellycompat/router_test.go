@@ -1,7 +1,6 @@
 package jellycompat
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"

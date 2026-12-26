@@ -92,7 +92,7 @@ func checkPlanMatchesFFmpegHLS(t *testing.T, ffmpeg, path string) {
 	}
 	written := playlistDurations(t, filepath.Join(dir, "stream.m3u8"))
 
-	// Plan as a session does: from the verified index, to the video's end.
+	// Plan as a session does: from the index, to the video's end.
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)

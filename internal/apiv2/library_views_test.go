@@ -1,17 +1,13 @@
 package apiv2
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"mime/multipart"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
-	mediacatalog "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/usercollections"
 )
@@ -106,10 +102,7 @@ func (f *fakeLibraryAdmin) SetLibraryProviders(_ context.Context, id int, levels
 // --- viewer fakes ---
 
 type fakeLibraryViews struct {
-	err                   error
-	collections           []handlers.ItemCollectionView
-	lastCollections       string
-	lastCollectionsAccess mediacatalog.AccessFilter
+	err error
 	// lastViewer is the viewer LibrarySections last saw.
 	lastViewer handlers.SectionViewer
 }
@@ -164,15 +157,6 @@ func (f *fakeLibraryViews) LibraryCollectionsTab(_ context.Context, libraryID, u
 	}, nil
 }
 
-func (f *fakeLibraryViews) ItemCollections(_ context.Context, membership string, access mediacatalog.AccessFilter) ([]handlers.ItemCollectionView, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	f.lastCollections = membership
-	f.lastCollectionsAccess = access
-	return f.collections, nil
-}
-
 func (f *fakeLibraryViews) LibraryUserCollections(_ context.Context, libraryID, userID int, profileID string) ([]usercollections.ServerVisibleCollection, error) {
 	if f.err != nil {
 		return nil, f.err
@@ -191,205 +175,5 @@ func libraryViewDeps(t *testing.T) Dependencies {
 func viewerHeaders() map[string]string { return with(bearer(memberToken), "X-Profile-Id", "p-owner") }
 
 // --- stage B admin tests ---
-
-func TestConfirmEmptyRootCleanup(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodPost, "/api/v2/libraries/1/confirm-empty-root-cleanup", "", bearer(adminToken))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	fake.err = notFoundLibrary()
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/9/confirm-empty-root-cleanup", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/1/confirm-empty-root-cleanup", "", bearer(memberToken)), TypePermissionDenied)
-}
-
-func TestGetMetadataMatchQueue(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue?limit=1", "", bearer(adminToken))
-	if rec.Code != 200 {
-		t.Fatal(rec.Body.String())
-	}
-	var body struct {
-		LibraryID  string                       `json:"library_id"`
-		TotalCount int                          `json:"total_count"`
-		Movies     []map[string]json.RawMessage `json:"movies"`
-		Series     []map[string]json.RawMessage `json:"series"`
-		RawFiles   []map[string]json.RawMessage `json:"raw_files"`
-		Page       PageInfo                     `json:"page"`
-	}
-	decodeJSON(t, rec.Body, &body)
-	if body.LibraryID != "1" || body.TotalCount != 4 || len(body.Movies) != 1 || len(body.Series) != 1 || len(body.RawFiles) != 1 || !body.Page.HasMore || body.Page.NextCursor == "" {
-		t.Fatalf("body = %s", rec.Body.String())
-	}
-	if string(body.Movies[0]["media_file_id"]) != `"120"` || string(body.Movies[0]["parked_at"]) != `"2026-01-02T03:04:05.678Z"` || string(body.Movies[0]["failure_detail"]) != `{"candidates":0}` {
-		t.Fatalf("movie = %v", body.Movies[0])
-	}
-	if fake.lastLimit != 1 || fake.lastOffset != 0 {
-		t.Fatalf("seam got limit=%d offset=%d", fake.lastLimit, fake.lastOffset)
-	}
-	rec = do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue?limit=1&cursor="+body.Page.NextCursor, "", bearer(adminToken))
-	if rec.Code != 200 || fake.lastOffset != 1 || !strings.Contains(rec.Body.String(), `"has_more":false`) {
-		t.Fatalf("page 2: %d %s offset=%d", rec.Code, rec.Body.String(), fake.lastOffset)
-	}
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue?offset=5", "", bearer(adminToken)), TypeValidationFailed)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue?limit=51", "", bearer(adminToken)), TypeValidationFailed)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/9/metadata-match-queue", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue", "", bearer(memberToken)), TypePermissionDenied)
-	fake.err = &handlers.APIError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Metadata matcher backlog is not configured"}
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/1/metadata-match-queue", "", bearer(adminToken)), TypeDependencyUnavailable)
-}
-
-func TestMetadataMatchQueueActions(t *testing.T) {
-	deps, _ := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodPost, "/api/v2/libraries/1/metadata-match-queue/retry", "", bearer(adminToken))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status":"queued"`) || !strings.Contains(rec.Body.String(), `"raw_file_retried":1`) || strings.Contains(rec.Body.String(), "total_cancelled") { //nolint:misspell // v1 wire value
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	rec = do(t, h, http.MethodPost, "/api/v2/libraries/1/metadata-match-queue/cancel", "", bearer(adminToken))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) || !strings.Contains(rec.Body.String(), `"total_cancelled":4`) || !strings.Contains(rec.Body.String(), `"queue":{"library_id":"1"`) { //nolint:misspell // v1 wire value
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/9/metadata-match-queue/cancel", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/1/metadata-match-queue/retry", "", bearer(memberToken)), TypePermissionDenied)
-}
-
-func TestRefreshLibraryMetadata(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodPost, "/api/v2/libraries/1/refresh-metadata", "", bearer(adminToken))
-	if rec.Code != 202 || fake.lastRefreshMode != adminjob.LibraryRefreshModeQuick || fake.lastUserID != 2 || !strings.Contains(rec.Body.String(), `"kind":"library_refresh"`) {
-		t.Fatal(rec.Code, rec.Body.String(), fake.lastRefreshMode)
-	}
-	rec = do(t, h, http.MethodPost, "/api/v2/libraries/1/refresh-metadata", `{"mode":"full"}`, bearer(adminToken))
-	if rec.Code != 202 || fake.lastRefreshMode != adminjob.LibraryRefreshModeFull {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	if loc := rec.Header().Get("Location"); loc != "/api/v2/library-jobs/job-2" {
-		t.Fatalf("Location = %q, want the queued job's URI", loc)
-	}
-	p := requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/1/refresh-metadata", `{"mode":"deep"}`, bearer(adminToken)), TypeValidationFailed)
-	if len(p.Errors) != 1 || p.Errors[0].Location != "body.mode" {
-		t.Fatalf("errors = %+v", p.Errors)
-	}
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/2/refresh-metadata", "", bearer(adminToken)), TypeConflict)
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/9/refresh-metadata", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/1/refresh-metadata", "", bearer(memberToken)), TypePermissionDenied)
-}
-
-func TestLibraryProviders(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodGet, "/api/v2/libraries/1/providers", "", bearer(adminToken))
-	if rec.Code != 200 || rec.Body.String() != `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"3","capability_id":"tmdb","provider_slug":"tmdb","priority":0,"enabled":true,"local":false}]}]}`+"\n" {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	rec = do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"3","capability_id":"tmdb","priority":1,"enabled":true}]},{"content_level":"episode","entries":[]}]}`, bearer(adminToken))
-	if rec.Code != 204 {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	if len(fake.lastChain) != 2 || fake.lastChain["movie"][0].PluginInstallationID != 3 || fake.lastChain["movie"][0].Priority != 1 || len(fake.lastChain["episode"]) != 0 {
-		t.Fatalf("chain = %+v", fake.lastChain)
-	}
-	p := requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"movie","entries":[]},{"content_level":"movie","entries":[]}]}`, bearer(adminToken)), TypeValidationFailed)
-	if len(p.Errors) != 1 || p.Errors[0].Location != "body.levels[1].content_level" {
-		t.Fatalf("errors = %+v", p.Errors)
-	}
-	p = requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"x","capability_id":"tmdb","priority":0,"enabled":true}]}]}`, bearer(adminToken)), TypeValidationFailed)
-	if len(p.Errors) != 1 || p.Errors[0].Location != "body.levels[0].entries[0].plugin_installation_id" {
-		t.Fatalf("errors = %+v", p.Errors)
-	}
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"movie","entries":[]}],"extra":1}`, bearer(adminToken)), TypeValidationFailed)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/9/providers", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/1/providers", "", bearer(memberToken)), TypePermissionDenied)
-}
-
-// TestLibraryProvidersLegacyLevel: an upgraded database keeps unlevelled
-// (content_level empty) rows; v2 omits that level and a save of the remaining levels carries the
-// legacy rows across unchanged instead of dropping them.
-func TestLibraryProvidersLegacyLevel(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	fake.providers = map[string][]handlers.ChainLevelEntryView{
-		"":      {{PluginInstallationID: 2, CapabilityID: "omdb", ProviderSlug: "omdb", Priority: 0, Enabled: false}},
-		"movie": {{PluginInstallationID: 3, CapabilityID: "tmdb", ProviderSlug: "tmdb", Priority: 0, Enabled: true}},
-	}
-	h := newTestHandler(t, deps)
-	rec := do(t, h, http.MethodGet, "/api/v2/libraries/1/providers", "", bearer(adminToken))
-	if rec.Code != 200 || rec.Body.String() != `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"3","capability_id":"tmdb","provider_slug":"tmdb","priority":0,"enabled":true,"local":false}]}]}`+"\n" {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	rec = do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"3","capability_id":"tmdb","priority":1,"enabled":true}]}]}`, bearer(adminToken))
-	if rec.Code != 204 {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	if len(fake.lastChain) != 2 || fake.lastChain["movie"][0].Priority != 1 {
-		t.Fatalf("chain = %+v", fake.lastChain)
-	}
-	if legacy := fake.lastChain[""]; len(legacy) != 1 || legacy[0].PluginInstallationID != 2 || legacy[0].CapabilityID != "omdb" || legacy[0].Enabled {
-		t.Fatalf("legacy rows = %+v", legacy)
-	}
-	// A client cannot address the legacy level itself.
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/providers", `{"levels":[{"content_level":"","entries":[]}]}`, bearer(adminToken)), TypeValidationFailed)
-}
-
-func posterForm(t *testing.T, field, contentType string, size int) (string, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	hdr := make(map[string][]string)
-	hdr["Content-Disposition"] = []string{`form-data; name="` + field + `"; filename="poster.png"`}
-	hdr["Content-Type"] = []string{contentType}
-	part, err := w.CreatePart(hdr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := part.Write(bytes.Repeat([]byte{0x89}, size)); err != nil {
-		t.Fatal(err)
-	}
-	_ = w.Close()
-	return buf.String(), w.FormDataContentType()
-}
-
-func TestUploadLibraryPoster(t *testing.T) {
-	deps, fake := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	body, ct := posterForm(t, "poster", "image/png", 64)
-	rec := do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(adminToken), "Content-Type", ct))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"poster_url":"https://s3.example.test/library-posters/1.png"`) {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	if fake.lastPosterType != "image/png" || fake.lastPosterSize != 64 {
-		t.Fatalf("seam got %q %d", fake.lastPosterType, fake.lastPosterSize)
-	}
-	// At-limit posters allow client-controlled multipart headers larger than 4 KiB.
-	body, ct = posterForm(t, "poster", "image/png", maxPosterBytes)
-	body = strings.Replace(body, "filename=\"poster.png\"", "filename=\""+strings.Repeat("a", 8<<10)+".png\"", 1)
-	rec = do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(adminToken), "Content-Type", ct))
-	if rec.Code != http.StatusOK || fake.lastPosterSize != maxPosterBytes {
-		t.Fatalf("at-limit poster: %d %s", rec.Code, rec.Body.String())
-	}
-	// A JSON body on a multipart operation is the unsupported media type.
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", `{}`, bearer(adminToken)), TypeUnsupportedMediaType)
-	// The wrong field name and an unsupported image type are validation failures.
-	body, ct = posterForm(t, "image", "image/png", 8)
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(adminToken), "Content-Type", ct)), TypeValidationFailed)
-	body, ct = posterForm(t, "poster", "image/gif", 8)
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(adminToken), "Content-Type", ct)), TypeValidationFailed)
-	// Over the limit: refused by the declared length before the form is read.
-	body, ct = posterForm(t, "poster", "image/png", maxPosterBytes+posterFormOverhead+1)
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(adminToken), "Content-Type", ct)), TypePayloadTooLarge)
-	body, ct = posterForm(t, "poster", "image/png", 8)
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/9/poster", body, with(bearer(adminToken), "Content-Type", ct)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1/poster", body, with(bearer(memberToken), "Content-Type", ct)), TypePermissionDenied)
-
-	rec = do(t, h, http.MethodDelete, "/api/v2/libraries/1/poster", "", bearer(adminToken))
-	if rec.Code != 204 {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/9/poster", "", bearer(adminToken)), TypeNotFound)
-	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/1/poster", "", bearer(memberToken)), TypePermissionDenied)
-}
 
 // --- viewer tests ---

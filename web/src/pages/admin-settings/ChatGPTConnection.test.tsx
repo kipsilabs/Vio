@@ -66,7 +66,7 @@ function hold(mock: Mock) {
 
 async function pasteCallback(url: string) {
   const user = userEvent.setup();
-  const input = screen.getByRole("textbox", { name: "Browser URL" }) as HTMLInputElement;
+  const input = screen.getByRole("textbox", { name: "Final browser URL" }) as HTMLInputElement;
   await user.click(input);
   input.select();
   await user.paste(url);

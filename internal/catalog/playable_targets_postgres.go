@@ -53,18 +53,40 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 			SELECT content_id, media_type, series_id, season_number, preferred_content_id, ord
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::text[]) WITH ORDINALITY
 			  AS requested(content_id, media_type, series_id, season_number, preferred_content_id, ord)
-		), target_scopes AS (
-			SELECT ord, content_id AS series_id, NULL::integer AS season_number
-			FROM requested WHERE media_type = 'series'
-			UNION ALL
-			SELECT ord, series_id, season_number
-			FROM requested WHERE media_type = 'season' AND series_id <> '' AND season_number >= 0
-			UNION ALL
-			SELECT requested.ord, season.series_id, season.season_number
-			FROM requested
-			JOIN seasons season ON requested.media_type = 'season' AND season.content_id = requested.content_id
-			WHERE NOT (requested.series_id <> '' AND requested.season_number >= 0
-				AND requested.series_id = season.series_id AND requested.season_number = season.season_number)
+		), target_scopes AS MATERIALIZED (
+			-- Every card's scopes, for the set-wide reads below. MATERIALIZED
+			-- keeps resumable from inlining this and deriving every card's
+			-- scopes again for each resumable row. Per-card branches read their
+			-- own scopes through cardScopesSQL instead of scanning this.
+			SELECT requested.ord, scope.series_id, scope.season_number
+			FROM requested CROSS JOIN LATERAL `+cardScopesSQL+` scope
+		), completed_progress AS MATERIALIZED (
+			-- The profile's progress in the requested series, read once; the
+			-- lookup keeps the completed rows.
+			-- An episode ID embeds its series' anchor
+			-- (episode-<provider>-<id>-<season>-<episode>, contentid.ForEpisode),
+			-- so each provider-anchored series is one range of the progress
+			-- primary key. Walking a long-running series then tests each
+			-- episode against this set instead of looking up its progress row.
+			-- The fenced LATERAL keeps the read to one range seek per series:
+			-- joined freely, the planner may read the profile's whole history
+			-- and filter it. Completion is tested at the lookup, not here, so
+			-- the completed-history cursor index cannot serve the read; its
+			-- leading updated_at cannot bound the range, and each series would
+			-- rescan every completed row.
+			SELECT progress.media_item_id, progress.completed
+			FROM (
+				SELECT DISTINCT `+strings.ReplaceAll(seriesEpisodePrefixSQL, "scope.", "")+` AS prefix
+				FROM target_scopes WHERE series_id LIKE 'series-%%'
+			) series
+			CROSS JOIN LATERAL (
+				SELECT progress.media_item_id, progress.completed
+				FROM %[2]s progress
+				WHERE progress.media_item_id >= (series.prefix || '-') COLLATE "C"
+				  AND progress.media_item_id < (series.prefix || '.') COLLATE "C"
+				-- One key-range seek per series, never a pass over the profile.
+				OFFSET 0
+			) progress
 		), resumable AS MATERIALIZED (
 			-- Every card's newest resumable episode, chosen once per statement.
 			-- The progress relation's truncated updated_at keeps an index from
@@ -90,12 +112,14 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 				CASE WHEN requested.media_type = 'movie' AND EXISTS (
 					SELECT 1 FROM media_files mf WHERE mf.content_id = requested.content_id AND %[1]s
 				) THEN requested.content_id
-				WHEN requested.media_type = 'episode' AND `+episodeServingFileExistsSQL("requested.content_id", "%[1]s")+` THEN requested.content_id END,
+				WHEN requested.media_type = 'episode' AND (EXISTS (
+					SELECT 1 FROM media_files mf WHERE mf.episode_id = requested.content_id AND %[1]s
+				) OR `+SpanningEpisodeFileExistsSQL("requested.content_id", "%[1]s")+`) THEN requested.content_id END,
 				(SELECT episode.content_id
-				 FROM target_scopes scope
+				 FROM `+cardScopesSQL+` scope
 				 JOIN episodes episode ON episode.series_id = scope.series_id
 				   AND (scope.season_number IS NULL OR episode.season_number = scope.season_number)
-				 WHERE scope.ord = requested.ord AND episode.content_id = requested.preferred_content_id
+				 WHERE episode.content_id = requested.preferred_content_id
 				   AND EXISTS (SELECT 1 FROM media_files mf WHERE mf.episode_id = episode.content_id AND %[1]s)
 				 LIMIT 1),
 				(SELECT resumable.content_id FROM resumable WHERE resumable.ord = requested.ord),
@@ -109,14 +133,14 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 		-- One primary-key probe per winner, not per candidate.
 		LEFT JOIN episodes target_episode ON target_episode.content_id = target.play_content_id
 		WHERE target.play_content_id IS NOT NULL
-	`, fileSQL, progress, firstPlayableEpisodeSQL(fileSQL, completedSQL), firstPlayableEpisodeSQL(fileSQL, ""))
+	`, fileSQL, progress, firstPlayableEpisodeSQL(unwatchedSQL), firstPlayableEpisodeSQL(availableSQL))
 
 	result := make(map[string]PlayableTarget, len(keysByOrd))
 	// queryPlayableTargets keeps one generic plan per connection. Planning
 	// this statement takes 4-7 ms, several times what a show page's single
-	// card takes to run. Its generic plan does the same work as a custom one
-	// whatever the card count or history: it reads the profile's resumable
-	// rows once and checks each episode's completion by key.
+	// card takes to run. Its generic plan reads the profile's resumable rows
+	// once and its completed rows in the requested series once. Only episodes
+	// whose IDs lack their series' prefix check completion by key.
 	err := r.queryPlayableTargets(ctx, query, args, func(rows pgx.Rows) error {
 		var ord int64
 		var contentID string
@@ -136,73 +160,15 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 	return result, nil
 }
 
-// buildPostgresPlayableTargetsQuery renders the SQL winner path. fileSQL
-// references the media_files alias mf; progress names the profile progress
-// relation. Canonical episodes may be backed by a direct file, a present file
-// owned by one of their alias rows, or a multi-episode file spanning them.
-func buildPostgresPlayableTargetsQuery(fileSQL, progress, completedSQL string) string {
-	episodeFileSQL := canonicalEpisodeFileExistsSQL("episode.content_id", fileSQL)
-	leafFileSQL := episodeServingFileExistsSQL("requested.content_id", fileSQL)
-	excludeAliases := episodeAliasExclusionPredicateFor("episode")
-	return fmt.Sprintf(`
-		WITH requested AS (
-			SELECT content_id, media_type, series_id, season_number, preferred_content_id, ord
-			FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::text[]) WITH ORDINALITY
-			  AS requested(content_id, media_type, series_id, season_number, preferred_content_id, ord)
-		), target_scopes AS (
-			SELECT ord, content_id AS series_id, NULL::integer AS season_number
-			FROM requested WHERE media_type = 'series'
-			UNION ALL
-			SELECT ord, series_id, season_number
-			FROM requested WHERE media_type = 'season' AND series_id <> '' AND season_number >= 0
-			UNION ALL
-			SELECT requested.ord, season.series_id, season.season_number
-			FROM requested
-			JOIN seasons season ON requested.media_type = 'season' AND season.content_id = requested.content_id
-			WHERE NOT (requested.series_id <> '' AND requested.season_number >= 0
-				AND requested.series_id = season.series_id AND requested.season_number = season.season_number)
-		)
-		SELECT requested.ord, target.play_content_id, target_episode.season_number
-		FROM requested
-		CROSS JOIN LATERAL (
-			SELECT COALESCE(
-				CASE WHEN requested.media_type = 'movie' AND EXISTS (
-					SELECT 1 FROM media_files mf WHERE mf.content_id = requested.content_id AND %[1]s
-				) THEN requested.content_id
-				WHEN requested.media_type = 'episode' AND %[5]s
-				THEN requested.content_id END,
-				(SELECT episode.content_id
-				 FROM target_scopes scope
-				 JOIN episodes episode ON episode.series_id = scope.series_id
-				   AND (scope.season_number IS NULL OR episode.season_number = scope.season_number)
-				 WHERE scope.ord = requested.ord AND episode.content_id = requested.preferred_content_id
-				   AND `+excludeAliases+`
-				   AND %[6]s
-				 LIMIT 1),
-				(SELECT episode.content_id
-				 FROM %[2]s progress
-				 JOIN episodes episode ON episode.content_id = progress.media_item_id
-				 JOIN target_scopes scope ON scope.ord = requested.ord AND episode.series_id = scope.series_id
-				   AND (scope.season_number IS NULL OR episode.season_number = scope.season_number)
-				 WHERE progress.position_seconds > 0 AND NOT progress.completed
-				   AND `+excludeAliases+`
-				   AND %[6]s
-				 ORDER BY progress.updated_at DESC,
-				   CASE WHEN episode.season_number = 0 THEN 1 ELSE 0 END,
-				   episode.season_number, episode.episode_number, episode.content_id
-				 LIMIT 1),
-				%[3]s,
-				%[4]s
-			) AS play_content_id
-			-- Prevent the outer null filter from inlining and evaluating all
-			-- winner subqueries a second time for the SELECT projection.
-			OFFSET 0
-		) target
-		-- One primary-key probe per winner, not per candidate.
-		LEFT JOIN episodes target_episode ON target_episode.content_id = target.play_content_id
-		WHERE target.play_content_id IS NOT NULL
-	`, fileSQL, progress, firstPlayableEpisodeSQL(fileSQL, completedSQL), firstPlayableEpisodeSQL(fileSQL, ""), leafFileSQL, episodeFileSQL)
-}
+// completedSetBytesPerID bounds the memory one completed episode ID takes in
+// the hashed membership set: the array element, the hash table's tuple and
+// bucket, and allocation overhead, for an ID of a few dozen bytes.
+const completedSetBytesPerID = 100
+
+// seriesEpisodePrefixSQL is the episode content ID prefix of a provider-anchored
+// series (series-<provider>-<id> becomes episode-<provider>-<id>), for a scope
+// whose series_id starts with "series-".
+const seriesEpisodePrefixSQL = `'episode-' || substr(scope.series_id, 8)`
 
 // firstPlayableEpisodeSQL takes one ordered winner per scope before comparing
 // those winners. A season with stale explicit identity can have two scopes;
@@ -212,12 +178,10 @@ func buildPostgresPlayableTargetsQuery(fileSQL, progress, completedSQL string) s
 // The season is a range bound rather than "IS NULL OR equal" so that the
 // episode index applies it and a season card reads only its own season. With
 // the OR, each season card of a long-running series read the whole series.
-func firstPlayableEpisodeSQL(fileSQL, progressSQL string) string {
-	episodeFileSQL := canonicalEpisodeFileExistsSQL("episode.content_id", fileSQL)
-	excludeAliases := episodeAliasExclusionPredicateFor("episode")
+func firstPlayableEpisodeSQL(episodeSQL string) string {
 	first := func(seasonSQL string) string {
 		return fmt.Sprintf(`(SELECT winner.content_id
-			FROM target_scopes scope
+			FROM `+cardScopesSQL+` scope
 			CROSS JOIN LATERAL (
 				SELECT episode.content_id, episode.season_number, episode.episode_number
 				FROM episodes episode
@@ -226,14 +190,28 @@ func firstPlayableEpisodeSQL(fileSQL, progressSQL string) string {
 				    AND COALESCE(scope.season_number, 2147483647)
 				  AND %s
 				  AND %s
-				  AND %s
-				  %s
 				ORDER BY episode.season_number, episode.episode_number, episode.content_id
 				LIMIT 1
 			) winner
-			WHERE scope.ord = requested.ord
 			ORDER BY winner.season_number, winner.episode_number, winner.content_id
-			LIMIT 1)`, excludeAliases, seasonSQL, episodeFileSQL, progressSQL)
+			LIMIT 1)`, seasonSQL, episodeSQL)
 	}
 	return "COALESCE(" + first("episode.season_number IS DISTINCT FROM 0") + ", " + first("episode.season_number = 0") + ")"
 }
+
+// cardScopesSQL derives one card's episode scopes from its requested row: a
+// series card's whole series, and a season card's season by its explicit
+// identity, by its season row, or both when the two disagree. Per-card
+// branches read it directly, since scanning target_scopes for each card costs
+// cards x scopes.
+const cardScopesSQL = `(SELECT requested.content_id AS series_id, NULL::integer AS season_number
+		WHERE requested.media_type = 'series'
+		UNION ALL
+		SELECT requested.series_id, requested.season_number
+		WHERE requested.media_type = 'season' AND requested.series_id <> '' AND requested.season_number >= 0
+		UNION ALL
+		SELECT season.series_id, season.season_number
+		FROM seasons season
+		WHERE requested.media_type = 'season' AND season.content_id = requested.content_id
+		  AND NOT (requested.series_id <> '' AND requested.season_number >= 0
+		    AND requested.series_id = season.series_id AND requested.season_number = season.season_number))`

@@ -180,7 +180,7 @@ func TestPostgresConcurrentSectionOverrideSaves(t *testing.T) {
 	errs := make(chan error, profiles)
 	for i := range profiles {
 		wg.Go(func() {
-			errs <- store.SaveSectionOverrides(ctx, fmt.Sprintf("p%d", i), "home", "", []userstore.SectionOverride{{SectionID: "default-recently-added", Hidden: true}})
+			errs <- store.SaveSectionOverrides(ctx, fmt.Sprintf("p%d", i), "home", "", nil, []userstore.SectionOverride{{SectionID: "default-recently-added", Hidden: true}})
 		})
 	}
 	wg.Wait()

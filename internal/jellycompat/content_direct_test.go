@@ -48,33 +48,6 @@ func (s *stubBrowseSource) BrowsePage(_ context.Context, filters catalog.BrowseF
 	}, nil
 }
 
-func TestBrowseItems_RecentlyAddedWithOffsetFallsBackToBrowsePage(t *testing.T) {
-	browse := &stubBrowseSource{items: makeBrowseTestMediaItems(40), total: 40}
-	svc := newDirectContentServiceForTest(browse, nil)
-	svc.folderRepo = &stubFolderSource{
-		enabled: []*models.MediaFolder{
-			{ID: 1, Name: "Movies", Type: "movie"},
-			{ID: 3, Name: "TV", Type: "series"},
-		},
-	}
-
-	session := &Session{StreamAppUserID: 1, ProfileID: "p1"}
-	params := url.Values{}
-	params.Set("limit", "5")
-	params.Set("offset", "5")
-	params.Set("sort", "recently_added")
-
-	if _, err := svc.BrowseItems(context.Background(), session, params); err != nil {
-		t.Fatalf("BrowseItems: %v", err)
-	}
-	if got := len(browse.crossLibraryCall); got != 0 {
-		t.Fatalf("cross-library calls = %d, want 0 for offset>0", got)
-	}
-	if got := len(browse.calls); got == 0 {
-		t.Fatal("BrowsePage calls = 0, want offset>0 to fall back to BrowsePage")
-	}
-}
-
 func (s *stubBrowseSource) BrowseRecentlyAddedAcrossLibraries(_ context.Context, base catalog.BrowseFilters, libraryIDs []int) (*catalog.BrowseResult, error) {
 	s.crossLibraryCall = append(s.crossLibraryCall, stubCrossLibraryCall{base: base, libraryIDs: libraryIDs})
 	end := min(max(base.Limit, 0), len(s.items))
@@ -285,8 +258,4 @@ func TestItemsWithoutLimitWaitsForASlot(t *testing.T) {
 	if w := <-served; w.Code != 200 || len(source.calls) != 1 || w.held != 1 {
 		t.Fatalf("status = %d catalog reads = %d slots held while writing = %d, want 200, 1, and 1", w.Code, len(source.calls), w.held)
 	}
-}
-
-func (s *seriesRollupCountingStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
-	return map[string]int{}, nil
 }

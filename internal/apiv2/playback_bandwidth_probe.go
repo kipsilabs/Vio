@@ -11,13 +11,19 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Silo-Server/silo-server/internal/bandwidthprobe"
+	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
+	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
 
 const (
 	opGetPlaybackBandwidthProbe = "getPlaybackBandwidthProbe"
 	bandwidthProbeSizeParam     = "size"
 	bandwidthProbeDefaultSize   = 1_000_000
+	// playbackMediaTransportParam is the query parameter naming the transport a
+	// probe measures.
+	playbackMediaTransportParam = "media_transport"
+	playbackDeviceIDHeader      = "X-Silo-Device-Id"
 )
 
 // countingWriter counts the bytes written through it.
@@ -43,7 +49,8 @@ func registerPlaybackBandwidthProbe(reg *Registry) {
 		Description: "Number of bytes to send. A client may close the connection early once it has timed enough of the transfer.",
 		Schema:      &huma.Schema{Type: huma.TypeInteger, Format: playbackIntegerFormat, Minimum: new(float64(1)), Maximum: new(float64(bandwidthprobe.MaxSize)), Default: bandwidthProbeDefaultSize},
 	}}
-	headers := map[string]*huma.Param{playbackContentLength: {Schema: &huma.Schema{Type: huma.TypeInteger, Format: playbackIntegerFormat}}, playbackCacheControlHeader: {Schema: &huma.Schema{Type: huma.TypeString}}}
+	headers := map[string]*huma.Param{playbackContentLength: {Schema: &huma.Schema{Type: huma.TypeInteger, Format: playbackIntegerFormat}}, playbackCacheControlHeader: {Schema: &huma.Schema{Type: huma.TypeString}},
+		streamtoken.ConnectionReceiptHeader: {Description: "Sent when the request names a device. Names the account, the device and the connection class that carried the bytes: regular over TCP, direct over a direct path. A client sends it back as connection_receipt with the result.", Schema: &huma.Schema{Type: huma.TypeString}}}
 	responses := map[string]*huma.Response{
 		"307": {Description: "Selected media proxy; follow the short-lived probe URL", Headers: map[string]*huma.Param{locationHeader: {Schema: &huma.Schema{Type: huma.TypeString}}}},
 		"200": {Description: "Random bytes", Content: map[string]*huma.MediaType{playbackMediaBinary: {Schema: &huma.Schema{Type: huma.TypeString, Format: playbackBinaryFormat}}}, Headers: headers},
@@ -100,13 +107,13 @@ func registerPlaybackBandwidthProbe(reg *Registry) {
 		}
 		if mediaPath {
 			service, ok := reg.deps.Playback.(interface {
-				PlaybackProbeRedirect(context.Context, int, int) (string, error)
+				PlaybackProbeRedirect(ctx context.Context, user, size int, device, transport string) (string, error)
 			})
 			if !ok {
 				writeProblem(w, r, unavailable("media path probe"))
 				return
 			}
-			target, err := service.PlaybackProbeRedirect(r.Context(), claims.UserID, size)
+			target, err := service.PlaybackProbeRedirect(r.Context(), claims.UserID, size, r.Header.Get(playbackDeviceIDHeader), transport)
 			if err != nil {
 				writeProblem(w, r, playbackProblem(err))
 				return

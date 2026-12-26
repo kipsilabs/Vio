@@ -177,7 +177,7 @@ func buildTestArchive(t *testing.T, entries []testArchiveEntry) []byte {
 			Size:     int64(len(entry.body)),
 			Typeflag: typeflag,
 		}
-		if typeflag != tar.TypeReg && typeflag != tar.TypeRegA { //nolint:staticcheck // tars from older tools use TypeRegA
+		if typeflag != tar.TypeReg && typeflag != tar.TypeRegA {
 			hdr.Size = 0
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
@@ -215,7 +215,7 @@ func buildTestArchiveWithPostTarPayload(t *testing.T, entries []testArchiveEntry
 			Size:     int64(len(entry.body)),
 			Typeflag: typeflag,
 		}
-		if typeflag != tar.TypeReg && typeflag != tar.TypeRegA { //nolint:staticcheck // tars from older tools use TypeRegA
+		if typeflag != tar.TypeReg && typeflag != tar.TypeRegA {
 			hdr.Size = 0
 		}
 		if err := tw.WriteHeader(hdr); err != nil {

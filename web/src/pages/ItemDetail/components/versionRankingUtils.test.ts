@@ -5,29 +5,39 @@ import type { PlaybackVariant } from "@/api/types";
 import { makeFileVersion as makeVersion } from "../itemDetail.test-support";
 import { selectDefaultPlaybackVariantVersion, selectDefaultVersion } from "./versionRankingUtils";
 
-function makeVersion(overrides: Partial<FileVersion> = {}): FileVersion {
+function variant(
+  editionKey: string,
+  editionRaw: string,
+  versions: ReturnType<typeof makeVersion>[],
+): PlaybackVariant {
   return {
-    file_id: overrides.file_id ?? 1,
-    resolution: overrides.resolution ?? "1080p",
-    codec_video: overrides.codec_video ?? "h264",
-    codec_audio: overrides.codec_audio ?? "aac",
-    hdr: overrides.hdr ?? false,
-    container: overrides.container ?? "mkv",
-    file_size: overrides.file_size ?? 0,
-    duration: overrides.duration ?? 0,
-    bitrate: overrides.bitrate ?? 0,
-    audio_tracks: overrides.audio_tracks,
-    video_tracks: overrides.video_tracks,
-    subtitle_tracks: overrides.subtitle_tracks,
-    available: overrides.available,
-    failed: overrides.failed,
-    playability: overrides.playability,
+    variant_id: editionKey ? `${editionKey}||` : "default",
+    edition_key: editionKey || undefined,
+    edition_raw: editionRaw || undefined,
+    part_count: 1,
+    default_file_id: versions[0]?.file_id,
+    parts: [
+      {
+        part_index: 1,
+        default_file_id: versions[0]?.file_id,
+        versions,
+      },
+    ],
   };
 }
 
-describe("pickBestAttributes", () => {
-  it("returns null for empty versions array", () => {
-    expect(pickBestAttributes([])).toBeNull();
+describe("selectDefaultPlaybackVariantVersion follows server authority", () => {
+  it("opens playback_variants[0] even when another variant has higher resolution", () => {
+    const standard = makeVersion({ file_id: 2, resolution: "1080p" });
+    const extended = makeVersion({
+      file_id: 1,
+      resolution: "2160p",
+      hdr: true,
+      edition_key: "extended",
+      edition_raw: "EXTENDED CUT",
+    });
+    const variants = [variant("", "", [standard]), variant("extended", "EXTENDED CUT", [extended])];
+    expect(selectDefaultPlaybackVariantVersion([extended, standard], variants)).toBe(standard);
   });
 
   it("preserves server version order within an edition and applies only the local quality cap", () => {

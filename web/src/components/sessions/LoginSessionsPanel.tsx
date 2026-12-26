@@ -30,9 +30,12 @@ type Selection = { kind: "one"; session: LoginSession } | { kind: "all" };
 export function LoginSessionsPanel({
   adminUser,
   manageable = true,
+  manageOthers = true,
 }: {
   adminUser?: { id: number; username: string; enabled?: boolean };
   manageable?: boolean;
+  /** False when the server refuses signing out sessions but this one (demo mode). */
+  manageOthers?: boolean;
 }) {
   const t = useT();
   const { query, sessions, reducedIds, currentSession, revoke, revokeAll } = useLoginSessions(
@@ -111,7 +114,7 @@ export function LoginSessionsPanel({
   const signOut = manageable
     ? (session: LoginSession) => open({ kind: "one", session })
     : undefined;
-  const list = (rows: LoginSession[]) => (
+  const list = (rows: LoginSession[], canSignOut = true) => (
     <ul className="mt-3 space-y-2">
       {rows.map((session) => (
         <LoginSessionRow
@@ -235,7 +238,7 @@ export function LoginSessionsPanel({
             flush
           >
             {others.length ? (
-              list(others)
+              list(others, manageOthers)
             ) : (
               <div className="text-muted-foreground flex items-center gap-3 py-5 text-sm">
                 <ShieldCheck className="size-5" aria-hidden="true" />

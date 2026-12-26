@@ -1,24 +1,52 @@
 package playback
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"errors"
 	"testing"
 )
 
-// CloseProcess must leave the output directory intact so a session sharing the
-// same directory (e.g. a concurrent reconstruct winner) keeps serving its
-// segments and init.mp4. Close, by contrast, removes the directory.
-func TestCloseProcessKeepsOutputDir(t *testing.T) {
+// newRunningFakeSession returns a session running a stand-in FFmpeg that
+// lives until killed. The binary sits outside the output directory, which
+// Close removes.
+func newRunningFakeSession(t *testing.T) *TranscodeSession {
+	t.Helper()
 	dir := t.TempDir()
-	seg := filepath.Join(dir, "init.mp4")
-	if err := os.WriteFile(seg, []byte("data"), 0o644); err != nil {
-		t.Fatalf("seed segment: %v", err)
+	s := &TranscodeSession{
+		outputDir: dir,
+		opts: TranscodeOpts{
+			SessionID:  "sess-close",
+			FFmpegPath: fakeFFmpegScript(t),
+			OutputDir:  dir,
+		},
 	}
+	t.Cleanup(func() {
+		s.StopThrottler()
+		_ = s.Close()
+	})
+	if err := s.Restart(context.Background(), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
 
-	s := &TranscodeSession{outputDir: dir}
-	if err := s.CloseProcess(); err != nil {
-		t.Fatalf("CloseProcess: %v", err)
+// sessionClosers are the two ways a session ends; both are terminal.
+var sessionClosers = []struct {
+	name  string
+	close func(*TranscodeSession) error
+}{
+	{"Close", (*TranscodeSession).Close},
+	{"CloseProcess", (*TranscodeSession).CloseProcess},
+}
+
+// requireClosed fails unless s has no live generation: its current done is
+// closed and it reports nothing running.
+func requireClosed(t *testing.T, s *TranscodeSession, restartErr error) {
+	t.Helper()
+	select {
+	case <-s.Done():
+	default:
+		t.Fatalf("the session was closed with a generation alive (restart: %v)", restartErr)
 	}
 	if s.IsRunning() {
 		t.Fatalf("a closed session runs (restart: %v)", restartErr)

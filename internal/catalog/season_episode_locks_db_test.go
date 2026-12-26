@@ -112,6 +112,21 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 		}
 	})
 
+	t.Run("an edit saves image slot locks", func(t *testing.T) {
+		f := newArtworkLockFixture(t, "locks-artwork")
+		seasonLocks, episodeLocks := []int{fieldPosterLocked, fieldBackdropLocked}, []int{fieldStillLocked}
+		if err := f.seasons.UpdateMetadata(ctx, f.season.ContentID, &MetadataUpdate{LockedFields: &seasonLocks}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.episodes.UpdateMetadata(ctx, f.episode.ContentID, &MetadataUpdate{LockedFields: &episodeLocks}); err != nil {
+			t.Fatal(err)
+		}
+		_, season, episode := f.read(t)
+		if !slices.Equal(season.LockedFields, seasonLocks) || !slices.Equal(episode.LockedFields, episodeLocks) {
+			t.Errorf("locks = %v, %v, want %v, %v", season.LockedFields, episode.LockedFields, seasonLocks, episodeLocks)
+		}
+	})
+
 	t.Run("details report the row's own locks", func(t *testing.T) {
 		f := newArtworkLockFixture(t, "locks-detail")
 		f.edit(t, []int{fieldNameLocked})

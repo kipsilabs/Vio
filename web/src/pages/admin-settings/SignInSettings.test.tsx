@@ -180,7 +180,10 @@ beforeEach(() => {
   state.save.mockReset().mockResolvedValue(undefined);
   localOff = { email_match: { items: [], total: 0 }, admin_link: { items: [], total: 0 } };
   calls.length = 0;
-  vi.mocked(v2).mockImplementation(((op: string, options?: { body?: unknown }) => {
+  vi.mocked(v2).mockImplementation(((
+    op: string,
+    options?: { body?: unknown; query?: LocalOffQuery },
+  ) => {
     calls.push({ op, options });
     switch (op) {
       case "GET /api/v2/auth/external-sign-in/capabilities":
@@ -256,8 +259,72 @@ describe("SignInSettings saving provider changes", () => {
 describe("SignInSettings password sign-in", () => {
   it("names who loses sign-in and stages the change only on confirm", async () => {
     const user = userEvent.setup();
+    state.values["auth.email_auto_match"] = "true";
+    localOff = {
+      email_match: {
+        items: [
+          {
+            id: "12",
+            username: "alice",
+            email: "alice@example.test",
+            role: "user",
+            is_owner: false,
+            reason: "email_match",
+          },
+        ],
+        total: 7,
+      },
+      admin_link: {
+        items: [
+          {
+            id: "2",
+            username: "carol",
+            email: "carol@example.test",
+            role: "admin",
+            is_owner: false,
+            reason: "administrator",
+          },
+          {
+            id: "9",
+            username: "dave",
+            email: "",
+            role: "user",
+            is_owner: false,
+            reason: "no_email",
+          },
+        ],
+        total: 2,
+      },
+    };
     mount();
     await user.click(screen.getByRole("switch", { name: "Allow password sign-in" }));
+    const dialog = await screen.findByRole("alertdialog");
+    const matched = await within(dialog).findByRole("region", {
+      name: "7 accounts connect by email",
+    });
+    expect(matched).toHaveTextContent("alice");
+    const unmatched = within(dialog).getByRole("region", {
+      name: "2 accounts can't sign in until an admin links them",
+    });
+    expect(unmatched).toHaveTextContent("carol");
+    expect(unmatched).toHaveTextContent("Admin");
+    expect(unmatched).toHaveTextContent("No email");
+    // The provider creates accounts, so the second group is warned.
+    expect(unmatched).toHaveTextContent("a new, separate account");
+    expect(dialog).toHaveTextContent("This doesn't sign anyone out");
+    expect(dialog).toHaveTextContent("they can still approve new devices");
+    for (const link of within(dialog).getAllByRole("link", { name: /Users/ })) {
+      expect(link).toHaveAttribute("href", "/admin/users");
+    }
+    // The staged email matching value decides the grouping.
+    expect(
+      opCalls("GET /api/v2/admin/sign-in/local-password-off/accounts").map(
+        (call) => (call.options as { query?: unknown }).query,
+      ),
+    ).toContainEqual({ group: "email_match", email_auto_match: "true", limit: 5 });
+    expect(state.setValue).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Turn off password sign-in" }));
     expect(state.setValue).toHaveBeenCalledWith("auth.local_password_login", "false");
   });
 

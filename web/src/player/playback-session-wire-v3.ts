@@ -1,10 +1,6 @@
 import {
-  FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3,
-  FEATURE_DEFERRED_TRACK_INVENTORY_V3,
-  FEATURE_INVENTORY_UPDATED_V3,
   FEATURE_PLAN_INVALIDATED_V3,
   FEATURE_PLAYBACK_PLAN_V3,
-  FEATURE_SOURCE_COMMITTED_V3,
   PROTOCOL_V3,
   type ClientCodecCapabilitiesV3,
   type ClientPlaybackContextV3,
@@ -101,28 +97,13 @@ export interface ReplanOptions {
   /** Present only on `track_change`; `null` clears the subtitle selection. */
   audio?: TrackIdentityV3;
   subtitle?: TrackIdentityV3 | null;
+  /**
+   * The stored subtitle `subtitle` picks, when the caller knows it. Never
+   * sent: it keeps a queued pick on that subtitle when a deletion moves the
+   * ordinals before the pick goes out.
+   */
+  storedSubtitleId?: number;
   failure?: FailureV3;
-  /**
-   * The viewer's current Auto intent. Present on every replan so the server's
-   * session flag matches the menu: a viewer who started on an explicit pick and
-   * later re-armed Auto would otherwise be pinned to that pick, and a
-   * dead-source recovery would refuse to rotate while the menu shows Auto.
-   */
-  autoFallback?: boolean;
-  /**
-   * The `reason` string of the `plan_invalidated` command this replan answers,
-   * verbatim. Set only by the default-audio reconciliation path in
-   * `invalidatePlan`; every other replan omits it, so the server can correlate
-   * this replan with the decision it is holding without a heuristic.
-   */
-  answersPlanInvalidation?: string;
-  /**
-   * Client-only: the viewer's play/pause intent for this replan, when the
-   * caller sampled it before the request. A seek replacement in particular is
-   * issued while the outgoing transport may be torn down, so the session must
-   * not re-read that transient pause. Never sent on the wire.
-   */
-  autoplayIntent?: boolean;
 }
 
 export interface StartRequestInput {
@@ -142,22 +123,6 @@ export interface StartRequestInput {
   origin?: PlayOriginV3;
   explicitAudioTrackIndex?: number | null;
   subtitleTrackIndex?: number | null;
-  /** File-bound subtitle identity carried into a replacement start, so a
-   * source transition keeps the selected language instead of falling back to
-   * the new plan's default. */
-  subtitleTrackID?: string | null;
-  /** File-bound audio track identity carried from the current plan into a
-   * replacement start (a version switch); remapped by family server-side. */
-  carriedAudioTrackID?: string | null;
-  /** How the requested file was chosen; `explicit` forbids silent server-side
-   * version substitution. Omitted means the server owns the choice. */
-  fileSelection?: "auto" | "explicit";
-  /** Concrete offered candidate this start is binding to. */
-  offeredVirtualURI?: string;
-  /** When true, the server should force a re-link/re-query of the virtual file
-   *  on this start attempt. Only sent when the viewer explicitly picks an
-   *  unavailable version. */
-  forceRelink?: boolean;
   bandwidthEstimateKbps?: number | null;
   bandwidthCapKbps?: number | null;
   bandwidthEstimateSource?: "probe" | "observed_rebuffer";
@@ -201,14 +166,9 @@ export function buildStartRequestV3(input: StartRequestInput): StartRequestV3 {
     ...(input.explicitAudioTrackIndex != null && input.explicitAudioTrackIndex >= 0
       ? { audio_track_index: input.explicitAudioTrackIndex }
       : {}),
-    ...(input.carriedAudioTrackID ? { carried_audio_track_id: input.carriedAudioTrackID } : {}),
-    ...(input.fileSelection ? { file_selection: input.fileSelection } : {}),
-    ...(input.offeredVirtualURI ? { offered_virtual_uri: input.offeredVirtualURI } : {}),
-    ...(input.forceRelink ? { force_relink: input.forceRelink } : {}),
     ...(input.subtitleTrackIndex != null && input.subtitleTrackIndex >= 0
       ? { subtitle_track_index: input.subtitleTrackIndex }
       : {}),
-    ...(input.subtitleTrackID ? { subtitle_track_id: input.subtitleTrackID } : {}),
     ...(input.bandwidthEstimateKbps != null
       ? { bandwidth_estimate_kbps: input.bandwidthEstimateKbps }
       : {}),
@@ -269,13 +229,6 @@ export function buildReplanRequestV3(input: ReplanRequestInput): ReplanRequestV3
     attempt_count: input.attemptCount,
     quality_preference: input.qualityPreference,
     position_seconds: clampPosition(input.positionSeconds),
-    ...(input.autoFallback !== undefined ? { auto_fallback: input.autoFallback } : {}),
-    // Omitted rather than sent empty: an absent field means "this replan is not
-    // an answer to any withdrawal", which is what every non-reconciliation
-    // replan actually is.
-    ...(input.answersPlanInvalidation
-      ? { answers_plan_invalidation: input.answersPlanInvalidation }
-      : {}),
     selected_tracks: selectedTracks,
     client_capabilities: input.clientCapabilities,
     client_playback_context: input.clientPlaybackContext,

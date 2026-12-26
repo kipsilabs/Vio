@@ -58,7 +58,7 @@ import {
 import { jobCancelledError, jobFailedError } from "@/lib/adminJobErrors";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { createRealtimeQueryRefreshScheduler } from "@/components/realtimeQueryRefresh";
-import { adminSessionsKey } from "@/api/v2/adminSessionsCache";
+import { adminSessionsKey, applyAdminSessionPauseEvent } from "@/api/v2/adminSessionsCache";
 import {
   adminDownloadPreparationsKey,
   applyDownloadPreparationProgress,
@@ -80,12 +80,10 @@ import {
   sectionKeys,
 } from "@/hooks/queries/keys";
 import {
-  isTerminalItemDetailNotFound,
   dropInactiveWatchDetail,
   scheduleMediaSurfaceInvalidation,
   updateCatalogItemDetail,
 } from "@/hooks/queries/mediaSurfaceRefresh";
-import { scheduleVersionLivenessRefresh } from "@/hooks/queries/versionLiveness";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
@@ -164,6 +162,25 @@ export const EVENTS_AUTHORITY_UNAVAILABLE_CLOSE_CODE = 4004;
 
 const CREDENTIAL_INVALID_RECONNECT_DELAY_MS = 30_000;
 const AUTHORITY_UNAVAILABLE_RECONNECT_DELAY_MS = 5_000;
+
+/** The first reconnect wait; it doubles with each failure in a row. */
+const RECONNECT_BASE_DELAY_MS = 1_000;
+/** The longest reconnect wait; with jitter, a long outage costs two to four requests a minute. */
+const RECONNECT_MAX_DELAY_MS = 30_000;
+/** The longest a refused mint's Retry-After holds back the next one. */
+const RECONNECT_MAX_RETRY_AFTER_MS = 60_000;
+
+/**
+ * How long to wait before reconnecting after `failures` failed attempts in a
+ * row: 1, 2, 4, 8, 16, then 30 seconds, each less up to half at random so
+ * the tabs a restart dropped do not all come back in the same second. Never
+ * sooner than `retryAfterMs`, capped at a minute.
+ */
+function reconnectDelayMs(failures: number, retryAfterMs: number) {
+  const step = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** failures, RECONNECT_MAX_DELAY_MS);
+  const jittered = step * (1 - Math.random() / 2);
+  return Math.max(jittered, Math.min(retryAfterMs, RECONNECT_MAX_RETRY_AFTER_MS));
+}
 
 /**
  * How long the events socket stays open after the page is hidden. Its frames
@@ -390,18 +407,6 @@ function catalogEventContentID(data: unknown) {
   }
   const value = (data as { content_id?: unknown }).content_id;
   return typeof value === "string" && value ? value : undefined;
-}
-
-/**
- * A row was stamped failed (or a refresh rewrote the item's versions). Its
- * liveness verdict is cached for minutes, so the version menus hold the dead
- * row until the check runs again.
- */
-function isVersionsUpdatedEvent(message: EventsEventMessage) {
-  if (message.event !== "catalog.item.changed") return false;
-  const data = message.data;
-  if (!data || typeof data !== "object" || !("change" in data)) return false;
-  return (data as { change?: unknown }).change === "versions_updated";
 }
 
 function handleJobSideEffects(
@@ -918,14 +923,6 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         break;
       case "catalog":
         {
-          // The coalesced sweep below would also invalidate these checks, but
-          // only once its window closes; a stamped row has to leave an open
-          // version menu at once. A refresh announces its burst one row at a
-          // time, so the re-check is coalesced and rate-limited per row set
-          // (see scheduleVersionLivenessRefresh).
-          if (isVersionsUpdatedEvent(message)) {
-            scheduleVersionLivenessRefresh(queryClient);
-          }
           const isItemChange = CATALOG_ITEM_CHANGED_EVENTS.has(message.event);
           catalogInvalidation.schedule({
             itemId: isItemChange ? catalogEventContentID(message.data) : undefined,
@@ -951,6 +948,8 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       case "sessions":
         if (message.event === "sessions.replaced") {
           refreshSessions();
+        } else if (message.event === "session.paused" || message.event === "session.resumed") {
+          applyAdminSessionPauseEvent(queryClient, realtimeAuthority, message.data);
         }
         break;
       case "tasks":
@@ -1126,8 +1125,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     droppedSinceCatchUpRef.current = false;
     void queryClient.refetchQueries({
       type: "active",
-      predicate: (query) =>
-        !isDashboardQueryKey(query.queryKey) && !isTerminalItemDetailNotFound(query),
+      predicate: (query) => !isDashboardQueryKey(query.queryKey),
     });
     // The account record is not a query. An access change made while the
     // socket was down never sends access_changed: the reconnect's ticket
@@ -1254,10 +1252,12 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       if (closedByEffect || reconnectTimerRef.current !== undefined) {
         return;
       }
-      // The profile-rebind path stretches the delay so a persistently failing
-      // ticket mint cannot turn into a tight reconnect loop.
-      const delay = nextReconnectDelayRef.current ?? 1_000;
+      // A close code that says how long to wait (an access change, a revoked
+      // credential, a profile rebind) sets the delay; otherwise it backs off.
+      const delay =
+        nextReconnectDelayRef.current ?? reconnectDelayMs(reconnectFailures, retryAfterMs);
       nextReconnectDelayRef.current = null;
+      reconnectFailures += 1;
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = undefined;
         if (closedByEffect) {
@@ -1279,10 +1279,10 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           if (closedByEffect || !authorityActive()) return;
           openSocket(ticket.ticket);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (closedByEffect || !authorityActive()) return;
           updateConnectionState("disconnected");
-          scheduleReconnect();
+          scheduleReconnect(v2RetryDelayMs(error, 0));
         });
     };
 
@@ -1357,6 +1357,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         switch (message.type) {
           case "hello":
             helloReceivedRef.current = true;
+            reconnectFailures = 0;
             sendSubscribe();
             return;
           case "subscribed": {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -20,9 +22,10 @@ var _ titleAllowanceStore = (*pgstore.TitleAllowances)(nil)
 
 // memoryAllowances is an in-memory titleAllowanceStore for one account.
 type memoryAllowances struct {
-	titles     map[string]bool // profileID + "/" + contentID
-	candidates []string        // what UnallowedCollectionTitles pages through
-	copied     []string        // what AllowTitles was asked to allow
+	titles            map[string]bool // profileID + "/" + contentID
+	serverCollections map[string]bool // profileID + "/" + collectionID
+	candidates        []string        // what UnallowedCollectionTitles pages through
+	copied            []string        // what AllowTitles was asked to allow
 }
 
 func (s *memoryAllowances) ListTitleAllowances(_ context.Context, _ int, profileID string, _ *userstore.ListKey, limit int) ([]userstore.TitleAllowance, error) {
@@ -57,6 +60,40 @@ func (s *memoryAllowances) ListCollectionAllowances(context.Context, int, string
 }
 
 func (s *memoryAllowances) SetCollectionAllowance(context.Context, userstore.AllowanceManager, string, string, bool) (bool, error) {
+	return true, nil
+}
+
+func (s *memoryAllowances) ListServerCollectionAllowances(_ context.Context, _ int, profileID string) ([]userstore.CollectionAllowance, error) {
+	var out []userstore.CollectionAllowance
+	for key, ok := range s.serverCollections {
+		if !ok {
+			continue
+		}
+		if id, cut := strings.CutPrefix(key, profileID+"/"); cut {
+			out = append(out, userstore.CollectionAllowance{CollectionID: id, Live: true})
+		}
+	}
+	return out, nil
+}
+
+func (s *memoryAllowances) SetServerCollectionAllowance(ctx context.Context, _ userstore.AllowanceManager, profileID, collectionID string, allowed bool, onAllow func(context.Context, pgx.Tx) error) (bool, error) {
+	if s.serverCollections == nil {
+		s.serverCollections = map[string]bool{}
+	}
+	key := profileID + "/" + collectionID
+	if s.serverCollections[key] == allowed {
+		return false, nil
+	}
+	if !allowed {
+		delete(s.serverCollections, key)
+		return true, nil
+	}
+	if onAllow != nil {
+		if err := onAllow(ctx, nil); err != nil {
+			return false, err
+		}
+	}
+	s.serverCollections[key] = true
 	return true, nil
 }
 

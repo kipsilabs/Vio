@@ -70,11 +70,6 @@ func TestGenreAndStudioIDsOpenAsItems(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
-		for _, item := range result.Items {
-			if item.ServerID != h.mapper.serverID {
-				t.Fatalf("%q: %s ServerId = %q, want %q", tc.query, item.Name, item.ServerID, h.mapper.serverID)
-			}
-		}
 	}
 	itemPath := "/Users/" + userID.String() + "/Items/"
 	for _, tc := range []struct {

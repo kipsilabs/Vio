@@ -15,6 +15,7 @@ type bulkProgressStore struct {
 	userstore.UserStore
 	profiles []string
 	items    []string
+	watched  map[string]bool // items whose stored progress is already watched
 	stale    map[string]bool // dated writes the store rejects as older
 	latched  []string
 	unmarked map[string]bool // items marked unwatched after a stale completion

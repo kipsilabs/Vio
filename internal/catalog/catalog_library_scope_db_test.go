@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // TestCatalogQueryRequestedLibraryOutsideAccessDB pins the catalog query

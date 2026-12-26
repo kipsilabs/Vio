@@ -137,7 +137,7 @@ func (t *WhisperTranscriber) transcribe(ctx context.Context, req TranscribeJobRe
 	if err != nil {
 		return nil, "", fmt.Errorf("create ASR temp dir: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer os.RemoveAll(dir)
 
 	// Snapshot once so the whole job extracts and times chunks consistently
 	// even if the config reloads mid-job.

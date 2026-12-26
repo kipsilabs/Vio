@@ -534,10 +534,11 @@ the primary first, and is empty when the item has no primary backdrop.
 | `GET /Items/{id}/Images/Disc` | The disc art; 404 without one. |
 | `GET /Items/{id}/Images/Backdrop/{index}` | Index 0 (or no index) is the primary backdrop; index `i` is the item's `i`-th backdrop after it, 404 past the last. Other image types ignore the index. |
 | `GET /Items/{id}/Images` | Jellyfin's image list: one entry per type in `ImageTags` and one `Backdrop` entry per backdrop tag, with its `ImageIndex`. `Width` and `Height` are omitted because Silo does not record artwork dimensions. |
-| `HEAD /Items/{id}/Images/{type}[/{index}]` | `200` with no body when the GET would serve the image, without redirecting or proxying it; Roku checks for a logo this way. |
+| `HEAD /Items/{id}/Images/{type}[/{index}]` | `200` with no body when the GET would serve the image, without redirecting or proxying it; Roku checks for a logo this way. Where the server streams stored artwork it asks the store, and answers `404` when the object is missing (see [Image delivery](#image-delivery)). |
 
-An episode's `ParentThumbImageTag` still names its series' backdrop; the series'
-`Thumb` route serves its landscape thumb when it has one.
+An episode's `ParentThumbImageTag` names its series' thumb, or its backdrop
+when the series has no thumb, which is the image the series' `Thumb` route
+serves.
 
 | Routes | Behavior |
 |---|---|

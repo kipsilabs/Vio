@@ -12,63 +12,10 @@ import (
 func postReprobe(t *testing.T, server *Server) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/admin/reprobe-capabilities", nil)
-	nodeauthtest.Sign(t, request, testSecret)
+	nodeauthtest.Sign(t, request, testNodeKey)
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, request)
 	return recorder
-}
-
-// A re-probe must recompute and publish, so health starts advertising the new
-// hash immediately — the whole point of the action is that the API stops seeing
-// a stale answer without waiting for the 15-minute snapshot tick.
-func TestReprobeCapabilitiesRecomputesAndStoresHash(t *testing.T) {
-	server := newProbingTestServer(t)
-	server.storeCapabilityHash("sha256:stale")
-
-	recorder := postReprobe(t, server)
-	if recorder.Code == http.StatusServiceUnavailable {
-		t.Skip("this host's ffmpeg cannot answer a capability probe")
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-
-	var result reprobeCapabilitiesResponse
-	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
-		t.Fatalf("decode re-probe result: %v", err)
-	}
-	if result.CapabilityHash == "" {
-		t.Fatal("re-probe reported no capability_hash")
-	}
-	if result.CapabilityHash == "sha256:stale" {
-		t.Fatal("re-probe echoed the stale hash instead of a recomputed one")
-	}
-	if result.Resolved == "" {
-		t.Fatal("re-probe reported no resolved backend")
-	}
-	if got := server.storedCapabilityHash(); got != result.CapabilityHash {
-		t.Fatalf("stored hash = %q, want the re-probed %q", got, result.CapabilityHash)
-	}
-	if got := decodeHealth(t, server).CapabilitiesHash; got != result.CapabilityHash {
-		t.Fatalf("health capabilities_hash = %q, want the re-probed %q", got, result.CapabilityHash)
-	}
-
-	// The reported hash must describe the report the capability endpoint would
-	// now serve, or the API would refetch and store something else.
-	capabilityRequest := httptest.NewRequest(http.MethodGet, "/hw-capabilities", nil)
-	nodeauthtest.Sign(t, capabilityRequest, testSecret)
-	capabilityRecorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(capabilityRecorder, capabilityRequest)
-	if capabilityRecorder.Code != http.StatusOK {
-		t.Fatalf("capability status = %d after a re-probe", capabilityRecorder.Code)
-	}
-	var info playback.HWAccelInfo
-	if err := json.Unmarshal(capabilityRecorder.Body.Bytes(), &info); err != nil {
-		t.Fatalf("decode capabilities: %v", err)
-	}
-	if info.CapabilityHash != result.CapabilityHash {
-		t.Fatalf("served capability_hash = %q, want the re-probed %q", info.CapabilityHash, result.CapabilityHash)
-	}
 }
 
 // An incomplete probe is not evidence the hardware changed, so a degraded

@@ -198,8 +198,7 @@ func Move(ctx context.Context, tx pgx.Tx, opts Options) (*Result, error) {
 			FROM episodes e
 			WHERE mf.id = ANY($1::bigint[])
 			  AND e.series_id = $2
-			  AND e.season_number = mf.season_number
-			  AND e.episode_number = mf.episode_number
+			  AND `+catalog.EpisodeNamedByFileSQL("e", "mf", "$2")+`
 		`, fileIDs, opts.ToContentID); err != nil {
 			return nil, fmt.Errorf("filesplit: relinking target episodes: %w", err)
 		}
@@ -305,8 +304,9 @@ func resolveEpisodeSlots(ctx context.Context, tx pgx.Tx, targetContentID string,
 			seasons, episodes = append(seasons, 0), append(episodes, 0)
 			continue
 		}
-		seen[file.EpisodeID] = true
-		pairs = append(pairs, reattribute.IDPair{From: file.EpisodeID, To: newID})
+		seasons = append(seasons, int32(slot.season))    //nolint:gosec // FitsPostgresInteger checked the range
+		episodes = append(episodes, int32(slot.episode)) //nolint:gosec // FitsPostgresInteger checked the range
+		composed[i], _ = contentid.ForEpisode(targetContentID, slot.season, slot.episode)
 	}
 	if !contentid.IsProviderAnchored(targetContentID) {
 		if err := reserveLocalEpisodes(ctx, tx, targetContentID, seasons, episodes); err != nil {

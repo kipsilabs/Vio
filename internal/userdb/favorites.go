@@ -1,7 +1,6 @@
 package userdb
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -42,10 +41,8 @@ func AddFavoriteAt(db *sql.DB, profileID, mediaItemID string, addedAt time.Time)
 
 // RemoveFavorite removes a media item from a profile's favorites and reports
 // whether it was there.
-func RemoveFavorite(ctx context.Context, db *sql.DB, profileID, mediaItemID string) (bool, error) {
-	// Removing a list row is idempotent, so an abandoned request still commits
-	// and its retry announces nothing (see the dispatch test).
-	result, err := db.ExecContext(context.WithoutCancel(ctx),
+func RemoveFavorite(db *sql.DB, profileID, mediaItemID string) (bool, error) {
+	result, err := db.Exec(
 		`DELETE FROM favorites WHERE profile_id = ? AND media_item_id = ?`,
 		profileID, mediaItemID,
 	)
@@ -70,7 +67,7 @@ func ListFavorites(db *sql.DB, profileID string, limit, offset int) ([]Favorite,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	var favorites []Favorite
 	for rows.Next() {
@@ -191,7 +188,7 @@ func ListFavoritesByMediaItems(db *sql.DB, profileID string, mediaItemIDs []stri
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	for rows.Next() {
 		var mediaItemID string
@@ -236,8 +233,8 @@ func addWatchlistEntry(db *sql.DB, profileID, mediaItemID string, addedAt time.T
 
 // RemoveFromWatchlist removes a media item from a profile's watchlist and
 // reports whether it was there.
-func RemoveFromWatchlist(ctx context.Context, db *sql.DB, profileID, mediaItemID string) (bool, error) {
-	result, err := db.ExecContext(context.WithoutCancel(ctx),
+func RemoveFromWatchlist(db *sql.DB, profileID, mediaItemID string) (bool, error) {
+	result, err := db.Exec(
 		`DELETE FROM watchlist WHERE profile_id = ? AND media_item_id = ?`,
 		profileID, mediaItemID,
 	)
@@ -294,7 +291,7 @@ func ListWatchlist(db *sql.DB, profileID string, limit, offset int) ([]Watchlist
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	var entries []WatchlistEntry
 	for rows.Next() {
@@ -360,7 +357,7 @@ func ListWatchlistByMediaItems(db *sql.DB, profileID string, mediaItemIDs []stri
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
 	for rows.Next() {
 		var mediaItemID string

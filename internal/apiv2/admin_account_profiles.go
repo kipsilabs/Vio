@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 )
 
@@ -37,6 +39,18 @@ type AdminProfileUpdateInput struct {
 	// RawBody is the document as sent; see ProfileUpdateInput.
 	RawBody []byte
 }
+
+// AdminProfileAvatarUploadInput is the uploadAdminUserProfileAvatar request.
+type AdminProfileAvatarUploadInput struct {
+	ID        ID     `path:"id" doc:"The account" example:"7"`
+	ProfileID string `path:"profile_id" minLength:"1" maxLength:"128" doc:"A profile of the account" example:"p-owner"`
+	RawBody   huma.MultipartFormFiles[AdminProfileAvatarForm]
+}
+
+// AdminProfileAvatarForm is the uploadAdminUserProfileAvatar multipart form,
+// the uploadProfileAvatar form under its own name: the contract names each
+// operation's form schema once.
+type AdminProfileAvatarForm ProfileAvatarForm
 
 const adminProfilePath = "/{id}/profiles/{profile_id}"
 
@@ -103,7 +117,7 @@ func registerAdminProfiles(reg *Registry) {
 
 	del := adminAccountOperation(http.MethodDelete, adminProfilePath, "deleteAdminUserProfile", false)
 	del.Summary = "Delete one profile of an account."
-	del.Description = "Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access."
+	del.Description = "Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. The delete takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access."
 	del.DefaultStatus = http.StatusNoContent
 	del.Errors = append(del.Errors, http.StatusConflict)
 	Register(reg, del, func(ctx context.Context, in *AdminProfileInput) (*struct{}, error) {

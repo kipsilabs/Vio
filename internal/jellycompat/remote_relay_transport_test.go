@@ -45,12 +45,12 @@ func TestRemoteCompatSegmentEndsHungBodyBeforeViewerCancellation(t *testing.T) {
 		defer cancel()
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/videos/item/hls1/main/7.ts", nil)
 		rr := httptest.NewRecorder()
-		handler := &PlaybackHandler{JWTSecret: "compat-relay-secret"}
+		handler := &PlaybackHandler{JWTSecret: "compat-relay-secret", NodeKeys: nodeauthtest.SameKey("compat-relay-secret")}
 		started := time.Now()
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			_ = handler.proxyRemoteCompatSegment(rr, req, scheme+"://hung-node.test", "remote-session", "seg_00007.ts")
+			handler.proxyRemoteCompatSegment(rr, req, scheme+"://hung-node.test", "remote-session", "seg_00007.ts")
 		}()
 		if ctx.Err() != nil {
 			t.Fatalf("segment relay waits for viewer cancellation: elapsed = %v, request error = %v", time.Since(started), ctx.Err())

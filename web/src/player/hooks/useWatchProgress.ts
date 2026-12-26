@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
-import { isPlaybackSessionGoneError } from "../playback-errors";
 import {
   sendSessionProgress,
   observeSessionProgress,
@@ -34,17 +33,12 @@ export interface AcceptedProgressReport {
 export class PlaybackPositionError extends Error {}
 
 /**
- * Reports watch progress to the server every 10 seconds.
+ * Reports watch progress to the server every 10 seconds, and at once when
+ * the video pauses or resumes, so the server's paused timeout never judges a
+ * resume it has not heard of yet.
  * Reads currentTime and paused state from the video element.
  * An optional streamOriginRef maps player-local time back onto the original
  * media timeline for restarted HLS sessions.
- *
- * A progress sample answered 404/410 means the session no longer exists
- * server-side; `onSessionLost` is reported once and polling stops, so the
- * player is not nudged every interval forever. The one recovery or lost UI
- * behind it is the caller's. A recovery that keeps the same session id (an
- * adopted plan) re-arms the sampler through `recoveryRevision`, so a later loss
- * is reported again.
  *
  * On cleanup (player unmount), sends one final progress report with
  * keepalive so the backend records the last known position even when
@@ -106,19 +100,12 @@ export function useWatchProgress(
   const configRef = useRef(config);
   configRef.current = config;
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Tells the player when a refused report shows the server ended the session.
+  const reportSessionEnd = useCallback((error: unknown) => {
+    const reason = playbackSessionEndReason(error);
+    if (reason) onSessionEndedRef.current?.(reason);
+  }, []);
   const skipCleanupReportRef = useRef(false);
-  const onSessionLostRef = useRef(onSessionLost);
-  const reportedLostRef = useRef(false);
-  /**
-   * Restarts the poll interval after a recovery, published by the session
-   * effect so the recovery effect can resume polling without re-running that
-   * effect (which would send a spurious paused keepalive).
-   */
-  const startPollingRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    onSessionLostRef.current = onSessionLost;
-  }, [onSessionLost]);
 
   const getProgressSnapshot = useCallback(() => {
     const video = videoRef.current;
@@ -165,10 +152,6 @@ export function useWatchProgress(
         sessionId,
         { position: snapshot.position, is_paused: isPaused },
         options?.keepalive,
-        // A forced pause (flush before stop, final keepalive) is the caller's
-        // answer, not the element's current one; the queue must not replace it
-        // with the live sample when its turn arrives.
-        { pinned: options?.isPaused !== undefined },
       );
       const report: AcceptedProgressReport = {
         sessionId,
@@ -182,12 +165,23 @@ export function useWatchProgress(
     [getProgressSnapshot, sessionId],
   );
 
+  // The session whose reports are live; a flush still in flight when the
+  // session changes must not end the replacement.
+  const liveSessionRef = useRef<string | null>(null);
+
   const flushProgress = useCallback(async () => {
     if (!sessionId) return;
 
-    await reportProgress({ isPaused: true });
+    try {
+      await reportProgress({ isPaused: true });
+    } catch (error) {
+      // A leave flushes first. When the server already ended the session,
+      // say so, as a periodic report would: a minimize then still leaves.
+      if (liveSessionRef.current === sessionId) reportSessionEnd(error);
+      throw error;
+    }
     skipCleanupReportRef.current = true;
-  }, [reportProgress, sessionId]);
+  }, [reportProgress, reportSessionEnd, sessionId]);
 
   const reportCurrentProgress = useCallback(async () => {
     const report = await reportProgress();
@@ -198,8 +192,10 @@ export function useWatchProgress(
   useEffect(() => {
     if (!sessionId) return;
     skipCleanupReportRef.current = false;
-    reportedLostRef.current = false;
-    let disposed = false;
+    liveSessionRef.current = sessionId;
+    // A report still in flight when the session changes must not end the
+    // replacement session.
+    let active = true;
 
     const report = () => {
       reportProgress().catch((error: unknown) => {
@@ -227,45 +223,6 @@ export function useWatchProgress(
       video?.removeEventListener("pause", onPause);
       if (intervalRef.current) clearInterval(intervalRef.current);
       intervalRef.current = null;
-    };
-
-    // Serialized samples can outlive the interval and each reject on their own,
-    // so latch the terminal state to hand the player exactly one report. The
-    // latch lives in a ref because a recovery under the same session id re-arms
-    // it without re-running this effect.
-    const startPolling = () => {
-      stopPolling();
-      reportedLostRef.current = false;
-      skipCleanupReportRef.current = false;
-      intervalRef.current = setInterval(() => {
-        reportProgress().catch((error: unknown) => {
-          // Every other failure is best effort — a transient sample failure
-          // must not disrupt playback. A session that no longer exists is
-          // terminal: stop polling and hand the player its one report. A sample
-          // from a session this effect has already left belongs to the old id.
-          if (disposed || reportedLostRef.current) return;
-          if (isPlaybackSessionGoneError(error)) {
-            reportedLostRef.current = true;
-            stopPolling();
-            // The session row is gone, so the cleanup's final keepalive would
-            // only be answered 404. Skip it.
-            skipCleanupReportRef.current = true;
-            // An administrator-ended session is a session-gone answer with a
-            // specific problem code; report both the recovery hook and the
-            // ended hook so the player can leave instead of reconnecting.
-            if (isPlaybackSessionEndedError(error)) onSessionEndedRef.current?.();
-            onSessionLostRef.current?.();
-          }
-        });
-      }, 10_000);
-    };
-    startPollingRef.current = startPolling;
-    startPolling();
-
-    return () => {
-      disposed = true;
-      startPollingRef.current = () => {};
-      stopPolling();
 
       if (skipCleanupReportRef.current) return;
 
@@ -273,17 +230,7 @@ export function useWatchProgress(
       // position before the session is deleted (e.g. after a seek).
       reportProgress({ keepalive: true, isPaused: true }).catch(() => {});
     };
-  }, [reportProgress, sessionId]);
-
-  // A recovery can keep the session id: an adopted plan proves the server still
-  // holds the session, so polling that stopped on a gone answer resumes. Without
-  // this the latch would re-arm only on a new session id, and the same session
-  // would stop reporting for the rest of its life.
-  useEffect(() => {
-    if (!sessionId) return;
-    if (!reportedLostRef.current) return;
-    startPollingRef.current();
-  }, [recoveryRevision, sessionId]);
+  }, [reportProgress, reportSessionEnd, sessionId, videoRef]);
 
   return { flushProgress, reportCurrentProgress };
 }

@@ -24,33 +24,18 @@ import (
 	"github.com/Silo-Server/silo-server/internal/mediaprobe"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
-	"github.com/Silo-Server/silo-server/internal/nodeconfig"
+	"github.com/Silo-Server/silo-server/internal/nodecontrol"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
-const testSecret = "node-reconstruct-test-secret"
-
-type allowInputPaths struct{}
-
-func (allowInputPaths) Allowed(context.Context, string) (bool, error) {
-	return true, nil
-}
-
-type blockingSessionTracker struct {
-	trackStarted  chan struct{}
-	trackRelease  chan struct{}
-	removeStarted chan struct{}
-
-	mu                sync.Mutex
-	events            []string
-	tracked           nodesessions.SessionInfo
-	trackHasDeadline  bool
-	removeHasDeadline bool
-}
+// testNodeKey is the test node's own key (SILO_NODE_KEY), which verifies the
+// requests the core signs to it. It is not the shared secret.
+const testNodeKey = "snk1_1_dGVzdC1ub2RlLWtleS10ZXN0LW5vZGUta2V5LXRlc3Q"
 
 type recordingSessionTracker struct {
 	mu      sync.Mutex
@@ -71,23 +56,19 @@ func (t *recordingSessionTracker) Remove(_ context.Context, sessionID string) {
 }
 
 func (*recordingSessionTracker) Cleanup(context.Context) {}
-func (*recordingSessionTracker) NodeURL() string         { return "http://node" }
-func (*recordingSessionTracker) NodeName() string        { return "node" }
 
 // newTestServer builds a transcode Server on a test configuration, whose
 // opener opens the path a job's grant names. The tracker is left nil: the
 // guard-rejection cases never reach the spawn/track path.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	w := nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{})
 	cfg := &config.Config{}
-	cfg.Auth.JWTSecret = testSecret
 	cfg.Playback.TranscodeDir = t.TempDir()
 	cfg.Download.ArtifactDir = filepath.Join(cfg.Playback.TranscodeDir, downloadprepare.ArtifactDirectoryName)
-	w.SetConfigForTest(cfg)
 	return &Server{
-		watcher:                   w,
-		inputPaths:                allowInputPaths{},
+		watcher:                   newTestRuntime(cfg),
+		nodeKey:                   testNodeKey,
+		opener:                    &pathSources{},
 		transcodeDir:              cfg.Playback.TranscodeDir,
 		artifactRoot:              filepath.Join(cfg.Playback.TranscodeDir, downloadprepare.ArtifactDirectoryName),
 		sessions:                  make(map[string]*playback.TranscodeSession),
@@ -202,6 +183,18 @@ func writeArtifact(t *testing.T, server *Server, name, content string) string {
 // opens as the source.
 func jsonRequest(t *testing.T, path string, body any) *http.Request {
 	t.Helper()
+	switch request := body.(type) {
+	case TranscodeStartRequest:
+		if request.SourceGrant == "" {
+			request.SourceGrant = request.InputPath
+		}
+		body = request
+	case downloadprepare.Request:
+		if request.SourceGrant == "" {
+			request.SourceGrant = request.InputPath
+		}
+		body = request
+	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
@@ -252,17 +245,15 @@ func progressiveRemuxClaims(sessionID, mediaPath, transportID string) streamtoke
 	}
 }
 
-// remuxRequest is a progressive remux request for the claims' transport that
-// carries the signed claims as its stream token.
-func remuxRequest(t *testing.T, method string, claims streamtoken.Claims) *http.Request {
+// remuxRequest is a progressive remux request for the claims' transport, and
+// makes server's core resolve that transport to the claims' recipe with a
+// grant for its media path.
+func remuxRequest(t *testing.T, server *Server, method string, claims streamtoken.Claims) *http.Request {
 	t.Helper()
-	token, err := streamtoken.Sign(claims, testSecret, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	coreOf(server).resolve(claims.TranscodeTransportID, resolutionOf(playback.RecipeCardFromClaims(&claims)))
 	request := withNodeRouteParams(httptest.NewRequest(method, "/remux/"+claims.TranscodeTransportID, nil),
 		map[string]string{"session_id": claims.TranscodeTransportID})
-	request.Header.Set("X-Silo-Stream-Token", token)
+	request.Header.Set("X-Silo-Stream-Token", "relay-forwarded-token")
 	return request
 }
 
@@ -276,38 +267,6 @@ func withNodeRouteParams(req *http.Request, values map[string]string) *http.Requ
 		routeCtx.URLParams.Add(key, value)
 	}
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx))
-}
-
-func TestHandleDownloadPrepareKeepsStartupArtifactRootAcrossReload(t *testing.T) {
-	server := newTestServer(t)
-	artifactDir := server.artifactRoot
-	server.watcher.Config().Download.ArtifactDir = t.TempDir()
-	server.watcher.Config().Playback.TranscodeDir = t.TempDir()
-	useFakeFFmpeg(t, server, "#!/bin/sh\nfor last; do :; done\nprintf artifact > \"$last\"\n")
-	server.watcher.Config().Playback.HWAccel = "none"
-	outputPath := filepath.Join(artifactDir, "artifact-1.mp4")
-	rr := postPrepare(t, server, downloadprepare.Request{
-		ArtifactID: "artifact-1", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "copy", TargetCodecAudio: "copy", AudioTrackIndex: -1,
-	})
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	info, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("prepared output: %v", err)
-	}
-	responseBody := rr.Body.String()
-	var result downloadprepare.Result
-	if err := json.Unmarshal([]byte(responseBody), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.ArtifactID != "artifact-1" || result.FileSize != info.Size() || strings.Contains(responseBody, artifactDir) {
-		t.Fatalf("prepare result = %+v body=%s", result, responseBody)
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs after prepare = %d, want 0", got)
-	}
 }
 
 func TestHandleDownloadPreparePublishesToneMapReceiptAndStatusAttestation(t *testing.T) {
@@ -353,19 +312,19 @@ func TestHandleDownloadPreparePublishesToneMapReceiptAndStatusAttestation(t *tes
 	}
 
 	head := httptest.NewRequest(http.MethodHead, "/downloads/artifacts/artifact-tone-map", nil)
-	nodeauthtest.Sign(t, head, testSecret)
+	nodeauthtest.Sign(t, head, testNodeKey)
 	headRecorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(headRecorder, head)
 	if headRecorder.Code != http.StatusOK {
 		t.Fatalf("HEAD status = %d, body = %s", headRecorder.Code, headRecorder.Body.String())
 	}
-	if got := headRecorder.Header().Get("X-Vio-Tone-Map-Recipe-Version"); got != want.ToneMapRecipeVersion {
+	if got := headRecorder.Header().Get("X-Silo-Tone-Map-Recipe-Version"); got != want.ToneMapRecipeVersion {
 		t.Fatalf("recipe header = %q, want %q", got, want.ToneMapRecipeVersion)
 	}
-	if got := headRecorder.Header().Get("X-Vio-Tone-Map-Mode"); got != string(want.ToneMapMode) {
+	if got := headRecorder.Header().Get("X-Silo-Tone-Map-Mode"); got != string(want.ToneMapMode) {
 		t.Fatalf("mode header = %q, want %q", got, want.ToneMapMode)
 	}
-	if got := headRecorder.Header().Get("X-Vio-Tone-Map-Source-Revision-Fingerprint"); got != want.ToneMapSourceRevisionFingerprint {
+	if got := headRecorder.Header().Get("X-Silo-Tone-Map-Source-Revision-Fingerprint"); got != want.ToneMapSourceRevisionFingerprint {
 		t.Fatalf("source revision header = %q, want %q", got, want.ToneMapSourceRevisionFingerprint)
 	}
 }
@@ -446,11 +405,11 @@ func TestHandleDownloadPrepareConcurrentSameArtifactPublishesOnce(t *testing.T) 
 // anything runs.
 func TestHandleStartAndPrepareRejectInvalidRequests(t *testing.T) {
 	for _, test := range []struct {
-		name         string
-		prepare      bool
-		catalogPaths bool
-		artifactDir  string // relative to the transcode root; empty keeps the default
-		body         any
+		name        string
+		prepare     bool
+		refuseGrant bool
+		artifactDir string // relative to the transcode root; empty keeps the default
+		body        any
 	}{
 		{name: "start with unversioned source audio recipe", body: TranscodeStartRequest{
 			SessionID: "unversioned-downmix", InputPath: "/media/movie.mkv",
@@ -481,8 +440,14 @@ func TestHandleStartAndPrepareRejectInvalidRequests(t *testing.T) {
 				SessionID: "prepared", InputPath: "/media/movie.mkv",
 				TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
 			}},
-		{name: "start with unapproved input path", catalogPaths: true,
-			body: json.RawMessage(`{"session_id":"unsafe-input","input_path":"http://example.test/movie.mkv"}`)},
+		{name: "start without a source grant",
+			body: json.RawMessage(`{"session_id":"no-grant","input_path":"/media/movie.mkv"}`)},
+		{name: "start with a grant the core refuses", refuseGrant: true, body: TranscodeStartRequest{
+			SessionID: "refused-grant", InputPath: "/media/movie.mkv",
+			TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2,
+		}},
+		{name: "prepare without a source grant", prepare: true,
+			body: json.RawMessage(`{"artifact_id":"artifact-no-grant","input_path":"/media/movie.mkv"}`)},
 		{name: "prepare with partial stereo downmix recipe", prepare: true, body: downloadprepare.Request{
 			ArtifactID: "artifact-unversioned-downmix", InputPath: "/media/movie.mkv",
 			TargetCodecAudio: "aac", SourceAudioChannels: 6,
@@ -494,8 +459,8 @@ func TestHandleStartAndPrepareRejectInvalidRequests(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newTestServer(t)
-			if test.catalogPaths {
-				server.inputPaths = NewCatalogPathAuthorizer(staticCatalogPaths{})
+			if test.refuseGrant {
+				sourcesOf(server).refuse("/media/movie.mkv", &nodesource.StatusError{Op: "open", Status: http.StatusForbidden})
 			}
 			if test.artifactDir != "" {
 				server.artifactRoot = filepath.Join(server.transcodeDir, test.artifactDir)
@@ -550,6 +515,32 @@ func TestHandleStartAttestsRecipeVersions(t *testing.T) {
 			receipt: func(response TranscodeStartResponse) string { return strconv.FormatBool(response.CopyVideoMPEGTS) },
 			want:    "true",
 		},
+		{
+			name: "copied AAC into fMP4",
+			request: TranscodeStartRequest{
+				SessionID: "attested-copy-aac", InputPath: "/media/movie.ts",
+				SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "copy", CopyAudioCodec: "aac",
+				CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion, SegmentDuration: 2,
+			},
+			receipt: func(response TranscodeStartResponse) string { return response.CopyAudioCodec },
+			want:    "aac",
+		},
+		{
+			// The echo says the node understood the request; the source has
+			// no keyframe index, so the node keeps FFmpeg's playlist and
+			// says so (#4044).
+			name: "keyframe playlist the node can't plan",
+			request: TranscodeStartRequest{
+				SessionID: "attested-unplanned", InputPath: "/media/movie.mkv",
+				SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+				CopyFMP4RecipeVersion: playback.CopyFMP4RecipeVersion, KeyframePlaylist: true,
+				SegmentDuration: 2, TotalDuration: 60,
+			},
+			receipt: func(response TranscodeStartResponse) string {
+				return fmt.Sprintf("keyframe_playlist=%t keyframe_planned=%t", response.KeyframePlaylist, response.KeyframePlanned)
+			},
+			want: "keyframe_playlist=true keyframe_planned=false",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newLoopingFFmpegServer(t)
@@ -577,7 +568,7 @@ func TestDownloadArtifactRoutesServeRangeAndDeleteNodeLocalFile(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/downloads/artifacts/artifact-range", nil)
-	nodeauthtest.Sign(t, req, testSecret)
+	nodeauthtest.Sign(t, req, testNodeKey)
 	req.Header.Set("Range", "bytes=3-6")
 	rr := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rr, req)
@@ -589,7 +580,7 @@ func TestDownloadArtifactRoutesServeRangeAndDeleteNodeLocalFile(t *testing.T) {
 	}
 
 	deleteReq := httptest.NewRequest(http.MethodDelete, "/downloads/artifacts/artifact-range", nil)
-	nodeauthtest.Sign(t, deleteReq, testSecret)
+	nodeauthtest.Sign(t, deleteReq, testNodeKey)
 	deleteRR := httptest.NewRecorder()
 	server.Handler().ServeHTTP(deleteRR, deleteReq)
 	if deleteRR.Code != http.StatusNoContent {
@@ -639,17 +630,11 @@ func TestHandleProgressiveRemuxAnswersCoreRefusals(t *testing.T) {
 
 	server := newTestServer(t)
 	claims := progressiveRemuxClaims("playback-1", "/media/movie.mkv", "transport-1")
-	claims.RoutingExecution = string(noderouting.ExecutionProxy)
-	claims.RoutingExecutionNodeID = 0
+	server.stoppedProgressiveRemuxes["transport-1"] = time.Now().Add(time.Hour)
 	rr := httptest.NewRecorder()
-
-	server.handleRemux(rr, remuxRequest(t, http.MethodGet, claims))
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	if got := server.activeJobs.Load(); got != 0 {
-		t.Fatalf("active jobs = %d, want no FFmpeg start", got)
+	server.handleRemux(rr, remuxRequest(t, server, http.MethodGet, claims))
+	if rr.Code != http.StatusGone || len(coreOf(server).resolveCalls()) != 0 {
+		t.Fatalf("stopped transport: status = %d after %d resolve calls, want 410 before any", rr.Code, len(coreOf(server).resolveCalls()))
 	}
 }
 
@@ -863,104 +848,6 @@ func TestNodePlaylistsKeepTheSubstitutionOptInAcrossARestart(t *testing.T) {
 	}
 }
 
-// stubRecipeStore is a recipeStore for the jellycompat node-restart fetch path.
-type stubRecipeStore struct {
-	card            *playback.RecipeCard
-	ok              bool
-	hits            int
-	deletes         []string
-	revokedNodes    []string
-	revokedNodeIDs  []int
-	delErr          error
-	revokeErr       error
-	revokeErrs      map[string]error
-	revokeNodeIDErr error
-	getHit          chan struct{}
-}
-
-func (s *stubRecipeStore) Get(context.Context, string) (*playback.RecipeCard, bool) {
-	s.hits++
-	if s.getHit != nil {
-		select {
-		case s.getHit <- struct{}{}:
-		default:
-		}
-	}
-	return s.card, s.ok
-}
-
-func (s *stubRecipeStore) DeleteUnlessMoved(_ context.Context, sessionID string, executor playback.RecipeExecutor) (bool, error) {
-	if s.card != nil && executor.NamesAnotherNode(*s.card) {
-		return true, nil
-	}
-	s.deletes = append(s.deletes, sessionID)
-	if s.delErr != nil {
-		return false, s.delErr
-	}
-	s.card = nil
-	s.ok = false
-	return false, nil
-}
-
-func (s *stubRecipeStore) RevokeNode(_ context.Context, nodeURL string) error {
-	s.revokedNodes = append(s.revokedNodes, nodeURL)
-	if err := s.revokeErrs[nodeURL]; err != nil {
-		return err
-	}
-	return s.revokeErr
-}
-
-func (s *stubRecipeStore) RevokeNodeID(_ context.Context, nodeID int) error {
-	s.revokedNodeIDs = append(s.revokedNodeIDs, nodeID)
-	return s.revokeNodeIDErr
-}
-
-// When the forwarded token is recipe-less (jellycompat), the node consults the
-// recipe store. A miss or an incomplete recipe must yield a clean nil (404) with
-// no ffmpeg spawn — these assert the resolve guards without needing ffmpeg.
-func TestReconstructFromToken_JellycompatRecipeFetch(t *testing.T) {
-	const sid = "compat-sess-1"
-	recipeLessToken := func(t *testing.T) string {
-		return signCard(t, playback.RecipeCard{
-			SessionID:  sid,
-			UserID:     7,
-			PlayMethod: playback.PlayTranscode,
-			InputPath:  "/media/movie.mkv",
-		})
-	}
-
-	t.Run("store miss -> nil", func(t *testing.T) {
-		s := newTestServer(t)
-		store := &stubRecipeStore{ok: false}
-		s.SetRecipeStore(store)
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, recipeLessToken(t)), sid, 5); got != nil {
-			t.Fatalf("expected nil on store miss, got %v", got)
-		}
-		if store.hits != 1 {
-			t.Fatalf("recipe store consulted %d times, want 1", store.hits)
-		}
-	})
-
-	t.Run("incomplete fetched recipe -> nil", func(t *testing.T) {
-		s := newTestServer(t)
-		// Right session id but missing encode params: must not spawn.
-		s.SetRecipeStore(&stubRecipeStore{ok: true, card: &playback.RecipeCard{SessionID: sid, PlayMethod: playback.PlayTranscode}})
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, recipeLessToken(t)), sid, 5); got != nil {
-			t.Fatalf("expected nil for incomplete fetched recipe, got %v", got)
-		}
-	})
-
-	t.Run("fetched recipe for wrong session -> nil", func(t *testing.T) {
-		s := newTestServer(t)
-		s.SetRecipeStore(&stubRecipeStore{ok: true, card: &playback.RecipeCard{
-			SessionID: "other", PlayMethod: playback.PlayTranscode, SegmentDuration: 6, TargetCodecVideo: "h264",
-		}})
-		if got, _ := s.reconstructFromToken(requestWithToken(sid, recipeLessToken(t)), sid, 5); got != nil {
-			t.Fatalf("expected nil for wrong-session recipe, got %v", got)
-		}
-	})
-}
-
 // nativeTransportCard is the shape central stores for a header-authenticated
 // remote transcode: the recipe is keyed by the plan-scoped TRANSPORT id the node
 // serves it under, which is not the playback session id.
@@ -976,274 +863,81 @@ func nativeTransportCard(sessionID, transportID string) *playback.RecipeCard {
 	}
 }
 
-// A header-authenticated attempt publishes no stream token, so nothing forwards
-// one to this node — the request that arrives after a node restart carries only
-// the static bearer that already authorized it. The stored recipe is then the
-// only reconstruct source, and it is keyed by the transport id in the URL, so
-// the node must accept the native (TranscodeTransportID) card shape too.
-func TestReconstructFromToken_TokenlessRebuildsFromTheStoredTransportRecipe(t *testing.T) {
+// A lost session rebuilds from the recipe the core resolves for the transport
+// id in the URL, with the relay's stream token passed through unread, and
+// reads the source the core grants. The rebuilt session is filed under the
+// playback identity the core named, from the start the core named.
+func TestReconstructLostRebuildsFromTheCoresResolution(t *testing.T) {
 	const sessionID = "sess-tokenless-1"
 	const transportID = sessionID + "-plan1234-abcd1234"
 
 	s := newLoopingFFmpegServer(t)
-	store := &stubRecipeStore{ok: true, card: nativeTransportCard(sessionID, transportID)}
-	s.SetRecipeStore(store)
+	tracker := &recordingSessionTracker{}
+	s.tracker = tracker
+	resolution := resolutionOf(*nativeTransportCard(sessionID, transportID))
+	resolution.SourceGrant = "/media/granted.mkv"
+	resolution.StartedAt, resolution.StartedAtSource = time.Unix(1_700_000_000, 0), string(streamtoken.StartedAtSourceClaim)
+	coreOf(s).resolve(transportID, resolution)
+	request := requestWithToken(transportID, "relay-token")
 
-	session, err := s.reconstructFromToken(requestWithToken(transportID, ""), transportID, 5)
-	if err != nil {
-		t.Fatalf("reconstructFromToken() error = %v", err)
-	}
-	if session == nil {
-		t.Fatal("tokenless request did not reconstruct; a node restart would 404 this session until the client replans")
+	session, err := s.reconstructLost(request, transportID, 5)
+	if err != nil || session == nil {
+		t.Fatalf("reconstructLost() = %v, %v; a node restart would lose this session until the client replans", session, err)
 	}
 	defer func() { _ = session.CloseProcess() }()
-	if store.hits != 1 {
-		t.Fatalf("recipe store consulted %d times, want 1", store.hits)
+	calls := coreOf(s).resolveCalls()
+	if len(calls) != 1 || calls[0] != (nodecontrol.ResolveRequest{TransportID: transportID, Purpose: nodecontrol.ResolvePurposeHLS, StreamToken: "relay-token"}) {
+		t.Fatalf("resolve calls = %+v, want one hls resolve carrying the relay's token", calls)
 	}
-	if got := session.Opts().SessionID; got != transportID {
-		t.Fatalf("rebuilt session id = %q, want the transport id %q the node serves under", got, transportID)
+	if got := session.Opts(); got.SessionID != transportID || got.StartSegmentNumber != 5 || got.InputPath != "/media/granted.mkv" {
+		t.Fatalf("rebuilt session id %q, start segment %d, input %q; want the transport id, the segment the client fetches, the granted source",
+			got.SessionID, got.StartSegmentNumber, got.InputPath)
 	}
-	if got := session.Opts().StartSegmentNumber; got != 5 {
-		t.Fatalf("rebuilt start segment = %d, want the segment the client is fetching", got)
+	if got := s.playbackSessionID(transportID); got != sessionID {
+		t.Fatalf("telemetry session = %q, want the resolved playback session %q", got, sessionID)
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if len(tracker.tracked) != 1 || tracker.tracked[0].StartedAtUnixNano != resolution.StartedAt.UnixNano() ||
+		tracker.tracked[0].StartedAtSource != resolution.StartedAtSource || tracker.tracked[0].AuthUserID != resolution.UserID {
+		t.Fatalf("tracked = %+v, want the resolved identity and start", tracker.tracked)
 	}
 }
 
-func TestReconstructFromTokenKeepsSubtitleRenditionMetadata(t *testing.T) {
-	for _, tc := range []struct {
+// A lost session the core will not rebuild answers as the node answered when
+// it checked the token itself: denied 410, any other refusal 404, a core it
+// cannot reach 503. A source the core refuses at open is not found.
+func TestReconstructLostAnswersCoreRefusals(t *testing.T) {
+	const transportID = "lost-transport"
+	for _, test := range []struct {
 		name    string
-		change  func(*playback.RecipeCard)
-		hydrate bool
+		prepare func(*Server)
+		want    int
 	}{
-		{name: "matching record", change: func(c *playback.RecipeCard) { c.SubtitleRenditionTracks[0].Default = false }, hydrate: true},
-		{name: "different source", change: func(c *playback.RecipeCard) { c.SubtitleRenditionSource.Size++ }},
-		{name: "different track", change: func(c *playback.RecipeCard) { c.SubtitleRenditionTracks[0].TrackNumber++ }},
-		{name: "different owner", change: func(c *playback.RecipeCard) { c.UserID++ }},
+		{"denied", func(s *Server) { coreOf(s).refuse(transportID, refusal(http.StatusGone, nodecontrol.ResolveDenied)) }, http.StatusGone},
+		{"bound to another node", func(s *Server) {
+			coreOf(s).refuse(transportID, refusal(http.StatusForbidden, nodecontrol.ResolveWrongRoute))
+		}, http.StatusNotFound},
+		{"no recipe", func(s *Server) { coreOf(s) }, http.StatusNotFound},
+		{"core unavailable", func(s *Server) {
+			coreOf(s).refuse(transportID, &nodecontrol.StatusError{Path: nodecontrol.PathResolve, Status: http.StatusServiceUnavailable})
+		}, http.StatusServiceUnavailable},
+		{"core unreachable", func(s *Server) { coreOf(s).refuse(transportID, errors.New("connection refused")) }, http.StatusServiceUnavailable},
+		{"source refused", func(s *Server) {
+			coreOf(s).resolve(transportID, resolutionOf(*nativeTransportCard("viewer", transportID)))
+			sourcesOf(s).refuse("/media/movie.mkv", &nodesource.StatusError{Op: "open", Status: http.StatusGone})
+		}, http.StatusNotFound},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const sessionID = "sess-rendition-metadata"
-			const transportID = sessionID + "-plan1234-abcd1234"
-			s := newLoopingFFmpegServer(t)
-			card := nativeTransportCard(sessionID, transportID)
-			card.SubtitleRendition = true
-			card.SubtitleRenditionSource = playback.SubtitleRenditionSource{Size: 100, ModTimeUnixNano: 10}
-			card.SubtitleRenditionTracks = []playback.SubtitleRenditionTrack{{StreamIndex: 2, TrackNumber: 3, Codec: "subrip", Name: "English forced", Language: "en", Forced: true, Default: true}}
-			stored := *card
-			stored.SubtitleRenditionTracks = slices.Clone(card.SubtitleRenditionTracks)
-			tc.change(&stored)
-			s.SetRecipeStore(&stubRecipeStore{ok: true, card: &stored})
-			session, err := s.reconstructFromToken(requestWithToken(transportID, signCard(t, *card)), transportID, 5)
-			if err != nil || session == nil {
-				t.Fatalf("reconstruct: %v, %v", session, err)
-			}
-			t.Cleanup(func() { _ = session.CloseProcess() })
-			want := playback.RecipeCardFromClaims(new(card.ToClaims())).SubtitleRenditionTracks
-			if tc.hydrate {
-				want = card.SubtitleRenditionTracks
-			}
-			opts := session.Opts()
-			if !slices.Equal(opts.SubtitleRenditionTracks, want) {
-				t.Fatalf("reconstructed rendition metadata = %+v, want %+v", opts.SubtitleRenditionTracks, want)
-			}
-			if opts.SubtitleRenditionSource != card.SubtitleRenditionSource {
-				t.Fatalf("reconstruction changed token source: %+v", opts.SubtitleRenditionSource)
-			}
-		})
-	}
-}
-
-// Without a recipe to rebuild from, a tokenless request is still a genuine
-// not-found: the node must never spawn ffmpeg on a guess.
-func TestReconstructFromToken_TokenlessWithoutARecipeIsNotFound(t *testing.T) {
-	const transportID = "sess-tokenless-2-plan1234-abcd1234"
-
-	t.Run("no recipe store wired", func(t *testing.T) {
-		s := newTestServer(t)
-		if got, _ := s.reconstructFromToken(requestWithToken(transportID, ""), transportID, 5); got != nil {
-			t.Fatalf("expected nil without a recipe store, got %v", got)
-		}
-	})
-
-	t.Run("store miss", func(t *testing.T) {
-		s := newTestServer(t)
-		store := &stubRecipeStore{ok: false}
-		s.SetRecipeStore(store)
-		if got, _ := s.reconstructFromToken(requestWithToken(transportID, ""), transportID, 5); got != nil {
-			t.Fatalf("expected nil on store miss, got %v", got)
-		}
-		if store.hits != 1 {
-			t.Fatalf("recipe store consulted %d times, want 1", store.hits)
-		}
-	})
-
-	t.Run("stored recipe for another transport", func(t *testing.T) {
-		s := newTestServer(t)
-		s.SetRecipeStore(&stubRecipeStore{ok: true, card: nativeTransportCard("sess-tokenless-2", "some-other-transport")})
-		if got, _ := s.reconstructFromToken(requestWithToken(transportID, ""), transportID, 5); got != nil {
-			t.Fatalf("expected nil for a recipe keyed to another transport, got %v", got)
-		}
-	})
-}
-
-// handleStop is a deliberate teardown, so it must drop the session's recipe to
-// stop a buffered/retrying post-restart request from reconstructing a brand-new
-// ffmpeg for an already-stopped session. A zero-value TranscodeSession needs no
-// ffmpeg or media file to Close, so this asserts the wiring without a real spawn.
-func TestHandleStop_DeletesRecipe(t *testing.T) {
-	const sid = "stop-sess-1"
-	s := newTestServer(t)
-	s.tracker = nodesessions.NewTracker(nil, "node-url", "node-name", nodeTypeTranscode)
-	store := &stubRecipeStore{}
-	s.SetRecipeStore(store)
-
-	s.sessions[sid] = &playback.TranscodeSession{}
-	s.activeJobs.Store(1)
-
-	rec := httptest.NewRecorder()
-	s.handleStop(rec, stopRequest(sid))
-
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("handleStop status = %d, want %d", rec.Code, http.StatusNoContent)
-	}
-	if len(store.deletes) != 1 || store.deletes[0] != sid {
-		t.Fatalf("recipe deletes = %v, want [%q]", store.deletes, sid)
-	}
-	if _, ok := s.sessions[sid]; ok {
-		t.Fatalf("session %q still registered after stop", sid)
-	}
-}
-
-// A stop that stalls on a hung node can run after the API has moved the
-// transport to another node and stored that node's card under the same
-// transport id. The stop deletes this node's own card, never the successor's.
-func TestHandleStop_KeepsRecipeMovedToAnotherNode(t *testing.T) {
-	const sid = "stop-moved-1"
-	for _, tc := range []struct {
-		name       string
-		nodeRowID  int
-		card       playback.RecipeCard
-		wantDelete bool
-	}{
-		{"own card", 1, playback.RecipeCard{TranscodeNodeURL: "http://old:9000", RoutingExecutionNodeID: 1}, true},
-		{"moved to another node", 1, playback.RecipeCard{TranscodeNodeURL: "http://new:9000", RoutingExecutionNodeID: 2}, false},
-		// Without a row id on the card a move cannot be told from a URL edit,
-		// so the stop deletes it as before.
-		{"card without a row id", 1, playback.RecipeCard{TranscodeNodeURL: "http://new:9000"}, true},
-		// A node deleted and added again gets a new row; the cards it issued
-		// before still name its URL.
-		{"node re-added under a new row", 3, playback.RecipeCard{TranscodeNodeURL: "http://old:9000", RoutingExecutionNodeID: 1}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			s := newTestServer(t)
-			s.tracker = nodesessions.NewTracker(nil, "node-url", "node-name", nodeTypeTranscode)
-			s.nodeRowID = func() (int, bool) { return tc.nodeRowID, true }
-			s.registeredNodeURL = func() (string, bool) { return "http://old:9000", true }
-			card := tc.card
-			store := &stubRecipeStore{card: &card, ok: true}
-			s.SetRecipeStore(store)
-			s.sessions[sid] = &playback.TranscodeSession{}
-			s.activeJobs.Store(1)
-
-			r := httptest.NewRequest(http.MethodDelete, "/transcode/"+sid, nil)
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("session_id", sid)
-			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-			rec := httptest.NewRecorder()
-			s.handleStop(rec, r)
-
-			if rec.Code != http.StatusNoContent {
-				t.Fatalf("handleStop status = %d, want %d", rec.Code, http.StatusNoContent)
+			test.prepare(s)
+			rr := httptest.NewRecorder()
+			s.handleManifest(rr, withNodeRouteParams(requestWithToken(transportID, ""), map[string]string{"session_id": transportID}))
+			if rr.Code != test.want {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, test.want, rr.Body.String())
 			}
-			if deleted := len(store.deletes) == 1; deleted != tc.wantDelete {
-				t.Fatalf("recipe deletes = %v, want delete %v", store.deletes, tc.wantDelete)
-			}
-		})
-	}
-}
-
-// The node's registration can change while a job runs. A stop judges the
-// stored card against the identity the job was registered under, so a node
-// re-created under a new row and URL still deletes its own card, and one whose
-// registration is no longer resolved still keeps the card of the node the
-// transport moved to.
-func TestHandleStop_JudgesRecipeByTheIdentityTheJobStartedUnder(t *testing.T) {
-	const sid = "stop-started-as-1"
-	startedAs := playback.RecipeExecutor{NodeID: 1, NodeURL: "http://old:9000"}
-	for _, tc := range []struct {
-		name       string
-		currentID  int
-		currentURL string
-		card       playback.RecipeCard
-		wantDelete bool
-	}{
-		{"re-created under a new row and URL", 5, "http://alias:9000", playback.RecipeCard{TranscodeNodeURL: "http://old:9000", RoutingExecutionNodeID: 1}, true},
-		{"registration unresolved since, card moved", 0, "", playback.RecipeCard{TranscodeNodeURL: "http://new:9000", RoutingExecutionNodeID: 2}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestServer(t)
-			s.tracker = nodesessions.NewTracker(nil, "node-url", "node-name", nodeTypeTranscode)
-			s.nodeRowID = func() (int, bool) { return tc.currentID, tc.currentID > 0 }
-			s.registeredNodeURL = func() (string, bool) { return tc.currentURL, tc.currentURL != "" }
-			card := tc.card
-			store := &stubRecipeStore{card: &card, ok: true}
-			s.SetRecipeStore(store)
-			s.sessions[sid] = &playback.TranscodeSession{}
-			s.noteStartedAsLocked(sid, startedAs)
-			s.activeJobs.Store(1)
-
-			r := httptest.NewRequest(http.MethodDelete, "/transcode/"+sid, nil)
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("session_id", sid)
-			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-			rec := httptest.NewRecorder()
-			s.handleStop(rec, r)
-
-			if rec.Code != http.StatusNoContent {
-				t.Fatalf("handleStop status = %d, want %d", rec.Code, http.StatusNoContent)
-			}
-			if deleted := len(store.deletes) == 1; deleted != tc.wantDelete {
-				t.Fatalf("recipe deletes = %v, want delete %v", store.deletes, tc.wantDelete)
-			}
-			if _, recorded := s.startedAs[sid]; recorded {
-				t.Fatal("the stop left the job's start identity behind")
-			}
-		})
-	}
-}
-
-// A hung node that resumes keeps the transport it lost in its session map
-// when the API's late stop is refused. A force reload of that node tears the
-// job down but leaves the card of the node the transport moved to.
-func TestForceReloadTeardownKeepsRecipeMovedToAnotherNode(t *testing.T) {
-	const sid = "reload-moved-1"
-	for _, tc := range []struct {
-		name       string
-		card       playback.RecipeCard
-		wantDelete bool
-	}{
-		{"own card", playback.RecipeCard{TranscodeNodeURL: "http://old:9000", RoutingExecutionNodeID: 1}, true},
-		{"moved to another node", playback.RecipeCard{TranscodeNodeURL: "http://new:9000", RoutingExecutionNodeID: 2}, false},
-		// The node's URL was edited since it started this transport.
-		{"own URL-only card under an edited URL", playback.RecipeCard{TranscodeNodeURL: "http://before-edit:9000"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestServer(t)
-			s.tracker = nodesessions.NewTracker(nil, "node-url", "node-name", nodeTypeTranscode)
-			s.nodeRowID = func() (int, bool) { return 1, true }
-			s.registeredNodeURL = func() (string, bool) { return "http://old:9000", true }
-			card := tc.card
-			store := &stubRecipeStore{card: &card, ok: true}
-			s.SetRecipeStore(store)
-			s.sessions[sid] = &playback.TranscodeSession{}
-			s.activeJobs.Store(1)
-
-			if err := s.teardownForForceReload(t.Context(), "http://old:9000", 1); err != nil {
-				t.Fatalf("teardown: %v", err)
-			}
-			if _, running := s.sessions[sid]; running {
-				t.Fatal("force reload left the job running")
-			}
-			if deleted := len(store.deletes) == 1; deleted != tc.wantDelete {
-				t.Fatalf("recipe deletes = %v, want delete %v", store.deletes, tc.wantDelete)
+			if s.hostsSession(transportID) {
+				t.Fatal("a refused rebuild registered a session")
 			}
 		})
 	}
@@ -1251,9 +945,10 @@ func TestForceReloadTeardownKeepsRecipeMovedToAnotherNode(t *testing.T) {
 
 // Regression for #2265: a stop kills the job, and a segment request for the
 // same transport that was already in flight reaches the node right after. The
-// node must answer it 410 rather than rebuild the job from the request's
-// stream token, which would encode for nobody until the idle reaper. A node
-// that lost the job some other way (a restart) must still rebuild it.
+// node must answer it 410 without asking the core, which could still resolve
+// the job from the request's stream token, and would encode for nobody until
+// the idle reaper. A node that lost the job some other way (a restart) must
+// still rebuild it.
 func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	const sessionID = "sess-late-segment"
 	const transportID = sessionID + "-plan1234-abcd1234"
@@ -1262,17 +957,18 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	if err := os.WriteFile(ffmpegPath, []byte("#!/bin/sh\nwhile :; do sleep 0.1; done\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	resolution := resolutionOf(*nativeTransportCard(sessionID, transportID))
 	newNode := func() *Server {
 		s := newTestServer(t)
-		s.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
+		s.tracker = nodesessions.NewLocalTracker()
 		s.watcher.Config().Playback.FFmpegPath = ffmpegPath
+		coreOf(s).resolve(transportID, resolution)
 		return s
 	}
-	token := signCard(t, *nativeTransportCard(sessionID, transportID))
 	segmentRequest := func() *http.Request {
 		const name = "seg_00005.ts"
 		r := httptest.NewRequest(http.MethodGet, "/transcode/"+transportID+"/segment/"+name, nil)
-		r.Header.Set("X-Silo-Stream-Token", token)
+		r.Header.Set("X-Silo-Stream-Token", "relay-token")
 		return withNodeRouteParams(r, map[string]string{"session_id": transportID, "name": name})
 	}
 	registered := func(s *Server) *playback.TranscodeSession {
@@ -1282,7 +978,7 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	}
 
 	s := newNode()
-	running, err := s.reconstructFromToken(requestWithToken(transportID, token), transportID, 5)
+	running, err := s.reconstructLost(requestWithToken(transportID, "relay-token"), transportID, 5)
 	if err != nil || running == nil {
 		t.Fatalf("set up running job: session = %v, err = %v", running, err)
 	}
@@ -1294,10 +990,14 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 		t.Fatalf("stop status = %d, want %d", stopRec.Code, http.StatusNoContent)
 	}
 
+	resolvesBefore := len(coreOf(s).resolveCalls())
 	late := httptest.NewRecorder()
 	s.handleSegment(late, segmentRequest())
 	if late.Code != http.StatusGone {
 		t.Fatalf("late segment status = %d, want %d (body %q)", late.Code, http.StatusGone, late.Body.String())
+	}
+	if got := len(coreOf(s).resolveCalls()); got != resolvesBefore {
+		t.Fatalf("late segment asked the core %d times, want the stop fence to answer first", got-resolvesBefore)
 	}
 	if got := registered(s); got != nil {
 		_ = got.CloseProcess()
@@ -1306,7 +1006,7 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 
 	// A request that found no job while the stop held the lifecycle lock reaches
 	// spawnReconstruct past the early check; the fence must hold there too.
-	if got, err := s.spawnReconstruct(segmentRequest(), transportID, 5, *nativeTransportCard(sessionID, transportID)); got != nil || !errors.Is(err, errTranscodeStopped) {
+	if got, err := s.spawnReconstruct(segmentRequest(), transportID, 5, resolution); got != nil || !errors.Is(err, errTranscodeStopped) {
 		if got != nil {
 			_ = got.CloseProcess()
 		}
@@ -1314,9 +1014,9 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	}
 
 	// A replacement process has no record of the stop and still recovers the
-	// client's session from its token.
+	// client's session through the core.
 	restarted := newNode()
-	rebuilt, err := restarted.reconstructFromToken(segmentRequest(), transportID, 5)
+	rebuilt, err := restarted.reconstructLost(segmentRequest(), transportID, 5)
 	if err != nil || rebuilt == nil {
 		t.Fatalf("restarted node did not rebuild the session: session = %v, err = %v", rebuilt, err)
 	}
@@ -1329,7 +1029,7 @@ func TestHandleStop_LateSegmentDoesNotRebuildStoppedTranscode(t *testing.T) {
 	if releaseRec.Code != http.StatusNoContent {
 		t.Fatalf("release status = %d, want %d", releaseRec.Code, http.StatusNoContent)
 	}
-	rebuilt, err = restarted.reconstructFromToken(segmentRequest(), transportID, 5)
+	rebuilt, err = restarted.reconstructLost(segmentRequest(), transportID, 5)
 	if err != nil || rebuilt == nil {
 		t.Fatalf("released transport was not rebuilt: session = %v, err = %v", rebuilt, err)
 	}
@@ -1343,7 +1043,7 @@ func TestSpawnReconstructRejectsSessionIDOutsideTranscodeRoot(t *testing.T) {
 
 	const sessionID = ".."
 	card := *nativeTransportCard(sessionID, sessionID)
-	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, card)
+	session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), sessionID, -1, resolutionOf(card))
 	if session != nil {
 		_ = session.Close()
 		t.Fatal("reconstruct registered a session outside the transcode root")
@@ -1402,83 +1102,20 @@ func TestSpawnReconstructIgnoresThePreviousProcessManifest(t *testing.T) {
 		t.Fatal("a rebuild whose processes both died returned a session, ready from the previous manifest")
 	}
 	if err == nil {
-		t.Fatal("gpu_only reconstruct returned no error")
+		t.Fatal("a rebuild whose processes both died returned no error")
 	}
 	server.mu.RLock()
 	_, registered := server.sessions[sessionID]
 	server.mu.RUnlock()
 	if registered {
-		t.Fatal("dead gpu_only reconstruct was registered")
+		t.Fatal("the dead rebuild was registered")
 	}
 	logData, readErr := os.ReadFile(logPath)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if got := strings.Count(string(logData), "-f hls"); got != 1 {
-		t.Fatalf("real transcode attempts = %d, want only the hardware attempt under gpu_only:\n%s", got, logData)
-	}
-	if strings.Contains(string(logData), "libx264") {
-		t.Fatalf("gpu_only reconstruction attempted the software retry:\n%s", logData)
-	}
-}
-
-// A fresh /transcode/start must resolve this node's configured hw_device list
-// through the shared GPU pool — the same path reconstruction uses — rather
-// than bypassing it with an empty device.
-func TestHandleStartUsesConfiguredHWDeviceList(t *testing.T) {
-	server := newLoopingFFmpegServer(t)
-	// Neither device exists, so resolution deterministically lands on the
-	// first entry; the point is that the configured list reaches the session.
-	server.watcher.Config().Playback.HWDevice = "/dev/dri/renderD888,/dev/dri/renderD889"
-
-	_, session := startRegisteredSession(t, server, TranscodeStartRequest{
-		SessionID: "hwdevice-start-1", InputPath: "/media/movie.mkv",
-		TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2, HWAccel: "vaapi",
-	})
-	if got := session.Opts().HWDevice; got != "/dev/dri/renderD888" {
-		t.Fatalf("session HWDevice = %q, want one concrete device from the configured list", got)
-	}
-}
-
-func TestHandleStartAndReconstructArmRequestedThrottle(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		reconstruct bool
-	}{
-		{name: "fresh start"},
-		{name: "reconstruct", reconstruct: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			server := newLoopingFFmpegServer(t)
-			started := make(chan int, 1)
-			server.startThrottler = func(_ *playback.TranscodeSession, seconds int) { started <- seconds }
-
-			if test.reconstruct {
-				card := nativeTransportCard("session-1", "transport-1")
-				card.ThrottleSeconds = 180
-				session, err := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), "transport-1", -1, *card)
-				if err != nil {
-					t.Fatalf("spawnReconstruct: %v", err)
-				}
-				if session == nil {
-					t.Fatal("session was not registered")
-				}
-				t.Cleanup(func() { _ = session.CloseProcess() })
-			} else {
-				startRegisteredSession(t, server, TranscodeStartRequest{
-					SessionID: "session-1", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264",
-					TargetCodecAudio: "aac", SegmentDuration: 2, ThrottleSeconds: 180,
-				})
-			}
-			select {
-			case got := <-started:
-				if got != 180 {
-					t.Fatalf("throttle seconds = %d, want 180", got)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("node did not arm the requested throttle")
-			}
-		})
+	if got := strings.Count(string(logData), "-f hls"); got != 2 {
+		t.Fatalf("real transcode attempts = %d, want hardware plus the software retry:\n%s", got, logData)
 	}
 }
 

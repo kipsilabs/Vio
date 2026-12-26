@@ -1,7 +1,6 @@
 package transcodenode
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,13 +24,10 @@ func newCapabilityTestServer(t *testing.T) (*Server, string) {
 		t.Fatalf("write fake ffmpeg: %v", err)
 	}
 
-	watcher := nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{})
 	cfg := &config.Config{}
-	cfg.Auth.JWTSecret = testSecret
 	cfg.Playback.TranscodeDir = t.TempDir()
 	cfg.Playback.FFmpegPath = ffmpegPath
-	watcher.SetConfigForTest(cfg)
-	return &Server{watcher: watcher, sessions: make(map[string]*playback.TranscodeSession)}, logPath
+	return &Server{watcher: newTestRuntime(cfg), nodeKey: testNodeKey, sessions: make(map[string]*playback.TranscodeSession)}, logPath
 }
 
 func decodeHealth(t *testing.T, server *Server) HealthResponse {

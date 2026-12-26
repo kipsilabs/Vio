@@ -1,19 +1,10 @@
 import { useCallback } from "react";
 import { useMutation, useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import type { ItemDetail } from "@/api/types";
 import { StaleApiRequestContextError, type ProfileRequestContextSnapshot } from "@/api/client";
 import { v2, type V2Result } from "@/api/v2/request";
-import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { catalogKeys, progressKeys } from "./keys";
 import { fetchCatalogItemDetail } from "./catalogRead";
-import {
-  cancelItemDetailQueries,
-  dropInactiveWatchDetail,
-  invalidateMediaSurfaceQueries,
-  removeItemFromHomeSectionCaches,
-  updateCatalogItemDetail,
-} from "./mediaSurfaceRefresh";
 
 interface ContinueWatchingOptions {
   enabled?: boolean;

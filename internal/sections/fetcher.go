@@ -367,8 +367,12 @@ func writeSortedInts(b *strings.Builder, values []int) {
 	}
 }
 
-// FetchOne runs one section query and returns it with items.
+// FetchOne runs one section query and returns it with items. Continue
+// Watching and its Next Up read the profile's dropped series once between
+// them, or once for the whole request when the caller installed
+// catalog.WithDroppedSeriesMemo.
 func (f *Fetcher) FetchOne(ctx context.Context, resolved ResolvedSection, libraryID *int, libraryIDs []int, userID int, profileID string, filter catalog.AccessFilter) (SectionWithItems, error) {
+	ctx = catalog.WithDroppedSeriesMemo(ctx)
 	result, err := f.fetchOne(ctx, resolved, libraryID, libraryIDs, userID, profileID, filter)
 	keepTitleKeyForOwnTitle(resolved, &result)
 	return result, err
@@ -592,7 +596,12 @@ func (f *Fetcher) fetchContinueWatchingSection(ctx context.Context, resolved Res
 	// Home rows show one card per series, separate or combined with next up.
 	// Callers that suppress next up want every resume point instead.
 	collapseSeries := !resolved.SuppressNextUp
-	dropped := f.activeDroppedSeries(ctx, userID, profileID)
+	// Only an episode belongs to a dropped series, so a row that never shows
+	// episodes (Continue Listening) skips reading the drops.
+	var dropped catalog.DroppedSeriesSet
+	if ContinueTypeMatchesItem(continueType, "episode") {
+		dropped = f.activeDroppedSeries(ctx, userID, profileID)
+	}
 	orderedItems, err = f.collectContinueProgressItems(ctx, store, profileID, dismissals, dropped, continueType, effectiveLibID, effectiveLibraryIDs, filter, limit, collapseSeries, orderedItems, itemMeta, completedCache,
 		func(pageLimit, offset int) ([]userstore.WatchProgress, error) {
 			entries, err := store.ListProgress(ctx, profileID, "in_progress", pageLimit, offset)
@@ -612,7 +621,7 @@ func (f *Fetcher) fetchContinueWatchingSection(ctx context.Context, resolved Res
 	// With new releases first, a series finished before all of them still
 	// leads the row when its next episode was just released, so the lookup is
 	// not bounded.
-	if combined { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
+	if combined {
 		newReleasesFirst := NextUpNewReleasesFirst(ctx, store, f.AdminDefaults, profileID)
 		var since *time.Time
 		if !newReleasesFirst {
@@ -1231,7 +1240,8 @@ func (f *Fetcher) nextUpDismissedEpisodeIDs(ctx context.Context, userID int, pro
 
 // FetchAll runs all section queries in parallel and returns sections with items.
 // The sections share one read of the profile's watched set, which For You and
-// Because You Watched would otherwise each make.
+// Because You Watched would otherwise each make, and one of its dropped
+// series, which Continue Watching and Next Up would.
 func (f *Fetcher) FetchAll(ctx context.Context, resolved []ResolvedSection, libraryID *int, libraryIDs []int, userID int, profileID string, filter catalog.AccessFilter) []SectionWithItems {
 	start := time.Now()
 	ctx = WithCollectionCardGate(recommendations.WithSignalMemo(catalog.WithDroppedSeriesMemo(ctx)))
@@ -1447,7 +1457,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 		return f.fetchUserCollection(ctx, s, libraryID, libraryIDs, userID, profileID, filter, userCollID)
 	}
 
-	// Library collection path (existing behavior).
+	// Library collection path (existing behaviour).
 	if f.CollectionRepo == nil {
 		return nil, 0, fmt.Errorf("collection sections require a collection repository")
 	}
@@ -1583,12 +1593,15 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, fmt.Errorf("parsing user collection query_definition: %w", err)
 		}
 		if strings.TrimSpace(collection.DisplayQueryDefinition) == "" {
-			qd = qd.Normalize()
+			// The collection's limit, or the default cap, selects its members:
+			// a row sorted by a hidden rating keeps those members and lists
+			// them by date added.
+			qd = catalog.ApplySmartCollectionItemLimit(qd.Normalize())
 			// Build a synthetic resolved section with the query definition as config.
 			cfgBytes, _ := json.Marshal(qd)
-			// fetchFiltered replaces the query's limit with the row's, so a
-			// collection limit below the row size has to cap the row itself.
-			itemLimit := min(s.ItemLimit, *catalog.ApplySmartCollectionItemLimit(qd).Limit)
+			// A shown sort takes the row's size as its limit, so a collection
+			// limit below the row size has to cap the row itself.
+			itemLimit := min(s.ItemLimit, *qd.Limit)
 			synth := ResolvedSection{
 				ID:          s.ID,
 				SectionType: SectionCustomFilter,
@@ -1630,6 +1643,16 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, err
 		}
 
+		// The query's own sort picked the members above. When it is by a rating
+		// clients are not shown, the row lists them by date added, as the
+		// collection's page does.
+		if ownOrder, ok := catalog.CollectionOwnOrder(catalog.RatingSelection(ctx, f.RatingSources, qd.Sort), qd.Sort, true); ok {
+			items, err = catalog.OrderCollectionItemsBySort(ctx, f.pool, items, ownOrder, viewerAccess)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
+
 		items, total := limitUserCollectionSectionItems(items, s.ItemLimit)
 		return items, total, nil
 	}
@@ -1658,7 +1681,8 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 	// A configured default is executed together with the display filter and
 	// rail limit. Querying before hydration avoids loading an entire large
 	// collection merely to render a bounded home rail.
-	if qs, ok := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true); ok {
+	defaultSort, hasDefault := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true)
+	if qs, ok := catalog.CollectionDefaultOrder(catalog.RatingSelection(ctx, f.RatingSources, defaultSort), defaultSort, hasDefault, catalog.QuerySort{}, false); ok {
 		items, total, err := catalog.QueryCollectionItemsBySort(
 			ctx,
 			f.pool,
@@ -1775,7 +1799,7 @@ func (f *Fetcher) fetchPersonalListSection(ctx context.Context, s ResolvedSectio
 	var listed []catalog.PersonalListEntry
 	switch s.SectionType {
 	case SectionWatchlist:
-		if f.WatchlistPromoter != nil {
+		if f.WatchlistPromoter != nil && watchlistPromotionAllowed(ctx) {
 			promoteAccess := filter
 			promoteAccess.UserID, promoteAccess.ProfileID = userID, profileID
 			f.WatchlistPromoter.PromoteWatchlist(ctx, promoteAccess)
@@ -3029,13 +3053,10 @@ func (f *Fetcher) fetchFiltered(ctx context.Context, s ResolvedSection, libraryI
 		return []*models.MediaItem{}, 0, nil
 	}
 
-	if s.ItemLimit > 0 {
-		limit := s.ItemLimit
-		def.Limit = &limit
-	}
-
-	executor := &catalog.QueryExecutor{Pool: f.pool}
-	items, _, hasMore, err := executor.PreviewPage(ctx, def, filter, s.ItemLimit, 0, false)
+	// The row lists what its See all page lists: a sort by a rating clients are
+	// not shown becomes date added, newest first.
+	sel := catalog.RatingSelection(ctx, f.RatingSources, def.Sort)
+	items, hasMore, err := catalog.CustomRowItems(ctx, f.pool, sel, def, filter, s.ItemLimit)
 	if err != nil {
 		return nil, 0, err
 	}

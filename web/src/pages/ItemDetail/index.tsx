@@ -7,7 +7,6 @@ import type { ItemDetail } from "@/api/types";
 import { isNotFoundProblem } from "@/api/v2/request";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { Button } from "@/components/ui/button";
-import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 import { loadErrorDescription } from "@/components/loadErrorDescription";
 import PageBack from "@/components/PageBack";
 import PageUnavailable from "@/components/PageUnavailable";
@@ -19,7 +18,6 @@ import {
   useSidebarItemEnteredFromHome,
 } from "@/components/sidebarItemNavigationContext";
 import { parseOptionalLibraryId } from "@/components/sidebarItemNavigation";
-import type { SeriesNavigationState } from "./itemDetailLayout";
 import { useShowAdvisoryAge } from "@/hooks/useShowAdvisoryAge";
 import { markItemDetailShown } from "@/lib/itemNavigationTiming";
 import { useShowTitleArt } from "@/hooks/useTitleArt";

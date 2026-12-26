@@ -17,6 +17,8 @@ type fakeAdminAccountDevices struct {
 	calls int
 	user  int
 	err   error
+	// usernames name an account that has no device rows, for ReadAdminPeerNames.
+	usernames map[int]string
 }
 
 func adminUserDeviceView(summary string, lastSeen string, profiles map[string]string) handlers.AdminUserDeviceView {
@@ -192,7 +194,9 @@ func (f *fakeAdminAccountDownloads) AdminListUserSubscriptionsPage(_ context.Con
 
 // withAdminAccountInsights wires the account-page read fakes.
 func withAdminAccountInsights(deps Dependencies) Dependencies {
-	deps.AdminAccountDevices = &fakeAdminAccountDevices{}
+	// The fixture account is user 7, "sample" (fixtureAdminAccounts), which the
+	// peer list fixture shows as the username.
+	deps.AdminAccountDevices = &fakeAdminAccountDevices{usernames: map[int]string{7: "sample"}}
 	deps.AdminWatchSummary = &fakeAdminWatchSummary{}
 	deps.AdminAccountDownloads = newFakeAdminAccountDownloads()
 	deps.AdminRequestUsage = &fakeAdminRequestUsage{policy: fixtureRequestUsagePolicy()}

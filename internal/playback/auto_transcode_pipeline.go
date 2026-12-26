@@ -29,19 +29,6 @@ const (
 const MaxAutoTranscodeStartupStages = int(autoTranscodeSoftware) + 1
 const MaxAutoTranscodeStartupAttempts = MaxAutoTranscodeStartupStages + 2
 
-// MaxAutoTranscodeStartupStages counts full manifest waits for a compat start.
-const MaxAutoTranscodeStartupStages = int(autoTranscodeSoftware) + 1
-
-// AutoTranscodeStartupPerPathTimeout is how long one hw_accel=auto execution
-// path may wait for its first manifest. It is the frame gate's grace
-// (noVideoFramesGrace): a video encode that has muxed past it without decoding
-// a frame is already a typed failure, and a path that cannot initialize its
-// device exits in well under a second. Waiting a full ManifestStartupTimeout
-// per path would let three paths total 90 s, which is longer than any client
-// waits for a start, so a hung path must be moved past on the encode's own
-// horizon instead.
-const AutoTranscodeStartupPerPathTimeout = noVideoFramesGrace
-
 const (
 	autoTranscodePreferenceTTL  = 15 * time.Minute
 	maxAutoTranscodePreferences = 256
@@ -68,9 +55,7 @@ var sharedAutoTranscodePipelineCache = newAutoTranscodePipelineCache()
 // with GPU encode, then CPU decode and encode. A fallback that produced a
 // manifest is remembered briefly for the same file, so repeated starts skip
 // the path that just failed without permanently hiding a recovered GPU or
-// affecting unrelated media. A path that keeps muxing without decoding a frame
-// is such a failure: the decode is what has to change, which is exactly what a
-// later stage does.
+// affecting unrelated media.
 //
 // A pipeline belongs to one startup and is not safe for concurrent use; the
 // shared successful-path cache behind it is.

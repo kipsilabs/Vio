@@ -3,6 +3,7 @@ package jellycompat
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,18 +18,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
-// compatUserID formats a pseudo-user id as Jellyfin serializes a Guid in JSON:
-// 32 lowercase hex digits without dashes. Clients that validate the shape
-// (Seerr's avatar proxy accepts only /^[a-f0-9]{32}$/) reject the dashed form.
-// Only user ids take this form; item and server ids keep theirs, because
-// clients store those and a format change would orphan the stored copies.
+// compatUserID formats a pseudo-user id in Jellyfin's Guid form (jellyfinGUID).
+// Clients that validate the shape (Seerr's avatar proxy accepts only
+// /^[a-f0-9]{32}$/) reject the dashed form.
 func compatUserID(id uuid.UUID) string {
-	return hex.EncodeToString(id[:])
+	return jellyfinGUID(id)
 }
 
 // isPseudoUser reports whether raw names id. It accepts the 32-digit form
@@ -56,10 +56,10 @@ type pseudoUserTokenLookup interface {
 // re-encoded to a 256px WebP, a few tens of kilobytes.
 const maxUserAvatarBytes = 2 << 20
 
-// userAvatarCacheControl lets clients and proxies keep an avatar briefly.
-// Clients that carry the PrimaryImageTag in the URL pick up a new upload at
-// once; the rest within the hour.
-const userAvatarCacheControl = "public, max-age=3600"
+// userAvatarRevalidate is the Cache-Control of a response a client may keep
+// only after it revalidates: a request without the current PrimaryImageTag, and
+// an avatar stored at a name that a later upload can overwrite.
+const userAvatarRevalidate = "private, no-cache"
 
 // A pseudo-user maps to a household profile. Its avatar is either a
 // bundled PNG from the frontend or an upload from the private store.
@@ -86,8 +86,10 @@ func (a *compatUserAvatars) presetPath(profile *userstore.Profile) string {
 }
 
 // primaryImageTag returns the PrimaryImageTag for a profile, or "" when it has
-// no avatar this listener serves. The tag changes with the profile row, so a
-// new upload under the same blob key still busts client caches.
+// no avatar this listener serves. A versioned avatar key names the hash of its
+// bytes, so the key alone is the tag and a profile edit leaves it alone. A
+// legacy key is overwritten in place by an older build's upload, so the tag
+// also follows the profile row's edit time.
 func (a *compatUserAvatars) primaryImageTag(profile *userstore.Profile) string {
 	if a == nil || profile == nil {
 		return ""
@@ -98,6 +100,9 @@ func (a *compatUserAvatars) primaryImageTag(profile *userstore.Profile) string {
 	key, ok := userstore.UploadedAvatarDisplayKey(profile.Avatar)
 	if !ok || a.blobs == nil {
 		return ""
+	}
+	if parts, ok := artworkkey.ParseAvatarKey(key); ok && parts.Revision != "" {
+		return tagValue("user-avatar:" + key)
 	}
 	return tagValue("user-avatar:" + key + ":" + profile.UpdatedAt)
 }
@@ -119,8 +124,9 @@ type userAvatarImage struct {
 	modTime     time.Time
 }
 
-func (a *compatUserAvatars) load(ctx context.Context, id uuid.UUID) (userAvatarImage, error) {
-	var none userAvatarImage
+// resolve finds the avatar a pseudo-user's profile names, without reading it.
+func (a *compatUserAvatars) resolve(ctx context.Context, id uuid.UUID) (userAvatarRef, error) {
+	var none userAvatarRef
 	if a == nil || a.owners == nil {
 		return none, errNoUserAvatar
 	}
@@ -185,6 +191,18 @@ func (a *compatUserAvatars) read(ctx context.Context, ref userAvatarRef) (userAv
 	return userAvatarImage{data: data, contentType: contentType, modTime: info.ModTime}, nil
 }
 
+// ifNoneMatchLists reports whether an If-None-Match header lists etag,
+// compared weakly as RFC 9110 has it for this header. "*" is not a match
+// here: it asks whether the object exists, which only a read answers.
+func ifNoneMatchLists(header, etag string) bool {
+	for candidate := range strings.SplitSeq(header, ",") {
+		if strings.TrimPrefix(strings.TrimSpace(candidate), "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
 // HandleUserImage serves a Jellyfin user's avatar.
 //
 // Jellyfin user-image GETs are anonymous: clients fetch avatars through plain
@@ -192,6 +210,15 @@ func (a *compatUserAvatars) read(ctx context.Context, ref userAvatarRef) (userAv
 // /UserImage?UserId= server-side. The pseudo-user id is resolved through the
 // compat session rows, so any replica can answer. A user without an
 // avatar answers 404, which clients and Seerr treat as "draw the default".
+//
+// The response carries a strong ETag: a versioned avatar's revision, which
+// names its bytes, or a digest of a legacy avatar's bytes. A request that names
+// the profile's current PrimaryImageTag may keep a versioned avatar for a week
+// (artworkkey.ResponseCacheControl); any other request, and any legacy avatar,
+// revalidates, and a matching If-None-Match answers 304, for a versioned avatar
+// without reading the object. A request tagged by an image proxy
+// (compatImageProxyTagSuffix) never equals the current tag and so always
+// revalidates.
 func (h *ImagesHandler) HandleUserImage(w http.ResponseWriter, r *http.Request) {
 	raw := chiURLParam(r, "id")
 	if raw == "" {
@@ -203,7 +230,17 @@ func (h *ImagesHandler) HandleUserImage(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "NotFound", "User image not found")
 		return
 	}
-	image, err := h.userAvatars.load(r.Context(), id)
+	ref, err := h.userAvatars.resolve(r.Context(), id)
+	if err != nil {
+		writeUserAvatarError(w, r, err)
+		return
+	}
+	h.serveUserAvatar(w, r, ref)
+}
+
+// writeUserAvatarError answers a failed resolve or read: 404 for a user with no
+// servable avatar, 503 for anything else.
+func writeUserAvatarError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errNoUserAvatar) {
 		writeError(w, http.StatusNotFound, "NotFound", "User image not found")
 		return
@@ -235,11 +272,15 @@ func (h *ImagesHandler) serveUserAvatar(w http.ResponseWriter, r *http.Request, 
 	}
 	image, err := h.userAvatars.read(r.Context(), ref)
 	if err != nil {
-		slog.WarnContext(r.Context(), "jellycompat user avatar load failed", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "ServiceUnavailable", "User image unavailable")
+		writeUserAvatarError(w, r, err)
 		return
 	}
+	if etag == "" {
+		sum := sha256.Sum256(image.data)
+		etag = `"` + hex.EncodeToString(sum[:8]) + `"`
+	}
 	w.Header().Set("Content-Type", image.contentType)
-	w.Header().Set("Cache-Control", userAvatarCacheControl)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", cacheControl)
 	http.ServeContent(w, r, "", image.modTime, bytes.NewReader(image.data))
 }

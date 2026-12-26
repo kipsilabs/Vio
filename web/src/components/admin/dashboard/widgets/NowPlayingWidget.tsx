@@ -82,8 +82,8 @@ export function NowPlayingWidget() {
           {t("web.admin.dashboard.widgets.nowPlaying.idle")}
         </div>
         <Link
-          to="/admin/activity"
-          className="text-muted-foreground hover:text-primary shrink-0 text-[11px] transition-colors"
+          to="/admin/insights"
+          className="text-muted-foreground hover:text-primary shrink-0 text-[0.6875rem] transition-colors"
         >
           {t("web.admin.dashboard.widgets.nowPlaying.viewActivity")}
         </Link>
@@ -99,8 +99,8 @@ export function NowPlayingWidget() {
         </div>
         {streams.length > 0 && (
           <Link
-            to="/admin/activity"
-            className="text-muted-foreground hover:text-primary text-[11px] transition-colors"
+            to="/admin/insights"
+            className="text-muted-foreground hover:text-primary text-[0.6875rem] transition-colors"
           >
             {t("web.admin.dashboard.widgets.nowPlaying.viewAll", {
               count: streams.length,

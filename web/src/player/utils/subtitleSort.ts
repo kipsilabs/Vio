@@ -209,12 +209,6 @@ export interface SubtitleAutoSelectOptions {
   currentTrackIndex?: number | null;
   /** Language of the audio track that plays; null or und when unknown. */
   audioLanguage: string | null;
-  /**
-   * The profile's audio language. It is a fallback only while the playing
-   * audio's language is unknown (`null` or `und`); when the audio language is
-   * known, the #3008 rule (subtitle language, never the profile) applies.
-   */
-  profileLanguage?: string | null;
   showForcedSubtitles: boolean;
 }
 
@@ -252,18 +246,12 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
   } = options;
   const signature = preferredTrackSignature ?? null;
 
-  if (tracks.length === 0) return null;
+  const playable = tracks.filter((track) => track && isDeliverableSubtitleCodec(track.codec));
+  if (playable.length === 0) return null;
   const preferredSubtitleLang = normalizeConcreteLanguage(preferredLanguage);
   const audioLang = normalizeConcreteLanguage(options.audioLanguage);
-  // Fork fallback, restored only for unknown audio (`null`/`und`). A known
-  // audio language keeps the #3008 rule below: the subtitle preference decides,
-  // the profile's audio language never does. The fork read the profile language
-  // as the audio language and fell back to English when it was unset.
-  const profileFallback = audioLang === null ? profileSubtitleFallback(profileLanguage) : null;
-  // Forced tracks always match the playing audio itself. Unknown audio has no
-  // language to match, even when the full-subtitle fallback below is used.
   const forcedForAudio = () =>
-    showForcedSubtitles ? findForcedSubtitleIndex(tracks, audioLang) : null;
+    showForcedSubtitles ? findForcedSubtitleIndex(playable, audioLang) : null;
 
   switch (mode) {
     case "off":
@@ -273,7 +261,7 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
       const exactMatch = findExactSubtitleSignatureMatch(playable, signature, currentTrackIndex);
       if (exactMatch !== null) return exactMatch;
       if (!preferredLanguage) return null;
-      const match = findPreferredSubtitleIndexWithSignature(tracks, preferredLanguage, signature);
+      const match = findPreferredSubtitleIndexWithSignature(playable, preferredLanguage, signature);
       return match >= 0 ? match : null;
     }
 
@@ -281,38 +269,19 @@ export function resolveSubtitleAutoSelect(options: SubtitleAutoSelectOptions): n
       const exactMatch = findExactSubtitleSignatureMatch(playable, signature, currentTrackIndex);
       if (exactMatch !== null) return exactMatch;
       if (preferredLanguage === "") return null;
-      // Known audio: #3008 rules. Audio in the subtitle language needs no full
-      // subtitles; other audio gets that language's best full track.
-      if (audioLang !== null) {
-        if (!preferredSubtitleLang || sameLanguageCode(audioLang, preferredSubtitleLang)) {
-          return forcedForAudio();
-        }
-        const match = findPreferredSubtitleIndexWithSignature(
-          tracks,
-          preferredSubtitleLang,
-          signature,
-        );
-        return match >= 0 ? match : null;
+      if (!preferredSubtitleLang || sameLanguageCode(audioLang, preferredSubtitleLang)) {
+        return forcedForAudio();
       }
-      // Unknown audio: the fork fallback may name a full-subtitle language when
-      // none is set. A set subtitle preference still wins.
-      const lang = preferredSubtitleLang ?? profileFallback;
-      if (!lang) return forcedForAudio();
-      const match = findPreferredSubtitleIndexWithSignature(tracks, lang, signature);
-      return match >= 0 ? match : null;
+      const match = findPreferredSubtitleIndexWithSignature(
+        playable,
+        preferredSubtitleLang,
+        signature,
+      );
+      if (match >= 0) return match;
+      return forcedForAudio();
     }
 
     default:
       return null;
   }
-}
-
-/**
- * The fork's profile-language fallback, for the unknown-audio branch only.
- * An unset profile language fell back to English in the fork; "original" and
- * `und` resolve to no fallback, exactly as they did there.
- */
-function profileSubtitleFallback(profileLanguage: string | null | undefined): string | null {
-  if (normalize(profileLanguage) === "") return "en";
-  return normalizeConcreteLanguage(profileLanguage);
 }

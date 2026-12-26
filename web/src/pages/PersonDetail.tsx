@@ -144,6 +144,10 @@ export default function PersonDetail() {
     );
   }
 
+  // The bio keeps its line breaks, so trim its edges: leading or trailing breaks,
+  // or a bio of only whitespace, would otherwise show as empty space.
+  const bio = person.bio?.trim();
+
   return (
     <div>
       {/* Person Header */}
@@ -235,9 +239,12 @@ export default function PersonDetail() {
             </div>
 
             {/* Bio */}
-            {person.bio && (
-              <p className="text-muted-foreground max-w-2xl text-sm leading-relaxed">
-                {person.bio}
+            {bio && (
+              <p
+                dir="auto"
+                className="bidi-text text-muted-foreground max-w-2xl text-sm leading-relaxed whitespace-pre-line"
+              >
+                {bio}
               </p>
             )}
           </div>

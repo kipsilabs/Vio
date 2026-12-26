@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { V2ProblemError } from "@/api/v2/request";
 import { advanceShuffle, deleteShuffle, skipShuffleItem, type Shuffle } from "@/api/v2/shuffles";
+import { LineTitle } from "@/components/TitleLine";
 import type { ContinueWatchingItem } from "@/hooks/queries/progress";
 import { seasonDisplayName } from "@/lib/seasonLabels";
 import { shuffleKeys } from "@/hooks/queries/keys";
@@ -127,6 +128,7 @@ export default function ShufflePlayingNext({
     <PlayingNextScreen
       seriesId={seriesId}
       seriesTitle={shuffle ? shuffleNextHeading(shuffle) : undefined}
+      episodeLabels={shuffle?.next.episode_labels}
       nextEpisode={nextEpisode}
       continueWatchingItems={continueWatchingItems}
       videoEnded={videoEnded}
@@ -164,6 +166,9 @@ function shuffleScopeLabel(shuffle: Shuffle, t: Translate): ReactNode {
         : seasonDisplayName(number);
   const scope = <LineTitle>{label}</LineTitle>;
   return parentTitle
-    ? t("web.player.shuffle.scopeWithParent", { parent: parentTitle, title })
-    : title;
+    ? t("web.player.shuffle.scopeWithParent", {
+        parent: <LineTitle>{parentTitle}</LineTitle>,
+        title: scope,
+      })
+    : scope;
 }

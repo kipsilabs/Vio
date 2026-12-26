@@ -23,7 +23,7 @@ import {
   SubtitleBackgroundFields,
 } from "@/components/settings/SubtitleFields";
 import { useSubtitleAppearanceSetting } from "@/hooks/queries/subtitleAppearance";
-import { SUBTITLE_SYNC_MAX_MS, useSubtitleSyncSetting } from "@/hooks/queries/subtitleSync";
+import { useSubtitleSyncSetting } from "@/hooks/queries/subtitleSync";
 import { useEffectiveSettings } from "@/hooks/queries/settingValues";
 import { useProfileDefaultWriter } from "@/hooks/queries/profileDefaults";
 import { useOptionalAuth } from "@/hooks/useAuth";
@@ -39,7 +39,7 @@ import type { SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { toast } from "sonner";
 
 import { ResetButton } from "./ResetButton";
-import { isImeComposing } from "@/lib/imeComposition";
+import { SubtitleOffsetControl } from "./SubtitleOffsetControl";
 
 /* Languages, subtitle behavior and subtitle appearance are profile preferences. */
 
@@ -54,14 +54,33 @@ const PROFILE_KEYS: SettingKey[] = [
 ];
 
 export default function SubtitleAppearanceSettings() {
+  useOptionalAuth();
+  return <ProfileSubtitleAppearanceSettings key={adminAuthorityScope()} />;
+}
+
+function ProfileSubtitleAppearanceSettings() {
   const t = useT();
+  const authority = captureProfileRequestContext();
   const {
     appearance: effectiveSettings,
     isCustomized,
+    isReady: appearanceReady,
+    loadFailure: appearanceLoadFailure,
     save: saveAppearance,
     reset: resetAppearance,
     isSaving,
   } = useSubtitleAppearanceSetting();
+  const brightnessSetting = useSubtitleBrightnessSetting();
+  const canReset = appearanceReady && brightnessSetting.canReset;
+  const loadFailure = appearanceLoadFailure ?? brightnessSetting.loadFailure;
+  const previewRangeName = useId();
+  const [previewRange, setPreviewRange] = useState<SubtitleDynamicRange>("sdr");
+  const [brightnessPatch, setBrightnessPatch] = useState<Partial<SubtitleBrightness>>({});
+  const hasBrightnessChanges =
+    brightnessSetting.isSupported && Object.keys(brightnessPatch).length > 0;
+  const brightness = { ...brightnessSetting.brightness, ...brightnessPatch };
+  const [pending, setPending] = useState(false);
+  const saving = pending || isSaving || brightnessSetting.isSaving;
   const subtitleSync = useSubtitleSyncSetting();
   const { data: profileValues } = useEffectiveSettings({ keys: PROFILE_KEYS });
   const {
@@ -126,6 +145,7 @@ export default function SubtitleAppearanceSettings() {
   }
 
   function discardLocalChanges() {
+    setBrightnessPatch({});
     setDraftState({
       key: baselineKey,
       settings: effectiveSettings,
@@ -133,23 +153,40 @@ export default function SubtitleAppearanceSettings() {
   }
 
   async function handleSave() {
+    setPending(true);
     try {
-      await saveAppearance(settings);
+      if (hasAppearanceChanges) await saveAppearance(settings);
+      if (hasBrightnessChanges) {
+        await brightnessSetting.save(brightnessPatch, authority);
+        setBrightnessPatch({});
+      }
       toast.success(t("web.settings.subtitleAppearance.saved"));
-    } catch {
+    } catch (error) {
+      if (error instanceof StaleApiRequestContextError) return;
       toast.error(t("web.settings.subtitleAppearance.saveFailed"));
+    } finally {
+      setPending(false);
     }
   }
 
   // Clears the profile's look (and this browser's own copy), so the built-in
   // one applies on every device again. Any unsaved edits go with it.
   async function handleResetAppearance() {
+    if (!canReset) return;
+    setPending(true);
     try {
-      await resetAppearance();
+      if (isCustomized) await resetAppearance();
+      if (brightnessSetting.isSupported && brightnessSetting.isCustomized) {
+        await brightnessSetting.reset(authority);
+      }
       discardLocalChanges();
       toast.success(t("web.settings.subtitleAppearance.resetDone"));
-    } catch {
-      toast.error(t("web.settings.subtitleAppearance.resetFailed"));
+    } catch (error) {
+      if (!(error instanceof StaleApiRequestContextError)) {
+        toast.error(t("web.settings.subtitleAppearance.resetFailed"));
+      }
+    } finally {
+      setPending(false);
     }
   }
 
@@ -258,10 +295,10 @@ export default function SubtitleAppearanceSettings() {
         title={t("web.settings.subtitleAppearance.preview.title")}
         description={t("web.settings.subtitleAppearance.preview.description")}
         actions={
-          isCustomized ? (
+          isCustomized || brightnessSetting.isCustomized ? (
             <ResetButton
               label={t("web.settings.subtitleAppearance.preview.reset")}
-              disabled={isSaving}
+              disabled={saving || !canReset}
               onClick={() => void handleResetAppearance()}
             />
           ) : null
@@ -304,18 +341,45 @@ export default function SubtitleAppearanceSettings() {
           </fieldset>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={handleSave} disabled={!hasUnsavedChanges || isSaving}>
-            {t("web.settings.subtitleAppearance.preview.save")}
+          <Button onClick={handleSave} disabled={!hasUnsavedChanges || saving}>
+            {brightnessSetting.isSupported
+              ? t("common.save")
+              : t("web.settings.subtitleAppearance.preview.save")}
           </Button>
           <Button
             variant="outline"
             onClick={discardLocalChanges}
-            disabled={!hasUnsavedChanges || isSaving}
+            disabled={!hasUnsavedChanges || saving}
           >
             {t("web.settings.subtitleAppearance.preview.discard")}
           </Button>
         </div>
       </SettingsGroup>
+
+      {brightnessSetting.isSupported && (
+        <SettingsGroup
+          title={t("web.settings.subtitleAppearance.brightness.title")}
+          description={t("web.settings.subtitleAppearance.brightness.description")}
+        >
+          <SubtitleBrightnessFields
+            value={brightness}
+            disabled={!brightnessSetting.isReady || saving}
+            onChange={(range, value) =>
+              setBrightnessPatch((previous) => {
+                const next = { ...previous };
+                if (value === brightnessSetting.brightness[range]) delete next[range];
+                else next[range] = value;
+                return next;
+              })
+            }
+          />
+          {brightnessSetting.isDeviceOverride && (
+            <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+              {t("settings.subtitles.brightnessScopeDeviceOnly")}
+            </p>
+          )}
+        </SettingsGroup>
+      )}
 
       <SettingsGroup
         title={t("web.settings.subtitleAppearance.text.title")}
@@ -355,77 +419,6 @@ export default function SubtitleAppearanceSettings() {
           )}
         </SettingRow>
       </SettingsGroup>
-    </div>
-  );
-}
-
-const SUBTITLE_OFFSET_STEP_MS = 100;
-
-/** The signed offset number ("+100", "−100", "0") the offset message wraps with its unit. */
-function formatSubtitleOffset(ms: number): string {
-  if (ms === 0) return numberText(0);
-  return `${ms > 0 ? "+" : "−"}${numberText(Math.abs(ms))}`;
-}
-
-function SubtitleOffsetControl({
-  labelId,
-  descriptionId,
-  valueMs,
-  disabled,
-  onChange,
-}: {
-  labelId: string;
-  descriptionId: string;
-  valueMs: number;
-  disabled: boolean;
-  onChange: (ms: number) => void;
-}) {
-  const t = useT();
-  return (
-    <div
-      role="group"
-      aria-labelledby={labelId}
-      aria-describedby={descriptionId}
-      className="flex items-center gap-1"
-    >
-      <Button
-        variant="outline"
-        size="icon"
-        aria-label={t("web.settings.subtitleAppearance.timing.earlier", {
-          ms: SUBTITLE_OFFSET_STEP_MS,
-        })}
-        disabled={disabled || valueMs <= -SUBTITLE_SYNC_MAX_MS}
-        onClick={() => onChange(valueMs - SUBTITLE_OFFSET_STEP_MS)}
-      >
-        <Minus className="h-4 w-4" />
-      </Button>
-      <output
-        aria-live="polite"
-        className="min-w-[5.5rem] text-center font-mono text-sm tabular-nums"
-      >
-        {t("web.settings.subtitleAppearance.timing.offsetValue", {
-          offset: formatSubtitleOffset(valueMs),
-        })}
-      </output>
-      <Button
-        variant="outline"
-        size="icon"
-        aria-label={t("web.settings.subtitleAppearance.timing.later", {
-          ms: SUBTITLE_OFFSET_STEP_MS,
-        })}
-        disabled={disabled || valueMs >= SUBTITLE_SYNC_MAX_MS}
-        onClick={() => onChange(valueMs + SUBTITLE_OFFSET_STEP_MS)}
-      >
-        <Plus className="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={disabled || valueMs === 0}
-        onClick={() => onChange(0)}
-      >
-        {t("web.settings.subtitleAppearance.timing.reset")}
-      </Button>
     </div>
   );
 }

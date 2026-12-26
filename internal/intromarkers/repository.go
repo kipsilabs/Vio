@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -110,7 +111,7 @@ const baseCandidateWhere = `
 	  AND COALESCE(mf.duration, 0) >= 300
 	  AND COALESCE(mf.multi_episode_start, 0) = 0
 	  AND COALESCE(mf.multi_episode_end, 0) = 0
-	  AND COALESCE(mf.presentation_part_total, 1) <= 1` + localMarkerFileWhere
+	  AND COALESCE(mf.presentation_part_total, 1) <= 1`
 
 // ListEpisodeSeasons lists every season in the order a scheduled run checks
 // them: those never tried first, then those tried longest ago. An attempt
@@ -445,7 +446,7 @@ func (r *Repository) MarkerItemEligibility(ctx context.Context, itemID string) (
 			       COUNT(*) FILTER (
 			           WHERE folders.enabled = true
 			             AND folders.intro_detection_enabled = true
-			             AND folders.type IN ('series', 'mixed')`+localMarkerFileWhere+`
+			             AND folders.type IN ('series', 'mixed')
 			       )
 			FROM media_files mf
 			JOIN media_folders folders ON folders.id = mf.media_folder_id
@@ -464,7 +465,7 @@ func (r *Repository) MarkerItemEligibility(ctx context.Context, itemID string) (
 		       COUNT(*) FILTER (
 		           WHERE folders.enabled = true
 		             AND folders.intro_detection_enabled = true
-		             AND folders.type IN ('movies', 'mixed')`+localMarkerFileWhere+`
+		             AND folders.type IN ('movies', 'mixed')
 		       )
 		FROM media_files mf
 		JOIN media_folders folders ON folders.id = mf.media_folder_id

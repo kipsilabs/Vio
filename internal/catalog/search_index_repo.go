@@ -20,7 +20,7 @@ const (
 	SearchIndexEventRename = "rename"
 
 	searchIndexMaintenanceLockID int64 = 0x53494c4f5345531
-	searchIndexEventMaxAttempts  int64 = 10
+	searchIndexEventMaxAttempts        = 10
 )
 
 type SearchIndexEvent struct {
@@ -372,18 +372,33 @@ func EnqueueSearchIndexUpserts(ctx context.Context, execer itemExecer, contentID
 	return NewSearchIndexEventRepository(nil).EnqueueUpserts(ctx, execer, contentIDs)
 }
 
+// EnqueueSearchIndexDelete queues the event for a title the caller removes.
+// Pass the transaction that writes the catalog change, so the event commits
+// with it: the sync task reconciles each named title against PostgreSQL, and an
+// event committed apart from its change can leave a stale document.
 func EnqueueSearchIndexDelete(ctx context.Context, execer itemExecer, contentID string) error {
 	return NewSearchIndexEventRepository(nil).EnqueueDelete(ctx, execer, contentID)
 }
 
+// EnqueueSearchIndexDeletes is EnqueueSearchIndexDelete for several titles; the
+// same rule holds: pass the transaction that writes the catalog change.
 func EnqueueSearchIndexDeletes(ctx context.Context, execer itemExecer, contentIDs []string) error {
 	return NewSearchIndexEventRepository(nil).EnqueueDeletes(ctx, execer, contentIDs)
 }
 
+// EnqueueSearchIndexRename queues the event for a title whose content ID
+// changes. Pass the transaction that writes the change, so the event commits
+// with it: the sync task reconciles the new and the previous title against
+// PostgreSQL, and an event committed apart from its change can leave a stale
+// document.
 func EnqueueSearchIndexRename(ctx context.Context, execer itemExecer, previousContentID, contentID string) error {
 	return NewSearchIndexEventRepository(nil).EnqueueRename(ctx, execer, previousContentID, contentID)
 }
 
+// ListPending returns up to limit ready pending events, oldest first. It orders
+// by the columns of idx_catalog_search_index_events_ready, so the read walks the
+// index to its first rows instead of passing every processed row of the primary
+// key.
 func (r *SearchIndexEventRepository) ListPending(ctx context.Context, provider string, limit int) ([]SearchIndexEvent, error) {
 	if r == nil || r.pool == nil || limit <= 0 {
 		return nil, nil
@@ -394,7 +409,7 @@ func (r *SearchIndexEventRepository) ListPending(ctx context.Context, provider s
 		WHERE provider = $1
 		  AND processed_at IS NULL
 		  AND available_at <= NOW()
-		ORDER BY id ASC
+		ORDER BY available_at ASC, id ASC
 		LIMIT $2
 	`, provider, limit)
 	if err != nil {

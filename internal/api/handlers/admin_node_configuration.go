@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/database/workpoll"
@@ -15,6 +16,9 @@ type AdminNodeConfigurationStore interface {
 	// Update returns the committed row and the locked pre-image it replaced.
 	Update(context.Context, int, nodepool.UpdateNodeInput, func(int64) error) (node, previous *nodepool.Node, err error)
 	Delete(context.Context, int, func(int64) error) error
+	// Declare applies a node's own declaration and returns the committed row
+	// and the pre-image it replaced.
+	Declare(context.Context, int, nodepool.UpdateNodeInput) (node, previous *nodepool.Node, err error)
 }
 
 func (h *NodeHandler) SetConfigurationStore(store AdminNodeConfigurationStore) {
@@ -54,10 +58,11 @@ func (h *NodeHandler) CreateAdminNode(ctx context.Context, input nodepool.Create
 		return nil, ErrAdminNodesUnavailable
 	}
 	node, err := h.configuration.Create(ctx, input)
-	if err == nil {
-		h.configurationChanged()
+	if err != nil {
+		return nil, err
 	}
-	return node, err
+	h.nodesChanged(ctx, node.ID)
+	return node, nil
 }
 func (h *NodeHandler) UpdateAdminNode(ctx context.Context, id int, input nodepool.UpdateNodeInput, guard func(int64) error) (*nodepool.Node, error) {
 	if h.configuration == nil {
@@ -105,32 +110,34 @@ func (h *NodeHandler) DeclareNode(ctx context.Context, id int, input nodepool.Up
 // is the committed row and never waits on or reflects the worker's answer.
 func (h *NodeHandler) afterNodeConfigured(ctx context.Context, previous, node *nodepool.Node, reloadWorker bool) {
 	policyChanged := nodePolicyTargetChanged(previous, node)
+	// A transcode node takes its artifact storage and its source access from
+	// the core too, so a change to either is pushed the same way; neither
+	// moves a capability.
+	configChanged := policyChanged || transcodeNodeArtifactOverridesChanged(previous, node) ||
+		transcodeNodeSourceAccessChanged(previous, node)
 	detached := context.WithoutCancel(ctx)
 	go func() {
-		if policyChanged {
-			if !h.reloadNodeConfig(detached, node) {
-				slog.WarnContext(detached, "node has not adopted its new acceleration policy yet; transcodes dispatched to it may fail until its next config poll",
-					"component", "api", "node_id", node.ID, "name", node.Name)
-			}
-			if h.invalidateCapabilityCache != nil {
-				h.invalidateCapabilityCache(node.URL)
-			}
+		if reloadWorker && configChanged && !h.reloadNodeConfig(detached, node) && policyChanged {
+			slog.WarnContext(detached, "node has not adopted its new acceleration policy yet; transcodes dispatched to it may fail until its next config poll",
+				"component", "api", "node_id", node.ID, "name", node.Name)
+		}
+		if policyChanged && h.invalidateCapabilityCache != nil {
+			h.invalidateCapabilityCache(node.URL)
 		}
 		if h.afterNodeUpdate != nil {
 			h.afterNodeUpdate()
 		}
 	}()
-	return node, nil
 }
 func (h *NodeHandler) DeleteAdminNode(ctx context.Context, id int, guard func(int64) error) error {
 	if h.configuration == nil {
 		return ErrAdminNodesUnavailable
 	}
-	err := h.configuration.Delete(ctx, id, guard)
-	if err == nil {
-		h.configurationChanged()
+	if err := h.configuration.Delete(ctx, id, guard); err != nil {
+		return err
 	}
-	return err
+	h.nodesChanged(ctx, id)
+	return nil
 }
 
 // StartConfigurationReconciliation runs once per API replica, after dependency
@@ -180,21 +187,31 @@ func (h *NodeHandler) StartConfigurationReconciliation(ctx context.Context, queu
 	}()
 }
 
+// applyConfigurationSnapshot applies one reconciliation read. A node that
+// appeared, disappeared or changed its configuration since the previous read
+// (another server's write, or this one's) also reloads this server's
+// credential registry, so the registry follows the pools.
 func (h *NodeHandler) applyConfigurationSnapshot(previous, nodes []*nodepool.Node) {
-	if h.invalidateCapabilityCache != nil {
-		current := make(map[int]*nodepool.Node, len(nodes))
-		for _, node := range nodes {
-			current[node.ID] = node
+	current := make(map[int]*nodepool.Node, len(nodes))
+	for _, node := range nodes {
+		current[node.ID] = node
+	}
+	changed := len(previous) != len(nodes)
+	for _, old := range previous {
+		next := current[old.ID]
+		if next != nil && next.AdminRevision == old.AdminRevision {
+			continue
 		}
-		for _, old := range previous {
-			next := current[old.ID]
-			if next == nil || next.AdminRevision != old.AdminRevision {
-				h.invalidateCapabilityCache(old.URL)
-				if next != nil && next.URL != old.URL {
-					h.invalidateCapabilityCache(next.URL)
-				}
+		changed = true
+		if h.invalidateCapabilityCache != nil {
+			h.invalidateCapabilityCache(old.URL)
+			if next != nil && next.URL != old.URL {
+				h.invalidateCapabilityCache(next.URL)
 			}
 		}
+	}
+	if changed && h.nodeKeyRegistry != nil {
+		h.nodeKeyRegistry.Invalidate()
 	}
 	var proxy, transcode []*nodepool.Node
 	for _, node := range nodes {

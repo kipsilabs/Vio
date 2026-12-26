@@ -169,11 +169,7 @@ func (i *CatalogSearchIndexer) ShouldSyncRun(ctx context.Context) (bool, error) 
 	case catalogSearchIndexApplySettings:
 		return true, nil
 	}
-	pending, err := i.events.PendingCount(ctx, SearchProviderMeilisearch)
-	if err != nil {
-		return false, err
-	}
-	return pending > 0, nil
+	return i.events.HasPending(ctx, SearchProviderMeilisearch)
 }
 
 // SyncOutbox brings the active index up to date: it rebuilds an index that
@@ -414,7 +410,6 @@ func (i *CatalogSearchIndexer) syncPendingRoundLocked(ctx context.Context, sessi
 
 func searchIndexEventIDs(events []SearchIndexEvent) []int64 {
 	ids := make([]int64, 0, len(events))
-	maxID := int64(0)
 	for _, event := range events {
 		ids = append(ids, event.ID)
 	}
@@ -478,10 +473,9 @@ func (i *CatalogSearchIndexer) mergePendingEvents(ctx context.Context, anchors [
 // Silo has not seen finish is always sent in full (planSearchWrites).
 func (i *CatalogSearchIndexer) reconcileTitles(ctx context.Context, session searchIndexSession, progress SearchIndexProgressReporter, settings CatalogSearchSettings, client *meilisearchClient, state SearchIndexState, titles []string, stats *CatalogSearchIndexSyncStats) (int, error) {
 	reportSearchIndexProgress(progress, 20, "Building changed catalog search documents")
-	docs, err := i.LoadDocumentsByIDs(ctx, upsertIDs, settings.IndexTypes, settings.Embedder, settings.SemanticEnabled, settings.BinaryQuantized)
+	docs, err := i.LoadDocumentsByIDs(ctx, titles, settings.IndexTypes, settings.Embedder, settings.SemanticEnabled, settings.BinaryQuantized)
 	if err != nil {
-		_ = i.events.MarkFailed(ctx, ids, err)
-		return stats, err
+		return 0, err
 	}
 	plan, err := i.planSearchWrites(ctx, client, state.ActiveIndexUID, titles, docs)
 	if err != nil {
@@ -492,26 +486,7 @@ func (i *CatalogSearchIndexer) reconcileTitles(ctx context.Context, session sear
 	if err := i.sendSearchWrites(ctx, session, progress, client, state.ActiveIndexUID, plan, stats); err != nil {
 		return 0, err
 	}
-
-	docCount, err := client.Stats(ctx, state.ActiveIndexUID)
-	if err != nil {
-		_ = i.events.MarkFailed(ctx, ids, err)
-		return stats, err
-	}
-	stats.DocumentCount = docCount
-	if vectorCount, err := i.countIndexedVectors(ctx, settings.IndexTypes); err == nil {
-		stats.VectorDocCount = vectorCount
-	}
-	stats.LastProcessedID = maxID
-	if err := i.events.MarkProcessed(ctx, ids); err != nil {
-		return stats, err
-	}
-	if err := i.events.UpdateStateAfterSync(ctx, SearchProviderMeilisearch, maxID, docCount); err != nil {
-		return stats, err
-	}
-	setSearchIndexTaskResult(progress, stats)
-	reportSearchIndexProgress(progress, 100, fmt.Sprintf("Synced %d catalog search events", len(events)))
-	return stats, nil
+	return client.Stats(ctx, state.ActiveIndexUID)
 }
 
 // planSearchWrites decides what one round writes. It first clears the rows of
@@ -1339,34 +1314,6 @@ func catalogSearchMeilisearchIndexSettings() map[string]any {
 			"maxTotalHits": meilisearchCandidateScanCap,
 		},
 	}
-}
-
-func coalesceSearchIndexEvents(events []SearchIndexEvent) (upsertIDs []string, deleteIDs []string) {
-	ops := make(map[string]string, len(events))
-	for _, event := range events {
-		switch event.Action {
-		case SearchIndexEventRename:
-			if event.PreviousContentID != "" {
-				ops[event.PreviousContentID] = SearchIndexEventDelete
-			}
-			if event.ContentID != "" {
-				ops[event.ContentID] = SearchIndexEventUpsert
-			}
-		case SearchIndexEventDelete:
-			ops[event.ContentID] = SearchIndexEventDelete
-		case SearchIndexEventUpsert:
-			ops[event.ContentID] = SearchIndexEventUpsert
-		}
-	}
-	for id, op := range ops {
-		switch op {
-		case SearchIndexEventDelete:
-			deleteIDs = append(deleteIDs, id)
-		case SearchIndexEventUpsert:
-			upsertIDs = append(upsertIDs, id)
-		}
-	}
-	return compactNonEmptyStrings(upsertIDs), compactNonEmptyStrings(deleteIDs)
 }
 
 func reportSearchIndexProgress(progress SearchIndexProgressReporter, percent float64, message string) {

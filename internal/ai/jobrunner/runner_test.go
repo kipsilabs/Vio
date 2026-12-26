@@ -68,7 +68,7 @@ func TestSharedSemaphoreBoundsAcrossRunners(t *testing.T) {
 	}
 }
 
-// Canceling a job that is queued behind the semaphore aborts it without
+// Cancelling a job that is queued behind the semaphore aborts it without
 // running it, via the onAbort callback.
 func TestCancelWhileQueuedCallsOnAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,7 +102,7 @@ func TestCancelWhileQueuedCallsOnAbort(t *testing.T) {
 		t.Fatal("onAbort never ran")
 	}
 	if ran.Load() {
-		t.Fatal("canceled queued job still ran")
+		t.Fatal("cancelled queued job still ran")
 	}
 }
 

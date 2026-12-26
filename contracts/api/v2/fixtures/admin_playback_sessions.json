@@ -68,7 +68,8 @@
       "effective_play_method": "transcode",
       "is_jellyfin_client": true,
       "routing_network_provider": "tailscale",
-      "routing_execution_node_id": "9"
+      "routing_execution_node_id": "9",
+      "subtitle": null
     }
   ],
   "page": {

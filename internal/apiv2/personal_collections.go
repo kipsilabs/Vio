@@ -145,6 +145,7 @@ type CollectionCapabilities struct {
 	CreateDescription         bool                           `json:"create_description" doc:"The caller may create a collection, and createCollection stores its description; false for a session another app's key opened, which may not create one" example:"true"`
 	MDBListSearch             bool                           `json:"mdblist_search" doc:"searchMDBListLists and listTopMDBListLists return lists; false when the server has no MDBList API key" example:"true"`
 	MDBListAccountLists       bool                           `json:"mdblist_account_lists" doc:"listMyMDBListLists returns the lists of the acting profile's own MDBList account, and the profile's collections sync that account's private lists; false when the profile has no MDBList watch provider connection or the installed plugin can't read lists" example:"true"`
+	MDBListConnectable        bool                           `json:"mdblist_account_lists_connectable" doc:"The acting profile has no MDBList watch provider connection, and connecting MDBList in Settings › Watch providers would make mdblist_account_lists true; false when mdblist_account_lists is true or the server can't read MDBList lists for any profile" example:"false"`
 	ScheduleTimeZone          CollectionScheduleTimeZone     `json:"schedule_time_zone"`
 	SyncScheduleEditable      bool                           `json:"sync_schedule_editable" doc:"The caller may set sync_schedule on a synced list with updateCollection; false when imports is false" example:"true"`
 	ContainsItem              bool                           `json:"contains_item" doc:"listCollections accepts contains_item and marks the acting profile's own manual collections with contains" example:"true"`
@@ -345,6 +346,40 @@ type MDBListListCollection struct {
 // MDBListListCollectionOutput is an MDBList discovery response.
 type MDBListListCollectionOutput struct {
 	Body MDBListListCollection
+}
+
+// MDBListAccountList is a list of the MDBList account behind an API key: one
+// of its own, private ones included, or one it liked.
+type MDBListAccountList struct {
+	Name       string   `json:"name" example:"Weekend picks"`
+	URL        string   `json:"url" format:"uri" doc:"The list page, which a synced collection stores" example:"https://mdblist.com/lists/example-user/weekend-picks"`
+	MediaTypes []string `json:"media_types" enum:"movie,show" doc:"What the list holds; both for a list of movies and shows" example:"[\"movie\"]"`
+	Items      int      `json:"items" example:"42"`
+	Private    bool     `json:"private" doc:"Only the account can see the list; Silo reads it with the key" example:"true"`
+	Dynamic    bool     `json:"dynamic" doc:"MDBList updates the list from its filters" example:"false"`
+	Owned      bool     `json:"owned" doc:"false for a list the account liked" example:"true"`
+}
+
+// MDBListAccountListCollection is the envelope of an MDBList account's lists.
+type MDBListAccountListCollection struct {
+	Collection[MDBListAccountList]
+	Configured bool `json:"configured" doc:"false when there is no MDBList API key to read with; items is then empty and clients hide the choice" example:"true"`
+}
+
+// MDBListAccountListCollectionOutput is an MDBList account lists response.
+type MDBListAccountListCollectionOutput struct {
+	Body MDBListAccountListCollection
+}
+
+func mdblistAccountListsOf(v handlers.MDBListAccountListsView) *MDBListAccountListCollectionOutput {
+	items := make([]MDBListAccountList, 0, len(v.Lists))
+	for _, l := range v.Lists {
+		items = append(items, MDBListAccountList{
+			Name: l.Name, URL: l.URL, MediaTypes: l.MediaTypes, Items: l.Items,
+			Private: l.Private, Dynamic: l.Dynamic, Owned: l.Owned,
+		})
+	}
+	return &MDBListAccountListCollectionOutput{Body: MDBListAccountListCollection{Collection: NewCollection(items), Configured: v.Configured}}
 }
 
 // MDBListSearchInput is the searchMDBListLists request.
@@ -590,6 +625,12 @@ func (reg *Registry) listCollections(ctx context.Context, in *PersonalCollection
 			return nil, collectionProblem(err)
 		}
 	}
+	return personalCollectionListOutput(view, profileID, marking, holding), nil
+}
+
+// personalCollectionListOutput renders the collections profileID sees; when
+// marking, each of its own manual collections carries contains from holding.
+func personalCollectionListOutput(view handlers.PersonalCollectionListView, profileID string, marking bool, holding map[string]bool) *PersonalCollectionCollectionOutput {
 	items := make([]PersonalCollection, 0, len(view.Collections))
 	for _, c := range view.Collections {
 		item := personalCollectionOf(c)
@@ -604,7 +645,7 @@ func (reg *Registry) listCollections(ctx context.Context, in *PersonalCollection
 	for _, g := range view.Groups {
 		groups = append(groups, collectionGroupOf(g))
 	}
-	return &PersonalCollectionCollectionOutput{Body: PersonalCollectionCollection{Collection: NewCollection(items), Groups: groups}}, nil
+	return &PersonalCollectionCollectionOutput{Body: PersonalCollectionCollection{Collection: NewCollection(items), Groups: groups}}
 }
 
 func (reg *Registry) getCollectionCapabilities(ctx context.Context, _ *CapabilityInput) (*CollectionCapabilitiesOutput, error) {
@@ -633,7 +674,6 @@ func (reg *Registry) getCollectionCapabilities(ctx context.Context, _ *Capabilit
 		Groups: features.Groups, LoginSharing: true, Imports: features.Imports, Artwork: features.Artwork, ItemReorder: features.ItemReorder,
 		ItemsBatch:          hasBatch && demoAllows(ctx, reg.deps.DemoSettings),
 		ImportSources:       collectionImportSources(features.Imports),
-		MDBListAccountLists: func() bool { a, _ := reg.profileMDBListAccountListsState(ctx); return a }(),
 		DisplayFilterFields: NonNil(v.DisplayFilterFields),
 		DisplayFilterPresets: CollectionDisplayFilterPresets{
 			Watched: NonNil(v.DisplayFilterPresets.Watched), Media: NonNil(v.DisplayFilterPresets.Media),
@@ -644,6 +684,8 @@ func (reg *Registry) getCollectionCapabilities(ctx context.Context, _ *Capabilit
 		SortPreferenceKinds:       NonNil(v.SortPreferenceKinds),
 		CreateDescription:         features.Description,
 		MDBListSearch:             reg.mdblistSearch(),
+		MDBListAccountLists:       features.Imports && mdblistAccountLists,
+		MDBListConnectable:        features.Imports && mdblistConnectable,
 		ScheduleTimeZone:          reg.scheduleTimeZone(),
 		SyncScheduleEditable:      features.Imports,
 		ContainsItem:              true,
@@ -670,30 +712,9 @@ func (reg *Registry) createCollection(ctx context.Context, in *PersonalCollectio
 	if p != nil {
 		return nil, p
 	}
-	if p := rejectNonNullableNulls(in.RawBody, nil); p != nil {
+	req, p := personalCollectionCreateRequest(in.Body, in.RawBody)
+	if p != nil {
 		return nil, p
-	}
-	b := in.Body
-	req := handlers.PersonalCollectionCreateRequest{
-		Name:                   b.Name,
-		QueryDefinition:        b.QueryDefinition,
-		SortConfig:             b.SortConfig,
-		DisplayQueryDefinition: b.DisplayQueryDefinition,
-	}
-	if b.Description != nil {
-		req.Description = *b.Description
-	}
-	if b.CollectionType != nil {
-		req.CollectionType = *b.CollectionType
-	}
-	if b.IsShared != nil {
-		req.IsShared = *b.IsShared
-	}
-	if b.IncludeInServerCollections != nil {
-		req.IncludeInServerCollections = *b.IncludeInServerCollections
-	}
-	if b.PosterSourceURL != nil {
-		req.PosterSourceURL = *b.PosterSourceURL
 	}
 	view, err := svc.CreatePersonalCollection(ctx, handlers.PersonalCollectionCreateCommand{
 		UserID: userID, ProfileID: profileFrom(ctx), Request: req,
@@ -826,9 +847,15 @@ func collectionSyncResultOf(r *usercollections.SyncResult) *CollectionSyncResult
 }
 
 func importOutput(view handlers.UserImportView) *CollectionImportOutput {
+	return importOutputAt(Prefix+"/collections/", view)
+}
+
+// importOutputAt is importOutput with the created collection's Location under
+// base.
+func importOutputAt(base string, view handlers.UserImportView) *CollectionImportOutput {
 	c := personalCollectionOf(view.Collection)
 	return &CollectionImportOutput{
-		Location: Prefix + "/collections/" + string(c.ID),
+		Location: base + string(c.ID),
 		Body:     CollectionImportResult{Collection: c, Sync: collectionSyncResultOf(view.Sync)},
 	}
 }
@@ -862,16 +889,9 @@ func (reg *Registry) importTMDBCollection(ctx context.Context, in *TMDBCollectio
 	if p != nil {
 		return nil, p
 	}
-	shared, p := importSharedFields(in.Body.CollectionImportBase)
+	req, p := tmdbImportRequest(in.Body)
 	if p != nil {
 		return nil, p
-	}
-	req := handlers.UserImportTMDBRequest{UserImportSharedFields: shared, Preset: in.Body.Preset}
-	if in.Body.MediaType != nil {
-		req.MediaType = *in.Body.MediaType
-	}
-	if in.Body.TimeWindow != nil {
-		req.TimeWindow = *in.Body.TimeWindow
 	}
 	view, err := svc.ImportTMDB(ctx, userID, profileFrom(ctx), req)
 	if err != nil {

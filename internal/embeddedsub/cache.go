@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/Silo-Server/silo-server/internal/fspath"
 )
 
 // indexLoadTimeout bounds how long callers wait for a shared index read.
@@ -80,7 +82,7 @@ func NewCache(maxBytes int64) *Cache {
 // doesn't hold a caller past its context. Failed loads can be retried after
 // their filesystem work finishes.
 func (c *Cache) Index(ctx context.Context, path string) (*Index, error) {
-	info, err := StatSource(ctx, path)
+	info, err := fspath.StatContext(ctx, path)
 	if err != nil {
 		return nil, err
 	}

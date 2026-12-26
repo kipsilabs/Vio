@@ -18,10 +18,10 @@ func ProtocolChapterExtraction(schemas huma.Registry) workerprotocol.Operation {
 		textMedia = "text/plain"
 	)
 	request := schemas.Schema(reflect.TypeFor[chapterthumbs.RemoteExtractRequest](), true, "")
-	// The worker decodes ordinary JSON: only input_path is required; omitted
+	// The worker decodes ordinary JSON: only source_grant is required; omitted
 	// numeric/bool options retain their Go zero values, and unknown keys are ignored.
 	shape := schemas.Schema(reflect.TypeFor[chapterthumbs.RemoteExtractRequest](), false, "")
-	shape.Required = []string{"input_path"}
+	shape.Required = []string{"source_grant"}
 	shape.AdditionalProperties = true
 	failure := schemas.Schema(reflect.TypeFor[chapterthumbs.RemoteExtractErrorResponse](), true, "")
 	text := &huma.MediaType{Schema: &huma.Schema{Type: "string"}}
@@ -34,7 +34,8 @@ func ProtocolChapterExtraction(schemas huma.Registry) workerprotocol.Operation {
 		RequestBody: &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{jsonMedia: {Schema: request}}},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "JPEG frame", Content: map[string]*huma.MediaType{"image/jpeg": {Schema: &huma.Schema{Type: "string", Format: "binary"}}}},
-			"400": {Description: "Invalid request or unapproved input path", Content: map[string]*huma.MediaType{jsonMedia: problem, textMedia: text}},
+			"400": {Description: "Invalid request, or a missing or refused source grant", Content: map[string]*huma.MediaType{jsonMedia: problem, textMedia: text}},
+			"409": {Description: mountMismatchDescription, Content: map[string]*huma.MediaType{jsonMedia: problem}},
 			"401": {Description: "Unauthorized", Content: map[string]*huma.MediaType{textMedia: text}},
 			"422": {Description: "Extraction failed", Content: map[string]*huma.MediaType{jsonMedia: problem}},
 			"503": {Description: "Node, the core's source authority, the node's mount or GPU admission unavailable", Content: map[string]*huma.MediaType{jsonMedia: problem, textMedia: text}},

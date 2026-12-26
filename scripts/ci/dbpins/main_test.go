@@ -69,27 +69,6 @@ func TestReadListsFromDirectory(t *testing.T) {
 	}
 }
 
-func TestGoTestArgsPrioritizesSlowPackagesFirst(t *testing.T) {
-	pins := []pin{
-		{"./internal/small", "TestS1"},
-		{"./internal/small", "TestS2"},
-		{"./internal/small", "TestS3"},
-		{"./cmd/silo", "TestCmd"},
-		{"./internal/catalog", "TestC1"},
-		{"./internal/catalog", "TestC2"},
-		{"./internal/backup", "TestB1"},
-	}
-	got := goTestArgs(pins, false)
-	wantDirs := []string{"./internal/backup", "./internal/catalog", "./cmd/silo", "./internal/small"}
-	if dirs := got[len(got)-4:]; !reflect.DeepEqual(dirs, wantDirs) {
-		t.Fatalf("dirs = %q, want %q", dirs, wantDirs)
-	}
-	wantShared := []string{"./internal/small", "./cmd/silo", "./internal/catalog", "./internal/backup"}
-	if dirs := goTestArgs(pins, true); !reflect.DeepEqual(dirs[len(dirs)-4:], wantShared) {
-		t.Fatalf("shared dirs = %q, want %q", dirs[len(dirs)-4:], wantShared)
-	}
-}
-
 // The committed lists must parse and name each test once between them, so a
 // malformed edit fails make test-go rather than only the CI job that has a
 // database.

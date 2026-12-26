@@ -18,8 +18,8 @@ import (
 type compatEpisodeTarget struct {
 	Item         upstreamListItem
 	SeriesImages seriesImageSet
-	// SeasonImages carries only the season poster (ContentID, Poster*,
-	// UpdatedAt); it is empty when the loader has no season row.
+	// SeasonImages carries only the season poster (ContentID, PosterURL,
+	// PosterPath); it is empty when the loader has no season row.
 	SeasonImages seriesImageSet
 	SeasonID     string
 	SeasonName   string
@@ -51,7 +51,7 @@ type episodeRepoForBatchLoader interface {
 	ListBySeriesIDs(ctx context.Context, seriesIDs []string) (map[string][]*models.Episode, error)
 	ListIDsBySeriesIDs(ctx context.Context, seriesIDs []string) (map[string][]string, error)
 	ListIDsBySeasonIDs(ctx context.Context, seasonIDs []string) (map[string][]string, error)
-	ListAdjacentInSeries(ctx context.Context, seriesID string, seasonNumber, episodeNumber int) ([]*models.Episode, error)
+	ListAdjacentInSeriesFor(ctx context.Context, seriesID string, seasonNumber, episodeNumber int, access catalog.AccessFilter) ([]*models.Episode, error)
 }
 
 func (h *ItemsHandler) fetchCompatItemsByContentIDs(ctx context.Context, session *Session, contentIDs []string, libraryID *int) (map[string]upstreamListItem, error) {
@@ -216,7 +216,6 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			e.rating_tmdb,
 			e.air_date,
 			e.still_path,
-			COALESCE(e.still_thumbhash, ''),
 			e.updated_at,
 			e.season_number,
 			e.episode_number,
@@ -226,19 +225,15 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			COALESCE(e.season_id, ''),
 			COALESCE(se.title, ''),
 			COALESCE(se.poster_path, ''),
-			COALESCE(se.poster_thumbhash, ''),
-			COALESCE(se.updated_at, e.updated_at),
 			si.content_id,
 			si.title,
 			si.genres,
 			si.content_rating,
 			si.poster_path,
-			COALESCE(si.poster_thumbhash, ''),
 			si.backdrop_path,
-			COALESCE(si.backdrop_thumbhash, ''),
 			si.logo_path,
+			si.thumb_path,
 			si.status,
-			si.updated_at,
 			`+catalog.EpisodeHasServingFileSQL+`
 		FROM %s
 		WHERE %s
@@ -261,7 +256,6 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			ratingTMDB       *float64
 			airDate          *time.Time
 			stillPath        string
-			stillThumbhash   string
 			updatedAt        time.Time
 			seasonNumber     int
 			episodeNumber    int
@@ -271,19 +265,15 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			seasonID         string
 			seasonName       string
 			seasonPoster     string
-			seasonPosterTH   string
-			seasonUpdatedAt  time.Time
 			seriesID         string
 			seriesTitle      string
 			genres           []string
 			contentRating    string
 			seriesPosterPath string
-			seriesPosterTH   string
 			seriesBackdrop   string
-			seriesBackdropTH string
 			seriesLogoPath   string
+			seriesThumbPath  string
 			status           string
-			seriesUpdatedAt  time.Time
 			hasMediaFiles    bool
 		)
 		if err := rows.Scan(
@@ -295,7 +285,6 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			&ratingTMDB,
 			&airDate,
 			&stillPath,
-			&stillThumbhash,
 			&updatedAt,
 			&seasonNumber,
 			&episodeNumber,
@@ -305,19 +294,15 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			&seasonID,
 			&seasonName,
 			&seasonPoster,
-			&seasonPosterTH,
-			&seasonUpdatedAt,
 			&seriesID,
 			&seriesTitle,
 			&genres,
 			&contentRating,
 			&seriesPosterPath,
-			&seriesPosterTH,
 			&seriesBackdrop,
-			&seriesBackdropTH,
 			&seriesLogoPath,
+			&seriesThumbPath,
 			&status,
-			&seriesUpdatedAt,
 			&hasMediaFiles,
 		); err != nil {
 			return nil, fmt.Errorf("scanning compat episode target: %w", err)

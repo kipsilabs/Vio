@@ -1,9 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageToWorkerMessage, WorkerToPageMessage } from "./protocol";
+import type { EngineSourceSpec } from "./source";
+
+interface Packet {
+  timestamp: number;
+  duration: number;
+  type: "key" | "delta";
+  data: Uint8Array;
+  /** An IDR, the only H.264 key Mediabunny verifies on Chromium. */
+  idr?: boolean;
+}
 
 /** A file whose packets start at 10 s, one key packet per second. */
 const FIRST_TIMESTAMP = 10;
-const packets = Array.from({ length: 12 }, (_, second) => ({
+const closedGop: Packet[] = Array.from({ length: 12 }, (_, second) => ({
   timestamp: FIRST_TIMESTAMP + second,
   duration: 1,
   type: "key" as const,
@@ -105,7 +115,7 @@ vi.mock("mediabunny", () => {
       return FIRST_TIMESTAMP;
     }
     async computeDuration() {
-      return FIRST_TIMESTAMP + packets.length;
+      return FIRST_TIMESTAMP + 12;
     }
   }
   class EncodedPacketSink {
@@ -141,8 +151,13 @@ vi.mock("mediabunny", () => {
           ) ?? null
       );
     }
-    async getFirstKeyPacket() {
-      return packets[0];
+    async getFirstKeyPacket(options?: { verifyKeyPackets?: boolean }) {
+      let key = file.packets.find((packet) => packet.type === "key") ?? null;
+      // Verified, it walks forward key by key to an IDR, as on Chromium.
+      if (options?.verifyKeyPackets === true && file.description !== undefined) {
+        while (key && !key.idr) key = await this.getNextKeyPacket(key);
+      }
+      return key;
     }
     async getNextKeyPacket(after: Packet) {
       file.keyLookups.push(after.timestamp);
@@ -170,6 +185,24 @@ vi.mock("mediabunny", () => {
     },
   };
 });
+/**
+ * A reader that opens ranged and, as the real one errors its streams, rejects the held read at
+ * `seek()` with its cancellation error, then resolves one macrotask later.
+ */
+vi.mock("./rangeReader", () => ({
+  READ_CANCELLED,
+  RangeReader: class {
+    async open() {
+      return { mode: "ranged", size: 1 };
+    }
+    seek() {
+      file.held?.(READ_CANCELLED);
+      file.held = null;
+      return new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    dispose() {}
+  },
+}));
 vi.mock("./wasm/silo-audio-decoders.wasm?url", () => ({ default: "" }));
 
 describe("engine worker", () => {
@@ -197,8 +230,16 @@ describe("engine worker", () => {
     vi.restoreAllMocks();
   });
 
-  it("plays a file that starts after zero from its first packet at position 0", async () => {
-    const decoded: number[] = [];
+  /**
+   * Records the player time of each chunk decoded, one list per decoder.
+   * A decoder whose first chunk is at `rejectFrom` fails on its second, as
+   * Chrome's does when a picture references the GOP before the start; with
+   * `outputFirst` it decodes the first picture before failing. With
+   * `throwFirst` it throws a DataError from `decode()` on the first chunk
+   * instead, as Chrome does where a recovery point is not a key.
+   */
+  function stubDecoder(rejectFrom?: number, outputFirst = false, throwFirst = false): number[][] {
+    const decoded: number[][] = [];
     vi.stubGlobal(
       "VideoDecoder",
       class {
@@ -245,6 +286,10 @@ describe("engine worker", () => {
         }
       },
     );
+    return decoded;
+  }
+
+  async function openWorker(spec: Partial<EngineSourceSpec> = {}) {
     const posted: WorkerToPageMessage[] = [];
     vi.spyOn(self, "postMessage").mockImplementation((message) =>
       posted.push(message as WorkerToPageMessage),
@@ -263,6 +308,7 @@ describe("engine worker", () => {
         startSeconds: 0,
         video: { codec: "h264", width: 320, height: 180, transfer: "sdr", stripDolbyVision: false },
         audio: null,
+        ...spec,
       },
     });
     await vi.waitFor(() =>

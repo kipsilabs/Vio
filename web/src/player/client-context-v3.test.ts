@@ -10,8 +10,6 @@ import {
   detectBandwidthEstimateKbpsV3,
   type WebCapabilityProbe,
 } from "./client-context-v3";
-import { ENGINE_DV_BL_COMPAT_IDS, engineTransferForPlan } from "./engine/routing";
-import { fixturePlanV3 } from "./protocol-v3.fixtures";
 import { readMeasuredBandwidthKbps } from "./bandwidth-probe";
 import { FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 } from "./protocol-v3";
 
@@ -150,7 +148,7 @@ describe("browser decode engine capabilities", () => {
     hdrVideoCodecs: ["av1", "hevc"],
   };
 
-  it("widens only original_http and claims track selection, managed range and supported DV ids", () => {
+  it("widens only original_http and claims track selection and managed range", () => {
     const deliveries = buildDeliveriesV3(probe, "test", engine);
     expect(deliveries.original_http).toMatchObject({
       containers: ["mp4", "webm", "mkv"],

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -195,9 +194,6 @@ func preflightPlaybackFile(
 	marker MissingFileMarker,
 	eventsHub *evt.Hub,
 ) error {
-	if isVirtualPlaybackFile(file) {
-		return nil
-	}
 	if file == nil {
 		return &playbackFilePreflightError{notFound: true}
 	}
@@ -303,9 +299,6 @@ func markPlaybackFileMissing(
 	marker MissingFileMarker,
 	eventsHub *evt.Hub,
 ) {
-	if isVirtualPlaybackFile(file) {
-		return
-	}
 	if file == nil {
 		return
 	}
@@ -323,7 +316,7 @@ func markPlaybackFileMissing(
 		}
 	}
 
-	contentID := playbackFileTarget(file)
+	contentID := playbackProgressTarget(file)
 	if contentID != "" && eventsHub != nil {
 		publishEventMetadataUpdate(ctx, eventsHub, file.MediaFolderID, contentID)
 	}

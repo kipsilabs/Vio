@@ -169,7 +169,7 @@ func TestIsProbeRejectionIgnoresFilesTheServerCannotRead(t *testing.T) {
 	}
 
 	s := &Scanner{ffprobePath: writeRejectingFFprobe(t)}
-	if _, _, rejected := s.probeFile(ctx, locked); rejected {
+	if _, _, rejected := s.probeFile(ctx, locked, false); rejected {
 		t.Fatal("scanner reported an unreadable file as rejected")
 	}
 }

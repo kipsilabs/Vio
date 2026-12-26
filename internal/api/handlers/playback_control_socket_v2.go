@@ -10,10 +10,10 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 
@@ -55,7 +55,7 @@ const PlaybackControlSocketProtocol = "silo.playback-control.v2"
 const (
 	playbackControlTicketTTL      = 30 * time.Second
 	playbackControlMaxLifetime    = 4 * time.Hour
-	playbackControlTicketRedisKey = "vio:playback:v2:control-ticket:"
+	playbackControlTicketRedisKey = "silo:playback:v2:control-ticket:"
 	playbackControlCheckInterval  = 15 * time.Second
 	playbackControlTicketBytes    = 32
 	playbackControlTicketLength   = 43
@@ -198,21 +198,17 @@ type playbackControlLane struct {
 
 // PlaybackControlSocketV2 serves the v2 control handshake for one PlaybackHandler.
 type PlaybackControlSocketV2 struct {
-	Playback *PlaybackHandler
-	Tickets  *PlaybackControlTicketStore
-	Validate EventsSocketValidator
-	// PublicOrigin is the configured external origin, never a forwarded header.
-	PublicOrigin   string
-	publicOrigin   atomic.Pointer[string]
-	overlayOrigins atomic.Pointer[OverlayOriginSource]
-	checkInterval  time.Duration
+	Playback      *PlaybackHandler
+	Tickets       *PlaybackControlTicketStore
+	Validate      EventsSocketValidator
+	checkInterval time.Duration
 
 	laneMu sync.Mutex
 	lanes  map[string]*playbackControlLane
 }
 
-func NewPlaybackControlSocketV2(playbackHandler *PlaybackHandler, client *redis.Client, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider, publicURL string) *PlaybackControlSocketV2 {
-	h := &PlaybackControlSocketV2{Playback: playbackHandler, Tickets: NewPlaybackControlTicketStore(client), PublicOrigin: publicURL, lanes: map[string]*playbackControlLane{}}
+func NewPlaybackControlSocketV2(playbackHandler *PlaybackHandler, client *redis.Client, sessions eventsSessionValidator, users access.UserRepository, resolver apimw.ViewerResolver, actingAdmin apimw.ActingAdminDecider) *PlaybackControlSocketV2 {
+	h := &PlaybackControlSocketV2{Playback: playbackHandler, Tickets: NewPlaybackControlTicketStore(client), lanes: map[string]*playbackControlLane{}}
 	h.Validate = newSocketAuthorityValidator(sessions, users, resolver, actingAdmin)
 	return h
 }
@@ -442,10 +438,6 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "invalid handshake", http.StatusBadRequest)
 		return
 	}
-	if !socketOriginAllowed(r, h.currentPublicOrigin(), overlayOriginsFrom(h.overlayOrigins.Load())) {
-		http.Error(w, "origin refused", http.StatusForbidden)
-		return
-	}
 	protocols := websocket.Subprotocols(r)
 	if len(protocols) != 2 || protocols[0] != PlaybackControlSocketProtocol || !strings.HasPrefix(protocols[1], eventsTicketProtocolPrefix) {
 		http.Error(w, "required subprotocol missing", http.StatusBadRequest)
@@ -473,7 +465,7 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	validated, claims, err := h.Validate(r.Context(), ticket.Identity)
 	if err != nil {
-		http.Error(w, "realtime authority expired", http.StatusUnauthorized)
+		refuseSocketHandshake(w, err, "realtime authority expired")
 		return
 	}
 	expected := ticket.Binding
@@ -496,17 +488,16 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	if ticket.Identity.AccessExpiresAt.Before(deadline) {
 		deadline = ticket.Identity.AccessExpiresAt
 	}
-	ctx, cancel := context.WithDeadline(validated, deadline)
-	defer cancel()
+	ctx, cancel := socketLifetime(validated, deadline)
+	defer cancel(nil)
 
-	upgrader := websocket.Upgrader{Subprotocols: []string{PlaybackControlSocketProtocol}, EnableCompression: true, CheckOrigin: func(r *http.Request) bool {
-		return socketOriginAllowed(r, h.currentPublicOrigin(), overlayOriginsFrom(h.overlayOrigins.Load()))
-	}}
+	upgrader := websocket.Upgrader{Subprotocols: []string{PlaybackControlSocketProtocol}, EnableCompression: true, CheckOrigin: acceptAnyOrigin}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "playback control websocket upgrade failed", "component", "api", "error", err, "session", sessionID, "playback_session_id", sessionID)
 		return
 	}
+	closer := newSocketCloser(conn)
 	realtimeConn := &sessionRealtimeConn{conn: conn}
 	registration := h.Playback.RealtimeHub.Register(sessionID, realtimeConn)
 	if registration == nil {
@@ -541,15 +532,16 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		if h.Playback.RealtimeHub.Unregister(registration) && h.Playback.followControlConnection(sessionID) {
 			h.Playback.syncSessionsNow(context.Background(), "realtime_disconnect")
 		}
-		_ = conn.Close()
+		closer.close(context.Cause(ctx))
 	}()
 
 	configureWebSocket(conn)
 	readCtx, cancelRead := context.WithCancel(ctx)
 	defer cancelRead()
 	// The read loop takes no context: close the socket when the deadline
-	// passes or a re-check cancels the read.
-	stopClose := context.AfterFunc(readCtx, func() { _ = conn.Close() })
+	// passes or a re-check ends the connection, with the close frame its
+	// cause names.
+	stopClose := closer.closeWhenDone(ctx)
 	defer stopClose()
 	startWebSocketPingLoop(readCtx, realtimeConn.WritePing)
 	// Re-check login authority and session ownership without extending the
@@ -576,6 +568,11 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return
 		}
+		if ctx.Err() != nil {
+			// The connection is ending: keep reading for the peer's close
+			// reply, but act on nothing more it sends.
+			continue
+		}
 		if !h.owns(sessionID, lane) {
 			// A newer registration for the same owner took the lane; frames
 			// from this connection no longer belong to the session.
@@ -585,24 +582,6 @@ func (h *PlaybackControlSocketV2) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			slog.WarnContext(r.Context(), "invalid realtime client message", "component", "api", "session", sessionID, "playback_session_id", sessionID, "error", err)
 		}
 	}
-}
-
-func (h *PlaybackControlSocketV2) currentPublicOrigin() string {
-	if origin := h.publicOrigin.Load(); origin != nil {
-		return *origin
-	}
-	return h.PublicOrigin
-}
-
-func (h *PlaybackControlSocketV2) SetPublicOrigin(origin string) {
-	normalized := strings.TrimRight(origin, "/")
-	h.publicOrigin.Store(&normalized)
-}
-
-// SetOverlayOrigins installs the source of overlay origins accepted next to
-// the public origin.
-func (h *PlaybackControlSocketV2) SetOverlayOrigins(source OverlayOriginSource) {
-	h.overlayOrigins.Store(&source)
 }
 
 func (h *PlaybackControlSocketV2) owns(sessionID string, lane *playbackControlLane) bool {

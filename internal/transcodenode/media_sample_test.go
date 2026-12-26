@@ -2,8 +2,6 @@ package transcodenode
 
 import (
 	"bytes"
-	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +12,19 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 )
+
+// mediaSampleInput is the input, and the grant, of speechRequestBody.
+const mediaSampleInput = "/media/film.mkv"
 
 func speechRequestBody(t *testing.T, mutate func(*mediasample.Request)) []byte {
 	t.Helper()
 	req := mediasample.Request{
-		Input:  "/media/film.mkv",
-		Window: &mediasample.Window{StartSeconds: 60, DurationSeconds: 0.05},
-		Audio:  &mediasample.AudioOutput{Speech: &mediasample.SpeechParams{}},
+		Input:       mediaSampleInput,
+		SourceGrant: mediaSampleInput,
+		Window:      &mediasample.Window{StartSeconds: 60, DurationSeconds: 0.05},
+		Audio:       &mediasample.AudioOutput{Speech: &mediasample.SpeechParams{}},
 	}
 	if mutate != nil {
 		mutate(&req)
@@ -36,41 +39,11 @@ func speechRequestBody(t *testing.T, mutate func(*mediasample.Request)) []byte {
 func postMediaSample(t *testing.T, server *Server, body []byte, authorized bool) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, mediasample.RemotePath, bytes.NewReader(body))
 	if authorized {
-		nodeauthtest.Sign(t, req, testSecret)
+		nodeauthtest.Sign(t, req, testNodeKey)
 	}
 	rec := httptest.NewRecorder()
 	server.router().ServeHTTP(rec, req)
 	return rec
-}
-
-func TestMediaSampleRunsSpeechRequest(t *testing.T) {
-	server := newTestServer(t)
-	// A stand-in ffmpeg that writes 5 frames of full-scale samples.
-	samples := make([]byte, 2*400)
-	for i := 0; i < len(samples); i += 2 {
-		binary.LittleEndian.PutUint16(samples[i:], 20000)
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "pcm"), samples, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ffmpeg := filepath.Join(dir, "ffmpeg")
-	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\ncat "+filepath.Join(dir, "pcm")+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	server.watcher.Config().Playback.FFmpegPath = ffmpeg
-
-	rec := postMediaSample(t, server, speechRequestBody(t, nil), true)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body)
-	}
-	var result mediasample.Result
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Speech == nil || len(result.Speech.Levels) != 5 || result.Speech.StartSeconds != 60 {
-		t.Fatalf("speech %+v", result.Speech)
-	}
 }
 
 func TestMediaSampleRefusals(t *testing.T) {
@@ -78,7 +51,7 @@ func TestMediaSampleRefusals(t *testing.T) {
 	cases := map[string]struct {
 		body       []byte
 		authorized bool
-		paths      InputPathAuthorizer
+		refuse     error
 		status     int
 		reason     mediasample.Reason
 	}{
@@ -103,9 +76,9 @@ func TestMediaSampleRefusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			server.inputPaths = allowInputPaths{}
-			if tc.paths != nil {
-				server.inputPaths = tc.paths
+			server.opener = &pathSources{}
+			if tc.refuse != nil {
+				sourcesOf(server).refuse(mediaSampleInput, tc.refuse)
 			}
 			rec := postMediaSample(t, server, tc.body, tc.authorized)
 			if rec.Code != tc.status {

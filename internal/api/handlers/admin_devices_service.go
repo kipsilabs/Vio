@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,11 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // ReadAdminDevices lists every account's devices, in no particular order.
@@ -245,6 +249,12 @@ func (h *AdminHandler) ReadAdminUserDevices(ctx context.Context, userID int) ([]
 	if user == nil {
 		return nil, auth.ErrNotFound
 	}
+	return h.readAdminUserDevicesOf(ctx, user)
+}
+
+// readAdminUserDevicesOf is ReadAdminUserDevices for an account already read.
+func (h *AdminHandler) readAdminUserDevicesOf(ctx context.Context, user *models.User) ([]AdminUserDeviceView, error) {
+	userID := user.ID
 	store, err := h.storeProv.ForUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("user store: %w", err)

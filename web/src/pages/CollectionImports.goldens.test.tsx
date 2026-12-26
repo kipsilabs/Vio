@@ -47,7 +47,7 @@ async function type(label: string, value: string) {
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });
 }
 
-/** Save from the editor page; it stays on the list. */
+/** Save from the editor page, which then returns to the list. */
 async function saveAndWait(count: number) {
   fireEvent.click(within(saveBar()).getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(v2Recorder.writes()).toHaveLength(count));

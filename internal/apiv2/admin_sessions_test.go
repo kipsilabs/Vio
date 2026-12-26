@@ -7,7 +7,8 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
-	"github.com/Silo-Server/silo-server/internal/nodesessions"
+	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
 )
 
 type fakeAdminPlaybackSessions struct {
@@ -42,78 +43,6 @@ func (f *fakeAdminPlaybackSessions) ReadAdminPlaybackSummary(ctx context.Context
 		rows[i].ProfileName = "Private profile"
 	}
 	return rows[:min(len(rows), limit)], len(rows), err
-}
-
-type fakeAdminNodeSessions struct{ calls, node int }
-
-func (*fakeAdminNodeSessions) Available() bool { return true }
-func (f *fakeAdminNodeSessions) Read(_ context.Context, node int) (nodesessions.ListResult, error) {
-	f.calls++
-	f.node = node
-	return nodesessions.ListResult{Undecodable: 1, Sessions: []nodesessions.SessionInfo{
-		{NodeURL: "https://node.invalid", SessionID: "second", AuthUserID: 7, MediaFileID: 42},
-		{NodeURL: "https://node.invalid", SessionID: "first", AuthUserID: 7, MediaFileID: 42},
-	}}, nil
-}
-
-func TestAdminNodeSessionObservations(t *testing.T) {
-	deps := pilotDeps(nil, nil)
-	f := new(fakeAdminNodeSessions)
-	deps.AdminNodeSessions = f
-	h := NewHandler(deps)
-	path := Prefix + "/admin/node-sessions"
-	requireProblem(t, do(t, h, "GET", path, "", bearer(memberToken)), TypePermissionDenied)
-	requireProblem(t, do(t, h, "GET", path+"?node_id=0", "", bearer(adminToken)), TypeValidationFailed)
-	if f.calls != 0 {
-		t.Fatal("invalid read reached source")
-	}
-	rec := do(t, h, "GET", path+"?limit=1&node_id=9", "", bearer(adminToken))
-	var out AdminNodeSessionsOutput
-	if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != 200 || f.node != 9 || out.Body.Undecodable != 1 || len(out.Body.Items) != 1 || !out.Body.Page.HasMore || out.Body.Items[0].AuthUserID != "7" || out.Body.Items[0].StartedAt != nil {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-	first := out.Body.Items[0].SessionID
-	cursor := url.QueryEscape(out.Body.Page.NextCursor)
-	rec = do(t, h, "GET", path+"?limit=1&node_id=9&cursor="+cursor, "", bearer(adminToken))
-	if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != 200 || len(out.Body.Items) != 1 || out.Body.Page.HasMore || out.Body.Items[0].SessionID == first {
-		t.Fatal(rec.Body.String())
-	}
-	requireProblem(t, do(t, h, "GET", path+"?limit=1&node_id=8&cursor="+cursor, "", bearer(adminToken)), TypeInvalidCursor)
-}
-
-// The declared maximum page size must reach the loader instead of failing as an
-// internal error partway down the stack.
-func TestAdminPlaybackSessionsAcceptDeclaredMaximumLimit(t *testing.T) {
-	deps := pilotDeps(nil, nil)
-	f := new(fakeAdminPlaybackSessions)
-	deps.AdminPlaybackSessions = f
-	h := NewHandler(deps)
-
-	for _, limit := range []string{"150", "200"} {
-		rec := do(t, h, "GET", Prefix+"/admin/sessions?limit="+limit, "", bearer(adminToken))
-		if rec.Code != 200 {
-			t.Fatalf("limit=%s: %d %s", limit, rec.Code, rec.Body.String())
-		}
-		want, err := strconv.Atoi(limit)
-		if err != nil || f.lastLimit != want {
-			t.Fatalf("limit=%s reached the loader as %d", limit, f.lastLimit)
-		}
-	}
-
-	// The summary operation declares its own, smaller maximum; its whole
-	// declared range must stay inside the application bound too.
-	rec := do(t, h, "GET", Prefix+"/admin/sessions/summary?limit=100", "", bearer(adminToken))
-	if rec.Code != 200 {
-		t.Fatalf("summary: %d %s", rec.Code, rec.Body.String())
-	}
-	// Above the declared maximum the request is a client error, not a 500.
-	requireProblem(t, do(t, h, "GET", Prefix+"/admin/sessions?limit=201", "", bearer(adminToken)), TypeValidationFailed)
 }
 
 func adminSessionFixtureCases() []fixtureCase {

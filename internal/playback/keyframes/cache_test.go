@@ -1,8 +1,10 @@
 package keyframes
 
 import (
-	"context"
+	"bytes"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,10 +88,9 @@ func TestRejectHoldsUntilTheFileChanges(t *testing.T) {
 	if err := os.WriteFile(path, file(layout{}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := LoadVerified(gone, path); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoIndex) {
-		t.Fatalf("canceled check: err = %v, want context.Canceled and not ErrNoIndex", err)
+	stamp := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
 	}
 	got, err := Load(t.Context(), path)
 	wantIndex(t, got, err)

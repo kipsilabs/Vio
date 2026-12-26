@@ -233,6 +233,9 @@ type fakeProfiles struct {
 	lockedPrimary string
 }
 
+// AvatarUploadEnabled matches UploadAvatar: only noAvatarStore refuses.
+func (f *fakeProfiles) AvatarUploadEnabled() bool { return !f.noAvatarStore }
+
 func (f *fakeProfiles) ListProfiles(_ context.Context, _ int) (handlers.ProfileListView, error) {
 	if f.err != nil {
 		return handlers.ProfileListView{}, f.err
@@ -360,7 +363,7 @@ func fixtureProfilelessSession() handlers.PlaybackSessionView {
 	duration := 8520
 	return handlers.PlaybackSessionView{
 		SessionID: "ps-9c1d", UserID: 1, Username: "laura",
-		MediaFileID: 7, RequestedMediaFileID: 7, ContentID: "tt0111161", MediaTitle: "The Shawshank Redemption", MediaType: "movie",
+		MediaFileID: 7, RequestedMediaFileID: 7, MediaItemID: "tt0111161", MediaTitle: "The Shawshank Redemption", MediaType: "movie",
 		PosterURL: "https://media.example/poster-7.jpg", PlayMethod: "direct", ReportingNode: "api", EffectivePlayMethod: "direct",
 		FileDuration: &duration, StartedAt: fixedTime(), UpdatedAt: fixedTime().Add(2 * time.Minute),
 		PositionSeconds: 120, IsPaused: true, HasPlaybackControl: false,
@@ -376,8 +379,8 @@ func fixtureSession() handlers.PlaybackSessionView {
 	season, episode, duration, kbps, channels, node := 1, 3, 2640, 12000, 6, 3
 	return handlers.PlaybackSessionView{
 		SessionID: "ps-7f3a", UserID: 1, Username: "laura", ProfileID: "p-owner", ProfileName: "Laura",
-		MediaFileID: 42, RequestedMediaFileID: 42, ContentID: "ep-123", MediaTitle: "Pilot", MediaType: "episode",
-		SeriesName: "Example Show", EpisodeName: "Pilot", SeasonNumber: &season, EpisodeNumber: &episode,
+		MediaFileID: 42, RequestedMediaFileID: 42, MediaItemID: "ep-123", MediaTitle: "Pilot", MediaType: "episode",
+		SeriesTitle: "Example Show", SeasonNumber: &season, EpisodeNumber: &episode,
 		PosterURL: "https://media.example/poster-42.jpg", PlayMethod: "transcode", ReportingNode: "node-3", NodeDisplayName: "Basement",
 		FileDuration: &duration, StartedAt: fixedTime(), UpdatedAt: fixedTime().Add(time.Minute),
 		PositionSeconds: 61.5, IsPaused: false, HasPlaybackControl: true,
@@ -1141,7 +1144,7 @@ type fakeSessionService struct {
 	lastLogin       handlers.LoginInput
 	lastLoginDevice auth.ClientDevice
 	// networkPeer makes discovery list the network provider (installation
-	// 5), as for a request that came through that provider's overlay.
+	// 5) to a request that came through a provider's overlay.
 	// NetworkSignIn signs laura in at installation 5 and answers installation
 	// 7 as a request from off the overlay; lastNetwork is its last input.
 	networkPeer bool
@@ -1191,7 +1194,7 @@ func (f *fakeSessionService) EndImpersonation(_ context.Context, claims *auth.Cl
 	return nil
 }
 
-func (f *fakeSessionService) DiscoverProviders(context.Context) (auth.ProviderDiscovery, error) {
+func (f *fakeSessionService) DiscoverProviders(ctx context.Context) (auth.ProviderDiscovery, error) {
 	sso := auth.LoginProviderInfo{ID: "plugin-3", DisplayName: "Example SSO", Mode: auth.ProviderModeOAuth, IconURL: "https://plugins.example.test/icon.svg", InstallationID: 3}
 	var discovery auth.ProviderDiscovery
 	if f.localLoginOff {
@@ -1299,8 +1302,13 @@ func (f *fakeSessionService) RevokeSessionChecked(_ context.Context, sessionID s
 	if f.err != nil {
 		return f.err
 	}
-	if sessionID != "s1" && sessionID != "s9" {
+	if owner, ok := fakeSessionOwners[sessionID]; !ok || owner != userID {
 		return &handlers.APIError{Status: 404, Code: "not_found", Message: "Session not found"}
+	}
+	if check != nil {
+		if err := check(&models.AuthSession{ID: sessionID, UserID: userID}); err != nil {
+			return &handlers.APIError{Status: 500, Code: "internal_error", Message: "An unexpected error occurred"}
+		}
 	}
 	f.revoked = append(f.revoked, sessionID)
 	return nil
@@ -1315,6 +1323,10 @@ func (f *fakeSessionService) SetupInitialUser(_ context.Context, in handlers.Reg
 }
 
 func (f *fakeSessionService) SignupEnabled(context.Context) (bool, error) { return f.signupOn, f.err }
+
+func (f *fakeSessionService) PasswordPolicy(context.Context) (auth.PasswordPolicy, error) {
+	return auth.DefaultPasswordPolicy(), f.err
+}
 
 func (f *fakeSessionService) Signup(_ context.Context, in handlers.RegistrationInput) (handlers.TokenPairView, error) {
 	if f.err != nil {

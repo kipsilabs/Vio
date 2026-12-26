@@ -375,7 +375,7 @@ func (c *EmbyClient) doJSONWithClient(client *http.Client, req *http.Request, ou
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body := readUpstreamErrorBody(resp.Body)

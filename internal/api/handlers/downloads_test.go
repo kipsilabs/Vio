@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
+	"github.com/Silo-Server/silo-server/internal/nodepool/nodepooltest"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
@@ -95,219 +94,6 @@ func downloadTestRequest(method, target string, body []byte, userID int, profile
 		r.Header.Set("X-Silo-Device-Id", deviceID)
 	}
 	return r
-}
-
-func withChiID(r *http.Request, id string) *http.Request {
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("id", id)
-	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-}
-
-// TestManagedCreateUsesHeaderDeviceNotBody verifies invariant 2's "device_id
-// authority is the header only": a device_id placed in the JSON body is ignored,
-// and the service receives the X-Silo-Device-Id header value + the profile.
-func TestManagedCreateUsesHeaderDeviceNotBody(t *testing.T) {
-	svc := &fakeDownloadService{created: &downloads.Download{ID: "dl1", ContentID: "c1", DeviceID: "devA"}}
-	h := NewDownloadHandler(svc)
-
-	// Body smuggles a device_id; it is not a field of downloadRequest, so it is
-	// structurally dropped and must never reach the service.
-	body := []byte(`{"content_id":"c1","device_id":"EVIL","profile_id":"EVIL"}`)
-	rec := httptest.NewRecorder()
-	h.HandleCreateDownload(rec, downloadTestRequest(http.MethodPost, "/downloads", body, 7, "pA", "devA"))
-
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202 (body: %s)", rec.Code, rec.Body.String())
-	}
-	if svc.gotCreateReq.DeviceID != "devA" {
-		t.Fatalf("service device id = %q, want header value devA", svc.gotCreateReq.DeviceID)
-	}
-	if svc.gotCreateReq.ProfileID != "pA" {
-		t.Fatalf("service profile id = %q, want context value pA", svc.gotCreateReq.ProfileID)
-	}
-}
-
-func TestManagedFileDoesNotAppendJSONAfterRelayResponseCommitted(t *testing.T) {
-	svc := &fakeDownloadService{
-		serveBody: "partial",
-		serveErr:  fmt.Errorf("remote relay failed: %w", downloads.ErrResponseCommitted),
-	}
-	h := NewDownloadHandler(svc)
-	req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl1/file", nil, 7, "pA", "devA"), "dl1")
-	rec := httptest.NewRecorder()
-	func() {
-		defer func() {
-			if got := recover(); got != http.ErrAbortHandler { //nolint:errorlint // sentinel compared by identity, as net/http does
-				t.Fatalf("panic = %v, want http.ErrAbortHandler", got)
-			}
-		}()
-		h.HandleDownloadFile(rec, req)
-	}()
-
-	if rec.Body.String() != "partial" {
-		t.Fatalf("body=%q, want the partial file only", rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "internal_error") {
-		t.Fatal("a JSON error document was appended after the abort point")
-	}
-}
-
-func TestManagedFileRedirectsAuthorizedArtifactToProxy(t *testing.T) {
-	const secret = "download-proxy-secret"
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodHead {
-			t.Errorf("preflight method = %s", r.Method)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxy.Close()
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		managedTarget:       &downloads.FileTarget{Path: "/artifacts/movie.mp4", DownloadID: "dl1", MediaFileID: 42, ProxyEligible: true},
-	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL, Enabled: true, Healthy: true}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return secret })
-	req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl1/file-proxy", nil, 7, "pA", "devA"), "dl1")
-	rec := httptest.NewRecorder()
-	h.HandleDownloadFileViaProxy(rec, req)
-
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want 307 (body: %s)", rec.Code, rec.Body.String())
-	}
-	location := rec.Header().Get("Location")
-	prefix := proxy.URL + "/downloads/file/"
-	if !strings.HasPrefix(location, prefix) {
-		t.Fatalf("Location = %q", location)
-	}
-	claims, err := streamtoken.Verify(strings.TrimPrefix(location, prefix), secret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claims.PlayMethod != streamtoken.PlayMethodDownload || claims.MediaPath != "/artifacts/movie.mp4" || claims.UserID != 7 || claims.ProfileID != "pA" {
-		t.Fatalf("claims = %+v", claims)
-	}
-	if svc.gotServe != (identityCall{}) {
-		t.Fatalf("local ServeFile was called: %+v", svc.gotServe)
-	}
-}
-
-func TestManagedFileRedirectsNodeLocalArtifactThroughSameGroupProxy(t *testing.T) {
-	const secret = "download-proxy-secret"
-	proxyA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("wrong-group proxy was selected")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxyA.Close()
-	proxyB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodHead {
-			t.Errorf("preflight method = %s", r.Method)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxyB.Close()
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		managedTarget: &downloads.FileTarget{
-			DownloadID:                   "dl-remote",
-			ArtifactID:                   "artifact-row",
-			Path:                         "/prepared/Movie Final.mp4",
-			MediaFileID:                  42,
-			OriginNodeURL:                "http://transcode-b.internal:8096",
-			OriginNodeGroup:              "host-b",
-			OriginArtifactID:             "artifact-remote",
-			ExpectedArtifactSize:         123,
-			ExpectedExecutionFingerprint: "recipe-fingerprint",
-			ProxyEligible:                true,
-		},
-	}
-	groupA, groupB := "host-a", "host-b"
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{
-		{URL: proxyA.URL, Group: &groupA, Enabled: true, Healthy: true},
-		{URL: proxyB.URL, Group: &groupB, Enabled: true, Healthy: true},
-	})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return secret })
-	req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl-remote/file-proxy", nil, 7, "pA", "devA"), "dl-remote")
-	rec := httptest.NewRecorder()
-	h.HandleDownloadFileViaProxy(rec, req)
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	location := rec.Header().Get("Location")
-	prefix := proxyB.URL + "/downloads/file/"
-	if !strings.HasPrefix(location, prefix) {
-		t.Fatalf("Location = %q, want proxy-b", location)
-	}
-	claims, err := streamtoken.Verify(strings.TrimPrefix(location, prefix), secret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claims.MediaPath != "" || claims.DownloadFilename != "Movie Final.mp4" || claims.TranscodeNode != "http://transcode-b.internal:8096" ||
-		claims.PlayMethod != streamtoken.PlayMethodToneMapDownload ||
-		claims.DownloadArtifactID != "artifact-remote" || claims.DownloadArtifactRowID != "artifact-row" ||
-		claims.DownloadArtifactSize != 123 || claims.DownloadExecutionFingerprint != "recipe-fingerprint" {
-		t.Fatalf("claims = %+v", claims)
-	}
-}
-
-func TestManagedFileFallsBackWhenRemoteLocatorHasNoOriginURL(t *testing.T) {
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		managedTarget: &downloads.FileTarget{
-			DownloadID:       "dl-incomplete",
-			OriginArtifactID: "artifact-without-origin",
-			ProxyEligible:    true,
-		},
-	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: "http://proxy.invalid", Enabled: true, Healthy: true}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
-	req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl-incomplete/file-proxy", nil, 7, "pA", "devA"), "dl-incomplete")
-	rec := httptest.NewRecorder()
-	h.HandleDownloadFileViaProxy(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "served" {
-		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
-	}
-}
-
-func TestManagedToneMapFileFallsBackWhenLegacyProxyRejectsToken(t *testing.T) {
-	legacyProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-	}))
-	defer legacyProxy.Close()
-	svc := &proxyDownloadService{
-		fakeDownloadService: &fakeDownloadService{},
-		managedTarget: &downloads.FileTarget{
-			DownloadID: "dl-attested", ArtifactID: "artifact-row", Path: "/prepared/movie.mp4", MediaFileID: 42,
-			OriginNodeURL: "http://transcode.internal", OriginArtifactID: "artifact-remote",
-			ExpectedArtifactSize: 123, ExpectedExecutionFingerprint: "fingerprint", ProxyEligible: true,
-		},
-	}
-	proxies := nodepool.NewProxyPool()
-	proxies.SetNodes([]*nodepool.Node{{URL: legacyProxy.URL, Enabled: true, Healthy: true}})
-	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
-	req := withChiID(downloadTestRequest(http.MethodGet, "/downloads/dl-attested/file-proxy", nil, 7, "pA", "devA"), "dl-attested")
-	rec := httptest.NewRecorder()
-	h.HandleDownloadFileViaProxy(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "served" {
-		t.Fatalf("fallback response = %d %q, want central serve", rec.Code, rec.Body.String())
-	}
-}
-
-func TestManagedPatchRequiresDeviceHeader(t *testing.T) {
-	h := NewDownloadHandler(&fakeDownloadService{})
-	// No device header → 400 device_id_required, even with a profile present.
-	req := withChiID(downloadTestRequest(http.MethodPatch, "/downloads/dl1", []byte(`{"status":"completed"}`), 7, "pA", ""), "dl1")
-	rec := httptest.NewRecorder()
-	h.HandlePatchDownload(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 device_id_required (body: %s)", rec.Code, rec.Body.String())
-	}
 }
 
 // A transfer that fails after the file's headers and first bytes went out
@@ -439,7 +225,7 @@ func TestHandleDirectDownloadFallsBackWhenProxyCannotServePath(t *testing.T) {
 	proxies := nodepool.NewProxyPool()
 	proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL, Enabled: true, Healthy: true}})
 	h := NewDownloadHandler(svc)
-	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
+	h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepooltest.NewTranscodePool()), func() string { return "secret" })
 	rec := httptest.NewRecorder()
 	h.HandleDirectDownloadViaProxy(rec, downloadTestRequest(http.MethodGet, "/direct-download-proxy?file_id=42", nil, 7, "", ""))
 
@@ -529,7 +315,7 @@ func TestDirectDownloadRefusesOriginalAboveOverrideCeiling(t *testing.T) {
 			proxies := nodepool.NewProxyPool()
 			proxies.SetNodes([]*nodepool.Node{{URL: proxy.URL, Enabled: true, Healthy: true}})
 			h := NewDownloadHandler(svc)
-			h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), func() string { return "secret" })
+			h.SetProxyDelivery(nodepool.NewPlanner(proxies, nodepooltest.NewTranscodePool()), func() string { return "secret" })
 			rec := httptest.NewRecorder()
 			h.HandleDirectDownloadViaProxy(rec, downloadTestRequest(method, "/direct-download-proxy?file_id=42", nil, 7, "", ""))
 			if rec.Code != http.StatusForbidden || rec.Header().Get("Location") != "" || proxyRequests != 0 {

@@ -35,22 +35,37 @@ var allowedMDBListHosts = map[string]struct{}{
 }
 
 // NormalizeMDBListURL accepts either an MDBList page URL or its JSON variant
-// and returns the canonical JSON URL. Trailing slashes and accidental repeated
-// /json suffixes are tolerated. It does not validate the host; call
-// ValidateMDBListURL (or CanonicalMDBListURL) before fetching.
+// and returns the canonical JSON URL. /json goes at the end of the path, where
+// the feed needs it; a query string such as sort=rank is kept for the feed and a
+// fragment is dropped. Trailing slashes and repeated /json suffixes, in any
+// case, are tolerated. It does not validate the host; call ValidateMDBListURL
+// (or CanonicalMDBListURL) before fetching.
 func NormalizeMDBListURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	// Trim after each cut: space before a removed #fragment or /json would
+	// otherwise survive this pass and be trimmed by the next.
+	raw, _, _ = strings.Cut(raw, "#")
+	path, query, _ := strings.Cut(strings.TrimSpace(raw), "?")
+	path = strings.TrimRight(path, "/")
+	for hasJSONSuffix(path) {
+		path = strings.TrimRight(path[:len(path)-len("/json")], "/")
+	}
+	if path == "" {
 		return ""
 	}
-	raw = strings.TrimRight(raw, "/")
-	for strings.HasSuffix(raw, "/json/json") {
-		raw = strings.TrimSuffix(raw, "/json")
+	// Earlier builds appended /json to the end of the query; drop it so a URL
+	// they stored recovers on its next sync. No feed parameter value ends in
+	// /json, and trimming every one keeps a second pass from changing the URL.
+	for strings.HasSuffix(query, "/json") {
+		query = strings.TrimSpace(strings.TrimSuffix(query, "/json"))
 	}
-	if !strings.HasSuffix(raw, "/json") {
-		raw += "/json"
+	if query != "" {
+		return path + "/json?" + query
 	}
-	return raw
+	return path + "/json"
+}
+
+func hasJSONSuffix(s string) bool {
+	return len(s) >= len("/json") && strings.EqualFold(s[len(s)-len("/json"):], "/json")
 }
 
 // CanonicalMDBListURL normalizes then allowlists the URL used for MDBList
@@ -94,83 +109,10 @@ func ValidateMDBListURL(raw string) error {
 	return nil
 }
 
-// ParseMDBListListURL extracts the user and list slug from a canonical MDBList
-// list URL of the exact shape
-// http(s)://mdblist.com|www.mdblist.com/lists/{user}/{list}[/json].
-// It rejects anything else — numeric-only list ids, extra path segments,
-// missing parts, query strings, or fragments — so callers never hand the
-// authenticated API path an ambiguous identifier.
-func ParseMDBListListURL(raw string) (user, list string, ok bool) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "", "", false
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", "", false
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", "", false
-	}
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-	if _, allowed := allowedMDBListHosts[host]; !allowed {
-		return "", "", false
-	}
-	if port := parsed.Port(); port != "" && port != "80" && port != "443" {
-		return "", "", false
-	}
-	// Split the escaped path so an encoded %2F inside a slug is not treated as
-	// a separator, then unescape each segment so callers receive raw slugs and
-	// escape exactly once. Using EscapedPath directly would return encoded
-	// segments that callers re-escape into double-encoding.
-	path := strings.TrimSuffix(parsed.EscapedPath(), "/")
-	path = strings.TrimSuffix(path, "/json")
-	path = strings.TrimSuffix(path, "/")
-	rawParts := strings.Split(path, "/")
-	// ["", "lists", user, list]
-	if len(rawParts) != 4 || rawParts[0] != "" || rawParts[1] != "lists" {
-		return "", "", false
-	}
-	user, err = url.PathUnescape(rawParts[2])
-	if err != nil {
-		return "", "", false
-	}
-	list, err = url.PathUnescape(rawParts[3])
-	if err != nil {
-		return "", "", false
-	}
-	if user == "" || list == "" {
-		return "", "", false
-	}
-	if strings.ContainsAny(user, " \t") || strings.ContainsAny(list, " \t") {
-		return "", "", false
-	}
-	// A numeric-only list segment is an internal list id, not a slug; reject
-	// it so the authenticated path never guesses at an ambiguous identifier.
-	if isAllDigits(list) {
-		return "", "", false
-	}
-	return user, list, true
-}
-
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // MDBListHTTPClient returns a clone of base whose redirects are re-checked
 // against ValidateMDBListURL so an mdblist.com 3xx cannot bounce the fetch
-// onto loopback or RFC1918. A nil base uses http.DefaultClient.
-//
-// The clone gets a default 30s timeout when the base has none, so a stalled
-// MDBList socket cannot hang a collection sync forever. An explicit non-zero
-// base timeout is preserved. http.DefaultClient itself is never mutated.
+// onto loopback or RFC1918. A nil base uses http.DefaultClient. A base with no
+// timeout gets MDBListRequestTimeout.
 func MDBListHTTPClient(base *http.Client) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
@@ -198,83 +140,21 @@ func MDBListHTTPClient(base *http.Client) *http.Client {
 	return &clone
 }
 
-// MDBListJSONPageSize is the per-request limit used when paging the public
-// MDBList /lists/{user}/{list}/json feed.
-const MDBListJSONPageSize = 1000
-
-// maxMDBListJSONResponseBytes bounds each page body read. The 4MiB ceiling is
-// per response, not per fetch, so paging a large list still reads every page.
-const maxMDBListJSONResponseBytes = 4 << 20
-
-// FetchMDBListJSONPaged fetches MDBList's public JSON list feed, paging past
-// the feed's default truncation.
-//
-// The /json feed returns at most 2000 entries by default. That default is not a
-// hard cap: the endpoint accepts undocumented limit/offset query parameters
-// (verified empirically against a 4,283-entry list — limit up to the full list
-// size, offset to page; page/cursor are ignored). A bare GET, which the client
-// used to send, therefore silently truncates any list larger than 2000. This
-// helper pages with limit/offset until a page comes back shorter than the
-// requested limit (feed exhausted), merging entries in feed order.
-//
-// hardCap > 0 bounds the total entries returned; otherwise MaxExplicitItemLimit
-// applies. Each response's body is bounded by maxMDBListJSONResponseBytes, and
-// the fetch stops at hardCap even if the feed ignores the page parameters.
-//
-// The raw URL is canonicalized with CanonicalMDBListURL, so callers may pass
-// either the list page URL or its /json variant. Error semantics match the
-// previous single-GET path: non-2xx yields the status, and malformed JSON or a
-// read failure is wrapped.
-func FetchMDBListJSONPaged[T any](ctx context.Context, client *http.Client, rawURL string, hardCap int) ([]T, error) {
-	listURL, err := CanonicalMDBListURL(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if client == nil {
-		client = http.DefaultClient
-	}
-	if hardCap <= 0 || hardCap > MaxExplicitItemLimit {
-		hardCap = MaxExplicitItemLimit
-	}
-
-	parsed, err := url.Parse(listURL)
-	if err != nil {
-		return nil, fmt.Errorf("parsing mdblist url: %w", err)
-	}
-
-	entries := make([]T, 0)
-	offset := 0
-	for len(entries) < hardCap {
-		query := parsed.Query()
-		query.Set("limit", strconv.Itoa(MDBListJSONPageSize))
-		query.Set("offset", strconv.Itoa(offset))
-		parsed.RawQuery = query.Encode()
-
-		page, err := fetchMDBListJSONPage[T](ctx, client, parsed.String())
-		if err != nil {
-			return nil, err
-		}
-		if len(page) == 0 {
-			break
-		}
-		entries = append(entries, page...)
-		if len(page) < MDBListJSONPageSize {
-			break
-		}
-		offset += len(page)
-	}
-
-	if len(entries) > hardCap {
-		entries = entries[:hardCap]
-	}
-	return entries, nil
-}
+const (
+	// mdblistJSONPageSize is the limit sent on each /json page request.
+	mdblistJSONPageSize = 1000
+	// MDBListMaxEntries bounds how many entries one sync reads from a list
+	// that has no item limit. Each entry becomes an external-ID lookup.
+	MDBListMaxEntries = 10000
+	// mdblistMaxResponseBytes bounds one page body.
+	mdblistMaxResponseBytes = 4 << 20
+)
 
 // FetchMDBListJSON reads an MDBList list's public /json feed page by page.
 // A bare GET of that feed returns only its first 2000 entries; the feed
 // accepts limit and offset, so this requests pages until one comes back short.
 // maxEntries > 0 stops once that many entries are read; otherwise
-// MaxExplicitItemLimit applies. rawURL may be the list page or its /json form and
+// MDBListMaxEntries applies. rawURL may be the list page or its /json form and
 // is validated with CanonicalMDBListURL before any request is made.
 func FetchMDBListJSON[T any](ctx context.Context, client *http.Client, rawURL string, maxEntries int) ([]T, error) {
 	return FetchMDBListJSONQuery[T](ctx, client, rawURL, maxEntries, nil)
@@ -295,13 +175,13 @@ func FetchMDBListJSONQuery[T any](ctx context.Context, client *http.Client, rawU
 	if err != nil {
 		return nil, fmt.Errorf("parsing mdblist url: %w", err)
 	}
-	if maxEntries <= 0 || maxEntries > MaxExplicitItemLimit {
-		maxEntries = MaxExplicitItemLimit
+	if maxEntries <= 0 || maxEntries > MDBListMaxEntries {
+		maxEntries = MDBListMaxEntries
 	}
 
 	var entries []T
 	for len(entries) < maxEntries {
-		pageSize := min(MDBListJSONPageSize, maxEntries-len(entries))
+		pageSize := min(mdblistJSONPageSize, maxEntries-len(entries))
 		query := parsed.Query()
 		for key, values := range extra {
 			query[key] = values
@@ -325,10 +205,8 @@ func FetchMDBListJSONQuery[T any](ctx context.Context, client *http.Client, rawU
 	return entries, nil
 }
 
-// fetchMDBListJSONPage performs one bounded GET of a canonical /json URL and
-// decodes a single page.
-func fetchMDBListJSONPage[T any](ctx context.Context, client *http.Client, listURL string) ([]T, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+func fetchMDBListJSONPage[T any](ctx context.Context, client *http.Client, pageURL string) ([]T, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating mdblist request: %w", err)
 	}
@@ -337,22 +215,16 @@ func fetchMDBListJSONPage[T any](ctx context.Context, client *http.Client, listU
 		return nil, fmt.Errorf("fetching mdblist list: %w", err)
 	}
 	defer func() { _ = res.Body.Close() }()
-
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("mdblist request failed with status %d", res.StatusCode)
 	}
-
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxMDBListJSONResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(res.Body, mdblistMaxResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("reading mdblist response: %w", err)
 	}
 	var page []T
 	if err := json.Unmarshal(body, &page); err != nil {
 		if msg := mdblistFeedError(body); msg != "" {
-			// The private-list read that adopted this package's MDBList
-			// fallback (FetchMDBListEntries) recognizes the feed's refusal by
-			// this error type, so keep the text behind it rather than a bare
-			// formatted error.
 			return nil, &MDBListFeedError{Message: msg}
 		}
 		return nil, fmt.Errorf("parsing mdblist response: %w", err)

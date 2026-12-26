@@ -403,9 +403,8 @@ func (p previewPagePlan) cursorSQLWithColumns(after *QueryCursor, baseColumns st
 	}
 	columns := baseColumns
 	for _, term := range p.cursorTerms {
-		columnsSb257.WriteString(", (" + term.expression + ")::text")
+		columns += ", (" + term.expression + ")::text"
 	}
-	columns += columnsSb257.String()
 	queryLimit := p.limit + 1
 	if p.maxResults > 0 {
 		queryLimit = min(queryLimit, p.maxResults)
@@ -438,6 +437,16 @@ func (p previewPagePlan) cursorSQLWithColumns(after *QueryCursor, baseColumns st
 // whereAfter is the plan's WHERE clause narrowed to the rows after the
 // cursor (all rows when after is nil), with every argument it binds.
 func (p previewPagePlan) whereAfter(after *QueryCursor) (string, []any, error) {
+	seek, args, err := p.seekAfter(after)
+	if err != nil {
+		return "", nil, err
+	}
+	return andWhere(p.whereClause, seek), args, nil
+}
+
+// seekAfter is the condition that keeps the rows after the cursor (empty when
+// after is nil), with every argument the plan and that condition bind.
+func (p previewPagePlan) seekAfter(after *QueryCursor) (string, []any, error) {
 	args := append([]any{}, p.cteArgs...)
 	args = append(args, p.args...)
 	args = append(args, p.sortArgs...)
@@ -445,16 +454,19 @@ func (p previewPagePlan) whereAfter(after *QueryCursor) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	args = append(args, seekArgs...)
-	where := p.whereClause
-	if seek != "" {
-		if where == "" {
-			where = "WHERE " + seek
-		} else {
-			where += " AND " + seek
-		}
+	return seek, append(args, seekArgs...), nil
+}
+
+// andWhere adds condition, when set, to a WHERE clause that may be empty.
+func andWhere(where, condition string) string {
+	switch {
+	case condition == "":
+		return where
+	case where == "":
+		return "WHERE " + condition
+	default:
+		return where + " AND " + condition
 	}
-	return where, args, nil
 }
 
 func (p previewPagePlan) withClause() string {
@@ -532,12 +544,13 @@ func (e *QueryExecutor) queryTuple(ctx context.Context, plan previewPagePlan, af
 		return nil, err
 	}
 	args = append(args, offset)
-	return e.scanTuple(ctx, plan, fmt.Sprintf("%s %s LIMIT 1 OFFSET $%d", where, plan.orderBy, len(args)), args)
+	return e.scanTuple(ctx, e.Pool, plan, fmt.Sprintf("%s %s LIMIT 1 OFFSET $%d", where, plan.orderBy, len(args)), args)
 }
 
-// queryTupleFor reads the sort tuple of the row with contentID, when the plan
-// matches it.
-func (e *QueryExecutor) queryTupleFor(ctx context.Context, plan previewPagePlan, contentID string) (*QueryCursor, error) {
+// queryTupleFor reads the sort tuple of the row with contentID through q, when
+// the plan matches it. The pool and a pgx.Tx both satisfy q, so a caller can
+// read tuples inside its own snapshot.
+func (e *QueryExecutor) queryTupleFor(ctx context.Context, q searchIndexProviderQuerier, plan previewPagePlan, contentID string) (*QueryCursor, error) {
 	where, args, err := plan.whereAfter(nil)
 	if err != nil {
 		return nil, err
@@ -549,12 +562,12 @@ func (e *QueryExecutor) queryTupleFor(ctx context.Context, plan previewPagePlan,
 	} else {
 		where += " AND " + match
 	}
-	return e.scanTuple(ctx, plan, where+" LIMIT 1", args)
+	return e.scanTuple(ctx, q, plan, where+" LIMIT 1", args)
 }
 
-// scanTuple selects the plan's sort tuple from its paged relation, filtered
-// and bounded by tail.
-func (e *QueryExecutor) scanTuple(ctx context.Context, plan previewPagePlan, tail string, args []any) (*QueryCursor, error) {
+// scanTuple selects the plan's sort tuple from its paged relation through q,
+// filtered and bounded by tail.
+func (e *QueryExecutor) scanTuple(ctx context.Context, q searchIndexProviderQuerier, plan previewPagePlan, tail string, args []any) (*QueryCursor, error) {
 	columns := make([]string, len(plan.cursorTerms))
 	key := &QueryCursor{Keys: make([]QueryCursorValue, len(plan.cursorTerms))}
 	dest := make([]any, len(columns))

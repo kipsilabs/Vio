@@ -619,32 +619,6 @@ func TestSwapChecksTheRecordedArtworkFolder(t *testing.T) {
 	})
 }
 
-// TestSwapChecksTheRecordedArtworkFolder: a backup that records the live
-// artwork folder by another path, through a linked parent, is restored; one
-// that records another folder is refused with nothing changed.
-func TestSwapChecksTheRecordedArtworkFolder(t *testing.T) {
-	t.Run("the live folder by another path", func(t *testing.T) {
-		f := newSwapFixture(t)
-		link := filepath.Join(t.TempDir(), "old")
-		if err := os.Symlink(filepath.Dir(f.root), link); err != nil {
-			t.Fatal(err)
-		}
-		f.recorded = map[string]string{blobstore.IdentitySettingKey: "local|" + filepath.Join(link, filepath.Base(f.root))}
-		if err, _ := f.restore(); err != nil {
-			t.Fatalf("restore = %v\n%s", err, f.output.String())
-		}
-		f.wantSwapped()
-	})
-	t.Run("another folder", func(t *testing.T) {
-		f := newSwapFixture(t)
-		f.recorded = map[string]string{blobstore.IdentitySettingKey: "local|" + t.TempDir()}
-		if err, _ := f.restore(); !errors.Is(err, blobstore.ErrLocationMoved) {
-			t.Fatalf("restore = %v, want ErrLocationMoved", err)
-		}
-		f.wantRolledBack()
-	})
-}
-
 // TestSwapRollsBackInOrder: a failure at each point after the live database
 // closes is rolled back — the rename undone, files put back, the restored
 // database dropped — with the original reopened last.

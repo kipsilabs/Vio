@@ -11,6 +11,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/netaccess"
+	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -18,67 +19,12 @@ import (
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
 )
 
-// The negotiated mode's whole promise is that nothing the client can see
-// carries a playback credential, so this asserts on the entire response body
-// rather than on the individual URLs a reader remembered to check.
-func TestHandleStartPlaybackV3HeaderAuthenticatedResponseCarriesNoStreamToken(t *testing.T) {
-	file := v3HandlerFixtureFile(t)
-	file.ExternalSubtitles = []models.ExternalSubtitle{{Path: writePlaybackTestMediaFile(t, "movie.eng.srt"), Language: "eng", Format: "srt"}}
-	file.SubtitleTracks = []models.SubtitleTrack{{Index: 0, Codec: "subrip", Language: "fra"}}
-	manager := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(manager, testPlaybackFileResolver{file: file})
-	handler.JWTSecret = "test-stream-signing-secret"
-	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{"allow_4k_transcode": "true"}}
-	handler.ItemAccess = allowAllPlaybackItemAccess{}
-
-	start := v3HandlerStartRequest()
-	start.ClientFeatures = append(start.ClientFeatures, playback.FeatureHeaderAuthenticatedMediaV3)
-	subtitleIndex := 0
-	start.SubtitleTrackID = playback.TrackIDV3(file.ID, "subtitle", subtitleIndex)
-	start.SubtitleTrackIndex = &subtitleIndex
-
-	rr := httptest.NewRecorder()
-	handler.HandleStartPlayback(rr, httptest.NewRequest(http.MethodPost, "/api/v1/playback/start", strings.NewReader(marshalV3StartRequest(t, start))).WithContext(newAuthorizedPlaybackContext()))
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("start status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	body := rr.Body.String()
-	if strings.Contains(body, streamTokenParam+"=") {
-		t.Fatalf("header-authenticated response carries a stream token: %s", body)
-	}
-
-	var response playback.DecisionResponseV3
-	if err := json.Unmarshal([]byte(body), &response); err != nil || response.PlaybackPlan == nil {
-		t.Fatalf("response: err=%v body=%s", err, body)
-	}
-	urls := []string{response.PlaybackPlan.Stream.URL}
-	if artifact := response.PlaybackPlan.Subtitle.Artifact; artifact != nil {
-		urls = append(urls, artifact.URL)
-	}
-	for _, entry := range response.PlaybackPlan.Subtitle.Inventory {
-		if entry.URL != "" {
-			urls = append(urls, entry.URL)
-		}
-	}
-	if len(urls) < 3 {
-		t.Fatalf("response published %d URLs, want a stream plus subtitle artifact and inventory routes", len(urls))
-	}
-	for _, raw := range urls {
-		parsed, err := url.Parse(raw)
-		if err != nil || parsed.IsAbs() || parsed.Query().Get(streamTokenParam) != "" {
-			t.Fatalf("URL %q is not a tokenless API-local route (parse error %v)", raw, err)
-		}
-	}
-	if len(response.PlaybackPlan.Stream.Headers) != 0 {
-		t.Fatalf("plan persisted credential material in stream headers: %#v", response.PlaybackPlan.Stream.Headers)
-	}
-}
-
 // The call-site checks are defense in depth; the builders themselves must
 // refuse, so a future caller cannot mint a credential by forgetting to ask.
 func TestPlaybackURLBuildersRefuseTokensForMediaAuthorizedSessions(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-stream-signing-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-stream-signing-secret")
 	file := v3HandlerFixtureFile(t)
 	proxy := &nodepool.Node{ID: 71, URL: "http://proxy.example"}
 
@@ -99,10 +45,10 @@ func TestPlaybackURLBuildersRefuseTokensForMediaAuthorizedSessions(t *testing.T)
 		t.Fatalf("legacy stream URL = %q, want a restart token", got)
 	}
 
-	if got, servedByProxy := handler.identityStreamURLV3(secure, file, proxy, netaccess.Path{}); servedByProxy || got != "/stream/session-secure" {
+	if got, servedByProxy := handler.identityStreamURLV3(secure, file, proxy, netaccess.Path{}, nodepool.DirectMedia{}); servedByProxy || got != "/stream/session-secure" {
 		t.Fatalf("secure identity URL = %q (proxy %v), want the API-local route", got, servedByProxy)
 	}
-	if got, servedByProxy := handler.identityStreamURLV3(&legacy, file, proxy, netaccess.Path{}); !servedByProxy || !strings.HasPrefix(got, proxy.URL) {
+	if got, servedByProxy := handler.identityStreamURLV3(&legacy, file, proxy, netaccess.Path{}, nodepool.DirectMedia{}); !servedByProxy || !strings.HasPrefix(got, proxy.URL) {
 		t.Fatalf("legacy identity URL = %q (proxy %v), want the signed proxy route", got, servedByProxy)
 	}
 
@@ -137,7 +83,7 @@ func TestPlaybackURLBuildersRefuseTokensForMediaAuthorizedSessions(t *testing.T)
 	// must never fall back to minting the credential the mode removed.
 	grants := &recordingRecipeCardStoreV3{}
 	handler.ProxyGrantStore = grants
-	got, servedByProxy, _ := handler.identityGrantStreamURLV3(context.Background(), secure, file, proxy, netaccess.Path{})
+	got, servedByProxy, _ := handler.identityGrantStreamURLV3(context.Background(), secure, file, proxy, netaccess.Path{}, nodepool.DirectMedia{})
 	if !servedByProxy || got != proxy.URL+"/stream/v3/session-secure" {
 		t.Fatalf("origins identity URL = %q (proxy %v), want the credential-free proxy route", got, servedByProxy)
 	}
@@ -148,7 +94,7 @@ func TestPlaybackURLBuildersRefuseTokensForMediaAuthorizedSessions(t *testing.T)
 		t.Fatalf("identity grant egress node ID = %d, want 71", grant.RoutingEgressNodeID)
 	}
 
-	got, servedByProxy, _ = handler.grantManifestURLV3(context.Background(), card, proxy, netaccess.Path{})
+	got, servedByProxy, _ = handler.grantManifestURLV3(context.Background(), card, proxy, netaccess.Path{}, nodepool.DirectMedia{})
 	if !servedByProxy || got != proxy.URL+"/stream/v3/session-secure/master.m3u8" {
 		t.Fatalf("origins manifest URL = %q (proxy %v), want the credential-free proxy manifest", got, servedByProxy)
 	}
@@ -196,7 +142,7 @@ func copyOnlyEscalationFixtureV3(t *testing.T) (*PlaybackHandler, playback.Plann
 // remux before any escalation runs.
 func progressiveRemuxFixtureV3(t *testing.T, file *models.MediaFile, hlsCapable bool) (*PlaybackHandler, playback.PlannerInputV3, playback.PlannerResultV3) {
 	t.Helper()
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.SettingsRepo = &mutablePlaybackSettingsV3{values: map[string]string{
 		"allow_4k_transcode": "true",
 	}}
@@ -263,9 +209,7 @@ func TestEscalateRefusedProgressiveRemuxV3EscalatesCopyOnlyRemuxes(t *testing.T)
 				t.Errorf("decode remote start: %v", err)
 			}
 			writeJSON(w, http.StatusAccepted, transcodenode.TranscodeStartResponse{
-				SessionID: start.SessionID, Status: "started", CopyFMP4RecipeVersion: start.CopyFMP4RecipeVersion,
-				// A real node echoes the throttle policy it armed; throttling is
-				// enabled by default, so this mock must confirm it too.
+				SessionID: start.SessionID, Status: "started", CopyFMP4RecipeVersion: start.CopyFMP4RecipeVersion, CopyAudioCodec: start.CopyAudioCodec,
 				ThrottleSeconds: start.ThrottleSeconds,
 			})
 		default:
@@ -296,14 +240,15 @@ func TestEscalateRefusedProgressiveRemuxV3EscalatesCopyOnlyRemuxes(t *testing.T)
 // server and the stream-token tnode claim dial. A split-network proxy
 // registered by its private address must never leak that address to a player.
 func TestProxyURLBuildersUseThePublicURLWhenSet(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-stream-signing-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-stream-signing-secret")
 	file := v3HandlerFixtureFile(t)
 	public := "https://cdn.example.com"
 	proxy := &nodepool.Node{URL: "http://10.0.0.9:8083", PublicURL: &public}
 
 	session := &playback.Session{ID: "session-public", UserID: 7, ProfileID: "profile-1", MediaFileID: file.ID, PlayMethod: playback.PlayDirect}
-	if got, servedByProxy := handler.identityStreamURLV3(session, file, proxy, netaccess.Path{}); !servedByProxy || !strings.HasPrefix(got, public+"/stream/direct/") {
+	if got, servedByProxy := handler.identityStreamURLV3(session, file, proxy, netaccess.Path{}, nodepool.DirectMedia{}); !servedByProxy || !strings.HasPrefix(got, public+"/stream/direct/") {
 		t.Fatalf("identity URL = %q (proxy %v), want the public origin", got, servedByProxy)
 	}
 

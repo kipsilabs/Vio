@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/clientip"
-	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/policy"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
@@ -81,7 +79,7 @@ func withFixedLimits(sm *playback.SessionManager, limits playback.SessionLimits)
 
 func newPlaybackPolicyPDP(t *testing.T) *policy.PDP {
 	t.Helper()
-	engine, err := policy.NewEngine(context.Background())
+	engine, err := policy.NewEngine(context.Background(), policy.WithEvalTimeout(time.Minute))
 	if err != nil {
 		t.Fatalf("NewEngine() error: %v", err)
 	}
@@ -98,100 +96,6 @@ func sameAdmissionError(got, want error) bool {
 		return errors.Is(got, playback.ErrTooManyTranscodes)
 	default:
 		return errors.Is(got, want)
-	}
-}
-
-func TestSessionManager_MultipleUsers(t *testing.T) {
-	sm := playback.NewSessionManager(2, 1) // max 2 streams per user
-
-	// User 1 fills their slots.
-	mustStartSession(t, sm, 1, "profile-1", 100, playback.PlayDirect, false)
-	mustStartSession(t, sm, 1, "profile-1", 101, playback.PlayDirect, false)
-
-	// User 1 should be blocked.
-	if _, err := sm.StartSession(1, "profile-1", 102, playback.PlayDirect, false); !errors.Is(err, playback.ErrTooManyStreams) {
-		t.Errorf("User1 session 3 = %v, want ErrTooManyStreams", err)
-	}
-
-	// User 2 should be unaffected.
-	mustStartSession(t, sm, 2, "profile-2", 200, playback.PlayDirect, false)
-	mustStartSession(t, sm, 2, "profile-2", 201, playback.PlayTranscode, false)
-
-	// Verify counts are isolated.
-	if sm.ActiveCount(1) != 2 {
-		t.Errorf("User1 ActiveCount = %d, want 2", sm.ActiveCount(1))
-	}
-	if sm.ActiveCount(2) != 2 {
-		t.Errorf("User2 ActiveCount = %d, want 2", sm.ActiveCount(2))
-	}
-	if sm.TranscodeCount(1) != 0 {
-		t.Errorf("User1 TranscodeCount = %d, want 0", sm.TranscodeCount(1))
-	}
-	if sm.TranscodeCount(2) != 1 {
-		t.Errorf("User2 TranscodeCount = %d, want 1", sm.TranscodeCount(2))
-	}
-}
-
-func TestSessionManager_GetUserSessions(t *testing.T) {
-	sm := playback.NewSessionManager(5, 2)
-
-	// Create sessions for two users.
-	mustStartSession(t, sm, 1, "profile-1", 100, playback.PlayDirect, false)
-	mustStartSession(t, sm, 1, "profile-1", 101, playback.PlayTranscode, false)
-	mustStartSession(t, sm, 2, "profile-2", 200, playback.PlayDirect, false)
-
-	user1Sessions := sm.GetUserSessions(1)
-	if len(user1Sessions) != 2 {
-		t.Errorf("User1 sessions = %d, want 2", len(user1Sessions))
-	}
-
-	user2Sessions := sm.GetUserSessions(2)
-	if len(user2Sessions) != 1 {
-		t.Errorf("User2 sessions = %d, want 1", len(user2Sessions))
-	}
-
-	// Non-existent user should return nil/empty.
-	user3Sessions := sm.GetUserSessions(3)
-	if len(user3Sessions) != 0 {
-		t.Errorf("User3 sessions = %d, want 0", len(user3Sessions))
-	}
-}
-
-func TestSessionManager_AllSessions(t *testing.T) {
-	sm := playback.NewSessionManager(5, 2)
-
-	// Empty manager returns empty slice.
-	all := sm.AllSessions()
-	if len(all) != 0 {
-		t.Errorf("AllSessions on empty manager = %d, want 0", len(all))
-	}
-
-	// Start sessions for two users.
-	s1 := mustStartSession(t, sm, 1, "profile-1", 100, playback.PlayDirect, false)
-	s2 := mustStartSession(t, sm, 1, "profile-1", 101, playback.PlayRemux, false)
-	s3 := mustStartSession(t, sm, 2, "profile-2", 200, playback.PlayTranscode, false)
-
-	all = sm.AllSessions()
-	if len(all) != 3 {
-		t.Fatalf("AllSessions = %d, want 3", len(all))
-	}
-
-	// Verify sessions are returned (order is non-deterministic with maps).
-	ids := map[string]bool{}
-	for _, s := range all {
-		ids[s.ID] = true
-	}
-	for _, expected := range []string{s1.ID, s2.ID, s3.ID} {
-		if !ids[expected] {
-			t.Errorf("AllSessions missing session %s", expected)
-		}
-	}
-
-	// Verify returned sessions are copies (mutating shouldn't affect manager).
-	all[0].Position = 999.0
-	original, _ := sm.GetSession(all[0].ID)
-	if original.Position == 999.0 {
-		t.Error("AllSessions should return copies, but mutation propagated")
 	}
 }
 

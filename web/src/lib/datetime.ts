@@ -248,15 +248,11 @@ export function formatTime(
     ...options,
   };
   const { timeFormat } = preferences;
+  const locale = formatLocale();
   if (timeFormat === "12h") {
     merged.hourCycle = "h12";
   } else if (timeFormat === "24h") {
     merged.hourCycle = "h23";
-    // h23 alone doesn't guarantee zero-padding in every locale; 24h convention
-    // is "09:04". Callers may still override with an explicit hour option.
-    if (!options?.hour) {
-      merged.hour = "2-digit";
-    }
   }
   // h23 alone doesn't guarantee zero-padding in every locale; 24h convention
   // is "09:04". The automatic clock pads where the locale's own short time

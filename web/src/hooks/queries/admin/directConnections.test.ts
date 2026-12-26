@@ -1,12 +1,17 @@
 import { createElement, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken, setProfileId, setProfileToken, setRefreshToken } from "@/api/client";
 import type { components } from "@/api/v2/schema";
+import { queryClient as appQueryClient } from "@/lib/query-client";
 
-import { useAdminDirectConnectionsStatus, useRefreshDirectConnections } from "./directConnections";
+import {
+  useAdminDirectConnectionsStatus,
+  useDirectConnectionPeerList,
+  useRefreshDirectConnections,
+} from "./directConnections";
 
 function fixture() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

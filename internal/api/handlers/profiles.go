@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,17 +9,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
+	"github.com/Silo-Server/silo-server/internal/blobstore"
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
@@ -41,11 +40,15 @@ type ProfileHandler struct {
 	}
 	// AccessGroups resolves the profile limit an account inherits from its
 	// access group. Nil resolves every account as ungrouped.
-	AccessGroups   access.GroupPolicyProvider
-	ProfileTokens  *access.ProfileTokenService
-	AvatarStore    profileAvatarStore
-	AvatarResolver artworkurl.Resolver
-	AvatarTTL      time.Duration
+	AccessGroups  access.GroupPolicyProvider
+	ProfileTokens *access.ProfileTokenService
+	// Avatars stores uploaded avatars, serves their links, and holds the
+	// account's avatar lock for every write. Nil, as in tests, or one without
+	// a store leaves uploads unavailable and takes no lock.
+	Avatars *profileavatar.Avatars
+	// ArtworkStore holds personal collection artwork; a profile delete
+	// removes the artwork of the collections it deleted.
+	ArtworkStore blobstore.Store
 	// DeviceLibraryPurger removes a deleted profile's device rows (and, via
 	// cascade, its managed downloads and subscriptions). Profiles may live
 	// outside Postgres, so no FK cascade covers these shared tables.
@@ -66,10 +69,23 @@ type ProfileHandler struct {
 	WatchlistTitlesPurger interface {
 		PurgeProfile(ctx context.Context, userID int, profileID string) error
 	}
+	// IssueReportsPurger removes a deleted profile's issue reports, which
+	// live in Postgres whichever store holds the profile.
+	IssueReportsPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
 	// EbookReaderPurger removes a deleted profile's ebook reading progress,
 	// reader settings and annotations, which live in Postgres whichever
 	// store holds the profile.
 	EbookReaderPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
+	// DirectRevoker, when set, withdraws the direct-connection enrollments a
+	// deleted profile made.
+	DirectRevoker DirectRevoker
+	// JellyfinSessionPurger signs out the Jellyfin-compatible sessions of a
+	// deleted profile, which live in Postgres whichever store holds it.
+	JellyfinSessionPurger interface {
 		PurgeProfile(ctx context.Context, userID int, profileID string) error
 	}
 	// RecommendationsPurger removes a deleted profile's ratings, taste
@@ -120,10 +136,7 @@ type ProfileHandler struct {
 
 // NewProfileHandler creates a new ProfileHandler.
 func NewProfileHandler(provider userstore.UserStoreProvider) *ProfileHandler {
-	return &ProfileHandler{
-		storeProvider: provider,
-		AvatarTTL:     15 * time.Minute,
-	}
+	return &ProfileHandler{storeProvider: provider}
 }
 
 // --- Request/Response types ---
@@ -195,10 +208,6 @@ type ProfileUpdateRequest struct {
 	MaxPlaybackQuality         *string   `json:"max_playback_quality,omitempty"`
 }
 
-type verifyPINRequest struct {
-	PIN string `json:"pin"`
-}
-
 type ProfileView struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
@@ -245,31 +254,6 @@ type ProfileListView struct {
 	// MaxProfiles is the household profile limit, 0 when it could not be
 	// read. Only v2 listProfiles reports it: the frozen v1 body leaves it out.
 	MaxProfiles int `json:"-"`
-}
-
-type verifyPINResponse struct {
-	Valid        bool   `json:"valid"`
-	ProfileToken string `json:"profile_token,omitempty"`
-	ExpiresAt    string `json:"expires_at,omitempty"`
-}
-
-// canManageHouseholdProfiles reports whether the caller may create/update/delete
-// profiles belonging to their user.
-//
-// The rule lives in household.go so the settings routes can apply the same one:
-// a household parent who may edit a child's profile may also edit that child's
-// device settings, and two definitions of "is this the household parent" would
-// eventually disagree.
-func (h *ProfileHandler) canManageHouseholdProfiles(r *http.Request, store userstore.UserStore) (bool, error) {
-	return canManageHousehold(r, store, h.ProfileTokens)
-}
-
-func writeProfileManagementPermissionError(w http.ResponseWriter, err error) {
-	if errors.Is(err, access.ErrProfileUnverified) {
-		writeError(w, http.StatusForbidden, "forbidden", "Profile management requires verifying the primary profile PIN")
-		return
-	}
-	writeError(w, http.StatusInternalServerError, "internal_error", "Failed to check profile permissions")
 }
 
 // profileNameConflicts reports whether a profile other than excludeID already
@@ -379,28 +363,28 @@ func isAllowedSelfServiceProfileUpdate(req ProfileUpdateRequest) bool {
 		req.MaxContentRating == nil &&
 		req.MaxAdvisoryAge == nil &&
 		req.RequireAdvisoryAge == nil &&
+		req.RequestsBlocked == nil &&
 		req.LibraryRestrictionsEnabled == nil &&
 		req.AllowedLibraryIDs == nil &&
 		req.MaxPlaybackQuality == nil
 }
 
-// --- Handler methods ---
-
-// HandleListProfiles handles GET /profiles.
-func (h *ProfileHandler) HandleListProfiles(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
+// primaryLibraryLimitError rejects a library limit on the primary profile. The
+// primary inherits its account's libraries (access.ProfileLibraryLimit) and
+// hides the ones it doesn't want instead; turning the limit off, or an empty
+// allowlist, stays accepted so a client that always sends both still saves.
+func primaryLibraryLimitError(enabled bool, allowed []int) *APIError {
+	const message = "The primary profile can't be limited to some libraries; it can hide libraries instead"
+	switch {
+	case enabled:
+		return fieldError("library_restrictions_enabled", message)
+	case len(allowed) > 0:
+		return fieldError("allowed_library_ids", message)
 	}
-
-	resp, err := h.ListProfiles(r.Context(), userID)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	return nil
 }
+
+// --- Handler methods ---
 
 // ListProfiles lists the account's household. v1 GET /profiles and v2
 // listProfiles both call it; a failure is an *APIError carrying the v1
@@ -414,20 +398,22 @@ func (h *ProfileHandler) ListProfiles(ctx context.Context, userID int) (ProfileL
 	if err != nil {
 		return ProfileListView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list profiles")
 	}
-	maxProfiles := 0
-	if h.UserRepo != nil {
-		if user, err := h.UserRepo.GetByID(ctx, userID); err == nil && user != nil {
-			if effective, err := access.EffectivePolicyForUser(ctx, user, h.AccessGroups); err == nil {
-				maxProfiles = effective.MaxProfiles
-			}
-		}
+	// A limit that cannot be read leaves MaxProfiles at 0 rather than failing
+	// the list: the picker needs the profiles more than the limit.
+	maxProfiles, limitErr := h.householdProfileLimit(ctx, userID)
+	if limitErr != nil {
+		maxProfiles = 0
 	}
 	return ProfileListView{
 		Profiles:            h.toProfileResponses(ctx, store, profiles),
-		AvatarUploadEnabled: h.AvatarStore != nil,
+		AvatarUploadEnabled: h.Avatars.Enabled(),
 		MaxProfiles:         maxProfiles,
 	}, nil
 }
+
+// AvatarUploadEnabled reports whether an avatar store is configured, so
+// avatar uploads can succeed.
+func (h *ProfileHandler) AvatarUploadEnabled() bool { return h.Avatars.Enabled() }
 
 // GetProfile reads one profile of the account: 404 not_found when the
 // account has no profile with that ID, so another account's profile is
@@ -447,10 +433,6 @@ func (h *ProfileHandler) GetProfile(ctx context.Context, userID int, profileID s
 	}
 	return h.toProfileResponse(ctx, store, *profile), nil
 }
-
-// AvatarUploadEnabled reports whether an avatar store is configured, so
-// avatar uploads can succeed.
-func (h *ProfileHandler) AvatarUploadEnabled() bool { return h.AvatarStore != nil }
 
 // checkAccountAdmin applies the Owner rules to an administrator's profile
 // write on an account (accountAdmin): only the Owner may change the Owner's
@@ -492,39 +474,6 @@ func manageHouseholdAs(
 		return true, nil, nil
 	}
 	return householdManagerAs(ctx, store, activeProfileID, verify)
-}
-
-// HandleCreateProfile handles POST /profiles.
-func (h *ProfileHandler) HandleCreateProfile(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	var req ProfileCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	created, err := h.CreateProfile(r.Context(), ProfileCreateCommand{
-		UserID:          userID,
-		ActiveProfileID: activeProfileIDOf(r),
-		Request:         req,
-		VerifyProfile: func(profile *userstore.Profile) error {
-			return verifyProfileTokenFor(r, h.ProfileTokens, profile)
-		},
-	})
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Code == codeProfileManagement {
-			writeProfileManagementPermissionError(w, apiErr.cause)
-			return
-		}
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
 }
 
 // ProfileCreateCommand is a profile creation with its request already parsed
@@ -622,28 +571,22 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 			req.MaxPlaybackQuality != "") {
 		return none, apiError(http.StatusForbidden, "forbidden", "Profile access settings require the primary profile or admin access")
 	}
+	// The first profile becomes the primary.
+	if isBootstrap {
+		if apiErr := primaryLibraryLimitError(req.LibraryRestrictionsEnabled, req.AllowedLibraryIDs); apiErr != nil {
+			return none, apiErr
+		}
+	}
 	// profileLimit is the account's household limit (0 = unlimited). This
 	// early check answers a full household before the name check, as it always
 	// has; the guarantee under concurrency is the re-count inside the creating
 	// transaction (createProfileWithSettingsSync).
-	profileLimit := 0
-	if h.UserRepo != nil {
-		user, err := h.UserRepo.GetByID(ctx, userID)
-		if err != nil {
-			return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to load user")
-		}
-		if user != nil {
-			effective, err := access.EffectivePolicyForUser(ctx, user, h.AccessGroups)
-			if err != nil {
-				return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to load the account's profile limit")
-			}
-			if effective.MaxProfiles >= 1 {
-				profileLimit = effective.MaxProfiles
-			}
-			if profileLimit >= 1 && len(existingProfiles) >= profileLimit {
-				return none, profileLimitReached(profileLimit)
-			}
-		}
+	profileLimit, limitErr := h.householdProfileLimit(ctx, userID)
+	if limitErr != nil {
+		return none, limitErr
+	}
+	if profileLimit >= 1 && len(existingProfiles) >= profileLimit {
+		return none, profileLimitReached(profileLimit)
 	}
 
 	if profileNameConflicts(existingProfiles, req.Name, "") {
@@ -719,61 +662,7 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 	}
 	created := *createdPtr
 
-	if req.ShowForcedSubtitles != nil && !*req.ShowForcedSubtitles {
-		if err := store.UpdateProfile(ctx, created.ID, userstore.UpdateProfileInput{
-			ShowForcedSubtitles: req.ShowForcedSubtitles,
-		}); err != nil {
-			return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to set forced subtitle preference")
-		}
-		p, err := store.GetProfile(ctx, created.ID)
-		if err != nil || p == nil {
-			return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to retrieve profile after forced subtitle update")
-		}
-		created = *p
-	}
-
 	return h.toProfileResponse(ctx, store, created), nil
-}
-
-// HandleUpdateProfile handles PUT /profiles/{id}.
-func (h *ProfileHandler) HandleUpdateProfile(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	profileID := chi.URLParam(r, "id")
-	if profileID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Profile ID is required")
-		return
-	}
-
-	var req ProfileUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	resp, err := h.UpdateProfile(r.Context(), ProfileUpdateCommand{
-		UserID:          userID,
-		ProfileID:       profileID,
-		ActiveProfileID: activeProfileIDOf(r),
-		Request:         req,
-		VerifyProfile: func(profile *userstore.Profile) error {
-			return verifyProfileTokenFor(r, h.ProfileTokens, profile)
-		},
-	})
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Code == codeProfileManagement {
-			writeProfileManagementPermissionError(w, apiErr.cause)
-			return
-		}
-		writeAPIError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // ProfileUpdateCommand is a profile update with its request already parsed
@@ -992,6 +881,39 @@ func (h *ProfileHandler) UpdateProfile(ctx context.Context, cmd ProfileUpdateCom
 	return h.toProfileResponse(ctx, store, *profile), nil
 }
 
+// syncReplacingAvatar writes a profile update that sets the avatar, and removes
+// the avatar files it replaces, under the account's avatar lock. The files go
+// only when the settings sync commits. A failed sync is returned as syncErr,
+// as it is without the lock; lockErr is a lock failure or a missing profile.
+// The sync's settings events go out after the lock is released: a stalled
+// event bus must not extend the hold.
+func (h *ProfileHandler) syncReplacingAvatar(
+	ctx context.Context,
+	store userstore.UserStore,
+	userID int,
+	profileID string,
+	input userstore.UpdateProfileInput,
+	writes []profileSettingSync,
+	acting *userstore.Profile,
+) (syncErr, lockErr error) {
+	var changedKeys []string
+	lockErr = h.Avatars.WithLock(ctx, userID, store, func(ctx context.Context, held *profileavatar.Held) error {
+		if locked, err := held.Store().GetProfile(ctx, profileID); err != nil || locked == nil {
+			return apiError(http.StatusNotFound, "not_found", "Profile not found")
+		}
+		if err := held.Check(ctx); err != nil {
+			return err
+		}
+		if changedKeys, syncErr = h.applyProfileUpdateSettingsSync(ctx, held.Store(), userID, profileID, input, writes, acting); syncErr != nil {
+			return syncErr
+		}
+		held.Remove(ctx, profileID)
+		return nil
+	})
+	h.publishProfileSettingsEvents(ctx, userID, profileID, changedKeys)
+	return syncErr, lockErr
+}
+
 // codeProfileManagement is the error code of a household-management check
 // the caller did not pass; the v1 handlers branch on it to render the
 // PIN-verification message.
@@ -1007,41 +929,6 @@ func profileManagementError(err error) *APIError {
 		out.Message = "Profile management requires verifying the primary profile PIN"
 	}
 	return out
-}
-
-// HandleDeleteProfile handles DELETE /profiles/{id}.
-func (h *ProfileHandler) HandleDeleteProfile(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	profileID := chi.URLParam(r, "id")
-	if profileID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Profile ID is required")
-		return
-	}
-
-	err := h.DeleteProfile(r.Context(), ProfileDeleteCommand{
-		UserID:          userID,
-		ProfileID:       profileID,
-		ActiveProfileID: activeProfileIDOf(r),
-		VerifyProfile: func(profile *userstore.Profile) error {
-			return verifyProfileTokenFor(r, h.ProfileTokens, profile)
-		},
-	})
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Code == codeProfileManagement {
-			writeProfileManagementPermissionError(w, apiErr.cause)
-			return
-		}
-		writeAPIError(w, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ProfileDeleteCommand is a profile deletion with its caller already reduced
@@ -1095,19 +982,50 @@ func (h *ProfileHandler) DeleteProfile(ctx context.Context, cmd ProfileDeleteCom
 	var audit *auditmutation.Entry
 	var auditErr error
 	var deleteErr error
-	if deleter, ok := store.(userstore.AuditedProfileDeleter); ok && auditmutation.Recording(ctx) {
-		_, deleteErr = deleter.DeleteProfileAudited(ctx, profileID, func(tx pgx.Tx, deleted *userstore.Profile) error {
-			audit, auditErr = recordProfileMutation(ctx, tx, deleted, nil)
+	var deletedCollections []string
+	// followUp is the notification purge a wrapped store defers, so it runs
+	// after the avatar lock is released.
+	var followUp func(context.Context)
+	// The row delete and the removal of the profile's avatar files run under
+	// the account's avatar lock; the files go only when the delete commits. The
+	// delete itself is not cut short by the lock's hold bound.
+	err = h.Avatars.WithDeleteLock(ctx, userID, store, func(ctx context.Context, held *profileavatar.Held) error {
+		if err := held.Check(ctx); err != nil {
+			return err
+		}
+		var auditRow func(pgx.Tx, *userstore.Profile) error
+		if auditmutation.Recording(ctx) {
+			auditRow = func(tx pgx.Tx, deleted *userstore.Profile) error {
+				audit, auditErr = recordProfileMutation(ctx, tx, deleted, nil)
+				return auditErr
+			}
+		}
+		locked := held.Store()
+		if deferred, ok := locked.(userstore.DeferredProfileDeleter); ok {
+			deletedCollections, followUp, deleteErr = deferred.DeleteProfileDeferred(ctx, profileID, auditRow)
+		} else if deleter, ok := locked.(userstore.AuditedProfileDeleter); ok && auditRow != nil {
+			deletedCollections, deleteErr = deleter.DeleteProfileAudited(ctx, profileID, auditRow)
+		} else {
+			deletedCollections, deleteErr = locked.DeleteProfile(ctx, profileID)
+		}
+		// An audit or delete error leaves the files alone and ends the lock.
+		if auditErr != nil {
 			return auditErr
-		})
-	} else {
-		_, deleteErr = store.DeleteProfile(ctx, profileID)
-	}
-	if auditErr != nil {
+		}
+		if deleteErr != nil {
+			return deleteErr
+		}
+		held.Remove(ctx, profileID)
+		return nil
+	})
+	switch {
+	case err == nil:
+	case auditErr != nil && errors.Is(err, auditErr):
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to delete profile")
-	}
-	if deleteErr != nil {
+	case deleteErr != nil && errors.Is(err, deleteErr):
 		return apiError(http.StatusNotFound, "not_found", "Profile not found")
+	default:
+		return avatarError(err, apiError(http.StatusInternalServerError, "internal_error", "Failed to delete profile"))
 	}
 	auditmutation.CommitMutation(ctx, audit)
 	if followUp != nil {
@@ -1115,55 +1033,6 @@ func (h *ProfileHandler) DeleteProfile(ctx context.Context, cmd ProfileDeleteCom
 	}
 	h.afterProfileDeleted(ctx, userID, *profile, devices, deletedCollections, registry)
 	return nil
-}
-
-// HandleVerifyPIN handles POST /profiles/{id}/verify-pin.
-func (h *ProfileHandler) HandleVerifyPIN(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	profileID := chi.URLParam(r, "id")
-	if profileID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Profile ID is required")
-		return
-	}
-
-	var req verifyPINRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-
-	if req.PIN == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "PIN is required")
-		return
-	}
-
-	claims := apimw.GetClaims(r.Context())
-	if claims == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-	result, err := h.VerifyPIN(r.Context(), ProfileVerifyPINCommand{
-		UserID: userID, SessionID: claims.SessionID, ProfileID: profileID, PIN: req.PIN,
-	})
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-
-	resp := verifyPINResponse{
-		Valid:        result.Valid,
-		ProfileToken: result.ProfileToken,
-	}
-	if !result.ExpiresAt.IsZero() {
-		resp.ExpiresAt = result.ExpiresAt.UTC().Format(time.RFC3339)
-	}
-
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // ProfileVerifyPINCommand is a PIN check with its request already parsed
@@ -1356,10 +1225,17 @@ func (h *ProfileHandler) toProfileResponses(
 	return out
 }
 
+// WithAccountDelete runs an account's delete under its avatar lock and, when
+// the delete succeeds, removes the account's avatar files. It is for an
+// enabled avatar service.
+func (h *ProfileHandler) WithAccountDelete(ctx context.Context, userID int, del func(context.Context, pglock.Session) error) error {
+	return h.Avatars.WithAccountDelete(ctx, userID, del)
+}
+
 // ResolveAvatar is the avatar_source and avatar_url a profile's stored avatar
 // reference renders as, delivered through this handler's avatar store.
 func (h *ProfileHandler) ResolveAvatar(ctx context.Context, ref string) (source, url string) {
-	return resolveProfileAvatar(ctx, h.AvatarStore, h.AvatarTTL, ref, h.AvatarResolver)
+	return h.Avatars.URL(ctx, ref)
 }
 
 // profileResponseWith builds the DTO from a profile row and its already
@@ -1373,6 +1249,12 @@ func (h *ProfileHandler) profileResponseWith(
 ) ProfileView {
 	p.Avatar = profileavatar.Reference(p.ID, p.Avatar)
 	avatarSource, avatarURL := h.ResolveAvatar(ctx, p.Avatar)
+	// A primary profile has no library limit (access.ProfileLibraryLimit); a
+	// stored one, from an older server or a restored backup, is not reported.
+	libraryRestricted, allowedLibraryIDs := p.LibraryRestrictionsEnabled, p.AllowedLibraryIDs
+	if p.IsPrimary {
+		libraryRestricted, allowedLibraryIDs = false, nil
+	}
 	return ProfileView{
 		ID:                         p.ID,
 		SyncID:                     p.SyncID,
@@ -1398,39 +1280,12 @@ func (h *ProfileHandler) profileResponseWith(
 		AutoSkipRecap:              p.AutoSkipRecap,
 		AutoPlayNextPreview:        p.AutoPlayNextPreview,
 		ShowForcedSubtitles:        prefs.ShowForcedSubtitles,
-		LibraryRestrictionsEnabled: p.LibraryRestrictionsEnabled,
-		AllowedLibraryIDs:          append([]int(nil), p.AllowedLibraryIDs...),
+		LibraryRestrictionsEnabled: libraryRestricted,
+		AllowedLibraryIDs:          append([]int(nil), allowedLibraryIDs...),
 		MaxPlaybackQuality:         access.NormalizePlaybackQuality(p.MaxPlaybackQuality),
 		CreatedAt:                  p.CreatedAt,
 		UpdatedAt:                  p.UpdatedAt,
 	}
-}
-
-// HandleListHouseholdSessions handles GET /profiles/household/sessions.
-func (h *ProfileHandler) HandleListHouseholdSessions(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	sessions, err := h.ListHouseholdSessions(r.Context(), HouseholdSessionsQuery{
-		UserID:          userID,
-		ActiveProfileID: activeProfileIDOf(r),
-		VerifyProfile: func(profile *userstore.Profile) error {
-			return verifyProfileTokenFor(r, h.ProfileTokens, profile)
-		},
-	})
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Code == codeProfileManagement {
-			writeProfileManagementPermissionError(w, apiErr.cause)
-			return
-		}
-		writeAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, sessions)
 }
 
 // PlaybackSessionView is one live playback session as the session listings

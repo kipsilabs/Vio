@@ -2,7 +2,6 @@ package transcodenode
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,13 +15,14 @@ import (
 // writeNodeFFmpegFailingOn writes a fake FFmpeg that exits before its first
 // manifest when its arguments contain failPattern and otherwise writes a
 // playable manifest and keeps running. Every transcode invocation is logged.
-// nodeFFmpegProgress is the -progress stream a real video encode writes to
-// stdout while it muxes. A fake transport that stands for a playable encode
-// must report decoded frames: the frame counter is what tells a decode that
-// produced pictures from one that only muxed audio.
-const nodeFFmpegProgress = "printf 'frame=48\\nout_time_us=4000000\\nprogress=continue\\n';\n"
-
 func writeNodeFFmpegFailingOn(t *testing.T, failPattern string) (ffmpegPath, logPath string) {
+	t.Helper()
+	return writeNodeFFmpegFailingWith(t, failPattern, "intentional hardware failure")
+}
+
+// writeNodeFFmpegFailingWith is writeNodeFFmpegFailingOn with the stderr line
+// the failing attempt prints.
+func writeNodeFFmpegFailingWith(t *testing.T, failPattern, stderr string) (ffmpegPath, logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	ffmpegPath = filepath.Join(dir, "fake-ffmpeg.sh")
@@ -32,17 +32,16 @@ func writeNodeFFmpegFailingOn(t *testing.T, failPattern string) (ffmpegPath, log
 		"last=\"\"\n" +
 		"for arg in \"$@\"; do last=\"$arg\"; done\n" +
 		"case \"$last\" in *.m3u8) printf '%s\\n' \"$*\" >> \"" + logPath + "\" ;; esac\n" +
-		"case \"$*\" in *'" + failPattern + "'*) echo 'intentional hardware failure' >&2; exit 1 ;; esac\n" +
+		"case \"$*\" in *'" + failPattern + "'*) echo '" + stderr + "' >&2; exit 1 ;; esac\n" +
 		"case \"$last\" in\n" +
 		"  *.m3u8) out=\"$(dirname \"$last\")\"; mkdir -p \"$out\"; " +
-		"printf '\\000\\000\\000\\010ftyp\\000\\000\\000\\010moov' > \"$out/init.mp4\"; printf x > \"$out/seg_0.m4s\"; " +
+		"printf x > \"$out/init.mp4\"; printf x > \"$out/seg_0.m4s\"; " +
 		"printf x > \"$out/seg_1.m4s\"; printf x > \"$out/seg_2.m4s\"; " +
 		"printf '#EXTM3U\\n#EXT-X-VERSION:7\\n#EXT-X-TARGETDURATION:2\\n" +
 		"#EXT-X-MEDIA-SEQUENCE:0\\n#EXT-X-MAP:URI=\"init.mp4\"\\n" +
 		"#EXTINF:2.0,\\nseg_0.m4s\\n#EXTINF:2.0,\\nseg_1.m4s\\n" +
 		"#EXTINF:2.0,\\nseg_2.m4s\\n' > \"$last\" ;;\n" +
 		"esac\n" +
-		nodeFFmpegProgress +
 		"exec sleep 30\n"
 	if err := os.WriteFile(ffmpegPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -89,31 +88,6 @@ func autoTranscodeStartRequest(req TranscodeStartRequest) TranscodeStartRequest 
 		HWAccel:           "auto",
 		RequireReady:      req.RequireReady,
 		AutoFallbackReady: req.AutoFallbackReady,
-	}
-}
-
-func TestHandleStartRequireReadyAutoKeepsGPUEncodeWithCPUDecode(t *testing.T) {
-	server := newTestServer(t)
-	server.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
-	ffmpegPath, logPath := writeNodeFFmpegFailingOn(t, "-hwaccel cuda")
-	server.watcher.Config().Playback.FFmpegPath = ffmpegPath
-	useAutoNVENCPipeline(t, server)
-
-	rr, session := startRegisteredSession(t, server, autoTranscodeStartRequest(TranscodeStartRequest{SessionID: "auto-mixed-1", RequireReady: true}))
-
-	var response TranscodeStartResponse
-	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
-		t.Fatal(err)
-	}
-	if response.HWAccel != "nvenc" || !response.SoftwareVideoDecode {
-		t.Fatalf("response = %+v, want NVENC with software_video_decode", response)
-	}
-	if got := session.Opts().OutputDir; got != server.sessionOutputDir("auto-mixed-1") {
-		t.Fatalf("session output dir = %q, want the session directory", got)
-	}
-	invocations := readNodeFFmpegInvocations(t, logPath)
-	if len(invocations) != 2 || strings.Contains(invocations[1], "-hwaccel cuda") || !strings.Contains(invocations[1], "h264_nvenc") {
-		t.Fatalf("invocations = %q, want full hardware then CPU decode with NVENC", invocations)
 	}
 }
 

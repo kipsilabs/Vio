@@ -33,16 +33,27 @@ const playbackSurfaceFilters: QueryFilters[] = [
  * continue-watching and related rows without a full app refresh.
  */
 export async function invalidatePlaybackSurfaceQueries(queryClient: QueryClient) {
-  await Promise.all([
-    queryClient.invalidateQueries({
-      queryKey: catalogKeys.all,
-      predicate: (query) => !isTerminalItemDetailNotFound(query),
-    }),
-    queryClient.invalidateQueries({ queryKey: progressKeys.all }),
-    queryClient.invalidateQueries({ queryKey: historyKeys.all }),
-    queryClient.invalidateQueries({ queryKey: recKeys.all }),
-    queryClient.invalidateQueries({ queryKey: personKeys.all }),
-    queryClient.invalidateQueries({ queryKey: sectionKeys.homeItemsRoot() }),
-    queryClient.invalidateQueries({ queryKey: sectionKeys.libraryRoot() }),
-  ]);
+  await Promise.all(
+    playbackSurfaceFilters.map((filters) => queryClient.invalidateQueries(filters)),
+  );
+}
+
+const isFirstFetch = (query: Query) =>
+  query.state.data === undefined && query.state.fetchStatus === "fetching";
+
+/**
+ * Re-reads playback-derived surfaces after a write has landed. A first fetch
+ * still in flight may have read before the write, and invalidating it would
+ * reuse that fetch, so it is cancelled and started again.
+ */
+export async function refreshPlaybackSurfaceQueries(queryClient: QueryClient) {
+  await Promise.all(
+    playbackSurfaceFilters.map((filters) =>
+      queryClient.cancelQueries({
+        ...filters,
+        predicate: (query) => isFirstFetch(query) && (filters.predicate?.(query) ?? true),
+      }),
+    ),
+  );
+  await invalidatePlaybackSurfaceQueries(queryClient);
 }

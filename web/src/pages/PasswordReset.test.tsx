@@ -7,6 +7,7 @@ import PasswordReset from "./PasswordReset";
 import completed from "../../../contracts/api/v2/fixtures/password_reset_completed.json";
 import lookupFixture from "../../../contracts/api/v2/fixtures/password_reset_lookup.json";
 import capabilityFixture from "../../../contracts/api/v2/fixtures/password_reset_capability.json";
+import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
 
 const auth = vi.hoisted(() => ({
   completeLogin: vi.fn(),
@@ -22,9 +23,10 @@ vi.mock("@/components/auth/AuthBackground", () => ({ AuthBackground: () => null 
 let submit: () => Promise<Response>;
 const fetchMock = vi.fn<typeof fetch>();
 
-function mount() {
-  return renderRoutes("/reset-password/secret-token", {
-    "/reset-password/:token": <PasswordReset />,
+function mount(link = "/reset-password#secret-token") {
+  openLink(link);
+  return renderRoutes("/reset-password", {
+    "/reset-password": <PasswordReset />,
     "/profiles": <p>Profile picker</p>,
     "/login": <p>Ordinary login</p>,
     "/forgot-password": <p>Request a link</p>,
@@ -39,7 +41,8 @@ async function fill(password = "new-password", confirmation = password) {
 function send() {
   fireEvent.submit(screen.getByRole("button", { name: "Save password" }).closest("form")!);
 }
-const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+const completions = () => bodiesSentTo(fetchMock, "/api/v2/password-resets/complete");
+const lookups = () => bodiesSentTo(fetchMock, "/api/v2/password-resets/lookup");
 
 beforeEach(() => {
   setAccessToken(null);
@@ -91,5 +94,5 @@ it("reports a committed reset whose sign-in failed without replaying it", async 
   send();
   await screen.findByText(new RegExp(`Sign in as ${lookupFixture.username}`));
   expect(auth.completeLogin).not.toHaveBeenCalled();
-  expect(posts()).toHaveLength(1);
+  expect(completions()).toHaveLength(1);
 });

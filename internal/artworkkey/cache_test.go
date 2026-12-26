@@ -121,7 +121,7 @@ var malformedAvatarKeys = map[string]string{
 // of a response for each key, and which keys a repair may rebuild. now is a
 // whole second, as the Unix-second arithmetic reads it.
 //
-//nolint:funlen,gocyclo // One table per rule, all over one shared set of keys.
+//nolint:funlen // One table per rule, all over one shared set of keys.
 func TestResponseRulesForKeys(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	catalogKey := artworkkey.Build("tmdb/movies/550/poster", "w500", hexA, ".webp")

@@ -12,7 +12,8 @@ import (
 
 // TestAdminTerminateStopsThenNotifies drives the v2 terminate against a live
 // session: the session is stopped first, the client is notified only when a
-// lane is open, and a repeat on the now-unknown session is 404.
+// lane is open, and a repeat on the now-unknown session (one without an
+// attempt row, as on the bridge) is 404.
 func TestAdminTerminateStopsThenNotifies(t *testing.T) {
 	for _, lane := range []string{"offline", "online"} {
 		t.Run(lane, func(t *testing.T) {

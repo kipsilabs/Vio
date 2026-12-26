@@ -43,13 +43,18 @@ func exposeTiming(ctx huma.Context, next func(huma.Context)) {
 
 // RawImpliedStatuses lists only failures of the shared authorization gates.
 // Raw handlers declare their own protocol statuses; JSON negotiation and Huma
-// input validation do not run on byte streams.
-func RawImpliedStatuses(class Class, serviceBacked bool) []int {
+// input validation do not run on byte streams. A public operation naming a
+// rate-limit bucket adds 429, as in ImpliedStatuses.
+func RawImpliedStatuses(class Class, serviceBacked, rateLimited bool) []int {
 	if class == ClassPublic {
-		if serviceBacked {
-			return []int{http.StatusServiceUnavailable}
+		var statuses []int
+		if rateLimited {
+			statuses = append(statuses, http.StatusTooManyRequests)
 		}
-		return nil
+		if serviceBacked {
+			statuses = append(statuses, http.StatusServiceUnavailable)
+		}
+		return statuses
 	}
 	statuses := []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable}
 	if resolvesProfile(class) {
@@ -151,6 +156,11 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if reg.hasDeclaredRoute(op.Method, rawRouterPath(op.Path, raw.WildcardParam)) {
 		fail("duplicate raw route")
 	}
+	if op.SameOrigin {
+		// Neither the CORS exclusion nor the Fetch Metadata gate covers raw
+		// routes, so accepting the flag here would fail open.
+		fail("SameOrigin is for structured operations")
+	}
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
@@ -197,7 +207,7 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if resolvesProfile(op.Class) {
 		op.Parameters = append(op.Parameters, profileHeaderFor(&op), profileTokenHeaderParam())
 	}
-	for _, status := range RawImpliedStatuses(op.Class, op.ServiceBacked) {
+	for _, status := range RawImpliedStatuses(op.Class, op.ServiceBacked, op.RateLimitBucket != "") {
 		key := strconv.Itoa(status)
 		if _, exists := op.Responses[key]; !exists {
 			op.Responses[key] = &huma.Response{Description: http.StatusText(status), Content: map[string]*huma.MediaType{
@@ -216,7 +226,12 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 		r, w := humachi.Unwrap(ctx)
 		handler.ServeHTTP(w, r.WithContext(ctx.Context()))
 	}
-	for _, middleware := range []func(huma.Context, func(huma.Context)){observeIdentity, classGate(reg.deps), observeOperation} {
+	middlewares := []func(huma.Context, func(huma.Context)){observeIdentity, classGate(reg.deps), observeOperation}
+	if raw.TimingAllowOrigin {
+		// Last wraps outermost.
+		middlewares = append(middlewares, exposeTiming)
+	}
+	for _, middleware := range middlewares {
 		next := serve
 		serve = func(ctx huma.Context) { middleware(ctx, next) }
 	}

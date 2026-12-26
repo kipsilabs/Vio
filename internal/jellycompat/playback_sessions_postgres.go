@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/watchsync"
@@ -75,7 +76,7 @@ const (
 // only serializes unrelated negotiations because the subsequent DELETE remains
 // scoped by exact values.
 func negotiatedSessionAdvisoryLockKey(compatToken, clientDeviceID, routeItemID string) int64 {
-	const domain = "vio:jellycompat:negotiated-session:v1"
+	const domain = "silo:jellycompat:negotiated-session:v1"
 	framed := make([]byte, 0, len(domain)+3*8+len(compatToken)+len(clientDeviceID)+len(routeItemID))
 	framed = append(framed, domain...)
 	for _, component := range [...]string{compatToken, clientDeviceID, routeItemID} {
@@ -86,9 +87,13 @@ func negotiatedSessionAdvisoryLockKey(compatToken, clientDeviceID, routeItemID s
 	return int64(binary.BigEndian.Uint64(digest[:8]))
 }
 
+type negotiatedSessionAdvisoryLockExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
 func acquireNegotiatedSessionAdvisoryLock(
 	ctx context.Context,
-	executor sessionExecer,
+	executor negotiatedSessionAdvisoryLockExecutor,
 	compatToken, clientDeviceID, routeItemID string,
 ) error {
 	// Current-main processes know only the legacy text-derived key. Taking it
@@ -96,6 +101,9 @@ func acquireNegotiatedSessionAdvisoryLock(
 	// process then takes the versioned bigint key in the same order. Once this
 	// bridge has shipped for a full release, a later release can remove the
 	// legacy acquisition while still coordinating with bridged processes.
+	// A route that names a media source carries its id dashed from older
+	// processes and compact from newer ones; both lock on the dashed spelling.
+	routeItemID = canonicalCompatID(routeItemID)
 	legacyScope := negotiatedPlaybackScope(compatToken, clientDeviceID, routeItemID)
 	if _, err := executor.Exec(ctx, negotiatedSessionLegacyAdvisoryLockQuery, legacyScope); err != nil {
 		return fmt.Errorf("acquiring legacy negotiated playback session advisory lock: %w", err)
@@ -228,37 +236,48 @@ func (d *DurableCompatPlaybackStore) Put(session PlaybackSession) {
 // unstarted negotiations for the same compat token, client device, and item.
 // The advisory transaction lock makes the replacement atomic across Silo
 // processes; the in-memory mutation is likewise atomic for the local process.
-func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) {
+//
+// Unlike Put, a failed write is returned and the negotiation is dropped from
+// the cache: nothing has used its PlaySessionId yet, and an ID only this
+// process could resolve would fail on every other replica. The cached
+// negotiations it displaced are restored.
+func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) error {
 	if d.pool == nil {
-		d.mem.PutNegotiated(session)
-		return
+		return d.mem.PutNegotiated(session)
 	}
 
 	scope := negotiatedPlaybackScope(session.CompatToken, session.ClientDeviceID, session.RouteItemID)
 	unlockSession := d.lockSessionMutation(scope)
 	defer unlockSession()
 	d.cacheMutationMu.RLock()
-	stored, locallyRemoved := d.mem.putNegotiatedNormalized(session)
+	stored, displaced := d.mem.putNegotiatedNormalized(session)
 	defer d.finishCacheMutation(stored.ID, stored.CompatToken)
 	d.markIDValidated(stored.ID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	durablyRemoved, err := d.replaceUnstartedNegotiation(ctx, stored)
+	d.clearUnpersisted(stored.ID)
 	if err != nil {
-		d.markUnpersisted(stored.ID)
 		slog.WarnContext(ctx, "persist negotiated compat playback session failed",
 			"component", "jellycompat",
 			"error", err,
 			"play_session_id", playSessionFingerprint(stored.ID),
 		)
-	} else {
-		d.clearUnpersisted(stored.ID)
+		// The transaction rolled back, so the displaced negotiations are still
+		// durable and the client may hold their URLs: put them back in the
+		// cache with their bookkeeping untouched.
+		d.mem.undoNegotiated(stored.ID, displaced)
+		for _, s := range displaced {
+			d.bumpCacheGenerations(s.ID, "")
+		}
+		d.invalidateValidation("", stored.CompatToken)
+		return err
 	}
 
-	removed := make(map[string]struct{}, len(locallyRemoved)+len(durablyRemoved))
-	for _, id := range locallyRemoved {
-		removed[id] = struct{}{}
+	removed := make(map[string]struct{}, len(displaced)+len(durablyRemoved))
+	for _, s := range displaced {
+		removed[s.ID] = struct{}{}
 	}
 	for _, id := range durablyRemoved {
 		removed[id] = struct{}{}
@@ -270,6 +289,7 @@ func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) {
 		d.bumpCacheGenerations(id, "")
 	}
 	d.invalidateValidation("", stored.CompatToken)
+	return nil
 }
 
 func (d *DurableCompatPlaybackStore) replaceUnstartedNegotiation(
@@ -294,13 +314,13 @@ func (d *DurableCompatPlaybackStore) replaceUnstartedNegotiation(
 			WHERE id <> $1
 				AND compat_token = $2
 				AND data->>'ClientDeviceID' = $3
-				AND data->>'RouteItemID' = $4
+				AND data->>'RouteItemID' = ANY($4::text[])
 				AND COALESCE(data->>'NegotiationVariant', '') = $6
 				AND COALESCE(data->>'UpstreamSessionID', '') = ''
 				AND COALESCE((data->>'Terminal')::boolean, false) = false
 				AND expires_at > $5
 			RETURNING id
-		`, session.ID, session.CompatToken, session.ClientDeviceID, session.RouteItemID, d.now(), session.NegotiationVariant)
+		`, session.ID, session.CompatToken, session.ClientDeviceID, compatIDSpellings(session.RouteItemID), d.now(), session.NegotiationVariant)
 		if err != nil {
 			return nil, err
 		}
@@ -368,11 +388,11 @@ func (d *DurableCompatPlaybackStore) Lookup(id string) (*PlaybackSession, bool, 
 
 func (d *DurableCompatPlaybackStore) lookup(id string, retryEviction bool) (*PlaybackSession, bool, error) {
 	if d.pool == nil {
-		return d.mem.Get(id)
+		return d.mem.Lookup(id)
 	}
 	cached, cachedOK := d.mem.Get(id)
 	if cachedOK && cached.UpstreamSessionID != "" && !d.shouldRevalidateID(id) {
-		return cached, cachedOK
+		return cached, cachedOK, nil
 	}
 	if !cachedOK {
 		// Cold callers must load (or share a future single-flight); another
@@ -404,18 +424,18 @@ func (d *DurableCompatPlaybackStore) lookup(id string, retryEviction bool) (*Pla
 		d.clearPendingUpdates(id)
 	} else if ok && d.hasPendingUpdates(id) {
 		if current, currentOK := d.mem.Get(id); currentOK {
-			return current, true
+			return current, true, nil
 		}
 	}
 	if ok && !s.Terminal {
 		if local, localOK := d.mem.GetFinalizable(id, s.CompatToken); localOK && local.Terminal {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	if !ok {
 		compatToken := d.mem.compatTokenForID(id)
 		if current, currentOK := d.mem.GetFinalizable(id, compatToken); currentOK && d.repairUnpersisted(current) {
-			return d.mem.Get(id)
+			return d.mem.Lookup(id)
 		}
 		d.clearUnpersisted(id)
 		d.clearPendingUpdates(id)
@@ -423,12 +443,12 @@ func (d *DurableCompatPlaybackStore) lookup(id string, retryEviction bool) (*Pla
 		if cachedOK || compatToken != "" {
 			d.bumpCacheGenerations(id, "")
 		}
-		return nil, false
+		return nil, false, nil
 	}
 	d.clearUnpersisted(id)
 	d.mem.Put(*s)
 	d.bumpCacheGenerations(id, s.CompatToken)
-	return d.mem.Get(id)
+	return d.mem.Lookup(id)
 }
 
 // Delete removes the session from both the cache and Postgres.
@@ -2006,7 +2026,12 @@ func (d *DurableCompatPlaybackStore) findUnidentifiedPlayback(ctx context.Contex
 	}
 	rows, err := d.pool.Query(ctx, `
  SELECT id, data->>'RouteItemID',
+ COALESCE(data->>'StaticSourceID', ''),
+ COALESCE((data->>'UpstreamMediaFileID')::int, 0),
  ARRAY(SELECT source->>'ID' FROM jsonb_array_elements(
+ CASE WHEN jsonb_typeof(data->'MediaSources') = 'array' THEN data->'MediaSources' ELSE '[]'::jsonb END
+ ) source),
+ ARRAY(SELECT COALESCE((source->>'FileID')::int, 0) FROM jsonb_array_elements(
  CASE WHEN jsonb_typeof(data->'MediaSources') = 'array' THEN data->'MediaSources' ELSE '[]'::jsonb END
  ) source)
  FROM jellycompat_playback_sessions
@@ -2021,11 +2046,16 @@ func (d *DurableCompatPlaybackStore) findUnidentifiedPlayback(ctx context.Contex
 	for rows.Next() {
 		var candidate PlaybackSession
 		var sourceIDs []string
-		if err := rows.Scan(&candidate.ID, &candidate.RouteItemID, &sourceIDs); err != nil {
+		var sourceFileIDs []int
+		if err := rows.Scan(&candidate.ID, &candidate.RouteItemID, &candidate.StaticSourceID, &candidate.UpstreamMediaFileID, &sourceIDs, &sourceFileIDs); err != nil {
 			return nil, err
 		}
-		for _, id := range sourceIDs {
-			candidate.MediaSources = append(candidate.MediaSources, PlaybackMediaSource{ID: id})
+		for i, id := range sourceIDs {
+			fileID := 0
+			if i < len(sourceFileIDs) {
+				fileID = sourceFileIDs[i]
+			}
+			candidate.MediaSources = append(candidate.MediaSources, PlaybackMediaSource{ID: id, FileID: fileID})
 		}
 		if !reportMatchesPlaySession(&candidate, report) {
 			continue

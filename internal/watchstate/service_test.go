@@ -142,7 +142,7 @@ func TestImportedWatchIfNewerAgainstExistingResume(t *testing.T) {
 
 func TestImportedWatchIfNewerSuppressesHiddenOlderWatch(t *testing.T) {
 	store, db := newTestUserStore(t)
-	defer func() { _ = db.Close() }()
+	defer db.Close()
 	createWatchstateProfile(t, store)
 
 	hiddenBefore := time.Date(2026, 5, 5, 12, 0, 0, 0, time.UTC)
@@ -195,7 +195,7 @@ func newTestUserStore(t *testing.T) (userstore.UserStore, *sql.DB) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	if err := userdb.InitSchema(db); err != nil {
-		_ = db.Close()
+		db.Close()
 		t.Fatalf("InitSchema: %v", err)
 	}
 	return userdb.NewSQLiteUserStore(db), db
@@ -206,43 +206,6 @@ func createWatchstateProfile(t *testing.T, store userstore.UserStore) {
 	if err := store.CreateProfile(context.Background(), userstore.Profile{ID: "profile-1", Name: "Profile"}); err != nil {
 		t.Fatalf("CreateProfile: %v", err)
 	}
-}
-
-// batchTestEpisodeRepo is testEpisodeRepo plus the GetByIDs batch capability,
-// so the bulk identity path is what gets exercised. It counts calls to prove
-// a series mark no longer issues one lookup per episode.
-type batchTestEpisodeRepo struct {
-	testEpisodeRepo
-	batchCalls int
-}
-
-func (r *batchTestEpisodeRepo) GetByIDs(_ context.Context, contentIDs []string) ([]*models.Episode, error) {
-	r.batchCalls++
-	found := make([]*models.Episode, 0, len(contentIDs))
-	for _, contentID := range contentIDs {
-		if episode, ok := r.episodes[contentID]; ok {
-			found = append(found, episode)
-		}
-	}
-	return found, nil
-}
-
-// batchTestProviderIDRepo adds the GetByContentIDs batch capability and counts
-// calls, pinning that a whole series resolves in one provider-ID query.
-type batchTestProviderIDRepo struct {
-	testProviderIDRepo
-	batchCalls int
-}
-
-func (r *batchTestProviderIDRepo) GetByContentIDs(_ context.Context, contentIDs []string) (map[string][]*models.MediaItemProviderID, error) {
-	r.batchCalls++
-	out := make(map[string][]*models.MediaItemProviderID, len(contentIDs))
-	for _, contentID := range contentIDs {
-		if rows, ok := r.ids[contentID]; ok {
-			out[contentID] = rows
-		}
-	}
-	return out, nil
 }
 
 // TestManualMarkWatchedSeriesIsAtomicOnCancel is the regression test for the

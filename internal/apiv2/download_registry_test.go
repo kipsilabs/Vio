@@ -37,16 +37,6 @@ func (f *fakeDownloadRegistry) ListPage(_ context.Context, user int, profile, de
 	f.limit = limit
 	return f.page, f.err
 }
-func (f *fakeDownloadRegistry) Get(_ context.Context, user int, profile, device, id string) (*downloads.Download, error) {
-	f.user = user
-	f.profile = profile
-	f.device = device
-	f.id = id
-	if f.err != nil {
-		return nil, f.err
-	}
-	return &downloads.Download{ID: id, UserID: user, ProfileID: profile, DeviceID: device, ContentID: "movie", MediaFileID: 42, Status: downloads.StatusPreparing, Kind: downloads.KindQueued, CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, nil
-}
 func (f *fakeDownloadRegistry) ReportStatus(_ context.Context, user int, profile, device, id string, event downloads.StatusEvent) (*downloads.Download, error) {
 	f.user = user
 	f.profile = profile

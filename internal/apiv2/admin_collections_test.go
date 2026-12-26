@@ -9,6 +9,8 @@ import (
 )
 
 type fakeAdminCollections struct {
+	listReads, sectionReads, countReads int
+	countedIDs                          []string
 	AdminCollectionService
 	AdminCollectionExtrasService
 	view         handlers.AdminCollection

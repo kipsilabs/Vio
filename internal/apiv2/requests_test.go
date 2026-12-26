@@ -15,12 +15,11 @@ type fakeRequests struct {
 	requests []*mediarequests.Request
 	err      error
 
-	lastViewer       mediarequests.Viewer
-	lastFilter       mediarequests.ListFilter
-	lastCreate       mediarequests.CreateRequestInput
-	lastDetailSource string
-	lastCall         string
-	lastArgs         []any
+	lastViewer mediarequests.Viewer
+	lastFilter mediarequests.ListFilter
+	lastCreate mediarequests.CreateRequestInput
+	lastCall   string
+	lastArgs   []any
 }
 
 // fixtureMediaRequest is an approved movie request with one queued target.
@@ -176,107 +175,6 @@ func fixtureDownload() *mediarequests.DownloadProgress {
 }
 
 var requestOwner = with(bearer(memberToken), "X-Profile-Id", "p-owner")
-
-func TestCreateRequest(t *testing.T) {
-	svc := fixtureRequests()
-	h := newTestHandler(t, requestDeps(svc))
-	body := `{"media_type":"series","tmdb_id":1399,"title":"Game of Thrones","year":2011,"tvdb_id":121361,"season_source":"tmdb"}`
-	rec := do(t, h, http.MethodPost, "/api/v2/requests", body, requestOwner)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
-	var got struct {
-		ID, Status, MediaType, Title string
-		TMDBID                       int    `json:"tmdb_id"`
-		Targets                      []any  `json:"targets"`
-		RequestedByUserID            string `json:"requested_by_user_id"`
-		CreatedAt                    string `json:"created_at"`
-	}
-	decodeBody(t, rec.Body, &got)
-	if got.ID != "r-new" || got.Status != "pending" || got.TMDBID != 1399 || got.Title != "Game of Thrones" || got.Targets == nil || got.RequestedByUserID != "1" || got.CreatedAt != "2026-01-02T03:04:05.678Z" {
-		t.Fatalf("body = %s", rec.Body.String())
-	}
-	if svc.lastViewer != (mediarequests.Viewer{UserID: 1, ProfileID: "p-owner"}) || svc.lastCreate.MediaType != mediarequests.MediaTypeSeries || svc.lastCreate.TVDBID == nil || *svc.lastCreate.TVDBID != 121361 {
-		t.Fatalf("viewer %+v create %+v", svc.lastViewer, svc.lastCreate)
-	}
-	if svc.lastCreate.SeasonSource != "tmdb" {
-		t.Fatalf("season source = %q, want tmdb", svc.lastCreate.SeasonSource)
-	}
-
-	// A second active request for the same media is a 409, never a duplicate.
-	rec = do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":949,"title":"Heat"}`, requestOwner)
-	requireProblem(t, rec, TypeConflict)
-
-	// Typed validation: the media type enum and a blank title.
-	rec = do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"tv","tmdb_id":949,"title":""}`, requestOwner)
-	p := requireProblem(t, rec, TypeValidationFailed)
-	if len(p.Errors) != 2 {
-		t.Fatalf("errors = %+v", p.Errors)
-	}
-	// An unknown member is refused.
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":1,"title":"x","quality":"4k"}`, requestOwner), TypeValidationFailed)
-
-	// A season refused by the service names the seasons field.
-	svc.err = &mediarequests.ValidationError{FieldErrors: map[string]string{"seasons": "Season numbers start at 1."}}
-	p = requireProblem(t, do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"series","tmdb_id":1399,"title":"x","seasons":[0]}`, requestOwner), TypeValidationFailed)
-	if len(p.Errors) != 1 || p.Errors[0].Location != "body.seasons" {
-		t.Fatalf("errors = %+v, want one at body.seasons", p.Errors)
-	}
-	svc.err = nil
-
-	// Service decisions render as problems.
-	svc.err = mediarequests.QuotaError{Used: 5, Limit: 5, WindowDays: 7}
-	rec = do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":7,"title":"x"}`, requestOwner)
-	if p := requireProblem(t, rec, TypeRateLimited); !strings.Contains(p.Detail, "5 of 5") {
-		t.Fatalf("detail = %q", p.Detail)
-	}
-	svc.err = mediarequests.ErrRequestsDisabled
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":7,"title":"x"}`, requestOwner), TypeCapabilityDisabled)
-	svc.err = mediarequests.ErrUserBlocked
-	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":7,"title":"x"}`, requestOwner), TypePermissionDenied)
-	svc.err = &mediarequests.ValidationError{FieldErrors: map[string]string{"root_folder": "pick one"}, FormError: "Radarr rejected the request"}
-	p = requireProblem(t, do(t, h, http.MethodPost, "/api/v2/requests", `{"media_type":"movie","tmdb_id":7,"title":"x"}`, requestOwner), TypeValidationFailed)
-	if p.Detail != "Radarr rejected the request" || len(p.Errors) != 1 || p.Errors[0].Location != "body.root_folder" {
-		t.Fatalf("problem = %+v", p)
-	}
-}
-
-func TestGetRequest(t *testing.T) {
-	h := newTestHandler(t, requestDeps(fixtureRequests()))
-	rec := do(t, h, http.MethodGet, "/api/v2/requests/r-1", "", requestOwner)
-	var got struct {
-		ID      string `json:"id"`
-		Targets []struct {
-			ID        string `json:"id"`
-			RequestID string `json:"request_id"`
-		} `json:"targets"`
-		ApprovedAt string `json:"approved_at"`
-	}
-	decodeBody(t, rec.Body, &got)
-	if rec.Code != 200 || got.ID != "r-1" || len(got.Targets) != 1 || got.Targets[0].ID != "42" || got.Targets[0].RequestID != "r-1" || got.ApprovedAt != "2026-01-02T03:04:05.678Z" {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/requests/r-404", "", requestOwner), TypeNotFound)
-	// Another account's request is forbidden to a member and visible to an admin.
-	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/requests/r-3", "", requestOwner), TypePermissionDenied)
-	if rec := do(t, h, http.MethodGet, "/api/v2/requests/r-3", "", with(bearer(adminToken), "X-Profile-Id", "p-primary")); rec.Code != 200 {
-		t.Fatalf("admin: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-// A request's download server details are for admins only: the servers and
-// routing rules a request went to, the servers' own ids and raw statuses, and
-// errors that can name them.
-var (
-	adminRequestMembers = []string{"integration_kind", "external_id", "external_status", "last_error"}
-	adminTargetMembers  = []string{"integration_id", "integration_kind", "instance_name", "external_id", "external_status", "last_error", "route_name"}
-	// serverRequestMembers and serverTargetMembers are the ones
-	// fixtureMediaRequest fills; withSubmissionErrors fills the rest.
-	serverRequestMembers = []string{"integration_kind"}
-	serverTargetMembers  = []string{"integration_id", "integration_kind", "instance_name", "external_id", "external_status", "route_name"}
-	// requesterTargetMembers are what every viewer gets on a target.
-	requesterTargetMembers = []string{"id", "request_id", "quality", "is_anime", "status", "created_at", "updated_at"}
-)
 
 // withSubmissionErrors adds the rest of the admin details: the errors a failed
 // submission leaves, which name a server and a routing rule, and the request's

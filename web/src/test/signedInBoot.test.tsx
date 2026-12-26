@@ -66,7 +66,10 @@ function HomeLayoutProbe() {
 }
 
 vi.mock("@/pages/Home", () => ({ default: HomeLayoutProbe }));
-vi.mock("@/lib/routeChunkPrefetch", () => ({ prefetchRouteChunks: () => () => {} }));
+vi.mock("@/lib/routeChunkPrefetch", () => ({
+  prefetchRouteChunks: () => () => {},
+  scheduleWhenIdle: () => () => {},
+}));
 vi.mock("@/player/hooks/useCodecDetection", async () => {
   const actual = await vi.importActual<typeof import("@/player/hooks/useCodecDetection")>(
     "@/player/hooks/useCodecDetection",
@@ -204,13 +207,6 @@ describe("app boot request budget", () => {
       // and the images capability read, which sizes artwork requests.
       total: 14,
     });
-    // The shell's theme, date/time, customization and playback preference hooks
-    // all resolve into one default-context batch, not one GET per hook.
-    const effectiveReads = server.requests.filter(
-      (request) => request.operation === "GET /api/v2/settings/values/effective",
-    );
-    expect(effectiveReads, log).toHaveLength(1);
-    expect(effectiveReads[0]!.url).toBe("/api/v2/settings/values/effective");
     // Home starts loading as soon as the token is back, beside the account read.
     const waveOf = (operation: string) =>
       server.requests.find((request) => request.operation?.startsWith(operation))?.wave;

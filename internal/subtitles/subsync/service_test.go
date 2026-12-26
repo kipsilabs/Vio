@@ -12,8 +12,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/mediaartifact"
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/nodeauth"
-	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
 )
 
@@ -174,16 +172,6 @@ type settingsMap map[string]string
 
 func (s settingsMap) Get(_ context.Context, key string) (string, error) { return s[key], nil }
 
-type nodeList []*nodepool.Node
-
-func (n nodeList) Nodes() []*nodepool.Node { return n }
-
-type fakeRemote func(req mediasample.Request) (mediasample.Result, error)
-
-func (f fakeRemote) Run(_ context.Context, _ string, _ nodeauth.Keyring, req mediasample.Request) (mediasample.Result, error) {
-	return f(req)
-}
-
 // fixture is a two-hour film whose provider subtitle runs `truth` off.
 type fixture struct {
 	svc       *Service
@@ -207,7 +195,7 @@ func newFixture(t *testing.T, truth subtitles.Timing, settings settingsMap, layo
 		files: fakeFiles{file}, artifacts: f.artifacts, settings: settings, notifier: f.notifier, node: "test", now: time.Now,
 		inline: true,
 	}
-	f.svc.sampler = newSampler(settings, nil, func() string { return "ffmpeg" }, nil)
+	f.svc.sampler = newSampler(settings, nil, nil, func() string { return "ffmpeg" })
 	f.svc.sampler.local = func(_ context.Context, req mediasample.Request) (mediasample.Result, error) {
 		f.decodes++
 		f.center = append(f.center, req.Audio.Speech.CenterChannel)

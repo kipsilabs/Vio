@@ -142,7 +142,7 @@ type episodeToken struct {
 // movie libraries by themselves.
 // rootRelative reports that directories start directly in a configured library
 // folder, so the first one may be the show itself.
-func parseEpisodeToken(name string, directories []string, rootRelative, allowNumericSeason bool, allowUnseasoned ...bool) (episodeToken, bool) { //nolint:funlen,gocyclo // upstream function exceeds Vio's complexity-30 limit; refactor tracked separately
+func parseEpisodeToken(name string, directories []string, rootRelative, allowNumericSeason bool, allowUnseasoned ...bool) (episodeToken, bool) {
 	bracketWeighed := false
 	// Every episode form below reads digits.
 	if !hasASCIIDigit(name) {

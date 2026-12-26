@@ -42,7 +42,7 @@ func TestPlaybackLifecycleTransitionsDB(t *testing.T) {
 		got, won, err := store.RecordEnd(ctx, AdminPlaybackHistoryEntry{
 			SessionID: id, UserID: account, ProfileID: "p-1", MediaFileID: 7, PlayMethod: "direct_play",
 			StartedAt: started.Format(time.RFC3339Nano), EndedAt: started.Add(time.Hour).Format(time.RFC3339Nano),
-			WatchedSeconds: position, EndReason: reason,
+			EndPositionSeconds: position, EndReason: reason,
 		}, LifecycleFrontendJellyfin)
 		if err != nil {
 			t.Fatal(err)
@@ -650,12 +650,4 @@ func TestOvertakenReportAppliesTheLatestSampleDB(t *testing.T) {
 			}
 		})
 	}
-}
-
-// failingEndAdminStore is the Postgres admin store whose end write always
-// fails, as a NOT NULL violation does.
-type failingEndAdminStore struct{ *PGPlaybackAdminStore }
-
-func (failingEndAdminStore) RecordEnd(context.Context, AdminPlaybackHistoryEntry, string) (LifecycleTransition, bool, error) {
-	return LifecycleTransition{}, false, errors.New("null value in column violates not-null constraint")
 }

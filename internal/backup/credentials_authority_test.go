@@ -122,8 +122,6 @@ func TestProfileComparisonCoversEveryField(t *testing.T) {
 	}
 	// Raw allowance rows, uncapped: no Profile field carries them.
 	compared["allowedCollections"] = true
-	compared["directTitles"] = true
-	compared["collectionTitles"] = true
 	compared["allowedServerCollections"] = true
 	compared["allowedLiveServerCollections"] = true
 	compared["allowedServerDefs"] = true
@@ -185,6 +183,13 @@ func TestProfileComparisonCoversEveryField(t *testing.T) {
 		if !loose.looserThan(strict) {
 			t.Errorf("looserThan misses a looser %s", f.Name)
 		}
+	}
+	// An unevaluable smart collection on the restored side must fail closed
+	// even when live also failed to evaluate the same smart collection.
+	bothFailed := strict
+	bothFailed.smartEvalFailed = true
+	if !bothFailed.looserThan(bothFailed) {
+		t.Error("looserThan carried credentials when both sides had unevaluable smart collections")
 	}
 	// A household manager without a PIN, where the live one has one, under
 	// another profile id too.

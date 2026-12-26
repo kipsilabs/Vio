@@ -31,7 +31,7 @@ type DownloadServer interface {
 // for items it believes it cannot download, so the flag stays true for every
 // account and this route enforces the download rules instead. An account
 // that may not download gets 403 here while its static streams keep playing.
-func (h *PlaybackHandler) HandleDownload(w http.ResponseWriter, r *http.Request) { //nolint:funlen,gocyclo // upstream HandleDownload exceeds Vio's 100-line and complexity-30 limits; refactor tracked separately
+func (h *PlaybackHandler) HandleDownload(w http.ResponseWriter, r *http.Request) {
 	session := SessionFromContext(r.Context())
 	if session == nil {
 		writeError(w, http.StatusUnauthorized, "Unauthorized", "Missing authentication token")
@@ -60,7 +60,7 @@ func (h *PlaybackHandler) HandleDownload(w http.ResponseWriter, r *http.Request)
 	if sourceFromRoute {
 		mediaSourceID = h.codec.EncodeIntID(EncodedIDMediaSource, routeFileID)
 	}
-	if mediaSourceID != "" { //nolint:nestif // upstream HandleDownload in download.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+	if mediaSourceID != "" {
 		matched := false
 		if fileID, decodeErr := h.codec.DecodeIntID(EncodedIDMediaSource, mediaSourceID); decodeErr == nil {
 			for _, v := range detail.Versions {
@@ -75,64 +75,6 @@ func (h *PlaybackHandler) HandleDownload(w http.ResponseWriter, r *http.Request)
 			// The route named a version the item no longer has; do not serve
 			// a different file.
 			writeError(w, http.StatusNotFound, "NotFound", "Media source not found")
-			return
-		}
-	}
-
-	// A virtual-library version has no local path: resolve and stream it
-	// directly instead of handing it to the download rules service below.
-	playSessionID := firstNonEmpty(r.URL.Query().Get("PlaySessionId"), r.URL.Query().Get("playSessionId"))
-	if source := h.boundVirtualDownloadSource(session, playSessionID, version.FileID, mediaSourceID); source != nil {
-		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(virtualDownloadName(source.Version)))
-		if streamErr := h.serveVirtualDirect(w, r, session, *source); streamErr != nil {
-			writeError(w, http.StatusBadGateway, "PlaybackUnavailable", "Failed to stream virtual playback")
-		}
-		return
-	}
-	if isCompatVirtualPath(version.FilePath) || strings.EqualFold(strings.TrimSpace(version.Container), "virtual") { //nolint:nestif // upstream HandleDownload in download.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
-		prepared, virtualSourceURI, virtualOwnerID, prepareErr := h.prepareVirtualPlaybackVersion(r.Context(), session, version)
-		if prepareErr != nil {
-			writeError(w, http.StatusBadGateway, "PlaybackUnavailable", "Failed to resolve virtual playback")
-			return
-		}
-		version = prepared
-		if h.fileResolver == nil {
-			writeError(w, http.StatusInternalServerError, "ServerError", "File resolver not available")
-			return
-		}
-		file, fileErr := h.fileResolver.GetByID(r.Context(), version.FileID)
-		if fileErr != nil {
-			writeError(w, http.StatusNotFound, "NotFound", "Media file not found")
-			return
-		}
-		if virtualSourceURI != "" {
-			source := PlaybackMediaSource{
-				FileID: version.FileID, Version: version,
-				VirtualSourceURI:                 virtualSourceURI,
-				VirtualSourceOwnerInstallationID: virtualOwnerID,
-			}
-			w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(virtualDownloadName(version)))
-			if streamErr := h.serveVirtualDirect(w, r, session, source); streamErr != nil {
-				writeError(w, http.StatusBadGateway, "PlaybackUnavailable", "Failed to stream virtual playback")
-			}
-			return
-		}
-		if isCompatVirtualFile(file) {
-			resolved, resolveErr := h.resolveAndProbeVirtualSource(r.Context(), file, session.StreamAppUserID, session.ProfileID)
-			if resolveErr != nil {
-				writeCompatUpstreamError(w, resolveErr)
-				return
-			}
-			source := PlaybackMediaSource{
-				FileID:                           version.FileID,
-				Version:                          applyVirtualProbeToVersion(version, resolved.file),
-				VirtualSourceURI:                 resolved.uri,
-				VirtualSourceOwnerInstallationID: resolved.ownerID,
-			}
-			w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(virtualDownloadName(source.Version)))
-			if streamErr := h.serveVirtualDirect(w, r, session, source); streamErr != nil {
-				writeCompatUpstreamError(w, streamErr)
-			}
 			return
 		}
 	}

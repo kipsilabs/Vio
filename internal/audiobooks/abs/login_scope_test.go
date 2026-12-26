@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 )
 
@@ -113,22 +116,20 @@ func assertResponseLibraries(t *testing.T, rec *httptest.ResponseRecorder, want 
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	var env struct {
-		Libraries []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"libraries"`
+		User struct {
+			LibrariesAccessible []string `json:"librariesAccessible"`
+		} `json:"user"`
 		UserDefaultLibraryID string `json:"userDefaultLibraryId"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(env.Libraries) != len(want) {
-		t.Fatalf("libraries = %+v, want %+v", env.Libraries, want)
+	ids := []string{}
+	for _, lib := range want {
+		ids = append(ids, audiobookLibraryID(lib))
 	}
-	for i, lib := range want {
-		if env.Libraries[i].ID != audiobookLibraryID(lib) || env.Libraries[i].Name != lib.Name {
-			t.Fatalf("library %d = %+v, want %+v", i, env.Libraries[i], lib)
-		}
+	if !slices.Equal(env.User.LibrariesAccessible, ids) {
+		t.Fatalf("librariesAccessible = %v, want %v", env.User.LibrariesAccessible, ids)
 	}
 	if env.UserDefaultLibraryID != audiobookLibraryID(want[0]) {
 		t.Fatalf("userDefaultLibraryId = %q, want %q", env.UserDefaultLibraryID, audiobookLibraryID(want[0]))

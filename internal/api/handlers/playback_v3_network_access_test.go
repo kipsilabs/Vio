@@ -39,7 +39,7 @@ func lanOnlyProxyPlanner(connected bool) (*nodepool.Planner, *nodepool.ProxyPool
 	}
 	proxies := nodepool.NewProxyPool()
 	proxies.SetNodes([]*nodepool.Node{node})
-	return nodepool.NewPlanner(proxies, nodepool.NewTranscodePool()), proxies
+	return nodepool.NewPlanner(proxies, nodepooltest.NewTranscodePool()), proxies
 }
 
 func assertAPIRelative(t *testing.T, rawURL string) {
@@ -66,8 +66,9 @@ func TestPrepareTransportV3ProviderPathNeverReceivesALANOrigin(t *testing.T) {
 		{"authorized origins", authorizedOriginsModeV3()},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+			handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 			handler.JWTSecret = "test-secret"
+			handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 			planner, proxies := lanOnlyProxyPlanner(false)
 			handler.NodePlanner = planner
 			grants := &recordingRecipeCardStoreV3{}
@@ -116,8 +117,9 @@ func TestPrepareTransportV3ProviderPathNeverReceivesALANOrigin(t *testing.T) {
 // The URL builders are the last line: even a caller that forgot the predicate
 // cannot mint a LAN URL for a provider-path client.
 func TestProxyURLBuildersRefuseALANOnlyProxyOnAProviderPath(t *testing.T) {
-	handler := NewPlaybackHandler(playback.NewSessionManager(0, 0))
+	handler := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0))
 	handler.JWTSecret = "test-secret"
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
 	file := v3HandlerFixtureFile(t)
 	lanOnly := &nodepool.Node{ID: 41, URL: testLANProxyURL}
 	tailnet := netaccess.Path{Provider: testTailnetProvider}
@@ -125,10 +127,10 @@ func TestProxyURLBuildersRefuseALANOnlyProxyOnAProviderPath(t *testing.T) {
 	card := playback.NewRecipeCard(session.UserID, session.ProfileID, file.ID, "", playback.TranscodeOpts{SessionID: session.ID, InputPath: file.FilePath})
 	handler.ProxyGrantStore = &recordingRecipeCardStoreV3{}
 
-	if got, byProxy := handler.identityStreamURLV3(session, file, lanOnly, tailnet); byProxy || got != handler.playbackStreamURL(session) {
+	if got, byProxy := handler.identityStreamURLV3(session, file, lanOnly, tailnet, nodepool.DirectMedia{}); byProxy || got != handler.playbackStreamURL(session) {
 		t.Fatalf("identityStreamURLV3 = %q (proxy %v), want the API-local route", got, byProxy)
 	}
-	if got, byProxy, _ := handler.identityGrantStreamURLV3(context.Background(), session, file, lanOnly, tailnet); byProxy || got != handler.playbackStreamURL(session) {
+	if got, byProxy, _ := handler.identityGrantStreamURLV3(context.Background(), session, file, lanOnly, tailnet, nodepool.DirectMedia{}); byProxy || got != handler.playbackStreamURL(session) {
 		t.Fatalf("identityGrantStreamURLV3 = %q (proxy %v), want the API-local route", got, byProxy)
 	}
 	if got := handler.buildProxyManifestURL(card, lanOnly, false, false, tailnet, nodepool.DirectMedia{}); !strings.HasPrefix(got, "/playback/transcode/session-builders/st/") {
@@ -144,14 +146,14 @@ func TestProxyURLBuildersRefuseALANOnlyProxyOnAProviderPath(t *testing.T) {
 	}
 
 	connected := &nodepool.Node{ID: 41, URL: testLANProxyURL, NetworkAccess: netaccess.NodeNetworkAccess{testTailnetProvider: {State: netaccess.StateConnected, Origin: testTailnetOrigin}}}
-	if got, byProxy := handler.identityStreamURLV3(session, file, connected, tailnet); !byProxy || !strings.HasPrefix(got, testTailnetOrigin+"/stream/direct/") {
+	if got, byProxy := handler.identityStreamURLV3(session, file, connected, tailnet, nodepool.DirectMedia{}); !byProxy || !strings.HasPrefix(got, testTailnetOrigin+"/stream/direct/") {
 		t.Fatalf("identityStreamURLV3 on a connected proxy = %q (proxy %v)", got, byProxy)
 	}
 	if got := handler.buildProxyManifestURL(card, connected, false, false, tailnet, nodepool.DirectMedia{}); !strings.HasPrefix(got, testTailnetOrigin+"/stream/transcode/") {
 		t.Fatalf("buildProxyManifestURL on a connected proxy = %q", got)
 	}
 	// The default path is unchanged by the report: LAN clients keep the LAN URL.
-	if got, byProxy := handler.identityStreamURLV3(session, file, connected, netaccess.Path{}); !byProxy || !strings.HasPrefix(got, testLANProxyURL+"/stream/direct/") {
+	if got, byProxy := handler.identityStreamURLV3(session, file, connected, netaccess.Path{}, nodepool.DirectMedia{}); !byProxy || !strings.HasPrefix(got, testLANProxyURL+"/stream/direct/") {
 		t.Fatalf("identityStreamURLV3 on the default path = %q (proxy %v)", got, byProxy)
 	}
 }

@@ -60,7 +60,7 @@ type FeatureStatus struct {
 	// and in_watchlist on discovery results and title detail. It follows
 	// RequestsEnabled because the operations answer 409 capability_disabled
 	// while requests are off.
-	WatchlistTitlesSupported bool `json:"watchlist_titles_supported" doc:"Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled; the entries are kept."`
+	WatchlistTitlesSupported bool `json:"watchlist_titles_supported" doc:"Whether the server keeps watchlist entries for titles the library doesn't have: the /watchlist/titles operations, and in_watchlist on discovery results and the title detail. False while requests are disabled, when those operations answer 409 capability_disabled, and for a profile blocked from requests, when they answer 403; the entries are kept."`
 	// WatchlistRequests is the effective watchlist-requests setting for the
 	// viewer.
 	WatchlistRequests bool `json:"watchlist_requests" doc:"Whether adding a title the library doesn't have to the watchlist also requests it (or follows its request) for this viewer: requests and watchlist requests are on for the server, the profile has not opted out, and the viewer may request."`
@@ -130,8 +130,8 @@ type WatchProviderSettings struct {
 	SyncWatchlistRemovalsEnabled bool           `json:"sync_watchlist_removals_enabled"`
 	SyncWatchlistOrderEnabled    bool           `json:"sync_watchlist_order_enabled"`
 	ScrobbleEnabled              bool           `json:"scrobble_enabled"`
-	ImportRatingsEnabled         bool           `json:"import_ratings_enabled" doc:"Import the provider's movie and series ratings as stars (1-2 is 1 star, 9-10 is 5 stars)."`
-	ExportRatingsEnabled         bool           `json:"export_ratings_enabled" doc:"Send the profile's star ratings to the provider (stars times two) and clear removed ones."`
+	ImportRatingsEnabled         bool           `json:"import_ratings_enabled" doc:"Import the provider's movie and series ratings, 1 to 10, unchanged."`
+	ExportRatingsEnabled         bool           `json:"export_ratings_enabled" doc:"Send the profile's ratings, 1 to 10, to the provider unchanged and clear removed ones."`
 	SyncDroppedEnabled           bool           `json:"sync_dropped_enabled" doc:"Sync dropped shows both ways: dismissing a show, or one of its episodes, from Home drops the show on the provider, shows dropped on the provider are hidden from Continue Watching and the profile-wide Next Up (a single series' Next Up still lists them), and watching a dropped show again undrops it on both sides."`
 	ConnectionSettings           map[string]any `json:"connection_settings" doc:"The value of every setting in the provider's connection_settings, keyed by setting key: true or false for a boolean setting. A setting the profile has not changed has its default. Empty when the provider declares none."`
 }
@@ -225,13 +225,13 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		status, err := requests.GetFeatureStatus(ctx, viewer)
 		if err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		allowed := false
 		if status.RequestsEnabled {
 			allowed, err = requests.RequestCapabilityAllowed(ctx, viewer)
 			if err != nil {
-				return nil, requestProblem(ctx, err)
+				return nil, requestProblem(err)
 			}
 		}
 		return &RequestFeatureStatusOutput{Body: FeatureStatus{
@@ -258,7 +258,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 		}
 		result, err := requests.Cancel(ctx, viewer, string(in.ID), in.Body.Reason)
 		if err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		return &MediaRequestOutput{Body: mediaRequestOf(result, viewer)}, nil
 	})
@@ -273,7 +273,7 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 			return nil, p
 		}
 		if err := requests.RemoveFailed(ctx, viewer, string(in.ID)); err != nil {
-			return nil, requestProblem(ctx, err)
+			return nil, requestProblem(err)
 		}
 		return nil, nil
 	})
@@ -400,6 +400,17 @@ func registerRequestLifecycle(reg *Registry, requests RequestLifecycleService, p
 			return nil, err
 		}
 		if _, err = providers.PollDeviceAuth(ctx, u, p, in.Provider, in.Body.AuthSessionID); err != nil {
+			if errors.Is(err, watchsync.ErrAuthSessionCompleted) {
+				// A retry after a lost success answer: report the connection
+				// that poll created rather than fail.
+				out, connErr := connection(ctx, u, p, in.Provider)
+				if connErr != nil {
+					return nil, connErr
+				}
+				if out.Body.Connected {
+					return out, nil
+				}
+			}
 			return nil, watchProviderProblem(err)
 		}
 		return connection(ctx, u, p, in.Provider)
@@ -480,8 +491,19 @@ func watchProviderProblem(err error) *Problem {
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, watchsync.ErrConnectionNotFound) || errors.Is(err, watchsync.ErrAuthSessionMismatch) {
 		return NewProblem(TypeNotFound, "Watch-provider connection or authorization session not found.")
 	}
-	if errors.Is(err, watchsync.ErrAuthSessionCompleted) || errors.Is(err, watchsync.ErrAuthSessionExpired) || watchsync.IsDeviceAuthPending(err) {
-		return NewProblem(TypeConflict, err.Error())
+	// Each device-authorization outcome has its own type, so a client can
+	// say what to do next in the viewer's language.
+	if watchsync.IsDeviceAuthPending(err) {
+		return NewProblem(TypeConflict, "Authorization isn't finished yet. Approve the code on the watch provider's site, then try again.")
+	}
+	if errors.Is(err, watchsync.ErrAuthSessionExpired) {
+		return NewProblem(TypeDeviceLoginExpired, "The authorization code expired. Start connecting again.")
+	}
+	if errors.Is(err, watchsync.ErrAuthSessionCompleted) {
+		return NewProblem(TypeDeviceLoginExpired, "This authorization code was already used. Start connecting again.")
+	}
+	if errors.Is(err, watchsync.ErrDeviceAuthDenied) {
+		return NewProblem(TypeNotPermitted, "The authorization was declined on the watch provider's site.")
 	}
 	if _, ok := errors.AsType[watchsync.ProviderCapabilityError](err); ok {
 		return NewProblem(TypeCapabilityUnsupported, "The watch provider does not support this operation.")
@@ -723,5 +745,3 @@ func watchProviderConnectionSettingsOf(settings []watchsync.ConnectionSetting) [
 	}
 	return out
 }
-
-var requestLifecycleOperationIDs = []string{"getRequestStatus", "cancelRequest", "listWatchProviders", opGetWatchProviderConnection, opGetWatchProviderSettings, opUpdateWatchProviderConnection, "deleteWatchProviderConnection", "startWatchProviderDeviceAuth", "pollWatchProviderDeviceAuth", "connectWatchProviderAPIKey", "triggerWatchProviderSync", "listWatchProviderSyncRuns"}

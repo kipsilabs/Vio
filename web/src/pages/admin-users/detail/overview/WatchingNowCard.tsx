@@ -4,16 +4,9 @@ import { useLivePlaybackPosition } from "@/hooks/admin/useLivePlaybackPosition";
 import { useT } from "@/i18n";
 import { classifyActivityMethod, getSessionClientLabel } from "@/pages/adminActivityPresentation";
 
-import { episodeCode, formatPlayMethod } from "../format";
+import { formatPlayMethod } from "../format";
 import { DetailCard, ListRow, ProgressBar } from "../ui";
-
-function sessionTitle(t: Translate, session: AdminSession): string {
-  if (session.series_title) {
-    const code = episodeCode(session.season_number, session.episode_number);
-    return code ? `${session.series_title} · ${code}` : session.series_title;
-  }
-  return session.media_title || t("web.admin.users.detail.common.unknownTitle");
-}
+import { playRowTitle } from "./playRowTitle";
 
 function minutes(seconds: number | null | undefined) {
   return Math.max(0, Math.floor((seconds ?? 0) / 60));

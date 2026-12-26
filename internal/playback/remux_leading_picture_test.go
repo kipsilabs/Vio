@@ -10,15 +10,23 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-func remuxVideoBitstreamFilterArg(args []string) string {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-bsf:v" {
-			return args[i+1]
+// hevcSliceNALTypes lists the NAL unit types of the slices in an Annex B
+// HEVC stream, in order.
+func hevcSliceNALTypes(annexB []byte) []int {
+	var types []int
+	for rest := annexB; ; {
+		i := bytes.Index(rest, []byte{0, 0, 1})
+		if i < 0 || i+3 >= len(rest) {
+			return types
 		}
+		if nalType := int(rest[i+3]>>1) & 0x3f; nalType < 32 {
+			types = append(types, nalType)
+		}
+		rest = rest[i+3:]
 	}
-	return ""
 }
 
 // macOS Firefox shows nothing from a stream that starts on a CRA. A primed

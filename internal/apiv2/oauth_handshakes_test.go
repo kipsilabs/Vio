@@ -17,12 +17,14 @@ import (
 
 type handshakePlugin struct {
 	init      *pluginv1.InitAuthorizeRequest
+	inits     int
 	exchange  *pluginv1.ExchangeCodeRequest
 	exchanges int
 }
 
 func (f *handshakePlugin) InitAuthorize(_ context.Context, in *pluginv1.InitAuthorizeRequest) (*pluginv1.InitAuthorizeResponse, error) {
 	f.init = in
+	f.inits++
 	return &pluginv1.InitAuthorizeResponse{AuthorizeUrl: "https://provider.example/authorize"}, nil
 }
 func (f *handshakePlugin) ExchangeCode(_ context.Context, in *pluginv1.ExchangeCodeRequest) (*pluginv1.AuthenticateResponse, error) {
@@ -54,6 +56,8 @@ func (f *handshakeCompleter) LinkOAuthIdentity(_ context.Context, in auth.OAuthL
 
 type handshakeRig struct {
 	h            http.Handler
+	deps         Dependencies
+	store        *countingOAuthStore
 	plugin       *handshakePlugin
 	completer    *handshakeCompleter
 	callbackMode string
@@ -66,9 +70,9 @@ func newHandshakeRig(t *testing.T) *handshakeRig {
 
 func newHandshakeRigOnURL(t *testing.T, publicURL string) *handshakeRig {
 	t.Helper()
-	rig := &handshakeRig{plugin: new(handshakePlugin), completer: new(handshakeCompleter)}
+	rig := &handshakeRig{store: &countingOAuthStore{InMemoryOAuthStore: auth.NewInMemoryOAuthStore()}, plugin: new(handshakePlugin), completer: new(handshakeCompleter)}
 	svc := auth.NewOAuthHandler(auth.OAuthHandlerDeps{
-		Store: auth.NewInMemoryOAuthStore(), StateSecret: []byte("synthetic-state-secret"), HostBaseURL: publicURL,
+		Store: rig.store, StateSecret: []byte("synthetic-state-secret"), HostBaseURL: publicURL,
 		ResolveClient: func(_ context.Context, id int) (auth.OAuthClient, string, string, error) {
 			if id != 3 {
 				return nil, "", "", context.Canceled
@@ -82,6 +86,7 @@ func newHandshakeRigOnURL(t *testing.T, publicURL string) *handshakeRig {
 	deps := pilotDeps(nil, nil)
 	deps.OAuth = svc
 	deps.Accounts = fakeAccounts{users: map[int]handlers.UserView{1: {ID: 1, Username: "laura", Email: "laura@example.test", Role: "user", PolicyPermissions: []string{}}}}
+	rig.deps = deps
 	rig.h = newTestHandler(t, deps)
 	return rig
 }

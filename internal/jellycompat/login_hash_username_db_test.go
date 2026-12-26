@@ -142,7 +142,7 @@ func TestLoginAccountNameWithHashDB(t *testing.T) {
 	missing := fmt.Sprintf("jfnohash-%d#1234", suffix)
 	defer svc.SetSignInAttempts(nil)
 	for _, part := range []string{"whole", "prefix"} {
-		svc.SetSignInAttempts(ratelimit.NewMemorySignInLimiter(ratelimit.SignInNamePolicy, ratelimit.SignInSourcePolicy))
+		svc.SetSignInAttempts(ratelimit.NewMemorySignInLimiter(ratelimit.AttemptPolicy{MaxAttempts: 1, Window: time.Minute}, ratelimit.SignInSourcePolicy))
 		var throttled []bool
 		for _, name := range []string{single.Username, missing} {
 			lock := name

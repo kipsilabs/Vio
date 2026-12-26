@@ -89,6 +89,6 @@ func (f *fakeInvitations) Resend(_ context.Context, _, _ int64, delivery invitat
 	f.writes++
 	r := f.row
 	r.ID = 8
-	return &invitations.SendResult{Invitation: &r, ClaimURL: "https://server.example.invalid/invite/replacement-token", Delivery: delivery}, f.errorSend
+	return &invitations.SendResult{Invitation: &r, ClaimURL: "https://server.example.invalid/invite#replacement-token", Delivery: delivery}, f.errorSend
 }
 func (f *fakeInvitations) Revoke(context.Context, int64) error { f.writes++; return nil }

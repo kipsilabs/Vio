@@ -177,6 +177,11 @@ func adminAccountTag(ctx context.Context, id int, revision, groupRevision int64)
 	return collectionEditorTag(ctx, "admin-account/group/"+strconv.FormatInt(groupRevision, 10), strconv.Itoa(id), revision)
 }
 func adminAccountError(err error) *Problem {
+	// A password the policy refused is a validation problem at the password
+	// member, as on every other path that sets a password.
+	if p, ok := passwordRuleProblem(err, "password"); ok {
+		return p
+	}
 	switch {
 	case errors.Is(err, auth.ErrNotFound):
 		return NewProblem(TypeNotFound, "Account not found.")
@@ -292,7 +297,7 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.RequestUsage = reg.deps.AdminRequestUsage != nil
 		out.Body.PolicyDefaults = true
 		out.Body.ProfileAvatars = reg.deps.AdminAccounts != nil
-		out.Body.ProfileSections = reg.deps.AdminAccounts != nil && reg.deps.AdminProfileSections != nil
+		out.Body.ProfileSections = reg.deps.AdminAccounts != nil && reg.deps.ViewerAccess != nil && reg.deps.AdminProfileSections != nil
 		out.Body.ProfileManagement = reg.deps.AdminAccounts != nil && reg.deps.Profiles != nil
 		out.Body.ProfileSetEdits = reg.deps.AdminAccounts != nil && reg.deps.ProfileSetEdits != nil &&
 			reg.deps.ProfileSet != nil && reg.deps.ProfileSet.ProfileSetSupported()
@@ -350,7 +355,7 @@ func registerAdminAccounts(reg *Registry) {
 	Register(reg, update, reg.updateAdminAccount)
 	del := adminAccountOperation(http.MethodDelete, "/{id}", "deleteAdminUser", true)
 	del.DefaultStatus = 204
-	del.Description = "Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required."
+	del.Description = "Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required. On a server with an avatar store, the delete first takes the account's avatar lock: while an avatar write on the account holds it for 30 seconds, the account is not deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. Deleting the account also removes its uploaded avatar files, on a best-effort basis."
 	del.Errors = append(del.Errors, http.StatusConflict)
 	Register(reg, del, func(ctx context.Context, in *AdminAccountInput) (*struct{}, error) {
 		id, rev, groupRev, p := reg.adminAccountGuard(ctx, *in)
@@ -565,14 +570,6 @@ func registerAdminUserAPIKeys(reg *Registry) {
 		}
 		return &AdminAPIKeyCollectionOutput{Body: Paginated(items, next)}, nil
 	})
-
-	registerAdminHomeDismissals(reg)
-	registerAdminTitleAllowances(reg)
-	registerAdminProfileAvatars(reg)
-	registerAdminAccountSettingsEffective(reg)
-	registerAdminAccountSettingsBatch(reg)
-	registerAdminProfileNavigationShortcut(reg)
-	registerAdminAccountPluginSettings(reg)
 }
 
 func (c AdminAccountCapabilitiesOutputBody) capabilityState() string {

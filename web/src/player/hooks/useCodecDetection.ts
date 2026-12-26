@@ -58,6 +58,15 @@ const HDR10_PROGRESSIVE_CONFIGURATION = {
   },
 } satisfies MediaDecodingConfiguration;
 
+// The same shape at 60 fps. The HDR10 claim's frame-rate ceiling is the
+// fastest shape that decoded in real time, and the server refuses an HDR10
+// copy of anything faster, so a 24 fps-only probe sends every 25-60 fps HDR10
+// source to a tone-mapped transcode.
+const HDR10_PROGRESSIVE_60FPS_CONFIGURATION = {
+  ...HDR10_PROGRESSIVE_CONFIGURATION,
+  video: { ...HDR10_PROGRESSIVE_CONFIGURATION.video, framerate: 60 },
+} satisfies MediaDecodingConfiguration;
+
 /** A small SDR HEVC stream that any hardware HEVC decoder plays in real time. */
 const HEVC_REFERENCE_CONFIGURATION = {
   type: "file",
@@ -314,7 +323,7 @@ function maxDecodeResolutionWithDeadline(): Promise<string> {
  * app. The shell calls this before playback is requested so opening a video
  * does not have to wait several seconds for the browser's first decoder probe.
  */
-export function prewarmCodecDetection(): Promise<boolean> {
+export function prewarmCodecDetection(): Promise<number> {
   void startMaxDecodeResolutionProbe();
   return initialHDR10Probe && hdr10Output === currentOutput()
     ? initialHDR10Probe
@@ -324,6 +333,7 @@ export function prewarmCodecDetection(): Promise<boolean> {
 export function resetCodecDetectionForTests(): void {
   hdr10Output = undefined;
   initialHDR10Probe = null;
+  initialHDR10Answer = null;
   maxDecodeResolutionProbe = null;
   maxDecodeResolutionAnswer = null;
 }
@@ -337,23 +347,6 @@ function testMediaType(mime: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * True when the browser's MSE accepts any of the listed types, false when it
- * rejects them all. `undefined` means there is no MSE to ask: a browser without
- * it can only offer progressive playback, so the media-element answer is all
- * we have.
- */
-function mediaSourceAccepts(mimeTypes: readonly string[]): boolean | undefined {
-  if (typeof MediaSource === "undefined") return undefined;
-  return mimeTypes.some((mime) => {
-    try {
-      return MediaSource.isTypeSupported(mime);
-    } catch {
-      return false;
-    }
-  });
 }
 
 function testMediaElementType(mime: string): boolean {
@@ -396,17 +389,7 @@ export function probeWebCapabilities(): WebCapabilityProbe {
     // (Mozilla bug 2000420). Advertising that container turns direct play into
     // a full-file download. Keep the codec claims so the planner can select a
     // codec-copy remux instead.
-    //
-    // The same rule covers every other browser whose media element merely
-    // recognizes Matroska while MSE rejects it: `canPlayType` answers "maybe"
-    // or even "probably" for a container the pipeline cannot demux
-    // progressively, so a direct-play mkv plan mounts and never produces a
-    // frame. MSE is the strict probe; its rejection disqualifies the container
-    // even when `canPlayType` is positive.
-    if (name === "mkv") {
-      if (isFirefox) continue;
-      if (mediaSourceAccepts(mimeTypes) === false) continue;
-    }
+    if (name === "mkv" && isFirefox) continue;
     if (mimeTypes.some(testMediaType)) {
       containers.push(name);
     }
@@ -559,38 +542,19 @@ export function useCodecDetection(): SettledWebCapabilityProbe {
       typeof matchMedia === "undefined"
         ? []
         : [matchMedia("(dynamic-range: high)"), matchMedia("(video-dynamic-range: high)")];
-    const refresh = (hdr10Probe: Promise<boolean>) => {
+    const refresh = (hdr10Probe: Promise<number>, forceReset = true) => {
       const generation = ++probeGeneration;
-      const next = probeWebCapabilities();
-      setCapabilities({ ...next, settled: false });
+      if (forceReset) {
+        const next = probeWebCapabilities();
+        setCapabilities({ ...next, settled: false });
+      }
 
       const probes = Promise.all([hdr10Probe, maxDecodeResolutionWithDeadline()]);
-      void probes.then(([hdr10, maxResolution]) => {
+      void probes.then(([hdr10MaxFrameRate, maxResolution]) => {
         if (disposed || generation !== probeGeneration) return;
-        setCapabilities((current) => ({
-          ...current,
-          settled: true,
-          maxResolution,
-          // The exact HDR10 query proves the HEVC Main10 base codec for the
-          // progressive MP4 route even when the separate generic HEVC probe was
-          // rejected. Keep that evidence scoped away from original and HLS.
-          progressiveCodecsVideo:
-            !hdr10 || current.progressiveCodecsVideo.includes("hevc")
-              ? current.progressiveCodecsVideo
-              : [...current.progressiveCodecsVideo, "hevc"],
-          hdrDetails: {
-            ...current.hdrDetails,
-            ...(hdr10
-              ? {
-                  hdr10: true,
-                  hdr10_max_width: 3840,
-                  hdr10_max_height: 2160,
-                  hdr10_max_frame_rate: 24,
-                  hdr10_max_bitrate_kbps: 80_000,
-                }
-              : {}),
-          },
-        }));
+        setCapabilities((current) =>
+          applySettledProbeAnswers(current, hdr10MaxFrameRate, maxResolution),
+        );
       });
     };
     // When prewarming has already settled both async probes before mount,

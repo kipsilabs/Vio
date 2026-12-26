@@ -141,7 +141,7 @@ func (w *MatchWorker) SetRealtimeHub(hub *notifications.Hub) {
 	w.realtimeHub = hub
 }
 
-// Run starts the match worker loop. It blocks until ctx is canceled.
+// Run starts the match worker loop. It blocks until ctx is cancelled.
 func (w *MatchWorker) Run(ctx context.Context) {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -177,35 +177,6 @@ func (w *MatchWorker) processUnmatched(ctx context.Context) {
 
 	slog.InfoContext(ctx, "metadata: processing unmatched files", "component", "metadata", "count", len(files))
 	w.processFiles(ctx, files)
-}
-
-// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
-type tvQuietWindowFlusher interface {
-	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
-}
-
-// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
-// pathPrefix due now rather than after the queue's quiet window. A finished
-// library or subtree scan calls it, since the files that window waits for have
-// all been seen. An empty pathPrefix covers the whole folder. A root already
-// attempted, leased, or backed off keeps its schedule.
-func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
-	if w == nil || !w.enableTVSeriesRootQueue {
-		return nil
-	}
-	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
-	if !ok {
-		return nil
-	}
-	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
-	if err != nil {
-		return err
-	}
-	if flushed > 0 {
-		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
-			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
-	}
-	return nil
 }
 
 func (w *MatchWorker) processBackgroundSeriesQueue(ctx context.Context) {
@@ -484,43 +455,6 @@ func matchIdentityKey(title string, year int) string {
 		return ""
 	}
 	return title + "\x00" + strconv.Itoa(year)
-}
-
-// dueWorkChecker is a queue or file claimer that can say, without claiming,
-// whether its next claim could return anything.
-type dueWorkChecker interface {
-	HasDue(ctx context.Context) (bool, error)
-}
-
-var (
-	_ dueWorkChecker = (*MovieMatchQueueRepository)(nil)
-	_ dueWorkChecker = (*SeriesRootMatchQueueRepository)(nil)
-)
-
-type mixedFileChecker interface {
-	HasUnmatchedMixed(ctx context.Context) (bool, error)
-}
-
-// HasWork reports whether ProcessBatch could claim anything. A claimer that
-// cannot say counts as having work.
-func (w *MatchWorker) HasWork(ctx context.Context) (bool, error) {
-	if !w.enableTVSeriesRootQueue || w.seriesClaimer == nil || w.movieClaimer == nil {
-		return true, nil
-	}
-	for _, claimer := range []any{w.seriesClaimer, w.movieClaimer} {
-		checker, ok := claimer.(dueWorkChecker)
-		if !ok {
-			return true, nil
-		}
-		if due, err := checker.HasDue(ctx); due || err != nil {
-			return due, err
-		}
-	}
-	files, ok := w.fileLister.(mixedFileChecker)
-	if !ok {
-		return true, nil
-	}
-	return files.HasUnmatchedMixed(ctx)
 }
 
 // dueWorkChecker is a queue or file claimer that can say, without claiming,

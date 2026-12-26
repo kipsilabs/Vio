@@ -149,7 +149,7 @@ func parseEbookPDF(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = file.Close() }()
+	defer file.Close()
 
 	head, tail, err := readPDFMetadataWindows(file)
 	if err != nil {
@@ -373,7 +373,7 @@ func parseEbookEPUB(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = reader.Close() }()
+	defer reader.Close()
 
 	container, err := readEPUBZipEntry(&reader.Reader, "META-INF/container.xml")
 	if err != nil {
@@ -402,7 +402,7 @@ func parseEbookFB2(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = file.Close() }()
+	defer file.Close()
 	// Mirror the .fbz entry cap so a plain .fb2 cannot stream unbounded
 	// bytes through the XML decoder.
 	info, err := file.Stat()
@@ -421,7 +421,7 @@ func parseEbookFBZ(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = reader.Close() }()
+	defer reader.Close()
 
 	for _, file := range reader.File {
 		if !strings.HasSuffix(strings.ToLower(file.Name), ".fb2") {
@@ -446,7 +446,7 @@ func parseEbookCBZ(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = reader.Close() }()
+	defer reader.Close()
 
 	var coverPage *zip.File
 	var coverKey string
@@ -477,7 +477,7 @@ const maxMOBIHeaderScanSize = 256 * 1024
 // MOBI/AZW/AZW3 share the Palm Database (PDB) container: a PDB header, a record
 // offset list, then record 0 holding the PalmDOC header (16 bytes), the MOBI
 // header, and the optional EXTH metadata block. parseEbookMOBI extracts the
-// title, authors, and ISBN that Caliber and most tools write into EXTH, so these
+// title, authors, and ISBN that Calibre and most tools write into EXTH, so these
 // formats no longer fall back to the filename with no author or identifier.
 func parseEbookMOBI(path string) (parsedEbook, error) {
 	book := parsedEbook{Format: strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")}
@@ -485,7 +485,7 @@ func parseEbookMOBI(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer func() { _ = file.Close() }()
+	defer file.Close()
 
 	header := make([]byte, maxMOBIHeaderScanSize)
 	n, err := io.ReadFull(file, header)
@@ -711,7 +711,7 @@ func readArchiveImageCover(file *zip.File) (*parsedEbookCover, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = entry.Close() }()
+	defer entry.Close()
 	data, err := io.ReadAll(io.LimitReader(entry, maxEPUBMetadataEntrySize+1))
 	if err != nil {
 		return nil, err
@@ -1075,7 +1075,9 @@ func splitPDFKeywords(value string) []string {
 
 func parsePDFDate(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
-	value = strings.TrimPrefix(value, "D:")
+	if strings.HasPrefix(value, "D:") {
+		value = strings.TrimPrefix(value, "D:")
+	}
 	value = strings.TrimSuffix(value, "Z")
 	if len(value) >= 14 {
 		if t, err := time.Parse("20060102150405", value[:14]); err == nil && t.Year() > 0 {

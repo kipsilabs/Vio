@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/notifications"
 )
 
 type fakeWorkerFolderRepo struct {
@@ -44,10 +43,6 @@ type fakeSeriesQueueRepo struct {
 	scopedClaimCalls int
 	claimErr         error
 	releasedLeases   []string
-	flushCalls       int
-	flushCount       int
-	flushFolderID    int
-	flushPath        string
 }
 
 func newFakeSeriesQueueRepo(jobs ...models.SeriesRootMatchJob) *fakeSeriesQueueRepo {
@@ -90,12 +85,6 @@ func (r *fakeSeriesQueueRepo) ClaimByFolderAndPathPrefix(_ context.Context, fold
 		}
 	}
 	return out, nil
-}
-
-func (r *fakeSeriesQueueRepo) FlushQuietWindow(_ context.Context, folderID int, pathPrefix string) (int, error) {
-	r.flushCalls++
-	r.flushFolderID, r.flushPath = folderID, pathPrefix
-	return r.flushCount, nil
 }
 
 func (r *fakeSeriesQueueRepo) claim(limit int, _ time.Time) ([]models.SeriesRootMatchJob, error) {

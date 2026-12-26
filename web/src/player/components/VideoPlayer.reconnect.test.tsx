@@ -1,11 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement, useEffect, type ReactNode } from "react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PlayerConfigProvider, type PlayerConfig } from "../context/PlayerConfigContext";
 import { fixturePlanV3 } from "../protocol-v3.fixtures";
 import type { PlanV3 } from "../protocol-v3";
-import type { PlayerFileVersion, SubtitleMode } from "../types";
+import type { SubtitleMode } from "../types";
 import { resetCodecDetectionForTests } from "../hooks/useCodecDetection";
 import { usePlaybackSession, type UsePlaybackSessionResult } from "../hooks/usePlaybackSession";
 import { resetSessionMutations } from "../session-mutations";
@@ -16,22 +17,11 @@ import { VideoPlayer } from "./VideoPlayer";
 // events in the player, requests and recovery in the hook.
 
 const controls = vi.hoisted(() => ({
-  current: null as null | {
-    activeSubtitleIndex: number | null;
-    playing?: boolean;
-    currentTime?: number;
-    onSeek?: (seconds: number) => void;
-  },
+  current: null as null | { activeSubtitleIndex: number | null },
 }));
+const exits = vi.hoisted(() => ({ onExit: vi.fn() }));
 const hlsJS = vi.hoisted(() => ({
   latest: null as null | { emit: (event: string, data: unknown) => void },
-  loadSource: vi.fn(),
-  startLoad: vi.fn(),
-}));
-// Captures the progress sampler's gone-session callback so a test can drive a
-// mid-stream eviction the way the real sampler reports one.
-const progressOptions = vi.hoisted(() => ({
-  current: null as null | { onSessionLost?: () => void },
 }));
 
 vi.mock("sonner", () => ({
@@ -59,6 +49,11 @@ vi.mock("../hooks/useSubtitleDelay", async () => {
   const { useState } = await import("react");
   return { useSubtitleDelay: () => useState(0) };
 });
+vi.mock("@/hooks/queries/subtitleBrightness", () => ({
+  useSubtitleBrightnessSetting: () => ({
+    brightness: { sdr: 100, hdr: 100, dolbyVision: 100 },
+  }),
+}));
 vi.mock("../hooks/useSubtitleAppearance", () => ({
   useSubtitleAppearance: () => ({
     settings: { position: "bottom", fontSize: "large" },
@@ -72,7 +67,7 @@ vi.mock("../hooks/useSubtitleLayout", () => ({
 vi.mock("./PlayerControls", () => ({
   SKIP_BACK_SECONDS: 10,
   SKIP_FORWARD_SECONDS: 30,
-  PlayerControls: (props: { activeSubtitleIndex: number | null; playing?: boolean }) => {
+  PlayerControls: (props: { activeSubtitleIndex: number | null }) => {
     controls.current = props;
     return null;
   },
@@ -105,13 +100,9 @@ vi.mock("hls.js", () => ({
     emit(event: string, data: unknown) {
       this.handlers.get(event)?.(event, data);
     }
-    startLoad() {
-      hlsJS.startLoad();
-    }
+    startLoad() {}
     stopLoad() {}
-    loadSource() {
-      hlsJS.loadSource();
-    }
+    loadSource() {}
     attachMedia() {}
     destroy() {}
   },
@@ -145,7 +136,7 @@ const playerConfig: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile-1",
-  getDeviceId: () => "test-device",
+  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "test-device" }),
   getProfileToken: () => null,
 };
 
@@ -178,50 +169,6 @@ function directPlan(overrides: Partial<PlanV3> = {}): PlanV3 {
       headers: {},
       header_refresh: "none",
     },
-    ...overrides,
-  });
-}
-
-function remuxPlan(overrides: Partial<PlanV3> = {}): PlanV3 {
-  return fixturePlanV3({
-    delivery: "server_remux_progressive",
-    stream: {
-      url: "/stream/session-1",
-      protocol: "http_progressive",
-      mime_type: "video/mp4",
-      headers: {},
-      header_refresh: "none",
-    },
-    timeline: {
-      source_start_seconds: 10,
-      stream_origin_seconds: 8,
-      player_start_seconds: 2,
-      timeline_offset_seconds: 8,
-      can_seek_anywhere: false,
-      seek_restoration: "source_position",
-    },
-    selected_tracks: {
-      audio: { id: "file:7:audio:0", index: 0 },
-      subtitle: { id: "file:7:subtitle:0", index: 0 },
-    },
-    audio_tracks: [
-      {
-        index: 0,
-        language: "en",
-        codec: "aac",
-        default: true,
-        track_id: "file:7:audio:0",
-        selection_index: 0,
-      },
-      {
-        index: 1,
-        language: "de",
-        codec: "aac",
-        default: false,
-        track_id: "file:7:audio:1",
-        selection_index: 1,
-      },
-    ],
     ...overrides,
   });
 }
@@ -264,32 +211,14 @@ function stubServer(handlers: {
 
 const sessionRef: { current: UsePlaybackSessionResult | null } = { current: null };
 
-const NO_VERSIONS: PlayerFileVersion[] = [];
-
 function Harness({
   subtitleMode = "auto",
   preferredSubtitleLanguage = null,
-  versions = NO_VERSIONS,
-  initialSubtitleTrackIndexByFileId,
 }: {
   subtitleMode?: SubtitleMode;
   preferredSubtitleLanguage?: string | null;
-  versions?: PlayerFileVersion[];
-  initialSubtitleTrackIndexByFileId?: Record<number, number>;
 }) {
-  const playback = usePlaybackSession(
-    "request-1",
-    versions,
-    [],
-    7,
-    0,
-    false,
-    "auto",
-    null,
-    undefined,
-    null,
-    initialSubtitleTrackIndexByFileId,
-  );
+  const playback = usePlaybackSession("request-1", [], [], 7, 0, false, "auto");
   // Published after commit, so the test reads the session the player rendered.
   useEffect(() => {
     sessionRef.current = playback;
@@ -300,14 +229,10 @@ function Harness({
     streamUrl: playback.streamUrl,
     plan: playback.plan,
     planRevision: playback.planRevision,
-    transportRevision: playback.transportRevision,
-    replayRevision: playback.replayRevision,
     shouldAutoPlay: playback.shouldAutoPlay,
     replanning: playback.replanning,
     replanError: playback.error,
     replanErrorTitle: playback.errorTitle,
-    replanErrorRetryable: playback.errorRetryable,
-    replanErrorReason: playback.errorReason,
     sessionId: playback.sessionId,
     activeFileId: playback.mediaFileId,
     subtitleUrls: playback.subtitleUrls,
@@ -321,8 +246,8 @@ function Harness({
     connectionStatus: playback.connectionStatus,
     connectionErrorTitle: playback.connectionErrorTitle,
     connectionError: playback.connectionError,
+    connectionEndReason: playback.connectionEndReason,
     onReanchorSeek: playback.reanchorSeek,
-    onRestartPlayback: playback.restartPlayback,
     onPlaybackStateChange: (state) =>
       playback.updatePlaybackState(state.currentTime, state.playing),
     onFirstFrame: playback.reportFirstFrame,
@@ -331,7 +256,7 @@ function Harness({
     preferredSubtitleLanguage,
     intro: null,
     credits: null,
-    onExit: vi.fn(),
+    onExit: exits.onExit,
     seekIntervals: { back: 10, forward: 30 },
   });
 }
@@ -350,14 +275,6 @@ function showFrame(video: HTMLVideoElement) {
   Reflect.deleteProperty(video, "readyState");
 }
 
-/** Makes the element report a seekable window, as a produced playlist does. */
-function seekableWindow(video: HTMLVideoElement, end: number) {
-  Object.defineProperty(video, "seekable", {
-    configurable: true,
-    value: { length: 1, start: () => 0, end: () => end },
-  });
-}
-
 /** The viewer is watching: the element plays and shows a frame. */
 async function startWatching(): Promise<HTMLVideoElement> {
   let video: HTMLVideoElement | null = null;
@@ -374,12 +291,11 @@ async function startWatching(): Promise<HTMLVideoElement> {
 }
 
 beforeEach(() => {
+  vi.mocked(toast.info).mockClear();
+  exits.onExit.mockClear();
   sessionRef.current = null;
   controls.current = null;
   hlsJS.latest = null;
-  hlsJS.loadSource.mockClear();
-  hlsJS.startLoad.mockClear();
-  progressOptions.current = null;
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
@@ -465,12 +381,10 @@ describe("VideoPlayer with the playback session: reconnect", () => {
     await waitFor(() => expect(hlsJS.latest).not.toBeNull());
 
     // The new transport never starts: hls.js gives up twice on the network,
-    // and the startup guard reports the route as failed. The recovery is
-    // delayed with backoff, so the second failure is the reload's.
+    // and the startup guard reports the route as failed.
     const fatal = { fatal: true, type: "networkError", details: "manifestLoadError" };
     const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
     act(() => hlsJS.latest?.emit("error", fatal));
-    await waitFor(() => expect(hlsJS.loadSource).toHaveBeenCalledTimes(2), { timeout: 3_000 });
     now.mockReturnValue(20_000);
     act(() => hlsJS.latest?.emit("error", fatal));
     now.mockRestore();

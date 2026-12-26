@@ -32,7 +32,7 @@ func newRejectedIdentityFixture(t *testing.T, key *rsa.PrivateKey) *identityRetr
 	return f
 }
 
-func TestLoginRevokesDifferentReturningIdentity(t *testing.T) { //nolint:funlen,gocyclo // upstream function exceeds Vio's complexity-30 limit; refactor tracked separately
+func TestLoginRevokesDifferentReturningIdentity(t *testing.T) {
 	key := testSigningKey(t)
 	for _, test := range []struct {
 		name                                     string

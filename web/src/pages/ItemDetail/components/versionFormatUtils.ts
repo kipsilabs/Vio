@@ -4,10 +4,7 @@ import {
   audioTrackAtmosEvidence,
   formatBitrate,
   formatChannels,
-  formatFileSize,
   formatSampleRate,
-  mapAudioLabel,
-  stripReleaseSizeToken,
 } from "@/lib/mediaFormat";
 import { formatLocale, pinnedLocaleUnlessLocalized } from "@/lib/appLocale";
 import { t } from "@/i18n";
@@ -27,14 +24,17 @@ export function versionAudioAtmosEvidence(version: FileVersion): string | undefi
 
 export function formatPageCount(pages?: number): string {
   if (!pages || pages <= 0) return "";
-  return `${pages.toLocaleString()} ${pages === 1 ? "page" : "pages"}`;
+  return t("web.detail.ebook.pageCount", {
+    count: pages,
+    count_text: pages.toLocaleString(formatLocale()),
+  });
 }
 
 export function formatAddedAt(value?: string): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat("en-US", {
+  return new Intl.DateTimeFormat(pinnedLocaleUnlessLocalized("en-US"), {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
@@ -47,7 +47,7 @@ export function formatLanguageName(language?: string): string {
   const normalized = trimmed.toLowerCase();
   if (!normalized) return "";
 
-  const standardizedName = englishLanguageName(trimmed);
+  const standardizedName = displayLanguageName(trimmed);
   if (standardizedName) return standardizedName;
 
   if (normalized.length > 3) {
@@ -87,7 +87,7 @@ export function videoTitle(track: VersionVideoTrack): string {
     [track.width && track.height ? `${track.width}x${track.height}` : "", track.codec]
       .filter(Boolean)
       .join(" ") ||
-    "Video"
+    t("web.detail.mediaInfo.video")
   );
 }
 
@@ -96,7 +96,7 @@ export function audioTitle(track: VersionAudioTrack): string {
     track.title ||
     track.embedded_title ||
     [track.language, track.codec, formatChannels(track.channels)].filter(Boolean).join(" ") ||
-    "Audio"
+    t("web.detail.mediaInfo.audio")
   );
 }
 
@@ -105,6 +105,6 @@ export function compactAudioMeta(track: VersionAudioTrack): string {
     track.layout,
     formatBitrate(track.bitrate),
     formatSampleRate(track.sample_rate),
-    track.bit_depth ? `${track.bit_depth}-bit` : "",
+    track.bit_depth ? t("web.detail.mediaInfo.bitDepth", { depth: track.bit_depth }) : "",
   ]);
 }

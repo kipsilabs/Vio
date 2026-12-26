@@ -1,10 +1,10 @@
 package handlers
 
 import (
-	"encoding/json"
+	"context"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )

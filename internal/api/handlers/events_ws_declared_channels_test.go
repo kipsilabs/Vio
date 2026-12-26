@@ -1,9 +1,7 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -13,75 +11,37 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/auth"
-	"github.com/Silo-Server/silo-server/internal/cache"
 	evt "github.com/Silo-Server/silo-server/internal/events"
-	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/taskmanager"
 )
 
-// eventsWSTestConn dials the events websocket against a handler authenticated
-// as the given claims, and returns a frame reader. These tests go through the
-// real socket rather than calling the handler directly because the behavior
-// under test — what a connection is subscribed to before it has said anything,
-// and whether it survives the grace period — only exists in the connection
-// loop.
-func eventsWSTestConn(t *testing.T, hub *evt.Hub, claims *auth.Claims, query string) (
-	*websocket.Conn,
-	func(wantType string) map[string]json.RawMessage,
-) {
+// dialEventsSocketV2 opens the v2 events socket for account 7 with role and
+// query, and returns the connection and a reader that fails the test unless
+// the next frame has the wanted type.
+func dialEventsSocketV2(t *testing.T, h *EventsSocketV2, role, query string) (*websocket.Conn, func(wantType string) map[string]json.RawMessage) {
 	t.Helper()
-	return eventsWSTestConnWithHandler(t, &EventsHandler{hub: hub}, claims, query)
-}
-
-func eventsWSTestConnWithHandler(
-	t *testing.T,
-	handler *EventsHandler,
-	claims *auth.Claims,
-	query string,
-) (*websocket.Conn, func(wantType string) map[string]json.RawMessage) {
-	t.Helper()
-	return eventsWSTestConnActing(t, handler, claims, query, actingAdminIs(true))
-}
-
-// actingAdminIs is an acting-admin decision that answers the same for every
-// profile.
-func actingAdminIs(acting bool) apimw.ActingAdminDecider {
-	return func(context.Context, apimw.ActingAdminRequest) (bool, error) { return acting, nil }
-}
-
-// eventsWSTestConnActing dials the v1 socket as claims, with decide as the
-// acting-admin decision for an admin account.
-func eventsWSTestConnActing(
-	t *testing.T,
-	handler *EventsHandler,
-	claims *auth.Claims,
-	query string,
-	decide apimw.ActingAdminDecider,
-) (*websocket.Conn, func(wantType string) map[string]json.RawMessage) {
-	t.Helper()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := apimw.SetClaims(r.Context(), claims)
-		ctx = apimw.SetActingAdminDecider(ctx, decide)
-		handler.HandleWebSocket(w, r.WithContext(ctx))
-	}))
+	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
-
-	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+query, nil)
+	ticket, err := h.Tickets.Mint(t.Context(), evt.SocketIdentity{
+		UserID: 7, Role: role, SessionID: "synthetic-session", ProfileID: "a",
+		AccessExpiresAt: time.Now().Add(time.Minute), AccessFingerprint: "synthetic-scope",
+	})
 	if err != nil {
-		t.Fatalf("dialing events websocket: %v", err)
+		t.Fatal(err)
 	}
-	if resp != nil && resp.Body != nil {
+	dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
+	conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+query, nil)
+	if resp != nil {
 		t.Cleanup(func() { _ = resp.Body.Close() })
 	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = conn.Close() })
-
-	readFrame := func(wantType string) map[string]json.RawMessage {
+	return conn, func(wantType string) map[string]json.RawMessage {
 		t.Helper()
 		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatalf("setting read deadline: %v", err)
+			t.Fatal(err)
 		}
 		_, data, err := conn.ReadMessage()
 		if err != nil {
@@ -96,8 +56,6 @@ func eventsWSTestConnActing(
 		}
 		return frame
 	}
-
-	return conn, readFrame
 }
 
 // The socket must answer control frames while a declared channel's snapshot
@@ -107,13 +65,10 @@ func TestEventsSocketV2DeclaredChannelsSurviveSlowSnapshot(t *testing.T) {
 	releaseSnapshot := sync.OnceFunc(func() { close(release) })
 	defer releaseSnapshot()
 
-	hub := evt.NewHub("test", &cache.NoopEventBus{})
-	handler := &EventsHandler{
-		hub:   hub,
-		tasks: blockedTaskLister{entered: entered, release: release},
-	}
-	conn, readFrame := eventsWSTestConnWithHandler(t, handler,
-		&auth.Claims{UserID: 1, Role: "admin"}, "?channels=tasks")
+	h, _ := socketTestHandler()
+	hub := h.Events.hub
+	h.Events = NewEventsHandler(hub, nil, blockedTaskLister{entered: entered, release: release}, nil, nil, nil)
+	conn, readFrame := dialEventsSocketV2(t, h, "admin", "?channels=tasks")
 	readFrame("hello")
 	readFrame("subscribed")
 	select {
@@ -163,9 +118,7 @@ func TestEventsSocketV2DeclaredChannelsSurviveSlowSnapshot(t *testing.T) {
 	if string(frame["type"]) != `"snapshot"` || string(frame["channel"]) != `"tasks"` {
 		t.Fatalf("snapshot frame = %s", result.data)
 	}
-
-	if err := hub.PublishJSON(context.Background(), evt.ChannelTasks, "tasks.changed",
-		map[string]string{"id": "t1"}, evt.PublishOptions{}); err != nil {
+	if err := hub.PublishJSON(t.Context(), evt.ChannelTasks, "tasks.changed", map[string]string{"id": "t1"}, evt.PublishOptions{}); err != nil {
 		t.Fatalf("publishing: %v", err)
 	}
 	if event := readFrame("event"); string(event["channel"]) != `"tasks"` {

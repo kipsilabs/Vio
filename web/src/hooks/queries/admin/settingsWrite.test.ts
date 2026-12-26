@@ -3,11 +3,7 @@ import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setAccessToken, setRefreshToken, setProfileId, setProfileToken } from "@/api/client";
-import {
-  useAdminServerSettings,
-  useUpdateServerSettings,
-  useUpdateServerSetting,
-} from "./settings";
+import { useAdminServerSettings, useUpdateServerSettings } from "./settings";
 import { toast } from "sonner";
 import { useSelectChatGPTAccount } from "./chatgpt";
 import { useSettingsForm } from "@/hooks/useSettingsForm";

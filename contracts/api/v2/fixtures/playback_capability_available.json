@@ -33,7 +33,5 @@
   "deliveries": [
     "original_http",
     "server_transcode_hls"
-  ],
-  "version_checks": true,
-  "version_preprobe": true
+  ]
 }

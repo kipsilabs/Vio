@@ -1,21 +1,11 @@
 package server
 
 import (
-	"bytes"
-	"compress/gzip"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"github.com/andybalholm/brotli"
-	"github.com/klauspost/compress/zstd"
-
-	"github.com/Silo-Server/silo-server/internal/branding"
-	"github.com/Silo-Server/silo-server/internal/httpstream"
 )
 
 func TestFrontendHandlerSetsSecurityHeadersOnSPAHTML(t *testing.T) {

@@ -6,11 +6,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"reflect"
 	"testing"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/scanner"
@@ -30,12 +27,6 @@ func (w *markerServiceWriter) UpsertAndClearMarkers(ctx context.Context, id int,
 		return false, w.err
 	}
 	return w.fakeMarkerWriter.UpsertAndClearMarkers(ctx, id, update, clears)
-}
-
-type markerServiceAccess func(context.Context, string, catalog.AccessFilter) error
-
-func (f markerServiceAccess) EnsureAccessible(ctx context.Context, id string, access catalog.AccessFilter) error {
-	return f(ctx, id, access)
 }
 
 type markerServiceNotifier struct{ calls int }

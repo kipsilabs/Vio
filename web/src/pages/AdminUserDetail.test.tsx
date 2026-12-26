@@ -145,7 +145,7 @@ vi.mock("@/hooks/queries/admin/externalSignIn", () => ({
   useExternalSignInCapabilities: () => ({
     data: { available: true, admin_identities: true, break_glass: true, provider_recheck: true },
   }),
-  useAdminUserIdentities: () => ({ data: mocks.identities, isLoading: false, isError: false }),
+  useAdminUserIdentities: () => ({ data: [], isLoading: false, isError: false }),
   useUnlinkAdminUserIdentity: () => ({ mutate: vi.fn(), isPending: false }),
   useLinkAdminUserIdentity: () => ({ mutate: vi.fn(), isPending: false }),
 }));

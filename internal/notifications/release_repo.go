@@ -354,8 +354,8 @@ func (r *ReleaseRepository) recordItemAvailability(ctx context.Context, k flatIt
 					sb.WriteString(", ")
 				}
 				base := len(eventArgs)
-				fmt.Fprintf(&sb, "($%d,$%d,$%d,$%d,$%d,$%d)",
-					base+1, base+2, base+3, base+4, base+5, base+6)
+				sb.WriteString(fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d)",
+					base+1, base+2, base+3, base+4, base+5, base+6))
 				eventArgs = append(eventArgs,
 					ulid.Make().String(),
 					libraryID,
@@ -435,7 +435,7 @@ func (r *ReleaseRepository) recordAvailability(ctx context.Context, libraryID in
 	}
 
 	events := 0
-	if len(inserted) > 0 { //nolint:nestif // upstream recordAvailability in release_repo.go exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+	if len(inserted) > 0 {
 		releases, err := markReleasedAvailability(ctx, tx, libraryID, emitEvents, inserted)
 		if err != nil {
 			return 0, 0, err
@@ -561,8 +561,8 @@ func insertReleaseEvents(ctx context.Context, tx pgx.Tx, libraryID int, rows []n
 				sb.WriteString(", ")
 			}
 			base := len(args)
-			fmt.Fprintf(&sb, "($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
-				base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9)
+			sb.WriteString(fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+				base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9))
 			args = append(args,
 				ulid.Make().String(),
 				libraryID,

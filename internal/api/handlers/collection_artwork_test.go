@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -113,39 +114,70 @@ func TestCollectionUploadReservesBeforeWriting(t *testing.T) {
 	})
 }
 
-// posterUpdateStore is a personal collection store that holds one poster path
-// and can fail the poster update.
+func testCollectionSolidJPEG(t *testing.T) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 32, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 32; x++ {
+			img.Set(x, y, color.RGBA{R: 10, G: 200, B: 40, A: 255})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func testCollectionPosterJPEG(t *testing.T) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 32, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 32; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 6), G: uint8(y * 4), B: 120, A: 255})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// posterUpdateStore is a personal collection store that holds one collection,
+// created by profile p1, with one poster path. It counts the collections it
+// creates and the updates that leave the poster alone, and can fail the
+// poster update.
 type posterUpdateStore struct {
 	userstore.UserStore
 	posterURL string
 	updateErr error
+	creates   int
+	updates   int
+}
+
+func (s *posterUpdateStore) CreateCollection(_ context.Context, input userstore.CreateCollectionInput) (*userstore.Collection, error) {
+	s.creates++
+	return &userstore.Collection{ID: "c1", Name: input.Name, CreatorProfileID: input.CreatorProfileID}, nil
 }
 
 func (s *posterUpdateStore) GetCollection(_ context.Context, id string) (*userstore.Collection, error) {
-	return &userstore.Collection{ID: id, PosterURL: s.posterURL}, nil
+	return &userstore.Collection{ID: id, CreatorProfileID: "p1", PosterURL: s.posterURL}, nil
 }
 
 func (s *posterUpdateStore) UpdateCollection(_ context.Context, input userstore.UpdateCollectionInput) error {
+	if input.PosterURL == nil {
+		s.updates++
+		return nil
+	}
 	if s.updateErr != nil {
 		return s.updateErr
 	}
-	if input.PosterURL != nil {
-		s.posterURL = *input.PosterURL
-	}
-	return nil
-}
-
-// countingPosterStore counts the collection updates that leave the poster
-// alone.
-type countingPosterStore struct {
-	userstore.UserStore
-	updates int
-}
-
-func (s *countingPosterStore) UpdateCollection(_ context.Context, input userstore.UpdateCollectionInput) error {
-	if input.PosterURL == nil {
-		s.updates++
-	}
+	s.posterURL = *input.PosterURL
 	return nil
 }
 
@@ -159,19 +191,23 @@ func seedPersonalPoster(t *testing.T, artwork blobstore.Store) string {
 }
 
 // A replacement whose upload succeeds but whose update fails must leave the
-// stored poster readable: the row still points at the old key.
-func TestProcessCollectionPoster_FailedUpdateKeepsStoredPoster(t *testing.T) {
+// stored poster readable: the row still points at the old key. The client
+// gets a 500 that repeats none of the store's own words.
+func TestUploadPersonalCollectionPoster_FailedUpdateKeepsStoredPoster(t *testing.T) {
 	artwork, err := blobstore.NewFilesystem(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFilesystem: %v", err)
 	}
 	oldPath := seedPersonalPoster(t, artwork)
-	store := &posterUpdateStore{posterURL: oldPath, updateErr: errors.New("update failed")}
-	h := &CollectionHandler{ArtworkStore: artwork, ArtworkReservations: &fakeCollectionReserver{}}
+	const storeWords = "bucket silo-private refused the write"
+	store := &posterUpdateStore{posterURL: oldPath, updateErr: errors.New(storeWords)}
+	h := NewCollectionHandler(testUserStoreProvider{store: store})
+	h.ArtworkStore = artwork
+	h.ArtworkReservations = &fakeCollectionReserver{}
 
-	replacement := testCollectionSolidJPEG(t)
-	if _, err := h.processCollectionPoster(t.Context(), store, "c1", "p1", func() ([]byte, error) { return replacement, nil }, ""); err == nil {
-		t.Fatal("processCollectionPoster succeeded, want the update error")
+	_, err = h.UploadPersonalCollectionPoster(t.Context(), 1, "p1", "c1", testCollectionSolidJPEG(t))
+	if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.Status != http.StatusInternalServerError || strings.Contains(apiErr.Message, storeWords) {
+		t.Fatalf("err = %v, want a 500 without the store's error text", err)
 	}
 	for _, key := range []string{oldPath, cardThumbnailPath(oldPath)} {
 		if _, err := artwork.Stat(t.Context(), key); err != nil {

@@ -75,6 +75,17 @@ func TestEpisodeCatalogCountsMatchCursorPagesPostgres(t *testing.T) {
 		{name: "padded audio language", rules: []QueryRule{{Field: "audio_language", Op: "is_not", Value: " en "}}, want: 8},
 		{name: "type", rules: []QueryRule{{Field: "type", Op: "is", Value: "episode"}}, want: 8},
 		{name: "mixed-case type", rules: []QueryRule{{Field: "type", Op: "is_not", Value: "Episode"}}, want: 8},
+		// The renderer trims and ignores case: " APPLE " names alpha's apple.
+		{name: "title", rules: []QueryRule{{Field: "title", Op: "is", Value: " APPLE "}}, want: 1},
+		// A series' title is its content ID here. bravo's fig, grape and
+		// apricot remain; charlie and the podcast never list.
+		{name: "show title is not", rules: []QueryRule{{Field: "show_title", Op: "is_not", Value: id("alpha")}}, want: 3},
+		// alpha's banana, date and eggplant: the user-state join and the
+		// show-title join apply together.
+		{name: "unwatched show title", rules: []QueryRule{
+			{Field: "watched", Op: "is", Value: false},
+			{Field: "show_title", Op: "is", Value: id("alpha")},
+		}, want: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			def := QueryDefinition{MediaScope: "episode", LibraryIDs: []int{library}, Limit: tc.limit, Match: "all"}
@@ -351,8 +362,17 @@ func seedEpisodeCountLibrary(t *testing.T, pool *pgxpool.Pool) episodeCountLibra
 		if episode.alsoDisabled {
 			libraries = append(libraries, disabled)
 		}
+		// Two timestamps alternate by row, so a date-added sort has ties:
+		// page boundaries fall inside a tie, and one continuation crosses from
+		// one timestamp to the other, which runs both the equality arm and the
+		// strict arm of the cursor seek. Production writes ties too (the
+		// item membership restore writes one NOW() per batch, scanner.go).
+		firstSeen := "2026-01-01 00:00:00+00"
+		if i%2 == 1 {
+			firstSeen = "2026-01-02 00:00:00+00"
+		}
 		for _, folder := range libraries {
-			if _, err := pool.Exec(ctx, `INSERT INTO episode_libraries(episode_id,media_folder_id) VALUES($1,$2)`, id(episode.title), folder); err != nil {
+			if _, err := pool.Exec(ctx, `INSERT INTO episode_libraries(episode_id,media_folder_id,first_seen_at) VALUES($1,$2,$3::timestamptz)`, id(episode.title), folder, firstSeen); err != nil {
 				t.Fatal(err)
 			}
 		}

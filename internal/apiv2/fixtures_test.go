@@ -52,6 +52,9 @@ type fixtureCase struct {
 	// headers the index records; every listed name must be present.
 	assertHeaders []string
 	schema        string
+	// deps, when set, adjusts a copy of fixtureDeps for this case alone, for a
+	// state the shared wiring cannot show.
+	deps func(*testing.T, *Dependencies)
 }
 
 // fixtureRequestID is the deterministic request id of the i-th fixture, the
@@ -498,7 +501,7 @@ func fixtureCases() []fixtureCase {
 			method:   http.MethodGet, path: "/api/v2/sections/recipes/nope/candidates", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusNotFound, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "get_library_collections_ok", operationID: "getLibraryCollections",
-			scenario: "The library's Collections tab: curated collections in full, their groups, and the viewer's opted-in personal collections.",
+			scenario: "The library's Collections tab: curated collections in full, their groups, and opted-in personal collections (the viewer's own, plus shared ones from other profiles on the same login).",
 			method:   http.MethodGet, path: "/api/v2/library/1/collections", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/LibraryCollectionTab"},
 		{name: "get_library_collections_locked_profile", operationID: "getLibraryCollections",
@@ -506,7 +509,7 @@ func fixtureCases() []fixtureCase {
 			method:   http.MethodGet, path: "/api/v2/library/1/collections", headers: with(bearer(memberToken), "X-Profile-Id", "p-locked"),
 			status: http.StatusForbidden, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "list_library_user_collections_ok", operationID: "listLibraryUserCollections",
-			scenario: "The viewer's own personal collections opted into this library's tab.",
+			scenario: "Personal collections opted into this library's tab: the viewer's own, plus shared ones from other profiles on the same login.",
 			method:   http.MethodGet, path: "/api/v2/library/1/user-collections", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/UserCollectionCollection"},
 		{name: "list_library_user_collections_authentication_required", operationID: "listLibraryUserCollections",
@@ -801,7 +804,7 @@ func fixtureCases() []fixtureCase {
 			status: http.StatusUnauthorized, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "update_subtitle_appearance_device_override_ok", operationID: "updateSubtitleAppearanceDeviceOverride",
 			scenario: "A device stores its subtitle appearance override and receives the resolved appearance, the canonical representation after the write.",
-			method:   http.MethodPut, path: "/api/v2/settings/device/subtitle-appearance", headers: with(with(profileOwner(), "X-Vio-Device-Id", "iphone-1"), "X-Vio-Device-Name", "Living room"),
+			method:   http.MethodPut, path: "/api/v2/settings/device/subtitle-appearance", headers: with(with(profileOwner(), "X-Silo-Device-Id", "iphone-1"), "X-Silo-Device-Name", "Living room"),
 			body:   `{"value":"{\"fontSize\":\"xxlarge\"}"}`,
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/EffectiveSubtitleAppearance"},
 		{name: "update_subtitle_appearance_device_override_authentication_required", operationID: "updateSubtitleAppearanceDeviceOverride",
@@ -814,7 +817,7 @@ func fixtureCases() []fixtureCase {
 			status: http.StatusUnprocessableEntity, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "get_effective_subtitle_appearance_ok", operationID: "getEffectiveSubtitleAppearance",
 			scenario: "The subtitle appearance that applies on this device after the override above: device_value wins and the device members are present.",
-			method:   http.MethodGet, path: "/api/v2/settings/subtitle-appearance/effective", headers: with(profileOwner(), "X-Vio-Device-Id", "iphone-1"),
+			method:   http.MethodGet, path: "/api/v2/settings/subtitle-appearance/effective", headers: with(profileOwner(), "X-Silo-Device-Id", "iphone-1"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/EffectiveSubtitleAppearance"},
 		{name: "get_effective_subtitle_appearance_authentication_required", operationID: "getEffectiveSubtitleAppearance",
 			scenario: "The effective appearance is profile scoped and needs a credential.",
@@ -822,7 +825,7 @@ func fixtureCases() []fixtureCase {
 			status: http.StatusUnauthorized, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "get_effective_subtitle_appearance_device_id_too_long", operationID: "getEffectiveSubtitleAppearance",
 			scenario: "A device identifier over the declared 128-byte bound is a validation failure naming the header (v1 silently clamped it).",
-			method:   http.MethodGet, path: "/api/v2/settings/subtitle-appearance/effective", headers: with(profileOwner(), "X-Vio-Device-Id", strings.Repeat("d", 129)),
+			method:   http.MethodGet, path: "/api/v2/settings/subtitle-appearance/effective", headers: with(profileOwner(), "X-Silo-Device-Id", strings.Repeat("d", 129)),
 			status: http.StatusUnprocessableEntity, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "delete_subtitle_appearance_device_override_authentication_required", operationID: "deleteSubtitleAppearanceDeviceOverride",
 			scenario: "A device override removed without a credential.",
@@ -1013,9 +1016,9 @@ func fixtureCases() []fixtureCase {
 			method:   http.MethodGet, path: "/api/v2/ratings/movie:c",
 			status: http.StatusUnauthorized, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "set_rating_out_of_range", operationID: "setRating",
-			scenario: "A rating outside 1 to 5 is a validation failure naming the member.",
+			scenario: "A rating outside 1 to 10 is a validation failure naming the member.",
 			method:   http.MethodPut, path: "/api/v2/ratings/movie:new", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
-			body:   `{"rating":6}`,
+			body:   `{"rating":11}`,
 			status: http.StatusUnprocessableEntity, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "set_rating_profile_header_required", operationID: "setRating",
 			scenario: "A profile-scoped mutation called without X-Profile-Id.",
@@ -1353,14 +1356,6 @@ func fixtureCases() []fixtureCase {
 			scenario: "The trailer capability document on a server with the viewer-facing trailer fetch configured.",
 			method:   http.MethodGet, path: "/api/v2/capabilities/trailers", headers: viewer,
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/TrailersCapability"},
-		{name: "get_episode_release_capability_ok", operationID: "getEpisodeReleaseCapability",
-			scenario: "The episode release-timing capability document: episode rows and details expose release_state.",
-			method:   http.MethodGet, path: "/api/v2/capabilities/episode-release", headers: viewer,
-			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/EpisodeReleaseCapability"},
-		{name: "get_episode_release_capability_authentication_required", operationID: "getEpisodeReleaseCapability",
-			scenario: "The episode release-timing capability document without a credential.",
-			method:   http.MethodGet, path: "/api/v2/capabilities/episode-release",
-			status: http.StatusUnauthorized, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: problem},
 		{name: "get_trailers_capability_authentication_required", operationID: "getTrailersCapability",
 			scenario: "The trailer capability document without a credential.",
 			method:   http.MethodGet, path: "/api/v2/capabilities/trailers",
@@ -1670,6 +1665,8 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminCatalogPeopleFixtureCases()...)
 	cases = append(cases, adminCatalogTranslationFixtureCases()...)
 	cases = append(cases, adminCatalogItemMetadataFixtureCases()...)
+	cases = append(cases, adminEpisodeOrderFixtureCases()...)
+	cases = append(cases, adminCustomSeasonsFixtureCases()...)
 	cases = append(cases, notificationDestinationFixtureCases()...)
 	cases = append(cases, invitationFixtureCases()...)
 	cases = append(cases, adminAccountFixtureCases()...)
@@ -1755,7 +1752,6 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminTrickplayFixtureCases()...)
 	cases = append(cases, deviceSignInFixtureCases()...)
 	cases = append(cases, externalSignInFixtureCases()...)
-	cases = append(cases, itemCollectionsCapabilityFixtureCases()...)
 	cases = append(cases, adminDownloadPreparationControlFixtureCases()...)
 	cases = append(cases, fixtureCase{name: "collection_order_foreign_id", operationID: "reorderCollections", scenario: "An order naming another profile's collection, even a shared one, is a validation failure at ordered_ids.", method: http.MethodPut, path: "/api/v2/collections/order", body: `{"ordered_ids":["c2","c1"]}`, headers: with(viewer, "If-Match", "*"), status: 422, assertHeaders: []string{"Content-Type"}, schema: problem})
 	cases = append(cases, personalCollectionCreateFixtureCases()...)
@@ -1775,7 +1771,6 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, notInterestedFixtureCases()...)
 	cases = append(cases, notificationSeriesFixtureCases()...)
 	cases = append(cases, notificationSeriesMuteFixtureCases()...)
-	cases = append(cases, catalogVersionsCheckFixtureCases()...)
 	cases = append(cases, seasonalThemeFixtureCases()...)
 	cases = append(cases, personalListMembershipFixtureCases()...)
 	cases = append(cases, sectionItemLimitFixtureCases()...)
@@ -1785,7 +1780,11 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminDashboardLayoutFixtureCases()...)
 	cases = append(cases, catalogItemCollectionsFixtureCases()...)
 	cases = append(cases, directConnectionsFixtureCases()...)
-	return append(cases,
+	cases = append(cases, fixtureCase{name: "get_password_policy_ok", operationID: "getPasswordPolicy",
+		scenario: "The rules a new password must meet, before login: setup, signup and a password reset read them.",
+		method:   http.MethodGet, path: "/api/v2/auth/password-policy",
+		status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/PasswordPolicy"})
+	cases = append(cases,
 		fixtureCase{name: "get_admin_plugin_capabilities_ok", operationID: "getAdminPluginCapabilities",
 			scenario: "An administrator discovers deployment-managed plugin settings.",
 			method:   http.MethodGet, path: Prefix + "/admin/plugins/capabilities", headers: actingRequestAdmin,
@@ -1970,6 +1969,10 @@ func sectionItemLimitFixtureCases() []fixtureCase {
 		{name: "get_home_section_items_capped_ok", operationID: opGetHomeSectionItems,
 			scenario: "A read with item_limit answers at most that many cards, and has_more reports that the section holds more than it answered.",
 			method:   http.MethodGet, path: "/api/v2/home/sections/continue_watching/items?item_limit=1", headers: viewer,
+			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/Section"},
+		{name: "get_home_section_items_collections_ok", operationID: opGetHomeSectionItems,
+			scenario: "A row of collections: its cards are the collections the viewer can see, in collections, with no items; total_count is their number.",
+			method:   http.MethodGet, path: "/api/v2/home/sections/franchises/items", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/Section"},
 	}
 }
@@ -2294,6 +2297,7 @@ func fixtureDeps() Dependencies {
 	sharedCollection.ID, sharedCollection.ProfileID, sharedCollection.CreatorProfileID, sharedCollection.Name, sharedCollection.IsShared = "c2", "p-primary", "p-primary", "Family night", true
 	deps.PersonalCollections = &fixturePersonalCollections{fakePersonalCollections: fakePersonalCollections{list: handlers.PersonalCollectionListView{Collections: []handlers.PersonalCollectionView{fixtureCollectionView(), sharedCollection}, Groups: []handlers.CollectionGroupView{}}, holding: map[string]bool{"c1": true}, features: userstore.CollectionFeatures{Description: true}}, previewCollections: previewCollections{view: fixturePreviewView()}}
 	deps.CollectionImports = &fakeCollectionImports{configured: true}
+	deps.ItemCollections = fixtureItemCollections{}
 	deps, _ = withLibraryAdmin(deps)
 	deps.LibraryMonitoring = &fakeLibraryMonitoring{snap: librarymonitor.StatusSnapshot{
 		ServerEnabled: true,
@@ -2349,12 +2353,10 @@ func fixtureDeps() Dependencies {
 	deps.AdminUnmatchedFiles = &fakeAdminUnmatched{}
 	deps.AdminCatalogImages = &fakeAdminImages{}
 	deps.PermissionGates[policy.PermissionMetadataCuration] = adminTranslationGate
+	deps.PermissionLibraryGates = map[string]func(http.Handler) http.Handler{policy.PermissionMetadataCuration: func(next http.Handler) http.Handler { return next }}
 	deps.LibraryJobs = &fixtureAdminCollectionJobs{fakeLibraryJobs: *deps.LibraryJobs.(*fakeLibraryJobs)}
 	deps.LibrarySections = &fakeLibraryViews{}
-	deps.LibraryCollections = &fakeLibraryViews{collections: []handlers.ItemCollectionView{{
-		ID: "oscar-winners", Title: "Oscar Winners", PosterURL: "https://cdn.example.invalid/oscar-winners.jpg", ItemCount: 12,
-	}}}
-	deps.ItemCollections = fixtureItemCollections{}
+	deps.LibraryCollections = &fakeLibraryViews{}
 	home := &fakeHome{}
 	deps.Calendar = home
 	deps.HomeDismissals = home
@@ -2375,6 +2377,7 @@ func fixtureDeps() Dependencies {
 	deps.ThemeSongs = &fakeThemeSongs{}
 	deps.UserLibraries = new(fakeUserLibraries)
 	deps.AdminPlaybackSessions = new(fakeAdminPlaybackSessions)
+	deps.AdminSessionEgress = fixtureSessionEgress()
 	deps.AdminDownloadPreparations = new(fakeAdminDownloadPreparations)
 	deps.AdminDownloadPreparationControls = new(fakeAdminDownloadPreparationControls)
 	deps.AdminDownloadStorage = new(fakeAdminDownloadStorage)
@@ -2417,7 +2420,9 @@ func fixtureDeps() Dependencies {
 	deps.SubtitleReads = &fakeSubtitleReads{}
 	deps.AdminSubtitleList = &fakeAdminSubtitleList{}
 	deps.AdminPlaybackHistory = &fakeAdminPlaybackHistory{}
+	deps.AdminInsights = &fakeAdminInsights{}
 	deps.AdminCatalogItems = &fakeAdminCatalogItems{}
+	deps.AdminMetadataItems = &fakeAdminMetadataItems{}
 	deps.AdminSubtitleMetadata = fixtureAdminSubtitleMetadata()
 	deps.AdminSubtitleProviderConfiguration = fixtureAdminProviderConfiguration()
 	deps.SubtitleAICancel = &fakeSubtitleAICancel{}
@@ -2428,7 +2433,6 @@ func fixtureDeps() Dependencies {
 	deps.WatchProviders = &fakeWatchLifecycle{}
 	catalog := &fakeCatalog{}
 	deps.CatalogAccess, deps.CatalogBrowse, deps.CatalogItems = catalog, catalog, catalog
-	deps.CatalogVersionsCheck = fixtureVersionCheck{}
 	actions := &fakeCatalogActions{enabled: true, trailerView: handlers.TrailerRefreshView{Status: "queued"}}
 	deps.CatalogTrailers, deps.MetadataAI, deps.People, deps.LiteraryWorks = actions, actions, actions, actions
 	deps.ExternalSignIn = &fakeExternalSignIn{callbackMode: plugins.AuthCallbackInstallation}
@@ -2478,10 +2482,16 @@ type fixtureRequest struct {
 // files to commit, keyed by name relative to contracts/api/v2/fixtures.
 func generateFixtures(t *testing.T) map[string][]byte {
 	t.Helper()
-	h := newTestHandler(t, fixtureDeps())
+	shared := newTestHandler(t, fixtureDeps())
 	files := map[string][]byte{}
 	var entries []fixtureIndexEntry
 	for i, c := range fixtureCases() {
+		h := shared
+		if c.deps != nil {
+			deps := fixtureDeps()
+			c.deps(t, &deps)
+			h = newTestHandler(t, deps)
+		}
 		var body *strings.Reader
 		if c.body != "" {
 			body = strings.NewReader(c.body)

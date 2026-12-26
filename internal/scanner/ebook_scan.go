@@ -24,7 +24,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/bookid"
 	"github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/envutil"
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/idgen"
 	"github.com/Silo-Server/silo-server/internal/imageutil"
@@ -39,7 +38,7 @@ type ebookSQLExecutor interface {
 }
 
 func ebookScanWorkers() int {
-	if v := envutil.GetenvFirst("VIO_EBOOK_SCAN_WORKERS", "SILO_EBOOK_SCAN_WORKERS"); v != "" {
+	if v := os.Getenv("SILO_EBOOK_SCAN_WORKERS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
@@ -435,8 +434,8 @@ func (s *Scanner) emptyCleanupDecision(
 		}
 	}
 	if !allowed {
-		slog.WarnContext(ctx, "media scan: empty roots still have cataloged files; cleanup requires confirmation",
-			"component", "scanner", "media_kind", mediaKind, "folder_id", folder.ID, "full_scan", fullScan)
+		slog.WarnContext(ctx, mediaKind+" scan: empty roots still have cataloged files; cleanup requires confirmation",
+			"component", "scanner", "folder_id", folder.ID, "full_scan", fullScan)
 	}
 	return allowed, wholeScanEmpty && !allowed, nil
 }
@@ -1449,7 +1448,7 @@ func readSidecarCover(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err

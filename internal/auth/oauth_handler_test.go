@@ -184,12 +184,6 @@ func (rig *oauthTestRig) serveWebStart(w http.ResponseWriter, r *http.Request, i
 	rig.h.ServeStart(w, r, OAuthStartRequest{InstallID: installID, Prefix: oauthV2Prefix, Next: next}, bounce, http.StatusTemporaryRedirect)
 }
 
-// complete redeems a web completion code as the browser holding the given
-// completion cookie value ("" for none).
-func (rig *oauthTestRig) complete(code, browser string) (OAuthCompletion, error) {
-	return rig.h.Complete(context.Background(), code, "", browser)
-}
-
 // callback answers the provider redirect with the given cookie.
 func (rig *oauthTestRig) callback(t *testing.T, installID, query string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()

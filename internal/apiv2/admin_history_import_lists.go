@@ -13,7 +13,7 @@ import (
 type AdminHistoryImportListInput struct {
 	LimitParam
 	Cursor   string `query:"cursor"`
-	SourceID ID     `query:"source_id" pattern:"^[1-9][0-9]*$"`
+	SourceID ID     `query:"source_id" pattern:"^[1-9][0-9]*$" doc:"Lists only this history import source's rows; absent, the list is not filtered by source"`
 }
 type AdminHistoryImportSourceCollectionOutput struct {
 	Body Collection[AdminHistoryImportSource]

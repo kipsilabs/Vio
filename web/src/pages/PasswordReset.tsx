@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Link, useParams } from "react-router";
+import { Link, Navigate } from "react-router";
 import { captureSessionIdentity, getAccessToken, isSessionIdentityCurrent } from "@/api/client";
 import {
   completePasswordReset,
@@ -11,20 +11,31 @@ import { sessionFromTokenPair } from "@/api/v2/account";
 import { V2ProblemError } from "@/api/v2/request";
 import { useAuth } from "@/hooks/useAuth";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { useLinkToken } from "@/hooks/useLinkToken";
 import { usePostSignInNavigation } from "@/hooks/usePostSignInNavigation";
 import { usePasswordResetAvailable } from "@/hooks/queries/passwordReset";
 import { formatDateTime } from "@/lib/datetime";
-import { newPasswordProblem, passwordErrorMessage } from "@/lib/newPassword";
+import {
+  newPasswordFieldProblem,
+  passwordErrorMessage,
+  newPasswordHint,
+  refusedPasswordMember,
+  type NewPasswordField,
+} from "@/lib/newPassword";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/PasswordInput";
 import { Label } from "@/components/ui/label";
 import { AuthCard, SignInHint } from "@/components/auth/AuthCard";
+import { usePasswordPolicy } from "@/hooks/queries/account";
 import { useT } from "@/i18n";
 import { SignsBackInNote } from "@/components/appKeys/SignsBackInNote";
 import { ownDevicesPath } from "@/components/appKeys/devicePaths";
 
 export default function PasswordReset() {
-  const { token = "" } = useParams();
+  const token = useLinkToken();
+  // Opened without its token, as when something on the way dropped the
+  // link's fragment: the forgot-password page is where to get a new link.
+  if (!token) return <Navigate to="/forgot-password" replace />;
   return <ResetForm key={token} token={token} />;
 }
 
@@ -36,6 +47,8 @@ function ResetForm({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
+  // The field a refusal before sending is about, until that field changes.
+  const [invalidField, setInvalidField] = useState<NewPasswordField | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // Set alongside completeLogin: the signed-in notice below must not replace
   // this screen while it navigates on.
@@ -53,6 +66,8 @@ function ResetForm({ token }: { token: string }) {
   const busy = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const t = useT();
+  // A signed-in visitor is asked to sign out first; the form is not theirs yet.
+  const passwordPolicy = usePasswordPolicy(!user);
   useDocumentTitle(t("web.auth.passwordReset.documentTitle"));
 
   useEffect(() => {
@@ -154,9 +169,10 @@ function ResetForm({ token }: { token: string }) {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (busy.current || recovery || getAccessToken()) return;
-    const problem = newPasswordProblem(password, confirmation);
+    const problem = newPasswordFieldProblem(password, confirmation, passwordPolicy);
     if (problem) {
-      setError(problem);
+      setError(problem.message);
+      setInvalidField(problem.field);
       return;
     }
     const controller = lifetime.current;
@@ -165,6 +181,7 @@ function ResetForm({ token }: { token: string }) {
     busy.current = true;
     setSubmitting(true);
     setError("");
+    setInvalidField(null);
     try {
       const result = await completePasswordReset(token, password, controller.signal);
       if (controller.signal.aborted || !isSessionIdentityCurrent(identity)) return;
@@ -184,6 +201,7 @@ function ResetForm({ token }: { token: string }) {
       // committed, so the link is reloaded before another attempt.
       if (err instanceof V2ProblemError && err.problemType === "validation_failed") {
         setError(passwordErrorMessage(err, t("web.auth.passwordReset.setFailed")));
+        if (refusedPasswordMember(err, "password")) setInvalidField("password");
       } else if (err instanceof V2ProblemError && err.status === 404) {
         setLookup({ pending: false, unavailable: true });
       } else {
@@ -208,7 +226,7 @@ function ResetForm({ token }: { token: string }) {
         <SignsBackInNote to={ownDevicesPath()} />
       </p>
       {error && (
-        <p role="alert" className="text-destructive mb-4 text-sm">
+        <p id="reset-password-error" role="alert" className="text-destructive mb-4 text-sm">
           {error}
         </p>
       )}
@@ -223,11 +241,17 @@ function ResetForm({ token }: { token: string }) {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="reset-password">{t("web.auth.passwordRules.newPassword")}</Label>
-          <p className="text-muted-foreground text-xs">{t("web.auth.passwordRules.minLength")}</p>
+          <p className="text-muted-foreground text-xs">{newPasswordHint(passwordPolicy)}</p>
           <PasswordInput
             id="reset-password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              // A mismatch can be corrected here too.
+              setInvalidField(null);
+            }}
+            aria-invalid={invalidField === "password" ? true : undefined}
+            aria-describedby={invalidField === "password" ? "reset-password-error" : undefined}
             disabled={submitting}
             autoComplete="new-password"
             autoFocus
@@ -241,7 +265,12 @@ function ResetForm({ token }: { token: string }) {
           <PasswordInput
             id="reset-confirm-password"
             value={confirmation}
-            onChange={(e) => setConfirmation(e.target.value)}
+            onChange={(e) => {
+              setConfirmation(e.target.value);
+              if (invalidField === "confirmation") setInvalidField(null);
+            }}
+            aria-invalid={invalidField === "confirmation" ? true : undefined}
+            aria-describedby={invalidField === "confirmation" ? "reset-password-error" : undefined}
             disabled={submitting}
             autoComplete="new-password"
             required

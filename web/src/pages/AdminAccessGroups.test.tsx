@@ -5,18 +5,44 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installPolicyStorageMocks, jsonResponse } from "./admin-policy/policyTestUtils";
-import AdminAccessGroups from "./AdminAccessGroups";
 import { stubRadixDom } from "./adminPage.test-support";
 import { GROUP, renderPage } from "./AdminAccessGroups.test-support";
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({}) }));
-vi.mock("@/hooks/queries/admin/users", () => ({
+const adminUsers = vi.hoisted(() => ({
+  update: vi.fn(),
+  currentGroups: new Map<number, number | null>(),
+  data: [] as Array<{
+    id: number;
+    username: string;
+    email: string;
+    role: string;
+    access_group_id: number | null;
+    requests_allowed?: boolean | null;
+  }>,
+}));
+vi.mock("@/hooks/queries/admin/users", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/queries/admin/users")>()),
   useAdminUsers: () => ({
-    data: [],
+    data: adminUsers.data,
     isPending: false,
     isError: false,
     isSuccess: true,
     refetch: vi.fn(),
+  }),
+}));
+vi.mock("@/api/v2/adminUsers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/v2/adminUsers")>()),
+  updateAdminUser: (...args: unknown[]) => adminUsers.update(...args),
+  getAdminUser: async (id: number) => ({
+    user: {
+      id,
+      access_group_id: adminUsers.currentGroups.has(id)
+        ? adminUsers.currentGroups.get(id)
+        : adminUsers.data.find((candidate) => candidate.id === id)?.access_group_id,
+    },
+    etag: `"user-${id}"`,
+    profileContext: null,
   }),
 }));
 const toastSuccess = vi.hoisted(() => vi.fn());

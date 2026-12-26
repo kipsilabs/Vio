@@ -26,7 +26,7 @@ import (
 // A second HTTP request then changes the household before the held mutation
 // reaches its service. No timers determine the ordering.
 func TestHouseholdMutationRechecksPINAfterSlowBody(t *testing.T) {
-	engine, err := policy.NewEngine(t.Context())
+	engine, err := policy.NewEngine(t.Context(), policy.WithEvalTimeout(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +48,7 @@ func TestHouseholdMutationRechecksPINAfterSlowBody(t *testing.T) {
 				{"child PIN changed", "/api/v2/profiles/child", `{"pin":"9876"}`, false},
 			} {
 				t.Run(setup+"/"+mutation.name+"/"+concurrent.name, func(t *testing.T) {
+					t.Parallel()
 					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 					defer cancel()
 					h, store, users, headers := slowBodyHousehold(t, ctx, engine, setup)

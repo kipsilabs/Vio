@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/sections"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -43,10 +44,11 @@ func (f *fakeAdminProfileSections) ListAccountProfileOverrides(_ context.Context
 	return f.rows[q.ProfileID], nil
 }
 
-func (f *fakeAdminProfileSections) SaveAccountProfileOverrides(_ context.Context, q handlers.SectionOverridesQuery, writes []handlers.SectionOverrideWrite) error {
+func (f *fakeAdminProfileSections) SaveAccountProfileOverrides(_ context.Context, q handlers.SectionOverridesQuery, viewer access.Scope, _ []string, writes []handlers.SectionOverrideWrite) error {
 	if err := f.target(q); err != nil {
 		return err
 	}
+	f.lastViewer = viewer
 	f.lastWrites = writes
 	f.writes++
 	rows := make([]userstore.SectionOverride, 0, len(writes))

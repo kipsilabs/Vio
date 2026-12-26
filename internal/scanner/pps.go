@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/Silo-Server/silo-server/internal/fspath"
 )
 
 // copySafetyScanSeconds bounds how much of the stream the multi-PPS scan
@@ -12,10 +14,8 @@ import (
 // (all four in the reference file appear inside the first two seconds), so a
 // few seconds of headroom catches slower rotations. Kept short because the
 // window is bytes read off the media store: on remote storage the read, not
-// the demux, is what costs. Verdicts persist across restarts, so a short
-// window never re-pays the read on every first play.
+// the demux, is what costs.
 const copySafetyScanSeconds = 5
-const maxCopySafetyOutput = 1 << 20
 
 // DetectMultiplePPSH264 reports whether an H.264 stream redefines the same
 // pic_parameter_set_id in-band with more than one distinct content within the
@@ -33,7 +33,7 @@ func DetectMultiplePPSH264(ctx context.Context, ffmpegPath, filePath string) (bo
 	}
 	// -bsf:v filter_units=pass_types=8 keeps only PPS NAL units (type 8); the
 	// Annex-B h264 muxer emits them start-code delimited on stdout.
-	cmd := toolCommandContext(ctx, ffmpegPath,
+	cmd := fspath.CommandContext(ctx, ffmpegPath,
 		"-v", "error",
 		"-t", fmt.Sprintf("%d", copySafetyScanSeconds),
 		"-i", filePath,
@@ -43,9 +43,8 @@ func DetectMultiplePPSH264(ctx context.Context, ffmpegPath, filePath string) (bo
 		"-f", "h264",
 		"-",
 	)
-	stdout := &boundedProbeBuffer{limit: maxCopySafetyOutput}
-	var stderr bytes.Buffer
-	cmd.Stdout = stdout
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return false, fmt.Errorf("pps scan: %w (%s)", err, strings.TrimSpace(stderr.String()))

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -10,13 +11,30 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
-type fakeAdminLoginSessionStore struct{}
+// fakeAdminLoginSessionStore knows one login session, which revoking by ID
+// succeeds for when the account matches, and fails with a missing session
+// otherwise. A non-nil revokeErr fails every revocation; revokes counts the
+// revocations that ran.
+type fakeAdminLoginSessionStore struct {
+	session   *models.AuthSession
+	revokeErr error
+	revokes   *int
+}
 
 func (fakeAdminLoginSessionStore) ListByUserPage(context.Context, int, *auth.SessionKey, int) ([]*models.AuthSession, error) {
 	return nil, nil
 }
 
-func (fakeAdminLoginSessionStore) RevokeAsAdmin(context.Context, int, int, *string) (int, error) {
+func (f fakeAdminLoginSessionStore) RevokeAsAdmin(_ context.Context, _, userID int, sessionID *string) (int, error) {
+	if f.revokes != nil {
+		*f.revokes++
+	}
+	if f.revokeErr != nil {
+		return 0, f.revokeErr
+	}
+	if sessionID != nil && (f.session == nil || f.session.ID != *sessionID || f.session.UserID != userID) {
+		return 0, auth.ErrSessionNotFound
+	}
 	return 1, nil
 }
 
@@ -46,12 +64,12 @@ func (r *recordingDirectRevoker) RevokeProfile(context.Context, int, string) {}
 // leaves them alone, since they are not tied to a login session.
 func TestRevokeAdminLoginSessionsEndsCompatSessionsOnlyEverywhere(t *testing.T) {
 	h, _ := newScopedKeyAdminHandler(models.RoleUser)
-	h.loginSessions = fakeAdminLoginSessionStore{}
+	one := "00000000-0000-0000-0000-000000000001"
+	h.loginSessions = fakeAdminLoginSessionStore{session: &models.AuthSession{ID: one, UserID: 42}}
 	var notified []int
 	h.OnUserSessionsRevoked = func(_ context.Context, userID int) { notified = append(notified, userID) }
 	ctx := apimw.SetClaims(context.Background(), jwtAdminClaims())
 
-	one := "00000000-0000-0000-0000-000000000001"
 	if _, err := h.RevokeAdminLoginSessions(ctx, 42, &one); err != nil {
 		t.Fatal(err)
 	}

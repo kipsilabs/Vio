@@ -42,11 +42,6 @@ func ObserveRoot(filePath string, libraryType string, libraryRoots ...string) (R
 	return observationFromAssignment(assignment), true
 }
 
-//nolint:unused // Retained for compatibility with dormant integration paths.
-func collectRootObservations(filePaths []string, libraryType string) []RootObservation {
-	return inferRootAssignments(filePaths, libraryType, 0, nil).Observations
-}
-
 // observedRootFileLister lists the cataloged files of one observed root.
 type observedRootFileLister interface {
 	ListByObservedRootPath(ctx context.Context, folderID int, observedRootPath string) ([]*models.MediaFile, error)

@@ -57,19 +57,44 @@ func TestCatalogSearchIndexMaintenanceChoosesRebuildSettingsOrNothing(t *testing
 		state SearchIndexState
 		want  catalogSearchIndexMaintenance
 	}{
-		{"apostrophe, article and short word", catalogSearchDocument{Type: "series", Title: "The Raven\u2019s Gate II"},
-			[]string{"The Raven\u2019s Gate II", "the raven s gate ii", "The Ravens Gate II", "the ravens gate ii", "the ravensgate ii"}},
-		{"alias", catalogSearchDocument{Type: "movie", Title: "2099", Aliases: []string{"Stone Bridge 2099"}},
-			[]string{"2099", "Stone Bridge 2099", "stone bridge 2099", "stonebridge 2099"}},
-		{"episode", catalogSearchDocument{Type: "episode", Title: "Stone Bridge's End"},
-			[]string{"Stone Bridge's End", "stone bridge s end", "Stone Bridges End", "stone bridges end"}},
-		{"number word", catalogSearchDocument{Type: "movie", Title: "Seven Stone Bridges"},
-			[]string{"Seven Stone Bridges", "7 stone bridges", "sevenstone bridges", "seven stonebridges"}},
-	} {
+		{"current", SearchIndexState{ActiveIndexUID: active, SchemaVersion: schema, SettingsFingerprint: catalogSearchMeilisearchSettingsFingerprint}, catalogSearchIndexCurrentSettings},
+		{"settings changed", SearchIndexState{ActiveIndexUID: active, SchemaVersion: schema, SettingsFingerprint: "older"}, catalogSearchIndexApplySettings},
+		{"settings unknown after upgrade", SearchIndexState{ActiveIndexUID: active, SchemaVersion: schema}, catalogSearchIndexApplySettings},
+		{"schema changed", SearchIndexState{ActiveIndexUID: active, SchemaVersion: schema + 1}, catalogSearchIndexRebuild},
+		{"index missing from Meilisearch", SearchIndexState{ActiveIndexUID: missing, SchemaVersion: schema}, catalogSearchIndexRebuild},
+		{"never built", SearchIndexState{}, catalogSearchIndexRebuild},
+	}
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := catalogSearchTitleVariants(tc.doc); !slices.Equal(got, tc.want) {
-				t.Fatalf("variants = %q, want %q", got, tc.want)
+			got, err := planCatalogSearchIndexMaintenance(t.Context(), client, tc.state, settings)
+			if err != nil {
+				t.Fatalf("planCatalogSearchIndexMaintenance() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("planCatalogSearchIndexMaintenance() = %d, want %d", got, tc.want)
 			}
 		})
+	}
+
+	indexer := NewCatalogSearchIndexer(nil, nil)
+	if err := indexer.applyIndexSettingsLocked(t.Context(), client, active); err != nil {
+		t.Fatalf("applyIndexSettingsLocked() error = %v", err)
+	}
+	mu.Lock()
+	if len(patched) != 1 {
+		t.Fatalf("settings requests = %d, want 1", len(patched))
+	}
+	if _, ok := patched[0]["embedders"]; ok {
+		t.Fatal("in-place settings update sent the embedder")
+	}
+	want, _ := json.Marshal(catalogSearchMeilisearchIndexSettings())
+	got, _ := json.Marshal(patched[0])
+	if string(got) != string(want) {
+		t.Fatalf("settings sent = %s, want %s", got, want)
+	}
+	taskStatus = "failed"
+	mu.Unlock()
+	if err := indexer.applyIndexSettingsLocked(t.Context(), client, active); err == nil {
+		t.Fatal("applyIndexSettingsLocked() succeeded although Meilisearch failed the settings task")
 	}
 }

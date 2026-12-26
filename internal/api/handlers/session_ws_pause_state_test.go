@@ -2,8 +2,8 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,20 +15,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 )
-
-func realtimeResultMessage(t *testing.T, sessionID, commandID string, status playback.RealtimeResultStatus) []byte {
-	t.Helper()
-	data, err := json.Marshal(playback.ResultEnvelope{
-		Type:      playback.RealtimeMessageTypeResult,
-		CommandID: commandID,
-		SessionID: sessionID,
-		Status:    status,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
 
 // waitConfirmedPauseStates waits until the session's queued confirmed pause
 // and resume results have been applied.
@@ -98,7 +84,7 @@ func (s *stalledSyncer) SyncNow(context.Context) error {
 func TestRealtimeConfirmedStopRevokesAuthorityBeforeProviderFinalization(t *testing.T) {
 	file := &models.MediaFile{ID: 42, ContentID: "movie-1", Duration: 3600}
 	sessionMgr := playback.NewSessionManager(0, 0)
-	handler := NewPlaybackHandler(sessionMgr, testPlaybackFileResolver{file: file})
+	handler := newKeyedPlaybackHandler(sessionMgr, testPlaybackFileResolver{file: file})
 	handler.CommandTracker = playback.NewCommandTracker()
 	defer handler.CommandTracker.Close()
 	scrobbler := &actionScrobbler{}

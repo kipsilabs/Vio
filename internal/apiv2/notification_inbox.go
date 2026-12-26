@@ -31,6 +31,7 @@ type NotificationInboxService interface {
 	ListNotifiedSeries(context.Context, int, string) ([]notifications.NotifiedSeries, error)
 	MuteNotificationSeries(context.Context, int, string, string) error
 	UnmuteNotificationSeries(context.Context, int, string, string) error
+	SetNotificationSeriesMuted(context.Context, int, string, []string, bool) (map[string]notifications.SeriesMuteOutcome, error)
 }
 
 // NotificationItem preserves event-specific reason data while normalizing IDs
@@ -57,7 +58,7 @@ type NotificationItem struct {
 // NotificationReasonFlags is a delivery's event-specific reason data: the
 // stored reason_flags object, carried as written. Its keys depend on the
 // delivery type, so the contract declares only an object.
-type NotificationReasonFlags []byte //nolint:recvcheck // encoding/json requires a value MarshalJSON and a pointer UnmarshalJSON.
+type NotificationReasonFlags []byte
 
 func (v NotificationReasonFlags) MarshalJSON() ([]byte, error) {
 	if len(v) == 0 {
@@ -148,11 +149,8 @@ func notificationPreferencesOf(p notifications.Preferences) NotificationPreferen
 
 type NotificationPreferencesOutput struct{ Body NotificationPreferences }
 type NotificationPreferencesPatch struct {
-	Enabled                *bool `json:"enabled,omitempty"`
-	NotifyFavorites        *bool `json:"notify_favorites,omitempty"`
-	NotifyWatchlist        *bool `json:"notify_watchlist,omitempty"`
-	NotifyContinueWatching *bool `json:"notify_continue_watching,omitempty"`
-	NotifyNextUp           *bool `json:"notify_next_up,omitempty"`
+	Enabled      *bool `json:"enabled,omitempty"`
+	NotifyNextUp *bool `json:"notify_next_up,omitempty"`
 }
 type NotificationPreferencesInput struct {
 	RawBody []byte
@@ -227,6 +225,11 @@ func registerNotificationInbox(reg *Registry) {
 		body.BatchRead = true
 		body.Series.Available = reg.deps.PersonalLists != nil
 		body.Series.Mute = body.Series.Available
+		body.Series.BulkMute = body.Series.Available
+		if destinations := reg.deps.NotificationPluginDestinations; destinations != nil && destinations.Available() {
+			kinds, err := destinations.Channels(ctx)
+			body.PluginDestinations = NotificationPluginDestinationCapability{Available: err == nil && len(kinds) > 0, MaxPerProfile: notifications.PluginDestinationMaxPerProfile}
+		}
 		return &NotificationCapabilitiesOutput{Body: body}, nil
 	})
 	Register(reg, withOrigins(notificationOperation(http.MethodGet, "", "listNotifications"), grantedInbox), func(ctx context.Context, in *NotificationListInput) (*NotificationListOutput, error) {
@@ -428,8 +431,11 @@ func notificationDisplayGateChain(deps Dependencies, origins OriginDecisions) ([
 	if deps.ViewerAccess == nil {
 		return nil, "viewer access"
 	}
-	postAuth := func(next http.Handler) http.Handler {
-		h := deps.ViewerAccess.RequireViewerAccess(apimw.RequireProfile(next))
+	viewer := func(next http.Handler) http.Handler {
+		return deps.ViewerAccess.RequireViewerAccess(apimw.RequireProfile(next))
+	}
+	limited := func(next http.Handler) http.Handler {
+		h := viewer(next)
 		if deps.RateLimit != nil {
 			h = deps.RateLimit(h)
 		}
@@ -509,6 +515,7 @@ func validateNotificationReadBatchIDs(rawIDs []ID) ([]string, *Problem) {
 type NotificationSeriesCapability struct {
 	Available bool `json:"available" doc:"GET /notifications/series lists the series whose new episodes can notify the profile"`
 	Mute      bool `json:"mute" doc:"PUT and DELETE /notifications/series/{series_id}/mute mute and unmute one series, and list entries carry muted"`
+	BulkMute  bool `json:"bulk_mute" doc:"POST /notifications/series/mute and /notifications/series/unmute mute and unmute many series at once, and GET /notifications/series accepts status=muted"`
 }
 type NotificationInAppCapability struct {
 	Enabled bool `json:"enabled"`
@@ -546,5 +553,5 @@ func notificationCapabilitiesOf(v handlers.NotificationCapabilitiesView) Notific
 	}
 }
 func (c NotificationCapabilities) capabilityState() string {
-	return enabledCapabilityState(c.InApp.Enabled || c.ApplePush.Available || c.AndroidPush.Available || c.WebPush.Available || c.Webhooks.Available || c.Email.Available || c.Discord.Available)
+	return enabledCapabilityState(c.InApp.Enabled || c.ApplePush.Available || c.AndroidPush.Available || c.WebPush.Available || c.Webhooks.Available || c.Email.Available || c.Discord.Available || c.PluginDestinations.Available)
 }

@@ -1,3 +1,16 @@
+/*
+ * Labels and descriptions here are message ids read through getters, the same
+ * way as in lib/adminSettingsSearch (see the top of that file): `label`,
+ * `description`, `keywords` and `settings[i].label` of every section, topic,
+ * item and command-palette group return text in the current interface language
+ * each time they are read. A component that shows them calls `useT()` or
+ * `useAppLanguage()` so it re-renders on a language change. Spreading an item
+ * (`{ ...item }`) freezes its text in the language of that moment, so the
+ * builders below copy with getters (`withEntries`, `topicWith`, `groupOf`)
+ * instead.
+ * Keywords stay English; a translated interface also searches the English
+ * label and description.
+ */
 import {
   Antenna,
   BarChart3,
@@ -9,6 +22,7 @@ import {
   DatabaseBackup,
   Download,
   FileWarning,
+  Flag,
   HardDriveDownload,
   History,
   KeyRound,
@@ -20,7 +34,6 @@ import {
   PlayCircle,
   Puzzle,
   Radar,
-  Radio,
   Rows2,
   ScrollText,
   Send,
@@ -38,7 +51,13 @@ import type { LucideIcon } from "lucide-react";
 
 import type { PluginInstallation } from "@/api/types";
 import type { SettingsSearchGroup, SettingsSearchItem } from "@/components/settings/settingsSearch";
-import { ADMIN_SETTINGS_NAV, adminSettingsHref } from "@/lib/adminSettingsSearch";
+import { t, type MessageKey } from "@/i18n";
+import {
+  ADMIN_SETTINGS_NAV,
+  adminSettingsHref,
+  englishSearchTerms,
+  searchEntry,
+} from "@/lib/adminSettingsSearch";
 import { pluginRouteHref } from "@/lib/pluginRouteHref";
 
 export interface AdminNavItem extends SettingsSearchItem {
@@ -64,6 +83,8 @@ export interface AdminNavTopic {
   /** Stable key for the topic's remembered open state. */
   id: string;
   label: string;
+  /** The English heading, so an English search still finds the topic's pages. */
+  keywords?: readonly string[];
   icon: LucideIcon;
   items: AdminNavItem[];
 }
@@ -71,7 +92,11 @@ export interface AdminNavTopic {
 export type AdminNavEntry = AdminNavItem | AdminNavTopic;
 
 export interface AdminNavSection {
+  /** Stable key (React keys, element ids); the label is translated. */
+  id: string;
   label: string;
+  /** The English heading, so an English search still finds the section's pages. */
+  keywords?: readonly string[];
   entries: AdminNavEntry[];
 }
 
@@ -102,8 +127,8 @@ interface NavPageDefinition {
 
 const PAGES = {
   dashboard: {
-    label: "Dashboard",
-    description: "Live sessions, content health, and server activity.",
+    labelKey: "web.admin.shell.nav.page.dashboard.label",
+    descriptionKey: "web.admin.shell.nav.page.dashboard.description",
     keywords: ["overview", "stats", "health", "scan all"],
     icon: LayoutDashboard,
     href: "/admin",
@@ -138,29 +163,29 @@ const PAGES = {
     href: "/admin/insights",
   },
   logs: {
-    label: "Logs",
-    description: "Server log stream and operational output.",
+    labelKey: "web.admin.shell.nav.page.logs.label",
+    descriptionKey: "web.admin.shell.nav.page.logs.description",
     keywords: ["server logs", "debug", "tail", "events"],
     icon: ScrollText,
     href: "/admin/logs",
   },
   diagnostics: {
-    label: "Diagnostics",
-    description: "Uploaded client crash reports, device context, and debug bundles.",
+    labelKey: "web.admin.shell.nav.page.diagnostics.label",
+    descriptionKey: "web.admin.shell.nav.page.diagnostics.description",
     keywords: ["client diagnostics", "crash reports", "debug bundles", "support"],
     icon: FileWarning,
     href: "/admin/diagnostics",
   },
   libraries: {
-    label: "Libraries",
-    description: "Media libraries, paths, scanning, and catalog import.",
+    labelKey: "web.admin.shell.nav.page.libraries.label",
+    descriptionKey: "web.admin.shell.nav.page.libraries.description",
     keywords: ["library", "paths", "scan", "catalog", "seed"],
     icon: Library,
     href: "/admin/libraries",
   },
   autoscanSources: {
-    label: "Sources",
-    description: "What Autoscan watches for changes: folders, webhooks, and servers.",
+    labelKey: "web.admin.shell.nav.page.autoscanSources.label",
+    descriptionKey: "web.admin.shell.nav.page.autoscanSources.description",
     keywords: ["autoscan", "scan sources", "polling", "webhook source", "run now"],
     icon: Radar,
     href: "/admin/autoscan",
@@ -168,36 +193,29 @@ const PAGES = {
     exact: true,
   },
   autoscanActivity: {
-    label: "Activity",
-    description: "Changes Autoscan received and the scans they started.",
+    labelKey: "web.admin.shell.nav.page.autoscanActivity.label",
+    descriptionKey: "web.admin.shell.nav.page.autoscanActivity.description",
     keywords: ["autoscan", "scan queue", "scan events", "scan history"],
     icon: Radar,
     href: "/admin/autoscan/activity",
   },
-  virtualLibrary: {
-    label: "Virtual Library",
-    description: "Release desk for zero-storage items registered by plugins.",
-    keywords: ["virtual", "zero-storage", "release desk", "queue", "streaming"],
-    icon: Radio,
-    href: "/admin/virtual-library",
-  },
   collections: {
-    label: "Collections",
-    description: "Curated and smart collection management.",
+    labelKey: "web.admin.shell.nav.page.collections.label",
+    descriptionKey: "web.admin.shell.nav.page.collections.description",
     keywords: ["collection groups", "templates", "smart collections"],
     icon: LayoutPanelTop,
     href: "/admin/collections",
   },
   sections: {
-    label: "Sections",
-    description: "Rows on Home and on library pages.",
+    labelKey: "web.admin.shell.nav.page.sections.label",
+    descriptionKey: "web.admin.shell.nav.page.sections.description",
     keywords: ["home rows", "rows", "rails", "featured sections"],
     icon: Rows2,
     href: "/admin/sections",
   },
   requests: {
-    label: "Requests",
-    description: "Review, approve, and decline media requests.",
+    labelKey: "web.admin.shell.nav.page.requests.label",
+    descriptionKey: "web.admin.shell.nav.page.requests.description",
     // Servers, routing, and the request limit itself live on the Requests
     // settings page, which the command palette lists with its own keywords.
     // A group's or an account's own limit lives with the group or account.
@@ -207,9 +225,16 @@ const PAGES = {
     // The Discover page editor is its own page below this path.
     exact: true,
   },
+  issues: {
+    labelKey: "web.admin.shell.nav.page.issues.label",
+    descriptionKey: "web.admin.shell.nav.page.issues.description",
+    keywords: ["problem reports", "issues", "playback problems", "report a problem", "seerr"],
+    icon: Flag,
+    href: "/admin/issues",
+  },
   requestDiscover: {
-    label: "Discover Page",
-    description: "The rows on the Requests page's Discover tab: charts, filters, and lists.",
+    labelKey: "web.admin.shell.nav.page.requestDiscover.label",
+    descriptionKey: "web.admin.shell.nav.page.requestDiscover.description",
     keywords: [
       "discover rows",
       "request rows",
@@ -222,43 +247,43 @@ const PAGES = {
     href: "/admin/requests/discover",
   },
   scheduledTasks: {
-    label: "Scheduled Tasks",
-    description: "Background task schedules, runs, and job history.",
+    labelKey: "web.admin.shell.nav.page.scheduledTasks.label",
+    descriptionKey: "web.admin.shell.nav.page.scheduledTasks.description",
     keywords: ["tasks", "jobs", "scheduler", "sync"],
     icon: CalendarClock,
     href: "/admin/tasks",
   },
   subtitleFiles: {
-    label: "Subtitle Files",
-    description: "Downloaded subtitle records and subtitle admin tools.",
+    labelKey: "web.admin.shell.nav.page.subtitleFiles.label",
+    descriptionKey: "web.admin.shell.nav.page.subtitleFiles.description",
     keywords: ["captions", "subtitle downloads", "providers"],
     icon: Captions,
     href: "/admin/subtitles",
   },
   markers: {
-    label: "Markers",
-    description: "Intro, recap, and credits marker history.",
+    labelKey: "web.admin.shell.nav.page.markers.label",
+    descriptionKey: "web.admin.shell.nav.page.markers.description",
     keywords: ["intro markers", "credits", "recaps", "chapters"],
     icon: SkipForward,
     href: "/admin/marker-history",
   },
   recommendations: {
-    label: "Recommendations",
-    description: "Recommendation diagnostics, seed data, and ranking controls.",
+    labelKey: "web.admin.shell.nav.page.recommendations.label",
+    descriptionKey: "web.admin.shell.nav.page.recommendations.description",
     keywords: ["taste", "ranking", "recommendation seeds"],
     icon: Bot,
     href: "/admin/recommendations",
   },
   users: {
-    label: "Users",
-    description: "Accounts, roles, profile settings, and access.",
+    labelKey: "web.admin.shell.nav.page.users.label",
+    descriptionKey: "web.admin.shell.nav.page.users.description",
     keywords: ["accounts", "profiles", "roles", "permissions"],
     icon: Users,
     href: "/admin/users",
   },
   accessGroups: {
-    label: "Access Groups",
-    description: "Shared access defaults: libraries, downloads, streams, requests, permissions.",
+    labelKey: "web.admin.shell.nav.page.accessGroups.label",
+    descriptionKey: "web.admin.shell.nav.page.accessGroups.description",
     keywords: [
       "groups",
       "roles",
@@ -272,43 +297,43 @@ const PAGES = {
     href: "/admin/access-groups",
   },
   devices: {
-    label: "Devices",
-    description: "Registered devices, overrides, and per-device settings.",
+    labelKey: "web.admin.shell.nav.page.devices.label",
+    descriptionKey: "web.admin.shell.nav.page.devices.description",
     keywords: ["clients", "device overrides", "sessions"],
     icon: MonitorSmartphone,
     href: "/admin/devices",
   },
   playbackHistory: {
-    label: "Playback History",
-    description: "Historical playback events across users and profiles.",
+    labelKey: "web.admin.shell.nav.page.playbackHistory.label",
+    descriptionKey: "web.admin.shell.nav.page.playbackHistory.description",
     keywords: ["history", "watched", "progress", "plays"],
     icon: History,
     href: "/admin/history",
   },
   historyImport: {
-    label: "History Import",
-    description: "Admin history import mappings and bulk import runs.",
+    labelKey: "web.admin.shell.nav.page.historyImport.label",
+    descriptionKey: "web.admin.shell.nav.page.historyImport.description",
     keywords: ["emby", "imports", "mappings", "watch history"],
     icon: Download,
     href: "/admin/history-import",
   },
   plugins: {
-    label: "Plugins",
-    description: "Plugin catalog, repositories, installs, and plugin configuration.",
+    labelKey: "web.admin.shell.nav.page.plugins.label",
+    descriptionKey: "web.admin.shell.nav.page.plugins.description",
     keywords: ["extensions", "plugin catalog", "repositories"],
     icon: Blocks,
     href: "/admin/plugins",
   },
   policy: {
-    label: "Policy",
-    description: "OPA policy documents, vendor modules, simulations, and decision logs.",
+    labelKey: "web.admin.shell.nav.page.policy.label",
+    descriptionKey: "web.admin.shell.nav.page.policy.description",
     keywords: ["opa", "rego", "authorization", "decision log", "access policy"],
     icon: ShieldCheck,
     href: "/admin/policy",
   },
   nodes: {
-    label: "Nodes",
-    description: "Stream nodes, remote worker status, and where playback work runs.",
+    labelKey: "web.admin.shell.nav.page.nodes.label",
+    descriptionKey: "web.admin.shell.nav.page.nodes.description",
     keywords: [
       "stream nodes",
       "workers",
@@ -320,19 +345,19 @@ const PAGES = {
       "central egress",
     ],
     settings: [
-      { label: "Routing preset" },
-      { label: "Direct play egress" },
-      { label: "Remux execution" },
-      { label: "Remux egress" },
-      { label: "Video transcode execution" },
-      { label: "Video transcode egress" },
+      "web.admin.shell.nav.page.nodes.setting.routingPreset",
+      "web.admin.shell.nav.page.nodes.setting.directPlayEgress",
+      "web.admin.shell.nav.page.nodes.setting.remuxExecution",
+      "web.admin.shell.nav.page.nodes.setting.remuxEgress",
+      "web.admin.shell.nav.page.nodes.setting.videoTranscodeExecution",
+      "web.admin.shell.nav.page.nodes.setting.videoTranscodeEgress",
     ],
     icon: Server,
     href: "/admin/nodes",
   },
   downloads: {
-    label: "Downloads",
-    description: "Prepared download storage on the server and nodes, and device copies.",
+    labelKey: "web.admin.shell.nav.page.downloads.label",
+    descriptionKey: "web.admin.shell.nav.page.downloads.description",
     keywords: [
       "offline downloads",
       "prepared files",
@@ -346,8 +371,8 @@ const PAGES = {
     href: "/admin/downloads",
   },
   backups: {
-    label: "Backups",
-    description: "Nightly backups of the database and uploaded files, and how to restore them.",
+    labelKey: "web.admin.shell.nav.page.backups.label",
+    descriptionKey: "web.admin.shell.nav.page.backups.description",
     keywords: [
       "backup",
       "back up now",
@@ -363,8 +388,8 @@ const PAGES = {
     href: "/admin/backups",
   },
   apiKeys: {
-    label: "API Keys",
-    description: "Admin API keys and tier assignment.",
+    labelKey: "web.admin.shell.nav.page.apiKeys.label",
+    descriptionKey: "web.admin.shell.nav.page.apiKeys.description",
     keywords: ["tokens", "keys", "access", "scopes", "rate limit tier"],
     icon: KeyRound,
     href: "/admin/api-keys",
@@ -392,8 +417,8 @@ const PAGES = {
     alsoUnder: ["/admin/tv/guide-sources"],
   },
   maintenance: {
-    label: "Maintenance",
-    description: "Operational maintenance tools.",
+    labelKey: "web.admin.shell.nav.page.maintenance.label",
+    descriptionKey: "web.admin.shell.nav.page.maintenance.description",
     keywords: ["repair", "cleanup", "system maintenance"],
     icon: Wrench,
     href: "/admin/maintenance",
@@ -424,23 +449,25 @@ function navPage(page: NavPageDefinition, labelKey: MessageKey = page.labelKey):
  * A settings page as a sidebar entry. Under a topic that also holds tools the
  * page is just "Settings"; the topic already says whose. Its own name stays a
  * keyword, so searching "Logging" still finds Logs › Settings.
- *
- * The registry's text is read through getters, so this entry must keep them:
- * the nav is built while its module evaluates, before the admin catalog has
- * loaded, and reading the label here would freeze it as an empty string.
  */
-function settingsPage(id: string, label?: string): AdminNavItem {
+function settingsPage(id: string, labelKey?: MessageKey): AdminNavItem {
   const page = ADMIN_SETTINGS_NAV.find((item) => item.id === id);
   if (!page) throw new Error(`Unknown admin settings page ${id}`);
   return {
     get label() {
-      return label ?? page.label;
+      return labelKey ? t(labelKey) : page.label;
     },
     get description() {
       return page.description;
     },
     get keywords() {
-      return ["settings", "configuration", page.label, ...(page.keywords ?? [])];
+      return [
+        "settings",
+        "configuration",
+        page.label,
+        ...(labelKey ? englishSearchTerms(labelKey) : []),
+        ...(page.keywords ?? []),
+      ];
     },
     settings: page.settings,
     icon: page.icon,
@@ -623,14 +650,16 @@ function visibleItem(item: AdminNavItem, visibility: AdminNavVisibility): boolea
 }
 
 export function buildAdminNavSections(visibility: AdminNavVisibility = {}): AdminNavSection[] {
-  return ADMIN_NAV_SECTIONS.map((section) => ({
-    ...section,
-    entries: section.entries.flatMap((entry): AdminNavEntry[] => {
-      if (!isAdminNavTopic(entry)) return visibleItem(entry, visibility) ? [entry] : [];
-      const items = entry.items.filter((item) => visibleItem(item, visibility));
-      return items.length > 0 ? [{ ...entry, items }] : [];
-    }),
-  }));
+  return ADMIN_NAV_SECTIONS.map((section) =>
+    withEntries(
+      section,
+      section.entries.flatMap((entry): AdminNavEntry[] => {
+        if (!isAdminNavTopic(entry)) return visibleItem(entry, visibility) ? [entry] : [];
+        const items = entry.items.filter((item) => visibleItem(item, visibility));
+        return items.length > 0 ? [topicWith(entry, items)] : [];
+      }),
+    ),
+  );
 }
 
 export function buildAdminPluginNavItems(
@@ -644,10 +673,15 @@ export function buildAdminPluginNavItems(
     for (const route of installation.routes ?? []) {
       if (!route.navigable || route.navigation_kind !== "admin") continue;
 
+      // The plugin's own name for its page, or its id: plugin data, shown as is.
       const label = route.navigation_label || installation.plugin_id;
       items.push({
         label,
-        description: `${installation.plugin_id} plugin app.`,
+        get description() {
+          return t("web.admin.shell.nav.pluginApp.description", {
+            plugin: installation.plugin_id,
+          });
+        },
         keywords: [installation.plugin_id, "plugin", "plugin app"],
         icon: Puzzle,
         href: pluginRouteHref(installation.id, route.path),
@@ -664,14 +698,18 @@ export function appendAdminPluginNavSection(
   installations: readonly PluginInstallation[] | undefined,
 ): AdminNavGroup[] {
   const pluginItems = buildAdminPluginNavItems(installations);
+  const copies = sections.map((section) => groupOf(section, [...section.items]));
 
-  if (!pluginItems.length) {
-    return sections.map((section) => ({ ...section, items: [...section.items] }));
-  }
+  if (!pluginItems.length) return copies;
 
   return [
-    ...sections.map((section) => ({ ...section, items: [...section.items] })),
-    { label: "Plugin Apps", items: pluginItems },
+    ...copies,
+    {
+      get label() {
+        return t("web.admin.shell.nav.group.pluginApps");
+      },
+      items: pluginItems,
+    },
   ];
 }
 
@@ -688,9 +726,9 @@ export function buildAdminCommandNavSections(
   const groups: AdminNavGroup[] = [];
   for (const section of buildAdminNavSections(visibility)) {
     const loose = section.entries.filter((entry): entry is AdminNavItem => !isAdminNavTopic(entry));
-    if (loose.length > 0) groups.push({ label: section.label, items: loose });
+    if (loose.length > 0) groups.push(groupOf(section, loose));
     for (const entry of section.entries) {
-      if (isAdminNavTopic(entry)) groups.push({ label: entry.label, items: entry.items });
+      if (isAdminNavTopic(entry)) groups.push(groupOf(entry, entry.items));
     }
   }
 

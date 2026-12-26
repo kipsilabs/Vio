@@ -22,7 +22,7 @@ const (
 	RunStatusRunning   = "running"
 	RunStatusCompleted = "completed"
 	RunStatusFailed    = "failed"
-	RunStatusCancelled = "cancelled" //nolint:misspell // persisted run status and API value.
+	RunStatusCancelled = "cancelled"
 
 	KindMovie   = "movie"
 	KindSeries  = "series"

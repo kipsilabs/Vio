@@ -24,10 +24,24 @@ func TestConnectionKeyClasses(t *testing.T) {
 	if !strings.HasPrefix(regular, "remote:") || label != labelRemote {
 		t.Fatalf("regular key = %q (%s)", regular, label)
 	}
-	for _, tc := range cases {
-		if got := PlanningReading(tc.key, tc.probe, tc.sample); got != tc.want {
-			t.Errorf("%s: PlanningReading = %d, want %d", tc.name, got, tc.want)
-		}
+	viaDirect := netaccess.WithPath(ctx, netaccess.Path{Direct: &netaccess.DirectPath{HostID: "api", PeerKey: "nodekey:peer", UserID: 7, DeviceID: "tv-1", Class: "direct"}})
+	if got, gotLabel := Key(viaDirect, "secret", ClassRegular, "ignored"); got != regular || gotLabel != label {
+		t.Fatalf("a request on the direct path keyed %q (%s), want the regular key %q", got, gotLabel, regular)
+	}
+	// A LAN address stays local when the request also rides the direct path:
+	// the regular key never reads Path.Direct.
+	lan := clientip.SetContext(context.Background(), "192.168.1.10")
+	local, _ := Key(lan, "secret", ClassRegular, "")
+	lanDirect := netaccess.WithPath(lan, netaccess.Path{Direct: &netaccess.DirectPath{HostID: "api", PeerKey: "nodekey:peer", UserID: 7, DeviceID: "tv-1", Class: "direct"}})
+	if got, _ := Key(lanDirect, "secret", ClassRegular, ""); got != local || local != labelLocal {
+		t.Fatalf("a LAN request on the direct path keyed %q, want %q (plain LAN key %q)", got, labelLocal, local)
+	}
+	direct, label := Key(ctx, "secret", ClassDirect, "direct:abc")
+	if direct != "direct:abc" || label != labelDirect {
+		t.Fatalf("direct key = %q (%s)", direct, label)
+	}
+	if key, label := Key(ctx, "secret", ClassDirect, ""); key != "" || label != labelDirect {
+		t.Fatalf("an unresolved direct path got key %q (%s), want none", key, label)
 	}
 }
 

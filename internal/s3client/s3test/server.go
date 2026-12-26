@@ -120,47 +120,11 @@ func (s *Server) ResetCounters() {
 	s.bodyBytesSent.Store(0)
 }
 
-// GetRequests is the number of object GET requests served so far.
-func (s *Server) GetRequests() int64 { return s.getRequests.Load() }
-
-// HeadRequests is the number of object HEAD requests served so far.
-func (s *Server) HeadRequests() int64 { return s.headRequests.Load() }
-
-// BodyBytesSent is the object payload bytes written in 200 and 206 answers to
-// object GETs. It leaves out error bodies, such as a 416's, which a client
-// still reads.
-func (s *Server) BodyBytesSent() int64 { return s.bodyBytesSent.Load() }
-
-// ResetCounters zeroes the request and body-byte counters for test phases.
-func (s *Server) ResetCounters() {
-	s.getRequests.Store(0)
-	s.headRequests.Store(0)
-	s.bodyBytesSent.Store(0)
-}
-
 // Parts reports how many multipart parts arrived and the largest one.
 func (s *Server) Parts() (count int, largest int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.parts, s.maxPart
-}
-
-// HoldParts holds every multipart part upload until n part uploads are in
-// flight at once, or for at most timeout. An uploader that sends parts in
-// parallel reaches n however slowly its requests arrive; one that sends them
-// one at a time waits out the timeout on every part.
-func (s *Server) HoldParts(n int, timeout time.Duration) {
-	s.mu.Lock()
-	s.holdFor, s.holdTimeout = n, timeout
-	s.peersArrived = make(chan struct{})
-	s.mu.Unlock()
-}
-
-// MaxPartsInFlight is the most part uploads served at the same time.
-func (s *Server) MaxPartsInFlight() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.maxPartsInFlight
 }
 
 type s3Error struct {
@@ -239,25 +203,6 @@ func (s *Server) multipart(w http.ResponseWriter, r *http.Request, bucketName, k
 		}
 		n, _ := strconv.Atoi(q.Get("partNumber"))
 		s.mu.Lock()
-		s.partsInFlight++
-		s.maxPartsInFlight = max(s.maxPartsInFlight, s.partsInFlight)
-		hold, holdTimeout, peers := s.holdFor, s.holdTimeout, s.peersArrived
-		if hold > 0 && s.partsInFlight >= hold {
-			select {
-			case <-peers:
-			default:
-				close(peers)
-			}
-		}
-		s.mu.Unlock()
-		if hold > 0 {
-			select {
-			case <-peers:
-			case <-time.After(holdTimeout):
-			}
-		}
-		s.mu.Lock()
-		s.partsInFlight--
 		u := s.uploads[id]
 		if u != nil {
 			u.parts[n] = data

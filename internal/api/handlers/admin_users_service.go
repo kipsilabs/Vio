@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,13 +16,16 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/cache"
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 type adminAccountRepository interface {
 	GetAdminSnapshot(context.Context, int) (auth.AdminUserSnapshot, error)
 	MutateAdminAccount(context.Context, int, int64, *models.UpdateUserInput, func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error)
+	MutateAdminAccountIn(context.Context, pglock.Session, int, int64, *models.UpdateUserInput, func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error)
 }
 type AdminAccountView struct {
 	User          AdminUserView
@@ -97,11 +99,19 @@ func adminAccountTransactionGroup(ctx context.Context, tx pgx.Tx, user *models.U
 	}
 	return new(group.Policy()), group.Revision, nil
 }
-func validateAdminPassword(password string) error {
-	if utf8.RuneCountInString(password) < 8 || len(password) > 72 {
-		return fieldError("password", "Use at least 8 characters and at most 72 UTF-8 bytes")
+
+// validateAdminPassword applies the server's password policy to a password
+// an administrator sets.
+func (h *AdminHandler) validateAdminPassword(ctx context.Context, password string) error {
+	var settings auth.SettingsGetter
+	if h.SettingsRepo != nil {
+		settings = h.SettingsRepo
 	}
-	return nil
+	err := auth.CheckNewPassword(ctx, settings, password)
+	if message, ok := auth.PasswordRuleMessage(err); ok {
+		return fieldError("password", message).WithCause(err)
+	}
+	return err
 }
 
 func validateAdminIdentity(username, email, role string) error {
@@ -138,7 +148,7 @@ func (h *AdminHandler) CreateAdminAccount(ctx context.Context, input auth.Create
 	if err := validateAdminIdentity(input.User.Username, input.User.Email, input.User.Role); err != nil {
 		return 0, err
 	}
-	if err := validateAdminPassword(input.User.Password); err != nil {
+	if err := h.validateAdminPassword(ctx, input.User.Password); err != nil {
 		return 0, err
 	}
 	if apimw.IsScopedAPIKey(ctx) && input.User.Role == roleAdmin {
@@ -207,7 +217,7 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 		return 0, apiError(501, "capability_unsupported", "Guarded account management is unavailable")
 	}
 	if input.Password != nil {
-		if err := validateAdminPassword(*input.Password); err != nil {
+		if err := h.validateAdminPassword(ctx, *input.Password); err != nil {
 			return 0, err
 		}
 	}
@@ -289,6 +299,7 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 			if err := h.validateAdminGroup(ctx, tx, input.AccessGroupID.Value, role); err != nil {
 				return false, err
 			}
+			pinOnGroupChange(current, &input)
 		}
 		revoked = updateRequiresSessionRevocation(current, input)
 		return revoked, nil
@@ -316,24 +327,45 @@ func (h *AdminHandler) DeleteAdminAccount(ctx context.Context, id int, revision,
 	if err != nil {
 		return err
 	}
-	_, err = repo.MutateAdminAccount(ctx, id, revision, nil, func(current *models.User, tx pgx.Tx) (bool, error) {
-		if revision != -1 {
-			_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
-			if err != nil {
-				return false, err
+	var collections []string
+	// validator runs inside the delete's transaction, on the context that
+	// transaction runs under.
+	validator := func(ctx context.Context) func(*models.User, pgx.Tx) (bool, error) {
+		return func(current *models.User, tx pgx.Tx) (bool, error) {
+			if revision != -1 {
+				_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
+				if err != nil {
+					return false, err
+				}
+				if actual != groupRevision {
+					return false, auth.ErrAdminUserRevision
+				}
 			}
-			if actual != groupRevision {
-				return false, auth.ErrAdminUserRevision
+			if err := auth.CheckOwnerDelete(actor, current); err != nil {
+				return false, ownerError(err)
 			}
+			if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
+				return false, breakGlassError(err)
+			}
+			ids, err := h.deletedAccountCollections(ctx, tx, id)
+			collections = ids
+			return true, err
 		}
-		if err := auth.CheckOwnerDelete(actor, current); err != nil {
-			return false, ownerError(err)
+	}
+	if h.ProfileAvatars != nil && h.ProfileAvatars.AvatarUploadEnabled() {
+		// The delete runs on the avatar lock's own connection, so no upload can
+		// land after the account is gone, and the account's avatar files go
+		// only when it commits.
+		err = h.ProfileAvatars.WithAccountDelete(ctx, id, func(ctx context.Context, session pglock.Session) error {
+			_, err := repo.MutateAdminAccountIn(ctx, session, id, revision, nil, validator(ctx))
+			return err
+		})
+		if errors.Is(err, profileavatar.ErrBusy) {
+			err = avatarBusyError(err)
 		}
-		if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
-			return false, breakGlassError(err)
-		}
-		return true, nil
-	})
+	} else {
+		_, err = repo.MutateAdminAccount(ctx, id, revision, nil, validator(ctx))
+	}
 	if err != nil {
 		return err
 	}
@@ -459,7 +491,8 @@ func (h *AdminHandler) ListAdminAccountProfiles(ctx context.Context, id int) ([]
 
 func (h *AdminHandler) resolveProfileAvatar(ctx context.Context, ref string) (source, url string) {
 	if h.ProfileAvatars == nil {
-		return resolveProfileAvatar(ctx, nil, 0, ref)
+		var none *profileavatar.Avatars
+		return none.URL(ctx, ref)
 	}
 	return h.ProfileAvatars.ResolveAvatar(ctx, ref)
 }

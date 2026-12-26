@@ -3,6 +3,7 @@ import { decodeThumbhash } from "@/lib/thumbhash";
 import { imageIdentity, useImageLoaded } from "@/hooks/useImageLoaded";
 import { useTitleLogo } from "@/hooks/useTitleArt";
 import { HeroBackdropArtwork } from "@/components/HeroBackdropArtwork";
+import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { useT } from "@/i18n";
 
 import "./detailLayout.css";
@@ -44,6 +45,8 @@ interface DetailHeroProps {
   actions?: ReactNode;
   aside?: ReactNode;
   studioLabel?: string;
+  /** Where the studio or network label leads; without it the label is plain text. */
+  studioHref?: string;
   tagline?: string;
   scoreRow?: ReactNode;
   crewLine?: ReactNode;
@@ -82,9 +85,11 @@ export default function DetailHero({
   actions,
   aside,
   studioLabel,
+  studioHref,
   tagline,
   scoreRow,
   crewLine,
+  parts,
   variant = "full",
   shortHero = false,
   topNav,
@@ -231,7 +236,17 @@ export default function DetailHero({
                     {context && studioLabel && (
                       <span aria-hidden="true" className="size-[3px] rounded-full bg-current" />
                     )}
-                    {studioLabel && <span className="text-foreground/85">{studioLabel}</span>}
+                    {studioLabel &&
+                      (studioHref ? (
+                        <ViewTransitionLink
+                          to={studioHref}
+                          className="text-foreground/85 hover:text-foreground transition-colors"
+                        >
+                          {studioLabel}
+                        </ViewTransitionLink>
+                      ) : (
+                        <span className="text-foreground/85">{studioLabel}</span>
+                      ))}
                   </p>
                 )}
 
@@ -317,6 +332,8 @@ export default function DetailHero({
                     onReveal={onRevealOverview}
                   />
                 )}
+
+                {parts}
 
                 {/* Crew line and genre chips render independently: pages that
                   fold genres into their crew line simply omit the genres prop. */}

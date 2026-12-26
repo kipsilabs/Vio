@@ -2,16 +2,21 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
-// AdminPlaybackHistoryFilter narrows the finalized playback log the same way
-// v1 GET /admin/playback-history does. Zero values mean "no filter".
+// AdminPlaybackHistoryFilter narrows the finalized playback log. Zero values
+// mean "no filter".
 type AdminPlaybackHistoryFilter struct {
 	UserID      int
 	ProfileID   string
@@ -60,21 +65,22 @@ type AdminPlaybackHistoryPageKey struct {
 // AdminPlaybackHistoryRow is one finalized playback attempt as an
 // administrator sees it.
 type AdminPlaybackHistoryRow struct {
-	SessionID       string
-	UserID          int
-	Username        string
-	ProfileID       string
-	ProfileName     string
-	MediaItemID     string
-	MediaFileID     int
-	MediaTitle      string
-	MediaType       string
-	PlayMethod      string
-	StartedAt       time.Time
-	EndedAt         time.Time
-	WatchedSeconds  float64
-	DurationSeconds *float64
-	Completed       bool
+	SessionID   string
+	UserID      int
+	Username    string
+	ProfileID   string
+	ProfileName string
+	MediaItemID string
+	MediaFileID int
+	MediaTitle  string
+	MediaType   string
+	PlayMethod  string
+	StartedAt   time.Time
+	EndedAt     time.Time
+	// EndPositionSeconds is where the play ended (the watched_seconds column).
+	EndPositionSeconds float64
+	DurationSeconds    *float64
+	Completed          bool
 	// PlayedSeconds is the measured watch time (see playback.WatchTime); nil
 	// when the play has no measurement, which includes every row written
 	// before it was recorded. StartPositionSeconds, PausedSeconds and the
@@ -152,17 +158,48 @@ type AdminPlaybackHistoryPage struct {
 	HasMore bool
 }
 
-// ListAdminPlaybackHistoryPage reads one consistent page of the finalized
-// playback log, newest ended first. It is the seam v2 listAdminPlaybackHistory
-// uses; v1 keeps its offset projection over the same table.
-func (h *AdminHandler) ListAdminPlaybackHistoryPage(ctx context.Context, filter AdminPlaybackHistoryFilter, after *AdminPlaybackHistoryPageKey, limit int) (AdminPlaybackHistoryPage, error) {
-	var out AdminPlaybackHistoryPage
-	if h.pool == nil {
-		return out, fmt.Errorf("playback history database unavailable")
+const (
+	legacyPlayMethodDirect = "direct_play"
+	legacyPlayMethodRemux  = "direct_stream"
+	insightsUnknownKey     = "unknown"
+)
+
+func escapeHistoryLike(raw string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(raw)
+}
+
+// canonicalPlayMethod folds a recorded play method, including the legacy
+// spellings older rows carry, to direct, remux or transcode; "" for others.
+func canonicalPlayMethod(method string) string {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case string(playback.PlayDirect), legacyPlayMethodDirect:
+		return string(playback.PlayDirect)
+	case string(playback.PlayRemux), legacyPlayMethodRemux:
+		return string(playback.PlayRemux)
+	case string(playback.PlayTranscode):
+		return string(playback.PlayTranscode)
+	default:
+		return ""
 	}
-	if limit < 1 || limit > 200 {
-		return out, fmt.Errorf("invalid playback history page limit")
+}
+
+// playMethodConditionSQL matches h.play_method for a canonical play method
+// and its legacy spelling.
+func playMethodConditionSQL(method string) (string, bool) {
+	switch canonicalPlayMethod(method) {
+	case string(playback.PlayDirect):
+		return insightsPlayDirectSQL, true
+	case string(playback.PlayRemux):
+		return insightsPlayRemuxSQL, true
+	case string(playback.PlayTranscode):
+		return insightsPlayTranscodeSQL, true
+	default:
+		return "", false
 	}
+}
+
+func buildAdminPlaybackHistoryWhere(filter AdminPlaybackHistoryFilter, after *AdminPlaybackHistoryPageKey) ([]string, []any) {
 	var conditions []string
 	var args []any
 	add := func(sql string, value any) {
@@ -177,6 +214,10 @@ func (h *AdminHandler) ListAdminPlaybackHistoryPage(ctx context.Context, filter 
 	}
 	if filter.MediaItemID != "" {
 		add("h.media_item_id = ", filter.MediaItemID)
+	}
+	if filter.SeriesID != "" {
+		args = append(args, filter.SeriesID)
+		conditions = append(conditions, fmt.Sprintf("h.media_item_id IN (SELECT content_id FROM episodes WHERE series_id = $%d)", len(args)))
 	}
 	if filter.Completed != nil {
 		add("h.completed = ", *filter.Completed)
@@ -516,19 +557,10 @@ func (h *AdminHandler) readAdminPlaybackHistoryPage(ctx context.Context, tx pgx.
 	}
 	out.Items = make([]AdminPlaybackHistoryRow, 0)
 	for rows.Next() {
-		var row AdminPlaybackHistoryRow
-		if err = rows.Scan(
-			&row.SessionID, &row.UserID, &row.Username, &row.ProfileID, &row.ProfileName,
-			&row.MediaItemID, &row.MediaFileID, &row.MediaTitle, &row.MediaType, &row.PlayMethod,
-			&row.StartedAt, &row.EndedAt, &row.WatchedSeconds, &row.DurationSeconds, &row.Completed,
-			&row.PlayedSeconds, &row.Measured, &row.StartPositionSeconds, &row.PausedSeconds,
-			&row.MeasuredSince, &row.MeasuredUntil, &row.ClientIP,
-			&row.DeviceID, &row.DevicePlatform, &row.ClientName, &row.ClientVersion,
-			&row.VideoDecision, &row.AudioDecision, &row.EndReason, &row.LifecycleSeq,
-			&row.SeriesTitle, &row.SeasonNumber, &row.EpisodeNumber,
-		); err != nil {
+		row, scanErr := scanAdminPlaybackHistoryRow(rows)
+		if scanErr != nil {
 			rows.Close()
-			return out, err
+			return out, scanErr
 		}
 		out.Items = append(out.Items, row)
 	}
@@ -545,14 +577,4 @@ func (h *AdminHandler) readAdminPlaybackHistoryPage(ctx context.Context, tx pgx.
 		return AdminPlaybackHistoryPage{}, err
 	}
 	return out, nil
-}
-
-// ReadAdminPlaybackHistoryEntry reads one session's admin history row as the
-// history list projects it; nil when the session has none.
-func (h *AdminHandler) ReadAdminPlaybackHistoryEntry(ctx context.Context, sessionID string) (*AdminPlaybackHistoryRow, error) {
-	page, err := h.ListAdminPlaybackHistoryPage(ctx, AdminPlaybackHistoryFilter{SessionID: sessionID}, nil, 1)
-	if err != nil || len(page.Items) == 0 {
-		return nil, err
-	}
-	return &page.Items[0], nil
 }

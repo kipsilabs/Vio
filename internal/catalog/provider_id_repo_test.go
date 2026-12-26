@@ -1,10 +1,7 @@
 package catalog
 
 import (
-	"maps"
 	"testing"
-
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 func TestNormalizeDurableProviderIDsFiltersEphemeralKeys(t *testing.T) {

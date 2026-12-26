@@ -297,7 +297,7 @@ func (r *Repository) UpdateTargetStatus(ctx context.Context, targetID int64, sta
 	if err != nil {
 		return nil, fmt.Errorf("begin target update: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	var requestID string
 	if err := tx.QueryRow(ctx, `

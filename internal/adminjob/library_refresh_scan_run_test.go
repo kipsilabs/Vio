@@ -6,14 +6,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/cache"
 )
 
-type libraryRefreshTestItemLister struct {
-	items []LibraryRefreshItem
-}
-
-func (l *libraryRefreshTestItemLister) ListLibraryItems(context.Context, int, LibraryRefreshMode) ([]LibraryRefreshItem, error) {
-	return l.items, nil
-}
-
 type libraryRefreshTestEventBus struct {
 	events []cache.Event
 }

@@ -1,10 +1,6 @@
 package jellycompat
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -45,7 +41,7 @@ func TestBuildPlaybackSourceHEVCEncodingRequiresFlagAndFMP4Profile(t *testing.T)
 				if !source.SupportsTranscoding {
 					t.Fatal("HEVC fMP4 route not advertised")
 				}
-				dto := (&PlaybackHandler{}).mediaSourceDTO("item", "play", "", source)
+				dto := (&PlaybackHandler{}).mediaSourceDTO("item", "play", source)
 				if dto.TranscodingContainer != "mp4" {
 					t.Fatalf("TranscodingContainer = %q, want mp4", dto.TranscodingContainer)
 				}

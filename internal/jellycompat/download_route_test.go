@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -89,24 +87,6 @@ func serveDownload(handler *PlaybackHandler, method, encodedID string, headers m
 	rec := httptest.NewRecorder()
 	handler.HandleDownload(rec, req.WithContext(ctx))
 	return rec
-}
-
-// TestHandleDownload_ServesOriginalFile verifies /Items/{id}/Download streams
-// the original media file when the download rules allow it. The route backs
-// CanDownload=true, which Infuse requires before it will Direct Play an item.
-func TestHandleDownload_ServesOriginalFile(t *testing.T) {
-	handler, encodedID, body := newDownloadRouteHandler(t, true, true)
-
-	rec := serveDownload(handler, http.MethodGet, encodedID, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200; got %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Body.String(); got != body {
-		t.Errorf("expected file content %q; got %q", body, got)
-	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment;") {
-		t.Errorf("Content-Disposition = %q, want an attachment", cd)
-	}
 }
 
 // TestHandleDownload_RefusesWhenDownloadsAreOff covers the issue's two

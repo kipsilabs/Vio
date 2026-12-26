@@ -92,15 +92,15 @@ func (f *artworkLockFixture) read(t *testing.T) (*models.MediaItem, *models.Seas
 
 func (f *artworkLockFixture) seasonSelection() ArtworkSelection {
 	return ArtworkSelection{
-		TargetType: artworkTargetSeason, TargetContentID: f.season.ContentID, ParentContentID: f.seriesID,
-		ImageType: "poster", StoredPath: f.path("picked-season"), SourcePath: "upload://season", LockField: fieldImagesLocked,
+		TargetType: artworkTargetSeason, TargetContentID: f.season.ContentID,
+		ImageType: "poster", StoredPath: f.path("picked-season"), SourcePath: "upload://season",
 	}
 }
 
 func (f *artworkLockFixture) episodeSelection() ArtworkSelection {
 	return ArtworkSelection{
-		TargetType: artworkTargetEpisode, TargetContentID: f.episode.ContentID, ParentContentID: f.seriesID,
-		ImageType: "still", StoredPath: f.path("picked-still"), SourcePath: "upload://still", LockField: fieldImagesLocked,
+		TargetType: artworkTargetEpisode, TargetContentID: f.episode.ContentID,
+		ImageType: "still", StoredPath: f.path("picked-still"), SourcePath: "upload://still",
 	}
 }
 
@@ -113,11 +113,11 @@ func TestRefreshKeepsArtworkPublishedAfterItsReadDB(t *testing.T) {
 	f := newArtworkLockFixture(t, "artwork-lock")
 	ctx := context.Background()
 	for _, sel := range []ArtworkSelection{
-		{TargetContentID: f.seriesID, ImageType: "poster", StoredPath: f.path("picked-poster"), SourcePath: "upload://poster", LockField: fieldImagesLocked},
+		{TargetContentID: f.seriesID, ImageType: "poster", StoredPath: f.path("picked-poster"), SourcePath: "upload://poster"},
 		f.seasonSelection(),
 		{
-			TargetType: artworkTargetSeason, TargetContentID: f.season.ContentID, ParentContentID: f.seriesID,
-			ImageType: "backdrop", StoredPath: f.path("picked-season-backdrop"), SourcePath: "upload://season-backdrop", LockField: fieldImagesLocked,
+			TargetType: artworkTargetSeason, TargetContentID: f.season.ContentID,
+			ImageType: "backdrop", StoredPath: f.path("picked-season-backdrop"), SourcePath: "upload://season-backdrop",
 		},
 		f.episodeSelection(),
 	} {

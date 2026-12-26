@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -144,10 +143,6 @@ func serveCompatSocketWithNotices(w http.ResponseWriter, r *http.Request, valida
 		return
 	}
 	defer conn.Close()
-	slog.InfoContext(r.Context(), "websocket connected", "component", "jellycompat",
-		"remote_addr", r.RemoteAddr,
-		"device_id", r.URL.Query().Get("deviceId"),
-	)
 	checkCtx := trace.ContextWithSpanContext(r.Context(), trace.SpanContext{})
 	conn.SetReadLimit(wsMaxClientMessageBytes)
 	done := make(chan struct{})
@@ -160,7 +155,6 @@ func serveCompatSocketWithNotices(w http.ResponseWriter, r *http.Request, valida
 			var msg wsMessage
 			if err := wsconn.ReadJSON(conn, &msg, wsMaxClientMessageBytes); err != nil {
 				return
-
 			}
 			select {
 			case messages <- msg:
@@ -214,7 +208,6 @@ func serveCompatSocketWithNotices(w http.ResponseWriter, r *http.Request, valida
 					return
 				}
 			}
-
 		}
 	}
 }

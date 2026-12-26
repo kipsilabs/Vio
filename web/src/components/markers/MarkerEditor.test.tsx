@@ -1,6 +1,6 @@
 /** The title page's marker editor saves only what was edited, to the file it loaded. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,8 +15,14 @@ vi.mock("@/hooks/useIsActingAdmin", () => ({ useIsActingAdmin: () => true }));
 
 installV2Recorder();
 
+// Radix Select needs the pointer-capture and scroll APIs jsdom lacks.
 beforeEach(() => {
-  v2Recorder.reset();
+  Object.defineProperties(Element.prototype, {
+    hasPointerCapture: { configurable: true, value: () => false },
+    setPointerCapture: { configurable: true, value: () => {} },
+    releasePointerCapture: { configurable: true, value: () => {} },
+    scrollIntoView: { configurable: true, value: () => {} },
+  });
 });
 
 const empty = { source: null };

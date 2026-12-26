@@ -51,53 +51,6 @@ func requireColumn(t *testing.T, store userstore.UserStore, want bool, when stri
 	}
 }
 
-// TestABooleanWriteCorrectsAColumnTheEnumMoved. The column has to be movable
-// from both halves of the pair, or the first enum write pins it: an old client
-// that then saves the switch stores its value in the canonical rows and reads
-// the opposite back out of the profile DTO.
-func TestABooleanWriteCorrectsAColumnTheEnumMoved(t *testing.T) {
-	handler, store := newValuesTestHandler(t)
-
-	if rec := routeValues(t, handler, http.MethodPut,
-		settingskeys.PlaybackIntroSkipMode, "scope=profile",
-		[]byte(`{"value":"always"}`)); rec.Code != http.StatusOK {
-		t.Fatalf("enum PUT = %d: %s", rec.Code, rec.Body.String())
-	}
-	requireColumn(t, store, true, "after intro_skip_mode was set to always")
-
-	if rec := routeValues(t, handler, http.MethodPut,
-		settingskeys.PlaybackAutoSkipIntro, "scope=profile",
-		[]byte(`{"value":false}`)); rec.Code != http.StatusOK {
-		t.Fatalf("boolean PUT = %d: %s", rec.Code, rec.Body.String())
-	}
-	requireStored(t, store, profileIdentity(settingskeys.PlaybackAutoSkipIntro), `false`)
-	requireStored(t, store, profileIdentity(settingskeys.PlaybackIntroSkipMode), `"ask"`)
-	requireColumn(t, store, false, "after the switch was turned off")
-}
-
-// TestClearingADeviceOverrideLeavesTheProfileColumnAlone: the column follows the
-// profile-wide choice, and giving up one television's override does not revoke
-// it.
-func TestClearingADeviceOverrideLeavesTheProfileColumnAlone(t *testing.T) {
-	handler, store := newValuesTestHandler(t)
-
-	for _, scope := range []string{"scope=profile", "scope=profile_device"} {
-		if rec := routeValues(t, handler, http.MethodPut,
-			settingskeys.PlaybackIntroSkipMode, scope,
-			[]byte(`{"value":"always"}`)); rec.Code != http.StatusOK {
-			t.Fatalf("seed PUT at %s = %d: %s", scope, rec.Code, rec.Body.String())
-		}
-	}
-	requireColumn(t, store, true, "after the profile-scope write")
-
-	if rec := routeValues(t, handler, http.MethodDelete,
-		settingskeys.PlaybackIntroSkipMode, "scope=profile_device", nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("device DELETE = %d: %s", rec.Code, rec.Body.String())
-	}
-	requireColumn(t, store, true, "after a device override was cleared")
-	requireStored(t, store, profileIdentity(settingskeys.PlaybackIntroSkipMode), `"always"`)
-}
-
 // --- Atomicity ---
 //
 // A mirrored write is three writes: the addressed row, its companion, and (at
@@ -220,11 +173,9 @@ func TestAFailedHalfRollsBackTheWholeMirroredWrite(t *testing.T) {
 			failure.UserStore = store
 			handler := handlerOverStore(t, failure)
 
-			rec := routeValues(t, handler, http.MethodPut,
-				settingskeys.PlaybackIntroSkipMode, "scope=profile", []byte(`{"value":"always"}`))
-			if rec.Code != http.StatusInternalServerError {
-				t.Fatalf("PUT = %d, want 500: %s", rec.Code, rec.Body.String())
-			}
+			_, err := handler.SetSettingValue(seamCtx(t, "profile-1"), seamUserID,
+				seamReq(settingskeys.PlaybackIntroSkipMode, settingscontract.ScopeProfile), json.RawMessage(`"always"`))
+			requireSettingStatus(t, err, http.StatusInternalServerError, "failed mirrored write")
 
 			for _, key := range []string{
 				settingskeys.PlaybackIntroSkipMode,

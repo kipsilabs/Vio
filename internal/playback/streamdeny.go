@@ -29,7 +29,7 @@ import (
 // marker, and on every other API server by WatchOpen, which rereads the
 // markers of its open responses every streamDenyOpenRecheck.
 const (
-	streamDenyKeyPrefix = "vio:streamauth:"
+	streamDenyKeyPrefix = "silo:streamauth:"
 	streamDenyValue     = "deny"
 	// streamDenyCacheTTL bounds Redis load to one GET per session per window
 	// on each replica; it is also the longest a revocation can lag on a

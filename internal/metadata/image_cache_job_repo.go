@@ -959,7 +959,7 @@ func (r *ImageCacheJobRepository) ReplayRefusedLocalArtwork(ctx context.Context)
 }
 
 // RequeueClaimed returns claimed-but-unprocessed jobs to the queue without
-// burning a retry attempt. Used when a run is canceled before its workers
+// burning a retry attempt. Used when a run is cancelled before its workers
 // start, so the jobs do not sit locked until the lease expires.
 func (r *ImageCacheJobRepository) RequeueClaimed(ctx context.Context, ids []int64, workerID string) error {
 	if r == nil || r.pool == nil || len(ids) == 0 {

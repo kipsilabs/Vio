@@ -3,46 +3,26 @@ import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import { DownloadLimitError, launchDirectDownload } from "./directDownloads";
 import { pendingResponse } from "./pendingFetch.test-support";
 
-const LINK_URL = "/api/v2/direct-download?file_id=42&dl=link-token";
-const LINK_PATH = "/api/v2/direct-download/links";
+const LINK_URL = "/api/v2/direct-download?file_id=42&dl=synthetic-link";
 
-let createObjectURL: ReturnType<typeof vi.spyOn>;
-
-/** The minted link the server hands back for the preflight. */
-function mintResponse(): Response {
+function linkResponse(): Response {
   return new Response(
     JSON.stringify({
       url: LINK_URL,
-      proxy_url: "/api/v2/direct-download-proxy?file_id=42&dl=link-token",
-      expires_at: "2026-01-01T00:30:00Z",
+      proxy_url: "/api/v2/direct-download-proxy?file_id=42&dl=synthetic-link",
+      expires_at: "2026-01-01T00:05:00Z",
     }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
+    { headers: { "Content-Type": "application/json" } },
   );
 }
 
-/**
- * Stubs fetch for the two-step preparation: the link mint answers first, and
- * every other request is the caller's probe.
- */
-function stubFetch(probe: (init?: RequestInit) => Response | Promise<Response>) {
-  const fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).includes(LINK_PATH) ? Promise.resolve(mintResponse()) : probe(init),
-  );
-  vi.stubGlobal("fetch", fetch);
-  return fetch;
-}
-
+let click: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   setAccessToken("original-account-token");
   setProfileId("profile-one");
   setProfileToken("pin-one");
-  // The transfer is the browser's own navigation; preparation must never mint
-  // an object URL because there is nothing here to revoke.
-  createObjectURL = vi
-    .spyOn(URL, "createObjectURL")
-    .mockImplementation(() => "blob:never") as ReturnType<typeof vi.spyOn>;
+  click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 });
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -51,20 +31,14 @@ afterEach(() => {
   setProfileToken(null);
 });
 
-describe("direct download preflight", () => {
-  it("mints a link, ranged-probes it, and returns the save link", async () => {
-    const fetch = stubFetch(
-      () =>
-        new Response(null, {
-          status: 206,
-          headers: { "Content-Disposition": `attachment; filename="Movie.mp4"` },
-        }),
-    );
-
-    const download = await prepareDirectDownload(42, () => true, new AbortController().signal);
-
-    // Two requests: the profile-bound link, then a ranged preflight. The
-    // transfer is the link's own navigation, not an awaited fetch.
+describe("direct download navigation", () => {
+  it("mints a profile-bound link, probes it, then navigates to it", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(linkResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    await launchDirectDownload(42, () => true);
     expect(fetch).toHaveBeenCalledTimes(2);
 
     const [mintUrl, mintInit] = fetch.mock.calls[0]!;
@@ -117,7 +91,8 @@ describe("direct download preflight", () => {
     if (kind === "closed") current = false;
     late.finish(stage === "link" ? linkResponse() : new Response(null, { status: 200 }));
     await expect(pending).rejects.toThrow();
-    expect(createObjectURL).not.toHaveBeenCalled();
+    if (stage === "link") expect(fetch).toHaveBeenCalledTimes(1);
+    expect(click).not.toHaveBeenCalled();
   });
   it("does not navigate or replay a refused probe", async () => {
     const fetch = vi
@@ -127,56 +102,6 @@ describe("direct download preflight", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(launchDirectDownload(42, () => true)).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(createObjectURL).not.toHaveBeenCalled();
-  });
-
-  it("carries the problem code and a refresh prompt for a stale file_id", async () => {
-    stubFetch(
-      () =>
-        new Response(
-          JSON.stringify({
-            type: "https://siloserver.org/docs/api/v2/problems/file_unavailable",
-            title: "File unavailable",
-            status: 404,
-            detail: "This file is no longer available",
-          }),
-          { status: 404, headers: { "Content-Type": "application/problem+json" } },
-        ),
-    );
-    const pending = prepareDirectDownload(42, () => true, new AbortController().signal);
-    await expect(pending).rejects.toMatchObject({
-      status: 404,
-      code: "file_unavailable",
-      message: "This version is no longer available. Refresh the list to see current versions.",
-    });
-  });
-
-  it("keeps the denial text for a file-level access refusal", async () => {
-    stubFetch(
-      () =>
-        new Response(
-          JSON.stringify({
-            type: "https://siloserver.org/docs/api/v2/problems/file_access_denied",
-            title: "File access denied",
-            status: 403,
-          }),
-          { status: 403, headers: { "Content-Type": "application/problem+json" } },
-        ),
-    );
-    await expect(
-      prepareDirectDownload(42, () => true, new AbortController().signal),
-    ).rejects.toMatchObject({
-      status: 403,
-      code: "file_access_denied",
-      message: "You do not have access to this file.",
-    });
-  });
-
-  it("classifies a stale refusal as needing a version refresh and a denial as not", () => {
-    expect(isStaleFileError(new DirectDownloadError(404, "x", "file_unavailable"))).toBe(true);
-    // A bare 404 on the direct URL has the same corrective action.
-    expect(isStaleFileError(new DirectDownloadError(404, "x"))).toBe(true);
-    expect(isStaleFileError(new DirectDownloadError(403, "x", "file_access_denied"))).toBe(false);
-    expect(isStaleFileError(new Error("network"))).toBe(false);
+    expect(click).not.toHaveBeenCalled();
   });
 });

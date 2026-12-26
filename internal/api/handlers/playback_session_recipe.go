@@ -77,12 +77,16 @@ func stampLiveRouteV3(card *playback.RecipeCard, current *playback.Session) {
 	card.RoutingExecutionNodeID = current.RoutingExecutionNodeID
 	card.RoutingEgress = current.RoutingEgress
 	card.RoutingEgressNodeID = current.RoutingEgressNodeID
+	card.MediaTransport = current.MediaTransport
+	card.PathGeneration = current.PathGeneration
 }
 
 // sessionRecipeCardV3 is a builder's base card for the recovery copy, with the
 // client metadata stored cards carry so a rebuilt session keeps its label in
-// the admin views.
-func sessionRecipeCardV3(card playback.RecipeCard, session *playback.Session) *playback.RecipeCard {
+// the admin views. The adaptation reasons and subtitle come from the plan being
+// committed: the session still holds the previous plan's while its transport
+// is built.
+func sessionRecipeCardV3(card playback.RecipeCard, session *playback.Session, result playback.PlannerResultV3) *playback.RecipeCard {
 	card.ClientName = session.ClientName
 	card.ClientVersion = session.ClientVersion
 	card.ClientBuild = session.ClientBuild

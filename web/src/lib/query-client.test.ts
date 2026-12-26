@@ -3,17 +3,26 @@ import { describe, expect, it } from "vitest";
 import { V2ProblemError, V2TimeoutError, V2TransportError } from "@/api/v2/request";
 import { queryClient } from "./query-client";
 
-function retry(): (failureCount: number, error: Error) => boolean {
-  const retryOption = queryClient.getDefaultOptions().queries?.retry;
-  if (typeof retryOption !== "function") {
-    throw new Error("expected the global query retry option to be a function");
-  }
-  return retryOption;
+function problem(status: number): V2ProblemError {
+  return new V2ProblemError("listProfiles", {
+    type: `https://siloserver.org/docs/api/v2/problems/status_${status}`,
+    title: `HTTP ${status}`,
+    status,
+    detail: `The server answered ${status}.`,
+    instance: "/api/v2/profiles",
+  });
 }
 
-describe("queryClient query retry", () => {
-  it("does not retry a 404", () => {
-    expect(retry()(0, v2Problem(404, "not_found", "Not Found"))).toBe(false);
+const retry = queryClient.getDefaultOptions().queries?.retry as (
+  failureCount: number,
+  error: unknown,
+) => boolean;
+
+describe("query retry policy", () => {
+  it("retries a transient failure once", () => {
+    expect(retry(0, problem(503))).toBe(true);
+    expect(retry(0, new TypeError("Failed to fetch"))).toBe(true);
+    expect(retry(1, problem(503))).toBe(false);
   });
 
   it.each([
@@ -25,6 +34,6 @@ describe("queryClient query retry", () => {
   });
 
   it("does not retry a read that already waited out its deadline", () => {
-    expect(retry()(0, new V2TimeoutError("listProfiles", 30_000))).toBe(false);
+    expect(retry(0, new V2TimeoutError("listProfiles", 30_000))).toBe(false);
   });
 });

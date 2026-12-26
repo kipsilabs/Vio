@@ -11,15 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/Silo-Server/silo-server/internal/embeddedsub"
 )
-
-const keepFormatMP4 = "mp4"
 
 // fakeEmbeddedSource stands in for keptsub.Store.
 type fakeEmbeddedSource struct {
@@ -117,17 +114,17 @@ func serveText(t *testing.T, c *SubtitleCache, opts StreamExtractOpts, extract S
 	return rec
 }
 
-func TestServeExtractReadsWholeTracksThroughTheSource(t *testing.T) {
+// A node with no room for another whole read, or another demux of a source,
+// answers the request busy before writing anything, instead of demuxing the
+// source.
+func TestServeExtractAnswersBusyWithoutADemux(t *testing.T) {
+	readsBusy := &fakeEmbeddedSource{whole: ErrSubtitleReadsBusy, format: "matroska"}
 	for _, tc := range []struct {
-		name        string
-		whole       error
-		failPackets bool
-		format      string
-		// want is the body; demuxes counts extracts of the source, and
-		// keptCopy what the demux copied for keeping ("" for none).
-		want     string
-		demuxes  int
-		keptCopy string
+		name   string
+		source *fakeEmbeddedSource
+		opts   StreamExtractOpts
+		// demuxesBusy takes every demux slot first.
+		demuxesBusy bool
 	}{
 		{name: "whole text track, no room to read", source: readsBusy, opts: StreamExtractOpts{SourceCodec: "subrip"}},
 		{name: "whole track without a source, no room to demux", opts: StreamExtractOpts{SourceCodec: "hdmv_pgs_subtitle"}, demuxesBusy: true},
@@ -135,9 +132,13 @@ func TestServeExtractReadsWholeTracksThroughTheSource(t *testing.T) {
 			opts: StreamExtractOpts{SourceCodec: "subrip", SeekSeconds: 60, DurationSeconds: 60}, demuxesBusy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.demuxesBusy {
+				occupyDemuxSlots(t)
+			}
 			c, source := newTestCache(t)
-			src := &fakeEmbeddedSource{whole: tc.whole, format: tc.format, keptCopy: make(chan string, 1)}
-			c.SetEmbeddedSource(src)
+			if tc.source != nil {
+				c.SetEmbeddedSource(tc.source)
+			}
 			var mu sync.Mutex
 			var calls []StreamExtractOpts
 			rec := httptest.NewRecorder()
@@ -151,101 +152,104 @@ func TestServeExtractReadsWholeTracksThroughTheSource(t *testing.T) {
 			for _, call := range calls {
 				if call.Packets == nil {
 					demuxes++
-					if (call.KeepPath != "") != (tc.keptCopy != "") {
-						t.Errorf("demux KeepPath = %q, want a copy: %v", call.KeepPath, tc.keptCopy != "")
-					}
 				}
 			}
-			// The second request is a cache hit.
-			if demuxes != tc.demuxes || src.wholeCalls != 1 {
-				t.Fatalf("%d demuxes and %d source reads, want %d and 1", demuxes, src.wholeCalls, tc.demuxes)
-			}
-			if tc.keptCopy != "" {
-				select {
-				case got := <-src.keptCopy:
-					if got != tc.keptCopy {
-						t.Fatalf("kept copy %q", got)
-					}
-				case <-time.After(5 * time.Second):
-					t.Fatal("the demuxed copy was never kept")
-				}
+			if !errors.Is(err, ErrSubtitleReadsBusy) || demuxes != 0 || rec.Body.Len() != 0 || response.Status() != 0 {
+				t.Fatalf("err %v, %d demuxes, status %d, body %q", err, demuxes, response.Status(), rec.Body.String())
 			}
 		})
 	}
 }
 
-// A node with no room for another whole read answers the request busy
-// before writing anything, instead of demuxing the source.
-func TestServeExtractAnswersBusyWithoutADemux(t *testing.T) {
-	for _, codec := range []string{"subrip", "hdmv_pgs_subtitle"} {
-		t.Run(codec, func(t *testing.T) {
-			c, source := newTestCache(t)
-			c.SetEmbeddedSource(&fakeEmbeddedSource{whole: ErrSubtitleReadsBusy, format: "matroska"})
-			var mu sync.Mutex
-			var calls []StreamExtractOpts
-			rec := httptest.NewRecorder()
-			response := middleware.NewWrapResponseWriter(rec, 1)
-			err := c.ServeExtract(response, httptest.NewRequest(http.MethodGet, "/subtitle", nil),
-				StreamExtractOpts{InputPath: source, SourceCodec: codec, Embedded: testEmbeddedRef}, fakeConvert(&calls, &mu, false))
-			if !errors.Is(err, ErrSubtitleReadsBusy) || len(calls) != 0 || rec.Body.Len() != 0 || response.Status() != 0 {
-				t.Fatalf("err %v, %d extracts, status %d, body %q", err, len(calls), response.Status(), rec.Body.String())
-			}
-		})
-	}
+// demuxBlocker is an extract whose demuxes of the source wait to be
+// released, for holding the node's demux slots.
+type demuxBlocker struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	running sync.WaitGroup
 }
 
-// FFmpeg can't demux an index-only track from the source, so a failed index
-// read is the answer: no fallback demuxes it, with or without a source to
-// read through.
-func TestServeExtractNeverDemuxesAnIndexOnlyTrack(t *testing.T) {
-	ref := *testEmbeddedRef
-	ref.Codec, ref.IndexOnly = "webvtt", true
-	for _, tc := range []struct {
-		name   string
-		source EmbeddedSubtitleSource
-		opts   StreamExtractOpts
-	}{
-		{"whole track", &fakeEmbeddedSource{whole: embeddedsub.ErrNoCues, format: "matroska"}, StreamExtractOpts{}},
-		{"window", &fakeEmbeddedSource{window: embeddedsub.ErrNoCues}, StreamExtractOpts{SeekSeconds: 30, DurationSeconds: 60}},
-		{"no source", nil, StreamExtractOpts{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, source := newTestCache(t)
-			if tc.source != nil {
-				c.SetEmbeddedSource(tc.source)
-			}
-			opts := tc.opts
-			opts.InputPath, opts.SourceCodec, opts.Embedded, opts.FFmpegPath = source, "webvtt", &ref, "ffmpeg-must-not-run"
-			err := c.ServeExtract(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/subtitle", nil), opts, StreamExtractSubtitle)
-			if !errors.Is(err, ErrSubtitleIndexOnly) {
-				t.Fatalf("err = %v, want ErrSubtitleIndexOnly", err)
-			}
-		})
-	}
+// maxDemuxesHeld is more demuxes than the node runs at once.
+const maxDemuxesHeld = 64
+
+// newDemuxBlocker returns a blocker its test releases by its end.
+func newDemuxBlocker(t *testing.T) *demuxBlocker {
+	b := &demuxBlocker{started: make(chan struct{}, maxDemuxesHeld), release: make(chan struct{})}
+	t.Cleanup(b.finish)
+	return b
 }
 
-// A demux whose kept copy fails runs again without it and doesn't send the
-// viewer what it already has.
-func TestServeExtractRetriesADemuxWhoseCopyFailed(t *testing.T) {
+// occupyDemuxSlots holds every demux slot of the process until the test ends.
+func occupyDemuxSlots(t *testing.T) {
+	t.Helper()
 	c, source := newTestCache(t)
-	c.SetEmbeddedSource(&fakeEmbeddedSource{whole: errors.New("no cues"), format: "matroska"})
-	var keeps, plain int
-	extract := func(_ context.Context, opts StreamExtractOpts) error {
-		if _, err := io.WriteString(opts.Writer, "first cues, "); err != nil {
-			return err
-		}
-		if opts.KeepPath != "" {
-			keeps++
-			return errors.New("kept copy: no space left on device")
-		}
-		plain++
-		_, err := io.WriteString(opts.Writer, "rest")
-		return err
+	c.SetEmbeddedSource(&fakeEmbeddedSource{whole: embeddedsub.ErrNoCues})
+	newDemuxBlocker(t).fillDemuxSlots(t, c, source)
+}
+
+func (b *demuxBlocker) extract(ctx context.Context, opts StreamExtractOpts) error {
+	if opts.Packets != nil {
+		return errors.New("demuxBlocker converts no packets")
 	}
-	rec := serveText(t, c, StreamExtractOpts{InputPath: source, SourceCodec: "subrip", Embedded: testEmbeddedRef}, extract)
-	if rec.Body.String() != "first cues, rest" || keeps != 1 || plain != 1 {
-		t.Fatalf("body %q after %d demuxes with a copy and %d without", rec.Body.String(), keeps, plain)
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+	_, err := fmt.Fprintf(opts.Writer, "demuxed %d", opts.TrackIndex)
+	return err
+}
+
+// finish releases the demuxes and waits for their requests.
+func (b *demuxBlocker) finish() {
+	b.once.Do(func() { close(b.release) })
+	b.running.Wait()
+}
+
+// fillDemuxSlots requests whole tracks of source from c, from ordinal 0 on,
+// each demuxed by b, until the node refuses one; the admitted requests wait
+// in their demuxes for b.finish. It returns their results in order.
+func (b *demuxBlocker) fillDemuxSlots(t *testing.T, c *SubtitleCache, source string) []chan trackResult {
+	t.Helper()
+	var running []chan trackResult
+	for ordinal := range maxDemuxesHeld {
+		done := make(chan trackResult, 1)
+		b.running.Add(1)
+		go func() {
+			defer b.running.Done()
+			done <- serveWholeTrack(context.Background(), c, source, ordinal, b.extract)
+		}()
+		select {
+		case <-b.started:
+			running = append(running, done)
+		case r := <-done:
+			if !errors.Is(r.err, ErrSubtitleReadsBusy) || r.status != 0 || len(running) == 0 {
+				t.Fatalf("track %d after %d demuxes: %+v, want a busy refusal", ordinal, len(running), r)
+			}
+			return running
+		}
+	}
+	t.Fatalf("%d demuxes ran at once; none was refused", len(running))
+	return nil
+}
+
+type trackResult struct {
+	body   string
+	status int
+	err    error
+}
+
+// serveWholeTrack requests the whole PGS track at ordinal of source from c,
+// demuxing it with extract when c's source can't read it.
+func serveWholeTrack(ctx context.Context, c *SubtitleCache, source string, ordinal int, extract SUPExtractFunc) trackResult {
+	rec := httptest.NewRecorder()
+	response := middleware.NewWrapResponseWriter(rec, 1)
+	ref := EmbeddedSubtitleRef{MediaFileID: 7, StreamIndex: ordinal, Codec: "hdmv_pgs_subtitle"}
+	err := c.ServeExtract(response, httptest.NewRequest(http.MethodGet, "/subtitle.sup", nil).WithContext(ctx),
+		StreamExtractOpts{InputPath: source, TrackIndex: ordinal, SourceCodec: "hdmv_pgs_subtitle", Embedded: &ref}, extract)
+	return trackResult{body: rec.Body.String(), status: response.Status(), err: err}
 }
 
 func TestPrefixKeepalive(t *testing.T) {
@@ -330,154 +334,4 @@ func (s *cuesExpectedSource) WholeTrack(ctx context.Context, path string, ref Em
 		in.ExpectCues = true
 	}
 	return in, err
-}
-
-// An open-ended PGS window comes from a cached .sup before the source, which
-// would read the track whole; a bounded one from the source, which also
-// warms the .sup when it isn't cached.
-func TestServeSUPWindowOrder(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		cached     bool
-		duration   float64
-		wantSource bool
-		wantWarm   bool
-	}{
-		{name: "open-ended, cached", cached: true},
-		{name: "bounded, cached", cached: true, duration: 30, wantSource: true},
-		{name: "bounded, not cached", duration: 30, wantSource: true, wantWarm: true},
-		{name: "open-ended, not cached", wantSource: true, wantWarm: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, source := newTestCache(t)
-			if tc.cached {
-				fillEntry(t, c, source, 0, "PG cached")
-			}
-			src := &fakeEmbeddedSource{}
-			c.SetEmbeddedSource(src)
-			warmed := make(chan struct{}, 1)
-			extract := func(_ context.Context, opts StreamExtractOpts) error {
-				if !opts.AllowWindow && opts.Packets != nil {
-					warmed <- struct{}{}
-				}
-				_, err := io.WriteString(opts.Writer, "PG")
-				return err
-			}
-			opts := StreamExtractOpts{InputPath: source, SourceCodec: "hdmv_pgs_subtitle", AllowWindow: true, SeekSeconds: 60, DurationSeconds: tc.duration, Embedded: testEmbeddedRef}
-			rec := httptest.NewRecorder()
-			if err := c.ServeSUPExtract(rec, httptest.NewRequest(http.MethodGet, "/sub.sup", nil), opts, extract); err != nil {
-				t.Fatal(err)
-			}
-			src.mu.Lock()
-			fromSource := len(src.windows) == 1
-			src.mu.Unlock()
-			if fromSource != tc.wantSource {
-				t.Fatalf("served from the source: %v, want %v", fromSource, tc.wantSource)
-			}
-			if tc.wantWarm {
-				select {
-				case <-warmed:
-				case <-time.After(5 * time.Second):
-					t.Fatal("no warm after a window from the source")
-				}
-				// The warm still writes the .sup into the test's directory;
-				// it frees its slot once it has finished.
-				waitForCondition(t, func() bool { return len(c.warmSem) == 0 }, func() {})
-			}
-		})
-	}
-}
-
-// The warm demuxes the tracks the source can't read in the slot it holds.
-func TestWarmEmbeddedTextTracksKeepsItsSlotForTheBatch(t *testing.T) {
-	c, source := newTestCache(t)
-	c.SetEmbeddedSource(&fakeEmbeddedSource{whole: errors.New("no cues")})
-	// Every other slot is busy.
-	for len(c.warmSem) < cap(c.warmSem)-1 {
-		c.warmSem <- struct{}{}
-	}
-	batched := make(chan []TextSubtitleOutput, 1)
-	c.WarmEmbeddedTextTracks(source, []TextSubtitleTrack{{Ordinal: 0, Format: "srt"}}, func(int) *EmbeddedSubtitleRef { return testEmbeddedRef },
-		func(_ context.Context, _ string, outputs []TextSubtitleOutput) error {
-			if len(c.warmSem) != cap(c.warmSem) {
-				t.Error("the batch ran without the warm's slot")
-			}
-			for _, o := range outputs {
-				if err := os.WriteFile(o.Path, []byte("1\n00:00:01,000 --> 00:00:02,000\nx\n"), 0o600); err != nil {
-					return err
-				}
-			}
-			batched <- outputs
-			return nil
-		}, "ffmpeg")
-	select {
-	case outputs := <-batched:
-		if len(outputs) != 1 {
-			t.Fatalf("batch outputs %+v", outputs)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the batch never ran")
-	}
-	// The batch hands back before the warm publishes its files; wait for it
-	// to free its slot so no write lands after the test's temp dir is torn
-	// down. Every other slot stays busy, so this leaves capacity minus one.
-	waitForCondition(t, func() bool { return len(c.warmSem) == cap(c.warmSem)-1 }, func() {})
-}
-
-type timedFallbackSource struct{ *fakeEmbeddedSource }
-
-func (s *timedFallbackSource) WholeTrack(context.Context, string, EmbeddedSubtitleRef) (*SubtitlePacketInput, error) {
-	time.Sleep(90 * time.Second) //nolint:forbidigo // synctest advances virtual time through the foreground wait
-	return nil, errors.New("whole track still being read")
-}
-
-type progressWriter struct {
-	last       time.Time
-	longestGap time.Duration
-}
-
-func (w *progressWriter) Write(p []byte) (int, error) {
-	w.longestGap = max(w.longestGap, time.Since(w.last))
-	w.last = time.Now()
-	return len(p), nil
-}
-
-// The source's foreground wait can expire before a demux finishes. A
-// client with a 30-second read timeout still needs progress in that gap.
-func TestKeepaliveCoversSlowWholeReadAndFallback(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c, source := newTestCache(t)
-		c.SetEmbeddedSource(&timedFallbackSource{fakeEmbeddedSource: &fakeEmbeddedSource{}})
-		writer := &progressWriter{last: time.Now()}
-		extract := func(_ context.Context, opts StreamExtractOpts) error {
-			time.Sleep(40 * time.Second) //nolint:forbidigo // synctest models fallback latency beyond the read timeout
-			_, err := io.WriteString(opts.Writer, "WEBVTT\n\n00:01.000 --> 00:02.000\nvisible\n")
-			return err
-		}
-		err := c.sourced(extract)(t.Context(), StreamExtractOpts{
-			InputPath: source, SourceCodec: "subrip", Embedded: testEmbeddedRef, Writer: writer,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if writer.longestGap > 30*time.Second {
-			t.Fatalf("valid extraction left the viewer without bytes for %v; a 30-second read timeout expires", writer.longestGap)
-		}
-	})
-}
-
-// A WebVTT or SubRip cue counts only with text after its timing line.
-func TestHasCueNeedsText(t *testing.T) {
-	for doc, want := range map[string]bool{
-		"WEBVTT\n":                                     false,
-		"WEBVTT\n\n00:01.000 --> 00:02.000\n":          false,
-		"WEBVTT\n\n00:01.000 --> 00:02.000\n\n":        false,
-		"WEBVTT\n\n00:01.000 --> 00:02.000\n  \n":      false,
-		"WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n":   true,
-		"1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n": true,
-	} {
-		if got := hasCue(subtitleMuxerWebVTT, []byte(doc)); got != want {
-			t.Errorf("hasCue(%q) = %v, want %v", doc, got, want)
-		}
-	}
 }

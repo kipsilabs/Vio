@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -84,6 +86,11 @@ func (m *memTokenStore) IssueTokens(_ context.Context, from TokenSource, tokens 
 		if from.Rotate {
 			now := time.Now()
 			t.RevokedAt = &now
+			for _, tok := range tokens {
+				if tok.Type == tokenTypeRefresh {
+					t.ReplacedBy = tok.JTI
+				}
+			}
 			m.tokens[from.JTI] = t
 		}
 	}
@@ -149,86 +156,19 @@ func mintAndPersistRefresh(t *testing.T, store *memTokenStore, cfg *staticConfig
 	return refresh, jti
 }
 
-func TestHandleRefresh_HeaderToken_RotatesAndReturnsBothForms(t *testing.T) {
-	h, store, cfg := newRefreshTestHandler(t)
-	refresh, oldJTI := mintAndPersistRefresh(t, store, cfg, "42")
-
+// refreshRequest posts a refresh token to /auth/refresh in the
+// x-refresh-token header.
+func refreshRequest(h *Handler, refresh string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/auth/refresh", nil)
 	req.Header.Set("x-refresh-token", refresh)
 	rec := httptest.NewRecorder()
 	h.handleRefresh(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["accessToken"] == "" || resp["accessToken"] == nil {
-		t.Errorf("top-level accessToken missing")
-	}
-	user, ok := resp["user"].(map[string]any)
-	if !ok {
-		t.Fatalf("user object missing")
-	}
-	if user["accessToken"] == "" || user["accessToken"] == nil {
-		t.Errorf("user.accessToken missing")
-	}
-	old, _ := store.GetTokenByJTI(context.Background(), oldJTI)
-	if old.RevokedAt == nil {
-		t.Errorf("old refresh JTI %s was not revoked", oldJTI)
-	}
+	return rec
 }
 
-func TestHandleRefresh_AccessTokenRejected(t *testing.T) {
-	h, store, cfg := newRefreshTestHandler(t)
-	jti := "an-access-jti"
-	access, _ := IssueAccessToken(cfg.secret, "9", "", nil, jti, time.Hour)
-	_ = store.InsertToken(context.Background(), ABSToken{ID: jti, UserID: "9", JTI: jti, ExpiresAt: time.Now().Add(time.Hour)})
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/refresh", strings.NewReader(""))
-	req.Header.Set("x-refresh-token", access)
-	rec := httptest.NewRecorder()
-	h.handleRefresh(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401; body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHandleRefresh_RevokedTokenRejected(t *testing.T) {
-	h, store, cfg := newRefreshTestHandler(t)
-	refresh, oldJTI := mintAndPersistRefresh(t, store, cfg, "7")
-	_ = store.RevokeTokenByJTI(context.Background(), oldJTI)
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/refresh", nil)
-	req.Header.Set("x-refresh-token", refresh)
-	rec := httptest.NewRecorder()
-	h.handleRefresh(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", rec.Code)
-	}
-}
-
-func TestHandleABSAuthorize_ResolvesUsername(t *testing.T) {
-	// Given
-	h, _, _ := newRefreshTestHandler(t)
-	h.deps.UsernameResolver = func(context.Context, string, string) string { return "sara" }
-
-	req := httptest.NewRequest(http.MethodPost, "/api/authorize", nil)
-	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, ctxAuth{
-		UserID:    "15",
-		ProfileID: "profile-1",
-		Token:     "access.jwt",
-	}))
-	rec := httptest.NewRecorder()
-
-	// When
-	h.handleABSAuthorize(rec, req)
-
-	// Then
+// refreshedUser decodes a refresh answer and returns its user object.
+func refreshedUser(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
@@ -238,10 +178,18 @@ func TestHandleABSAuthorize_ResolvesUsername(t *testing.T) {
 	}
 	user, ok := env["user"].(map[string]any)
 	if !ok {
-		t.Fatalf("user is not a map: %T", env["user"])
+		t.Fatalf("user object missing: %s", rec.Body.String())
 	}
-	if user["username"] != "sara" {
-		t.Errorf("username = %v, want sara", user["username"])
+	return user
+}
+
+// refreshJTI returns the JTI of the refresh token a refresh answered with.
+func refreshJTI(t *testing.T, cfg *staticConfig, user map[string]any) string {
+	t.Helper()
+	raw, _ := user["refreshToken"].(string)
+	claims, err := ParseToken(cfg.secret, raw)
+	if err != nil {
+		t.Fatalf("parse returned refresh token: %v", err)
 	}
 	return claims.JTI
 }

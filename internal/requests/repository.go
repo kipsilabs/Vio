@@ -286,23 +286,7 @@ func (r *Repository) CreateRequest(ctx context.Context, input CreateRequestRecor
 	if err != nil {
 		return nil, fmt.Errorf("begin create request transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Serialize creation with cancellation cleanup for this title. Without a
-	// shared lock, a replacement request can be inserted after the canceled
-	// request commits but before its virtual-media cleanup runs, causing cleanup
-	// to remove the replacement request's provider-neutral claim.
-	requestTVDBID := ""
-	if input.Input.TVDBID != nil && *input.Input.TVDBID > 0 {
-		requestTVDBID = strconv.Itoa(*input.Input.TVDBID)
-	}
-	if lockKey, ok := requestlock.MediaKey(
-		string(input.Input.MediaType), input.Input.TMDBID, requestTVDBID, input.Input.IMDbID,
-	); ok {
-		if err := requestlock.LockItem(ctx, tx, lockKey); err != nil {
-			return nil, fmt.Errorf("acquire request media lock: %w", err)
-		}
-	}
+	defer tx.Rollback(ctx)
 
 	if input.Quota != nil {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::int4, $2::int4)`,
@@ -516,6 +500,7 @@ func (r *Repository) insertRequest(
 	if err != nil {
 		return nil, err
 	}
+	details := encodeSeasonDetails(input.SeasonDetails)
 	row := exec.QueryRow(ctx, `
 		INSERT INTO media_requests (
 			id, provider, media_type, tmdb_id, tvdb_id, imdb_id, title, year,
@@ -728,34 +713,6 @@ func (r *Repository) SetExternalIDs(ctx context.Context, id string, tvdbID int, 
 	return saved, nil
 }
 
-// FillRequestDisplay fills the display fields a deferred create left empty from
-// the title's TMDB detail. A field the client sent is kept, and the year only
-// fills when the row has none, so trust-then-verify never overwrites the
-// caller's copy. The title is required at create and is never touched.
-func (r *Repository) FillRequestDisplay(ctx context.Context, id string, year *int, overview, posterPath, backdropPath string) (*Request, error) {
-	var yearValue any
-	if year != nil && *year > 0 {
-		yearValue = *year
-	}
-	req, err := scanRequest(r.pool.QueryRow(ctx, `
-		UPDATE media_requests
-		SET year = COALESCE(year, $2),
-		    overview = CASE WHEN overview = '' THEN $3 ELSE overview END,
-		    poster_path = CASE WHEN poster_path = '' THEN $4 ELSE poster_path END,
-		    backdrop_path = CASE WHEN backdrop_path = '' THEN $5 ELSE backdrop_path END,
-		    updated_at = now()
-		WHERE id = $1
-		RETURNING `+requestColumns(), id, yearValue,
-		strings.TrimSpace(overview), strings.TrimSpace(posterPath), strings.TrimSpace(backdropPath)))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("fill request display: %w", err)
-	}
-	return req, nil
-}
-
 func (r *Repository) ListMine(ctx context.Context, userID int, filter ListFilter) ([]*Request, error) {
 	sqlText, args := buildRequestListSQL("requested_by_user_id = $1", []any{userID}, filter)
 	return r.listRequests(ctx, sqlText, args)
@@ -826,7 +783,7 @@ func (r *Repository) SetStatus(ctx context.Context, id string, from StateGuard, 
 	if err != nil {
 		return nil, fmt.Errorf("begin request status transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	statuses, outcomes, unsent := guardArgs(from)
 	// A fresh approval starts a fresh submission budget.
@@ -862,7 +819,7 @@ func (r *Repository) SetOutcome(ctx context.Context, id string, from StateGuard,
 	if err != nil {
 		return nil, fmt.Errorf("begin request outcome transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	statuses, outcomes, unsent := guardArgs(from)
 	req, err := scanRequest(tx.QueryRow(ctx, `
@@ -1292,11 +1249,7 @@ func (r *Repository) updateIntegration(ctx context.Context, exec requestExecutor
 	row := exec.QueryRow(ctx, `
 		UPDATE request_integrations SET
 			name=$2, enabled=$3, base_url=$4,
-			api_key_ref = CASE
-				WHEN installation_id IS DISTINCT FROM $7 THEN $5
-				WHEN $5 = '' THEN api_key_ref
-				ELSE $5
-			END,
+			api_key_ref = CASE WHEN $5 = '' THEN api_key_ref ELSE $5 END,
 			capability_id=$6, installation_id=$7,
 			supported_media_types=$8, plugin_config=$9, updated_at=now()
 		WHERE id=$1
@@ -1322,7 +1275,7 @@ func (r *Repository) SaveIntegrationWithDefaults(ctx context.Context, in Integra
 	if err != nil {
 		return nil, fmt.Errorf("begin save integration: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	before, standard, err := r.standardBeforeSave(ctx, tx)
 	if err != nil {
@@ -1402,7 +1355,7 @@ func (r *Repository) DeleteIntegration(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("begin delete integration: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 
 	if err := lockRoutingMode(ctx, tx); err != nil {
 		return err
@@ -1721,6 +1674,15 @@ func (r *Repository) ListEvents(ctx context.Context, requestID string, limit int
 	return out, rows.Err()
 }
 
+// encodeSeasonDetails stores no details as an empty array, not NULL.
+func encodeSeasonDetails(details []SeasonDetail) []byte {
+	if details == nil {
+		details = []SeasonDetail{}
+	}
+	raw, _ := json.Marshal(details) // plain ints and strings cannot fail
+	return raw
+}
+
 // nonNilSeasons stores no seasons as an empty array, not NULL.
 func nonNilSeasons(seasons []int) []int {
 	if seasons == nil {
@@ -1735,17 +1697,6 @@ func requestSource(source Source) Source {
 		return SourceDirect
 	}
 	return source
-}
-
-func requestSeasonSource(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case SeasonSourceTVDB:
-		return SeasonSourceTVDB
-	case SeasonSourceTMDB:
-		return SeasonSourceTMDB
-	default:
-		return ""
-	}
 }
 
 func requestSelectSQL() string {
@@ -1768,7 +1719,7 @@ func scanRequest(row requestScanner) (*Request, error) {
 	var req Request
 	var tvdbID, year sql.NullInt64
 	var approvedAt, completedAt, submitLeaseUntil, nextSubmitAt sql.NullTime
-	var rawFacts []byte
+	var rawFacts, rawDetails []byte
 	if err := row.Scan(
 		&req.ID,
 		&req.Provider,
@@ -1803,6 +1754,9 @@ func scanRequest(row requestScanner) (*Request, error) {
 		&req.GrantedAppName,
 	); err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(rawDetails, &req.SeasonDetails); err != nil {
+		return nil, fmt.Errorf("decode season details: %w", err)
 	}
 	facts, err := decodeRoutingFacts(rawFacts)
 	if err != nil {

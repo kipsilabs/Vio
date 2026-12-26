@@ -13,7 +13,6 @@ import PageUnavailable from "@/components/PageUnavailable";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { Button } from "@/components/ui/button";
 import CatalogFiltersPanel from "@/components/catalog/CatalogFiltersPanel";
-import SaveFiltersAsSmartCollection from "@/components/catalog/SaveFiltersAsSmartCollection";
 import SearchScopeChips from "@/components/catalog/SearchScopeChips";
 import { useCatalogWindow } from "@/hooks/queries/catalog";
 import { useSetCollectionSortPreference } from "@/hooks/queries/collections";
@@ -178,10 +177,6 @@ function CatalogResults({
     visibleRange,
     includeTotal: requestTotal,
   });
-  // The grid reserves space for more pages when the total is unknown, and
-  // paused reads do not claim an exact count.
-  const showExactResultCount = requestTotal && catalogQuery.data?.totalExact !== false;
-  const showResultCount = showExactResultCount && !catalogQuery.isPaused;
   // The server resolves a collection or personal list's effective order when
   // the URL carries no sort.
   // Reflect that back into the filter bar so the menu shows what is actually
@@ -286,7 +281,6 @@ function CatalogResults({
     : (catalogQuery.data?.title ?? state.title ?? defaultCatalogTitle(t, state.source, state.q));
 
   useDocumentTitle(title);
-  const subtitle = defaultCatalogSubtitle(t, state.source);
 
   useEffect(() => {
     setSelectionMode(false);
@@ -406,7 +400,7 @@ function CatalogResults({
             state={sortedState}
             // A collection's hero has no count of its own; the filter bar shows it.
             resultCountLabel={
-              isCollectionSource && showResultCount
+              isCollectionSource && showExactResultCount
                 ? t("web.catalog.page.titleCount", {
                     count: totalItems,
                     shown: totalItems.toLocaleString(formatLocale()),
@@ -440,11 +434,6 @@ function CatalogResults({
                   : allowPersonalizedOverlayControls
             }
           />
-
-          {/* Only a query source's filters are a portable query definition;
-              favorites, watchlist, history, and collection membership are not
-              expressible as smart-collection rules. */}
-          {state.source === "query" ? <SaveFiltersAsSmartCollection state={sortedState} /> : null}
 
           {isHistorySource && (
             <section className="surface-panel flex flex-col gap-3 rounded-2xl border-0 p-4 sm:flex-row sm:items-center sm:justify-between">

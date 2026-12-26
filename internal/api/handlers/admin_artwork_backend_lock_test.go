@@ -4,15 +4,22 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 )
 
-func withURLParam(req *http.Request, key, value string) *http.Request {
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add(key, value)
-	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+// requireArtworkLockAnswer fails unless a settings save answered as wanted:
+// accepted, or refused as a locked storage location.
+func requireArtworkLockAnswer(t *testing.T, name string, err error, locked bool) {
+	t.Helper()
+	if !locked {
+		if err != nil {
+			t.Fatalf("%s: %v, want accepted", name, err)
+		}
+		return
+	}
+	if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.Status != 409 || apiErr.Code != "artwork_storage_locked" {
+		t.Fatalf("%s: %v, want artwork_storage_locked", name, err)
+	}
 }
 
 // Every setting the recorded identity is built from is locked, not only the
@@ -20,92 +27,37 @@ func withURLParam(req *http.Request, key, value string) *http.Request {
 // prefix. An auto backend that resolved to local also may not gain a bucket,
 // because that flips the resolution on restart.
 func TestArtworkIdentityFieldsLockOnceStorageIsRecorded(t *testing.T) {
-	putOne := func(h *AdminHandler, key, value string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPut, "/admin/settings/"+key, strings.NewReader(`{"value":"`+value+`"}`))
-		h.HandleUpdateSetting(rec, withURLParam(req, "key", key))
-		return rec
+	batch := func(stored map[string]string, values map[string]string) error {
+		_, err := (&AdminHandler{SettingsRepo: &fakeServerSettingsStore{values: stored}}).UpdateAdminSettings(t.Context(), values, nil)
+		return err
 	}
-	put := func(h *AdminHandler, body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		h.HandleUpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/admin/settings", strings.NewReader(body)))
-		return rec
+	single := func(stored map[string]string, key, value string) error {
+		_, err := (&AdminHandler{SettingsRepo: &fakeServerSettingsStore{values: stored}}).UpdateAdminSetting(t.Context(), key, value, nil)
+		return err
 	}
-	conflict := func(t *testing.T, name string, rec *httptest.ResponseRecorder) {
-		t.Helper()
-		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "artwork_storage_locked") {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+	local := func() map[string]string {
+		return map[string]string{"artwork.storage_backend": "local", blobstore.IdentitySettingKey: "local|/var/lib/silo/artwork"}
 	}
-	ok := func(t *testing.T, name string, rec *httptest.ResponseRecorder) {
-		t.Helper()
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+	localPrivate := func() map[string]string {
+		stored := local()
+		stored["s3.private_endpoint"] = "https://private-s3.example"
+		stored["s3.private_bucket"] = "private"
+		return stored
 	}
-
-	local := func() *fakeServerSettingsStore {
-		return &fakeServerSettingsStore{values: map[string]string{
-			"artwork.storage_backend":    "local",
-			blobstore.IdentitySettingKey: "local|/var/lib/silo/artwork",
-		}}
-	}
-	conflict(t, "local path", putOne(&AdminHandler{SettingsRepo: local()}, "artwork.local_path", "/srv/artwork"))
-	ok(t, "same local path", putOne(&AdminHandler{SettingsRepo: local()}, "artwork.local_path", "/var/lib/silo/artwork"))
-	// An explicit local backend ignores the public bucket, so adding one is
-	// allowed: the artwork location does not move.
-	ok(t, "bucket under explicit local", put(&AdminHandler{SettingsRepo: local()},
-		`{"values":{"s3.public_endpoint":"https://s3.example","s3.public_bucket":"media"}}`))
-
-	// A private bucket owns avatars, diagnostics, and job artifacts on a local
-	// backend too. Adding, changing, or removing one strands what the current
-	// location holds, so it goes through a managed transition.
-	conflict(t, "private bucket under local", put(&AdminHandler{SettingsRepo: local()},
-		`{"values":{"s3.private_endpoint":"https://private-s3.example","s3.private_bucket":"private"}}`))
-	localPrivate := func() *fakeServerSettingsStore {
-		store := local()
-		store.values["s3.private_endpoint"] = "https://private-s3.example"
-		store.values["s3.private_bucket"] = "private"
-		return store
-	}
-	conflict(t, "changed private bucket under local", putOne(&AdminHandler{SettingsRepo: localPrivate()}, "s3.private_bucket", "other-private"))
-	conflict(t, "legacy operational bucket under local", putOne(&AdminHandler{SettingsRepo: local()}, "s3.operational_bucket", "legacy"))
-	ok(t, "private credentials under local", putOne(&AdminHandler{SettingsRepo: localPrivate()}, "s3.private_region", "eu-central-1"))
-	// A leftover endpoint or prefix with no bucket names no location, and a
-	// prefix that normalizes to the same value names the same one.
-	ok(t, "prefix without a bucket", putOne(&AdminHandler{SettingsRepo: local()}, "s3.private_key_prefix", "ops"))
 	withPrefix := localPrivate()
-	withPrefix.values["s3.private_key_prefix"] = "ops"
-	ok(t, "equivalent prefix", putOne(&AdminHandler{SettingsRepo: withPrefix}, "s3.private_key_prefix", "ops/"))
-	conflict(t, "changed prefix", putOne(&AdminHandler{SettingsRepo: localPrivate()}, "s3.private_key_prefix", "other"))
-	// Restyling a value names the same store: host and bucket case do not
-	// matter to S3, here or for the public keys below.
-	ok(t, "private endpoint host case", putOne(&AdminHandler{SettingsRepo: localPrivate()}, "s3.private_endpoint", "https://PRIVATE-S3.example"))
-
+	withPrefix["s3.private_key_prefix"] = "ops"
 	// A private bucket that holds data locks before any artwork is stored,
 	// while the assets location stays free to choose.
-	privateOnly := func() *fakeServerSettingsStore {
-		return &fakeServerSettingsStore{values: map[string]string{
+	privateOnly := func() map[string]string {
+		return map[string]string{
 			"artwork.storage_backend":               "local",
 			"s3.private_endpoint":                   "https://private-s3.example",
 			"s3.private_bucket":                     "private",
 			blobstore.OperationalIdentitySettingKey: "s3|https://private-s3.example|private|",
-		}}
+		}
 	}
-	conflict(t, "recorded private bucket", putOne(&AdminHandler{SettingsRepo: privateOnly()}, "s3.private_bucket", "other-private"))
-	ok(t, "unrecorded assets location", putOne(&AdminHandler{SettingsRepo: privateOnly()}, "artwork.local_path", "/srv/artwork"))
-
-	autoLocal := &fakeServerSettingsStore{values: map[string]string{
-		blobstore.IdentitySettingKey: "local|/var/lib/silo/artwork",
-	}}
-	conflict(t, "bucket under auto-local", put(&AdminHandler{SettingsRepo: autoLocal},
-		`{"values":{"s3.public_endpoint":"https://s3.example","s3.public_bucket":"media"}}`))
-	if autoLocal.values["s3.public_bucket"] != "" {
-		t.Fatalf("rejected write persisted: %#v", autoLocal.values)
-	}
-
-	s3 := func() *fakeServerSettingsStore {
-		return &fakeServerSettingsStore{values: map[string]string{
+	s3 := func() map[string]string {
+		return map[string]string{
 			"artwork.storage_backend":    "s3",
 			"s3.public_endpoint":         "https://s3.example",
 			"s3.public_bucket":           "artwork",
@@ -114,29 +66,55 @@ func TestArtworkIdentityFieldsLockOnceStorageIsRecorded(t *testing.T) {
 			"s3.private_bucket":          "private",
 			"s3.private_key_prefix":      "operations",
 			blobstore.IdentitySettingKey: "s3|https://s3.example|artwork|cache",
-		}}
+		}
 	}
-	for key, value := range map[string]string{
-		"s3.public_endpoint":    "https://other.example",
-		"s3.public_bucket":      "other",
-		"s3.public_key_prefix":  "elsewhere",
-		"s3.private_endpoint":   "https://other-private.example",
-		"s3.private_bucket":     "other-private",
-		"s3.private_key_prefix": "other-operations",
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		locked bool
+	}{
+		{"local path", single(local(), "artwork.local_path", "/srv/artwork"), true},
+		{"same local path", single(local(), "artwork.local_path", "/var/lib/silo/artwork"), false},
+		// An explicit local backend ignores the public bucket, so adding one
+		// is allowed: the artwork location does not move.
+		{"bucket under explicit local", batch(local(), map[string]string{"s3.public_endpoint": "https://s3.example", "s3.public_bucket": "media"}), false},
+		// A private bucket owns avatars, diagnostics, and job artifacts on a
+		// local backend too, so adding, changing, or removing one is a
+		// managed transition.
+		{"private bucket under local", batch(local(), map[string]string{"s3.private_endpoint": "https://private-s3.example", "s3.private_bucket": "private"}), true},
+		{"changed private bucket under local", single(localPrivate(), "s3.private_bucket", "other-private"), true},
+		{"legacy operational bucket under local", single(local(), "s3.operational_bucket", "legacy"), true},
+		{"private credentials under local", single(localPrivate(), "s3.private_region", "eu-central-1"), false},
+		// A leftover prefix with no bucket names no location, and a prefix
+		// that normalizes to the same value names the same one.
+		{"prefix without a bucket", single(local(), "s3.private_key_prefix", "ops"), false},
+		{"equivalent prefix", single(withPrefix, "s3.private_key_prefix", "ops/"), false},
+		{"changed prefix", single(localPrivate(), "s3.private_key_prefix", "other"), true},
+		// Host and bucket case do not matter to S3.
+		{"private endpoint host case", single(localPrivate(), "s3.private_endpoint", "https://PRIVATE-S3.example"), false},
+		{"recorded private bucket", single(privateOnly(), "s3.private_bucket", "other-private"), true},
+		{"unrecorded assets location", single(privateOnly(), "artwork.local_path", "/srv/artwork"), false},
+		{"s3.public_endpoint", single(s3(), "s3.public_endpoint", "https://other.example"), true},
+		{"s3.public_bucket", single(s3(), "s3.public_bucket", "other"), true},
+		{"s3.public_key_prefix", single(s3(), "s3.public_key_prefix", "elsewhere"), true},
+		{"s3.private_endpoint", single(s3(), "s3.private_endpoint", "https://other-private.example"), true},
+		{"s3.private_bucket", single(s3(), "s3.private_bucket", "other-private"), true},
+		{"s3.private_key_prefix", single(s3(), "s3.private_key_prefix", "other-operations"), true},
+		// The identity does not include credentials or the read endpoint.
+		{"read endpoint", single(s3(), "s3.public_read_endpoint", "https://cdn.example"), false},
+		{"public endpoint host case", single(s3(), "s3.public_endpoint", "https://S3.example"), false},
+		{"public bucket case", single(s3(), "s3.public_bucket", "Artwork"), false},
+		{"same bucket", batch(s3(), map[string]string{"s3.public_endpoint": "https://s3.example", "s3.public_bucket": "artwork", "s3.public_key_prefix": "cache"}), false},
 	} {
-		conflict(t, key, putOne(&AdminHandler{SettingsRepo: s3()}, key, value))
+		requireArtworkLockAnswer(t, tc.name, tc.err, tc.locked)
 	}
-	// The identity does not include credentials or the read endpoint, so
-	// rotating those stays allowed.
-	ok(t, "read endpoint", putOne(&AdminHandler{SettingsRepo: s3()}, "s3.public_read_endpoint", "https://cdn.example"))
-	ok(t, "public endpoint host case", putOne(&AdminHandler{SettingsRepo: s3()}, "s3.public_endpoint", "https://S3.example"))
-	ok(t, "public bucket case", putOne(&AdminHandler{SettingsRepo: s3()}, "s3.public_bucket", "Artwork"))
-	ok(t, "same bucket", put(&AdminHandler{SettingsRepo: s3()},
-		`{"values":{"s3.public_endpoint":"https://s3.example","s3.public_bucket":"artwork","s3.public_key_prefix":"cache"}}`))
-	// Clearing the bucket would resolve the s3 backend to nothing; that is an
-	// identity change as well as an invalid configuration.
-	if rec := putOne(&AdminHandler{SettingsRepo: s3()}, "s3.public_bucket", ""); rec.Code == http.StatusOK {
-		t.Fatalf("clearing the recorded bucket: %d %s", rec.Code, rec.Body.String())
+
+	autoLocal := &fakeServerSettingsStore{values: map[string]string{blobstore.IdentitySettingKey: "local|/var/lib/silo/artwork"}}
+	_, err := (&AdminHandler{SettingsRepo: autoLocal}).UpdateAdminSettings(t.Context(), map[string]string{"s3.public_endpoint": "https://s3.example", "s3.public_bucket": "media"}, nil)
+	requireArtworkLockAnswer(t, "bucket under auto-local", err, true)
+	if autoLocal.values["s3.public_bucket"] != "" {
+		t.Fatalf("rejected write persisted: %#v", autoLocal.values)
 	}
 	// Clearing the bucket would resolve the s3 backend to nothing.
 	if err := single(s3(), "s3.public_bucket", ""); err == nil {

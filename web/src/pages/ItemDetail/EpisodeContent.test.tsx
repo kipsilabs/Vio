@@ -13,7 +13,6 @@ const actionBarProps = vi.hoisted(() => ({ value: null as unknown }));
 
 vi.mock("@/pages/watchtogether/DetailWatchTogether", () => ({
   useDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
-  useSeriesDetailWatchTogether: () => ({ menu: undefined, sheet: null }),
 }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null }),
@@ -23,7 +22,10 @@ vi.mock("@/hooks/useAuth", () => ({
 vi.mock("@/hooks/queries/qualityPreference", () => ({
   // The resolution cap comes from the settings contract; these tests render
   // without a QueryClient, so the hook stands in for the resolved answer.
-  useQualityPreference: (fallback?: string | null) => fallback ?? null,
+  useQualityPreferenceState: (fallback?: string | null) => ({
+    preference: fallback ?? null,
+    settled: true,
+  }),
 }));
 
 vi.mock("@/hooks/useCurrentProfile", () => ({
@@ -58,11 +60,6 @@ vi.mock("@/hooks/queries/ratings", () => ({
   useRating: () => ({ data: { rating: 3, rated_at: "2026-03-22T00:00:00Z" } }),
   useSetRating: vi.fn(),
   useDeleteRating: vi.fn(),
-}));
-
-vi.mock("@/hooks/queries/subtitles", () => ({
-  useDeleteSubtitlePreference: () => ({ mutate: vi.fn() }),
-  useSetSubtitlePreference: () => ({ mutate: vi.fn() }),
 }));
 
 vi.mock("@/components/CastCarousel", () => ({
@@ -157,16 +154,9 @@ describe("EpisodeContent", () => {
     function stubWrites(respond: (call: number) => Promise<Response>) {
       const requests: { method: string; path: string; body: unknown }[] = [];
       const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
-        const path = new URL(String(url), "http://silo.test").pathname;
-        // The page also runs the version liveness check on mount. This test
-        // covers the order of the preference writes, so the liveness read
-        // answers empty and stays out of the recorded sequence.
-        if (!path.startsWith("/api/v2/audio-prefs/")) {
-          return jsonResponse({ results: [] });
-        }
         requests.push({
           method: init?.method ?? "GET",
-          path,
+          path: new URL(String(url), "http://silo.test").pathname,
           body: init?.body ? JSON.parse(String(init.body)) : undefined,
         });
         return respond(requests.length);
@@ -179,9 +169,7 @@ describe("EpisodeContent", () => {
       const versions = [makeFileVersion({ audio_tracks: tracks })];
       const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
       render(
-        <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}
-        >
+        <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={["/item/episode-1"]}>
             <EpisodeContent
               series={makeItemDetail("series")}
@@ -252,85 +240,6 @@ describe("EpisodeContent", () => {
         audioSelectionMode: "explicit",
         explicitAudioTrackIndex: 2,
       });
-    });
-  });
-
-  describe("version liveness", () => {
-    beforeEach(() => {
-      installPolicyStorageMocks();
-      setAccessToken("account");
-      setProfileId("profile-1");
-    });
-    afterEach(() => {
-      cleanup();
-      vi.unstubAllGlobals();
-    });
-
-    it("checks the item page's versions through v2 and never the retired v1 route", async () => {
-      const requests: { path: string; method: string; body?: unknown }[] = [];
-      const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
-        const path = new URL(String(url), "http://silo.test").pathname;
-        requests.push({
-          path,
-          method: init?.method ?? "GET",
-          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-        });
-        return jsonResponse({ results: [] });
-      });
-      vi.stubGlobal("fetch", fetchMock);
-
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <MemoryRouter initialEntries={["/item/episode-1"]}>
-            <EpisodeContent
-              item={makeEpisodeItem({
-                versions: [
-                  makeFileVersion({
-                    file_id: 11,
-                    container: "virtual",
-                    file_path: "virtual://movie/tt1?result=all",
-                  }),
-                ],
-              })}
-            />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-
-      await waitFor(() =>
-        expect(requests.some((request) => request.path === "/api/v2/catalog/versions/check")).toBe(
-          true,
-        ),
-      );
-
-      const checkRequests = requests.filter((request) =>
-        request.path.endsWith("/catalog/versions/check"),
-      );
-      // The liveness check names the row set; the detail page also runs the
-      // cheap playability pass, which carries the client block and skips the
-      // provider resolution.
-      const livenessRequest = checkRequests.find(
-        (request) =>
-          (request.body as { playability_only?: boolean } | undefined)?.playability_only !== true,
-      );
-      expect(livenessRequest).toMatchObject({
-        path: "/api/v2/catalog/versions/check",
-        method: "POST",
-        body: { file_ids: ["11"] },
-      });
-      // The playability pass waits for the capability probe to settle, so it
-      // may land after the liveness request.
-      await waitFor(() =>
-        expect(
-          requests.some(
-            (request) =>
-              request.path.endsWith("/catalog/versions/check") &&
-              (request.body as { playability_only?: boolean } | undefined)?.playability_only ===
-                true,
-          ),
-        ).toBe(true),
-      );
-      expect(requests.some((request) => request.path.startsWith("/api/v1/"))).toBe(false);
     });
   });
 });

@@ -89,6 +89,27 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 	if err != nil || store == nil {
 		return store, err
 	}
+	return p.track(store, userID), nil
+}
+
+// BindSession forwards the wrapped provider's session binding and gives the
+// bound store the same tracking ForUser gives its stores, so every hook still
+// runs. It reports false when the wrapped provider cannot bind.
+func (p *interestTrackingProvider) BindSession(pool *pgxpool.Pool, conn *pgx.Conn, userID int) (userstore.UserStore, bool) {
+	binder, ok := p.inner.(userstore.SessionBinder)
+	if !ok {
+		return nil, false
+	}
+	store, ok := binder.BindSession(pool, conn, userID)
+	if !ok || store == nil {
+		return nil, false
+	}
+	return p.track(store, userID), true
+}
+
+// track wraps one of the provider's stores with the interest hooks and the
+// capabilities the backing store has.
+func (p *interestTrackingProvider) track(store userstore.UserStore, userID int) userstore.UserStore {
 	tracked := &interestTrackingStore{UserStore: store, userID: userID, system: p.system, updater: p.system.Interest}
 	tracked.externalWatchlist = !p.StoresAccountsIn(p.system.pool)
 	// Preserve the interface upgrades callers probe for. These are conditional
@@ -99,28 +120,15 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 	var wrapped userstore.UserStore = tracked
 	switch {
 	case hasDevices && hasRollup:
-		res := &interestTrackingStoreWithDevicesAndRollup{
+		wrapped = &interestTrackingStoreWithDevicesAndRollup{
 			interestTrackingStore:    tracked,
 			DeviceRegistry:           registry,
 			SeriesEpisodeRollupStore: rollup,
 		}
-		if hasProfiles {
-			res.DeviceProfileRegistry = profiles
-		}
-		wrapped = res
 	case hasDevices:
-		res := &interestTrackingStoreWithDevices{
+		wrapped = &interestTrackingStoreWithDevices{
 			interestTrackingStore: tracked,
 			DeviceRegistry:        registry,
-		}
-		if hasProfiles {
-			res.DeviceProfileRegistry = profiles
-		}
-		wrapped = res
-	case hasProfiles:
-		wrapped = &interestTrackingStoreWithProfiles{
-			interestTrackingStore: tracked,
-			DeviceProfileRegistry: profiles,
 		}
 	case hasRollup:
 		wrapped = &interestTrackingStoreWithRollup{
@@ -128,7 +136,7 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 			SeriesEpisodeRollupStore: rollup,
 		}
 	}
-	return preserveDeviceSettings(wrapped, store), nil
+	return preserveDeviceSettings(wrapped, store)
 }
 
 func (p *interestTrackingProvider) Close() error {
@@ -163,12 +171,6 @@ func (s *interestTrackingStore) SaveOnboardingProgress(ctx context.Context, stat
 type interestTrackingStoreWithDevices struct {
 	*interestTrackingStore
 	userstore.DeviceRegistry
-	userstore.DeviceProfileRegistry
-}
-
-type interestTrackingStoreWithProfiles struct {
-	*interestTrackingStore
-	userstore.DeviceProfileRegistry
 }
 
 // interestTrackingStoreWithRollup adds the series-rollup capability only when
@@ -187,7 +189,6 @@ type interestTrackingStoreWithRollup struct {
 type interestTrackingStoreWithDevicesAndRollup struct {
 	*interestTrackingStore
 	userstore.DeviceRegistry
-	userstore.DeviceProfileRegistry
 	userstore.SeriesEpisodeRollupStore
 }
 
@@ -195,8 +196,6 @@ var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStore)(nil)
 var _ userstore.SettingMutationTransactioner = (*interestTrackingStore)(nil)
 var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.SettingMutationTransactioner = (*interestTrackingStoreWithDevices)(nil)
-var _ userstore.SettingValueCompareAndSetter = (*interestTrackingStoreWithProfiles)(nil)
-var _ userstore.SettingMutationTransactioner = (*interestTrackingStoreWithProfiles)(nil)
 
 // Optional store capabilities must survive the decorator. Embedding the
 // UserStore interface promotes only that interface's methods, so each of these
@@ -378,7 +377,7 @@ func (s *interestTrackingStore) currentProgressState(ctx context.Context, profil
 }
 
 func progressStateFromValues(position, duration float64, thresholds userstore.ProgressThresholds) progressState {
-	completed := duration > 0 && position/duration > userstore.WatchedFraction(thresholds.WatchedPct)
+	completed := thresholds.Watched(position, duration)
 	return progressState{
 		exists:     true,
 		inProgress: !completed && position > 0,
@@ -770,6 +769,16 @@ func (s *interestTrackingStore) ItemUserFlags(ctx context.Context, profileID str
 	return reader.ItemUserFlags(ctx, profileID, mediaItemIDs, playedIDs)
 }
 
+// ListAudioPreferences forwards the batched audio preference read, reporting
+// false when the backing store has none so callers read each preference.
+func (s *interestTrackingStore) ListAudioPreferences(ctx context.Context, profileID string, seriesIDs []string) (map[string]*userstore.AudioPreference, bool, error) {
+	reader, ok := s.UserStore.(userstore.AudioPreferenceBatchReader)
+	if !ok {
+		return nil, false, nil
+	}
+	return reader.ListAudioPreferences(ctx, profileID, seriesIDs)
+}
+
 func (s *interestTrackingStore) DeleteHistoryBySource(ctx context.Context, profileID string, mediaItemIDs []string, source userstore.WatchHistorySource) error {
 	err := s.UserStore.DeleteHistoryBySource(ctx, profileID, mediaItemIDs, source)
 	if err == nil {
@@ -790,6 +799,27 @@ func (s *interestTrackingStore) DeleteProfile(ctx context.Context, id string) ([
 		s.purgeProfile(ctx, id)
 	}
 	return collectionIDs, err
+}
+
+var _ userstore.DeferredProfileDeleter = (*interestTrackingStore)(nil)
+
+// DeleteProfileDeferred deletes the profile row as DeleteProfileAudited does,
+// but returns the notification purge instead of running it, so a caller that
+// holds a lock can run it after release. It uses the wrapped store's audited
+// delete when it has one (a nil audit records nothing), else its DeleteProfile
+// whatever audit is.
+func (s *interestTrackingStore) DeleteProfileDeferred(ctx context.Context, id string, audit func(pgx.Tx, *userstore.Profile) error) ([]string, func(context.Context), error) {
+	var collectionIDs []string
+	var err error
+	if deleter, ok := s.UserStore.(userstore.AuditedProfileDeleter); ok {
+		collectionIDs, err = deleter.DeleteProfileAudited(ctx, id, audit)
+	} else {
+		collectionIDs, err = s.UserStore.DeleteProfile(ctx, id)
+	}
+	if err != nil {
+		return collectionIDs, nil, err
+	}
+	return collectionIDs, func(ctx context.Context) { s.purgeProfile(ctx, id) }, nil
 }
 
 func (s *interestTrackingStore) purgeProfile(ctx context.Context, id string) {
@@ -917,12 +947,12 @@ func (p *interestTrackingProvider) StoresAccountsIn(pool *pgxpool.Pool) bool {
 	return ok && provider.StoresAccountsIn(pool)
 }
 
-func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
+func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, filter userstore.AdminSettingValueFilter, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
 	pager, ok := s.UserStore.(userstore.AdminSettingValuePager)
 	if !ok {
 		return nil, false, fmt.Errorf("administrator setting pagination is unsupported")
 	}
-	return pager.ListAdminSettingValuesPage(ctx, after, limit)
+	return pager.ListAdminSettingValuesPage(ctx, filter, after, limit)
 }
 
 // ApplyJellycompatProgress preserves the atomic leaf edit through the production

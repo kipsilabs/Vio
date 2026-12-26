@@ -234,7 +234,7 @@ func (s *MetadataService) reapplyLocalSeriesChildren(
 	ctx = withChildArtworkViews(ctx, folderID)
 	views := childArtworkViewsOf(ctx)
 	seasonResults := make(map[int]*SeasonResult)
-	if len(changedSeasons) > 0 { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
+	if len(changedSeasons) > 0 {
 		seasonDirs := make(map[int][]string, len(changedSeasons))
 		for _, number := range changedSeasons {
 			seasonDirs[number] = childCtx.seasonDirectoryPaths[number]

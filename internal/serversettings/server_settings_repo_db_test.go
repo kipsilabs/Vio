@@ -14,7 +14,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/secret"
 )
 
-func TestEncryptedSettingsValueAtomicSerializesWithoutBlockingGeneralSettingsDB(t *testing.T) { //nolint:funlen // upstream function exceeds Vio's 100-line limit; refactor tracked separately
+func TestEncryptedSettingsValueAtomicSerializesWithoutBlockingGeneralSettingsDB(t *testing.T) {
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("SILO_TEST_DATABASE_URL is not set")

@@ -15,8 +15,8 @@ type AdminHistoryImportMappingCreateInput struct {
 		SourceID         ID     `json:"source_id" pattern:"^[1-9][0-9]*$"`
 		ExternalUserID   string `json:"external_user_id" minLength:"1"`
 		ExternalUserName string `json:"external_user_name"`
-		SiloUserID       ID     `json:"vio_user_id" pattern:"^[1-9][0-9]*$"`
-		SiloProfileID    ID     `json:"vio_profile_id" minLength:"1"`
+		SiloUserID       ID     `json:"silo_user_id" pattern:"^[1-9][0-9]*$"`
+		SiloProfileID    ID     `json:"silo_profile_id" minLength:"1"`
 	}
 }
 type AdminHistoryImportMappingUpdateInput struct {
@@ -104,9 +104,8 @@ func registerAdminHistoryImportMappings(reg *Registry, op func(string, string, s
 			}
 			input.SiloUserID = &user
 		}
-		profileID := in.Body.SiloProfileID
-		if profileID == nil {
-			profileID = in.Body.LegacyProfileID
+		if in.Body.SiloProfileID != nil {
+			input.SiloProfileID = new(string(*in.Body.SiloProfileID))
 		}
 		row, err := s.UpdateMappingConditional(ctx, id, input, guard)
 		return reg.adminHistoryMappingWriteResult(ctx, id, row, err)

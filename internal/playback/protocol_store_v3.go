@@ -4,31 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 var ErrIdempotencyKeyReusedV3 = errors.New("idempotency key reused")
 var ErrPlaybackAttemptExistsV3 = errors.New("playback attempt already exists")
 var ErrStaleReplanLeaseV3 = errors.New("stale replan lease")
 
-// ErrReplanSupersededV3 means a CompleteReplan lost the revision compare, or
-// found no lease row left to commit: a newer replan already moved the attempt
-// past the caller's base revision, or the caller's lease was released or
-// cleaned up before the commit.
+// ErrReplanSupersededV3 means a CompleteReplan lost the revision compare: a
+// newer replan already moved the attempt past the caller's base revision.
 var ErrReplanSupersededV3 = errors.New("replan superseded")
-
-// ErrRecoveryRevisionConflictV3 means an AppendRecoveryExclusions lost the
-// recovery_revision compare: a concurrent writer already advanced the durable
-// recovery state. The caller re-reads the returned state and retries the union
-// against it; the append is monotone, so a retry converges.
-var ErrRecoveryRevisionConflictV3 = errors.New("recovery revision conflict")
 
 // ErrProgressConflictV3 means a progress sample reused an already-applied
 // sequence number with a different payload: a retry must replay the exact
@@ -139,179 +129,17 @@ type ProgressStoreV3 interface {
 	// returns first=true with the accepted sample. Every later call, with any
 	// stop id, returns the stored receipt with first=false.
 	StopAttempt(ctx context.Context, sessionID, stopID string, final *ProgressSampleV3) (StopReceiptV3, bool, error)
-	// RecordStopReceipt stores the receipt (history id, accepted sample,
-	// finalization flag) on a stopped row after the stop writer has run, so
-	// replayed stops return what the first one produced. It also releases the
-	// caller's finalization claim: a finalized receipt completes the stop, and
-	// an unfinalized one reports a cleanup that did not finish, leaving the row
-	// reclaimable so a later replay can retry the idempotent writers.
+	// RecordStopReceipt stores the completed receipt (history id, accepted
+	// sample) on a stopped row after the stop writer has run, so replayed
+	// stops return what the first one produced.
 	RecordStopReceipt(ctx context.Context, sessionID string, receipt StopReceiptV3) error
 	// ClaimStopFinalization is a compare-and-set on the receipt's Finalizing
 	// flag. Exactly one caller wins the claim on a stopped, unfinalized row
-	// and runs the writers; every other caller returns false and replays the
-	// stored receipt as is. A claim is released by RecordStopReceipt (finalized
-	// or not), or by a later ClaimStopFinalization once the claim's lease has
-	// passed.
+	// and runs the non-idempotent writers (history, scrobbles); every other
+	// caller returns false and replays the stored receipt as is. A claim is
+	// released by RecordStopReceipt with Finalized set, or by a later
+	// ClaimStopFinalization once the claim's lease has passed.
 	ClaimStopFinalization(ctx context.Context, sessionID string, leaseUntil time.Time) (bool, error)
-}
-
-type RecoveryStateV3 struct {
-	Exclusions []RecoveryExclusionV3 `json:"exclusions,omitempty"`
-	// RecipeExclusions lists the plan attempt keys a failure recovery abandoned
-	// without retiring their delivery class (an abort on a reachable node, see
-	// the handler's abandonment rule). The class stays eligible, so this chain
-	// is what keeps the abandoned recipe itself from coming back: a later
-	// track_change or quality_change replan echoes no attempted-key history,
-	// and only the attempt's own record remembers which recipes already failed
-	// for this output. Keys are opaque PlanAttemptKeyV3 values and already fold
-	// in the output context, so they can only match a plan for the same output.
-	RecipeExclusions []string `json:"recipe_exclusions,omitempty"`
-}
-
-// RecipeExclusionLimitV3 bounds the durable recipe-exclusion chain. A session's
-// ladder is short -- the failure-recovery attempt count is capped -- so a few
-// keys cover every abandoned recipe; the bound keeps a pathological writer from
-// growing the attempt's row without limit.
-const RecipeExclusionLimitV3 = 16
-
-// UnionRecipeExclusions appends the incoming plan attempt keys to base,
-// preserving first-seen order, dropping blanks and duplicates, and keeping the
-// chain inside RecipeExclusionLimitV3. The oldest entries win the bound: they
-// are the recipes the ladder abandoned first, and the budget is spent before a
-// later abandonment can push them out.
-func UnionRecipeExclusions(base, incoming []string) []string {
-	if len(base) == 0 && len(incoming) == 0 {
-		return nil
-	}
-	merged := make([]string, 0, min(RecipeExclusionLimitV3, len(base)+len(incoming)))
-	seen := make(map[string]struct{}, len(base)+len(incoming))
-	for _, key := range append(append([]string(nil), base...), incoming...) {
-		key = strings.TrimSpace(key)
-		if key == "" || len(merged) >= RecipeExclusionLimitV3 {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		merged = append(merged, key)
-	}
-	return merged
-}
-
-func RecoveryExclusionKeyV3(providerSource, candidateID string) string {
-	return providerSource + "\x00" + candidateID
-}
-
-type RecoveryExclusionV3 struct {
-	ProviderSource string    `json:"provider_source,omitempty"`
-	CandidateID    string    `json:"candidate_id"`
-	ReleaseID      string    `json:"release_id,omitempty"`
-	FileID         int       `json:"file_id,omitempty"`
-	ConfirmedAt    time.Time `json:"confirmed_at,omitempty"`
-}
-
-type AudioReconcileLedgerV3 struct {
-	Entries  []AudioReconcileEntryV3 `json:"entries,omitempty"`
-	Revision int64                   `json:"revision,omitempty"`
-}
-
-type AudioReconcileDecisionV3 string
-
-const (
-	AudioReconcileReplanned   AudioReconcileDecisionV3 = "replanned"
-	AudioReconcileNoop        AudioReconcileDecisionV3 = "noop"
-	AudioReconcileRefused     AudioReconcileDecisionV3 = "refused"
-	AudioReconcileInvalidated AudioReconcileDecisionV3 = "invalidated"
-)
-
-type AudioReconcileEntryV3 struct {
-	Generation    string                   `json:"generation"`
-	SessionID     string                   `json:"session_id,omitempty"`
-	Decision      AudioReconcileDecisionV3 `json:"decision"`
-	AudioIndex    *int                     `json:"audio_index,omitempty"`
-	PlanID        string                   `json:"plan_id,omitempty"`
-	Reason        string                   `json:"reason,omitempty"`
-	Request       *ReplanRequestV3         `json:"request,omitempty"`
-	RequestDigest string                   `json:"request_digest,omitempty"`
-	AnnouncedAt   *time.Time               `json:"announced_at,omitempty"`
-}
-
-// AudioSelectionV3 is the durable start-time audio selection intent stored in an attempt.
-type AudioSelectionV3 struct {
-	Origin            string                         `json:"origin,omitempty"`
-	PreferredLanguage string                         `json:"preferred_language,omitempty"`
-	SeriesSignature   *userstore.AudioTrackSignature `json:"series_signature,omitempty"`
-	SelectedSignature *userstore.AudioTrackSignature `json:"selected_signature,omitempty"`
-}
-
-// Media transports an attempt can serve a plan over: the regular path through
-// the API host, or a direct path to the client.
-const (
-	MediaTransportDirectV3  = "direct"
-	MediaTransportRegularV3 = "regular"
-)
-
-// PlanAttributionEntryV3 is one reported plan served by an attempt: which
-// transport carried it and at which path generation.
-type PlanAttributionEntryV3 struct {
-	PlanID         string `json:"plan_id"`
-	MediaTransport string `json:"media_transport"`
-	PathGeneration uint64 `json:"path_generation"`
-}
-
-// PlanAttributionV3 is the stored value of an attempt's plan_attribution
-// column: every distinct (plan, transport, generation) the attempt served, in
-// commit order. Rev is the current_replan_request_id the value is current
-// through, empty for a start. A writer that predates the column moves
-// current_replan_request_id without moving Rev, which is how a reader finds
-// the value stale.
-type PlanAttributionV3 struct {
-	Rev   string                   `json:"rev"`
-	Plans []PlanAttributionEntryV3 `json:"plans"`
-}
-
-// StartAttribution is the attribution value a start stores: the plan it
-// serves, over the transport the request came by, at its first generation. A
-// terminal start serves no plan and stores nil.
-func (r *AttemptRecordV3) StartAttribution() *PlanAttributionV3 {
-	if r.CurrentPlanID == "" {
-		return nil
-	}
-	transport := r.CurrentPlan.MediaTransport
-	if transport == "" {
-		transport = MediaTransportRegularV3
-	}
-	return StartPlanAttribution(&PlanAttributionEntryV3{
-		PlanID:         r.CurrentPlanID,
-		MediaTransport: transport,
-	})
-}
-
-// StartPlanAttribution is the value a start stores: one entry for a playable
-// plan, and nil (a SQL NULL) for a terminal start, which serves no plan.
-func StartPlanAttribution(entry *PlanAttributionEntryV3) *PlanAttributionV3 {
-	if entry == nil {
-		return nil
-	}
-	return &PlanAttributionV3{Plans: []PlanAttributionEntryV3{*entry}}
-}
-
-// ReportedPlanAttribution reads a stored value for one reported plan: that
-// plan's entries, and whether the value is trusted, meaning it exists and is
-// current through the row's current_replan_request_id. An untrusted value
-// yields no entries.
-func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, planID string) ([]PlanAttributionEntryV3, bool) {
-	if value == nil || value.Rev != currentReplanRequestID {
-		return nil, false
-	}
-	var entries []PlanAttributionEntryV3
-	for _, entry := range value.Plans {
-		if entry.PlanID == planID {
-			entries = append(entries, entry)
-		}
-	}
-	return entries, true
 }
 
 type AttemptRecordV3 struct {
@@ -328,44 +156,11 @@ type AttemptRecordV3 struct {
 	CurrentPlanID          string
 	CurrentReplanRequestID string
 	CurrentPlan            PlanV3
-	// PlanAttribution is the stored attribution value, nil until a writer
-	// records one.
-	PlanAttribution   *PlanAttributionV3
-	FrozenRecipe      ExecutableRecipeV3
-	NormalizedRequest StartRequestV3
+	FrozenRecipe           ExecutableRecipeV3
+	NormalizedRequest      StartRequestV3
 	// ServerBitrateCapKbps is fixed when the attempt starts; replans must not
 	// pick up later administrator edits to the account or access group.
 	ServerBitrateCapKbps int
-	// SelectionOrigin records whether the committed audio selection came
-	// from the server's language preference ("auto") or an explicit viewer
-	// choice ("explicit"). Legacy records predate the field and carry the
-	// empty string; reconciliation must then do nothing, never assume a
-	// default, since the pre-intent selection semantics are unknown.
-	SelectionOrigin string `json:"selection_origin,omitempty"`
-	// PreferredAudioLanguage is the canonical full tag that steered the
-	// server-preference selection (e.g. "pt-BR"), or "" when none was
-	// resolved. Compared against the verified inventory, never against an
-	// ordinal.
-	PreferredAudioLanguage string `json:"preferred_audio_language,omitempty"`
-	// SeriesAudioPreferenceSignature is the series-preference snapshot the
-	// start fed to SelectAudioTrack. Old records leave it nil.
-	SeriesAudioPreferenceSignature *userstore.AudioTrackSignature `json:"series_audio_preference_signature,omitempty"`
-	// SelectedAudioSignature is the signature of the committed selection at
-	// start time. It anchors the executable comparison at probe landing and
-	// detects a user track change that superseded the start selection.
-	SelectedAudioSignature *userstore.AudioTrackSignature `json:"selected_audio_signature,omitempty"`
-	// AudioReconcileLedger is the settled/pending reconciliation ledger for
-	// this attempt: one entry per verified generation the reconcile path has
-	// decided on. Like RecoveryState it is written only by a dedicated
-	// revision-checked writer (RecordAudioReconciliation), never by
-	// SaveAttempt or CompleteReplan, so a stale attempt write can never
-	// shrink it. Entries persist in the audio_reconcile_ledger column; the
-	// memory store keeps them on the record itself. A fresh attempt starts
-	// with the zero value and inherits nothing.
-	AudioReconcileLedger     AudioReconcileLedgerV3
-	RecoveryState            RecoveryStateV3
-	RecoveryRevision         int64
-	CurrentTransportRendered bool
 	// StartResponse is the latest durable decision for this attempt. It begins
 	// as the exact start response and advances atomically with each completed
 	// replan so an idempotent start retry never resurrects a superseded plan.
@@ -406,6 +201,91 @@ type AttemptRecordV3 struct {
 	// can differ from CurrentPlan's selection after a version change had to
 	// fall back. Nil on rows written before it existed.
 	DesiredTracks *DesiredTracksV3
+	// PlanAttribution says which transport each plan of the attempt was
+	// served on. A read returns the stored value, nil for a row that has none
+	// (written before the column existed, or by an older writer). SaveAttempt
+	// stores the value as given. CompleteReplan reads it as the step this
+	// replan adds (ReplanPlanAttribution) and stores the advanced value
+	// (AdvancePlanAttribution) in the same compare-and-set as the plan.
+	PlanAttribution *PlanAttributionV3
+}
+
+// PlanAttributionEntryV3 is one plan of an attempt and the transport it was
+// served on. PathGeneration is the device's direct path generation the plan
+// was served at, and 0 for a regular plan.
+type PlanAttributionEntryV3 struct {
+	PlanID         string `json:"plan_id"`
+	MediaTransport string `json:"media_transport"`
+	PathGeneration uint64 `json:"path_generation"`
+}
+
+// PlanAttributionV3 is the stored value of an attempt's plan_attribution
+// column: every distinct (plan, transport, generation) the attempt served, in
+// commit order. Rev is the current_replan_request_id the value is current
+// through, empty for a start. A writer that predates the column moves
+// current_replan_request_id without moving Rev, which is how a reader finds the
+// value stale.
+type PlanAttributionV3 struct {
+	Rev   string                   `json:"rev"`
+	Plans []PlanAttributionEntryV3 `json:"plans"`
+}
+
+// StartPlanAttribution is the value a start stores: one entry for a playable
+// plan, and nil (a SQL NULL) for a terminal start, which serves no plan.
+func StartPlanAttribution(entry *PlanAttributionEntryV3) *PlanAttributionV3 {
+	if entry == nil {
+		return nil
+	}
+	return &PlanAttributionV3{Plans: []PlanAttributionEntryV3{*entry}}
+}
+
+// ReplanPlanAttribution is the step a replan hands CompleteReplan: the new
+// replan request ID and the entry the replan served, or none for a terminal
+// replan, which still moves the revision.
+func ReplanPlanAttribution(replanRequestID string, entry *PlanAttributionEntryV3) *PlanAttributionV3 {
+	step := &PlanAttributionV3{Rev: replanRequestID, Plans: []PlanAttributionEntryV3{}}
+	if entry != nil {
+		step.Plans = append(step.Plans, *entry)
+	}
+	return step
+}
+
+// AdvancePlanAttribution is the value a replan commit stores, and the one
+// function the memory and Postgres stores share. current is the stored value
+// and base the replan request ID the commit compares against. A value that is
+// missing, or whose Rev is not base, cannot be extended without guessing, so
+// the result is nil, and nil stays nil. Otherwise the result is current with
+// Rev moved to the step's and the step's entries appended unless already
+// present.
+func AdvancePlanAttribution(current *PlanAttributionV3, base string, step *PlanAttributionV3) *PlanAttributionV3 {
+	if current == nil || step == nil || current.Rev != base {
+		return nil
+	}
+	plans := make([]PlanAttributionEntryV3, len(current.Plans), len(current.Plans)+len(step.Plans))
+	copy(plans, current.Plans)
+	for _, entry := range step.Plans {
+		if !slices.Contains(plans, entry) {
+			plans = append(plans, entry)
+		}
+	}
+	return &PlanAttributionV3{Rev: step.Rev, Plans: plans}
+}
+
+// ReportedPlanAttribution reads a stored value for one reported plan: that
+// plan's entries, and whether the value is trusted, meaning it exists and is
+// current through the row's current_replan_request_id. An untrusted value
+// yields no entries.
+func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, planID string) ([]PlanAttributionEntryV3, bool) {
+	if value == nil || value.Rev != currentReplanRequestID {
+		return nil, false
+	}
+	var entries []PlanAttributionEntryV3
+	for _, entry := range value.Plans {
+		if entry.PlanID == planID {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, true
 }
 
 // AttemptIdentityV3 carries only the ownership columns of an attempt so
@@ -417,6 +297,12 @@ type AttemptIdentityV3 struct {
 	ProfileID         string
 	// Stopped reports that the attempt has been stopped (StoppedAt is set).
 	Stopped bool
+	// StopID is the stop id the attempt was stopped under; empty while it is
+	// live. See AttemptRecordV3.StopID.
+	StopID string
+	// ClientFeatures are the attempt's durable client features
+	// (NormalizedRequest.ClientFeatures), which say how its end is answered.
+	ClientFeatures []string
 	// LoginSessionID is the login session that started the attempt, or
 	// empty; see AttemptRecordV3.LoginSessionID.
 	LoginSessionID string
@@ -532,6 +418,11 @@ type PlanStoreV3 interface {
 	GetAttemptByPlaybackAttemptID(context.Context, string) (*AttemptRecordV3, error)
 	GetAttemptIdentity(context.Context, string) (*AttemptIdentityV3, error)
 	GetAttemptIdentityByPlaybackAttemptID(context.Context, string) (*AttemptIdentityV3, error)
+	// GetAttemptPlanIdentity and GetAttemptPlanIdentityByPlaybackAttemptID are
+	// the identity reads for a plan summary: the same keys plus the reported
+	// plan_id, answering the identity and that plan's attribution in one read.
+	GetAttemptPlanIdentity(ctx context.Context, sessionID, planID string) (*AttemptPlanIdentityV3, error)
+	GetAttemptPlanIdentityByPlaybackAttemptID(ctx context.Context, attemptID, planID string) (*AttemptPlanIdentityV3, error)
 	BeginReplan(context.Context, string, string, string, string, time.Time) (ReplanLeaseV3, error)
 	// ReleaseReplan abandons an owned, incomplete lease after the handler fails
 	// before producing a durable response. The token prevents cleanup from an
@@ -552,203 +443,6 @@ type PlanStoreV3 interface {
 	RecordPlanOutcome(context.Context, PlanOutcomeV3) error
 	RecordStartRefusal(context.Context, StartRefusalV3) error
 	CleanupExpired(context.Context, time.Time) (int64, error)
-}
-
-// RecoveryStateStoreV3 is the durable attempt-scoped exclusion chain. It is a
-// separate capability so the handler can detect a store that cannot persist
-// recovery state (a legacy wrapper) rather than silently dropping a confirmed
-// verdict. An implementation must union, never replace: a write can only grow
-// the chain, and concurrent writers serialize on the recovery revision so
-// neither loses an exclusion.
-type RecoveryStateStoreV3 interface {
-	// AppendRecoveryExclusions adds the confirmed exclusions to the attempt's
-	// durable chain and returns the resulting state. baseRevision is the
-	// revision the caller read alongside its current state; a mismatched write
-	// returns ErrRecoveryRevisionConflictV3 with the committed revision instead
-	// of clobbering, and the caller re-reads and retries the union. A negative
-	// baseRevision unions unconditionally. It returns ErrSessionNotFound when
-	// there is no live attempt row.
-	AppendRecoveryExclusions(ctx context.Context, sessionID string, baseRevision int64, exclusions []RecoveryExclusionV3) (RecoveryStateV3, int64, error)
-	// AppendRecipeExclusions adds abandoned-recipe plan attempt keys to the
-	// attempt's durable recipe-exclusion chain under the same revision
-	// protocol: the union grows, a stale baseRevision loses with
-	// ErrRecoveryRevisionConflictV3, and a negative baseRevision unions
-	// unconditionally.
-	AppendRecipeExclusions(ctx context.Context, sessionID string, baseRevision int64, keys []string) (RecoveryStateV3, int64, error)
-	// GetRecoveryState reads the durable chain and its current revision.
-	GetRecoveryState(ctx context.Context, sessionID string) (RecoveryStateV3, int64, error)
-}
-
-// AudioReconcileStoreV3 is the durable attempt-scoped reconciliation ledger.
-// It is a separate capability so the handler can detect a store that cannot
-// persist it (a legacy wrapper) and run the reconcile path without a ledger
-// rather than silently dropping a recorded decision. An implementation must
-// append, never replace: a generation is recorded once, and concurrent
-// writers serialize on the ledger revision so neither loses a decision.
-type AudioReconcileStoreV3 interface {
-	// RecordAudioReconciliation appends the settled decision to the attempt's
-	// durable ledger and returns the resulting ledger. baseRevision is the
-	// revision the caller read alongside its current ledger; a mismatched
-	// write returns ErrRecoveryRevisionConflictV3 with the committed revision
-	// instead of clobbering, and the caller re-reads and retries. A negative
-	// baseRevision appends unconditionally. Recording the same
-	// (generation, session) pair twice is a no-op returning the stored entry.
-	// It returns ErrSessionNotFound when there is no live attempt row.
-	RecordAudioReconciliation(ctx context.Context, sessionID string, baseRevision int64, entry AudioReconcileEntryV3) (AudioReconcileLedgerV3, int64, error)
-	// GetAudioReconcileLedger reads the durable ledger and its revision.
-	GetAudioReconcileLedger(ctx context.Context, sessionID string) (AudioReconcileLedgerV3, int64, error)
-}
-
-// FindAudioReconcileEntry returns the settled entry for the (generation,
-// session) pair, or nil when that generation has no recorded decision for that
-// session. The session is part of the key because one verified generation can
-// be reconciled for several live sessions, each with its own committed plan
-// and its own canonical request: settling one session must never suppress
-// another. Entries recorded before the session id was persisted are matched by
-// generation alone, so an in-flight upgrade of the ledger cannot re-decide a
-// generation that was already settled.
-func FindAudioReconcileEntry(ledger AudioReconcileLedgerV3, generation, sessionID string) *AudioReconcileEntryV3 {
-	for i := range ledger.Entries {
-		entry := ledger.Entries[i]
-		if entry.Generation != generation {
-			continue
-		}
-		if entry.SessionID == "" || strings.TrimSpace(sessionID) == "" || entry.SessionID == sessionID {
-			return &entry
-		}
-	}
-	return nil
-}
-
-// AppendAudioReconcileEntry returns base with entry appended, or base
-// unchanged when the same (generation, session, decision) is already recorded.
-// One decision per pair is the invariant — a replayed record is a no-op, so
-// concurrent commits converge — while a REFUSED entry recorded for a pair that
-// already settled as an invalidation is a distinct entry: it carries the
-// rejected canonical digest next to the stored one, which is what makes a
-// diverged re-evaluation auditable instead of silently dropped.
-//
-// The one in-place mutation on an otherwise append-only chain is the
-// delivery-state enrichment of a settled invalidation: recording the same
-// decision with a nil AnnouncedAt keeps the stored entry, but recording it
-// with AnnouncedAt set adopts the timestamp onto the stored entry (the
-// decision semantics — generation, session, decision, digest — are unchanged).
-func AppendAudioReconcileEntry(base AudioReconcileLedgerV3, entry AudioReconcileEntryV3) AudioReconcileLedgerV3 {
-	for _, existing := range base.Entries {
-		if existing.Generation == entry.Generation &&
-			existing.SessionID == entry.SessionID &&
-			existing.Decision == entry.Decision &&
-			existing.RequestDigest == entry.RequestDigest {
-			if entry.AnnouncedAt == nil || (existing.AnnouncedAt != nil && !existing.AnnouncedAt.IsZero()) {
-				return base
-			}
-			// The same decision was recorded but its delivery state advanced
-			// (AnnouncedAt nil -> set): enrich the stored entry in place rather
-			// than appending a duplicate. This keeps one entry per settled
-			// decision while still persisting the acknowledgement.
-			merged := base
-			merged.Entries = append([]AudioReconcileEntryV3(nil), base.Entries...)
-			for i := range merged.Entries {
-				if merged.Entries[i].Generation == entry.Generation &&
-					merged.Entries[i].SessionID == entry.SessionID &&
-					merged.Entries[i].Decision == entry.Decision &&
-					merged.Entries[i].RequestDigest == entry.RequestDigest {
-					merged.Entries[i].AnnouncedAt = entry.AnnouncedAt
-				}
-			}
-			return merged
-		}
-	}
-	merged := base
-	merged.Entries = append(append([]AudioReconcileEntryV3(nil), base.Entries...), entry)
-	return merged
-}
-
-// AudioReconcileLedgerEntriesEqual reports whether two entry chains carry the
-// same entries in the same order, including each entry's AnnouncedAt delivery
-// state. The stores use it to tell a true no-op (same decision, same delivery
-// state) from an in-place delivery-state enrichment of a settled entry, which
-// must still be written and bump the ledger revision.
-func AudioReconcileLedgerEntriesEqual(a, b []AudioReconcileEntryV3) bool {
-	return reflect.DeepEqual(a, b)
-}
-
-// UnionRecoveryExclusions appends the incoming exclusions to a copy of base,
-// deduplicating on provider source + candidate id. The result preserves the
-// order of base first, then the newly added entries in input order, so
-// successive unions converge and a replayed append is a no-op. It is the one
-// merge both the memory and Postgres stores apply, so their semantics cannot
-// drift.
-func UnionRecoveryExclusions(base RecoveryStateV3, incoming []RecoveryExclusionV3) RecoveryStateV3 {
-	merged := make([]RecoveryExclusionV3, 0, len(base.Exclusions)+len(incoming))
-	seen := make(map[string]struct{}, len(base.Exclusions)+len(incoming))
-	for _, exclusion := range base.Exclusions {
-		key := RecoveryExclusionKeyV3(exclusion.ProviderSource, exclusion.CandidateID)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		merged = append(merged, exclusion)
-	}
-	for _, exclusion := range incoming {
-		if strings.TrimSpace(exclusion.CandidateID) == "" {
-			continue
-		}
-		key := RecoveryExclusionKeyV3(exclusion.ProviderSource, exclusion.CandidateID)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		merged = append(merged, exclusion)
-	}
-	if len(merged) == 0 {
-		return RecoveryStateV3{RecipeExclusions: base.RecipeExclusions}
-	}
-	return RecoveryStateV3{Exclusions: merged, RecipeExclusions: base.RecipeExclusions}
-}
-
-// RecoveryCandidateExcludedV3 reports whether candidateID is excluded for the
-// given provider source in state. A match is by candidate id under the same
-// source, or by a shared non-empty release identity, so a renumbered result
-// still matches the release a prior verdict indicted. An empty candidate id
-// never matches.
-func RecoveryCandidateExcludedV3(state RecoveryStateV3, providerSource, candidateID, releaseID string) bool {
-	candidateID = strings.TrimSpace(candidateID)
-	if candidateID == "" {
-		return false
-	}
-	providerSource = strings.TrimSpace(providerSource)
-	releaseID = strings.TrimSpace(releaseID)
-	for _, exclusion := range state.Exclusions {
-		if strings.TrimSpace(exclusion.ProviderSource) != providerSource {
-			continue
-		}
-		if strings.TrimSpace(exclusion.CandidateID) == candidateID {
-			return true
-		}
-		if releaseID != "" && strings.TrimSpace(exclusion.ReleaseID) == releaseID {
-			return true
-		}
-	}
-	return false
-}
-
-// RecoveryExcludedCandidateIDsV3 returns the candidate ids in state that are
-// scoped to providerSource, for threading into a resolver's exclusion list.
-// Order follows the stored chain so a deterministic resolver sees a stable
-// list.
-func RecoveryExcludedCandidateIDsV3(state RecoveryStateV3, providerSource string) []string {
-	providerSource = strings.TrimSpace(providerSource)
-	var ids []string
-	for _, exclusion := range state.Exclusions {
-		if strings.TrimSpace(exclusion.ProviderSource) != providerSource {
-			continue
-		}
-		if id := strings.TrimSpace(exclusion.CandidateID); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 type memoryReplanV3 struct {
@@ -939,11 +633,7 @@ func (s *MemoryPlanStoreV3) CompleteReplan(_ context.Context, sessionID, request
 	key := sessionID + ":" + requestID
 	entry, ok := s.replans[key]
 	if !ok {
-		// The attempt exists but its lease row does not: it was released or
-		// cleaned up before this commit. That is a superseded replacement, not a
-		// missing session, so the caller answers the retryable
-		// stale_playback_plan the client recovers from.
-		return ErrReplanSupersededV3
+		return ErrSessionNotFound
 	}
 	if entry.completed || entry.leaseToken != leaseToken {
 		return ErrReplanSupersededV3
@@ -970,7 +660,7 @@ func (s *MemoryPlanStoreV3) GetAttemptIdentity(ctx context.Context, sessionID st
 	if err != nil {
 		return nil, err
 	}
-	return &AttemptIdentityV3{PlaybackAttemptID: record.PlaybackAttemptID, SessionID: record.SessionID, UserID: record.UserID, ProfileID: record.ProfileID, Stopped: record.StoppedAt != nil, LoginSessionID: record.LoginSessionID}, nil
+	return attemptIdentityFromRecordV3(record), nil
 }
 
 func (s *MemoryPlanStoreV3) GetAttemptIdentityByPlaybackAttemptID(ctx context.Context, attemptID string) (*AttemptIdentityV3, error) {
@@ -1076,14 +766,6 @@ func (s *MemoryPlanStoreV3) RecordRouteEvent(_ context.Context, record RouteEven
 		}
 	}
 	s.events = append(s.events, record)
-	if record.Event == RouteEventFirstFrameV3 && record.PlanID != "" {
-		if att, ok := s.attempts[record.PlaybackAttemptID]; ok {
-			if att.CurrentPlanID == record.PlanID {
-				att.CurrentTransportRendered = true
-				s.attempts[record.PlaybackAttemptID] = att
-			}
-		}
-	}
 	return true, nil
 }
 
@@ -1104,102 +786,6 @@ func (s *MemoryPlanStoreV3) CleanupExpired(_ context.Context, now time.Time) (in
 		}
 	}
 	return count, nil
-}
-
-// AppendRecoveryExclusions unions the confirmed exclusions into the attempt's
-// durable chain. It is a compare-and-set on record.RecoveryRevision: a caller
-// presenting a stale revision loses and its union is recomputed against the
-// committed state, so no writer can drop another's exclusion. The memory store
-// serializes on mu, so the compare never actually races, but the semantics
-// mirror Postgres exactly.
-func (s *MemoryPlanStoreV3) AppendRecoveryExclusions(_ context.Context, sessionID string, baseRevision int64, exclusions []RecoveryExclusionV3) (RecoveryStateV3, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	attemptID, record := s.findAttemptLocked(sessionID)
-	if record == nil {
-		return RecoveryStateV3{}, 0, ErrSessionNotFound
-	}
-	base := record.RecoveryState
-	if baseRevision >= 0 && record.RecoveryRevision != baseRevision {
-		// A concurrent writer advanced the chain after the caller's read.
-		// Recompute against the committed state rather than the caller's copy.
-		return RecoveryStateV3{}, record.RecoveryRevision, ErrRecoveryRevisionConflictV3
-	}
-	merged := UnionRecoveryExclusions(base, exclusions)
-	record.RecoveryState = merged
-	record.RecoveryRevision++
-	s.attempts[attemptID] = *record
-	return merged, record.RecoveryRevision, nil
-}
-
-// AppendRecipeExclusions unions abandoned-recipe plan attempt keys into the
-// attempt's durable recipe-exclusion chain, with the same compare-and-set on
-// RecoveryRevision as AppendRecoveryExclusions.
-func (s *MemoryPlanStoreV3) AppendRecipeExclusions(_ context.Context, sessionID string, baseRevision int64, keys []string) (RecoveryStateV3, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	attemptID, record := s.findAttemptLocked(sessionID)
-	if record == nil {
-		return RecoveryStateV3{}, 0, ErrSessionNotFound
-	}
-	if baseRevision >= 0 && record.RecoveryRevision != baseRevision {
-		return RecoveryStateV3{}, record.RecoveryRevision, ErrRecoveryRevisionConflictV3
-	}
-	state := record.RecoveryState
-	state.RecipeExclusions = UnionRecipeExclusions(state.RecipeExclusions, keys)
-	record.RecoveryState = state
-	record.RecoveryRevision++
-	s.attempts[attemptID] = *record
-	return state, record.RecoveryRevision, nil
-}
-
-// GetRecoveryState reads the durable chain and its revision.
-func (s *MemoryPlanStoreV3) GetRecoveryState(_ context.Context, sessionID string) (RecoveryStateV3, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, record := s.findAttemptLocked(sessionID)
-	if record == nil {
-		return RecoveryStateV3{}, 0, ErrSessionNotFound
-	}
-	return record.RecoveryState, record.RecoveryRevision, nil
-}
-
-// RecordAudioReconciliation appends the settled decision to the attempt's
-// durable ledger. It is a compare-and-set on the ledger revision: a caller
-// presenting a stale revision loses and retries against the committed
-// ledger, so no writer can drop another's decision. Recording the same
-// (generation, session, decision, digest) again returns the stored entry
-// without growing the chain.
-func (s *MemoryPlanStoreV3) RecordAudioReconciliation(_ context.Context, sessionID string, baseRevision int64, entry AudioReconcileEntryV3) (AudioReconcileLedgerV3, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	attemptID, record := s.findAttemptLocked(sessionID)
-	if record == nil {
-		return AudioReconcileLedgerV3{}, 0, ErrSessionNotFound
-	}
-	if baseRevision >= 0 && record.AudioReconcileLedger.Revision != baseRevision {
-		return AudioReconcileLedgerV3{}, record.AudioReconcileLedger.Revision, ErrRecoveryRevisionConflictV3
-	}
-	merged := AppendAudioReconcileEntry(record.AudioReconcileLedger, entry)
-	if len(merged.Entries) == len(record.AudioReconcileLedger.Entries) &&
-		AudioReconcileLedgerEntriesEqual(merged.Entries, record.AudioReconcileLedger.Entries) {
-		return record.AudioReconcileLedger, record.AudioReconcileLedger.Revision, nil
-	}
-	merged.Revision = record.AudioReconcileLedger.Revision + 1
-	record.AudioReconcileLedger = merged
-	s.attempts[attemptID] = *record
-	return merged, merged.Revision, nil
-}
-
-// GetAudioReconcileLedger reads the durable ledger and its revision.
-func (s *MemoryPlanStoreV3) GetAudioReconcileLedger(_ context.Context, sessionID string) (AudioReconcileLedgerV3, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, record := s.findAttemptLocked(sessionID)
-	if record == nil {
-		return AudioReconcileLedgerV3{}, 0, ErrSessionNotFound
-	}
-	return record.AudioReconcileLedger, record.AudioReconcileLedger.Revision, nil
 }
 
 // findAttemptLocked returns the live attempt for a session; the caller holds
@@ -1337,10 +923,9 @@ func (s *MemoryPlanStoreV3) RecordStopReceipt(_ context.Context, sessionID strin
 	if stored, ok := s.stopReceipts[sessionID]; !ok || stored.StopID != receipt.StopID {
 		return ErrSessionNotFound
 	}
-	// Any receipt write ends the writer's claim: a finalized write completes the
-	// stop, and an unfinalized one reports a cleanup that did not finish and
-	// releases the claim so a later replay can retry it.
-	receipt.FinalizingUntil = time.Time{}
+	if receipt.Finalized {
+		receipt.FinalizingUntil = time.Time{}
+	}
 	s.stopReceipts[sessionID] = receipt
 	return nil
 }

@@ -86,6 +86,10 @@
 # matches the per-episode rollup, unanchored episode IDs included.
 ./internal/userstore/pgstore TestSeriesWatchCountsReadsProgressByKeyRangeDB
 
+# Home Recently Added TV: a window groups the arrivals near its cutoff, not each
+# active show's whole history, and still matches the full query.
+./internal/catalog TestRecentTVListNewestReadsRecentArrivalsOnly
+
 # Continue Watching: only an in-progress episode sets how far back the
 # superseded walk reads the profile's completed rows.
 ./internal/catalog TestSupersededCutoffIgnoresInProgressMoviesPostgres
@@ -131,8 +135,6 @@
 # Home sections: one overlay summary row read per card.
 ./internal/sections TestOverlaySummariesRankingMatchesGo
 ./internal/sections TestNextUpModeStatementBudgetPostgres
-# Returning Shows is planned for each profile's history.
-./internal/sections TestReturningShowsPlansEachProfileDB
 
 # Server collection rows: a cached row costs one revision read, which shows an
 # edit on the next read, and lists what the collection's page lists.
@@ -157,10 +159,6 @@
 # Artwork reference check (revision GC and storage sweep): every sweep surface
 # whose path column has an index uses it under a generic plan.
 ./internal/metadata TestArtworkReferenceChecksUsePathIndexesDB
-
-# The checks that end the artwork ladder backfill look up each left-out image's
-# job, and under the lock each written title's manifests, through an index.
-./internal/metadata TestLadderBackfillChecksUseIndexesDB
 
 ./internal/trickplay TestStaleReconcileCannotDowngradeConcurrentUpgradeDB
 
@@ -200,13 +198,6 @@
 # Server collection counts for a restricted viewer: one statement for stored
 # members and at most four for smart collections, however many are listed.
 ./internal/catalog TestViewerCollectionCountsStatementBudgetDB
-# A collections listing counts the members of the collections it shows in one
-# pass, and reads no other library's, hidden or smart collection's members.
-
-# Language suggestions: every settings read lists the catalog's languages, so
-# it searches by language where that reads less than listing every title.
-./internal/catalog TestOriginalLanguagesDB
-./internal/catalog TestOriginalLanguagesCostDB
 
 # A Jellyfin NextUp page that asks for detail fields, and an Ids list, fetch
 # their details as one batch and answer exactly what per-item lookups did.

@@ -14,6 +14,8 @@ import (
 )
 
 type fakePasswordResets struct {
+	// policy is the server's password policy; the zero value is the default.
+	policy    auth.PasswordPolicy
 	caps      passwordreset.Capabilities
 	issued    *passwordreset.IssueInput
 	completed int
@@ -50,7 +52,7 @@ func (f *fakePasswordResets) IssuePasswordReset(_ context.Context, in passwordre
 	f.issued = &in
 	result := &passwordreset.IssueResult{ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
 	if in.Delivery == passwordreset.DeliveryLink {
-		result.URL = "https://server.example.invalid/reset-password/synthetic-token"
+		result.URL = "https://server.example.invalid/reset-password#synthetic-token"
 		return result, nil
 	}
 	result.EmailSent = true
@@ -68,7 +70,7 @@ func (f *fakePasswordResets) CompletePasswordReset(_ context.Context, token, pas
 	if token != "live" && token != "sign-in-required" {
 		return handlers.PasswordResetCompletionView{}, passwordreset.ErrNotFound
 	}
-	if err := auth.ValidateNewPassword(password); err != nil {
+	if err := f.policy.Check(password); err != nil {
 		return handlers.PasswordResetCompletionView{}, err
 	}
 	f.completed++

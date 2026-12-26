@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { ProfileRequestContextSnapshot } from "@/api/client";
 import type { AdminSession } from "@/api/types";
 import { estimateLivePlaybackPosition } from "@/hooks/admin/useLivePlaybackPosition";

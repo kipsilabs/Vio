@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/tonemap"
@@ -40,100 +41,10 @@ func writeManifestFixture(t *testing.T, dir, manifest string, files ...string) {
 	if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(manifest), 0o644); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	if len(files) == 0 {
-		autoFiles, _, _, _, _ := manifestStartupFiles([]byte(manifest), 100)
-		files = autoFiles
-	}
 	for _, name := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
-	}
-}
-
-func TestBuildPlaybackManifest_CopyVideoUsesRealManifest(t *testing.T) {
-	realEntries := []string{
-		"#EXT-X-MEDIA-SEQUENCE:9",
-		"#EXTINF:2.669000,",
-		"#EXTINF:1.669000,",
-		"#EXT-X-MAP:URI=\"segment/init.mp4?token=test\"",
-		"segment/seg_00009.m4s?token=test",
-		"segment/seg_00010.m4s?token=test",
-	}
-	tests := []struct {
-		name          string
-		totalDuration float64
-		want          []string
-		forbidden     []string
-		tokenless     bool
-	}{
-		{
-			name:          "known duration",
-			totalDuration: 10,
-			want:          append([]string{"#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-START:TIME-OFFSET=0.001,PRECISE=YES"}, realEntries...),
-			// copy-mode manifest should not be synthetic VOD
-			forbidden: []string{"#EXT-X-PLAYLIST-TYPE:VOD"},
-			tokenless: true,
-		},
-		{
-			// unknown duration — must fall back to real manifest
-			name:          "unknown duration",
-			totalDuration: 0,
-			want:          realEntries,
-			// unknown-duration manifest cannot promise append-only EVENT semantics
-			forbidden: []string{"#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-START:"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tempDir := t.TempDir()
-			writeManifestFixture(t, tempDir, copyFragmentManifest, "init.mp4", "seg_00009.m4s", "seg_00010.m4s")
-			session := &TranscodeSession{
-				outputDir: tempDir,
-				opts: TranscodeOpts{
-					TargetCodecVideo: "copy",
-					TargetCodecAudio: "aac",
-					SegmentDuration:  2,
-					TotalDuration:    tt.totalDuration,
-				},
-			}
-
-			got, err := session.BuildPlaybackManifest("segment/", "token=test")
-			if err != nil {
-				t.Fatalf("BuildPlaybackManifest: %v", err)
-			}
-			text := string(got)
-			for _, want := range tt.want {
-				if !strings.Contains(text, want) {
-					t.Fatalf("manifest missing %q:\n%s", want, text)
-				}
-			}
-			for _, forbidden := range tt.forbidden {
-				if strings.Contains(text, forbidden) {
-					t.Fatalf("manifest unexpectedly contains %q:\n%s", forbidden, text)
-				}
-			}
-			if !tt.tokenless {
-				return
-			}
-
-			tokenless, err := session.BuildPlaybackManifest("segment/", "")
-			if err != nil {
-				t.Fatalf("BuildPlaybackManifest tokenless: %v", err)
-			}
-			for _, want := range []string{
-				"#EXT-X-MAP:URI=\"segment/init.mp4\"",
-				"segment/seg_00009.m4s",
-				"segment/seg_00010.m4s",
-			} {
-				if !strings.Contains(string(tokenless), want) {
-					t.Fatalf("tokenless manifest missing %q:\n%s", want, tokenless)
-				}
-			}
-			if strings.Contains(string(tokenless), "?st=") || strings.Contains(string(tokenless), "?token=") {
-				t.Fatalf("tokenless manifest propagated a credential query:\n%s", tokenless)
-			}
-		})
 	}
 }
 
@@ -204,150 +115,6 @@ func TestBuildPlaybackManifest_AdvancedCopyGenerationKeepsHistoricalRemountPosit
 	}
 	if strings.Count(string(advanced), "#EXT-X-PLAYLIST-TYPE:EVENT") != 1 || strings.Count(string(advanced), "#EXT-X-START:") != 1 {
 		t.Fatalf("stable tags duplicated after manifest advance:\n%s", advanced)
-	}
-}
-
-func TestBuildPlaybackManifest_EncodedTranscodeUsesSyntheticVODManifest(t *testing.T) {
-	session := &TranscodeSession{
-		opts: TranscodeOpts{
-			TargetCodecVideo: "h264",
-			TargetCodecAudio: "aac",
-			SegmentDuration:  2,
-			TotalDuration:    5.1,
-		},
-	}
-
-	got, err := session.BuildPlaybackManifest("segment/", "token=test")
-	if err != nil {
-		t.Fatalf("BuildPlaybackManifest: %v", err)
-	}
-
-	text := string(got)
-	for _, want := range []string{
-		"#EXT-X-PLAYLIST-TYPE:VOD",
-		"#EXT-X-MEDIA-SEQUENCE:0",
-		"#EXTINF:2.000000,",
-		"#EXTINF:1.100000,",
-		"segment/seg_00000.ts?token=test",
-		"segment/seg_00002.ts?token=test",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("manifest missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "#EXT-X-MAP:") {
-		t.Fatalf("encoded manifest should not use fMP4 init map:\n%s", text)
-	}
-}
-
-// A resume generation starts at the segment boundary before the requested
-// position. Listing the segments before it advertised media the generation
-// cannot produce; a player prefetching the playlist's first entry requested
-// one, and the segment layer restarted a healthy encoder for it.
-func TestGenerateFullManifestStartsAtSeekAnchor(t *testing.T) {
-	session := &TranscodeSession{opts: TranscodeOpts{
-		TargetCodecVideo: "h264",
-		TargetCodecAudio: "aac",
-		SegmentDuration:  2,
-		TotalDuration:    9010,
-		SeekSeconds:      1632,
-		// The v3 resume plan publishes the seek anchor as the transport origin.
-		StreamOriginSeconds: 1632,
-		StartSegmentNumber:  816,
-	}}
-
-	text := string(session.GenerateFullManifest("segment/", "token=test"))
-	for _, want := range []string{
-		"#EXT-X-PLAYLIST-TYPE:VOD",
-		"#EXT-X-MEDIA-SEQUENCE:816",
-		"segment/seg_00816.ts?token=test",
-		"segment/seg_04504.ts?token=test",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("resume manifest missing %q:\n%s", want, text)
-		}
-	}
-	for _, unwanted := range []string{"seg_00000", "seg_00815"} {
-		if strings.Contains(text, unwanted) {
-			t.Fatalf("resume manifest advertises unproducible segment %q:\n%s", unwanted, text)
-		}
-	}
-
-	timeline, err := parseManifestTimeline([]byte(text))
-	if err != nil {
-		t.Fatalf("parse manifest: %v", err)
-	}
-	if len(timeline.entries) != 4505-816 || timeline.entries[0].number != 816 {
-		t.Fatalf("manifest lists %d entries starting at %d, want %d from 816",
-			len(timeline.entries), timeline.entries[0].number, 4505-816)
-	}
-}
-
-// A session that began at the source start restarts at a later segment when the
-// player seeks; its playlist must keep the whole source timeline so those
-// positions stay addressable.
-func TestGenerateFullManifestKeepsWholeTimelineAfterSourceZeroRestart(t *testing.T) {
-	session := &TranscodeSession{opts: TranscodeOpts{
-		TargetCodecVideo:   "h264",
-		TargetCodecAudio:   "aac",
-		SegmentDuration:    2,
-		TotalDuration:      20,
-		SeekSeconds:        16,
-		StartSegmentNumber: 8,
-	}}
-
-	text := string(session.GenerateFullManifest("", ""))
-	for _, want := range []string{"#EXT-X-MEDIA-SEQUENCE:0", "seg_00000.ts", "seg_00009.ts"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("source-zero restart manifest missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "#EXT-X-MEDIA-SEQUENCE:8") {
-		t.Fatalf("source-zero restart manifest moved its timeline to the restart segment:\n%s", text)
-	}
-}
-
-func TestSegmentRecoveryDecisionLeavesBeforeAnchorRequestsToTheClient(t *testing.T) {
-	session := &TranscodeSession{
-		outputDir: t.TempDir(),
-		running:   true,
-		opts: TranscodeOpts{
-			TargetCodecVideo:    "h264",
-			SegmentDuration:     2,
-			TotalDuration:       9010,
-			StartSegmentNumber:  816,
-			StreamOriginSeconds: 1632,
-		},
-	}
-
-	before := session.SegmentRecoveryDecision(0, time.Now())
-	if before.Wait || before.RestartOnTimeout || before.Reason != "before_playlist_start" {
-		t.Fatalf("before-anchor decision = %#v, want no wait and no restart", before)
-	}
-
-	resume := session.SegmentRecoveryDecision(816, time.Now())
-	if !resume.Wait || resume.RestartOnTimeout || resume.Reason != "startup_manifest_not_ready" {
-		t.Fatalf("resume-segment decision = %#v, want a startup wait", resume)
-	}
-}
-
-// A whole-timeline session keeps the historical recovery: a backward request
-// restarts FFmpeg at that segment, because its playlist still lists it.
-func TestSegmentRecoveryDecisionRestartsBackwardSeekOnWholeTimeline(t *testing.T) {
-	session := &TranscodeSession{
-		outputDir: t.TempDir(),
-		running:   true,
-		opts: TranscodeOpts{
-			TargetCodecVideo:   "h264",
-			SegmentDuration:    2,
-			TotalDuration:      9010,
-			StartSegmentNumber: 600,
-		},
-	}
-
-	decision := session.SegmentRecoveryDecision(0, time.Now())
-	if !decision.RestartOnTimeout || decision.Reason != "before_start_segment" {
-		t.Fatalf("backward-seek decision = %#v, want a seek restart", decision)
 	}
 }
 
@@ -631,8 +398,6 @@ func TestBuildSourceAlignedPlaybackManifestAnchorsSeekedRealPlaylist(t *testing.
 			TotalDuration:      1_000_000,
 			SeekSeconds:        17.3,
 			StartSegmentNumber: 8,
-			FastStart:          true,
-			HWAccel:            transcodeHWQSV,
 		},
 	}
 
@@ -756,115 +521,6 @@ func TestResolveSegmentRecoveryTarget_CopyMapsActualAnchorToManifestNumber(t *te
 	}
 }
 
-func TestRestartSeekTarget(t *testing.T) {
-	tests := []struct {
-		name     string
-		manifest string // written to the output dir when non-empty
-		opts     TranscodeOpts
-		segment  int
-		wantOK   bool
-		want     float64
-	}{
-		// Copy-mode fragments have variable durations, so a segment the manifest
-		// can't yet place must NOT fall back to fixed-duration seg×dur math (which
-		// would seek FFmpeg to the wrong source time and desync A/V). Instead it
-		// reports the seek target as unresolved (0, false, nil).
-		{
-			name: "copy segment outside manifest is unresolved",
-			manifest: strings.Join([]string{
-				"#EXTM3U",
-				"#EXT-X-VERSION:7",
-				"#EXT-X-TARGETDURATION:3",
-				"#EXT-X-MEDIA-SEQUENCE:9",
-				"#EXT-X-MAP:URI=\"init.mp4\"",
-				"#EXTINF:2.669000,",
-				"seg_00009.m4s",
-				"#EXTINF:1.669000,",
-				"seg_00010.m4s",
-				"",
-			}, "\n"),
-			opts:    TranscodeOpts{SeekSeconds: 18.261, TargetCodecVideo: "copy", SegmentDuration: 2},
-			segment: 50,
-		},
-		{
-			name:    "encoded uses fixed duration math",
-			opts:    TranscodeOpts{TargetCodecVideo: "h264", SegmentDuration: 2},
-			segment: 50,
-			wantOK:  true,
-			want:    100,
-		},
-		// A freshly reconstructed copy-mode window has a near-empty/absent manifest
-		// (ErrManifestNotReady). The seek target must be reported unresolved
-		// (0, false, nil) so the caller retries instead of seeking to a fabricated
-		// seg×dur position.
-		{
-			name:    "copy manifest not ready is unresolved",
-			opts:    TranscodeOpts{TargetCodecVideo: "copy", SegmentDuration: 2},
-			segment: 10,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			session := &TranscodeSession{outputDir: t.TempDir(), opts: tt.opts}
-			if tt.manifest != "" {
-				writeManifestFixture(t, session.outputDir, tt.manifest)
-			}
-			got, ok, err := session.RestartSeekTarget(tt.segment)
-			if err != nil {
-				t.Fatalf("RestartSeekTarget: %v", err)
-			}
-			if ok != tt.wantOK || got != tt.want {
-				t.Fatalf("RestartSeekTarget(%d) = %f, %v; want %f, %v", tt.segment, got, ok, tt.want, tt.wantOK)
-			}
-		})
-	}
-}
-
-func TestWaitForSegment_RestartingSessionReturnsNotFoundInsteadOfTranscodeFailed(t *testing.T) {
-	session := &TranscodeSession{
-		outputDir:  t.TempDir(),
-		restarting: &restartFlight{done: make(chan struct{})},
-		waitErr:    errors.New("signal: killed"),
-	}
-
-	_, err := session.WaitForSegment("seg_00010.m4s", 5*time.Millisecond)
-	if !errors.Is(err, ErrSegmentNotFound) {
-		t.Fatalf("WaitForSegment error = %v, want ErrSegmentNotFound", err)
-	}
-}
-
-// A segment wait ends as soon as its request does, whether FFmpeg is running
-// or restarting, instead of polling until the timeout for a client that left.
-func TestWaitForOpenSegmentContextEndsWithTheRequest(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		restarting bool
-	}{
-		{name: "running"},
-		{name: "restarting", restarting: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				session := &TranscodeSession{outputDir: t.TempDir(), running: true}
-				if tt.restarting {
-					session.restarting = &restartFlight{done: make(chan struct{})}
-				}
-				ctx, cancel := context.WithCancel(t.Context())
-				time.AfterFunc(50*time.Millisecond, cancel)
-
-				started := time.Now()
-				_, err := session.WaitForOpenSegmentContext(ctx, "seg_00010.ts", 30*time.Second)
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("WaitForOpenSegmentContext error = %v, want context.Canceled", err)
-				}
-				if waited := time.Since(started); waited > 50*time.Millisecond {
-					t.Fatalf("wait returned %v after it started, want when the request ended at 50ms", waited)
-				}
-			})
-		})
-	}
-}
-
 func noRestart(t *testing.T, d SegmentRecoveryDecision) {
 	t.Helper()
 	if d.RestartOnTimeout {
@@ -880,9 +536,21 @@ func waitsWithoutRestart(t *testing.T, d SegmentRecoveryDecision) {
 	noRestart(t, d)
 }
 
+// producedRun writes FFmpeg's playlist and segments first..last, the newest
+// written age before now and each interval after the one before.
+func producedRun(first, last int, interval, age time.Duration) func(*testing.T, string, time.Time) {
+	return func(t *testing.T, dir string, now time.Time) {
+		writeManifestRange(t, dir, first, last, ".ts")
+		for n := first; n <= last; n++ {
+			writeSegmentFile(t, dir, fmt.Sprintf("seg_%05d.ts", n), []byte("x"), now.Add(-age-time.Duration(last-n)*interval))
+		}
+	}
+}
+
 var segmentRecoveryDecisionCases = []struct {
 	name                 string
 	setup                func(t *testing.T, dir string, now time.Time)
+	codec                string
 	running, restarting  bool
 	lastRequestedSegment int
 	startSegment         int
@@ -1016,18 +684,27 @@ func TestSegmentRecoveryDecision(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(t, dir, now)
 			}
+			codec := tt.codec
+			if codec == "" {
+				codec = "h264"
+			}
 			session := &TranscodeSession{
 				outputDir:            dir,
 				running:              tt.running,
 				lastRequestedSegment: tt.lastRequestedSegment,
+				requestFrontier:      tt.requestFrontier,
 				opts: TranscodeOpts{
-					TargetCodecVideo:   "h264",
+					TargetCodecVideo:   codec,
+					CopyVideoMPEGTS:    codec == "copy",
 					SegmentDuration:    2,
 					StartSegmentNumber: tt.startSegment,
 				},
 			}
+			for _, n := range tt.waiting {
+				t.Cleanup(session.awaitSegment(n))
+			}
 			if tt.restarting {
-				session.restarting = &restartFlight{done: make(chan struct{})}
+				session.restarting = &restartFlight{done: make(chan struct{}), startSegment: tt.restartStart}
 			}
 
 			decision := session.SegmentRecoveryDecision(tt.request, now)
@@ -1037,7 +714,9 @@ func TestSegmentRecoveryDecision(t *testing.T) {
 			if decision.Reason != tt.wantReason {
 				t.Fatalf("Reason = %q, want %s", decision.Reason, tt.wantReason)
 			}
-			tt.check(t, decision)
+			if tt.check != nil {
+				tt.check(t, decision)
+			}
 		})
 	}
 }
@@ -1237,80 +916,6 @@ func writeSegmentFile(t *testing.T, dir string, name string, data []byte, modTim
 	}
 }
 
-func TestSegmentProgressFindsNewestListedSegment(t *testing.T) {
-	// Each playlist lists segments 0-9. Segments in present are written in
-	// order, two seconds apart, as FFmpeg writes them; empty ones after them.
-	tests := []struct {
-		name     string
-		start    int
-		present  []int
-		empty    []int
-		wantHead int
-		wantLast int // the segment whose write time is reported, or -1 for none
-	}{
-		{name: "pruned prefix", present: []int{6, 7, 8, 9}, wantHead: 9, wantLast: 9},
-		{
-			name:    "missing and zero-byte tail, gap, unlisted newer file",
-			present: []int{0, 1, 2, 5, 6, 12}, empty: []int{7},
-			wantHead: 6, wantLast: 6,
-		},
-		{name: "playlist left behind a later start", start: 40, present: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, wantHead: 39, wantLast: 9},
-		{name: "nothing listed on disk", start: 3, wantHead: 2, wantLast: -1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeManifestRange(t, dir, 0, 9, ".ts")
-			written := time.Now().Add(-time.Hour).Truncate(time.Second)
-			writtenAt := map[int]time.Time{}
-			write := func(n int, data []byte) {
-				written = written.Add(2 * time.Second)
-				writeSegmentFile(t, dir, fmt.Sprintf("seg_%05d.ts", n), data, written)
-				writtenAt[n] = written
-			}
-			for _, n := range tt.present {
-				write(n, []byte("x"))
-			}
-			for _, n := range tt.empty {
-				write(n, nil)
-			}
-			session := &TranscodeSession{outputDir: dir, running: true, opts: TranscodeOpts{
-				TargetCodecVideo: "h264", SegmentDuration: 2, StartSegmentNumber: tt.start,
-			}}
-
-			got := session.SegmentProgress(time.Now())
-			if got.ProducedHead != tt.wantHead || !got.LastProducedAt.Equal(writtenAt[tt.wantLast]) || !got.HasManifest {
-				t.Fatalf("progress head %d, last produced %v, manifest %t; want head %d, last produced %v (segment %d), manifest true",
-					got.ProducedHead, got.LastProducedAt, got.HasManifest, tt.wantHead, writtenAt[tt.wantLast], tt.wantLast)
-			}
-		})
-	}
-}
-
-// BenchmarkSegmentProgress reads progress from a playlist whose segments are
-// all still on disk: 3,600 entries is a two-hour title at the default segment
-// length, and 50,000 is the playlist cap FFmpeg is started with.
-func BenchmarkSegmentProgress(b *testing.B) {
-	for _, entries := range []int{3_600, maxSyntheticManifestSegments} {
-		b.Run(strconv.Itoa(entries), func(b *testing.B) {
-			dir := b.TempDir()
-			writeManifestRange(b, dir, 0, entries-1, ".ts")
-			for n := range entries {
-				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("seg_%05d.ts", n)), []byte("x"), 0o644); err != nil {
-					b.Fatal(err)
-				}
-			}
-			session := &TranscodeSession{outputDir: dir, running: true, opts: TranscodeOpts{TargetCodecVideo: "h264", SegmentDuration: 2}}
-			b.ReportAllocs()
-			for b.Loop() {
-				if progress := session.SegmentProgress(time.Now()); progress.ProducedHead != entries-1 {
-					b.Fatalf("ProducedHead = %d, want %d", progress.ProducedHead, entries-1)
-				}
-			}
-		})
-	}
-}
-
 func TestCleanStaleOutputForRestart_CopyToToneMapEncodeRemovesStaleOutput(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -1338,9 +943,9 @@ func TestCleanStaleOutputForRestart_CopyToToneMapEncodeRemovesStaleOutput(t *tes
 		ToneMapFilter:    "tonemap_opencl",
 	}
 
-	session := &TranscodeSession{outputDir: tempDir, opts: previous, runningRecipe: emittedRecipeOf(previous)}
+	session := &TranscodeSession{outputDir: tempDir, opts: previous}
 
-	if !session.cleanStaleOutputForRestart(emittedRecipeOf(next), 7) {
+	if !session.cleanStaleOutputForRestart(previous, next, 7) {
 		t.Fatal("cleanStaleOutputForRestart = false, want true for a copy -> tone-map restart")
 	}
 

@@ -17,13 +17,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
 )
 
-// The health status values are what nodepool parses into a drain state.
-func TestHealthStatusesMatchNodePoolDrainStates(t *testing.T) {
-	if HealthStatusDraining != string(nodepool.DrainStateDraining) || HealthStatusDrained != string(nodepool.DrainStateDrained) {
-		t.Fatalf("health statuses %q/%q do not match nodepool drain states", HealthStatusDraining, HealthStatusDrained)
-	}
-}
-
 func healthStatusOf(t *testing.T, s *Server) HealthResponse {
 	t.Helper()
 	rr := httptest.NewRecorder()
@@ -41,7 +34,7 @@ func healthStatusOf(t *testing.T, s *Server) HealthResponse {
 func newLoopingFFmpegServer(t *testing.T) *Server {
 	t.Helper()
 	s := newTestServer(t)
-	s.tracker = nodesessions.NewTracker(nil, "http://node", "node", nodeTypeTranscode)
+	s.tracker = nodesessions.NewLocalTracker()
 	useFakeFFmpeg(t, s, "#!/bin/sh\nwhile :; do sleep 0.1; done\n")
 	return s
 }
@@ -54,25 +47,9 @@ func postStart(t *testing.T, s *Server, sessionID string) *httptest.ResponseReco
 	})
 }
 
-func stopSession(t *testing.T, s *Server, sessionID string) {
-	t.Helper()
-	s.mu.RLock()
-	session := s.sessions[sessionID]
-	s.mu.RUnlock()
-	if session != nil {
-		t.Cleanup(func() { _ = session.CloseProcess() })
-	}
-	r := httptest.NewRequest(http.MethodDelete, "/transcode/"+sessionID, nil)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, signed(t, r))
-	if rr.Code >= 300 {
-		t.Fatalf("stop %s: status %d %s", sessionID, rr.Code, rr.Body.String())
-	}
-}
-
 func signed(t *testing.T, r *http.Request) *http.Request {
 	t.Helper()
-	nodeauthtest.Sign(t, r, testSecret)
+	nodeauthtest.Sign(t, r, testNodeKey)
 	return r
 }
 
@@ -101,38 +78,6 @@ func TestDrainingNodeRefusesNewStartsButReplacesItsOwn(t *testing.T) {
 	}
 	if got := s.activeJobs.Load(); got != 1 {
 		t.Fatalf("active jobs = %d after a replacement, want 1", got)
-	}
-}
-
-// Health keeps answering 200 through a drain and says where the drain is:
-// draining while a session or a request is left, drained once neither is.
-func TestHealthReportsDrainProgress(t *testing.T) {
-	s := newLoopingFFmpegServer(t)
-	if got := healthStatusOf(t, s).Status; got != HealthStatusOK {
-		t.Fatalf("status = %q before a drain, want ok", got)
-	}
-	if rr := postStart(t, s, "watching"); rr.Code != http.StatusAccepted {
-		t.Fatalf("start: %d %s", rr.Code, rr.Body.String())
-	}
-
-	s.BeginShutdownDrain()
-	if health := healthStatusOf(t, s); health.Status != HealthStatusDraining || health.ActiveJobs != 1 {
-		t.Fatalf("health = %q with %d jobs, want draining with 1", health.Status, health.ActiveJobs)
-	}
-
-	stopSession(t, s, "watching")
-	if got := healthStatusOf(t, s).Status; got != HealthStatusDrained {
-		t.Fatalf("status = %q with nothing left, want drained", got)
-	}
-
-	// A transfer or extraction in flight is work activeJobs does not count.
-	done := s.trackInFlight()
-	if got := healthStatusOf(t, s).Status; got != HealthStatusDraining {
-		t.Fatalf("status = %q with a request in flight, want draining", got)
-	}
-	done()
-	if got := healthStatusOf(t, s).Status; got != HealthStatusDrained {
-		t.Fatalf("status = %q after the request finished, want drained", got)
 	}
 }
 
@@ -173,7 +118,7 @@ func TestAdminDrainRequestFollowsTheNodeRow(t *testing.T) {
 	var announced atomic.Int32
 	s.SetDrainAnnouncer(func() { announced.Add(1) })
 
-	s.watcher.SetNodeDrainRequestedForTest(true)
+	runtimeOf(s).SetNodeDrainRequestedForTest(true)
 	if !s.draining() || healthStatusOf(t, s).Status != HealthStatusDrained {
 		t.Fatalf("draining=%v status=%q after a drain request", s.draining(), healthStatusOf(t, s).Status)
 	}
@@ -181,7 +126,7 @@ func TestAdminDrainRequestFollowsTheNodeRow(t *testing.T) {
 		t.Fatalf("start while admin-drained: %d, want 503", rr.Code)
 	}
 
-	s.watcher.SetNodeDrainRequestedForTest(false)
+	runtimeOf(s).SetNodeDrainRequestedForTest(false)
 	if s.draining() || healthStatusOf(t, s).Status != HealthStatusOK {
 		t.Fatal("lifting the request did not put the node back to work")
 	}
@@ -190,8 +135,8 @@ func TestAdminDrainRequestFollowsTheNodeRow(t *testing.T) {
 	}
 
 	s.BeginShutdownDrain()
-	s.watcher.SetNodeDrainRequestedForTest(true)
-	s.watcher.SetNodeDrainRequestedForTest(false)
+	runtimeOf(s).SetNodeDrainRequestedForTest(true)
+	runtimeOf(s).SetNodeDrainRequestedForTest(false)
 	if !s.draining() {
 		t.Fatal("lifting an admin request ended a SIGTERM drain")
 	}
@@ -218,7 +163,7 @@ func TestDrainingNodeRefusesNewJobs(t *testing.T) {
 		reason string
 	}{
 		{name: "download prepare", path: "/downloads/prepare", body: string(prepare), reason: "draining"},
-		{name: "chapter thumbnail", path: "/chapter-thumbnails/extract", body: string(chapter), reason: "node_unavailable"},
+		{name: "chapter thumbnail", path: "/chapter-thumbnails/extract", body: string(chapter), reason: chapterthumbs.RemoteNodeUnavailableReason},
 		{name: "media sample", path: mediasample.RemotePath, body: string(speechRequestBody(t, nil)), reason: string(mediasample.ReasonNodeUnavailable)},
 		{name: "trickplay", path: "/trickplay/extract", body: sheetsRequestJSON(t, "/media/movie.mkv"), reason: "node_unavailable"},
 	} {
@@ -227,6 +172,9 @@ func TestDrainingNodeRefusesNewJobs(t *testing.T) {
 			handler.ServeHTTP(rr, signed(t, httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))))
 			if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), test.reason) {
 				t.Fatalf("status %d body %q, want 503 carrying %q", rr.Code, rr.Body.String(), test.reason)
+			}
+			if test.path == "/chapter-thumbnails/extract" {
+				assertChapterFallsBackToLocal(t, rr.Body.Bytes())
 			}
 		})
 	}

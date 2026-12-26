@@ -29,6 +29,10 @@ func (s *lifecycleTestStore) SetLifecyclePaused(_ context.Context, id string, pa
 	return LifecycleTransition{SessionID: id, Seq: s.seq, At: time.Now(), State: lifecycleState(paused)}, true, nil
 }
 
+func (s *lifecycleTestStore) ConfirmLifecyclePause(_ context.Context, id string, paused bool, _ int64) (LifecycleTransition, bool, error) {
+	return s.SetLifecyclePaused(context.Background(), id, paused)
+}
+
 func (s *lifecycleTestStore) RecordEnd(ctx context.Context, entry AdminPlaybackHistoryEntry, _ string) (LifecycleTransition, bool, error) {
 	s.seq++
 	_ = s.RecordHistory(ctx, entry)
@@ -60,7 +64,7 @@ func TestLifecycleEventsReachAdministratorsOnly(t *testing.T) {
 	events, unsubscribe := hub.Subscribe()
 	defer unsubscribe()
 	mgr := playback.NewSessionManager(0, 0)
-	h := NewPlaybackHandler(mgr, testPlaybackFileResolver{file: &models.MediaFile{ID: 42, ContentID: "movie-1", Duration: 3600}})
+	h := newKeyedPlaybackHandler(mgr, testPlaybackFileResolver{file: &models.MediaFile{ID: 42, ContentID: "movie-1", Duration: 3600}})
 	h.AdminStore = &lifecycleTestStore{}
 	h.EventsHub, h.LifecycleViews, h.LifecycleEncoder = hub, lifecycleTestViews{}, lifecycleTestEncoder{}
 	session, err := mgr.StartSession(1, "profile-1", 42, playback.PlayDirect, false)

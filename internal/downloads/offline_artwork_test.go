@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/blobstore/blobstoretest"
 	"github.com/Silo-Server/silo-server/internal/netguard"
 )
@@ -63,19 +61,4 @@ func TestArtworkOffTheStoreStaysOffTheLocalNetwork(t *testing.T) {
 	if hits.Load() != 0 || rec.Body.Len() != 0 {
 		t.Fatalf("upstream hits = %d, body %q; want no request", hits.Load(), rec.Body.String())
 	}
-}
-
-// recordingRepair records the keys queued for artwork repair.
-type recordingRepair struct{ keys []string }
-
-func (r *recordingRepair) EnqueueArtworkRepair(_ context.Context, keys []string, _ int) (int, error) {
-	r.keys = append(r.keys, keys...)
-	return len(keys), nil
-}
-
-// failingStore is a store whose reads fail, as an unmounted artwork root does.
-type failingStore struct{ *blobstoretest.Memory }
-
-func (failingStore) Get(context.Context, string) (io.ReadCloser, blobstore.ObjectInfo, error) {
-	return nil, blobstore.ObjectInfo{}, errors.New("permission denied")
 }

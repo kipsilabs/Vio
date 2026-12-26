@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,12 +19,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/ctxerr"
+	"github.com/Silo-Server/silo-server/internal/directconn"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/keptsub"
@@ -34,6 +37,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 	"github.com/Silo-Server/silo-server/internal/playback/parttimeline"
@@ -47,26 +51,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
 	"github.com/Silo-Server/silo-server/internal/transcodeproxy"
 	"github.com/Silo-Server/silo-server/internal/userstore"
-	"github.com/Silo-Server/silo-server/internal/virtuallibrary"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 )
-
-// sharedSecretKeyring adapts Vio's shared auth secret to nodeauth.Keyring.
-type sharedSecretKeyring string
-
-func (k sharedSecretKeyring) KeyFor(nodeauth.Target, string) (string, error) {
-	return string(k), nil
-}
-
-// nodeKeyring signs with per-node keys when the deployment has them and with
-// the shared secret otherwise.
-func nodeKeyring(keys nodeauth.Keyring, secret string) nodeauth.Keyring {
-	if keys != nil {
-		return keys
-	}
-	return sharedSecretKeyring(secret)
-}
 
 // SessionManagerInterface defines the operations the PlaybackHandler needs
 // on the session manager.
@@ -92,6 +79,11 @@ type SessionManagerInterface interface {
 	TouchPosition(sessionID string, report playback.PositionReport)
 	BeginTransport(sessionID string) error
 	EndTransport(sessionID string) error
+	// WatchTransportStop is required rather than probed for at run time: it is
+	// the only thing that can interrupt a single-response transport, so an
+	// implementation without it would serve progressive remuxes that no session
+	// stop can withdraw.
+	WatchTransportStop(sessionID string) (<-chan struct{}, func())
 	SetRemoteTransport(sessionID string, remote bool) error
 	SetTranscodeNodeURL(sessionID, url string) error
 	SetTranscodeRoute(sessionID string, route playback.TranscodeRoute) error
@@ -99,58 +91,21 @@ type SessionManagerInterface interface {
 	ApplyReplacementIfRoute(sessionID string, expected playback.TranscodeRoute, replacement playback.SessionReplacement) (playback.SessionReplacementRollback, bool, error)
 	RollbackReplacement(sessionID string, rollback playback.SessionReplacementRollback) error
 	SetRealtimeConnection(sessionID string, connected bool) error
-	SetEffectiveMediaFileID(sessionID string, fileID int) error
 	SetProgressPersistenceDisabled(sessionID string, disabled bool) error
 	StopSession(sessionID string) error
 	GetSession(sessionID string) (*playback.Session, error)
-	// MarkClientCanceled records route-scoped evidence that the client canceled
-	// a transport; ClearClientCanceled drops it. The v3 replan reports a cancel
-	// that still names the current route and drops a superseded one, but never
-	// fences a failure_recovery on the mark alone: only a genuine stop does.
-	MarkClientCanceled(sessionID string) error
-	ClearClientCanceled(sessionID string) error
 }
 
 type transcodePermissionChecker interface {
 	CheckTranscodingAllowed(ctx context.Context, userID int, requiresVideoTranscode bool) error
 }
 
-func (h *PlaybackHandler) ensureUserTranscodingAllowed(w http.ResponseWriter, r *http.Request, userID int, requiresVideoTranscode bool) bool {
-	checker, ok := h.sessionMgr.(transcodePermissionChecker)
-	if !ok {
-		return true
-	}
-	if err := checker.CheckTranscodingAllowed(r.Context(), userID, requiresVideoTranscode); err != nil {
-		if errors.Is(err, playback.ErrTranscodingDisabled) {
-			writeError(w, http.StatusForbidden, transcodingDisabledCode, "Transcoding is disabled for your user")
-			return false
-		}
-		if errors.Is(err, playback.ErrAudioTranscodingDisabled) {
-			writeError(w, http.StatusForbidden, "audio_transcoding_disabled", "Audio transcoding is disabled for your user")
-			return false
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to verify transcoding access")
-		return false
-	}
-	return true
-}
-
 type PlaybackItemAccessChecker interface {
 	EnsureAccessible(ctx context.Context, contentID string, filter catalog.AccessFilter) error
 }
 
-type PlaybackItemLookup interface {
-	GetByID(ctx context.Context, contentID string) (*models.MediaItem, error)
-}
-
 type PlaybackEpisodeLookup interface {
 	GetByID(ctx context.Context, contentID string) (*models.Episode, error)
-}
-
-// PlaybackEpisodeAliasLookup resolves a concrete layout-alias episode row to
-// the canonical episode that owns the catalog identity.
-type PlaybackEpisodeAliasLookup interface {
-	ResolveCanonicalEpisodeIDByAlias(ctx context.Context, aliasEpisodeID string) (string, bool, error)
 }
 
 // PlaybackExtraLookup resolves local extras (media_extras) so their files
@@ -175,204 +130,44 @@ type PlaybackFileVersionFetcher interface {
 	GetByEpisodeID(ctx context.Context, episodeID string) ([]*models.MediaFile, error)
 }
 
-// PlaybackVersionListLookup answers the item's selectable version rows — the
-// detail service's own version-list projection, including its duplicate
-// collapse and access filter. The start path refuses to commit a plan whose
-// effective row is outside that list, so the row a client is told is playing is
-// always a row the same client can show and reconcile.
-type PlaybackVersionListLookup interface {
-	SelectableVersionFileIDs(ctx context.Context, contentID string, filter catalog.AccessFilter) (map[int]struct{}, error)
-}
-
+// PlaybackProbeEnsurer repairs probe metadata and stamps the H.264 copy-safety
+// verdict when it is already known.
+//
+// It deliberately exposes no blocking variant: a play must never wait on the
+// multi-second bitstream scan, so an unknown verdict is planned optimistically
+// and resolved behind the play (see PlaybackCopySafetyRacer).
+//
+// EnsureProbeOnly is declared because this interface is also the type the
+// router carries the shared ensurer in when handing it to the catalog and
+// chapter-thumbnail services, which repair probe metadata and nothing else.
 type PlaybackProbeEnsurer interface {
 	EnsureProbeOnly(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error)
 	EnsureCopySafetyCached(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error)
+}
+
+// PlaybackCopySafetyRacer resolves an unknown H.264 copy-safety verdict out of
+// band, after a plan that stream-copies video has already been issued.
+// *playback.CopySafetyRace implements it.
+type PlaybackCopySafetyRacer interface {
+	RaceScanForPlan(fileID int, plan *playback.PlanV3)
 }
 
 type PlaybackChapterThumbnailQueuer interface {
 	QueuePriorityFileAtPosition(ctx context.Context, fileID int, targetSeconds float64)
 }
 
-// ResolvedVirtualMedia represents a resolved virtual stream with provider details,
-// temporary URL, candidate identity, and proxy request headers.
-type ResolvedVirtualMedia struct {
-	sourceURL      string
-	URL            string
-	URI            string
-	CandidateID    string
-	RequestHeaders map[string]string
-	ExpiresAt      time.Time
-	// OwnerID is the plugin installation that served the candidate, stamped
-	// by the provider resolver. It is the runtime inheritance for a virtual
-	// file whose stored owner is 0 and takes precedence over the file owner
-	// when deciding whether allow_private_streams applies.
-	OwnerID int
-	// ProviderVideoHash, ProviderGUID, ProviderReleaseName and
-	// ProviderReleaseSize are the resolved candidate's durable identity, in
-	// the same tier order as the dedup key. The persistence path stores them
-	// on the candidate row so it can be re-matched after a re-list.
-	ProviderVideoHash   string
-	ProviderGUID        string
-	ProviderReleaseName string
-	ProviderReleaseSize int64
-	// IdentityRematched is true when the requested pin's result id was absent
-	// from a fresh listing but the resolver found the same durable identity
-	// under a new result id. The resolved candidate is then the same release
-	// re-identified, not a substitution, and the caller adopts the new
-	// identity instead of reporting a release swap.
-	IdentityRematched bool
-	// CodecAudio, AudioLanguages and SubtitleLanguages are the resolved
-	// candidate's provider-declared inventory. They are not probe evidence:
-	// they come from the release metadata, may be incomplete or wrong, and are
-	// only used to seed a declared inventory while the real probe catches up.
-	CodecAudio        string
-	AudioLanguages    []string
-	SubtitleLanguages []string
+// SubtitleTrackFactsLoaderV3 loads, for one plan, what reading a file's
+// embedded subtitle tracks taught the server (keptsub.Store).
+type SubtitleTrackFactsLoaderV3 interface {
+	SubtitleTrackFacts(ctx context.Context, file *models.MediaFile) playback.SubtitleTrackFactsV3
 }
 
-// effectiveVirtualOwner returns the first positive installation owner from the
-// candidates, or 0 when none is known. Order matters: a provider-resolved
-// owner is authoritative and can never be masked by a 0 file owner. A file row
-// with owner 0 inherits the parent item's virtual_owner_installation_id in the
-// catalog (internal/catalog/item_repo.go), and the resolver surfaces that
-// inherited owner as ResolvedVirtualMedia.OwnerID, so callers never re-read
-// media_items themselves. A legacy row with no resolved and no stored owner
-// yields 0, which keeps the strict SSRF validator.
-func effectiveVirtualOwner(owners ...int) int {
-	for _, owner := range owners {
-		if owner > 0 {
-			return owner
-		}
-	}
-	return 0
+// SubtitlePrefetcherV3 reads, when a playback starts, the embedded subtitle
+// tracks it will likely want (keptsub.Prefetcher).
+type SubtitlePrefetcherV3 interface {
+	SessionStarted(req keptsub.PrefetchRequest)
+	SessionEnded(sessionID string)
 }
-
-// isClientCancellation reports whether err is the viewer going away rather
-// than a transport or provider failure. The request context being canceled is
-// authoritative: net/http surfaces a canceled request as a wrapped *url.Error,
-// so errors.Is(err, context.Canceled) catches both the direct and wrapped
-// forms, and a non-nil canceled ctx catches an error the provider masked.
-// DeadlineExceeded is deliberately NOT client cancellation: it is a real
-// timeout and must keep its WARN.
-func isClientCancellation(ctx context.Context, err error) bool {
-	if errors.Is(err, context.Canceled) {
-		return true
-	}
-	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
-}
-
-// logVirtualStreamFailure records the sanitized cause behind a virtual-stream
-// 502. A provider URL can be embedded in a wrapped *url.Error, so the cause is
-// passed through logredact; only the provider-neutral virtual URI, the file,
-// the session, the pinned and delivered candidate identities, and the owner
-// installation are logged directly.
-//
-// deliveredPath is the virtual:// path the transport actually served (the
-// ?result= identity the bytes came from), or "" when the failure happened
-// before any candidate was served — a resolve failure, an unparseable relay
-// target, a lapsed-registration retry that never re-resolved. It must be
-// passed explicitly because the catalog row (file.FilePath) still names the
-// pinned candidate after a heal or rotation rebinds the served path: reading
-// the identity off the row would blame the pin for a sibling's failure.
-// pinned_candidate_id is the ?result= on the row; delivered_candidate_id is
-// the ?result= on deliveredPath, empty when nothing was served. The two agree
-// on the common path and disagree exactly when attribution matters.
-//
-// A client cancellation is not a transport failure: the upstream fetch runs on
-// the request context, so the viewer navigating away (or hls.js giving up)
-// already canceled it. That case is a debug line with an explicit reason so it
-// cannot be mistaken for a provider outage; genuine timeouts and provider
-// errors stay at WARN.
-func logVirtualStreamFailure(ctx context.Context, sessionID string, file *models.MediaFile, err error, deliveredPath ...string) {
-	if err == nil || file == nil {
-		return
-	}
-	pinnedID := virtualCandidateID(file)
-	deliveredID := ""
-	if len(deliveredPath) > 0 {
-		deliveredID = virtualResultCandidateID(deliveredPath[0])
-	}
-	if isClientCancellation(ctx, err) {
-		slog.DebugContext(ctx, "virtual stream transport canceled by client",
-			"component", "api",
-			"session", sessionID,
-			"playback_session_id", sessionID,
-			"file_id", file.ID,
-			"pinned_candidate_id", pinnedID,
-			"delivered_candidate_id", deliveredID,
-			"reason", "client_canceled",
-		)
-		return
-	}
-	slog.WarnContext(ctx, "virtual stream transport failed",
-		"component", "api",
-		"session", sessionID,
-		"playback_session_id", sessionID,
-		"file_id", file.ID,
-		"pinned_candidate_id", pinnedID,
-		"delivered_candidate_id", deliveredID,
-		"owner_installation_id", file.VirtualOwnerInstallationID,
-		"virtual_uri", file.FilePath,
-		"error", logredact.SanitizeURLError(err),
-	)
-}
-
-type VirtualMediaResolver interface {
-	ResolveVirtualMedia(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string) (string, error)
-}
-
-type VirtualMediaResolverFunc func(context.Context, string, int, int, string) (string, error)
-
-func (f VirtualMediaResolverFunc) ResolveVirtualMedia(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string) (string, error) {
-	return f(ctx, virtualURI, ownerInstallationID, userID, profileID)
-}
-
-type VirtualMediaRefreshResolver interface {
-	RefreshVirtualMedia(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string) (string, error)
-}
-
-type VirtualMediaRefreshResolverFunc func(context.Context, string, int, int, string) (string, error)
-
-func (f VirtualMediaRefreshResolverFunc) RefreshVirtualMedia(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string) (string, error) {
-	return f(ctx, virtualURI, ownerInstallationID, userID, profileID)
-}
-
-type VirtualMediaDetailedResolver interface {
-	ResolveVirtualMediaDetailed(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string, forceRefresh bool, excludedCandidateIDs []string, preferredCandidateID string) (ResolvedVirtualMedia, error)
-}
-
-type VirtualMediaDetailedResolverFunc func(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string, forceRefresh bool, excludedCandidateIDs []string, preferredCandidateID string) (ResolvedVirtualMedia, error)
-
-func (f VirtualMediaDetailedResolverFunc) ResolveVirtualMediaDetailed(ctx context.Context, virtualURI string, ownerInstallationID int, userID int, profileID string, forceRefresh bool, excludedCandidateIDs []string, preferredCandidateID string) (ResolvedVirtualMedia, error) {
-	return f(ctx, virtualURI, ownerInstallationID, userID, profileID, forceRefresh, excludedCandidateIDs, preferredCandidateID)
-}
-
-type VirtualPlaybackSourceProber func(context.Context, string, *models.MediaFile) (*models.MediaFile, error)
-type VirtualPlaybackSourceProberWithHeaders func(context.Context, string, *models.MediaFile, map[string]string) (*models.MediaFile, error)
-
-// VirtualProbeCacheLookup returns a completed probe from the virtual probe
-// cache without starting one. A nil result means no completed probe is
-// available. It lets the probe-failure damper recover evidence from a probe
-// that outlived the caller's wait instead of leaving the row unprobed.
-type VirtualProbeCacheLookup func(sourceURL string, file *models.MediaFile) *models.MediaFile
-
-// VirtualFileSaver atomically persists probed virtual inventory and optionally
-// adopts a new file_path in a single CAS-fenced UPDATE. Returns the number of
-// rows updated (0 means the snapshot was stale — a newer write landed first).
-type VirtualFileSaver func(ctx context.Context, args models.VirtualFilePersistArgs) (int64, error)
-
-// VirtualFileMetadataSaver is VirtualFileSaver with an explicit result that
-// separates metadata persistence from identity adoption. Prefer it wherever
-// the caller must distinguish "evidence landed" from "the row adopted the
-// requested path"; the row-count contract cannot express that difference.
-type VirtualFileMetadataSaver func(ctx context.Context, args models.VirtualFilePersistArgs) (VirtualFileMetadataUpdateResult, error)
-
-// VirtualPlaybackSourceProber resolves a virtual provider URL and probes the
-// stream metadata.
-
-// SubtitleSearchTrigger fires a background subtitle search when a virtual
-// stream enters playback without embedded or external subtitle tracks.
-type SubtitleSearchTrigger func(ctx context.Context, contentID, imdbID, title string, year, season, episode, fileID int, languages []string)
 
 // PlaybackOriginalLanguageLookup fetches the original language for a content item.
 type PlaybackOriginalLanguageLookup interface {
@@ -397,52 +192,6 @@ type transcodeStartResolver func(
 	segmentDuration int,
 ) (float64, error)
 
-// VirtualFileLookup looks up an existing media file row by its file path or virtual URI.
-type VirtualFileLookup func(ctx context.Context, path string) (*models.MediaFile, error)
-
-type VirtualCandidateFileLookup func(ctx context.Context, path, contentID, episodeID string, ownerInstallationID int) (*models.MediaFile, error)
-
-var ErrVirtualCandidateNotFound = errors.New("virtual candidate not found")
-
-func isVirtualCandidateNotFound(err error) bool {
-	return err != nil && (errors.Is(err, ErrVirtualCandidateNotFound) || errors.Is(err, scanner.ErrFileNotFound))
-}
-
-type VirtualPlaybackPrefetchRequest struct {
-	FileIDs []int `json:"file_ids"`
-}
-
-func (h *PlaybackHandler) HandlePrefetchVirtualPlayback(w http.ResponseWriter, r *http.Request) {
-	var req VirtualPlaybackPrefetchRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.FileIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "At least one file ID is required")
-		return
-	}
-	if len(req.FileIDs) > maxVirtualPlaybackPrefetchFiles {
-		req.FileIDs = req.FileIDs[:maxVirtualPlaybackPrefetchFiles]
-	}
-	files := make([]*models.MediaFile, 0, len(req.FileIDs))
-	for _, id := range req.FileIDs {
-		if id <= 0 {
-			continue
-		}
-		file, err := h.loadAuthorizedFile(r, id)
-		if err != nil || file == nil || !isVirtualPlaybackFile(file) {
-			continue
-		}
-		files = append(files, file)
-	}
-	h.PrefetchVirtualPlayback(r.Context(), files, apimw.GetProfileID(r.Context()))
-	w.WriteHeader(http.StatusAccepted)
-}
-
-// VirtualContentFileLookup looks up an existing media file row by its content ID.
-type VirtualContentFileLookup func(ctx context.Context, contentID string) (*models.MediaFile, error)
-
-// VirtualEpisodeFileLookup looks up an existing media file row by its episode ID.
-type VirtualEpisodeFileLookup func(ctx context.Context, episodeID string) (*models.MediaFile, error)
-
 // PlaybackHandler handles playback session HTTP endpoints.
 type PlaybackHandler struct {
 	Connections *connectionstore.Store
@@ -455,25 +204,19 @@ type PlaybackHandler struct {
 	// without a kid keep the shared secret.
 	NodeReceiptKeys func(nodeID int) (string, error)
 	// SourceBitrates sets the connection speed test's target; nil sends none.
-	SourceBitrates              SourceBitratePercentiler
-	probeTargets                probeTargetCache
-	sessionMgr                  SessionManagerInterface
-	fileResolver                FilePathResolver // optional; enables stream_url in responses
-	VirtualPlaybackResolver     VirtualPlaybackResolver
-	VirtualPlaybackStreamLister VirtualPlaybackStreamLister
-	VirtualPlaybackStreamSink   VirtualPlaybackStreamSink
-	VirtualCandidateFileLookup  VirtualCandidateFileLookup
-	VirtualEpisodeFileLookup    VirtualEpisodeFileLookup
-	VirtualContentFileLookup    VirtualContentFileLookup
-	StoreProvider               userstore.UserStoreProvider // optional; enables progress/history persistence
-	DeviceSightings             *DeviceSightings            // optional; registers the device that starts playback
-	WatchScrobbler              PlaybackWatchScrobbler
-	StableIdentityResolver      *watchstate.StableIdentityResolver
-	CompletionObserver          watchstate.CompletionObserver // optional; auto-removes watched items from the watchlist
-	signalsNotifier             SignalsChangedNotifier
-	AdminStore                  PlaybackAdminStore    // optional; enables admin playback history/live session cleanup
-	SessionSyncer               PlaybackSessionSyncer // optional; enables immediate session sync to shared admin view
-	EventsHub                   *evt.Hub
+	SourceBitrates         SourceBitratePercentiler
+	probeTargets           probeTargetCache
+	sessionMgr             SessionManagerInterface
+	fileResolver           FilePathResolver            // optional; enables stream_url in responses
+	StoreProvider          userstore.UserStoreProvider // optional; enables progress/history persistence
+	DeviceSightings        *DeviceSightings            // optional; registers the device that starts playback
+	WatchScrobbler         PlaybackWatchScrobbler
+	StableIdentityResolver *watchstate.StableIdentityResolver
+	CompletionObserver     watchstate.CompletionObserver // optional; auto-removes watched items from the watchlist
+	signalsNotifier        SignalsChangedNotifier
+	AdminStore             PlaybackAdminStore    // optional; enables admin playback history/live session cleanup
+	SessionSyncer          PlaybackSessionSyncer // optional; enables immediate session sync to shared admin view
+	EventsHub              *evt.Hub
 	// LifecycleEncoder and LifecycleViews render and read the session.*
 	// events on the admin sessions channel; without both, no lifecycle
 	// transition is announced.
@@ -515,46 +258,15 @@ type PlaybackHandler struct {
 	partyPreparations      sync.Map      // local session IDs, until the first advancing frame or stop
 	partyPrepared          chan struct{} // tells the preparation sweep that partyPreparations gained one
 	// progressSideEffectLocks serializes v2 progress side effects per session
-	// (see persistProgressV2). It is reference-counted and bounded: the entry is
-	// created on the first acquire for a session and deleted when the last
-	// in-flight holder releases, so the map tracks concurrent writers rather than
-	// every session the process has ever served. progressSideEffectLocksMu guards
-	// the map and each entry's refcount; the entry's own semaphore is the
-	// per-session lock.
-	progressSideEffectLocks   map[string]*sessionSideEffectLockEntry
-	progressSideEffectLocksMu sync.Mutex
-	// inventoryPublishLocks serializes inventory_updated pushes per session (see
-	// publishInventoryUpdatedToSession). It is deliberately a separate lock set
-	// from progressSideEffectLocks: an inventory push holds its lock across a
-	// plan-store read, the catalog/inventory build and a synchronous realtime
-	// write, so sharing the lock would make every progress write for the session
-	// queue behind the whole push. Same refcounted, self-evicting shape as
-	// progressSideEffectLocks.
-	inventoryPublishLocks   map[string]*sessionSideEffectLockEntry
-	inventoryPublishLocksMu sync.Mutex
-	// subtitleSelectionBreaker keeps the last unhonorable subtitle pick a
-	// track_change replan rejected for each session. A client that ignores
-	// selection_unavailable and replays the identical pick gets the current
-	// plan unchanged instead of a fresh plan; the entry is bounded and dropped
-	// when the session ends or the pick resolves.
-	subtitleSelectionBreaker subtitleSelectionBreakerV3
-	// virtualDeliveryCleared records playback sessions whose first fully
-	// delivered HLS/transcode segment already recorded delivery evidence and
-	// cleared the candidate's failed mark. One entry per served session keeps a
-	// long segment stream from issuing a read+write per segment; a newer failure
-	// after the first delivery is preserved, mirroring the direct-play path's
-	// transport-start capture. The entry is dropped on session end (see
-	// forgetProgressSideEffectLock), so it is bounded by live sessions; unlike
-	// the side-effect lock it is not refcounted, because a late duplicate
-	// segment request simply records the (idempotent, fenced) evidence again.
-	virtualDeliveryCleared sync.Map
+	// (see persistProgressV2).
+	progressSideEffectLocks sync.Map
 	// realtimeResultQueues orders completed realtime command results per
 	// session off the socket reader (see runRealtimeResult).
 	realtimeResultMu     sync.Mutex
 	realtimeResultQueues map[string]*realtimeResultQueue
 	// ProxyGrantStore hands a proxy the recipe it serves a header-authenticated
-	// session from. Optional: without it an attempt that negotiated
-	// authorized_media_origins_v1 simply stays on the API origin.
+	// session from. Optional: without it (or without Redis behind it) an attempt
+	// that negotiated authorized_media_origins_v1 simply stays on the API origin.
 	ProxyGrantStore recipeCardStoreV3
 	// NodeRecipeStore hands a transcode node the recipe it rebuilds a
 	// header-authenticated remote transcode from after its own restart, keyed by
@@ -571,36 +283,23 @@ type PlaybackHandler struct {
 	// and a control ticket waits for a media request to rebuild the session.
 	SessionRecipeStore sessionRecipeStoreV3
 	ItemAccess         PlaybackItemAccessChecker // optional; enables file authorization checks
-	ItemLookup         PlaybackItemLookup
-	VirtualFileLookup  VirtualFileLookup
-	EpisodeLookup      PlaybackEpisodeLookup      // optional; resolves episode files to their series
-	EpisodeAliasLookup PlaybackEpisodeAliasLookup // optional; canonicalizes alias episode identities
-	// virtualSticky remembers the last virtual candidate URI that played
-	// successfully per content key, so candidate rotation between equally
-	// ranked releases cannot churn a viewer's session (and invalidate cached
-	// client track identities) while the pinned source stays healthy.
-	virtualStickyMu    sync.Mutex
-	virtualStickyPins  map[string]virtualStickyPin
-	ExtraLookup        PlaybackExtraLookup // optional; resolves extras files to their parent item
+	// FileNamesVisible reports whether the caller may see file names
+	// (ItemsHandler.CanViewFilePaths). Optional: without it no caller does, and
+	// an untitled external subtitle is labeled by its language.
+	FileNamesVisible   func(context.Context) bool
+	EpisodeLookup      PlaybackEpisodeLookup // optional; resolves episode files to their series
+	ExtraLookup        PlaybackExtraLookup   // optional; resolves extras files to their parent item
 	OriginalLangLookup PlaybackOriginalLanguageLookup
 	SettingsRepo       PlaybackSettingsReader     // optional; reads server settings (e.g., allow_4k_transcode)
 	FileVersionFetcher PlaybackFileVersionFetcher // optional; queries sibling file versions for 4K guard
-	// VersionList, when wired, bounds a start plan's effective row to the item's
-	// selectable version rows (see confineEffectiveVersionV3). Optional: without
-	// it a resolver substitution is planned exactly as before.
-	VersionList  PlaybackVersionListLookup
-	ProbeEnsurer PlaybackProbeEnsurer // optional; repairs missing probe metadata on demand
-	// probeRefreshed memoizes start-path probe refreshes by file id so a burst
-	// of starts for one file schedules a single detached repair. probeStartBudget
-	// overrides the default bounded wait in tests. probeRefreshWG tracks the
-	// detached refreshes so tests can wait for them; production never waits.
-	probeRefreshMu   sync.Mutex
-	probeRefreshed   map[int]*playbackProbeRefresh
-	probeStartBudget time.Duration
-	probeRefreshWG   sync.WaitGroup
+	ProbeEnsurer       PlaybackProbeEnsurer       // optional; repairs missing probe metadata on demand
+	// StreamEnds stores where a transcode found a file's media ends; nil
+	// stores nothing.
+	StreamEnds *playback.StreamEndRecorder
 	// CopySafetyRacer resolves an unknown H.264 copy-safety verdict behind an
-	// already-issued stream-copy plan. Optional: nil keeps unknown verdicts
-	// unknown and never withdraws a copy route.
+	// already-issued stream-copy plan. Optional: without it an unknown verdict
+	// stays unknown, and strict web decoders and downloads treat the file as
+	// copy-safe.
 	CopySafetyRacer        PlaybackCopySafetyRacer
 	ChapterThumbnailQueuer PlaybackChapterThumbnailQueuer
 	IntroAnalyzer          PlaybackEpisodeAnalyzer
@@ -608,152 +307,14 @@ type PlaybackHandler struct {
 	MarkerRegistry         *markers.Registry
 	MarkerPopulation       MarkerPopulationService
 	MarkerUpdateNotifier   PlaybackMarkerUpdateNotifier
-	StartTranscodeFunc     func(context.Context, playback.TranscodeOpts) (*playback.TranscodeSession, error)
 	MarkerLazyContext      context.Context
 	MarkerLazyInFlight     sync.Map
-	v3StartEffectsOnce     sync.Once
-	v3StartEffectsQueue    chan playbackStartSideEffectsV3
-	v3StartEffectsMu       sync.Mutex
-	v3StartEffectsPending  map[string]*playbackStartSideEffectsStateV3
-	SubtitleRepo           subtitles.Repository // optional; enables downloaded subtitles in playback
-	// SubtitleCache warms virtual subtitle extracts at plan time so the
-	// first subtitle click is served from cache instead of paying a full
-	// remote demux. Shared with StreamHandler's serve path — wired in the
-	// router from the single NewSubtitleCache instance.
-	SubtitleCache                *playback.SubtitleCache
-	RealtimeHub                  *playback.RealtimeHub
-	CommandTracker               *playback.CommandTracker
-	CommandDispatcher            *playback.CommandDispatcher
-	VirtualMediaResolver         VirtualMediaResolver
-	VirtualMediaRefreshResolver  VirtualMediaRefreshResolver
-	VirtualMediaDetailedResolver VirtualMediaDetailedResolver
-	RemoteStreamRelay            *remotestream.Relay
-	// RelayRegistrationStatus reports whether a pinned relay URL still names a
-	// live registration. Optional; when nil the handler queries
-	// RemoteStreamRelay. It lets tests exercise absent, expired, evicted, and
-	// upstream-rejected pins without reaching into relay internals.
-	RelayRegistrationStatus func(relayURL string) remotestream.RegistrationStatus
-	// AllowInsecureVirtual reports whether the owning plugin installation has
-	// explicitly enabled allow_insecure_http for HTTP manifests on
-	// private/local provider hosts.
-	AllowInsecureVirtual func(installationID int) bool
-	// AllowPrivateStreams reports whether the core
-	// virtual_library.allow_private_streams opt-in permits virtual streams
-	// from private/local network destinations.
-	AllowPrivateStreams func(installationID int) bool
-	// VirtualCandidateTrustWindow reports how long a persisted virtual
-	// candidate row may be trusted for replay after its last listing or
-	// resolution. A positive value keeps a delisted same-identity candidate
-	// preferred (and retained) inside the window; zero disables the window and
-	// keeps the pre-window behavior. Wired lazily from the settings store.
-	VirtualCandidateTrustWindow func() time.Duration
-	// VirtualReleaseFailed reports whether the provider source of truth
-	// (AltMount) records a release as failed. A stored URL for that release
-	// must not be served: the provider's verdict outranks a signed URL that
-	// still opens. Nil leaves the stored URL eligible.
-	VirtualReleaseFailed func(releaseName string) (failed bool, known bool)
-	// VirtualReleaseDownloading reports whether the provider is still fetching
-	// a release. A stored URL is not served while the release is pending; the
-	// resolver waits or rotates instead. Nil leaves the stored URL eligible.
-	VirtualReleaseDownloading func(releaseName string) (downloading bool, known bool)
-	// VirtualNativeStatusRefresh forces a native-only AltMount queue/health
-	// refresh (no SABnzbd history) before the stored-URL gate, so the gate's
-	// failed/downloading reads see current verdicts even when the shared
-	// stale-gated refresh skipped the provider. Nil leaves the gate's verdicts
-	// as they are.
-	VirtualNativeStatusRefresh func(context.Context) error
-	// virtualNativeRefreshMu/virtualNativeRefreshAt rate-limit that refresh to
-	// one call per virtualNativeStatusRefreshTTL across concurrent starts.
-	virtualNativeRefreshMu    sync.Mutex
-	virtualNativeRefreshAt    time.Time
-	virtualNativeRefreshFresh bool
-	// virtualRelayPins remembers the live relay registration each session's
-	// transport resolved. A seek replan prepares a new transport with no pin of
-	// its own; recalling the still-live registration avoids a provider resolve
-	// on the first seek of a session.
-	virtualRelayPinsMu sync.Mutex
-	virtualRelayPins   map[string]virtualRelayPinV3
-	// VirtualCandidateRecoveredMarker clears a virtual candidate's known-bad
-	// stamp after an HLS/transcode delivery actually served a full segment to
-	// the client. It mirrors StreamHandler.VirtualCandidateRecoveredMarker:
-	// the write is fenced on the delivered candidate identity and the failure
-	// state observed before the delivering request, so a rotation or a newer
-	// failure is never cleared. Nil disables the clear.
-	VirtualCandidateRecoveredMarker func(ctx context.Context, fileID int, deliveredFilePath string, observedFailedAt *time.Time) error
-	// VirtualCandidateFailMarker stamps a virtual candidate row as known-bad
-	// after the start path resolved it and got a confirmed-dead verdict (the
-	// provider listed candidates and the pinned release is gone or unusable), so
-	// a retry within the verdict window rotates to a sibling or fails fast
-	// instead of re-resolving the same dead candidate. It mirrors
-	// StreamHandler.VirtualCandidateFailMarker and the versions check's
-	// stampVirtualCandidateFailed: the write is fenced on the candidate identity
-	// and observed failed_at, and an empty provider listing is deliberately NOT
-	// a dead verdict (see isVirtualCandidateDeadError). Nil disables the stamp.
-	VirtualCandidateFailMarker func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
-	// VirtualCandidateClearFailedMarker clears a virtual candidate's failed_at
-	// verdict after a successful same-identity re-resolve that the explicit
-	// retry (allowFailedCandidate) or stale-pin fall-through let through, so the
-	// next replay is eligible for the P0 repeat-play fast path again. It is the
-	// playback-path counterpart of CatalogResourceHandler.ClearVirtualFailed
-	// (the versions-check liveness recovery) and is fenced on the same identity
-	// and observed verdict, so a rotation or a newer failure survives it. Nil
-	// disables the clear.
-	VirtualCandidateClearFailedMarker      func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
-	VirtualPlaybackSourceProber            VirtualPlaybackSourceProber
-	VirtualPlaybackSourceProberWithHeaders VirtualPlaybackSourceProberWithHeaders
-	VirtualProbeCacheLookup                VirtualProbeCacheLookup
-	BestResultCache                        *VirtualBestResultCache
-	// VirtualFileLookupByID reloads a media row by id so a stale evidence write
-	// can be rebased onto the current listing revision instead of dropped.
-	VirtualFileLookupByID func(ctx context.Context, fileID int) (*models.MediaFile, error)
-	// VirtualReleaseEvidenceLookup/Record persist and reuse probed variant
-	// inventory by canonical release + variant across row churn and restarts.
-	VirtualReleaseEvidenceLookup func(providerKey string, size int64, variant string) []byte
-	VirtualReleaseEvidenceRecord func(ctx context.Context, releaseName string, size int64, variant string, payload []byte)
-	VirtualFileSaver             VirtualFileSaver
-	// VirtualFileMetadataSaver, when wired, is preferred over VirtualFileSaver
-	// by paths that must distinguish metadata persistence from identity
-	// adoption (stale fallback, evidence workers). Nil keeps legacy behavior.
-	VirtualFileMetadataSaver VirtualFileMetadataSaver
-	// VirtualAdoptionRefusalStore is the durable, cluster-wide consecutive
-	// evidence-adoption refusal counter behind the bounded-adoption decision.
-	// When nil the in-memory fallback is used (tests, non-database deployments);
-	// production wires the scanner's Postgres-backed store so a restart or a
-	// different replica continues the same count.
-	VirtualAdoptionRefusalStore VirtualAdoptionRefusalStore
-	// DefaultProbeTarget re-reads the item's default playback version for the
-	// pre-play probe chain (see ScheduleDefaultFileProbe). Nil disables the
-	// chain.
-	DefaultProbeTarget VirtualDefaultProbeTarget
-	// defaultProbeChains admits and deduplicates the pre-play probe chains.
-	// Zero value is ready to use; see defaultProbeChainAdmission.
-	defaultProbeChains defaultProbeChainAdmission
-	// probeChainWG tracks live pre-play probe chains so tests can wait for
-	// them to settle. Production never waits.
-	probeChainWG sync.WaitGroup
-	// VirtualReleaseCacheStatus reports whether a pinned release already has a
-	// cached copy on the provider (AltMount's completion signal). A completed,
-	// duration-verified release is sticky: a transport hiccup retries it before
-	// the start walks to a different release. Optional: nil falls back to the
-	// row's own complete probe inventory as completion evidence.
-	VirtualReleaseCacheStatus VirtualReleaseCacheStatusFunc
-	// VirtualReleaseCacheWarmup starts a provider-side fetch for an explicitly
-	// selected virtual release before playback. It is the same fill/listing
-	// call playback start issues (see StreamHandler.VirtualReleaseCacheFiller),
-	// so a selection warms the bytes without inventing a second download path.
-	// Nil disables selection warm-ups while leaving playback fills intact.
-	VirtualReleaseCacheWarmup VirtualReleaseCacheFillFunc
-	// selectedWarmChains admits and deduplicates explicit-selection warm-ups.
-	// Its own instance keeps a warm-up from consuming the probe chain's slots;
-	// the keys are namespaced so a warm and a probe for the same row never
-	// collide. Zero value is ready to use.
-	selectedWarmChains defaultProbeChainAdmission
-	// warmChainWG tracks live selection warm-ups so tests can wait for them to
-	// settle. Production never waits.
-	warmChainWG             sync.WaitGroup
-	VirtualSubtitleSearcher SubtitleSearchTrigger
-	SubtitleSearchInFlight  *sync.Map
-	DeviceCapabilitySource  DeviceCapabilityProfileSource
+	SubtitleRepo           subtitles.Repository       // optional; enables downloaded subtitles in playback
+	SubtitleTrackFacts     SubtitleTrackFactsLoaderV3 // optional; what reading embedded tracks taught the server, for native_embedded limitations
+	SubtitlePrefetch       SubtitlePrefetcherV3       // optional; reads the subtitle tracks a playback will likely want, at its start
+	RealtimeHub            *playback.RealtimeHub
+	CommandTracker         *playback.CommandTracker
+	CommandDispatcher      *playback.CommandDispatcher
 	// PlaybackConfig returns the current playback config (ffmpeg path,
 	// hwaccel, transcode dir). Wired to the live config in integrated mode
 	// so admin changes apply to newly started transcodes. Read it through
@@ -761,22 +322,6 @@ type PlaybackHandler struct {
 	PlaybackConfig func() config.PlaybackConfig
 	FFmpegLogSink  playback.FFmpegLogSink
 	copySeekAnchor copySeekAnchorResolver
-	// copySeekAnchorLookup is a test seam for the lazy copy-video seek-anchor
-	// cache lookup that lets a proven cache hit skip the eager pinned-relay
-	// reopen. Nil uses the process-wide anchor cache. A test that installs
-	// copySeekAnchor without this seam owns the whole anchor path, so the
-	// process-wide cache is bypassed and its injected probe still runs.
-	copySeekAnchorLookup func(ffmpegPath string, sourceIdentity string, requestedSeekSeconds float64, segmentDuration int) (float64, int, bool)
-	// copySeekAnchorBackoff is a test seam for the bounded pause before
-	// retrying the same candidate after a transient provider (upstream 5xx)
-	// anchor failure. Nil uses the real timer wait.
-	copySeekAnchorBackoff func(ctx context.Context, d time.Duration) bool
-	// copySeekAnchorRefusals remembers retryable seek-anchor refusals this
-	// handler answered, so the viewer's next start for the same requested file
-	// and target is treated as the retry it is (see
-	// playback_seek_anchor_retry.go). Handler-scoped so test fixtures do not
-	// share one refusal history.
-	copySeekAnchorRefusals *seekAnchorRefusalTracker
 	// transcodeStart is a test seam; nil uses playback.ResolveTranscodeStart.
 	transcodeStart transcodeStartResolver
 	// autoTranscodePipelineV3 is a test seam for the hw_accel=auto fallback
@@ -787,6 +332,10 @@ type PlaybackHandler struct {
 	beforeIdentityLifecycleLockV3 func()
 	realtimeCommandMu             sync.Mutex
 	realtimeCommands              map[string]playbackCommandRecord
+	// realtimeResultWaiters holds the commands an administrator request is
+	// waiting on a player's result for, keyed by session and command
+	// (playback_realtime.go). Guarded by realtimeCommandMu.
+	realtimeResultWaiters map[realtimeResultKey]chan playback.RealtimeResultStatus
 	// tm owns the transcode-session lifecycle (live map, recipe cards, and
 	// restart reconstruct) shared with the jellycompat handler. The handler
 	// delegates all transcode-session and recipe operations to it.
@@ -800,20 +349,8 @@ type PlaybackHandler struct {
 	v3ToneMapProbe       func(context.Context, string, string, string) (tonemap.ProbeResult, error)
 	v3RouteNodeProbe     func(context.Context, string) bool // nil: probeRouteNodeV3
 	v3NodeCapabilitiesMu sync.Mutex
-	v3NodeCapabilities   map[string]v3NodeCapabilityCache
-
-	// v3LocalToneMapMu guards the process-lifetime local tone-map inventory.
-	// Unlike the per-node inventory it is not refreshed on a TTL: the local
-	// FFmpeg/hardware configuration is fixed for the process, so a complete
-	// probe is reused for every start exactly like v3Registry. A failed probe
-	// is not cached and is retried by the next caller. An error-free but
-	// incomplete inventory is cached only until v3LocalToneMapNegativeUntil,
-	// so a hardware executor hidden by transient contention is re-probed
-	// instead of being frozen at software-only for the process lifetime.
-	v3LocalToneMapMu            sync.Mutex
-	v3LocalToneMapCaps          tonemap.Capabilities
-	v3LocalToneMapCached        bool
-	v3LocalToneMapNegativeUntil time.Time
+	v3NodeCapabilities   map[v3NodeCapabilityKey]v3NodeCapabilityCache
+	v3NodeCapFlight      singleflight.Group
 	// v3NodeProbeBudgets holds what each node last said a capability read of it
 	// costs, guarded by v3NodeCapabilitiesMu. It is kept apart from the
 	// inventory above because the two are invalidated for different reasons: an
@@ -830,10 +367,13 @@ type PlaybackHandler struct {
 	// flight, one at a time each. Guarded by v3NodeCapabilitiesMu, the same
 	// lock as the invalidation counter, so a refresh cannot release its slot in
 	// between an invalidation and that invalidation's claim on it.
-	v3NodeCapabilityRefresh map[string]struct{}
-	v3RefresherOnce         sync.Once // starts the background capability refresher once; see StartCapabilityWarmupV3
+	v3NodeCapabilityRefresh map[v3NodeCapabilityKey]struct{}
 	v3EventOnce             sync.Once
 	v3EventQueue            chan playback.RouteEventRecordV3
+	v3StartEffectsOnce      sync.Once
+	v3StartEffectsQueue     chan playbackStartSideEffectsV3
+	v3StartEffectsMu        sync.Mutex
+	v3StartEffectsPending   map[string]*playbackStartSideEffectsStateV3
 	v3AudioPreferenceMu     sync.Mutex
 	v3ReplanMu              sync.Mutex
 	v3ReplanLocks           map[string]*v3ReplanLock
@@ -887,7 +427,11 @@ func NewPlaybackHandler(sessionMgr SessionManagerInterface, opts ...FilePathReso
 	// Wire the shared transcode manager with closures so it reads the handler's
 	// (often late-set) config/store/secret fields lazily at call time, avoiding a
 	// field-ordering hazard during router setup.
-	h.tm.JWTSecretFn = func() string { return h.JWTSecret }
+	h.tm.NodeKeysFn = func() nodeauth.Keyring { return h.NodeKeys }
+	h.tm.NodeRecipesFn = func() playback.NodeRecipeDeleter {
+		deleter, _ := h.NodeRecipeStore.(playback.NodeRecipeDeleter)
+		return deleter
+	}
 	h.tm.LogSinkFn = func() playback.FFmpegLogSink { return h.FFmpegLogSink }
 	h.tm.Config = func() playback.TranscodeRuntimeConfig {
 		c := h.playbackConfig()
@@ -952,19 +496,6 @@ func (h *PlaybackHandler) playbackConfig() config.PlaybackConfig {
 	}
 }
 
-func (h *PlaybackHandler) probeVirtualSource(ctx context.Context, sourceURL string, file *models.MediaFile, headers map[string]string) (*models.MediaFile, error) {
-	if h == nil {
-		return file, errors.New("playback handler is not configured")
-	}
-	if h.VirtualPlaybackSourceProberWithHeaders != nil {
-		return h.VirtualPlaybackSourceProberWithHeaders(ctx, sourceURL, file, headers)
-	}
-	if h.VirtualPlaybackSourceProber != nil {
-		return h.VirtualPlaybackSourceProber(ctx, sourceURL, file)
-	}
-	return file, errors.New("virtual playback source prober is not configured")
-}
-
 // CleanupOrphanedTranscodes removes stale per-session temp directories for
 // transcodes that are no longer tracked in memory, sparing dirs whose recipe
 // card still exists. Delegates to the shared transcode manager.
@@ -1000,12 +531,6 @@ func (h *PlaybackHandler) playbackThresholdsForFile(ctx context.Context, session
 }
 
 // --- Request/Response types ---
-
-// progressRequest represents the JSON body for POST /playback/{session_id}/progress.
-type progressRequest struct {
-	Position float64 `json:"position"`
-	IsPaused bool    `json:"is_paused"`
-}
 
 func semanticPlayMethod(s *playback.Session) playback.PlayMethod {
 	if s == nil {
@@ -1120,6 +645,23 @@ func (h *PlaybackHandler) signSessionToken(card playback.RecipeCard, requireMedi
 	return h.signSessionTokenFor(nil, card, requireMediaAuth)
 }
 
+// markerNamesLiveNodeTransportV3 reports whether a request whose
+// silo_transport differs from this copy's generation names a node transport
+// of the session that still runs. Without session affinity, this replica's
+// copy can miss a replan another replica made onto a transcode node (#4601):
+// it keeps its own generation while the client's current player names the
+// node transport, and the serve handler relays that player to the node.
+// Every teardown and replan deletes a node transport's stored recipe before
+// stopping it, so a stored recipe marks the transport current. A copy with a
+// node or local runtime of its own never relays, so it keeps the refusal.
+func (h *PlaybackHandler) markerNamesLiveNodeTransportV3(r *http.Request, session *playback.Session) bool {
+	if session.TranscodeNodeURL != "" || h.tm.GetTranscodeSession(session.ID) != nil {
+		return false
+	}
+	marker := r.URL.Query().Get(playback.TransportQueryParam)
+	return marker != "" && h.storedTransportNodeV3(r, session, session.ID+"-"+marker) != ""
+}
+
 // loadTranscodeServeSession resolves the playback Session for the transcode
 // manifest/segment serve routes while keeping stream-token verification off the
 // hot path. A V3 session that negotiated header-authenticated media requires a
@@ -1154,6 +696,12 @@ func (h *PlaybackHandler) loadTranscodeServeSession(r *http.Request, sessionID s
 		if requestUserID != 0 && session.UserID != requestUserID {
 			return nil, playback.SessionForbidden, nil, nil, nil
 		}
+		// A request from a superseded plan's playlist must not drive the
+		// current transport: no wait, restart, relay or reconstruct.
+		if playback.TransportSuperseded(session.ID, session.TransportGeneration, r.URL.Query()) &&
+			!h.markerNamesLiveNodeTransportV3(r, session) {
+			return nil, playback.SessionUnavailable, nil, nil, errPlaybackTransportSuperseded
+		}
 		// A non-API or incomplete route is returned to the handler for the
 		// committed-egress guard below. Do not rebuild a local runtime first:
 		// even discarded output would cross the route's execution boundary.
@@ -1180,6 +728,21 @@ func (h *PlaybackHandler) loadTranscodeServeSession(r *http.Request, sessionID s
 				return session, playback.SessionLoaded, nil, nil, nil
 			}
 			if card != nil {
+				if card.TranscodeNodeURL != "" {
+					if !movedHereFromCardNode(session, *card) {
+						// The card runs on a node this copy does not know
+						// about: another replica replanned the session there.
+						// The serve handler relays to the card's node; nothing
+						// is rebuilt here (#4601).
+						return session, playback.SessionLoaded, card, claims, nil
+					}
+					// This copy moved the card's transport off its node to
+					// this server, and the client still presents the token
+					// minted for that node. The local runtime was lost since:
+					// rebuild it here, as the move did.
+					local := localTranscodeCard(*card)
+					card = &local
+				}
 				session, _, status, reconstructErr := h.tm.LoadOrReconstructTranscodeWithError(r.Context(), h.sessionMgr.GetSession, sessionID, requestUserID, requestedSegment, card)
 				return session, status, card, claims, reconstructErr
 			}
@@ -1205,19 +768,12 @@ func (h *PlaybackHandler) loadTranscodeServeSession(r *http.Request, sessionID s
 			return nil, playback.SessionUnavailable, card, claims, &nativeRouteBindingErrorV3{status: routeStatus}
 		}
 	}
-	// The copy-safety verdict gates the revival before it happens, not after.
-	// Reconstruction registers the playback session against the user's stream
-	// caps, so a refusal that ran later would leave a session nobody serves
-	// holding an admission slot the client's fresh attempt needs — and a
-	// remote-node recipe never reaches the local transport reconstruct at all
-	// (the serve handlers proxy to the node instead), so a gate down there would
-	// miss it entirely. A revival the verdict does not condemn re-engages the
-	// race here, so the session about to be rebuilt is covered by a race this
-	// replica owns. See playback_copy_safety.go.
-	if videoCopyReconstructRefused(r.Context(), h.fileResolver, h.CopySafetyRacer, card) {
-		return nil, playback.SessionMissing, nil, nil, nil
-	}
-	if card != nil && card.ToneMapMode != "" {
+	// A tone-mapped or keyframe-planned rebuild can fail for a reason the
+	// player has to hear (a terminal tone-map verdict, a playlist that can no
+	// longer be rebuilt). The atomic path rebuilds the runtime with the
+	// session and removes the session again when it can't, so a failed
+	// rebuild doesn't hold a stream slot and its error reaches the client.
+	if card != nil && (card.ToneMapMode != "" || card.KeyframePlaylist) {
 		session, _, status, reconstructErr := h.tm.LoadOrReconstructTranscodeWithError(r.Context(), h.sessionMgr.GetSession, sessionID, requestUserID, requestedSegment, card)
 		return session, status, card, claims, reconstructErr
 	}
@@ -1293,8 +849,6 @@ func writeNativeRouteBindingErrorV3(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// attachPlaybackSession stamps the stream-telemetry context with the session's
-// identity and start-time provenance for every serve request that reaches it.
 func attachPlaybackSession(ctx context.Context, session *playback.Session, claims *streamtoken.Claims) {
 	if session == nil {
 		return
@@ -1362,14 +916,12 @@ func (h *PlaybackHandler) playbackStreamURL(s *playback.Session) string {
 	if s.PlayMethod == playback.PlayTranscode {
 		return fmt.Sprintf("/playback/transcode/%s/master.m3u8", s.ID)
 	}
-	// A session that requires media authorization never carries a signed
-	// playback credential in its URL; the client authenticates media requests
-	// with its own access token instead.
+	streamURL := fmt.Sprintf("/stream/%s", s.ID)
 	if s.RequireMediaAuthorization {
-		return fmt.Sprintf("/stream/%s", s.ID)
+		return streamURL
 	}
 	card := identityRecipeCard(s)
-	return appendStreamToken(fmt.Sprintf("/stream/%s", s.ID), h.signSessionToken(card, false))
+	return appendStreamToken(streamURL, h.signSessionToken(card, s.RequireMediaAuthorization))
 }
 
 // identityRecipeCard builds the identity-only recipe for a direct-play or remux
@@ -1384,12 +936,8 @@ func identityRecipeCard(s *playback.Session) playback.RecipeCard {
 		card.RemuxResumeLeadingPictureDrop = s.RemuxResumeLeadingPictureDrop
 		card.TargetCodecAudio = s.TargetAudioCodec
 		if !s.TranscodeAudio {
-			// A copied track's planned codec is the source track's codec, but the
-			// remux filter exists for ADTS framing only: a copied E-AC-3, TrueHD
-			// or DTS track would be refused by aac_adtstoasc, and AAC in MKV/MP4
-			// is already AudioSpecificConfig. Carry the codec only when the
-			// container really frames it as ADTS.
-			card.CopyAudioCodec = playback.CopiedAudioADTSCodec(s.TargetAudioCodec, s.SourceContainer)
+			// A copied track's planned codec is the source track's codec.
+			card.CopyAudioCodec = s.TargetAudioCodec
 		}
 		card.TargetAudioChannels = s.TargetAudioChannels
 		card.TargetAudioBitrateKbps = s.TargetAudioBitrateKbps
@@ -1407,6 +955,8 @@ func identityRecipeCard(s *playback.Session) playback.RecipeCard {
 	card.RoutingExecutionNodeID = s.RoutingExecutionNodeID
 	card.RoutingEgress = s.RoutingEgress
 	card.RoutingEgressNodeID = s.RoutingEgressNodeID
+	card.MediaTransport = s.MediaTransport
+	card.PathGeneration = s.PathGeneration
 	card.TranscodeNodeURL = s.TranscodeNodeURL
 	card.TranscodeTransportID = s.TranscodeTransportID
 	return card
@@ -1417,6 +967,16 @@ func fileBitrateKbps(file *models.MediaFile) int {
 		return 0
 	}
 	return file.Bitrate
+}
+
+func effectiveMediaFileID(session *playback.Session) int {
+	if session == nil {
+		return 0
+	}
+	if session.MediaFileID > 0 {
+		return session.MediaFileID
+	}
+	return session.RequestedMediaFileID
 }
 
 func requestedMediaFileID(session *playback.Session) int {
@@ -1473,18 +1033,6 @@ func (h *PlaybackHandler) loadFileByPreferredID(
 		return h.fileResolver.GetByID(ctx, fallbackID)
 	}
 	return nil, nil
-}
-
-func directPlayAudioTrackIndex(file *models.MediaFile) int {
-	if file == nil || len(file.AudioTracks) == 0 {
-		return 0
-	}
-	for i, track := range file.AudioTracks {
-		if track.Default {
-			return i
-		}
-	}
-	return 0
 }
 
 func normalizeAudioTrackIndex(file *models.MediaFile, audioTrackIndex int) int {
@@ -1566,23 +1114,6 @@ func resolvedPlaybackAudioLanguage(ctx context.Context, store userstore.UserStor
 
 // --- Persistence helpers ---
 
-// progressPersistenceFile resolves which media_files row progress and version
-// hints should record. A virtual session binds VirtualSourceURI to the exact
-// candidate selected and probed at plan time; that candidate is a different
-// catalog row from the neutral requested row, so preferring the requested row
-// leaves last_file_id pointing at the neutral VIRTUAL version and the media
-// page never adopts the version that actually played. Fall back to the
-// requested/effective session IDs when the candidate row cannot be resolved
-// (for example it was replaced between resolve and persist).
-func (h *PlaybackHandler) progressPersistenceFile(ctx context.Context, session *playback.Session) (*models.MediaFile, error) {
-	if session != nil && session.VirtualSourceURI != "" && h.VirtualFileLookup != nil {
-		if file, err := h.VirtualFileLookup(ctx, session.VirtualSourceURI); err == nil && file != nil && file.ID > 0 {
-			return file, nil
-		}
-	}
-	return h.loadFileByPreferredID(ctx, requestedMediaFileID(session), session.MediaFileID)
-}
-
 // persistProgress saves the current playback position to the UserStore.
 // It resolves the mediaFileID to a mediaItemID via the file resolver.
 // Errors are logged but do not fail the HTTP request. It reports whether the
@@ -1613,15 +1144,6 @@ func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback
 	if err != nil || targetID == "" {
 		return false // file not found or not yet matched to a media item
 	}
-	targetID, err := h.playbackProgressTarget(ctx, file)
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to resolve canonical episode for progress", "component", "api",
-			"session", session.ID, "error", err)
-		return
-	}
-	if targetID == "" {
-		return
-	}
 
 	store, err := h.StoreProvider.ForUser(ctx, session.UserID)
 	if err != nil {
@@ -1649,6 +1171,12 @@ func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback
 		// alone; the stop (persistStopAndHistory) refreshes it for the play,
 		// and marking the item watched refreshes it here.
 		notifySignalsChanged(ctx, h.signalsNotifier, session.UserID, session.ProfileID)
+		// Report the watch here too, not only at the stop: a play whose stop
+		// never arrives (closed tab, killed app) still finished the item, and
+		// the observer takes a finished movie off the watchlist.
+		if h.CompletionObserver != nil {
+			h.CompletionObserver.HandleWatchedCompleted(ctx, session.UserID, session.ProfileID, []string{targetID})
+		}
 	}
 	return err == nil && userstore.OrdersPlaybackSamples(store)
 }
@@ -1703,22 +1231,14 @@ func nativeStopFromContext(ctx context.Context) nativeStop {
 }
 
 // persistStopAndHistory saves the final position and adds a watch history entry
-// when a playback session is stopped. It reports whether the durable write
-// completed; its callers log the failure and, on the v2 stop path, leave the
-// finalization open for a retry rather than mark a half-written stop complete.
-//
-// historyID is the row to record. The v2 stop path derives it from the durable
-// stop identity before the insert, so a stop replayed after a crash between the
-// insert and the receipt derives the same row and records nothing new. Empty
-// means the caller has no durable stop identity and a fresh row is minted, which
-// the native rule requires: a session resumed after expiry under the same id
-// records each stretch separately.
-func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *playback.Session, historyID string) (watchstate.PlaybackStopResult, error) {
+// when a playback session is stopped. Errors are logged but do not fail the
+// HTTP request.
+func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *playback.Session) watchstate.PlaybackStopResult {
 	if h.StoreProvider == nil || h.fileResolver == nil {
-		return watchstate.PlaybackStopResult{}, nil
+		return watchstate.PlaybackStopResult{}
 	}
 	if session == nil || session.DisableProgressPersistence || session.Position <= 0 {
-		return watchstate.PlaybackStopResult{}, nil
+		return watchstate.PlaybackStopResult{}
 	}
 
 	owner, err := h.playbackHistory(ctx, session)
@@ -1808,7 +1328,7 @@ func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *pl
 		slog.ErrorContext(ctx, "failed to persist playback stop", "component", "api", "session", session.ID, "error", err)
 		if historyID != "" && !session.IsJellyfinCompat {
 			result.WatchStateErr = err
-			return result, nil
+			return result
 		}
 	}
 	// A completed play marks the rest of a multi-episode file's range. A
@@ -1847,7 +1367,7 @@ func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *pl
 	if (err == nil && !result.AlreadyRecorded) || result.HistoryID != "" {
 		notifySignalsChanged(ctx, h.signalsNotifier, session.UserID, session.ProfileID)
 	}
-	return result, err
+	return result
 }
 
 func (h *PlaybackHandler) scrobbleEventForSession(ctx context.Context, session *playback.Session, mediaItemID string, duration, position float64) watchsync.ScrobbleEvent {
@@ -1914,6 +1434,36 @@ func (h *PlaybackHandler) scrobbleEventForStoppedSession(
 	return event, true
 }
 
+func (h *PlaybackHandler) resolveHistoryOutputFormat(
+	ctx context.Context,
+	session *playback.Session,
+	file *models.MediaFile,
+	effFileID int,
+	playMethod playback.PlayMethod,
+) (outputContainer, outputProtocol string) {
+	outputContainer = session.OutputContainer
+	outputProtocol = session.OutputProtocol
+	if playMethod != playback.PlayDirect {
+		return outputContainer, outputProtocol
+	}
+	if outputProtocol == "" {
+		outputProtocol = playback.OutputProtocolHTTP
+	}
+	if outputContainer != "" {
+		return outputContainer, outputProtocol
+	}
+	effFile := file
+	if effFileID > 0 && (effFile == nil || effFile.ID != effFileID) {
+		if loaded, loadErr := h.fileResolver.GetByID(ctx, effFileID); loadErr == nil && loaded != nil {
+			effFile = loaded
+		}
+	}
+	if effFile != nil {
+		outputContainer = effFile.Container
+	}
+	return outputContainer, outputProtocol
+}
+
 func (h *PlaybackHandler) buildAdminHistoryEntry(
 	ctx context.Context,
 	session *playback.Session,
@@ -1936,10 +1486,7 @@ func (h *PlaybackHandler) buildAdminHistoryEntry(
 		return nil, fmt.Errorf("loading media file: %w", err)
 	}
 
-	targetID, err := h.playbackProgressTarget(ctx, file)
-	if err != nil {
-		return nil, err
-	}
+	targetID := playbackProgressTarget(file)
 	profileName := session.ProfileID
 	if h.StoreProvider != nil {
 		store, storeErr := h.StoreProvider.ForUser(ctx, session.UserID)
@@ -1959,6 +1506,9 @@ func (h *PlaybackHandler) buildAdminHistoryEntry(
 	completed := false
 	if file != nil {
 		duration := float64(file.Duration)
+		if session.TimelineDuration > 0 {
+			duration = session.TimelineDuration
+		}
 		durationPtr = &duration
 		if expiry := nativeStopFromContext(ctx).expiry; expiry == nil || expiry.Sequence > 0 {
 			completed = h.playbackThresholdsForFile(ctx, session, file, duration).Watched(session.Position, duration)
@@ -2051,66 +1601,6 @@ func (h *PlaybackHandler) syncSessionsOnPauseChange(ctx context.Context, wasPaus
 	}
 }
 
-// sessionTeardownTimeout bounds a detached session teardown. The local live
-// session is removed first, so the durable half (synced-session row, attempt
-// stop, deny marker, history) must finish even when the request that triggered
-// the teardown is already gone; otherwise a client-canceled stream — a track
-// switch aborts the old transport and replans — can leave the session stranded:
-// gone locally but live on every other replica and in the client's hands.
-const sessionTeardownTimeout = 15 * time.Second
-
-// teardownContext detaches durable session teardown from the request that
-// triggered it. A teardown path reached from a canceled request must still
-// complete its durable writes; the request's logging and tracing values are
-// kept, its cancellation is dropped, and a wedged store is bounded rather than
-// leaking the goroutine.
-//
-// The detached budget never reaches past an enclosing detached budget. The v2
-// stop finalization hands its single end-to-end deadline down through the nested
-// teardown and finalize calls; without the cap every nested teardownContext
-// would reset to a fresh full timeout and the finalization could outlive the
-// lease that fences it against a concurrent replay.
-func teardownContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return detachedWithin(ctx, sessionTeardownTimeout)
-}
-
-// detachedDeadlineKey marks a context whose deadline was established by
-// detachedWithin — an internally-established teardown budget — as distinct from
-// a deadline the caller's request happened to carry. Only a marked, enclosing
-// budget narrows a nested detach.
-type detachedDeadlineKey struct{}
-
-// detachedWithin builds a context that survives cancellation of base (keeping
-// its logging and tracing values) and is bounded by budget. A detach nested
-// inside another detached section is additionally clamped to that section's
-// deadline, so it cannot outlive the single end-to-end budget that fences a v2
-// stop finalization against a concurrent replay.
-//
-// A deadline the caller's request carries is deliberately dropped, even one
-// already in the past: a timeout- or cancel-triggered teardown is exactly the
-// case this exists for, and inheriting an expired request deadline would hand it
-// a context that is canceled the moment it is created, skipping the durable
-// writes. Only an enclosing detached budget (marked here) is inherited.
-func detachedWithin(base context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-	if base == nil {
-		base = context.Background()
-	}
-	deadline := time.Now().Add(budget)
-	if inherited, ok := base.Deadline(); ok && isDetachedDeadline(base) && inherited.Before(deadline) {
-		deadline = inherited
-	}
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(base), deadline)
-	return context.WithValue(ctx, detachedDeadlineKey{}, deadline), cancel
-}
-
-// isDetachedDeadline reports whether ctx carries a deadline established by an
-// enclosing detachedWithin call. Values survive the wrapper contexts
-// (WithDeadline, WithCancel) that a finalization layers over the detach, so the
-// marker is visible to every nested detach.
-func isDetachedDeadline(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(detachedDeadlineKey{}) != nil
-}
-
 func (h *PlaybackHandler) touchSessionActivity(sessionID string) {
 	if h == nil || sessionID == "" {
 		return
@@ -2120,68 +1610,21 @@ func (h *PlaybackHandler) touchSessionActivity(sessionID string) {
 	}
 }
 
-func (h *PlaybackHandler) finalizeSessionStop(ctx context.Context, session *playback.Session, syncNow bool, syncReason string, reason any) {
-	if userInitiated, ok := reason.(bool); ok {
-		if userInitiated {
-			reason = PlaybackEndStopped
-		} else {
-			// A system teardown the client can rebuild under the same attempt is
-			// not a user-visible end: leave the reason unset so providers get a
-			// pause scrobble instead of a stop.
-			reason = PlaybackEndReason("")
-		}
-	}
-	endReason, _ := reason.(PlaybackEndReason)
-	_, _ = h.finalizeSessionStopWithResult(ctx, session, syncNow, syncReason, endReason)
-}
-
-// finalizeSessionStopWithResult is finalizeSessionStop reporting the history
-// writer's result, which the v2 stop receipt carries. reason is why the
+// finalizeSessionStopWithResult ends a playback session and reports the
+// history writer's result, which the v2 stop receipt carries. reason is why the
 // attempt ended; a system teardown the client can rebuild under the same id
 // passes none.
-// observeEndSample measures the final sample an end recorded from outside the
-// live copy: the copy, if any, never saw it. A sample from before the
-// measurement's latest one is left out.
-func observeEndSample(session *playback.Session, now time.Time) {
-	if session.Watch.Measured && !now.After(session.Watch.Until) {
-		return
-	}
-	session.Watch.Observe(session.Position, session.IsPaused, now)
-}
-
-func (h *PlaybackHandler) finalizeSessionStopWithResult(ctx context.Context, session *playback.Session, syncNow bool, syncReason string, reason any, legacy ...string) (watchstate.PlaybackStopResult, error) {
-	if b, ok := reason.(bool); ok {
-		if b {
-			reason = PlaybackEndStopped
-		} else {
-			// See finalizeSessionStop: a recoverable system teardown keeps no
-			// user-visible end reason.
-			reason = PlaybackEndReason("")
-		}
-	}
-	endReason, _ := reason.(PlaybackEndReason)
+func (h *PlaybackHandler) finalizeSessionStopWithResult(ctx context.Context, session *playback.Session, syncNow bool, syncReason string, reason PlaybackEndReason) watchstate.PlaybackStopResult {
 	if h == nil || session == nil || session.ID == "" {
-		return watchstate.PlaybackStopResult{}, nil
+		return watchstate.PlaybackStopResult{}
 	}
-	h.subtitleSelectionBreaker.forget(session.ID)
-	// Cancel and await the session's start side effects under their own bounded
-	// budget before taking the durable-write budget. The wait can run as long as
-	// playbackStartSideEffectsTimeoutV3, so ordering it after teardownContext (as
-	// this did) could leave the history write and synced-session delete below
-	// with an already-expired context.
-	h.cancelPlaybackStartSideEffectsV3(ctx, session.ID)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := teardownContext(ctx)
-	defer cancel()
-	// The session is gone: a terminal inventory notification parked behind a
-	// full detached gate would re-publish against a session ID the manager no
-	// longer knows, so discard it rather than let the drain retry a dead session.
-	h.dropDeferredPublish(session.ID)
+	h.cancelPlaybackStartSideEffectsV3(ctx, session.ID)
 	h.cleanupStoppedSessionTransport(ctx, session)
-	if endReason.userInitiated() || session.TranscodeNodeURL != "" {
-		// A system teardown (an FFmpeg exit, a copy-safety stop) leaves the
+	if reason.userInitiated() || session.TranscodeNodeURL != "" {
+		// A system teardown (a copy-safety stop) leaves the
 		// attempt live for the client's next request to rebuild, as a stream
 		// token would; only a real stop retires the recovery card. A remote
 		// transport is the exception: the teardown above stopped its node job
@@ -2189,11 +1632,11 @@ func (h *PlaybackHandler) finalizeSessionStopWithResult(ctx context.Context, ses
 		// session the node refuses.
 		h.deleteSessionRecipeV3(ctx, session.ID)
 	}
-	stopResult, stopErr := h.recordStoppedSession(ctx, session, endReason)
+	stopResult := h.recordStoppedSession(ctx, session, reason)
 	if syncNow {
 		h.syncSessionsNow(ctx, syncReason)
 	}
-	return stopResult, stopErr
+	return stopResult
 }
 
 func (h *PlaybackHandler) recordStoppedSession(ctx context.Context, session *playback.Session, reason PlaybackEndReason) watchstate.PlaybackStopResult {
@@ -2212,11 +1655,8 @@ func (h *PlaybackHandler) recordStoppedSession(ctx context.Context, session *pla
 // for a Jellyfin play's upstream session: its client's Stopped report still
 // finds the play after an expiry and sends that play's own stop, so its
 // expiry stays a plain pause.
-func (h *PlaybackHandler) notifyStoppedSession(ctx context.Context, session *playback.Session, stopResult watchstate.PlaybackStopResult, reason PlaybackEndReason) error {
-	// A realtime stop's confirmed finalizer can defer the provider event to the
-	// caller that owns the confirmed snapshot; honor that here so the finalizer
-	// does not send it twice.
-	if h.WatchScrobbler != nil && !leaveProviderNotice(ctx) { //nolint:nestif // notifyStoppedSession exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+func (h *PlaybackHandler) notifyStoppedSession(ctx context.Context, session *playback.Session, stopResult watchstate.PlaybackStopResult, reason PlaybackEndReason) {
+	if h.WatchScrobbler != nil {
 		if event, ok := h.scrobbleEventForStoppedSession(ctx, session, stopResult); ok && (reason.userInitiated() || stopResult.Completed) {
 			if err := h.WatchScrobbler.ScrobbleStop(ctx, event); err != nil {
 				slog.WarnContext(ctx, "failed to queue watch provider stop scrobble", "component", "api", "session", session.ID, "error", err)
@@ -2228,14 +1668,11 @@ func (h *PlaybackHandler) notifyStoppedSession(ctx context.Context, session *pla
 			}
 		}
 	}
-	var deleteErr error
 	if h.AdminStore != nil {
 		if err := h.AdminStore.DeleteSession(ctx, session.ID); err != nil {
 			slog.ErrorContext(ctx, "failed to delete synced session", "component", "api", "session", session.ID, "error", err)
-			deleteErr = fmt.Errorf("delete synced session: %w", err)
 		}
 	}
-	return deleteErr
 }
 
 func (h *PlaybackHandler) cleanupStoppedSessionTransport(ctx context.Context, session *playback.Session) {
@@ -2245,6 +1682,9 @@ func (h *PlaybackHandler) cleanupStoppedSessionTransport(ctx context.Context, se
 	// recipe card it is never a reconstruction aid, so it is revoked on every
 	// stop and abort.
 	h.deleteProxyGrantV3(ctx, session.ID)
+	// The teardown above stopped the remote job, so its stored recipe must not
+	// outlive it: a buffered or retrying request would otherwise rebuild ffmpeg on
+	// the node for a transport that no longer exists.
 	h.deleteNodeRecipeV3(ctx, session.TranscodeTransportID)
 }
 
@@ -2268,11 +1708,13 @@ func (h *PlaybackHandler) recordStopHistory(ctx context.Context, session *playba
 	}
 	if reason == PlaybackEndAborted || reason == PlaybackEndReplaced {
 		h.recordAdminStopHistory(ctx, session, reason)
-		return watchstate.PlaybackStopResult{}, nil
+		return watchstate.PlaybackStopResult{}
 	}
-	result, err := h.persistStopAndHistory(ctx, session, "")
-	h.recordAdminStopHistory(ctx, session, reason)
-	return result, err
+	result := h.persistStopAndHistory(ctx, session)
+	if result.WatchStateErr == nil {
+		_ = h.recordAdminStopHistory(ctx, session, reason)
+	}
+	return result
 }
 
 // recordCommittedPlan gives a native play's entry the subtitle and media
@@ -2331,6 +1773,11 @@ func (h *PlaybackHandler) recordAdminEnd(ctx context.Context, session *playback.
 			return err
 		}
 	}
+	if err := h.AdminStore.RecordHistory(ctx, *entry); err != nil {
+		slog.ErrorContext(ctx, "failed to record admin history", "component", "api", "session", session.ID, "error", err)
+		return err
+	}
+	return nil
 }
 
 // compatPlayHistoryNamespace derives a Jellyfin play's watch-history row ID
@@ -2382,19 +1829,17 @@ func (h *PlaybackHandler) finalizeSessionAbort(ctx context.Context, session *pla
 	if h == nil || session == nil || session.ID == "" {
 		return
 	}
-	h.subtitleSelectionBreaker.forget(session.ID)
-	// Same split as finalizeSessionStopWithResult: settle the start side effects
-	// under their own budget, then take a fresh budget for the durable writes.
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h.cancelPlaybackStartSideEffectsV3(ctx, session.ID)
-	ctx, cancel := teardownContext(ctx)
-	defer cancel()
 
 	if claim.owned && !session.PreparingParty {
 		h.scrobbleAbortedSession(ctx, session)
 		// An abort writes no watch history, but the play happened: the admin
 		// log records it as aborted, unless it is a Jellyfin copy that never
 		// saw it.
-		_, _ = h.recordStopHistory(ctx, session, claim.reason(session.ID, PlaybackEndAborted))
+		h.recordStopHistory(ctx, session, claim.reason(session.ID, PlaybackEndAborted))
 	}
 
 	if h.AdminStore != nil {
@@ -2513,7 +1958,7 @@ func (h *PlaybackHandler) expireSessionCopy(ctx context.Context, session *playba
 	if claim.leased() {
 		ctx = h.withNativeStop(ctx, claim.record, session.ID, claim.receipt)
 	}
-	result, _ := h.finalizeSessionStopWithResult(ctx, session, false, "", PlaybackEndExpired)
+	result := h.finalizeSessionStopWithResult(ctx, session, false, "", PlaybackEndExpired)
 	if result.WatchStateErr == nil {
 		claim.finish(ctx, session.ID, result.HistoryID)
 	}
@@ -2561,12 +2006,18 @@ func (h *PlaybackHandler) handleFinishedSession(ctx context.Context, session *pl
 		reason = PlaybackEndStopped
 	}
 	if playback.IsDetachedFinish(ctx) {
+		reported := session.Position >= 0
 		h.fillDetachedSession(ctx, session, time.Time{})
 		if session.UserID == 0 {
 			return // nothing left that says whose play it was
 		}
+		if reported {
+			// The end's own report (a Jellyfin Stopped report, or the
+			// sample an abort settled on) reached no copy that measures.
+			observeEndSample(session, time.Now())
+		}
 	}
-	_, _ = h.recordStopHistory(ctx, session, reason)
+	h.recordStopHistory(ctx, session, reason)
 }
 
 // detachedFinisher runs the session manager's finish hooks for a play this
@@ -2592,18 +2043,29 @@ type liveSessionReader interface {
 // built from a Jellyfin play row, which keeps only a pseudo-account) takes
 // the live row's. A start time still unknown after that is startedAt, then
 // now.
-func (h *PlaybackHandler) fillDetachedSession(ctx context.Context, session *playback.Session, startedAt time.Time) {
-	if reader, ok := h.AdminStore.(liveSessionReader); ok {
-		live, err := reader.LiveSession(ctx, session.ID)
-		if err != nil && !errors.Is(err, playback.ErrSessionNotFound) {
-			slog.WarnContext(ctx, "failed to read the live row of a detached session", "component", "api", "session", session.ID, "error", err)
-		}
-		if live != nil && session.UserID == 0 {
-			session.UserID, session.ProfileID = live.UserID, live.ProfileID
-		}
-		if live != nil && live.UserID == session.UserID {
-			fillEmptySessionFacts(session, live)
-		}
+// liveSessionOriginReader is liveSessionReader plus whether the row came from
+// the live playback_sessions_sync table rather than the start-time fallback.
+type liveSessionOriginReader interface {
+	LiveSessionWithOrigin(ctx context.Context, sessionID string) (*playback.Session, bool, error)
+}
+
+func (h *PlaybackHandler) fillDetachedSession(ctx context.Context, session *playback.Session, startedAt time.Time) bool {
+	fromLiveRow := false
+	var live *playback.Session
+	var err error
+	if originReader, ok := h.AdminStore.(liveSessionOriginReader); ok {
+		live, fromLiveRow, err = originReader.LiveSessionWithOrigin(ctx, session.ID)
+	} else if reader, ok := h.AdminStore.(liveSessionReader); ok {
+		live, err = reader.LiveSession(ctx, session.ID)
+	}
+	if err != nil && !errors.Is(err, playback.ErrSessionNotFound) {
+		slog.WarnContext(ctx, "failed to read the live row of a detached session", "component", "api", "session", session.ID, "error", err)
+	}
+	if live != nil && session.UserID == 0 {
+		session.UserID, session.ProfileID = live.UserID, live.ProfileID
+	}
+	if live != nil && live.UserID == session.UserID {
+		fillEmptySessionFacts(session, live)
 	}
 	if session.Position < 0 {
 		session.Position = 0
@@ -2857,46 +2319,41 @@ func compatCopyWithoutProgress(session *playback.Session) bool {
 	return session.IsJellyfinCompat && session.Position <= 0
 }
 
-// playbackSeasonEpisodeLister lists a season's available episodes. The
-// catalog episode repository behind EpisodeLookup implements it.
-type playbackSeasonEpisodeLister interface {
-	ListBySeason(ctx context.Context, seriesID string, seasonNum int) ([]*models.Episode, error)
+// playbackSpannedEpisodeLister lists the later episodes a multi-episode file
+// serves. The catalog episode repository behind EpisodeLookup implements it
+// (catalog.SpannedEpisodesSQL, the span every other reader uses).
+type playbackSpannedEpisodeLister interface {
+	SpannedEpisodeIDs(ctx context.Context, fileID int) ([]string, error)
 }
+
+var _ playbackSpannedEpisodeLister = (*catalog.EpisodeRepository)(nil)
 
 // spannedEpisodeTargets finds the later episodes of a completed
 // multi-episode file watched. Playback records the file against its first
 // episode only, and each later episode of the range resolves to the same file,
 // so leaving them unwatched would offer the file again as the next episode.
+// The range is in the numbers the file is named with, which a series shown in
+// another order does not show.
 func (h *PlaybackHandler) spannedEpisodeTargets(ctx context.Context, file *models.MediaFile) ([]watchstate.LeafWatchTarget, error) {
 	if file.EpisodeID == "" || file.MultiEpisodeEnd <= file.MultiEpisodeStart {
 		return nil, nil
 	}
-	lister, ok := h.EpisodeLookup.(playbackSeasonEpisodeLister)
+	lister, ok := h.EpisodeLookup.(playbackSpannedEpisodeLister)
 	if !ok {
 		return nil, nil
 	}
-	first, err := h.EpisodeLookup.GetByID(ctx, file.EpisodeID)
-	if err != nil || first == nil {
-		return nil, err
-	}
-	season, err := lister.ListBySeason(ctx, first.SeriesID, first.SeasonNumber)
+	ids, err := lister.SpannedEpisodeIDs(ctx, file.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list episodes spanned by file %d: %w", file.ID, err)
 	}
-	// Only the episodes the file serves: lookups stop catalog.MaxEpisodeSpan
-	// episodes past the first.
-	last := min(file.MultiEpisodeEnd, first.EpisodeNumber+catalog.MaxEpisodeSpan)
-	var targets []watchstate.LeafWatchTarget
-	for _, episode := range season {
-		if episode.EpisodeNumber > first.EpisodeNumber &&
-			episode.EpisodeNumber >= file.MultiEpisodeStart && episode.EpisodeNumber <= last {
-			targets = append(targets, watchstate.LeafWatchTarget{MediaItemID: episode.ContentID})
-		}
+	targets := make([]watchstate.LeafWatchTarget, 0, len(ids))
+	for _, id := range ids {
+		targets = append(targets, watchstate.LeafWatchTarget{MediaItemID: id})
 	}
 	return targets, nil
 }
 
-func playbackFileTarget(file *models.MediaFile) string {
+func playbackProgressTarget(file *models.MediaFile) string {
 	if file == nil {
 		return ""
 	}
@@ -2904,32 +2361,6 @@ func playbackFileTarget(file *models.MediaFile) string {
 		return file.EpisodeID
 	}
 	return file.ContentID
-}
-
-// playbackProgressTarget is the canonical identity boundary for watch state.
-// A media file can belong to a layout-alias episode row; progress, history,
-// resume, and scrobbles must use the canonical episode that the catalog
-// displays, while file-scoped work keeps the stored EpisodeID.
-//
-// A failed lookup is returned, never replaced by the stored alias id: writing
-// watch state under the hidden identity is exactly the bug this boundary
-// prevents, so the caller must retry instead.
-func (h *PlaybackHandler) playbackProgressTarget(ctx context.Context, file *models.MediaFile) (string, error) {
-	targetID := playbackFileTarget(file)
-	if targetID == "" || file == nil || file.EpisodeID == "" || h == nil || h.EpisodeAliasLookup == nil {
-		return targetID, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	canonicalID, found, err := h.EpisodeAliasLookup.ResolveCanonicalEpisodeIDByAlias(ctx, file.EpisodeID)
-	if err != nil {
-		return "", fmt.Errorf("resolving canonical episode %s for watch state: %w", file.EpisodeID, err)
-	}
-	if found && canonicalID != "" {
-		return canonicalID, nil
-	}
-	return targetID, nil
 }
 
 func (h *PlaybackHandler) persistSeriesPlaybackPreference(
@@ -3006,184 +2437,6 @@ func (h *PlaybackHandler) persistAudioPreference(
 }
 
 // --- Handler methods ---
-
-// HandleStartPlayback starts playback. Protocol v3 is the only protocol this
-// endpoint speaks: a start that does not declare it comes from a build that
-// predates the contract and cannot interpret a plan, so it is refused with
-// 426 rather than served something it would misread.
-func (h *PlaybackHandler) HandleStartPlayback(w http.ResponseWriter, r *http.Request) {
-	if apimw.GetUserID(r.Context()) == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlaybackV3BodyBytes))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	var envelope struct {
-		ProtocolVersion        *int            `json:"protocol_version"`
-		AllowAlternateVersions json.RawMessage `json:"allow_alternate_versions"`
-		Capabilities           *struct {
-			VideoEvidence *string `json:"video_evidence"`
-			AudioEvidence *string `json:"audio_evidence"`
-		} `json:"client_capabilities"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-	if envelope.ProtocolVersion == nil || *envelope.ProtocolVersion != playback.ProtocolV3 ||
-		envelope.Capabilities == nil || envelope.Capabilities.VideoEvidence == nil || envelope.Capabilities.AudioEvidence == nil {
-		upgrade := playback.LegacyUpgradeErrorV3()
-		writeError(w, http.StatusUpgradeRequired, upgrade.Error, upgrade.Message)
-		return
-	}
-	// V1 remains frozen: ignore the v2-only fixed-source control just as the
-	// legacy decoder ignored this unknown field before it was introduced.
-	if len(envelope.AllowAlternateVersions) > 0 {
-		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(body, &fields) // The envelope was validated above.
-		delete(fields, "allow_alternate_versions")
-		body, _ = json.Marshal(fields)
-	}
-	h.handleStartPlaybackV3(w, r, body)
-}
-
-// ownsPlaybackSession reports whether the authenticated account and acting
-// profile own session. Profiles on one account share a user ID, so checking
-// the account alone would let a sibling profile move or stop another
-// profile's playback and write its watch history.
-func ownsPlaybackSession(ctx context.Context, session *playback.Session) bool {
-	return session.UserID == apimw.GetUserID(ctx) && session.ProfileID == apimw.GetProfileID(ctx)
-}
-
-// HandleUpdateProgress handles POST /playback/{session_id}/progress.
-func (h *PlaybackHandler) HandleUpdateProgress(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	sessionID := chi.URLParam(r, "session_id")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Session ID is required")
-		return
-	}
-	setPlaybackSessionLogContext(r, sessionID)
-	session, err := h.sessionMgr.GetSession(sessionID)
-	if err != nil {
-		if errors.Is(err, playback.ErrSessionNotFound) {
-			// Progress for a session that is already gone (e.g. a version
-			// switch deleted it while a 10s progress tick was in flight) is a
-			// benign no-op, not an error the client must handle. Answer 204 so
-			// browsers don't log a 404 on every switch.
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load playback session")
-		return
-	}
-	if !ownsPlaybackSession(r.Context(), session) {
-		writeError(w, http.StatusForbidden, "forbidden", "Session belongs to another user")
-		return
-	}
-	wasPaused := session.IsPaused
-
-	var req progressRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
-		return
-	}
-
-	err = h.sessionMgr.UpdateProgress(sessionID, req.Position, req.IsPaused)
-	if err != nil {
-		if errors.Is(err, playback.ErrSessionNotFound) {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update progress")
-		return
-	}
-	h.syncSessionsOnPauseChange(r.Context(), wasPaused, req.IsPaused)
-	// Bridge progress carries no sequence: its pause state is announced in
-	// arrival order (a native v2 session's row ignores it).
-	h.SessionPauseReported(r.Context(), sessionID, req.IsPaused)
-
-	// Persist progress to UserStore (best-effort).
-	if sess, getErr := h.sessionMgr.GetSession(sessionID); getErr == nil {
-		h.persistProgress(r.Context(), sess, playback.ProgressSampleV3{Position: req.Position, IsPaused: req.IsPaused}, time.Now().UTC())
-		// The first progress report after attach is the probe-before-attach
-		// hook: evidence may have landed while no session was registered, so
-		// the attach-side check replayed nothing yet. Replays are idempotent
-		// (a settled selection is a byte-equal no-op), bounded to one
-		// heartbeat-triggered check per session attach generation.
-		h.reconcilePendingAudioStartup(r.Context(), sessionID)
-		if !sess.DisableProgressPersistence && h.WatchScrobbler != nil && wasPaused != sess.IsPaused {
-			if file, loadErr := h.loadFileByPreferredID(r.Context(), requestedMediaFileID(sess), sess.MediaFileID); loadErr == nil && file != nil {
-				targetID, targetErr := h.playbackProgressTarget(r.Context(), file)
-				if targetErr != nil {
-					slog.WarnContext(r.Context(), "failed to resolve canonical episode for heartbeat scrobble", "component", "api",
-						"session", sessionID, "error", targetErr)
-				} else if targetID != "" {
-					event := h.scrobbleEventForSession(r.Context(), sess, targetID, float64(file.Duration), sess.Position)
-					if sess.IsPaused {
-						if err := h.WatchScrobbler.ScrobblePause(r.Context(), event); err != nil {
-							slog.WarnContext(r.Context(), "failed to queue watch provider pause scrobble", "component", "api", "session", sessionID, "error", err)
-						}
-					} else if err := h.WatchScrobbler.ScrobbleStart(r.Context(), event); err != nil {
-						slog.WarnContext(r.Context(), "failed to queue watch provider resume scrobble", "component", "api", "session", sessionID, "error", err)
-					}
-				}
-			}
-		}
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// HandleStopPlayback handles DELETE /playback/{session_id}.
-func (h *PlaybackHandler) HandleStopPlayback(w http.ResponseWriter, r *http.Request) {
-	userID := apimw.GetUserID(r.Context())
-	if userID == 0 {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	sessionID := chi.URLParam(r, "session_id")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Session ID is required")
-		return
-	}
-	setPlaybackSessionLogContext(r, sessionID)
-
-	session, err := h.sessionMgr.GetSession(sessionID)
-	if err != nil {
-		if errors.Is(err, playback.ErrSessionNotFound) {
-			writePlaybackSessionNotFound(w)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load playback session")
-		return
-	}
-	if !ownsPlaybackSession(r.Context(), session) {
-		writeError(w, http.StatusForbidden, "forbidden", "Session belongs to another user")
-		return
-	}
-
-	err = h.stopPlaybackSession(r.Context(), session, PlaybackEndStopped)
-	if err != nil {
-		if errors.Is(err, playback.ErrSessionNotFound) {
-			writePlaybackSessionNotFound(w)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to stop playback session")
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
 
 func (h *PlaybackHandler) loadAuthorizedFile(r *http.Request, fileID int) (*models.MediaFile, error) {
 	if h.fileResolver == nil || h.ItemAccess == nil {
@@ -3277,9 +2530,11 @@ func alignedSeekSeconds(seekSeconds float64, segmentDuration int, targetVideoCod
 	return float64(computeStartSegment(seekSeconds, segmentDuration) * segmentDuration)
 }
 
-// HandleGetTranscodeManifest handles GET /playback/transcode/{session_id}/master.m3u8.
-// Auth is optional — the session UUID serves as an access token (same pattern
-// as /stream/{session_id}). When auth context is present, ownership is verified.
+// HandleGetTranscodeManifest handles GET /playback/transcode/{session_id}/master.m3u8,
+// and HEAD, whose body net/http drops.
+// Legacy transports allow the session UUID to act as the access capability.
+// Header-authenticated V3 transports require the live session owner on every
+// request; their UUID is only a route identifier.
 //
 // Known-duration encoded sessions expose a synthetic full VOD manifest so the
 // player can seek immediately. Copy-video sessions expose FFmpeg's real
@@ -3289,7 +2544,7 @@ func alignedSeekSeconds(seekSeconds float64, segmentDuration int, targetVideoCod
 // Errors: 404 (playback_session_not_found / not_found) when the session is
 // missing or cannot be reconstructed, 503 (unavailable) while the transcode is
 // temporarily unavailable, and — for tone-map execution failures — 422
-// (unsupported) with an X-Vio-Tone-Map-Execution-Error header of
+// (unsupported) with an X-Silo-Tone-Map-Execution-Error header of
 // source_revision_changed or source_preflight_rejected. The 422 responses are
 // additive to the existing 404 and 503 cases; the Jellyfin-compatible 415
 // mapping is a separate surface and unchanged.
@@ -3352,6 +2607,9 @@ func (h *PlaybackHandler) HandleGetTranscodeManifest(w http.ResponseWriter, r *h
 			return
 		}
 	}
+	if transcodeSession == nil && h.relayStaleCopyToCardNode(w, r, session, card, "/master.m3u8") {
+		return
+	}
 	if transcodeSession == nil {
 		// Local transcode whose process state was lost: reconstruct it from the
 		// token recipe. The manifest path has no segment context, so pass -1 (use
@@ -3379,17 +2637,9 @@ func (h *PlaybackHandler) HandleGetTranscodeManifest(w http.ResponseWriter, r *h
 	if writeManifestQueryTooLong(w, err) {
 		return
 	}
-	if err != nil {
-		// Switchover overlap: a replan publishes its successor only after the
-		// successor's first manifest is ready, so this live path normally
-		// succeeds. When it does not (the predecessor's directory is retained
-		// while the client's old playlist is in flight), serve the displaced
-		// generation instead of 503.
-		if fallbackManifest, ok := h.retainedGenerationManifest(sessionID, "segment/", r.URL.RawQuery); ok {
-			slog.InfoContext(r.Context(), "transcode manifest served from the retained switchover generation",
-				"component", "api", "session", sessionID, "playback_session_id", sessionID)
-			manifest, err = fallbackManifest, nil
-		}
+	if errors.Is(err, playback.ErrSubtitleRenditionNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "Subtitle rendition not found")
+		return
 	}
 	if err != nil {
 		slog.Log(r.Context(), ctxerr.LogLevel(r.Context(), err, slog.LevelError), "build transcode manifest", "component", "api", "error", err, "session", sessionID, "playback_session_id", sessionID)
@@ -3397,38 +2647,7 @@ func (h *PlaybackHandler) HandleGetTranscodeManifest(w http.ResponseWriter, r *h
 		return
 	}
 	playback.WarnIfPlaylistOversized(r.Context(), "api", sessionID, manifest)
-
-	writeTranscodeManifestResponse(w, r, manifest)
-}
-
-// writeTranscodeManifestResponse emits an HLS playlist body through the
-// shared writer, which gzips a large playlist for a client that accepts it and
-// states the exact length either way.
-func writeTranscodeManifestResponse(w http.ResponseWriter, r *http.Request, manifest []byte) {
 	playback.WriteHLSManifest(w, r, manifest)
-}
-
-// acceptsGzipEncoding reports whether an Accept-Encoding header lists gzip
-// with a non-zero quality, honoring an explicit q=0 refusal so a client that
-// disabled gzip is not sent an encoding it rejected.
-func acceptsGzipEncoding(header string) bool {
-	for _, part := range strings.Split(header, ",") {
-		fields := strings.Split(strings.TrimSpace(part), ";")
-		if len(fields) == 0 || !strings.EqualFold(strings.TrimSpace(fields[0]), "gzip") {
-			continue
-		}
-		for _, param := range fields[1:] {
-			param = strings.TrimSpace(param)
-			if len(param) < 2 || !strings.EqualFold(param[:2], "q=") {
-				continue
-			}
-			if q, err := strconv.ParseFloat(strings.TrimSpace(param[2:]), 64); err == nil && q == 0 {
-				return false
-			}
-		}
-		return true
-	}
-	return false
 }
 
 func writePlaybackToneMapExecutionError(w http.ResponseWriter, err error) bool {
@@ -3450,108 +2669,20 @@ func writePlaybackToneMapExecutionError(w http.ResponseWriter, err error) bool {
 	return false
 }
 
-// transcodeDecodeErrorHeader names the machine-readable decode verdict on a
-// manifest/segment response that revokes a generation whose decoder rejected
-// the source. Clients classify on it to replan instead of retrying the stream.
-// transcodeDecodeErrorCode is the value of that header, distinct from the
-// tone-map header so a client can tell an undecodable source from an
-// executor-recipe mismatch.
-const (
-	transcodeDecodeErrorHeader = playback.DecodeErrorHeader
-	transcodeDecodeErrorCode   = playback.DecodeErrorSourceRejectedCode
-)
-
-// writePlaybackDecodeError answers a media route whose running decoder has
-// rejected the source. It is deliberately permanent (422, not a 404 retry
-// loop): hls.js would otherwise exhaust its recovery budget and report only a
-// startup timeout, leaving the reason invisible to the player and the owner.
-func writePlaybackDecodeError(w http.ResponseWriter) {
-	w.Header().Set(transcodeDecodeErrorHeader, transcodeDecodeErrorCode)
-	writeError(w, http.StatusUnprocessableEntity, "decode_failed", "The media source could not be decoded.")
-}
-
-// writePlaybackSegmentError maps a segment-retrieval failure to its HTTP
-// response. A segment that is absent (ErrSegmentNotFound) or whose transcode
-// process exited before the segment materialized (ErrTranscodeFailed) is
-// terminal for this generation: it will never appear, so the client re-plans
-// instead of retrying a dead encode. A user stop that kills ffmpeg while a
-// segment request is already waiting surfaces as ErrTranscodeFailed, and a
-// stopped session is not a server defect. Both map to 404, mirroring
-// hlsSegmentErrorResponse on the Jellyfin-compatible surface. A playlist that
-// is still being produced (ErrManifestNotReady) is transient and stays
-// retryable as 503. A restart whose virtual-provider resolve hit the
-// session-bound absent-pin / trusted-persisted sentinels is a dependency
-// failure the client can recover from on the next segment request (provider
-// relists renumber ids), so it is a retryable 503 with a
-// virtual_resolve_failed problem code instead of a fatal 500 the player
-// treats as a dead generation. A generation whose decoder rejected the source
-// answers the same permanent 422 decode_failed verdict as the manifest path and
-// the remote node (writePlaybackDecodeError) instead of a retryable 500.
-// Everything else is an unexpected server error.
-func writePlaybackSegmentError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, playback.ErrSegmentNotFound), errors.Is(err, playback.ErrTranscodeFailed),
-		errors.Is(err, playback.ErrVirtualSourceDemuxFailed):
-		// A demux-stamped virtual source can never produce this segment, so it
-		// is terminal for the route exactly like a stopped process; the client
-		// replans against another candidate rather than retrying.
-		writeError(w, http.StatusNotFound, "not_found", "Segment not found")
-	case errors.Is(err, playback.ErrStaleSegmentGeneration):
-		// The URL named a generation that is no longer live and has no retained
-		// bytes to serve. A valid response would mix generations, so refuse with
-		// a permanent precondition failure; the client reloads the manifest and
-		// re-addresses the segment to the current generation.
-		writeError(w, http.StatusPreconditionFailed, "stale_generation", "Segment generation is stale")
-	case errors.Is(err, playback.ErrManifestNotReady):
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "Transcode session is temporarily unavailable")
-	case errors.Is(err, playback.ErrSegmentIncomplete):
-		// The bytes exist but are not a whole segment: the writer is still
-		// filling the name. Tell the client to come back rather than hand it a
-		// body it cannot decode.
-		w.Header().Set("Retry-After", strconv.Itoa(playback.SegmentIncompleteRetryAfterSeconds))
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "Segment is not complete yet")
-	case errors.Is(err, playback.ErrSourceDecodeRejected):
-		// A revoked generation cannot produce a playable segment. The manifest
-		// path and the remote node already answer the permanent decode verdict,
-		// so the segment path must not turn a terminal decode failure into a
-		// retryable 500 the player treats as a dead generation.
-		writePlaybackDecodeError(w)
-	case errors.Is(err, virtuallibrary.ErrSessionBoundCandidateAbsent), errors.Is(err, virtuallibrary.ErrPersistedCandidateTrusted):
-		writeError(w, http.StatusServiceUnavailable, "virtual_resolve_failed", "Failed to resolve virtual source")
-	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load segment")
-	}
-}
-
-// retainedGenerationManifest builds the displaced generation's playlist for
-// the served route, reporting false when no retained generation exists or it
-// cannot produce a manifest.
-func (h *PlaybackHandler) retainedGenerationManifest(sessionID, segPrefix, rawQuery string) ([]byte, bool) {
-	retained := h.tm.GetRetainedTranscodeSession(sessionID)
-	if retained == nil {
-		return nil, false
-	}
-	manifest, err := retained.BuildPlaybackManifest(segPrefix, rawQuery)
-	if err != nil {
-		return nil, false
-	}
-	return manifest, true
-}
-
 // HandleGetTranscodeSegment handles GET /playback/transcode/{session_id}/segment/{name}.
 // Authorization follows the same negotiated legacy-versus-header-authenticated
 // rule as the manifest endpoint above.
 //
 // Errors: 404 (playback_session_not_found / not_found) when the session is
-// missing or cannot be reconstructed, or the segment does not exist, or the
-// transcode process exited before the segment materialized (including a stop
-// that killed ffmpeg mid-request); 503 (unavailable) while the transcode is
-// temporarily unavailable; 422 (decode_failed) when the running decoder has
-// permanently rejected the source; and — for tone-map execution failures — 422
-// (unsupported) with an X-Vio-Tone-Map-Execution-Error header of
-// source_revision_changed or source_preflight_rejected. The 422 responses are
-// additive to the existing 404 and 503 cases; the Jellyfin-compatible 415
-// mapping is a separate surface and unchanged.
+// missing or cannot be reconstructed, or the segment does not exist; 404
+// (playback_transport_superseded) when the URL's silo_transport names a
+// transport a replan replaced; 503
+// (unavailable) while the transcode is temporarily unavailable; and — for
+// tone-map execution failures — 422 (unsupported) with an
+// X-Silo-Tone-Map-Execution-Error header of source_revision_changed or
+// source_preflight_rejected. The 422 responses are additive to the existing
+// 404 and 503 cases; the Jellyfin-compatible 415 mapping is a separate surface
+// and unchanged.
 func (h *PlaybackHandler) HandleGetTranscodeSegment(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "session_id")
 	// Before anything is loaded or rebuilt: loading a live session whose
@@ -3613,24 +2744,6 @@ func (h *PlaybackHandler) HandleGetTranscodeSegment(w http.ResponseWriter, r *ht
 		w = httpstream.NotifySegmentDelivery(w, r, func() { h.sessionMgr.TouchPlayback(sessionID, requestedSegment) })
 	}
 
-	// Capture the delivered virtual candidate and its health state before the
-	// segment is served. A full-segment delivery may clear exactly the failure
-	// stamp observed here; a failure that lands while bytes are in flight is
-	// newer and the identity/failed_at fence preserves it, mirroring the
-	// direct-play path's transport-start capture. Recovery runs once per
-	// delivered session (the first fully served segment), so a long stream does
-	// not issue a read+write per segment.
-	virtualFileID, virtualDeliveredPath, virtualDelivery := virtualTranscodeDelivery(session, card)
-	if virtualDelivery {
-		if _, cleared := h.virtualDeliveryCleared.Load(sessionID); cleared {
-			virtualDelivery = false
-		}
-	}
-	var virtualObservedFailedAt *time.Time
-	if virtualDelivery {
-		virtualObservedFailedAt = h.observeVirtualCandidateFailure(r.Context(), virtualFileID)
-	}
-
 	transcodeSession := h.tm.GetTranscodeSession(sessionID)
 	if transcodeSession == nil && session.TranscodeNodeURL != "" {
 		h.touchSessionActivity(sessionID)
@@ -3638,11 +2751,11 @@ func (h *PlaybackHandler) HandleGetTranscodeSegment(w http.ResponseWriter, r *ht
 		transcodeSession, served = h.relayOrRehomeTranscode(w, r, session, clientRecipeCard(card, claims), requestedSegment,
 			"/segment/"+chi.URLParam(r, "name"))
 		if served {
-			if virtualDelivery && h.clearVirtualCandidateRecovered(r.Context(), virtualFileID, virtualDeliveredPath, virtualObservedFailedAt) {
-				h.virtualDeliveryCleared.Store(sessionID, struct{}{})
-			}
 			return
 		}
+	}
+	if transcodeSession == nil && h.relayStaleCopyToCardNode(w, r, session, card, "/segment/"+chi.URLParam(r, "name")) {
+		return
 	}
 	if transcodeSession == nil {
 		// Resume near the segment the client is fetching so reconstruct does not
@@ -3660,324 +2773,26 @@ func (h *PlaybackHandler) HandleGetTranscodeSegment(w http.ResponseWriter, r *ht
 	}
 	h.touchSessionActivity(sessionID)
 
-	// Fail the generation before opening any segment: once the decoder has
-	// rejected the source, the files on disk are garbage output and serving
-	// them only delays the client's fatal error until its startup guard times
-	// out. The permanent verdict drives the client's failure_recovery replan.
-	if transcodeSession.IsSourceRejected() {
-		writePlaybackDecodeError(w)
-		return
-	}
-
-	// A detached far-seek restart that failed without rotating the generation
-	// latches its verdict here. Answer it instead of entering the recovery path
-	// again: the retry would schedule another restart on the same dead source
-	// and return stale_generation, so the client would spend its recovery
-	// budget before reaching the ordinary failure path.
-	if restartErr := transcodeSession.AsyncRestartFailure(); restartErr != nil {
-		if writePlaybackToneMapExecutionError(w, restartErr) {
-			return
-		}
-		writePlaybackSegmentError(w, restartErr)
-		return
-	}
-
 	segmentName := chi.URLParam(r, "name")
 	if isSubtitleSegment {
 		// Subtitle rendition segments never wait out or restart the video
-		// pipeline: they are answered from the cues already on disk.
+		// pipeline: they are answered from the cues already on disk, or read
+		// through the source's index.
 		transcodeSession.ServeSubtitleSegment(w, r, segmentName)
 		return
 	}
-	requestedGeneration := strings.TrimSpace(r.URL.Query().Get(playback.GenerationQueryParam))
-	// servedSession is the generation the returned lease came from: the live
-	// one normally, the retained predecessor during the switchover overlap. The
-	// delivery report below must name the session that owns the lease's
-	// generation.
-	servedSession := transcodeSession
-	// A URL minted against an older generation is only answerable by a retained
-	// generation that explicitly owns that token, or by the live generation when
-	// it restarted in place at or before the requested segment: segment numbers
-	// are absolute in the HLS timeline, so the live generation at that index is
-	// the same timeline position the displaced playlist asked for. In that case
-	// the request continues down the ordinary open/wait/restart path with no
-	// token, and the final fence is skipped for it (the generation rotation is
-	// the server's own response to the seek, not a different stream).
-	continuationServe := false
-	continuationSuccessorToken := ""
-	var segmentLease *playback.SegmentLease
-	var err error
-	if requestedGeneration != "" && !transcodeSession.MatchesGenerationToken(requestedGeneration) {
-		if retained := h.tm.GetRetainedTranscodeSession(sessionID); retained != nil && retained.MatchesGenerationToken(requestedGeneration) {
-			segmentLease, err = retained.OpenSegmentForGeneration(segmentName, requestedGeneration)
-			servedSession = retained
-		} else if restartStart, successorToken, ok := transcodeSession.RestartContinuationSegment(requestedGeneration, segmentName); ok {
-			slog.InfoContext(r.Context(), "transcode segment served from the live generation after an in-place restart",
-				"component", "api", "session", sessionID, "playback_session_id", sessionID,
-				"segment", segmentName, "requested_segment", requestedSegment,
-				"restart_start_segment", restartStart)
-			continuationServe = true
-			continuationSuccessorToken = successorToken
-			requestedGeneration = ""
-			segmentLease, err = transcodeSession.OpenSegmentForGeneration(segmentName, "")
-		} else {
-			err = playback.ErrStaleSegmentGeneration
-		}
-	} else {
-		segmentLease, err = transcodeSession.OpenSegmentForGeneration(segmentName, requestedGeneration)
-	}
-	// A name the writer has opened but not finished is not a segment yet. Wait
-	// for it within the same budget a missing segment gets; a writer that never
-	// completes answers the retryable verdict below instead of a 404 or a
-	// restart, because a restart would not make the bytes arrive.
-	if err != nil && errors.Is(err, playback.ErrSegmentIncomplete) {
-		segmentLease, err = transcodeSession.WaitForOpenSegmentGenerationContext(r.Context(), segmentName, requestedGeneration, transcodeSession.SegmentCompletionBudget())
-	}
-	if err != nil && errors.Is(err, playback.ErrSegmentNotFound) && requestedGeneration == "" {
-		// Switchover overlap: a same-session replan publishes its successor
-		// once the successor's first manifest is ready, but a client on a
-		// token minted before segment URLs carried a generation keeps
-		// requesting the session-keyed playlist and its old segments for a
-		// moment after a track/version switch. A segment the new generation has
-		// not produced, but the displaced generation still holds, is served
-		// from the retained predecessor instead of entering the wait/restart
-		// machinery (or 404-ing). A generation-scoped request is routed by its
-		// token above, so it never falls through to here; the new generation
-		// becomes authoritative as soon as it produces the segment. The
-		// retained entry is replaced on the next switch and expires after the
-		// bounded window, so stale bytes cannot be served indefinitely.
-		if retained := h.tm.GetRetainedTranscodeSession(sessionID); retained != nil {
-			if lease, retainedErr := retained.OpenSegment(segmentName); retainedErr == nil {
-				slog.InfoContext(r.Context(), "transcode segment served from the retained switchover generation",
-					"component", "api", "session", sessionID, "playback_session_id", sessionID, "segment", segmentName)
-				segmentLease, err = lease, nil
-				servedSession = retained
-			}
-		}
-	}
-	// Wait/restart recovery may only run against the generation the request
-	// named. A matching retained generation that lacks the segment is terminal
-	// (its bytes were never produced and the live generation is a different
-	// stream), and a token that no longer names the live generation must not
-	// buy the request a wait or an FFmpeg restart it will refuse under the
-	// final lease fence. Convert both to the stale-generation verdict so the
-	// client reloads the manifest instead.
-	if err != nil && errors.Is(err, playback.ErrSegmentNotFound) &&
-		requestedGeneration != "" && !transcodeSession.MatchesGenerationToken(requestedGeneration) {
-		err = playback.ErrStaleSegmentGeneration
-	}
-	if err != nil && errors.Is(err, playback.ErrSegmentNotFound) {
-		segNum, parseErr := playback.ParseSegmentNumber(segmentName)
-		if parseErr == nil {
-			// The restart clock starts here, before any stalled-head wait, so a
-			// wait followed by the restart continuation draws from one bounded
-			// budget instead of composing two full timeouts.
-			recoveryStarted := time.Now()
-			now := time.Now()
-			// The request's arrival number orders overlapping waits and the
-			// restarts after them: a wait that outlives a newer seek must not
-			// move the generation to its older target.
-			recoverySeq := transcodeSession.BeginSegmentRecovery()
-			decision := transcodeSession.SegmentRecoveryDecisionForRequest(segNum, recoverySeq, now)
-			if decision.SeekTarget {
-				// The request names a position the current generation cannot
-				// reach (ahead of its window, or behind a restart's own start):
-				// it is the viewer's newest seek target, and every older wait or
-				// restart becomes superseded.
-				transcodeSession.MarkSegmentSeek(recoverySeq)
-			}
-			segmentStalled := false
-			lastProducedAgeMS := int64(-1)
-			if !decision.Progress.LastProducedAt.IsZero() {
-				lastProducedAgeMS = now.Sub(decision.Progress.LastProducedAt).Milliseconds()
-			}
-			slog.InfoContext(r.Context(), "transcode segment missing", "component", "api",
-				"segment", segmentName,
-				"requested_segment", segNum,
-				"produced_head", decision.Progress.ProducedHead,
-				"last_requested_segment", decision.Progress.LastRequestedSegment,
-				"start_segment_number", decision.Progress.StartSegmentNumber,
-				"last_produced_age_ms", lastProducedAgeMS,
-				"wait_timeout_ms", decision.WaitTimeout.Milliseconds(),
-				"restart_on_timeout", decision.RestartOnTimeout,
-				"reason", decision.Reason,
-				"session", sessionID,
-				"playback_session_id", sessionID,
-			)
-			if decision.Wait {
-				slog.InfoContext(r.Context(), "transcode segment wait", "component", "api",
-					"segment", segmentName,
-					"requested_segment", segNum,
-					"produced_head", decision.Progress.ProducedHead,
-					"last_requested_segment", decision.Progress.LastRequestedSegment,
-					"start_segment_number", decision.Progress.StartSegmentNumber,
-					"last_produced_age_ms", lastProducedAgeMS,
-					"wait_timeout_ms", decision.WaitTimeout.Milliseconds(),
-					"restart_on_timeout", decision.RestartOnTimeout,
-					"reason", decision.Reason,
-					"session", sessionID,
-					"playback_session_id", sessionID,
-				)
-				stall := time.Duration(0)
-				if decision.Reason == "near_produced_head" {
-					stall = playback.SegmentStallTimeoutFor(transcodeSession.Opts())
-				}
-				segmentLease, err = transcodeSession.WaitForOpenSegmentRecoveryContext(r.Context(), segmentName, requestedGeneration, recoverySeq, decision.WaitTimeout, stall)
-				if errors.Is(err, playback.ErrSegmentRecoverySuperseded) {
-					// A newer seek replaced this target: the viewer is no longer
-					// waiting for these bytes. Answer the fence so this request
-					// refetches the playlist the newest seek produces.
-					err = playback.ErrStaleSegmentGeneration
-				}
-				if errors.Is(err, playback.ErrSegmentStalled) {
-					stalledHead := transcodeSession.SegmentProgress(time.Now()).ProducedHead
-					slog.WarnContext(r.Context(), "transcode segment production stalled", "component", "api", "segment", segmentName, "requested_segment", segNum, "produced_head", stalledHead, "reason", decision.Reason, "session", sessionID, "playback_session_id", sessionID)
-					decision.RestartOnTimeout = true
-					segmentStalled = true
-					err = playback.ErrSegmentNotFound
-				}
-				if err != nil && errors.Is(err, playback.ErrSegmentNotFound) {
-					slog.InfoContext(r.Context(), "transcode segment wait timeout", "component", "api",
-						"segment", segmentName,
-						"requested_segment", segNum,
-						"produced_head", decision.Progress.ProducedHead,
-						"last_requested_segment", decision.Progress.LastRequestedSegment,
-						"start_segment_number", decision.Progress.StartSegmentNumber,
-						"last_produced_age_ms", lastProducedAgeMS,
-						"wait_timeout_ms", decision.WaitTimeout.Milliseconds(),
-						"restart_on_timeout", decision.RestartOnTimeout,
-						"reason", decision.Reason,
-						"session", sessionID,
-						"playback_session_id", sessionID,
-					)
-				}
-			}
-
-			// If the segment is still missing (timed out, or outside the
-			// active encode range), either restart at the exact manifest-derived
-			// timeline position or return 404 for copy-mode segments outside the
-			// current manifest window.
-			//
-			// A newer seek that arrived while this request waited owns the
-			// generation. Restarting here would move FFmpeg to the older target
-			// and leave the viewer's target unproduced, so the request answers
-			// the fence and follows the newest playlist instead.
-			if err != nil && errors.Is(err, playback.ErrSegmentNotFound) && decision.RestartOnTimeout &&
-				transcodeSession.SegmentRecoverySuperseded(recoverySeq) {
-				err = playback.ErrStaleSegmentGeneration
-			}
-			if err != nil && errors.Is(err, playback.ErrSegmentNotFound) && decision.RestartOnTimeout {
-				if (decision.Reason == playback.SegmentRecoveryFarSeekReason || segmentStalled) && !transcodeSession.IsCopyVideo() {
-					h.tm.RestartSegmentAsyncForRequest(sessionID, transcodeSession, segNum, recoverySeq)
-					segmentLease, err = transcodeSession.WaitForRestartContinuationForRecovery(segmentName, playback.RestartContinuationRemaining(recoveryStarted), recoverySeq)
-					if errors.Is(err, playback.ErrSegmentRecoverySuperseded) {
-						err = playback.ErrStaleSegmentGeneration
-					}
-					if err == nil && requestedGeneration != "" {
-						if _, token, ok := transcodeSession.RestartContinuationSegment(requestedGeneration, segmentName); ok {
-							continuationSuccessorToken = token
-						} else if transcodeSession.MatchesGenerationToken(requestedGeneration) {
-							continuationSuccessorToken = requestedGeneration
-						} else {
-							_ = segmentLease.Close()
-							segmentLease = nil
-							err = playback.ErrStaleSegmentGeneration
-						}
-					}
-					if err == nil {
-						continuationServe = true
-					}
-				} else {
-					_, ok, restartErr := h.tm.RestartSegmentLockedForRecovery(
-						r.Context(),
-						sessionID,
-						transcodeSession,
-						segNum,
-						recoverySeq,
-					)
-					if errors.Is(restartErr, playback.ErrSegmentRecoverySuperseded) {
-						// A newer seek owns the generation; this target is stale.
-						err = playback.ErrStaleSegmentGeneration
-						restartErr = nil
-					}
-					// A restart skipped because the request ended is not a failure.
-					if restartErr != nil && !errors.Is(restartErr, playback.ErrManifestNotReady) && !errors.Is(restartErr, r.Context().Err()) {
-						slog.ErrorContext(r.Context(), "restart transcode at missing segment", "component", "api", "error", restartErr, "segment", segmentName, "session", sessionID, "playback_session_id", sessionID)
-					}
-
-					// Copy-mode with an unresolved seek target (ok=false, no error)
-					// means the manifest can't place this segment yet. Don't restart
-					// at a fabricated position; surface ErrSegmentNotFound so the
-					// client retries while the session keeps producing manifest.
-					// Mirrors the transcode-node guard in
-					// internal/transcodenode/server.go.
-					if err == nil && !ok && restartErr == nil && transcodeSession.IsCopyVideo() {
-						err = playback.ErrSegmentNotFound
-					}
-
-					if restartErr != nil {
-						err = restartErr
-					} else if ok {
-						slog.InfoContext(r.Context(), "transcode seek restart", "component", "api",
-							"segment", segmentName,
-							"requested_segment", segNum,
-							"produced_head", decision.Progress.ProducedHead,
-							"start_segment_number", decision.Progress.StartSegmentNumber,
-							"reason", decision.Reason,
-							"stalled", segmentStalled,
-							"session", sessionID,
-							"playback_session_id", sessionID,
-						)
-						// Throttler + exit monitor re-arm via the session's
-						// restart hook. A newer seek ends the hold instead of
-						// making this request wait for a position the viewer
-						// left.
-						segmentLease, err = transcodeSession.WaitForOpenSegmentRecoveryContext(r.Context(), segmentName, "", recoverySeq, 30*time.Second, 0)
-						if errors.Is(err, playback.ErrSegmentRecoverySuperseded) {
-							err = playback.ErrStaleSegmentGeneration
-						}
-						if err == nil && strings.EqualFold(transcodeSession.Opts().TargetCodecVideo, "copy") {
-							// Copy-mode seeks can resume as soon as the target segment
-							// exists, but that sometimes leaves the player one segment
-							// away from stalling while FFmpeg catches up. Briefly wait
-							// for a single lookahead fragment when available so the
-							// first resumed playback window is less brittle.
-							nextSegmentName := fmt.Sprintf("seg_%05d%s", segNum+1, filepath.Ext(segmentName))
-							if nextSegment, nextErr := transcodeSession.WaitForOpenSegmentContext(r.Context(), nextSegmentName, 1200*time.Millisecond); nextErr == nil {
-								_ = nextSegment.Close()
-							}
-						}
-					}
-				}
-			}
-		} else if transcodeSession.IsRunning() {
-			// Non-numbered segment (e.g., init.mp4 for fMP4 HLS).
-			// Wait briefly — the init segment is written almost immediately.
-			segmentLease, err = transcodeSession.WaitForOpenSegmentContext(r.Context(), segmentName, 10*time.Second)
-		}
-	}
-	// Any recovery path above (a wait or a restart) can return a lease from a
-	// different generation than the URL named. Re-apply the fence before serving
-	// so a request minted against one generation is never answered with another's
-	// bytes. A continuation serve is the exception only for the exact successor
-	// generation that displaced the request's token; if another restart landed
-	// while this request waited, the lease is a later generation and the token
-	// no longer names its timeline.
-	if err == nil && continuationSuccessorToken != "" {
-		if segmentLease == nil || segmentLease.GenerationToken != continuationSuccessorToken {
-			if segmentLease != nil {
-				_ = segmentLease.Close()
-			}
-			segmentLease = nil
-			err = playback.ErrStaleSegmentGeneration
-		}
-	}
-	if err == nil && !continuationServe {
-		if segmentLease, err = playback.FenceSegmentLease(segmentLease, requestedGeneration); err != nil {
-			segmentLease = nil
-		}
-	}
+	segmentLease, err := playback.OpenSegmentWithRecovery(r.Context(), transcodeSession, segmentName, playback.SegmentRecoveryOptions{
+		SessionID: sessionID,
+		Component: "api",
+		Restart: func(ctx context.Context, segNum int, seenGeneration time.Time) (playback.SegmentRecoveryTarget, bool, error) {
+			return h.tm.RestartSegmentLocked(ctx, sessionID, transcodeSession, segNum, seenGeneration)
+		},
+		CopyLookaheadTimeout: 1200 * time.Millisecond,
+	})
 	if err != nil {
+		if h.tm.ServePastEndOfStream(r.Context(), w, transcodeSession, transcodeSession.Opts().MediaFileID, segmentName, err) {
+			return
+		}
 		if r.Context().Err() != nil {
 			// net/http also ends the context of a client that only
 			// half-closed and is still reading. Answer it as a timed-out
@@ -3987,93 +2802,25 @@ func (h *PlaybackHandler) HandleGetTranscodeSegment(w http.ResponseWriter, r *ht
 		if writePlaybackToneMapExecutionError(w, err) {
 			return
 		}
-		writePlaybackSegmentError(w, err)
+		if errors.Is(err, playback.ErrSegmentNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "Segment not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load segment")
 		return
 	}
 
 	w.Header().Set("Cache-Control", "no-store, max-age=0")
 	w.Header().Set("Pragma", "no-cache")
 	defer func() { _ = segmentLease.Close() }()
-	complete, serveErr := playback.ServeSegmentLease(w, r, segmentLease)
-	if serveErr != nil {
-		writePlaybackSegmentError(w, serveErr)
-		return
-	}
-	if r.Method == http.MethodGet && complete {
+	sw := httpstream.NewRollingDeadlineWriter(w)
+	http.ServeContent(sw, r, segmentLease.Info.Name(), segmentLease.Info.ModTime(), segmentLease.File)
+	if r.Method == http.MethodGet &&
+		sw.CompletedFullResponse(segmentLease.Info.Size()) {
 		if segNum, parseErr := playback.ParseSegmentNumber(segmentName); parseErr == nil {
-			servedSession.ReportSegmentDownloadedForGeneration(segNum, segmentLease.Generation)
-		}
-		// The complete representation reached the client, so this is the
-		// HLS/transcode "it really delivered" signal — the counterpart of the
-		// direct-play positive-byte evidence. Report it before the lease closes.
-		if virtualDelivery && h.clearVirtualCandidateRecovered(r.Context(), virtualFileID, virtualDeliveredPath, virtualObservedFailedAt) {
-			h.virtualDeliveryCleared.Store(sessionID, struct{}{})
+			transcodeSession.ReportSegmentDownloadedForGeneration(segNum, segmentLease.Generation)
 		}
 	}
-}
-
-// virtualTranscodeDelivery reports the catalog row and pinned candidate URI an
-// HLS/transcode session is delivering when that session is virtual. The
-// delivered path is the durable virtual URI captured by the session or recipe
-// card (the pinned result= candidate), which the row retains until a candidate
-// rotation rewrites it; the fence in MarkVirtualCandidateRecovered is what
-// makes a rotated row a no-op. Non-virtual or unidentified deliveries return
-// ok=false, so no recovery is attempted.
-func virtualTranscodeDelivery(session *playback.Session, card *playback.RecipeCard) (fileID int, deliveredPath string, ok bool) {
-	if session != nil {
-		fileID = session.MediaFileID
-		deliveredPath = strings.TrimSpace(session.VirtualSourceURI)
-	}
-	if card != nil {
-		if fileID <= 0 {
-			fileID = card.MediaFileID
-		}
-		if deliveredPath == "" {
-			deliveredPath = strings.TrimSpace(card.InputPath)
-		}
-	}
-	if fileID <= 0 || !strings.HasPrefix(strings.ToLower(deliveredPath), virtualPlaybackPrefix) {
-		return 0, "", false
-	}
-	return fileID, deliveredPath, true
-}
-
-// observeVirtualCandidateFailure reads the delivered candidate's current
-// failed_at before a segment is served. The returned stamp is the only health
-// state a successful delivery may clear; a failure that lands after this read
-// is newer and the fence preserves it. A read error or an absent resolver
-// yields nil, which can only match a row that is already unstamped.
-func (h *PlaybackHandler) observeVirtualCandidateFailure(ctx context.Context, fileID int) *time.Time {
-	if h == nil || h.fileResolver == nil || fileID <= 0 {
-		return nil
-	}
-	current, err := h.fileResolver.GetByID(ctx, fileID)
-	if err != nil || current == nil {
-		return nil
-	}
-	return current.FailedAt
-}
-
-// clearVirtualCandidateRecovered clears a virtual candidate's known-bad stamp
-// after an HLS/transcode delivery actually served a full segment to the client,
-// and records the delivery evidence. It is the transcode counterpart of
-// StreamHandler.clearVirtualCandidateRecovered and shares its fence: only the
-// delivered candidate identity and the failure state observed before the
-// delivering request may be cleared. It reports whether the write ran so the
-// caller can record the session as recovered and stop re-reading per segment.
-// Best-effort: a persistence failure must not fail a delivering stream.
-func (h *PlaybackHandler) clearVirtualCandidateRecovered(ctx context.Context, fileID int, deliveredFilePath string, observedFailedAt *time.Time) bool {
-	if h == nil || fileID <= 0 || strings.TrimSpace(deliveredFilePath) == "" || h.VirtualCandidateRecoveredMarker == nil {
-		return false
-	}
-	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	if err := h.VirtualCandidateRecoveredMarker(clearCtx, fileID, deliveredFilePath, observedFailedAt); err != nil {
-		slog.WarnContext(ctx, "clear virtual candidate recovered from transcode delivery",
-			"component", "api", "file_id", fileID, "delivered", deliveredFilePath, "error", err)
-		return false
-	}
-	return true
 }
 
 // buildProxyManifestURL signs a stream token carrying the session's full
@@ -4166,7 +2913,18 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return nil
 	}
-	if err := nodeauth.Sign(req, transcodeNodeURL, h.JWTSecret); err != nil {
+	if err := nodeauth.SignTranscode(req, transcodeNodeURL, h.NodeKeys); err != nil {
+		if transcodeproxy.NodeUnsignable(err) {
+			// A node without a key, or no longer registered at the URL, is
+			// unavailable to this server. It is not moved off: a registry
+			// that is empty or stale here could sign for no node at all, and
+			// moving would restart a healthy transcode on every hop.
+			transcodeproxy.WarnNodeUnsignable(r.Context(), "api", transcodeNodeURL, err)
+			writeTranscodeNodeUnavailable(w)
+			return nil
+		}
+		slog.WarnContext(r.Context(), "cannot sign the relay to a transcode node", "component", "playback",
+			"node", logredact.SanitizeURL(transcodeNodeURL), "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return nil
 	}
@@ -4179,7 +2937,7 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 		transcodeproxy.PrepareRequest(req, r)
 	}
 	// Best-effort forward of the stream token as a header so the node's
-	// reconstruct path (X-Vio-Stream-Token) can rebuild after a self-restart.
+	// reconstruct path (X-Silo-Stream-Token) can rebuild after a self-restart.
 	// Verify at the API boundary and confirm it belongs to this session; an
 	// invalid or missing token never blocks the live proxy. validToken is kept so
 	// the same verified token can be re-injected into the node's manifest segment
@@ -4189,7 +2947,7 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 	if stToken != "" && h.JWTSecret != "" {
 		claims, verifyErr := auth.VerifyStreamToken(h.StreamTokens, h.JWTSecret, stToken)
 		if verifyErr == nil && claims.SessionID == sessionID {
-			req.Header.Set("X-Vio-Stream-Token", stToken)
+			req.Header.Set("X-Silo-Stream-Token", stToken)
 			validToken = stToken
 			validClaims = claims
 		} else if verifyErr != nil {
@@ -4221,6 +2979,13 @@ func (h *PlaybackHandler) relayToTranscodeNode(w http.ResponseWriter, r *http.Re
 	if isRedirectStatus(resp.StatusCode) && refusesRelayRedirects(r.Context()) {
 		// The Location is not logged: it may carry a signed token.
 		slog.WarnContext(r.Context(), "transcode node answered a redirect; not relayed", "component", "api", "status", resp.StatusCode, "playback_session_id", sessionID)
+		writeTranscodeNodeUnavailable(w)
+		return nil
+	}
+	if transcodeproxy.NodeRefusedRelay(resp.StatusCode) {
+		// The client authenticated with this server; the node refused this
+		// server's signature or the token it forwarded.
+		transcodeproxy.WarnNodeRefusedRelay(r.Context(), "api", transcodeNodeURL, resp.StatusCode, h.NodeKeys)
 		writeTranscodeNodeUnavailable(w)
 		return nil
 	}
@@ -4327,48 +3092,12 @@ func (h *PlaybackHandler) maybeStartThrottler(ctx context.Context, session *play
 	playback.StartConfiguredTranscodeThrottler(ctx, h.SettingsRepo, session)
 }
 
-// findAlternateFile finds another file version for the same content. It
-// prefers non-4K versions because they can escape a disabled-4K-transcode
-// terminal, but when none exist it returns a 4K candidate so the planner can
-// still accept one that direct-plays or remuxes without forbidden video
-// encoding.
-// Within each class it prefers SDR, then resolution, then bitrate.
-func (h *PlaybackHandler) findAlternateFile(ctx context.Context, source *models.MediaFile, filter catalog.AccessFilter) (*models.MediaFile, error) {
-	candidates, err := h.findAlternateFiles(ctx, source, filter)
-	if err != nil || len(candidates) == 0 {
-		return nil, err
-	}
-	return candidates[0], nil
-}
-
-// alternateOrdering expresses the client's ceiling for version fallback
-// ordering. The zero value is the conservative default: prefer non-4K and SDR
-// siblings regardless of what the client can decode.
-type alternateOrdering struct {
-	Prefer4K  bool
-	PreferHDR bool
-}
-
-// alternateOrderingForClient derives the version-fallback ordering from the
-// client's declared capabilities. Prefer4K requires a normalized max
-// resolution of 2160p or higher; PreferHDR requires a declared HDR capability.
-// An absent or unknown ceiling yields the zero value, so a device whose limits
-// are unknown keeps the conservative non-4K/SDR-first order.
-//
-// HDR is a secondary key: it orders within the 4K preference tier (after the
-// 4K-ness comparison, before resolution/bitrate), not before it.
-func alternateOrderingForClient(caps playback.ClientCodecCapabilitiesV3) alternateOrdering {
-	normalized, _ := playback.NormalizeQualityV3(caps.MaxResolution)
-	return alternateOrdering{
-		Prefer4K:  resolutionRank(normalized) >= resolutionRank(transcodeResolution2160p),
-		PreferHDR: caps.HDR,
-	}
-}
-
 // findAlternateFiles returns every compatible edition/version candidate in
-// fallback order. Callers that plan candidates must keep trying after a
-// terminal: a lower-resolution candidate can still fail while a later 4K
-// candidate direct-plays or remuxes without forbidden video encoding.
+// fallback order. Non-4K versions come first because they can escape a
+// disabled-4K-transcode terminal; within each class SDR comes first, then
+// resolution, then bitrate. Callers that plan candidates must keep trying
+// after a terminal: a lower-resolution candidate can still fail while a later
+// 4K candidate direct-plays or remuxes without forbidden video encoding.
 //
 // Only versions the viewer may play are returned: the per-file checks
 // loadAuthorizedFile applies to a requested file (library access and the
@@ -4377,14 +3106,6 @@ func alternateOrderingForClient(caps playback.ClientCodecCapabilitiesV3) alterna
 // unfiltered, and the requested file's authorization says nothing about which
 // library a sibling version lives in or how high its resolution is.
 func (h *PlaybackHandler) findAlternateFiles(ctx context.Context, source *models.MediaFile, filter catalog.AccessFilter) ([]*models.MediaFile, error) {
-	return h.findAlternateFilesOrdered(ctx, source, filter, alternateOrdering{})
-}
-
-// findAlternateFilesOrdered is findAlternateFiles with an explicit client
-// ceiling for version fallback ordering: Prefer4K/PreferHDR reverse the
-// 4K/HDR group direction. The zero value keeps the conservative
-// non-4K/SDR-first order and matches findAlternateFiles exactly.
-func (h *PlaybackHandler) findAlternateFilesOrdered(ctx context.Context, source *models.MediaFile, filter catalog.AccessFilter, order alternateOrdering) ([]*models.MediaFile, error) {
 	if h.FileVersionFetcher == nil {
 		return nil, fmt.Errorf("file version fetcher not configured")
 	}
@@ -4400,6 +3121,11 @@ func (h *PlaybackHandler) findAlternateFilesOrdered(ctx context.Context, source 
 		return nil, err
 	}
 
+	aliases := catalog.ResolveEditionAliases(files, filter)
+	sourceIndex := slices.IndexFunc(files, func(file *models.MediaFile) bool {
+		return file != nil && file.ID == source.ID && file.EditionKey == source.EditionKey &&
+			file.MissingSince == nil && catalog.FileAllowedByAccess(file, filter)
+	})
 	candidates := make([]*models.MediaFile, 0, len(files))
 	for _, f := range files {
 		if f == nil || f.ID == source.ID {
@@ -4413,10 +3139,7 @@ func (h *PlaybackHandler) findAlternateFilesOrdered(ctx context.Context, source 
 		if (parttimeline.IsVideoPart(source) || parttimeline.IsVideoPart(f)) && !parttimeline.SamePart(source, f) {
 			continue
 		}
-		if source.EditionKey != "" && f.EditionKey != source.EditionKey {
-			continue
-		}
-		if source.EditionKey == "" && f.EditionKey != "" {
+		if f.EditionKey != source.EditionKey && (sourceIndex < 0 || !aliases.AllowsSubstitution(files[sourceIndex], f)) {
 			continue
 		}
 		if source.PresentationGroupKey != "" && f.PresentationGroupKey != "" && f.PresentationGroupKey != source.PresentationGroupKey {
@@ -4431,27 +3154,19 @@ func (h *PlaybackHandler) findAlternateFilesOrdered(ctx context.Context, source 
 		return nil, nil
 	}
 
-	// Group by 4K-ness, then by HDR, then resolution, then bitrate. The
-	// preference flags only reverse a group's direction: with the zero value
-	// this is the historical non-4K/SDR-first order, which keeps a
-	// lower-resolution sibling ahead of a 4K one that may hit the
-	// disabled-4K-transcode terminal. A 4K-capable client gets 4K first, and a
-	// failing 4K start still falls through to every later sibling because the
-	// retry loop iterates the whole list and commits the first that starts.
+	// Prefer non-4K before 4K so a lower-resolution sibling is tried first.
+	// Keep 4K siblings at the end: when no non-4K sibling exists, the planner
+	// may still direct-play or remux one because the policy only forbids video
+	// encoding.
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		a4K := playback.Is4KMediaFileV3(a)
 		b4K := playback.Is4KMediaFileV3(b)
 		if a4K != b4K {
-			if order.Prefer4K {
-				return a4K
-			}
 			return !a4K
 		}
+		// Prefer SDR over HDR (SDR = !HDR, so !HDR < HDR means SDR first).
 		if a.HDR != b.HDR {
-			if order.PreferHDR {
-				return a.HDR
-			}
 			return !a.HDR
 		}
 		aRes := resolutionRank(a.Resolution)
@@ -4463,46 +3178,6 @@ func (h *PlaybackHandler) findAlternateFilesOrdered(ctx context.Context, source 
 	})
 
 	return candidates, nil
-}
-
-// virtualTransportAlternatesV3 lists the compatible alternates once for a
-// transport-failure fallback and bounds how many a transient provider failure
-// may try. The list is fetched once per start; the bound applies only when the
-// failure cause is an upstream 5xx, so a provider that is already failing is
-// not hammered once per alternate. A non-transient transport failure keeps
-// trying every alternate, preserving the existing recovery breadth.
-func (h *PlaybackHandler) virtualTransportAlternatesV3(
-	ctx context.Context,
-	source *models.MediaFile,
-	filter catalog.AccessFilter,
-	order alternateOrdering,
-	transient bool,
-) ([]*models.MediaFile, error) {
-	alternates, err := h.findAlternateFilesOrdered(ctx, source, filter, order)
-	if err != nil || len(alternates) == 0 {
-		return nil, err
-	}
-	if transient && len(alternates) > maxVirtualTransientTransportAlternates {
-		return alternates[:maxVirtualTransientTransportAlternates], nil
-	}
-	return alternates, nil
-}
-
-// clampEncodedTargetResolution clamps targetResolution so it never exceeds sourceResolution for encoded video targets.
-func clampEncodedTargetResolution(requestedResolution, sourceResolution string) string {
-	requestedHeight, requestedKnown := transcodeResolutionHeight(requestedResolution)
-	sourceHeight, sourceKnown := transcodeResolutionHeight(sourceResolution)
-	if !requestedKnown || !sourceKnown || requestedHeight <= sourceHeight {
-		return requestedResolution
-	}
-	return sourceResolution
-}
-
-func clampPlannerTargetResolution(result *playback.PlannerResultV3, source *models.MediaFile) {
-	if result == nil || source == nil || result.PlayMethod != playback.PlayTranscode || strings.EqualFold(result.TargetVideoCodec, "copy") {
-		return
-	}
-	result.TargetResolution = clampEncodedTargetResolution(result.TargetResolution, source.Resolution)
 }
 
 const (
@@ -4536,11 +3211,9 @@ func resolutionRank(res string) int {
 }
 
 func transcodeResolutionHeight(resolution string) (int, bool) {
-	switch strings.ToLower(strings.TrimSpace(resolution)) {
-	case transcodeResolution2160p, "4k", "uhd":
+	switch resolution {
+	case transcodeResolution2160p:
 		return 2160, true
-	case "4320p", "8k":
-		return 4320, true
 	case transcodeResolution1080p:
 		return 1080, true
 	case transcodeResolution720p:
@@ -4552,25 +3225,6 @@ func transcodeResolutionHeight(resolution string) (int, bool) {
 	case transcodeResolution328p:
 		return 328, true
 	default:
-		if left, right, ok := strings.Cut(strings.TrimSpace(resolution), "x"); ok {
-			if w, err := strconv.Atoi(strings.TrimSpace(left)); err == nil && w > 0 && w <= 32768 {
-				if h, err := strconv.Atoi(strings.TrimSpace(right)); err == nil && h > 0 && h <= 32768 {
-					return h, true
-				}
-			}
-		}
 		return 0, false
 	}
-}
-
-// manifestBuildFailureIsClientStop reports whether a transcode manifest build
-// failure is explained by concurrent session teardown: a client stop (DELETE)
-// removes the session and cancels the encoder, so a manifest request racing
-// that teardown sees a killed process. Expected behavior, not a fault.
-func manifestBuildFailureIsClientStop(h *PlaybackHandler, sessionID string) bool {
-	if h == nil || h.sessionMgr == nil {
-		return false
-	}
-	_, err := h.sessionMgr.GetSession(sessionID)
-	return err != nil
 }

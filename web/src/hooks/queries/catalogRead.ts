@@ -1,7 +1,6 @@
 import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 
-import { api } from "@/api/client";
 import type {
   EpisodeListItem,
   EpisodesResponse,
@@ -37,18 +36,10 @@ export async function fetchCatalogItemDetail(
   libraryId?: number,
   options?: ReadOptions,
   surface: Extract<ArtworkSurface, "detail" | "onDeck"> = "detail",
-  fileId?: number,
 ): Promise<ItemDetail> {
   const detail = await v2("GET /api/v2/catalog/items/{id}", {
     path: { id },
-    query: {
-      ...libraryQuery(libraryId),
-      ...artworkQuery(surface),
-      // The version the viewer picked. The server applies it to the effective
-      // playback answer and schedules that row's inventory probe, so a pick is
-      // known before the picker (and the player) read the row again.
-      ...(fileId != null ? { file_id: String(fileId) } : {}),
-    },
+    query: { ...libraryQuery(libraryId), ...artworkQuery(surface) },
     signal: signalOf(options),
   });
   return catalogItemDetailFromV2(detail);
@@ -124,29 +115,6 @@ export function useCatalogItemDetail(
     },
     queryFn: ({ signal }) => fetchCatalogItemDetail(id!, libraryId, { signal }),
     enabled: !!id,
-    // Detail pages are remounted on navigation (e.g. detail -> player -> back).
-    // A short freshness window reuses the cached payload instead of refetching
-    // identical data, while mutations still invalidate immediately and a
-    // server-side change is picked up within half a minute.
-    staleTime: 30_000,
-    // A new selection of the same item refetches under a new key and keeps the
-    // previous payload meanwhile, so picking a version never flashes the page
-    // skeleton. A different item must not inherit that placeholder: showing the
-    // previous title while the new one loads would be a wrong page.
-    placeholderData: (previous, previousQuery) => {
-      if (!previous || !previousQuery) return;
-      if (previousQuery.queryKey[2] === id) return previous;
-      if (!episodeSeriesId || previousQuery.state.status !== "success") return;
-      // Only bridge from the record that page actually showed, in the same
-      // library, and only within one series.
-      if (
-        previousQuery.queryKey[2] !== previous.content_id ||
-        previousQuery.queryKey[4] !== (libraryId ?? "default")
-      )
-        return;
-      const seriesId = previous.type === "series" ? previous.content_id : previous.series_id;
-      return seriesId === episodeSeriesId ? previous : undefined;
-    },
   });
 }
 
@@ -285,15 +253,6 @@ export function prefetchCatalogItemDetail(
     queryKey: catalogKeys.itemDetail(id, libraryId),
     queryFn: ({ signal }) => fetchCatalogItemDetail(id, libraryId, { signal }),
   });
-}
-
-/** Warms an episode's detail query when the user shows intent to open it. */
-export function usePrefetchCatalogItemDetail(libraryId?: number) {
-  const queryClient = useQueryClient();
-  return useCallback(
-    (itemId: string) => prefetchCatalogItemDetail(queryClient, itemId, libraryId),
-    [queryClient, libraryId],
-  );
 }
 
 /**

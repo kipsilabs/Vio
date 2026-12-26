@@ -446,20 +446,6 @@ func (s *SignalReader) EachWatchProgressPage(ctx context.Context, userID int, pr
 	if err != nil {
 		return err
 	}
-	return s.repo.GetEbookReaderProgressForUser(ctx, userID, profileID)
-}
-
-// EachWatchProgressPage calls page with every watch progress row of the
-// profile, a page at a time; EbookProgress has the rest of what it consumed.
-// page must not keep the slice. When the store keeps progress in the Postgres
-// tables they are read by primary key; only a store outside them is walked by
-// its own pages, since on Postgres that walk is quadratic (see
-// readWatchedItemIDSet).
-func (s *SignalReader) EachWatchProgressPage(ctx context.Context, userID int, profileID string, page func([]WatchProgressRow) error) error {
-	store, ok, err := s.storeForUser(ctx, userID)
-	if err != nil {
-		return err
-	}
 	if !ok {
 		return s.repo.EachWatchProgressPage(ctx, userID, profileID, page)
 	}

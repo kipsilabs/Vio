@@ -245,6 +245,8 @@ func adminHistoryID(id ID) (int, *Problem) {
 	}
 	return n, nil
 }
+
+// adminHistoryOptionalID parses an optional source_id filter; absent is nil.
 func adminHistoryOptionalID(id ID) (*int, *Problem) {
 	if id == "" {
 		return nil, nil

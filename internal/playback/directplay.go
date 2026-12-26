@@ -2,6 +2,7 @@ package playback
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -37,7 +38,7 @@ var mediaMIMETypes = mimeTypesByExtension(map[string]string{
 	mimeVideoMP4V3:       ".mp4 .m4v .f4v",
 	mimeVideoMatroska:    ".mkv",
 	mimeVideoWebM:        ".webm",
-	mimeVideoMSVideoV3:   ".avi .divx",
+	"video/x-msvideo":    ".avi .divx",
 	"video/quicktime":    ".mov",
 	"video/3gpp":         ".3gp",
 	"video/3gpp2":        ".3g2",
@@ -103,7 +104,8 @@ type DirectPlayOptions struct {
 // ServeDirectPlay serves a media file with HTTP byte-range support.
 // Uses http.ServeContent for proper range handling, which supports
 // Range requests, conditional requests (including If-Match, If-Range, and
-// If-None-Match), and Content-Type detection.
+// If-None-Match), and Content-Type detection. A file whose entity tag cannot be
+// computed is served without an ETag.
 func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) error {
 	return ServeDirectPlayWithOptions(w, r, filePath, DirectPlayOptions{})
 }
@@ -123,7 +125,7 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer f.Close()
 
 	stat, err := f.Stat()
 	if err != nil {
@@ -136,7 +138,16 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 	}
 
 	w.Header().Del("ETag")
-	etag := DirectPlayEntityTag(f, stat)
+	etag, err := DirectPlayEntityTag(f, stat)
+	if err != nil {
+		// A file whose ends cannot be sampled still plays: only the validator
+		// is lost. The structured log never carries the media path.
+		cause := err
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+			cause = pathErr.Err
+		}
+		slog.WarnContext(r.Context(), "direct stream entity tag failed", "component", "playback", "error", cause)
+	}
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}

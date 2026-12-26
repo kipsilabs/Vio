@@ -212,8 +212,8 @@ func (r artResolver) contains(path string) bool {
 		return false
 	}
 	return slices.ContainsFunc(r.folders, func(folder string) bool {
-		realPath, ok := r.finder.realDir(folder)
-		return ok && pathWithin(resolved, realPath)
+		real, ok := r.finder.realDir(folder)
+		return ok && pathWithin(resolved, real)
 	})
 }
 
@@ -237,17 +237,17 @@ func (r artResolver) throughLink(path string) bool {
 // request: every episode's resolver checks against the same series roots.
 // ok is false when dir cannot be resolved.
 func (f *sidecarFinder) realDir(dir string) (string, bool) {
-	realPath, seen := f.realDirs[dir]
+	real, seen := f.realDirs[dir]
 	if !seen {
 		if resolved, err := fspath.EvalSymlinks(dir); err == nil {
-			realPath = resolved
+			real = resolved
 		}
 		if f.realDirs == nil {
 			f.realDirs = make(map[string]string)
 		}
-		f.realDirs[dir] = realPath
+		f.realDirs[dir] = real
 	}
-	return realPath, realPath != ""
+	return real, real != ""
 }
 
 // maxArtURLBytes caps a remote artwork URL an NFO names.

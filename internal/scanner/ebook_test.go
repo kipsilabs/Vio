@@ -35,7 +35,7 @@ func TestReadEPUBZipEntryRejectsOversizedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open zip: %v", err)
 	}
-	defer func() { _ = reader.Close() }()
+	defer reader.Close()
 
 	_, err = readEPUBZipEntry(&reader.Reader, "OPS/content.opf")
 	if err == nil || !strings.Contains(err.Error(), "epub entry too large") {
@@ -200,8 +200,8 @@ func writeTestEPUBWithDescriptionAndMeta(t *testing.T, identifiers []string, des
     <dc:subject>Fiction</dc:subject>
     <dc:subject>Adventure</dc:subject>
     <dc:description>`+description+`</dc:description>
-    <meta name="caliber:series" content="Test Series"/>
-    <meta name="caliber:series_index" content="2"/>
+    <meta name="calibre:series" content="Test Series"/>
+    <meta name="calibre:series_index" content="2"/>
 `+extraMetaXML+`
   </metadata>
 </package>`)

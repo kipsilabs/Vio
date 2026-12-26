@@ -237,9 +237,10 @@ var nvencMultiDeviceWarnOnce sync.Once
 // "auto"). The returned release must be called exactly once when the ffmpeg
 // process for this workload has exited; it is idempotent and a no-op for
 // workloads that were not counted (a software accelerator, or a GPU accelerator
-// with no configured device to name).
+// with no device to name).
 //
-//   - Empty value: returns "" so downstream auto-detection applies.
+//   - Empty value with QSV/VAAPI: the render node defaultHWDevice names,
+//     counted, or "" when the host has none, so FFmpeg picks downstream.
 //   - Single value: passes through unchanged for every accelerator, and is
 //     counted for the GPU accelerators, because a node with one GPU is the
 //     common deployment and its sessions have to be reportable too.
@@ -292,25 +293,11 @@ func acquireHWDevice(configured, resolvedHWAccel, avoidDevice string) (device, w
 		}
 		// No configured device. Resolving it here rather than leaving it to
 		// PickRenderDevice downstream fixes two things at once: the workload
-		// runs on the render node auto-detection actually verified this backend
-		// on — not on whatever sorts first under /dev/dri, which on a
-		// mixed-vendor host is a different GPU — and it becomes countable, so a
-		// default-configured node stops reporting zero sessions beside a busy
-		// engine. With no verified device (nothing probed yet, or a backend
-		// named explicitly and never walked) this falls through unchanged and
-		// ffmpeg picks one downstream exactly as before.
-		if verified := VerifiedHWDevice(resolvedHWAccel); verified != "" {
-			return verified, verified, countHWDeviceWorkload(verified)
-		}
-		// Nothing verified. That is not only the cold-process case: an
-		// explicitly configured backend short-circuits resolution, so a host
-		// running hw_accel=qsv with no hw_device never walks its hardware at all
-		// and would otherwise never name a device here — reporting zero GPU
-		// sessions for every transcode it runs. Fall back to the device
-		// execution is about to pick anyway, which is this same first render
-		// node; appendHWAccelArgs resolves an empty value the same way.
-		if detected := defaultHWDevice(resolvedHWAccel); detected != "" {
-			return detected, detected, countHWDeviceWorkload(detected)
+		// runs on the render node defaultHWDevice names, and it becomes
+		// countable, so a default-configured node stops reporting zero sessions
+		// beside a busy engine.
+		if fallback := defaultHWDevice(resolvedHWAccel); fallback != "" {
+			return fallback, fallback, countHWDeviceWorkload(fallback)
 		}
 		return "", "", noop
 	}

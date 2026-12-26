@@ -427,29 +427,3 @@ func (x *NFOSeriesHarness) MarkIdentityChosen(contentID string) {
 	}
 	repo.chosen[contentID] = true
 }
-
-// ErrLocalSidecarBusyForTest is the error a write returns when another check
-// holds the title's lock.
-var ErrLocalSidecarBusyForTest = errLocalSidecarBusy
-
-// SetChainForTest makes chain the provider chain of every content level of a
-// library on a service built from real repositories.
-func SetChainForTest(s *MetadataService, folderID int, chain ...Provider) {
-	s.chainCacheMu.Lock()
-	defer s.chainCacheMu.Unlock()
-	if s.chainCache == nil {
-		s.chainCache = make(map[string]chainCacheEntry)
-	}
-	for _, level := range []string{"movie", "series", "season", "episode"} {
-		s.chainCache[chainCacheKeyForTest(folderID, level)] = chainCacheEntry{
-			providers: chain,
-			expiresAt: time.Now().Add(time.Hour),
-		}
-	}
-}
-
-// SetLockWaitForTest bounds how long the repository's LockItem waits for a
-// title another holder has.
-func SetLockWaitForTest(r *LocalSidecarRepository, wait time.Duration) {
-	r.lockWait = wait
-}

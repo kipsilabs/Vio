@@ -48,8 +48,6 @@ function originalPlan(overrides: {
   };
 }
 
-const audioTracks = [{ codec: "aac" }, { codec: "truehd", default: true }];
-
 describe("resolveOriginalPlaybackRoute", () => {
   it("checks H.264 High 10 even on SDR before choosing a player for the original", () => {
     const input = {
@@ -184,147 +182,15 @@ describe("resolveOriginalPlaybackRoute", () => {
       },
     };
     const route = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "aac" } }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks: [{ codec: "aac" }, { codec: "aac", default: true }],
-    });
-    expect(route).toEqual({ kind: "native" });
-  });
-
-  it("sends audio the element cannot decode to the engine", () => {
-    const route = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "truehd", audio_channels: 8 } }),
-      streamUrl: "/stream?st=1",
-      native,
-      engine,
-      audioTracks,
-    });
-    expect(route).toEqual({
-      kind: "engine",
-      source: {
-        url: "/stream?st=1",
-        headers: {},
-        container: "mkv",
-        durationSeconds: 3600,
-        startSeconds: 42,
-        video: {
-          codec: "h264",
-          width: 1920,
-          height: 1080,
-          transfer: "sdr",
-          stripDolbyVision: false,
-        },
-        audio: { ordinal: 1, codec: "truehd", channels: 8 },
-      },
-    });
-  });
-
-  it("uses the engine for a non-default audio track the element cannot choose", () => {
-    const route = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ audioIndex: 0 }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks,
-    });
-    expect(route.kind).toBe("engine");
-  });
-
-  it("presents HDR and Dolby Vision base layers through the engine", () => {
-    const hdr = resolveOriginalPlaybackRoute({
-      plan: originalPlan({
-        source: { dynamic_range: "hdr10", video_codec: "hevc" },
-        recipe: { video_codec: "hevc" },
-      }),
-      streamUrl: "/stream",
+      plan,
+      streamUrl,
+      navigationProtocol,
       native,
       engine,
       audioTracks: [],
     });
-    expect(hdr.kind === "engine" && hdr.source.video.transfer).toBe("pq");
-
-    const dv = resolveOriginalPlaybackRoute({
-      plan: originalPlan({
-        source: { dynamic_range: "dolby_vision", dv_bl_compat_id: 4, video_codec: "hevc" },
-        recipe: { video_codec: "hevc" },
-      }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks: [],
-    });
-    expect(dv.kind === "engine" && dv.source.video).toMatchObject({
-      transfer: "hlg",
-      stripDolbyVision: true,
-    });
-  });
-
-  it("leaves an HDR original the plan validated for this display to the media element", () => {
-    for (const [range, claim] of [
-      ["hdr10", "hdr10"],
-      ["hlg", "hlg"],
-    ] as const) {
-      const plan = originalPlan({
-        source: { dynamic_range: range, video_codec: "hevc" },
-        recipe: { video_codec: "hevc" },
-      });
-      plan.claims = { ...plan.claims, video: { ...plan.claims.video, [claim]: true } };
-      const route = resolveOriginalPlaybackRoute({
-        plan,
-        streamUrl: "/stream",
-        native: { ...native, videoCodecs: [...native.videoCodecs, "hevc"] },
-        engine,
-        audioTracks: [],
-      });
-      expect(route.kind).toBe("native");
-    }
-  });
-
-  it("refuses with a typed failure what neither can play", () => {
-    const profile5 = resolveOriginalPlaybackRoute({
-      plan: originalPlan({
-        source: { dynamic_range: "dolby_vision", dv_bl_compat_id: 0, video_codec: "hevc" },
-        recipe: { video_codec: "hevc" },
-      }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks: [],
-    });
-    expect(profile5).toMatchObject({
-      kind: "unsupported",
-      failure: { classification: ENGINE_UNSUPPORTED_SOURCE },
-    });
-
-    const noWebGPU = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ source: { dynamic_range: "hdr10" } }),
-      streamUrl: "/stream",
-      native,
-      engine: { ...engine, hdr: false },
-      audioTracks: [],
-    });
-    expect(noWebGPU.kind).toBe("unsupported");
-
-    const avi = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ source: { container: "avi" }, recipe: { audio_codec: "dts" } }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks: [],
-    });
-    expect(avi.kind).toBe("unsupported");
-  });
-
-  it("reports a typed failure instead of guessing when the engine is off", () => {
-    const route = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ recipe: { audio_codec: "dts" } }),
-      streamUrl: "/stream",
-      native,
-      engine: null,
-      audioTracks: [],
-    });
-    expect(route.kind).toBe("unsupported");
+    if (route.kind !== "engine") throw new Error(`route is ${route.kind}, want engine`);
+    expect(route.source.url).toBe(streamUrl);
+    expect(route.source.parallelRangeUrl).toBe(want);
   });
 });

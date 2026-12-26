@@ -42,7 +42,15 @@ func registerLoginSessionCapabilities(reg *Registry) {
 		if available {
 			state = StateAvailable
 		}
-		return &LoginSessionCapabilitiesOutput{Body: LoginSessionCapabilities{Capability: Capability{State: state}, Available: available, LastSeen: available, AdminManagement: reg.deps.AdminLoginSessions != nil && reg.deps.AdminLoginSessions.AdminLoginSessionsAvailable()}}, nil
+		revokeOthers := available && demoAllows(ctx, reg.deps.DemoSettings)
+		if claims := claimsFrom(ctx); revokeOthers && claims != nil && claims.SessionID != "" {
+			// A session limited to itself can end no other; when that can't
+			// be read the capability says no, as deleteSession would refuse.
+			limited, err := reg.deps.Sessions.SessionLimitedToItself(ctx, claims.SessionID)
+			revokeOthers = err == nil && !limited
+		}
+		return &LoginSessionCapabilitiesOutput{Body: LoginSessionCapabilities{Capability: Capability{State: state}, Available: available, LastSeen: available, AdminManagement: reg.deps.AdminLoginSessions != nil && reg.deps.AdminLoginSessions.AdminLoginSessionsAvailable(),
+			RevokeOtherSessions: revokeOthers}}, nil
 	})
 }
 
