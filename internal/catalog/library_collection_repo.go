@@ -170,7 +170,7 @@ const (
 	CASE WHEN lc.collection_type = 'smart' THEN lc.item_count_cached
 	     ELSE `
 	libraryCollectionColumnsFromCount = ` END,
-	lc.created_at, lc.updated_at,
+	lc.created_at, lc.updated_at, lc.hide_watched,
 	ARRAY(SELECT lcl.library_id FROM library_collection_libraries lcl WHERE lcl.collection_id = lc.id ORDER BY lcl.library_id)`
 )
 
@@ -217,6 +217,7 @@ func scanLibraryCollection(row pgx.Row) (*models.LibraryCollection, error) {
 		&collection.ItemCount,
 		&collection.CreatedAt,
 		&collection.UpdatedAt,
+		&collection.HideWatched,
 		&libraryIDs,
 	)
 	if err != nil {
@@ -281,14 +282,14 @@ func (r *LibraryCollectionRepository) Create(ctx context.Context, input CreateLi
 			poster_thumbhash, backdrop_thumbhash, poster_auto_generated, poster_from_template,
 			source_url, query_definition, sort_config, source_config,
 			management_mode, management_source, management_key,
-			sync_schedule, next_sync_at
+			sync_schedule, next_sync_at, hide_watched
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, '', $9, $10, $11,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22,
-			$23, $24
+			$23, $24, $25
 		)
 		RETURNING id`
 
@@ -334,6 +335,7 @@ func (r *LibraryCollectionRepository) Create(ctx context.Context, input CreateLi
 		input.ManagementKey,
 		input.SyncSchedule,
 		computeNextSyncAt(input.SyncSchedule),
+		input.HideWatched,
 	).Scan(&id); err != nil {
 		return nil, fmt.Errorf("creating library collection: %w", err)
 	}
@@ -427,14 +429,14 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 			poster_thumbhash, backdrop_thumbhash, poster_auto_generated, poster_from_template,
 			source_url, query_definition, sort_config, source_config,
 			management_mode, management_source, management_key,
-			sync_schedule, next_sync_at
+			sync_schedule, next_sync_at, hide_watched
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, '', $9, $10, $11,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22,
-			$23, $24
+			$23, $24, $25
 		)
 		RETURNING id`
 
@@ -480,6 +482,7 @@ func CreateLibraryCollectionInTx(ctx context.Context, tx pgx.Tx, input CreateLib
 		input.ManagementKey,
 		input.SyncSchedule,
 		computeNextSyncAt(input.SyncSchedule),
+		input.HideWatched,
 	).Scan(&id); err != nil {
 		return "", fmt.Errorf("creating library collection: %w", err)
 	}
@@ -815,6 +818,11 @@ func (r *LibraryCollectionRepository) Update(ctx context.Context, input UpdateLi
 	if input.Featured != nil {
 		sets = append(sets, fmt.Sprintf("featured = $%d", argIdx))
 		args = append(args, *input.Featured)
+		argIdx++
+	}
+	if input.HideWatched != nil {
+		sets = append(sets, fmt.Sprintf("hide_watched = $%d", argIdx))
+		args = append(args, *input.HideWatched)
 		argIdx++
 	}
 	if input.PosterURL != nil {
