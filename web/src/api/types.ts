@@ -5304,12 +5304,6 @@ export interface SidebarPin {
 export type SidebarPins = Record<string, SidebarPin[]>;
 
 // Signup
-export interface SignupRequest {
-  username: string;
-  email: string;
-  password: string;
-  invite_code: string;
-}
 
 export interface SignupStatusResponse {
   enabled: boolean;

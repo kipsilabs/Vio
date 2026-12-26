@@ -159,21 +159,6 @@ function assignColors(sources: readonly AdminTimeseriesEgressSource[]): Map<stri
   return colors;
 }
 
-/**
- * How many sources get a band of their own. The rest share "Other", so the
- * card's legend stays one line and its height stays fixed at any node count.
- */
-export const MAX_NAMED_BANDS = 4;
-
-/**
- * `chartSeriesColor` indexes for named bands. Index 1 (`--chart-2`, teal) is
- * skipped because the total view already uses it for Downloads, and the same
- * color must not mean two things on one widget.
- */
-export const BAND_COLOR_SLOTS = [0, 2, 3, 4] as const;
-
-export const OTHER_COLOR = "var(--muted-foreground)";
-
 export interface EgressSourceIdentity {
   key: string;
   kind: string;

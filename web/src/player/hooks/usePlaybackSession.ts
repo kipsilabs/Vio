@@ -2947,13 +2947,4 @@ function selectDefaultVariantFile(
   return null;
 }
 
-/**
- * How long a replan may stay on the wire before the player names it as a
- * failure. A replan that has not adopted a new plan yet armed no transport
- * startup guard (the guard is armed per adopted plan), so a server that holds
- * the request left a bare spinner with only Exit. This deadline sits inside the
- * player's own per-attempt replan budget, so a slow but working replan still
- * lands; the value is deliberately separate from the 60 s transport startup
- * guard, which covers a plan that did arrive.
- */
 export const REPLAN_DEADLINE_MS = 45_000;

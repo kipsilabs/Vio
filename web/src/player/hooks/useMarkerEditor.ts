@@ -239,11 +239,6 @@ export function useMarkerEditor({
   };
 }
 
-/**
- * Solid accent per kind, shared by the seek bar's hover dot and the marker
- * editor panel. Every client uses this palette (TheIntroDB's segment colours,
- * the Tailwind 400 shades); the seek bar tints use the same hues.
- */
 export const MARKER_DOT_COLORS: Record<MarkerKind, string> = {
   intro: "bg-blue-400",
   recap: "bg-orange-400",

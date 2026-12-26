@@ -708,23 +708,12 @@ function WatchPagePlayer({
   );
 }
 
-/**
- * Live inventory refresh. A session that started before the server finished
- * probing a virtual file carries the synthesized inventory the plan had then.
- * These bound how often the client re-reads the catalog to fill the menus in.
- * The poll only ever updates menu data; it never restarts the stream.
- */
 export const INVENTORY_REFRESH_INTERVAL_MS = 20_000;
 
 export const INVENTORY_REFRESH_MAX_ATTEMPTS = 5;
 
-// Wall-clock backstop: failed requests do not count toward the attempt cap, so
-// a persistent error loop also needs an absolute deadline to stop at.
 export const INVENTORY_REFRESH_DEADLINE_MS = 5 * 60_000;
 
-// Early cadence for the first attempts. A virtual file's probe typically
-// persists its inventory within seconds of the optimistic start, so the first
-// reads must not wait a full 20 s interval to see it.
 export const INVENTORY_REFRESH_EARLY_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000];
 
 /**

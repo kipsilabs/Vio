@@ -56,15 +56,6 @@ export function stripDolbyVisionNalUnits(data: Uint8Array, lengthSize: number): 
   return out;
 }
 
-/**
- * NAL length-field size from an `hvcC` record (byte 21, low two bits plus
- * one), or null when the record is too short to hold it.
- */
-export function hevcLengthSize(hvcC: Uint8Array | null | undefined): number | null {
-  if (!hvcC || hvcC.byteLength < 23) return null;
-  return (hvcC[21]! & 0x03) + 1;
-}
-
 export interface HevcAccessUnitOptions {
   /** Remove Dolby Vision RPU and enhancement-layer NAL units. */
   stripDolbyVision: boolean;

@@ -114,18 +114,3 @@ export function renderAdminHomeRows(entry = "/admin/sections", client = newClien
   );
   return { client, unmount: view.unmount };
 }
-
-/** The rows of the page a request names: Home, or one library page. */
-export function pageRows(rows: Row[], args: Args) {
-  const scope = args.query?.scope ?? "home";
-  return rows.filter(
-    (row) => row.scope === scope && (scope === "home" || row.library_id === args.query?.library_id),
-  );
-}
-
-/** Waits until the page has its rows and capabilities, so Add row is enabled. */
-export async function waitForAddRow() {
-  const add = await screen.findByRole("button", { name: "Add row" });
-  await waitFor(() => expect(add).toBeEnabled());
-  return add;
-}

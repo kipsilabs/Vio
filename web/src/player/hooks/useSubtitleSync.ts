@@ -530,8 +530,3 @@ export function useSubtitleSync({
     ],
   );
 }
-
-export const SYNC_POLL_LIMIT_MS = 5 * 60_000;
-
-/** A realtime update this recent makes the next poll of that subtitle redundant. */
-export const SYNC_PUSH_FRESH_MS = 4_000;

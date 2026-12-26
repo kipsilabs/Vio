@@ -507,11 +507,6 @@ export interface SubtitleFontBundleResult {
   pending: boolean;
 }
 
-/**
- * The response header the server sets on an in-flight font bundle. A definitive
- * font-less file stays cacheable and does not carry it. Pending bundles are also
- * served with `Cache-Control: no-store`; either signal marks the response.
- */
 export const FONT_BUNDLE_PENDING_HEADER = "X-Vio-Font-Bundle-Pending";
 
 /**

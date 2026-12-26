@@ -690,10 +690,3 @@ export function visibleUserSettingsGroups({
 export function userSettingsHref(path: string): string {
   return `/settings/${path}`;
 }
-
-export interface UserSettingsNavAccess {
-  /** Admins and primary profiles manage the household's sign-in and profiles. */
-  canManageProfiles: boolean;
-  /** Whether the server has requests turned on. */
-  requestsEnabled: boolean;
-}

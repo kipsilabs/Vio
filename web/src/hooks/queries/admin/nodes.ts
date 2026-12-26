@@ -411,30 +411,6 @@ export function useToggleNode() {
   };
 }
 
-export async function fetchAdminNodes(
-  profileContext = captureProfileRequestContext(),
-): Promise<StreamNode[]> {
-  if (!profileContext) throw new StaleApiRequestContextError();
-  const nodes: StreamNode[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await v2("GET /api/v2/admin/nodes", {
-      profileContext,
-      query: { limit: 200, cursor },
-    });
-    if (!isCapturedProfileAuthorityActive(profileContext)) throw new StaleApiRequestContextError();
-    nodes.push(
-      ...page.items.map((row) => ({
-        ...row,
-        capabilities: row.capabilities as NodeCapabilities | undefined,
-        last_stats: row.last_stats as NodeLastStats | undefined,
-      })),
-    );
-    cursor = page.page?.next_cursor;
-  } while (cursor);
-  return nodes;
-}
-
 /**
  * What node administration this API build supports. During a rolling deploy
  * the web bundle can be newer than the server answering, so newer node actions

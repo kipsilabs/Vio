@@ -417,5 +417,3 @@ export default function ImageSelectorTab({ item, enabled, onImageApplied }: Imag
     </div>
   );
 }
-
-export type ImageTab = "poster" | "backdrop" | "logo" | "still";

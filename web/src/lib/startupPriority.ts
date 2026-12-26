@@ -45,19 +45,6 @@ export function useCriticalContentLoaded(): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/**
- * Lets background widgets wait until the page's first content has loaded.
- *
- * On a plain-HTTP server the browser opens at most six connections per origin,
- * so every request the shell starts on first load queues ahead of the ones the
- * page is waiting on. Widgets nobody looks at in the first second (the admin
- * activity indicator, unread badges) read this flag and start their requests
- * once Home has its first rows, or after a short fallback on any page.
- */
-
-/** How long a widget waits at most when nothing marks the content loaded. */
-export const STARTUP_DEFER_FALLBACK_MS = 1500;
-
 /** Test hook: return to the initial, not-yet-loaded state. */
 export function resetCriticalContentLoadedForTests() {
   loaded = false;

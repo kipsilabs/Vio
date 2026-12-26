@@ -1679,5 +1679,4 @@ function EmptyPanel({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-/** Where request settings, servers, and routing live now. */
 export const REQUEST_SETTINGS_HREF = "/admin/settings/requests";

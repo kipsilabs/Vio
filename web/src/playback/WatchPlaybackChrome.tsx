@@ -1680,10 +1680,4 @@ function WatchPlaybackTitle({ title }: { title: string }) {
   return null;
 }
 
-/**
- * How long the preparing gate may hold the screen. The watch read it waits on
- * answers in a couple of seconds even on a cold catalog; twenty is the same
- * order as the server's own selection-probe bound, and past it the viewer gets
- * the unavailable screen with Try Again rather than an unbounded spinner.
- */
 export const PREPARING_DEADLINE_MS = 20_000;

@@ -327,23 +327,3 @@ export function useUploadSubtitle() {
     },
   });
 }
-
-export async function fetchDownloadedSubtitles(
-  mediaFileId: number,
-  options?: RequestInit,
-): Promise<DownloadedSubtitle[]> {
-  const response = await v2("GET /api/v2/subtitles/{media_file_id}", {
-    path: { media_file_id: String(mediaFileId) },
-    signal: options?.signal ?? undefined,
-  });
-  // The existing track selector still consumes numeric database IDs. Reject
-  // unrepresentable IDs until that remaining player model moves to strings.
-  return response.subtitles.map((subtitle) => {
-    const id = Number(subtitle.id);
-    const fileId = Number(subtitle.media_file_id);
-    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(fileId) || fileId <= 0) {
-      throw new Error(t("web.common.subtitles.unsupportedIdentifier"));
-    }
-    return { ...subtitle, id, media_file_id: fileId };
-  });
-}

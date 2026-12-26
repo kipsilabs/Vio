@@ -299,9 +299,3 @@ export function resetEngineCapabilitiesForTests(): void {
   extendedOutput = false;
   tenBitCodecs.clear();
 }
-
-/**
- * How long, once a hardware adapter is found, playback start waits for the
- * rest of the HDR check before trusting the adapter alone.
- */
-export const HDR_CHECK_GRACE_MS = 1_000;

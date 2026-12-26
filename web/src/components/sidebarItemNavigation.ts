@@ -57,10 +57,6 @@ export function parseItemNavigationHref(
 
 export const SIDEBAR_COLLAPSE_DURATION_MS = 300;
 
-// How long a caller waits for the collapse when it cannot observe the
-// transition itself. Kept well under the collapse duration: the gate exists to
-// hide a detail skeleton, and holding a ready page longer than this reads as
-// lag rather than motion.
 export const SIDEBAR_TRANSITION_FALLBACK_MS = 150;
 
 export function sidebarDetailsRevealDelay(reduceMotion: boolean): number {

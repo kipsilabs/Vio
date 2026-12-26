@@ -17,25 +17,3 @@ export function stubRadixDom() {
     scrollIntoView: { configurable: true, value: () => {} },
   });
 }
-
-/** Answers every fetch with `route(url)` as JSON and records the URL in `requests`. */
-export function serveAdminAPI(route: (url: URL) => unknown, requests: URL[]) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn<typeof fetch>(async (input) => {
-      const url = new URL(String(input), "http://localhost");
-      requests.push(url);
-      return json(route(url));
-    }),
-  );
-}
-
-/** Renders a user-detail tab under a fresh query client at `entry`. */
-export function renderAdminUserTab(tab: ReactNode, entry: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[entry]}>{tab}</MemoryRouter>
-    </QueryClientProvider>,
-  );
-}

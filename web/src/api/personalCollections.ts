@@ -154,20 +154,3 @@ export async function fetchItemOrderSnapshot(id: string) {
   });
   return { ...body, etag };
 }
-
-export function collectionFromV2(value: CollectionV2): Collection {
-  return {
-    ...value,
-    collection_type: value.collection_type as Collection["collection_type"],
-    query_definition: normalizeQueryDefinition(
-      value.query_definition as Collection["query_definition"],
-    ),
-    sort_config: value.sort_config as Record<string, unknown>,
-    source_config: value.source_config as Record<string, unknown> | undefined,
-    display_query_definition:
-      value.display_query_definition as Collection["display_query_definition"],
-    next_sync_at: value.next_sync_at ?? undefined,
-    last_sync_at: value.last_sync_at ?? undefined,
-    last_sync_status: value.last_sync_status as Collection["last_sync_status"],
-  };
-}

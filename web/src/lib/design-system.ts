@@ -18,44 +18,6 @@ export const HERO_BANNER_SIZE =
 export const HERO_BANNER_SIZE_TALL =
   "min-h-[clamp(420px,60vh,760px)] lg:min-h-[clamp(420px,72vh,760px)]";
 
-/**
- * ═══════════════════════════════════════════════════════════════════
- * SILO DESIGN SYSTEM
- * A cinema-first design language for media streaming interfaces
- * ═══════════════════════════════════════════════════════════════════
- *
- * Human-facing design guidance lives in `web/docs/design-system.md`.
- * This file contains the code-backed constants and shared patterns
- * that the web app imports.
- *
- * Related files:
- *   docs/design-system.md — Design philosophy and usage guidance
- *   src/app.css          — CSS tokens (colors, radii, shadows, motion)
- *
- * ─── HOW TO USE ───
- *
- * 1. COLORS: Always use semantic CSS variables, never raw hex.
- *      ✅  className="bg-background text-foreground"
- *      ✅  className="bg-surface text-muted-foreground"
- *      ❌  className="bg-[#1a1a1f]"
- *
- * 2. SPACING: Use Tailwind spacing scale for consistency.
- *      Layout constants below define semantic spacing.
- *
- * 3. TYPOGRAPHY: Use the type scale constants. Hero/display text
- *      uses --font-display; everything else uses --font-body.
- *
- * 4. MOTION: Use duration/easing CSS variables for transitions.
- *      className="transition-all duration-(--duration-normal)"
- *
- * 5. PATTERNS: Use the utility classes defined in app.css.
- *      .hero-gradient, .glass, .glass-subtle, .media-card, etc.
- */
-
-// ────────────────────────────────────────────────────────────────
-// § 1  DESIGN PRINCIPLES
-// ────────────────────────────────────────────────────────────────
-
 export const DESIGN_PRINCIPLES = [
   {
     id: "content-first",
@@ -188,52 +150,6 @@ export const DESIGN_PRINCIPLES = [
   },
 ] as const;
 
-// ────────────────────────────────────────────────────────────────
-// § 2  COLOR ARCHITECTURE
-// ────────────────────────────────────────────────────────────────
-//
-// Colors are organized in semantic layers. Each theme provides
-// values for these tokens. Never reference raw colors directly.
-//
-// ┌─────────────────────────────────────────────────────────────┐
-// │  SURFACE HIERARCHY (darkest → lightest)                    │
-// ├─────────────────────────────────────────────────────────────┤
-// │  --sidebar           │ Navigation background (darkest)     │
-// │  --background        │ Page background                     │
-// │  --surface           │ Cards, panels, default surfaces     │
-// │  --surface-hover     │ Surface on hover/focus              │
-// │  --surface-raised    │ Elevated elements (modals, popovers)│
-// │  --card              │ Card backgrounds (≈ surface)        │
-// │  --popover           │ Dropdown/popover backgrounds        │
-// ├─────────────────────────────────────────────────────────────┤
-// │  TEXT HIERARCHY                                            │
-// ├─────────────────────────────────────────────────────────────┤
-// │  --foreground        │ Primary text (highest contrast)     │
-// │  --card-foreground   │ Text on cards                       │
-// │  --muted-foreground  │ Secondary/helper text               │
-// ├─────────────────────────────────────────────────────────────┤
-// │  INTERACTIVE                                               │
-// ├─────────────────────────────────────────────────────────────┤
-// │  --primary           │ Primary action color (buttons, CTAs)│
-// │  --primary-foreground│ Text on primary elements            │
-// │  --primary-hover     │ Hovered primary fill                │
-// │  --secondary         │ Secondary element backgrounds       │
-// │  --accent            │ Active/highlighted backgrounds      │
-// │  --destructive       │ Danger text, icons, borders, dots   │
-// │  --destructive-fill  │ Danger fill under white text        │
-// │  --<status>-label    │ Status text on its tint or a surface│
-// │  --ring              │ Focus ring color                    │
-// ├─────────────────────────────────────────────────────────────┤
-// │  BORDERS                                                   │
-// ├─────────────────────────────────────────────────────────────┤
-// │  --border            │ Default border color                │
-// │  --input             │ Form-control border (3:1 boundary)  │
-// └─────────────────────────────────────────────────────────────┘
-
-// ────────────────────────────────────────────────────────────────
-// § 3  TYPOGRAPHY
-// ────────────────────────────────────────────────────────────────
-
 export const TYPOGRAPHY = {
   /**
    * Font stacks — defined per-theme via CSS variables.
@@ -288,10 +204,6 @@ export const TYPOGRAPHY = {
     black: 900,
   },
 } as const;
-
-// ────────────────────────────────────────────────────────────────
-// § 4  LAYOUT & SPACING
-// ────────────────────────────────────────────────────────────────
 
 export const LAYOUT = {
   /** Sidebar dimensions */
@@ -354,10 +266,6 @@ export const LAYOUT = {
   },
 } as const;
 
-// ────────────────────────────────────────────────────────────────
-// § 5  MOTION & ANIMATION
-// ────────────────────────────────────────────────────────────────
-
 export const MOTION = {
   /**
    * Interaction duration tokens — exposed as CSS custom properties.
@@ -414,10 +322,6 @@ export const MOTION = {
    */
 } as const;
 
-// ────────────────────────────────────────────────────────────────
-// § 6  BORDER RADIUS
-// ────────────────────────────────────────────────────────────────
-
 export const RADII = {
   /**
    * Radius scale — exposed as CSS custom properties.
@@ -433,10 +337,6 @@ export const RADII = {
    * --radius-pill  9999px       Pill buttons, filter chips, tags
    */
 } as const;
-
-// ────────────────────────────────────────────────────────────────
-// § 7  SHADOWS
-// ────────────────────────────────────────────────────────────────
 
 export const SHADOWS = {
   /**
@@ -454,10 +354,6 @@ export const SHADOWS = {
    */
 } as const;
 
-// ────────────────────────────────────────────────────────────────
-// § 8  Z-INDEX SCALE
-// ────────────────────────────────────────────────────────────────
-
 export const Z_INDEX = {
   base: 0, // Default stacking
   dropdown: 10, // Dropdown menus
@@ -470,143 +366,13 @@ export const Z_INDEX = {
   tooltip: 80, // Tooltip (topmost)
 } as const;
 
-// ────────────────────────────────────────────────────────────────
-// § 9  COMPONENT PATTERNS
-// ────────────────────────────────────────────────────────────────
-//
-// Standard UI patterns and their implementation notes.
-// Utility classes for these are defined in app.css.
-//
-// ┌─────────────────────────────────────────────────────────────┐
-// │  HERO SECTION                                              │
-// │  ─────────────────────────────────────────────              │
-// │  Full-bleed backdrop image with gradient overlay.          │
-// │  Title in font-display at text-5xl/6xl.                    │
-// │  Metadata in small badges. Play button in pill shape.      │
-// │  CSS: .hero-gradient on overlay div                        │
-// │                                                            │
-// │  ┌──────────────────────────────────────────┐              │
-// │  │  ░░░░░ backdrop image ░░░░░░░░░░░░░░░░░ │              │
-// │  │  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │              │
-// │  │  ▓▓▓▓▓▓▓ gradient ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ │              │
-// │  │  TITLE                                   │              │
-// │  │  metadata • metadata • metadata          │              │
-// │  │  [▶ Play]                                │              │
-// │  └──────────────────────────────────────────┘              │
-// ├─────────────────────────────────────────────────────────────┤
-// │  MEDIA CARD                                                │
-// │  ─────────────────────────────────────────────              │
-// │  Poster image with rounded-xl corners.                     │
-// │  Title + year beneath. Hover: .media-card effect           │
-// │  (subtle scale + brightness lift).                         │
-// │                                                            │
-// │  ┌──────────┐                                              │
-// │  │          │                                              │
-// │  │  poster  │   aspect-[2/3] for portrait                  │
-// │  │  image   │   aspect-video for landscape                 │
-// │  │          │                                              │
-// │  └──────────┘                                              │
-// │  Title                                                     │
-// │  Year                                                      │
-// ├─────────────────────────────────────────────────────────────┤
-// │  GLASS SURFACE                                             │
-// │  ─────────────────────────────────────────────              │
-// │  Semi-transparent bg with backdrop-blur.                   │
-// │  CSS: .glass (strong) or .glass-subtle (light)             │
-// │  Use for: floating controls, overlay panels, pills on hero │
-// ├─────────────────────────────────────────────────────────────┤
-// │  PILL BUTTON                                               │
-// │  ─────────────────────────────────────────────              │
-// │  Fully-rounded button for primary CTAs.                    │
-// │  CSS: rounded-full or .pill                                │
-// │  Use for: Play button, filter chips, tabs                  │
-// ├─────────────────────────────────────────────────────────────┤
-// │  EPISODE ROW                                               │
-// │  ─────────────────────────────────────────────              │
-// │  Horizontal: thumbnail + (episode# + title + desc + time)  │
-// │  Subtle border-b separator. Hover: bg highlight.           │
-// │  CSS: .episode-row                                         │
-// │                                                            │
-// │  ┌─────────┐ E1  Title                                    │
-// │  │  thumb  │ Description text here...                      │
-// │  └─────────┘ 52:30                                        │
-// │  ─────────────────────────────────────────────             │
-// ├─────────────────────────────────────────────────────────────┤
-// │  MEDIA CAROUSEL ROW                                         │
-// │  ─────────────────────────────────────────────              │
-// │  Primary discovery pattern. Horizontal scrollable strip    │
-// │  of poster or backdrop cards with section header above.    │
-// │  Items peek at edges to signal scrollability.              │
-// │  Scroll buttons appear on hover at row edges.              │
-// │  CSS: scroll-smooth, snap-x, snap-mandatory on container  │
-// │       snap-start on items, gap-3 md:gap-4                  │
-// │                                                            │
-// │  Section Header              [View All →]                  │
-// │  ┌────┐ ┌────┐ ┌────┐ ┌────┐ ┌────┐ ┌──                  │
-// │  │    │ │    │ │    │ │    │ │    │ │                       │
-// │  │    │ │    │ │    │ │    │ │    │ │ peek                  │
-// │  └────┘ └────┘ └────┘ └────┘ └────┘ └──                   │
-// ├─────────────────────────────────────────────────────────────┤
-// │  MEDIA DETAIL PAGE                                          │
-// │  ─────────────────────────────────────────────              │
-// │  Full-bleed hero (75-85vh) with ambient color.             │
-// │  Sidebar auto-collapses for immersion.                     │
-// │  --ambient set from backdrop artwork.                      │
-// │  Info: title → tagline → metadata → overview → actions     │
-// │  Below fold: cast carousel, episodes, recommendations     │
-// │                                                            │
-// │  ┌──────────────────────────────────────────┐              │
-// │  │  ░░░░░ full-bleed backdrop ░░░░░░░░░░░░ │              │
-// │  │  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │ 75-85vh      │
-// │  │  ▓▓▓ gradient + ambient glow ▓▓▓▓▓▓▓▓▓ │              │
-// │  │  TITLE (display, 5xl-7xl)               │              │
-// │  │  tagline • year • rating • runtime      │              │
-// │  │  Overview paragraph...                  │              │
-// │  │  [▶ Play]  [+ List]  [★ Rate]           │              │
-// │  └──────────────────────────────────────────┘              │
-// │  Cast Carousel ────────────────────────────                │
-// │  Season/Episode Carousel ──────────────────                │
-// │  Recommendations Carousel ─────────────────                │
-// ├─────────────────────────────────────────────────────────────┤
-// │  SIDEBAR NAVIGATION                                        │
-// │  ─────────────────────────────────────────────              │
-// │  Desktop: persistent left panel (260px)                    │
-// │  Mobile: slide-out drawer                                  │
-// │  Sections: grouped with small uppercase labels             │
-// │  Active: bg-sidebar-accent + text-foreground               │
-// │  Inactive: text-muted-foreground                           │
-// │  Items: icon + label, py-2.5 px-3, rounded-lg             │
-// │  At Detail immersion level: auto-collapse for full stage   │
-// └─────────────────────────────────────────────────────────────┘
-//
-
-// ────────────────────────────────────────────────────────────────
-// § 10  EXPORTS & UTILITIES
-// ────────────────────────────────────────────────────────────────
-
-/**
- * Standard poster grid class string.
- * Use: <div className={POSTER_GRID}>
- */
 export const POSTER_GRID =
   "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4";
 
-/**
- * Standard backdrop (landscape) grid class string.
- */
 export const BACKDROP_GRID = "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4";
 
-/**
- * Standard section header styles.
- */
 export const SECTION_HEADER = "text-lg font-semibold text-foreground";
 
-/**
- * Standard metadata text styles.
- */
 export const METADATA_TEXT = "text-xs text-muted-foreground";
 
-/**
- * Standard page container with responsive padding.
- */
 export const PAGE_CONTAINER = "px-4 py-4 sm:px-6 lg:px-12 lg:py-6";

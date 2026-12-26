@@ -845,22 +845,3 @@ export function useSettingValuesRealtime() {
 
   useEventChannel("user_settings", handlers);
 }
-
-/**
- * The server's contract revision, for the server-upgrade-required case: a
- * client built against a newer manifest hides definitions the connected server
- * does not know rather than offering a choice it will refuse.
- */
-export type SettingsCapabilities = Pick<
-  V2Result<"GET /api/v2/settings/contract/capabilities">,
-  "api_version" | "manifest_revision" | "contract_etag"
-> &
-  Partial<
-    Pick<
-      V2Result<"GET /api/v2/settings/contract/capabilities">,
-      | "supports_batched_effective"
-      | "supports_idempotent_writes"
-      | "supports_atomic_shortcuts"
-      | "supports_device_rename"
-    >
-  >;

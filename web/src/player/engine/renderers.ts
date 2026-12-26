@@ -1437,9 +1437,3 @@ export class HDRPresenter implements FrameRenderer {
     this.canvasLayer = null;
   }
 }
-
-/** Frames drawn, by copy, before a check that saw too little is tried again. */
-export const FRAME_CHECK_RETRY_FRAMES = 30;
-
-/** How long a lost device may take to come back before playback fails over. */
-export const DEVICE_RECOVERY_TIMEOUT_MS = 4_000;

@@ -635,20 +635,8 @@ export interface DecisionResponseV3 {
   terminal?: TerminalV3;
 }
 
-/**
- * `claims.subtitles.reason` value for a subtitle the request named but the
- * effective file's inventory cannot honor. The plan stays playable with
- * subtitles off; this is the terminal answer for that pick, so a client
- * surfaces it and never replays the same `(file, subtitle identity)`.
- */
 export const SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 = "selection_unavailable";
 
-/**
- * `claims.subtitles.reason` value for an empty subtitle inventory the server
- * has not established yet (declared metadata, a deferred probe, or a probe
- * that was canceled or failed). Unlike an empty list with no reason, this does
- * not mean the file has no subtitles: the menu stays pending.
- */
 export const SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 = "inventory_unavailable";
 
 /** Folds a plan's delivery onto the class the client advertised for it. */
@@ -664,67 +652,18 @@ export function deliveryClassV3(delivery: DeliveryV3): DeliveryClassV3 {
   }
 }
 
-/** Server-minted attempt keys and intent replans from the neutral v3 contract. */
 export const FEATURE_NEUTRAL_PLAYBACK_V3_CONTRACT = "neutral_playback_v3_contract_v1";
 
-/**
- * The client can answer the `default_audio_reconciliation` withdrawal without
- * failure semantics, and can name that withdrawal as the reason for a replan.
- *
- * It is a separate promise from {@link FEATURE_PLAN_INVALIDATED_V3} on purpose.
- * The server gates the *audio reconciliation* withdrawal on this token rather
- * than on `plan_invalidated_v1`, because a client that has never heard of that
- * reason would replay it as a `failure_recovery` and exclude the very route
- * that is working. A client without this token is therefore sent no withdrawal
- * at all and simply plays the corrected audio on its next start, which is
- * degraded but healthy — strictly better than the failure path.
- */
 export const FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 = "default_audio_reconcile_response_v1";
 
-/**
- * The client handles the realtime `source_committed` event: it re-keys its
- * version menu to the effective source the transport committed to and adopts
- * the declared audio inventory without waiting for a replan or probe. It is a
- * best-effort UI promise, so the server may push the event to any connected
- * session; a client that does not know it ignores it.
- */
 export const FEATURE_SOURCE_COMMITTED_V3 = "source_committed_event_v1";
 
-/**
- * The client handles the realtime `inventory_updated` event: it replaces the
- * declared track menu it took from `source_committed` or its plan with the
- * probe-verified audio and subtitle inventory, gating on `inventory_revision`
- * so a duplicate or stale push is a no-op. It only appears on /api/v2. The
- * event is advisory: a client that does not advertise the token ignores it and
- * keeps polling.
- */
 export const FEATURE_INVENTORY_UPDATED_V3 = "inventory_updated_event_v1";
 
-/**
- * The client handles a plan that defers its full track enumeration: it reads
- * `tracks_pending` and `inventory_url` on the plan and keeps the provisional
- * menu until the follow-up `inventory_updated` push (or a poll of the inventory
- * URL) lands. The server only marks plans provisional for a client that sends
- * this token, and a reused attempt that crossed surfaces without it is
- * rejected, so advertising it is a promise to keep the loading state.
- */
 export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1";
 
-/**
- * `original_http` validated claim: the client accepts an HDR original and
- * resolves presentation for the live output itself. It does not cover Dolby
- * Vision; that source needs the per-compatibility-id claim below because the
- * client's presentation depends on a base layer it may not carry.
- */
 export const CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 = "client_managed_dynamic_range_v1";
 
-/**
- * Prefix of the `original_http` validated claim that narrows managed dynamic
- * range to one Dolby Vision base-layer compatibility id. The suffix is the
- * numeric `dv_bl_compat_id` (`client_managed_dv_bl_compat_2_v1`). A client
- * emits a claim only for an id it can present; an unknown or absent id has no
- * claim, so the server must not infer support for it.
- */
 export const CLAIM_CLIENT_MANAGED_DV_BASE_LAYER_PREFIX_V3 = "client_managed_dv_bl_compat_";
 
 /** The per-compatibility-id managed-range claim, or null when the id is absent. */

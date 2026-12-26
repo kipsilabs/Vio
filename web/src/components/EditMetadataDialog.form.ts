@@ -122,8 +122,6 @@ export function initFormState(item: ItemDetail) {
   };
 }
 
-// One lock per image, on the row that shows it (see metadata.FieldPoster).
-// Picking or uploading an image sets the one it fills.
 export const FIELD_POSTER = 14;
 
 export const FIELD_BACKDROP = 15;

@@ -37,6 +37,4 @@ export async function navigateToPluginRoute(basePath: string): Promise<void> {
   }
 }
 
-// Full-page plugin navigation needs the HttpOnly cookie scoped to the common
-// v2 plugin-content parent, so both pages and assets receive it.
 export const PLUGIN_LAUNCH_PATH = "/api/v2/auth/plugin-launch";

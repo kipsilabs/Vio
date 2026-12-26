@@ -77,7 +77,6 @@ export function adminCollectionList(...items: unknown[]) {
   return { items, groups: [], page: { has_more: false } };
 }
 
-/** An empty preview page, personal or admin. */
 export const emptyPreview = { items: [], page: { has_more: false }, total: 0 };
 
 /** The personal collection fixture, as a smart collection of `queryDefinition`. */
