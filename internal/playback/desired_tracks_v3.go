@@ -1,6 +1,10 @@
 package playback
 
-import "github.com/Silo-Server/silo-server/internal/models"
+import (
+	"reflect"
+
+	"github.com/Silo-Server/silo-server/internal/models"
+)
 
 // DesiredTracksV3 is the audio and subtitle the viewer asked for during one
 // playback attempt. It survives a version change that had to fall back: a
