@@ -35,18 +35,18 @@ func isAPIKey(raw string) bool {
 // native API, and holds no ABS token row, so the request has no JTI.
 func (h *Handler) apiKeyAuth(w http.ResponseWriter, r *http.Request, raw string, next http.Handler) {
 	if h.deps.APIKeys == nil {
-		http.Error(w, "unauthenticated", http.StatusUnauthorized)
+		unauthorized(w)
 		return
 	}
 	principal, err := h.deps.APIKeys.AuthenticateAPIKey(r.Context(), raw)
 	if errors.Is(err, ErrAPIKeyRefused) {
 		slog.DebugContext(r.Context(), "abs bearerAuth: api key refused", "component", "audiobooks", "path", r.URL.Path)
-		http.Error(w, "unauthenticated", http.StatusUnauthorized)
+		unauthorized(w)
 		return
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "abs bearerAuth: api key check failed", "component", "audiobooks", "path", r.URL.Path, "err", err)
-		http.Error(w, "auth unavailable", http.StatusServiceUnavailable)
+		writeABSStatus(w, http.StatusServiceUnavailable)
 		return
 	}
 	ctx := context.WithValue(r.Context(), ctxKey{}, ctxAuth{

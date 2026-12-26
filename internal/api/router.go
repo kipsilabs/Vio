@@ -209,7 +209,10 @@ type ArtworkDelivery struct {
 type Dependencies struct {
 	// WorkQueues tells this process's background workers when their durable
 	// queues hold work; nil leaves each to poll its own.
-	WorkQueues         *workpoll.Poller
+	WorkQueues *workpoll.Poller
+	// OnAdminHandlers receives the router's library editor, admin handler,
+	// email handler and acting-admin decision for another listener.
+	OnAdminHandlers    func(AdminHandlers)
 	DirectConnections  apiv2.DirectConnectionsService
 	DirectCoordination apiv2.DirectCoordinationService
 	DirectRevoker      handlers.DirectRevoker
@@ -4207,6 +4210,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if settingsRepo != nil {
 		emailHandler = handlers.NewEmailHandler(mail.NewSMTPSender(settingsRepo), deps.EmailBrand)
 		v2deps.AdminEmailTests = emailHandler
+	}
+	if deps.OnAdminHandlers != nil {
+		deps.OnAdminHandlers(AdminHandlers{Libraries: libraryHandler, Admin: adminHandler, Email: emailHandler, ActingAdmin: actingAdmin})
 	}
 	v2deps.AdminResourceSampler = deps.ResourceSampler
 	v2deps.AdminCatalogSearch = adminHandler

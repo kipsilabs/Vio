@@ -56,7 +56,7 @@ func TestUpsertForIdentitySkipsAReplacedIdentityDB(t *testing.T) {
 	if _, err := tx.Exec(ctx, `UPDATE media_items SET tmdb_id = '200' WHERE content_id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := ClearLocalizedMatchTx(ctx, tx, id, false, false); err != nil {
+	if err := ClearLocalizedMatchTx(ctx, tx, id, false); err != nil {
 		t.Fatal(err)
 	}
 	var correctionPID int32

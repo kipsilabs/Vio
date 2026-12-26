@@ -53,6 +53,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/audiobooks"
+	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/audiobooks/podcastfeed"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/autoscan"
@@ -4191,6 +4192,7 @@ func main() {
 	// available. Routes are mounted at the root level by NewRouter (not under
 	// /api/v1/) so ABS clients resolve /login, /api/*, /abs/api/*, and
 	// /abs/socket.io/* without path prefix hacks.
+	var absH *abs.Handler
 	if absCompatEnabled && deps.DB != nil {
 		absUserRepo := auth.NewUserRepository(deps.DB)
 		absSessionRepo := auth.NewSessionRepository(deps.DB)
@@ -4212,17 +4214,6 @@ func main() {
 			nil, // user store: not needed here
 		)
 		absAuthSvc.SetSignInAttempts(deps.SignInAttempts)
-		// The self-service password change reads the server's password policy,
-		// so it gets its own service carrying the settings store.
-		absPasswordSvc := auth.NewService(
-			auth.NewLocalProvider(absUserRepo, absSessionRepo),
-			absJWTService,
-			absSessionRepo,
-			absUserRepo,
-			nil,
-			settingsRepo,
-			nil,
-		)
 		// Audiobookshelf compatibility (beta) signs in local accounts only:
 		// its sessions refresh without the provider re-check, so directory
 		// users are not routed to their provider here.
@@ -4240,37 +4231,103 @@ func main() {
 		}
 		absScopeResolver := newViewerResolver(absUserRepo, nil)
 		absHDeps := audiobooks.ABSHandlerDeps{
-			Pool:            deps.DB,
-			Items:           absItemRepo,
-			Files:           deps.FileRepo,
-			Settings:        settingsRepo,
-			PasswordChanger: audiobooks.NewABSPasswordChanger(absPasswordSvc),
+			Pool:         deps.DB,
+			Items:        absItemRepo,
+			Files:        deps.FileRepo,
+			Settings:     settingsRepo,
+			DemoSettings: deps.DemoMode,
 			Auth: &audiobooks.SiloCredValidator{
 				Auth:        absAuthSvc,
 				Pool:        deps.DB,
 				Stores:      userStoreProvider,
 				PINAttempts: deps.ProfilePINAttempts,
 			},
-			AccessResolver:      audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
-			Recs:                recommendations.NewRepo(deps.DB),
-			Detail:              absDetailSvc,
-			SessionMgr:          sessionMgr,
-			SessionSyncer:       deps.SessionSyncer,
-			APIKeyValidator:     auth.NewAPIKeyRepository(deps.DB),
-			APIKeyUserLoader:    absUserRepo,
-			UserStores:          userStoreProvider,
-			AdminAPIKeyLister:   auth.NewAPIKeyRepository(deps.DB),
-			AdminAPIKeyCreator:  auth.NewAPIKeyRepository(deps.DB),
-			AdminAPIKeyDeleter:  auth.NewAPIKeyRepository(deps.DB),
-			AdminUserLister:     absUserRepo,
-			AdminAccountCreator: absAccountCreator{handler: handlers.NewAdminHandler(absUserRepo, deps.DB, userStoreProvider)},
+			AccessResolver: audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
+			Recs:           recommendations.NewRepo(deps.DB),
+			Detail:         absDetailSvc,
+			ArtworkStore:   deps.Blobs.Assets,
+			ArtworkSigner:  deps.ArtworkSigner,
+			SessionMgr:     sessionMgr,
+			SessionSyncer:  deps.SessionSyncer,
+			APIKeys:        auth.NewAPIKeyRepository(deps.DB),
+			Users:          absUserRepo,
+			Stores:         userStoreProvider,
+			LibraryWatcher: func(context.Context) bool { return configWatcher.Config().Scanner.RealtimeMonitoring },
+			Events:         deps.EventsHub,
+			People:         absPersonRepo,
+			Enricher:       audiobookEnricher,
+			ScanRuns:       scanqueue.NewRepository(deps.DB),
+			FFprobePath:    func() string { return scanner.FFprobePathFromFFmpeg(deps.CurrentConfig().Playback.FFmpegPath) },
+			EventBus:       deps.EventBus,
+			// The admin routes' writes join /api/v2's in the audit log.
+			Audit: abs.AuditLog{Writer: deps.ActivityLogWriter, NodeID: deps.NodeID, Tail: deps.LogStreamHub},
 		}
-		if metadataService != nil {
-			absHDeps.MetadataSearcher = audiobooks.NewABSMetadataSearcher(metadataService)
+		if apiRedisClient != nil {
+			absHDeps.ShareAttempts = ratelimit.NewRedisAttemptLimiter(apiRedisClient, abs.ShareAttemptPolicy)
+			absHDeps.FeedAttempts = ratelimit.NewRedisAttemptLimiter(apiRedisClient, abs.FeedAttemptPolicy)
 		}
-		absH := audiobooksService.BuildABSHandler(absHDeps)
+		if deps.LibraryScanQueue != nil {
+			absHDeps.CancelLibraryScan = func(ctx context.Context, libraryID int) error {
+				_, err := deps.LibraryScanQueue.CancelByLibrary(ctx, libraryID)
+				return err
+			}
+		}
+		// Covers and author photos set through the ABS API are cached as
+		// artwork, never written to the media folders.
+		if deps.Blobs.Assets != nil {
+			absImages := imagecache.New(deps.Blobs.Assets)
+			absImages.SetArtworkRevisionTracker(catalog.NewArtworkRevisionTracker(deps.DB))
+			absHDeps.Images = absImages
+		}
+		absH = audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.
 		absH.SetStreamTelemetry(streamTelemetryRegistry)
+		// Transcoded (HLS) playback for books a client cannot play directly,
+		// on transcode nodes when there are any, placed as native playback
+		// places its streams.
+		var absHLSNodes *abs.HLSNodes
+		if deps.NodePlanner != nil && apiRedisClient != nil {
+			absHLSNodes = &abs.HLSNodes{
+				Planner: deps.NodePlanner,
+				Keys:    deps.NodeKeys,
+				Grants:  deps.SourceGrants,
+				Recipes: noderecipe.NewStore(apiRedisClient, 0),
+				RoutingPolicy: func() config.PlaybackRoutingPolicy {
+					return config.EffectivePlaybackRoutingPolicy(deps.CurrentConfig().Playback.Routing)
+				},
+			}
+		}
+		registerShutdownWork(absH.EnableHLS(appCtx, abs.HLSConfig{
+			Runtime: func() abs.HLSRuntime {
+				p := deps.CurrentConfig().Playback
+				return abs.HLSRuntime{
+					TranscodeEnabled:        p.TranscodeEnabled,
+					TranscodeDir:            p.TranscodeDir,
+					FFmpegPath:              p.FFmpegPath,
+					SegmentRetentionSeconds: p.SegmentRetentionSeconds,
+				}
+			},
+			ThrottleSettings: settingsRepo,
+			Nodes:            absHLSNodes,
+		}))
+		// Audiobookshelf admin routes: the catalog, folder browser, backups
+		// and log are wired now; the library editor, settings writer, item
+		// editor and test email come from the router once it builds them.
+		absAdmin := abs.AdminServices{
+			Catalog:     &audiobooks.ABSAdminStore{Pool: deps.DB},
+			Directories: absDirectoryBrowser{h: handlers.NewFilesystemHandler()},
+		}
+		if deps.Backups != nil {
+			absAdmin.Backups = absBackupAdmin{svc: deps.Backups}
+		}
+		if deps.OpsLogRepo != nil {
+			absAdmin.Logs = absLogReader{repo: deps.OpsLogRepo}
+		}
+		absH.SetAdmin(absAdmin)
+		deps.OnAdminHandlers = func(router api.AdminHandlers) {
+			absH.SetAdmin(absAdminServices(absAdmin, router, settingsRepo))
+			absH.SetActingAdminPolicy(absActingAdminPolicy(router.ActingAdmin))
+		}
 		deps.ABSHandler = absH
 	}
 	_ = audiobooksService

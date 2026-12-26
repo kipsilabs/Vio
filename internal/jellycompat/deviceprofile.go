@@ -90,11 +90,12 @@ type ProfileCondition struct {
 
 // DeviceProfileStore keeps the last reported device profile per compat token.
 type DeviceProfileStore struct {
-	pool     *pgxpool.Pool
-	mu       sync.RWMutex
-	profiles map[string]storedDeviceProfile
-	ttl      time.Duration
-	now      func() time.Time
+	pool               *pgxpool.Pool
+	mu                 sync.RWMutex
+	profiles           map[string]storedDeviceProfile
+	directPlayFailures map[string]time.Time
+	ttl                time.Duration
+	now                func() time.Time
 }
 
 type storedDeviceProfile struct {
@@ -111,9 +112,10 @@ func NewDeviceProfileStore(ttl time.Duration, now func() time.Time) *DeviceProfi
 		ttl = 6 * time.Hour
 	}
 	return &DeviceProfileStore{
-		profiles: make(map[string]storedDeviceProfile),
-		ttl:      ttl,
-		now:      now,
+		profiles:           make(map[string]storedDeviceProfile),
+		directPlayFailures: make(map[string]time.Time),
+		ttl:                ttl,
+		now:                now,
 	}
 }
 
