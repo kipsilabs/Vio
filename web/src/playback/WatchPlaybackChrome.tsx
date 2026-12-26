@@ -81,6 +81,9 @@ import { markPlaybackIntent } from "@/player/first-frame";
 import { onMeteredConnection } from "@/player/bandwidth-probe";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
+import { LiveRoomContext, useLiveRoomPresence } from "@/pages/watchtogether/hooks/useLiveRoomPresence";
+import { usePartyPlaybackGuard } from "@/pages/watchtogether/hooks/usePartyPlaybackGuard";
+import { mayPlayAPart, multipartItemPosition } from "@/player/utils/multipartTimeline";
 
 const WatchPage = lazy(() =>
   import("@/player/components/WatchPage").then((module) => ({ default: module.WatchPage })),
@@ -1045,21 +1048,8 @@ function WatchPlaybackHostContent() {
     [activeRequest, controller, navigate],
   );
 
-  // A start the player asks for: the file of a cited line, or the way back from one. It stays in
-  // the library and leaves to the same page as the title it starts from.
-  const handleStartFromPlayer = useCallback(
-    (start: WatchPlaybackStartInput) => {
-      if (!activeRequest) return;
-      controller.startPlayback(
-        { libraryId: activeRequest.libraryId, returnHref: activeRequest.returnHref, ...start },
-        "viewer",
-      );
-    },
-    [activeRequest, controller],
-  );
   // The return target the viewer dismissed. Every start carries its own, so only this one stays
   // gone, through a player that mounts again.
-  const [droppedReturn, setDroppedReturn] = useState<WatchRouteRequest["returnTarget"]>();
 
   // -- Shuffle: the server picks what plays next --
   const shuffleId = activeRequest?.shuffleId;

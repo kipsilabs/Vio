@@ -8,13 +8,11 @@ import { isNotFoundProblem } from "@/api/v2/request";
 import { PageHeader } from "@/components/page/PageHeader";
 import ItemGrid from "@/components/ItemGrid";
 import { CatalogPageNotice } from "@/components/RefreshFailedNotice";
-import { cn } from "@/lib/utils";
 import { formatLocale } from "@/lib/appLocale";
 import PageUnavailable from "@/components/PageUnavailable";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { Button } from "@/components/ui/button";
 import CatalogFiltersPanel from "@/components/catalog/CatalogFiltersPanel";
-import SaveFiltersAsSmartCollection from "@/components/catalog/SaveFiltersAsSmartCollection";
 import SearchScopeChips from "@/components/catalog/SearchScopeChips";
 import { useCatalogWindow } from "@/hooks/queries/catalog";
 import { useSetCollectionSortPreference } from "@/hooks/queries/collections";
@@ -69,19 +67,9 @@ function defaultCatalogTitle(t: Translate, source: string, searchQuery?: string)
   return t("web.catalog.page.catalog");
 }
 
-function defaultCatalogSubtitle(t: Translate, source: string): string | null {
-  // A Home row's page can't be filtered, so it gets no invitation to filter.
-  if (source === "section") return null;
-  if (source === "favorites") return t("web.catalog.page.favoritesSubtitle");
-  if (source === "watchlist") return t("web.catalog.page.watchlistSubtitle");
-  if (source === "history") return t("web.catalog.page.historySubtitle");
-  return t("web.catalog.page.catalogSubtitle");
-}
-
 export default function Catalog() {
   const [searchParams, setSearchParams] = useSearchParams();
   const state = useMemo(() => parseCatalogSearchParams(searchParams), [searchParams]);
-  const isEmptySearch = state.source === "query" && !state.q && !state.library_id;
 
   // Each view owns its tab title. A title set here too would run after the
   // results' own on mount and replace it whenever the results were cached.
@@ -189,10 +177,6 @@ function CatalogResults({
     visibleRange,
     includeTotal: requestTotal,
   });
-  // The grid reserves space for more pages when the total is unknown, and
-  // paused reads do not claim an exact count.
-  const showExactResultCount = requestTotal && catalogQuery.data?.totalExact !== false;
-  const showResultCount = showExactResultCount && !catalogQuery.isPaused;
   // The server resolves a collection or personal list's effective order when
   // the URL carries no sort.
   // Reflect that back into the filter bar so the menu shows what is actually
@@ -297,7 +281,6 @@ function CatalogResults({
     : (catalogQuery.data?.title ?? state.title ?? defaultCatalogTitle(t, state.source, state.q));
 
   useDocumentTitle(title);
-  const subtitle = defaultCatalogSubtitle(t, state.source);
 
   useEffect(() => {
     setSelectionMode(false);
@@ -367,29 +350,18 @@ function CatalogResults({
           shuffle={collectionShuffle}
         />
       ) : (
-        <header className="page-header">
-          <div className="space-y-3">
-            <h1 className="page-title text-[clamp(2rem,5vw,3.5rem)]">{title}</h1>
-            {subtitle ? <p className="page-subtitle text-sm sm:text-base">{subtitle}</p> : null}
-          </div>
-          {/* The rule sets the count apart, so the column goes when the count does. */}
-          {showExactResultCount ? (
-            <div className="flex flex-col items-start gap-3 sm:items-end">
-              <div className="items-baseline gap-3 sm:flex">
-                <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
-                <div className="text-end tabular-nums" role="status" aria-live="polite">
-                  <span className="hidden text-3xl font-extralight tracking-tight sm:inline">
-                    {numberText(totalItems)}
-                  </span>
-                  <span className="text-muted-foreground ms-1.5 hidden text-xs font-medium tracking-widest uppercase sm:inline">
-                    {resultNoun}
-                  </span>
-                  <span className="text-muted-foreground text-xs sm:hidden">{resultCount}</span>
-                </div>
-              </div>
-            </div>
-          ) : null}
-        </header>
+        <PageHeader
+          className="mb-6"
+          title={title}
+          // Holds its line until the count is known, so the grid doesn't move.
+          subtitle={
+            requestTotal ? (
+              <span className="block min-h-lh tabular-nums" role="status" aria-live="polite">
+                {showExactResultCount && catalogQuery.data ? resultCount : null}
+              </span>
+            ) : undefined
+          }
+        />
       )}
 
       {showWatchlistTabs ? (
@@ -428,7 +400,7 @@ function CatalogResults({
             state={sortedState}
             // A collection's hero has no count of its own; the filter bar shows it.
             resultCountLabel={
-              isCollectionSource && showResultCount
+              isCollectionSource && showExactResultCount
                 ? t("web.catalog.page.titleCount", {
                     count: totalItems,
                     shown: totalItems.toLocaleString(formatLocale()),
@@ -462,11 +434,6 @@ function CatalogResults({
                   : allowPersonalizedOverlayControls
             }
           />
-
-          {/* Only a query source's filters are a portable query definition;
-              favorites, watchlist, history, and collection membership are not
-              expressible as smart-collection rules. */}
-          {state.source === "query" ? <SaveFiltersAsSmartCollection state={sortedState} /> : null}
 
           {isHistorySource && (
             <section className="surface-panel flex flex-col gap-3 rounded-2xl border-0 p-4 sm:flex-row sm:items-center sm:justify-between">

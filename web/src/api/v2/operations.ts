@@ -61,9 +61,19 @@ export const v2Operations = {
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}": "deleteAdminUserProfile",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}":
     "disallowAdminUserProfileCollection",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}":
+    "disallowAdminUserProfileServerCollection",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
     "disallowAdminUserProfileTitle",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/avatar": "deleteAdminUserProfileAvatar",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference":
+    "clearAdminUserProfileCollectionSortPreference",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}":
+    "deleteAdminUserProfileCollection",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/image":
+    "deleteAdminUserProfileCollectionImage",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}":
+    "removeAdminUserProfileCollectionItem",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "undismissAdminUserProfileHomeItem",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
@@ -90,6 +100,7 @@ export const v2Operations = {
   "DELETE /api/v2/devices/{device_id}": "forgetDevice",
   "DELETE /api/v2/devices/{device_id}/settings": "clearDeviceSettings",
   "DELETE /api/v2/diagnostics/reports/uploads/{upload_id}": "abortDiagnosticsUpload",
+  "DELETE /api/v2/direct-connections/enrollment": "withdrawDirectConnectionDevice",
   "DELETE /api/v2/downloads/subscriptions/{id}": "deleteDownloadSubscription",
   "DELETE /api/v2/downloads/{id}": "deleteDownload",
   "DELETE /api/v2/ebooks/{content_id}/annotations/{annotation_id}": "deleteEbookAnnotation",
@@ -105,6 +116,7 @@ export const v2Operations = {
   "DELETE /api/v2/not-interested/{item_id}": "unmarkNotInterested",
   "DELETE /api/v2/notifications/discord-link": "unlinkNotificationDiscord",
   "DELETE /api/v2/notifications/email-preferences/address": "clearNotificationEmailAddress",
+  "DELETE /api/v2/notifications/plugin-destinations/{id}": "deleteNotificationPluginDestination",
   "DELETE /api/v2/notifications/push/devices/{device_id}": "unregisterPushDevice",
   "DELETE /api/v2/notifications/series/{series_id}/mute": "unmuteNotificationSeries",
   "DELETE /api/v2/notifications/web-push/subscriptions/{id}":
@@ -115,6 +127,8 @@ export const v2Operations = {
   "DELETE /api/v2/profile/sections": "resetProfileSectionOverrides",
   "DELETE /api/v2/profiles/{id}": "deleteProfile",
   "DELETE /api/v2/profiles/{id}/allowed-collections/{collection_id}": "disallowCollection",
+  "DELETE /api/v2/profiles/{id}/allowed-server-collections/{collection_id}":
+    "disallowServerCollection",
   "DELETE /api/v2/profiles/{id}/allowed-titles/{item_id}": "disallowTitle",
   "DELETE /api/v2/profiles/{id}/avatar": "deleteProfileAvatar",
   "DELETE /api/v2/progress/{media_item_id}/position": "clearResumePosition",
@@ -179,6 +193,7 @@ export const v2Operations = {
   "GET /api/v2/admin/collection-jobs/{job_id}": "getAdminCollectionJob",
   "GET /api/v2/admin/collections": "listAdminCollections",
   "GET /api/v2/admin/collections/capabilities": "getAdminCollectionCapabilities",
+  "GET /api/v2/admin/collections/mdblist/lists": "listAdminMDBListLists",
   "GET /api/v2/admin/collections/order": "getAdminCollectionOrder",
   "GET /api/v2/admin/collections/template-bundles": "listAdminCollectionTemplateBundles",
   "GET /api/v2/admin/collections/templates": "listAdminCollectionTemplates",
@@ -196,6 +211,7 @@ export const v2Operations = {
   "GET /api/v2/admin/diagnostics/reports/{id}": "getAdminDiagnosticReport",
   "GET /api/v2/admin/diagnostics/reports/{id}/download": "downloadAdminDiagnosticReport",
   "GET /api/v2/admin/direct-connections/capabilities": "getAdminDirectConnectionsCapabilities",
+  "GET /api/v2/admin/direct-connections/peers": "listAdminDirectConnectionPeers",
   "GET /api/v2/admin/direct-connections/status": "getAdminDirectConnectionsStatus",
   "GET /api/v2/admin/downloads/devices": "listAdminDownloadDevices",
   "GET /api/v2/admin/downloads/entries": "listAdminDownloadEntries",
@@ -267,6 +283,8 @@ export const v2Operations = {
   "GET /api/v2/admin/markers/history": "listAdminMarkerHistory",
   "GET /api/v2/admin/markers/items/{id}/history": "listAdminItemMarkerHistory",
   "GET /api/v2/admin/markers/providers": "listAdminMarkerProviders",
+  "GET /api/v2/admin/media-transfers": "listAdminMediaTransfers",
+  "GET /api/v2/admin/metadata/items": "listAdminMetadataItems",
   "GET /api/v2/admin/network-access/{provider}/status": "getAdminNetworkAccessStatus",
   "GET /api/v2/admin/node-pairings/{id}": "getAdminNodePairing",
   "GET /api/v2/admin/node-sessions": "listAdminNodeSessions",
@@ -281,12 +299,16 @@ export const v2Operations = {
   "GET /api/v2/admin/overlays/{slug}/items": "listAdminOverlayItems",
   "GET /api/v2/admin/playback-history": "listAdminPlaybackHistory",
   "GET /api/v2/admin/playback-history/capabilities": "getAdminPlaybackHistoryCapabilities",
+  "GET /api/v2/admin/playback-history/{session_id}": "getAdminPlaybackHistoryEntry",
   "GET /api/v2/admin/playback-routing/capabilities": "getAdminPlaybackRoutingCapabilities",
   "GET /api/v2/admin/plugins/capabilities": "getAdminPluginCapabilities",
   "GET /api/v2/admin/plugins/catalog": "listAdminPluginCatalog",
   "GET /api/v2/admin/plugins/catalog-settings": "getAdminPluginCatalogSettings",
   "GET /api/v2/admin/plugins/catalog-status": "getAdminPluginCatalogStatus",
   "GET /api/v2/admin/plugins/installations": "listAdminPluginInstallations",
+  "GET /api/v2/admin/plugins/installations/{id}/group-mapping": "getAdminPluginGroupMapping",
+  "GET /api/v2/admin/plugins/installations/{id}/group-mapping/accounts":
+    "listAdminPluginGroupMappingAccounts",
   "GET /api/v2/admin/plugins/provisioning-status": "listAdminPluginProvisioningStatus",
   "GET /api/v2/admin/plugins/repositories": "listAdminPluginRepositories",
   "GET /api/v2/admin/policy/decisions": "listAdminPolicyDecisions",
@@ -333,6 +355,8 @@ export const v2Operations = {
   "GET /api/v2/admin/settings/restart-keys": "getAdminRestartKeys",
   "GET /api/v2/admin/settings/sensitive-status": "getAdminSensitiveSettingsStatus",
   "GET /api/v2/admin/settings/{key}": "getAdminSetting",
+  "GET /api/v2/admin/sign-in/accounts-at-risk": "listSignInAccountsAtRisk",
+  "GET /api/v2/admin/sign-in/local-password-off/accounts": "listAdminLocalPasswordOffAccounts",
   "GET /api/v2/admin/stats": "getAdminDashboardStats",
   "GET /api/v2/admin/stats/api-clients": "getAdminDashboardAPIClients",
   "GET /api/v2/admin/stats/api-clients/{session_id}/endpoints":
@@ -395,6 +419,7 @@ export const v2Operations = {
   "GET /api/v2/admin/users/capabilities": "getAdminAccountCapabilities",
   "GET /api/v2/admin/users/policy-defaults": "getAdminUserPolicyDefaults",
   "GET /api/v2/admin/users/{id}": "getAdminUser",
+  "GET /api/v2/admin/users/{id}/access-group-management": "getAdminUserAccessGroupManagement",
   "GET /api/v2/admin/users/{id}/api-keys": "listAdminUserAPIKeys",
   "GET /api/v2/admin/users/{id}/catalog/items/{item_id}/title-allowances":
     "listAdminUserTitleAllowanceProfiles",
@@ -409,12 +434,44 @@ export const v2Operations = {
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}": "getAdminUserProfile",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections":
     "listAdminUserProfileAllowedCollections",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections":
+    "listAdminUserProfileAllowedServerCollections",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles":
     "listAdminUserProfileAllowedTitles",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog": "listAdminUserProfileCatalogItems",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/filters":
+    "getAdminUserProfileCatalogFilters",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/items/{item_id}":
+    "getAdminUserProfileCatalogItem",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections":
+    "listAdminUserProfileCollections",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/mine":
+    "listAdminUserProfileMDBListLists",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/search":
+    "searchAdminUserProfileMDBListLists",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist/top":
+    "listAdminUserProfileTopMDBListLists",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order":
+    "getAdminUserProfileCollectionOrder",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/server":
+    "listAdminUserProfileServerCollections",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preferences":
+    "listAdminUserProfileCollectionSortPreferences",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}":
+    "getAdminUserProfileCollection",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items":
+    "listAdminUserProfileCollectionItems",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order":
+    "getAdminUserProfileCollectionItemsOrder",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals":
     "listAdminUserProfileHomeDismissals",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/libraries": "listAdminUserProfileLibraries",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/libraries/{library_id}/collections":
+    "listAdminUserProfileLibraryCollections",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
     "listAdminUserProfileSectionOverrides",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/baseline":
+    "getAdminUserProfileSectionBaseline",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings":
     "getAdminUserProfileSectionSettings",
   "GET /api/v2/admin/users/{id}/settings/plugins": "listAdminUserPluginSettings",
@@ -430,6 +487,7 @@ export const v2Operations = {
   "GET /api/v2/api-keys/scopes": "getPersonalAPIKeyScopes",
   "GET /api/v2/artwork/{key}": "getArtwork",
   "GET /api/v2/audio-prefs/{series_id}": "getAudioPreference",
+  "GET /api/v2/auth/demo/capability": "getDemoLoginCapability",
   "GET /api/v2/auth/device": "getDeviceLogin",
   "GET /api/v2/auth/device/capability": "getDeviceLoginCapability",
   "GET /api/v2/auth/device/preapprovals": "listDevicePreapprovals",
@@ -443,6 +501,7 @@ export const v2Operations = {
   "GET /api/v2/auth/oauth/{install_id}/callback": "finishOAuthCallback",
   "GET /api/v2/auth/oauth/{install_id}/native/start": "startNativeOAuthLogin",
   "GET /api/v2/auth/oauth/{install_id}/start": "startOAuthLogin",
+  "GET /api/v2/auth/password-policy": "getPasswordPolicy",
   "GET /api/v2/auth/provider-logout": "getProviderLogout",
   "GET /api/v2/auth/providers": "listAuthProviders",
   "GET /api/v2/auth/sessions": "listSessions",
@@ -451,6 +510,7 @@ export const v2Operations = {
   "GET /api/v2/autoscan/capabilities": "getAutoscanDeliveryCapabilities",
   "GET /api/v2/branding/assets/{kind}": "getBrandingAsset",
   "GET /api/v2/calendar": "getCalendar",
+  "GET /api/v2/capabilities/direct-connections": "getDirectConnectionsCapability",
   "GET /api/v2/capabilities/downloads": "getDownloadCapability",
   "GET /api/v2/capabilities/ebooks": "getEbookCapability",
   "GET /api/v2/capabilities/episode-release": "getEpisodeReleaseCapability",
@@ -464,7 +524,9 @@ export const v2Operations = {
   "GET /api/v2/capabilities/subtitle-fonts": "getSubtitleFontsCapability",
   "GET /api/v2/capabilities/title-allowances": "getTitleAllowanceCapability",
   "GET /api/v2/capabilities/trailers": "getTrailersCapability",
+  "GET /api/v2/capabilities/unavailable-episodes": "getUnavailableEpisodesCapability",
   "GET /api/v2/capabilities/virtual-library": "getVirtualLibraryCapabilities",
+  "GET /api/v2/capabilities/watch-companion": "getWatchCompanionCapability",
   "GET /api/v2/catalog": "listCatalogItems",
   "GET /api/v2/catalog/audiobook-groups": "listAudiobookGroups",
   "GET /api/v2/catalog/box-sets": "searchCatalogBoxSets",
@@ -507,6 +569,8 @@ export const v2Operations = {
   "GET /api/v2/devices": "listDevices",
   "GET /api/v2/devices/push/apple/capabilities": "getApplePushRegistrationCapabilities",
   "GET /api/v2/diagnostics/capabilities": "getDiagnosticsCapabilities",
+  "GET /api/v2/direct-connections/netmap": "getDirectConnectionNetmap",
+  "GET /api/v2/direct-connections/signal": "connectDirectConnectionSignal",
   "GET /api/v2/direct-download": "getDirectDownload",
   "GET /api/v2/direct-download-proxy": "getDirectDownloadProxy",
   "GET /api/v2/docs": "getAPIDocs",
@@ -582,6 +646,8 @@ export const v2Operations = {
     "getNotificationEmailVerificationCapabilities",
   "GET /api/v2/notifications/email/unsubscribe": "unsubscribeNotificationEmail",
   "GET /api/v2/notifications/email/verify": "verifyNotificationEmailAddress",
+  "GET /api/v2/notifications/plugin-channels": "listNotificationPluginChannels",
+  "GET /api/v2/notifications/plugin-destinations": "listNotificationPluginDestinations",
   "GET /api/v2/notifications/preferences": "getNotificationPreferences",
   "GET /api/v2/notifications/push/apple/display/{delivery_id}": "getNotificationApplePushDisplay",
   "GET /api/v2/notifications/push/devices/capabilities": "getPushRegistrationCapabilities",
@@ -604,6 +670,10 @@ export const v2Operations = {
   "GET /api/v2/playback/sessions/{session_id}/control/ws": "connectPlaybackControlSocket",
   "GET /api/v2/playback/transcode/{session_id}/master.m3u8": "getPlaybackManifest",
   "GET /api/v2/playback/transcode/{session_id}/segment/{name}": "getPlaybackSegment",
+  "GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8":
+    "getPlaybackManifestByReference",
+  "GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}":
+    "getPlaybackSegmentByReference",
   "GET /api/v2/playback/{session_id}/inventory": "getPlaybackInventory",
   "GET /api/v2/plugin-content/capabilities": "getPluginContentCapabilities",
   "GET /api/v2/policy/capability": "getPolicyCapability",
@@ -618,6 +688,7 @@ export const v2Operations = {
   "GET /api/v2/profiles/household/sessions": "listHouseholdSessions",
   "GET /api/v2/profiles/set": "getProfileSet",
   "GET /api/v2/profiles/{id}/allowed-collections": "listAllowedCollections",
+  "GET /api/v2/profiles/{id}/allowed-server-collections": "listAllowedServerCollections",
   "GET /api/v2/profiles/{id}/allowed-titles": "listAllowedTitles",
   "GET /api/v2/progress": "listProgress",
   "GET /api/v2/progress/capabilities": "getProgressCapabilities",
@@ -742,6 +813,10 @@ export const v2Operations = {
   "HEAD /api/v2/downloads/{id}/file-proxy": "headDownloadFileViaProxy",
   "HEAD /api/v2/ebooks/{content_id}/files/{file_id}/read": "headEbookFile",
   "HEAD /api/v2/overlay-images/{ref}": "headOverlayImage",
+  "HEAD /api/v2/playback/transcode/{session_id}/master.m3u8": "headPlaybackManifest",
+  "HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8":
+    "headPlaybackManifestByReference",
+  "HEAD /api/v2/profile-avatars/{key}": "headPresetAvatar",
   "HEAD /api/v2/stream/{session_id}": "headPlaybackMedia",
   "HEAD /api/v2/stream/{session_id}/subtitles/{track}": "headPlaybackSubtitle",
   "HEAD /api/v2/tv/channel-logos/{channel_id}/{digest}": "headTVChannelLogo",
@@ -773,6 +848,10 @@ export const v2Operations = {
   "PATCH /api/v2/admin/tv/settings": "updateAdminTVSettings",
   "PATCH /api/v2/admin/tv/sources/{source_id}": "updateAdminTVSource",
   "PATCH /api/v2/admin/users/{id}/profiles/{profile_id}": "updateAdminUserProfile",
+  "PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}":
+    "updateAdminUserProfileCollection",
+  "PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/overrides/{field}":
+    "clearAdminUserProfileOverride",
   "PATCH /api/v2/collections/groups/{id}": "updateCollectionGroup",
   "PATCH /api/v2/collections/{id}": "updateCollection",
   "PATCH /api/v2/collections/{id}/items": "patchCollectionItems",
@@ -899,6 +978,7 @@ export const v2Operations = {
   "POST /api/v2/admin/nodes/{id}/check": "checkAdminNode",
   "POST /api/v2/admin/nodes/{id}/drain": "drainAdminNode",
   "POST /api/v2/admin/nodes/{id}/force-reload": "forceReloadAdminNode",
+  "POST /api/v2/admin/nodes/{id}/key": "issueAdminNodeKey",
   "POST /api/v2/admin/nodes/{id}/reprobe": "reprobeAdminNode",
   "POST /api/v2/admin/nodes/{id}/resume": "resumeAdminNode",
   "POST /api/v2/admin/notifications/discord/test": "testAdminDiscordNotification",
@@ -916,6 +996,8 @@ export const v2Operations = {
   "POST /api/v2/admin/plugins/installations": "createAdminPluginInstallation",
   "POST /api/v2/admin/plugins/installations/{id}/auth-binding/test": "testAdminPluginAuthBinding",
   "POST /api/v2/admin/plugins/installations/{id}/config/test": "testAdminPluginInstallationConfig",
+  "POST /api/v2/admin/plugins/installations/{id}/group-mapping/adopt":
+    "adoptAdminPluginGroupMappingAccounts",
   "POST /api/v2/admin/plugins/installations/{id}/restart": "restartAdminPluginInstallation",
   "POST /api/v2/admin/plugins/installations/{id}/update": "applyAdminPluginUpdate",
   "POST /api/v2/admin/plugins/repositories": "createAdminPluginRepository",
@@ -984,10 +1066,30 @@ export const v2Operations = {
   "POST /api/v2/admin/users/{id}/profiles": "createAdminUserProfile",
   "POST /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/copy-collection":
     "allowAdminUserProfileCollectionTitles",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/query":
+    "queryAdminUserProfileCatalogItems",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections":
+    "createAdminUserProfileCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/mdblist":
+    "importAdminUserProfileMDBListCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb":
+    "importAdminUserProfileTMDBCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/import/tmdb-list":
+    "importAdminUserProfileTMDBListCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/preview":
+    "previewAdminUserProfileCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/sync":
+    "syncAdminUserProfileCollection",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/sections/preview":
+    "previewAdminUserProfileSection",
+  "POST /api/v2/admin/users/{id}/settings/values/effective": "resolveAdminUserEffectiveSettings",
   "POST /api/v2/admin/users/{id}/transfer-ownership": "transferAdminUserOwnership",
   "POST /api/v2/admin/users/{user_id}/keys/pending/{id}/deny": "denyAdminUserPendingKey",
   "POST /api/v2/admin/users/{user_id}/sign-in-links": "createAdminUserSignInLink",
   "POST /api/v2/api-keys": "createPersonalAPIKey",
+  "POST /api/v2/auth/app-codes": "createAppCode",
+  "POST /api/v2/auth/app-codes/redeem": "redeemAppCode",
+  "POST /api/v2/auth/demo": "demoLogin",
   "POST /api/v2/auth/device/approve": "approveDeviceLogin",
   "POST /api/v2/auth/device/approve-handoff": "approveDeviceHandoff",
   "POST /api/v2/auth/device/cancel": "cancelDeviceLogin",
@@ -1036,6 +1138,8 @@ export const v2Operations = {
   "POST /api/v2/diagnostics/reports": "uploadDiagnosticsReport",
   "POST /api/v2/diagnostics/reports/uploads": "createDiagnosticsUpload",
   "POST /api/v2/diagnostics/reports/uploads/{upload_id}/complete": "completeDiagnosticsUpload",
+  "POST /api/v2/direct-connections/enrollment": "enrollDirectConnectionDevice",
+  "POST /api/v2/direct-connections/registration": "registerDirectConnectionPeer",
   "POST /api/v2/direct-download/links": "createDirectDownloadLink",
   "POST /api/v2/downloads": "createDownloads",
   "POST /api/v2/downloads/subscriptions": "createDownloadSubscription",
@@ -1048,6 +1152,9 @@ export const v2Operations = {
   "POST /api/v2/history-imports/plex/auth/pin": "createPlexPin",
   "POST /api/v2/history-imports/runs": "createHistoryImportRun",
   "POST /api/v2/history/remove": "removeHistoryEntries",
+  "POST /api/v2/invitations/accept": "acceptInvitationLink",
+  "POST /api/v2/invitations/app-code": "createInvitationAppCode",
+  "POST /api/v2/invitations/lookup": "lookupInvitationLink",
   "POST /api/v2/invitations/{token}/accept": "acceptInvitation",
   "POST /api/v2/issues": "createIssueReport",
   "POST /api/v2/issues/{id}/comments": "addIssueReportComment",
@@ -1067,13 +1174,18 @@ export const v2Operations = {
   "POST /api/v2/media/{media_id}/virtual-candidates:refresh/cancel":
     "cancelVirtualCandidatesRefresh",
   "POST /api/v2/media/{media_id}/virtual-releases/{release_id}:request": "requestVirtualRelease",
+  "POST /api/v2/node-pairings/{id}/redeem": "redeemNodePairing",
   "POST /api/v2/notifications/discord/link/init": "beginNotificationDiscordLink",
   "POST /api/v2/notifications/email/unsubscribe": "unsubscribeNotificationEmailOneClick",
+  "POST /api/v2/notifications/plugin-destinations": "createNotificationPluginDestination",
+  "POST /api/v2/notifications/plugin-destinations/{id}/test": "testNotificationPluginDestination",
   "POST /api/v2/notifications/push/devices": "registerPushDevice",
   "POST /api/v2/notifications/push/devices/{device_id}/reset": "resetPushDeviceInstallation",
   "POST /api/v2/notifications/push/devices/{device_id}/retire": "retirePushDevice",
   "POST /api/v2/notifications/read": "markSelectedNotificationsRead",
   "POST /api/v2/notifications/read-all": "markNotificationsRead",
+  "POST /api/v2/notifications/series/mute": "muteManyNotificationSeries",
+  "POST /api/v2/notifications/series/unmute": "unmuteManyNotificationSeries",
   "POST /api/v2/notifications/web-push/subscriptions": "subscribeNotificationWebPush",
   "POST /api/v2/notifications/web-push/unsubscribe": "unsubscribeNotificationWebPush",
   "POST /api/v2/notifications/webhooks": "createNotificationWebhook",
@@ -1081,6 +1193,8 @@ export const v2Operations = {
   "POST /api/v2/notifications/webhooks/{id}/test": "testNotificationWebhook",
   "POST /api/v2/notifications/{id}/read": "markNotificationRead",
   "POST /api/v2/password-resets": "requestPasswordReset",
+  "POST /api/v2/password-resets/complete": "completePasswordResetLink",
+  "POST /api/v2/password-resets/lookup": "lookupPasswordResetLink",
   "POST /api/v2/password-resets/{token}/complete": "completePasswordReset",
   "POST /api/v2/playback/bandwidth-probe/results": "reportPlaybackBandwidthProbe",
   "POST /api/v2/playback/remote/operations": "requestRemotePlayback",
@@ -1172,6 +1286,7 @@ export const v2Operations = {
   "PUT /api/v2/admin/plugins/installations/{id}": "updateAdminPluginInstallation",
   "PUT /api/v2/admin/plugins/installations/{id}/auth-binding": "updateAdminPluginAuthBinding",
   "PUT /api/v2/admin/plugins/installations/{id}/config": "updateAdminPluginInstallationConfig",
+  "PUT /api/v2/admin/plugins/installations/{id}/group-mapping": "updateAdminPluginGroupMapping",
   "PUT /api/v2/admin/plugins/installations/{id}/task-bindings/{capability_id}":
     "updateAdminPluginTaskBinding",
   "PUT /api/v2/admin/plugins/repositories/{id}": "updateAdminPluginRepository",
@@ -1206,11 +1321,26 @@ export const v2Operations = {
   "PUT /api/v2/admin/tv/collections/{collection_id}/profiles": "replaceAdminTVCollectionProfiles",
   "PUT /api/v2/admin/tv/home-rows": "replaceAdminTVHomeRows",
   "PUT /api/v2/admin/users/{id}": "updateAdminUser",
+  "PUT /api/v2/admin/users/{id}/access-group-management": "updateAdminUserAccessGroupManagement",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}":
     "allowAdminUserProfileCollection",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-server-collections/{collection_id}":
+    "allowAdminUserProfileServerCollection",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/{item_id}":
     "allowAdminUserProfileTitle",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/avatar": "uploadAdminUserProfileAvatar",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/order":
+    "reorderAdminUserProfileCollections",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/sort-preference":
+    "setAdminUserProfileCollectionSortPreference",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/batch":
+    "addAdminUserProfileCollectionItems",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/order":
+    "reorderAdminUserProfileCollectionItems",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/items/{item_id}":
+    "addAdminUserProfileCollectionItem",
+  "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/collections/{collection_id}/poster":
+    "uploadAdminUserProfileCollectionPoster",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals/{surface}/{item_id}":
     "dismissAdminUserProfileHomeItem",
   "PUT /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
@@ -1246,6 +1376,7 @@ export const v2Operations = {
   "PUT /api/v2/notifications/discord-preferences": "updateNotificationDiscordPreferences",
   "PUT /api/v2/notifications/email-preferences": "updateNotificationEmailPreferences",
   "PUT /api/v2/notifications/email-preferences/address": "requestNotificationEmailVerification",
+  "PUT /api/v2/notifications/plugin-destinations/{id}": "updateNotificationPluginDestination",
   "PUT /api/v2/notifications/preferences": "updateNotificationPreferences",
   "PUT /api/v2/notifications/series/{series_id}/mute": "muteNotificationSeries",
   "PUT /api/v2/notifications/webhooks/{id}": "updateNotificationWebhook",
@@ -1253,6 +1384,7 @@ export const v2Operations = {
   "PUT /api/v2/profile/sections": "replaceProfileSectionOverrides",
   "PUT /api/v2/profiles/set": "putProfileSet",
   "PUT /api/v2/profiles/{id}/allowed-collections/{collection_id}": "allowCollection",
+  "PUT /api/v2/profiles/{id}/allowed-server-collections/{collection_id}": "allowServerCollection",
   "PUT /api/v2/profiles/{id}/allowed-titles/{item_id}": "allowTitle",
   "PUT /api/v2/profiles/{id}/avatar": "uploadProfileAvatar",
   "PUT /api/v2/ratings/{item_id}": "setRating",

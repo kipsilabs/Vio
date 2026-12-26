@@ -6,13 +6,14 @@ import {
   downloadKeys,
   episodeKeys,
   libraryKeys,
-  requestKeys,
   profileKeys,
   recKeys,
+  requestKeys,
   sectionKeys,
   watchCompanionKeys,
 } from "@/hooks/queries/keys";
 import { invalidateMediaSurfaceQueries } from "@/hooks/queries/mediaSurfaceRefresh";
+import { noteAccessChange } from "@/lib/accessChanges";
 import { bumpHomeRefreshSignal, refreshSectionsForCatalogEvent } from "@/pages/homeSurfaceRefresh";
 
 export interface CatalogInvalidationOptions {
@@ -24,11 +25,31 @@ export interface CatalogInvalidationOptions {
   /** Off for the event stream, whose stats refreshes are spaced further apart. */
   includeAdminStats?: boolean;
   includeLibraryLists?: boolean;
+  /** Refresh catalog lists even while a list page is on its first read. */
+  skipFirstReadHold?: boolean;
   /**
    * The change comes from the catalog event stream, so Home and the library
    * pages may finish loading before they refresh (refreshSectionsForCatalogEvent).
    */
   fromEventStream?: boolean;
+}
+
+/**
+ * Reads the season request states of the named series and seasons again (a
+ * season's key holds both ids). A read still in flight started before the
+ * change: one off screen, or a season's first read (an invalidation restarts
+ * only a read that already has an answer), is cancelled so its answer cannot
+ * settle the state.
+ */
+export async function rereadSeasonStates(queryClient: QueryClient, itemIds?: ReadonlySet<string>) {
+  const named = (query: Query) =>
+    !itemIds || itemIds.has(String(query.queryKey[2])) || itemIds.has(String(query.queryKey[3]));
+  const queryKey = requestKeys.seasonStateAll();
+  await queryClient.cancelQueries({
+    queryKey,
+    predicate: (query) => named(query) && (!query.isActive() || query.state.data === undefined),
+  });
+  return queryClient.invalidateQueries({ queryKey, predicate: named });
 }
 
 export function invalidateCatalogState(
@@ -42,6 +63,7 @@ export function invalidateCatalogState(
     allowDashboardRefetch,
     includeAdminStats = true,
     includeLibraryLists = true,
+    skipFirstReadHold,
     fromEventStream,
   } = options;
   // Library-scoped sweeps leave home section queries out (see
@@ -57,6 +79,7 @@ export function invalidateCatalogState(
     itemId,
     libraryId,
     itemMayBeNew: true,
+    skipFirstReadHold,
   }).then(() => {
     if (fromEventStream) refreshSectionsForCatalogEvent(queryClient, libraryId);
     else bumpHomeRefreshSignal(queryClient);
@@ -84,23 +107,46 @@ export function invalidateCatalogState(
 }
 
 /**
+ * Drops the Watch Companion's text and reads it again: recaps, earlier episodes and Just said
+ * lines quote episodes the viewer may no longer see, and a failed read then leaves none of it.
+ * The capability read stays, so an open panel stays open.
+ */
+export function resetWatchCompanionText(queryClient: QueryClient) {
+  for (const queryKey of [
+    watchCompanionKeys.reads(),
+    watchCompanionKeys.earlier(),
+    watchCompanionKeys.justSaid(),
+  ]) {
+    void queryClient.resetQueries({ queryKey });
+  }
+}
+
+/**
  * Refetches everything the viewer's access decides: which libraries and titles
  * they see (home, browse, search, details, people, collections, calendar) and
- * what they may do with them (requests, downloads). Runs when the events
+ * what they may do with them (requests, downloads, and the profile list that
+ * carries the household manager's per-profile limits). Runs when the events
  * socket reports that the account's access group, permissions, playback
- * quality or role changed.
+ * quality, role or a profile's access limits changed.
  */
 export function invalidateAccessDependentState(
   queryClient: QueryClient,
   options: Pick<CatalogInvalidationOptions, "allowDashboardRefetch">,
 ) {
+  // A failed refresh may otherwise keep rows from the previous access rules.
+  void queryClient.resetQueries({ queryKey: recKeys.discover() });
   // A prefetched picker can still be off screen when access changes.
   void queryClient.resetQueries({ queryKey: recKeys.tasteSeedItems() });
+  resetWatchCompanionText(queryClient);
+  // Ask's answer lives in the player, not in a query. Not part of the reset above: a gap alone
+  // does not drop an answer the viewer has paid for.
+  noteAccessChange();
   // Lists showing titles the viewer may no longer see refresh now, without
   // waiting for a page still on its first read.
   invalidateCatalogState(queryClient, {
     allowDashboardRefetch: options.allowDashboardRefetch,
     includeLibraryLists: true,
+    skipFirstReadHold: true,
   });
   for (const queryKey of [
     collectionKeys.all,

@@ -218,6 +218,10 @@ interface PlaybackSessionState {
   errorReason: string | null;
   /** The server's retry verdict for the current error, false when unnamed. */
   errorRetryable: boolean;
+  /** Whether the failure may pass by itself (server unreachable or retryable). */
+  errorTransient?: boolean;
+  /** Seconds the server asked to wait before retrying the failed start. */
+  errorRetryAfterSeconds?: number;
   /** True while a viewer-initiated retry of a refused start is in flight. */
   retrying: boolean;
   initialSubtitleErrorTitle: string | null;
@@ -2722,7 +2726,11 @@ export function usePlaybackSession(
       attemptedPlanKeysRef.current = [];
       attemptCountRef.current = 1;
 
-      const retirePreviousSession = (nextError?: PlaybackPolicyErrorDescription) => {
+      const retirePreviousSession = (
+        nextError?: PlaybackPolicyErrorDescription,
+        transient?: boolean,
+        retryAfterSeconds?: number,
+      ) => {
         if (previousSessionId) {
           void stopSession(previousSessionId).catch(() => {
             // Best effort — stale session will time out server-side.
@@ -2762,6 +2770,8 @@ export function usePlaybackSession(
           error: nextError?.message ?? current.error,
           errorReason: nextError ? (nextError.reason ?? null) : current.errorReason,
           errorRetryable: nextError?.retryable ?? current.errorRetryable,
+          ...(transient === undefined ? {} : { errorTransient: transient }),
+          ...(retryAfterSeconds === undefined ? {} : { errorRetryAfterSeconds: retryAfterSeconds }),
         }));
       };
 
@@ -2980,7 +2990,9 @@ export function usePlaybackSession(
     activeRequestKeyRef.current = requestKey;
     activeCapabilityRequestKeyRef.current = capabilityRequestKey;
     qualityRef.current = qualityPreference?.trim() || QUALITY_ORIGINAL_V3;
-    playbackPositionRef.current = initialPosition;
+    const startPosition = liveRef.current ? liveRef.current.livePosition() : initialPosition;
+    const forceStart = forceInitialPosition || !!liveRef.current;
+    playbackPositionRef.current = startPosition;
     const intentAt = takePlaybackIntent(requestKey);
     startIntentRef.current = {
       position: startPosition,
@@ -4105,11 +4117,20 @@ export function usePlaybackSession(
   };
 
   const recoverConnection = useCallback(
-    (positionSeconds: number, resume: boolean) => {
+    (positionSeconds: number, resume: boolean, lostSessionId?: string): boolean => {
       // Only a stream that exists can lose its connection, and a session the
       // server ended or answered gone stays that way.
-      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return;
-      if (sessionGoneRef.current) return;
+      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return false;
+      if (sessionGoneRef.current) return false;
+      if (lostSessionId !== undefined) {
+        if (lostSessionId !== sessionIdRef.current) return false;
+        if (
+          replanInFlightRef.current ||
+          adoptionsInFlightRef.current.has(loadSequenceRef.current)
+        ) {
+          return false;
+        }
+      }
       beginReconnect(positionSeconds, resume, false);
       return true;
     },

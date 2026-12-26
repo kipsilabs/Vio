@@ -27,7 +27,7 @@ import {
   v2,
   type V2Result,
 } from "@/api/v2/request";
-import { apiV1, StaleApiRequestContextError } from "@/api/client";
+import { StaleApiRequestContextError } from "@/api/client";
 import { adminTaskJobFromV2 } from "@/api/v2/adminTasks";
 import { catalogItemDetailFromV2 } from "@/api/v2/catalog";
 import { watchDetailFromV2 } from "@/api/v2/watch";
@@ -50,7 +50,6 @@ import {
   cancelItemDetailQueries,
   dropInactiveWatchDetail,
   invalidateMediaSurfaceQueries,
-  isTerminalItemDetailNotFound,
   scheduleMediaSurfaceInvalidation,
   updateCatalogItemDetail,
 } from "./mediaSurfaceRefresh";
@@ -82,40 +81,12 @@ export async function fetchWatchDetail(
   return watchDetailFromV2(detail);
 }
 
-export function useWatchDetail(
-  id: string | undefined,
-  fileId?: number,
-  libraryId?: number,
-  options?: {
-    enabled?: boolean;
-    staleTime?: number;
-    /**
-     * Re-read interval while the caller still needs an answer. The function form
-     * receives the query, so a caller can stop polling once the payload carries
-     * what it waited for: the hook's own return value is not in scope when the
-     * options are built.
-     */
-    refetchInterval?:
-      | number
-      | false
-      | ((query: { state: { data: WatchDetail | undefined } }) => number | false);
-  },
-) {
+export function useWatchDetail(id: string | undefined, fileId?: number, libraryId?: number) {
   return useQuery({
-    // One entry per item and library. `fileId` only names a preferred file for
-    // the server's own default (`playback_variants[].default_file_id`, the
-    // top-level markers); every field the web reads from this payload is
-    // per-version or per-item, so keying on it split the same title's read into
-    // a second cache entry — the player and the page then each fetched it.
-    queryKey: itemKeys.watchDetail(id!, libraryId),
+    queryKey: itemKeys.watchDetail(id!, fileId, libraryId),
     queryFn: () => fetchWatchDetail(id!, fileId, libraryId),
-    enabled: (options?.enabled ?? true) && !!id,
-    // Player navigation remounts this query (detail -> player -> back). A short
-    // freshness window lets the inventory poll, chapter refresh, and realtime
-    // reconcile reach share one payload instead of each issuing its own
-    // `staleTime: 0` fetch; explicit invalidations still force a refetch.
-    staleTime: options?.staleTime ?? 30_000,
-    refetchInterval: options?.refetchInterval,
+    enabled: !!id,
+    staleTime: 15_000,
   });
 }
 
@@ -158,6 +129,58 @@ interface RefreshItemMetadataContext {
 }
 
 const itemMetadataRefreshKey = ["items", "metadata-refresh"] as const;
+
+/**
+ * The series' season numbers or TMDB ID changed, or are about to, so a cached
+ * Request chip could ask for another season or title: offer none until a
+ * fresh read answers.
+ */
+export function resetSeasonRequests(queryClient: QueryClient, seriesId: string) {
+  return queryClient.resetQueries({ queryKey: requestKeys.seasonStateTitle(seriesId) });
+}
+
+/** Resets the season request state of the series an item belongs to, or is. */
+function resetSeriesSeasonRequests(
+  queryClient: QueryClient,
+  item: { content_id: string; type: string; series_id?: string | null },
+) {
+  const seriesId = item.type === "series" ? item.content_id : item.series_id;
+  if (seriesId) void resetSeasonRequests(queryClient, seriesId);
+}
+
+/**
+ * A series' seasons and episodes changed: a refresh or a renumber reloads them.
+ * Their numbers and the series' TMDB ID may have changed too, so cached season
+ * request state is reset as well.
+ */
+export function invalidateSeriesEpisodes(queryClient: QueryClient, seriesId: string) {
+  return Promise.all([
+    resetSeasonRequests(queryClient, seriesId),
+    queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(seriesId) }),
+    queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
+    reloadItemEpisodeLists(queryClient, seriesId),
+  ]);
+}
+
+/**
+ * A season's playable and missing episodes carry the numbers a refresh or
+ * renumber changed. The carousel uses the series and season number for the
+ * playable list, but unavailable lists use season IDs that callers do not know.
+ * A first read still running started before the change, and invalidation would
+ * join it rather than read again, so it is cancelled first.
+ */
+async function reloadItemEpisodeLists(queryClient: QueryClient, seriesId: string) {
+  const filters = {
+    queryKey: catalogKeys.all,
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      isItemEpisodeListKey(query.queryKey) ||
+      (query.queryKey[1] === "series" &&
+        query.queryKey[2] === seriesId &&
+        query.queryKey[3] === "seasons"),
+  };
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
+}
 
 export function useRefreshItemMetadata() {
   const queryClient = useQueryClient();
@@ -243,13 +266,7 @@ export function useRefreshItemMetadata() {
       }
 
       if (item.type === "series") {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(item.content_id) }),
-          queryClient.invalidateQueries({
-            queryKey: ["catalog", "series", item.content_id, "seasons"],
-          }),
-          queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
-        ]);
+        await invalidateSeriesEpisodes(queryClient, item.content_id);
       } else if ((item.type === "season" || item.type === "episode") && item.series_id) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["items", "detail", item.series_id] }),
@@ -409,6 +426,45 @@ export interface UpdateItemMetadataRequest {
 const itemMetadataWriteKey = (contentId: string) => ["items", "metadata-write", contentId] as const;
 const itemImageWriteKey = ["items", "image-write"] as const;
 
+// Merge only the metadata fields PATCH /api/v2/admin/items/{id}/metadata owns.
+// The admin PATCH runs without viewer context, so copying the whole response
+// would clear viewer-scoped fields (play_content_id, play_season_number,
+// user_data, effective playback choices) and unsized artwork URLs.
+function applySavedMetadata(current: ItemDetail, updated: ItemDetail): ItemDetail {
+  return {
+    ...current,
+    title: updated.title,
+    sort_title: updated.sort_title,
+    original_title: updated.original_title,
+    overview: updated.overview,
+    tagline: updated.tagline,
+    content_rating: updated.content_rating,
+    year: updated.year,
+    runtime: updated.runtime,
+    genres: updated.genres,
+    studios: updated.studios,
+    networks: updated.networks,
+    countries: updated.countries,
+    custom_tags: updated.custom_tags,
+    release_date: updated.release_date,
+    first_air_date: updated.first_air_date,
+    last_air_date: updated.last_air_date,
+    air_time: updated.air_time,
+    air_timezone: updated.air_timezone,
+    air_date: updated.air_date,
+    rating_imdb: updated.rating_imdb,
+    rating_tmdb: updated.rating_tmdb,
+    rating_rt_critic: updated.rating_rt_critic,
+    rating_rt_audience: updated.rating_rt_audience,
+    imdb_id: updated.imdb_id,
+    tmdb_id: updated.tmdb_id,
+    tvdb_id: updated.tvdb_id,
+    season_number: updated.season_number,
+    episode_number: updated.episode_number,
+    locked_fields: updated.locked_fields,
+  };
+}
+
 export function useUpdateItemMetadata(contentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -422,10 +478,14 @@ export function useUpdateItemMetadata(contentId: string) {
           retryAuthentication: false,
         }),
       ),
-    // Returning the refetch keeps the save pending until the item is
-    // refetched. A reopened Edit Metadata seeds its form, and the whole lock
-    // list it sends, from the item, so it must not see the pre-save item.
-    onSuccess: () => {
+    // Merge saved metadata fields (especially locked_fields) into cached detail
+    // entries immediately so a failed follow-up refetch cannot leave stale locks
+    // behind for the next toggle or edit. Returning the refetch keeps the save
+    // pending until the refetch finishes.
+    onSuccess: (updated) => {
+      updateCatalogItemDetail(queryClient, contentId, (current) =>
+        applySavedMetadata(current, updated),
+      );
       toast.success(t("web.item.toast.metadataSaved"));
       // A season keeps its ID when its number changes, and a series save can
       // change its TMDB ID, so a cached Request chip would otherwise still ask
@@ -463,6 +523,17 @@ function startedFor(contentId: string) {
 // Whether an image apply or upload for the item is still running.
 export function useItemImageWritePending(contentId: string) {
   return useIsMutating({ mutationKey: itemImageWriteKey, predicate: startedFor(contentId) }) > 0;
+}
+
+// Whether a write to the item's lock list is still running: a metadata save
+// sends the whole list, an image apply or upload adds its slot's lock, and a
+// Reset to Provider clears it. A lock toggle waits for all three, or its stale
+// list would drop or restore a lock.
+export function useItemLockListWritePending(contentId: string) {
+  const metadataWriting = useItemMetadataSavePending(contentId);
+  const imageWriting = useItemImageWritePending(contentId);
+  const resetting = useItemMetadataResetPending(contentId);
+  return metadataWriting || imageWriting || resetting;
 }
 
 // Whether a Reset to Provider for the item is still running, until the item
@@ -684,13 +755,7 @@ export function useApplyItemMatch() {
       ]);
 
       if (item.type === "series") {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(item.content_id) }),
-          queryClient.invalidateQueries({
-            queryKey: ["catalog", "series", item.content_id, "seasons"],
-          }),
-          queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
-        ]);
+        await invalidateSeriesEpisodes(queryClient, item.content_id);
       } else if ((item.type === "season" || item.type === "episode") && item.series_id) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["items", "detail", item.series_id] }),
@@ -914,34 +979,6 @@ export function useMetadataTranslationJobs(contentId: string, enabled: boolean) 
     refetchInterval: (query) => {
       const jobs = query.state.data?.jobs ?? [];
       return jobs.some((j) => j.status === "pending" || j.status === "running") ? 1500 : false;
-    },
-  });
-}
-
-/**
- * Deletes a catalog item. The operation has no /api/v2 route yet, so it keeps
- * calling the fork's carve-out on its old path (see
- * docs/architecture/fork-divergence.md, v1 carve-out).
- */
-export function useDeleteMediaItem() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (contentId: string) =>
-      apiV1<{ success: boolean; content_id: string; message: string }>(
-        `/admin/items/${encodeURIComponent(contentId)}`,
-        { method: "DELETE" },
-      ),
-    onSuccess: (result) => {
-      toast.success(result.message || "Item deleted");
-      void queryClient.invalidateQueries({ queryKey: sectionKeys.all });
-      void queryClient.invalidateQueries({
-        queryKey: catalogKeys.all,
-        predicate: (query) => !isTerminalItemDetailNotFound(query),
-      });
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to delete item");
     },
   });
 }

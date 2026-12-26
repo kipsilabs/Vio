@@ -684,3 +684,13 @@ export interface EpisodeRef {
   /** A shuffle can play a movie next; spoiler protection covers episodes only. */
   isMovie?: boolean;
 }
+
+export interface PlayerProblemReportContext {
+  sessionId: string;
+  positionSeconds: number;
+  fileId?: number;
+  subtitleDelayMs?: number;
+  droppedFrames?: number;
+  /** `browser` when the browser decode engine plays the stream, otherwise `native`. */
+  decodeEngine?: string;
+}

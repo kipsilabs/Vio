@@ -1468,6 +1468,7 @@ export interface EpisodeListItem {
   machine_translated_fields?: string[];
   /** This profile's language when the episode's description is not in it yet. */
   pending_translation_language?: string;
+  spanned_episodes?: SpannedEpisode[];
 }
 
 export interface EpisodesResponse {
@@ -5482,4 +5483,24 @@ export interface FilesystemBrowseResponse {
   path: string;
   parent: string;
   entries: FilesystemBrowseEntry[];
+}
+
+export interface AdminPlaybackHistorySubtitle {
+  track_id: string;
+  language: string | null;
+  codec: string | null;
+  format: string | null;
+  source: "embedded" | "external" | "downloaded";
+  delivery: "burn_in" | "embedded" | "hls_rendition" | "sidecar";
+  forced: boolean;
+  hearing_impaired: boolean;
+}
+
+export interface SpannedEpisode {
+  content_id: string;
+  episode_number: number;
+  title: string;
+  overview?: string;
+  /** Fields of this episode machine-translated by AI, labeled in its tab. */
+  machine_translated_fields?: string[];
 }

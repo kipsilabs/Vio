@@ -385,6 +385,7 @@ export function episodeFromV2(episode: EpisodeV2): EpisodeListItem {
     overview: episode.overview ?? "",
     air_date: episode.air_date ?? null,
     release_state: episode.release_state ?? undefined,
+    spanned_episodes: episode.spanned_episodes,
     runtime: episode.runtime,
     imdb_id: episode.imdb_id,
     tmdb_id: episode.tmdb_id,

@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { probeEngineCapabilities, type EngineCapabilities } from "../engine/capabilities";
+import {
+  getCachedEngineCapabilities,
+  probeEngineCapabilities,
+  probeExtendedOutput,
+  type EngineCapabilities,
+} from "../engine/capabilities";
 import { isBrowserDecodingEnabled } from "../engine/settings";
 
 export interface BrowserEngineState {
@@ -14,12 +19,15 @@ export interface BrowserEngineState {
  * turned browser decoding on. The setting is read once per player mount, so a
  * change applies from the next playback.
  */
-export function useBrowserEngineCapabilities(): BrowserEngineState {
-  const [state, setState] = useState<BrowserEngineState>(() => ({
-    settled: !isBrowserDecodingEnabled(),
-    capabilities: null,
+export function useBrowserEngineCapabilities(graphicsHDR = false): BrowserEngineState {
+  const [enabled] = useState(isBrowserDecodingEnabled);
+  const [state, setState] = useState(() => ({
+    ...getCachedEngineCapabilities(),
+    graphicsHDR: false,
   }));
-
+  // Do not start or replan on a stale answer while moving between outputs.
+  const pending =
+    enabled && (!state.settled || (state.capabilities?.hdr && state.graphicsHDR !== graphicsHDR));
   useEffect(() => {
     if (!pending) return;
     let cancelled = false;
