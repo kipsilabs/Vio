@@ -81,7 +81,7 @@ export function HealthStripWidget() {
     // or error moves ahead of the healthy ones there (see HealthCell), so the
     // visible line never looks healthy while a cell out of view has a warning or error.
     <Card className="@container/health h-full py-3">
-      <CardContent className="grid min-h-0 flex-1 grid-cols-2 content-center gap-3 sm:grid-cols-3 @max-2xl/health:-my-3 @max-2xl/health:content-center-safe @max-2xl/health:overflow-y-auto @max-2xl/health:py-3 lg:@2xl/health:grid-cols-6">
+      <CardContent className="grid min-h-0 flex-1 grid-cols-2 content-center gap-3 sm:grid-cols-3 @max-2xl/health:-my-3 @max-2xl/health:content-center-safe @max-2xl/health:overflow-y-auto @max-2xl/health:py-3 lg:min-[1024px]:@2xl/health:grid-cols-6">
         <HealthCell
           icon={Tag}
           label={t("web.admin.dashboard.widgets.healthStrip.version")}
@@ -244,8 +244,8 @@ function HealthCell({
   // two-row narrow strip has room for both lines but still reorders: the cell
   // can't see the widget's row count.
   const order = cn(
-    tone === "error" && "lg:@max-2xl/health:-order-2",
-    tone === "warn" && "lg:@max-2xl/health:-order-1",
+    tone === "error" && "lg:min-[1024px]:@max-2xl/health:-order-2",
+    tone === "warn" && "lg:min-[1024px]:@max-2xl/health:-order-1",
   );
 
   return (
