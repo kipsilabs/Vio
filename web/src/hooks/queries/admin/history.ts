@@ -5,7 +5,7 @@ import {
   StaleApiRequestContextError,
 } from "@/api/client";
 import { v2 } from "@/api/v2/request";
-import type { AdminUserProfile } from "@/api/types";
+import type { AdminPlaybackHistoryItem, AdminUserProfile } from "@/api/types";
 import {
   ADMIN_PLAYBACK_HISTORY_MAX_LIMIT,
   adminPlaybackHistoryScope,
@@ -107,6 +107,21 @@ export function useAdminPlaybackHistoryPage(params: AdminPlaybackHistoryParams) 
   });
 }
 
+
+/** The first page of finalized playback attempts matching the filters. */
+export function useAdminPlaybackHistory(params: AdminPlaybackHistoryParams) {
+  const scope = adminPlaybackHistoryScope();
+  const query = buildAdminPlaybackHistoryQuery(params);
+  return useQuery({
+    queryKey: [...adminKeys.playbackHistory(params), scope],
+    queryFn: ({ signal }): Promise<AdminPlaybackHistoryItem[]> =>
+      listAdminPlaybackHistory(query, scope, signal).then((page) => page.items),
+    retry: false,
+    staleTime: ADMIN_HISTORY_STALE_TIME,
+    refetchInterval: ADMIN_HISTORY_STALE_TIME,
+    refetchIntervalInBackground: true,
+  });
+}
 /** Reads a single finalized playback session by ID (used for `?session=` deep links). */
 export function useAdminPlaybackHistoryEntry(sessionId: string | null, enabled = true) {
   const scope = adminPlaybackHistoryScope();

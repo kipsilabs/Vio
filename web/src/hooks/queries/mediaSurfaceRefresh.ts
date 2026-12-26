@@ -41,6 +41,8 @@ interface InvalidateMediaSurfaceOptions {
   seriesId?: string;
   libraryId?: number;
   watchedKeys?: Array<readonly unknown[]>;
+  /** Refresh catalog lists even while a list page is on its first read. */
+  skipFirstReadHold?: boolean;
   skipItemDetail?: boolean;
   /**
    * Skip every query whose key names itemId, for an item that moved to a new

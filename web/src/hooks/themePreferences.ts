@@ -1,6 +1,12 @@
 import { useOptionalAuth } from "@/hooks/useAuth";
 
 export type TextScale = "default" | "large" | "x-large";
+
+export const TEXT_SCALE_FACTOR: Record<TextScale, number> = {
+  default: 1,
+  large: 1.125,
+  "x-large": 1.25,
+};
 export type TextWeight = "default" | "strong";
 
 export interface AppearanceAuth {

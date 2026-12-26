@@ -28,11 +28,6 @@ interface SeekBarProps {
   trickplayUpdatedAt?: number;
   /** A preview sheet failed to load, as when its URL expired. */
   onTrickplayError?: () => void;
-  /**
-   * Where a tuned channel is, in seconds. The track past it is dimmed and a
-   * tick marks it: nothing seeks beyond.
-   */
-  liveEdge?: number;
 }
 
 /** Half the width of the preview bubble when it shows an image (w-44). */
@@ -111,7 +106,6 @@ export function SeekBar({
   trickplay = null,
   trickplayUpdatedAt,
   onTrickplayError,
-  liveEdge,
 }: SeekBarProps) {
   const t = useT();
   const barRef = useRef<HTMLDivElement>(null);

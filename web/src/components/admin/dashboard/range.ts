@@ -28,6 +28,16 @@ export const WIDGET_RANGE_ORDER: readonly WidgetRange[] = [
  * wider than anything charted here, so the oldest bucket in view is never one
  * the retention job is about to drop.
  */
+const RANGE_DAYS: Record<WidgetRange, number> = {
+  hour: 1,
+  day: 1,
+  week: 7,
+  month: 30,
+  quarter: 90,
+  year: 365,
+  all: 3650,
+};
+
 const RANGE_HOURS: Record<WidgetRange, number> = {
   hour: 1,
   day: 24,
@@ -85,6 +95,10 @@ const RANGE_EDGE_LABELS: Record<WidgetRange, MessageKey> = {
 
 export function rangeHours(range: WidgetRange): number {
   return RANGE_HOURS[range];
+}
+
+export function rangeDays(range: WidgetRange): number {
+  return RANGE_DAYS[range];
 }
 
 export function rangeLabel(range: WidgetRange): string {

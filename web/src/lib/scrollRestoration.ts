@@ -215,3 +215,7 @@ export function resetScrollRestoration() {
   landed = false;
   version = 0;
 }
+
+export function savedGridIndex(id: string): number | undefined {
+  return store().get(id)?.grid?.index;
+}

@@ -9,7 +9,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { numberText, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { channelCount, titleCount } from "@/lib/homeRows/describe";
 import { ON_NOW_MOST_SHOWN } from "@/lib/homeRows/onNowSource";
 

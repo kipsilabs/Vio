@@ -8,6 +8,7 @@ import type {
   OverlayPreset,
   OverlayShadow,
   RenderableOverlay,
+  type OverlayId,
 } from "@/lib/overlays";
 
 import {
@@ -161,7 +162,7 @@ export function resolveBadge(
   return {
     def,
     label,
-    formatLines: formatOverlayLines(def.id, data),
+    formatLines: formatOverlayLines(def.id as OverlayId, data),
     // The viewer's own accent wins; a data-driven accent (amber for a title
     // that needs attention) comes before the badge's default.
     accentColor: config?.accentColor ?? def.getAccent?.(data) ?? def.defaultAccent,

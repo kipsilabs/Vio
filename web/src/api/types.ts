@@ -2870,6 +2870,8 @@ export interface AdminSession {
   routing_egress?: string;
   routing_egress_node_id?: number;
   routing_egress_node_name?: string;
+  /** Sequence number of the latest lifecycle event for this session. */
+  lifecycle_seq?: number | null;
 }
 
 export interface OperationalLogEntry {

@@ -760,3 +760,18 @@ export function formatPlaybackPosition(
   }
   return `${position} / ${formatClock(session.file_duration)}`;
 }
+
+export function showsSessionRoutes(sessions: AdminSession[]): boolean {
+  const routes = new Set<string>();
+  for (const session of sessions) {
+    if (session.routing_network_provider) {
+      return true;
+    }
+    const nodes = getSessionRouteNodes(session, englishText);
+    if (nodes.some((node) => node.kind === "proxy" || node.kind === "transcode")) {
+      return true;
+    }
+    routes.add(nodes.map((node) => node.key).join(","));
+  }
+  return routes.size > 1;
+}

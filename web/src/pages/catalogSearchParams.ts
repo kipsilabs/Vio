@@ -651,3 +651,14 @@ export function isCatalogSearchLanding(state: ReturnType<typeof parseCatalogSear
     state.query_definition.groups.length === 0
   );
 }
+
+/**
+ * Deep link from the catalog's filter surface into the smart-collection
+ * editor: the query definition in the URL seeds the new collection's filters,
+ * and the wizard's preview shows what the saved collection would match.
+ */
+export function buildSaveAsSmartCollectionHref(state: CatalogSearchState): string {
+  const params = buildCatalogFilterSearchParams({ ...state, source: "query", q: undefined });
+  params.set("smart", "1");
+  return `/collections/new?${params.toString()}`;
+}

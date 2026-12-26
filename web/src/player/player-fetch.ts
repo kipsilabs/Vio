@@ -237,3 +237,9 @@ export async function playerFetch<T>(
   if (text.trim() === "") return undefined as T;
   return JSON.parse(text) as T;
 }
+
+export function isPlaybackSessionEndedError(error: unknown): boolean {
+  if (!(error instanceof PlayerFetchError) || error.status !== 410) return false;
+  if (error.code === "playback_session_ended") return true;
+  return /\/problems\/playback_session_ended"/.test(error.rawBody ?? "");
+}

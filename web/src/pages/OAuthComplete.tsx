@@ -47,19 +47,9 @@ export default function OAuthComplete() {
         if (unmounted.current) return;
         // With no address asked for, on to the profile step: it knows which
         // page the chosen profile left. Home would open without looking.
-        const asked = sanitizeAuthRedirect(tokens.next);
-        const next = asked && asked !== "/" ? asked : "/profiles";
-        setAccessToken(tokens.access_token);
-        setRefreshToken(tokens.refresh_token);
-        const user = userFromAccount(await v2("GET /api/v2/account/me"));
-        if (unmounted.current) return;
-        completeLogin({
-          access_token: tokens.access_token,
-          refresh_token: tokens.refresh_token,
-          expires_in: tokens.expires_in,
-          user,
-        });
-        navigate(next, { replace: true });
+        const asked = sanitizeAuthRedirect(completion.next);
+        completeLogin(sessionFromTokenPair(completion));
+        navigate(asked && asked !== "/" ? asked : "/profiles", { replace: true });
       } catch (err) {
         if (unmounted.current) return;
         // The completion code lives 60 seconds and works once; the server
