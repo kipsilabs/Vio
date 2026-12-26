@@ -97,6 +97,8 @@ const codecTypeAudio = "audio"
 // checking the file. A storage error ffprobe reports fails the probe either
 // way. None of these errors is one IsProbeRejection counts against the file,
 // so the probe is retried later.
+//
+//nolint:gocyclo // probe tail verification branches cover container formats and fallbacks.
 func checkMediaReachesEnd(ctx context.Context, ffprobePath, filePath string, raw *ffprobeOutput, limits probeLimits, preverified preverifiedTail) error {
 	start := parseFloat(raw.Format.StartTime)
 	end := parseFloat(raw.Format.Duration)
@@ -195,7 +197,7 @@ func probeTail(ctx context.Context, ffprobePath, filePath string, seek float64, 
 		args = append(args, "-silo_metadata_first", "-show_entries", entries)
 		args = append(args, metadata...)
 	} else {
-		args = append(args, "-v", "error", "-print_format", "json", "-show_entries", entries, filePath)
+		args = append(args, "-v", "error", ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", entries, filePath)
 	}
 	cmd := fspath.CommandContext(runCtx, ffprobePath, args...)
 	cmd.WaitDelay = limits.waitDelay

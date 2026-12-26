@@ -191,7 +191,7 @@ func readFFprobeRevision(ctx context.Context, path string) (*ffprobeRevision, bo
 		revision := &ffprobeRevision{path: resolved, info: info}
 		if nativeFFprobeBinary(resolved, info) {
 			out := &cappedBuffer{limit: 16 << 10}
-			cmd := fspath.CommandContext(checkCtx, fspath.Encode(resolved), "-v", "error", "-of", "json",
+			cmd := fspath.CommandContext(checkCtx, fspath.Encode(resolved), "-v", "error", "-of", ffprobeJSONFormat,
 				"-show_entries", "program_version=version,silo_metadata_first")
 			cmd.Stdout, cmd.WaitDelay = out, 100*time.Millisecond
 			err := cmd.Run()

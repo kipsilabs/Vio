@@ -27,6 +27,14 @@ import (
 )
 
 const (
+	ffprobePrintFormatFlag  = "-print_format"
+	ffprobeJSONFormat       = "json"
+	ffprobeShowFormatFlag   = "-show_format"
+	ffprobeShowStreamsFlag  = "-show_streams"
+	ffprobeShowChaptersFlag = "-show_chapters"
+)
+
+const (
 	maxFFprobeStreams  = 256
 	maxFFprobeChapters = 10000
 
@@ -108,11 +116,6 @@ type probeLimits struct {
 	// unsettledTailFails fails the probe when the read of the file's end
 	// settles nothing, instead of treating the file as whole.
 	unsettledTailFails bool
-}
-
-func markedProbeLimits(limits probeLimits) probeLimits {
-	limits.unsettledTailFails = true
-	return limits
 }
 
 var defaultProbeLimits = probeLimits{
@@ -247,10 +250,10 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	// can tell an unreadable source from damaged content; stdout stays JSON.
 	args := slices.Concat(limits.inputOptions, []string{
 		"-v", "error",
-		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
-		"-show_chapters",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
+		ffprobeShowChaptersFlag,
 	})
 	if !fspath.IsRelayed(filePath) {
 		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
@@ -371,10 +374,10 @@ const probeWideFormatBytes = "5242880"
 func buildProbeArgs(filePath string, inputOptions ...string) []string {
 	args := []string{
 		"-v", ffprobeErrorLevel,
-		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
-		"-show_chapters",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
+		ffprobeShowChaptersFlag,
 		probeSizeFlag, probeSizeLimit,
 		probeAnalyzeDurationFlag, probeAnalyzeDuration,
 	}
@@ -426,7 +429,7 @@ func runFFprobeBounded(ctx context.Context, parent context.Context, ffprobePath,
 func runFormatProbe(ctx context.Context, ffprobePath, filePath string, limits probeLimits, inputOptions ...string) ([]byte, error) {
 	runCtx, cancel := context.WithTimeout(ctx, limits.probe)
 	defer cancel()
-	args := append(slices.Clone(inputOptions), "-v", ffprobeErrorLevel, "-print_format", "json", "-show_entries", "format=format_name,probe_score", filePath)
+	args := append(slices.Clone(inputOptions), "-v", ffprobeErrorLevel, ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", "format=format_name,probe_score", filePath)
 	return runFFprobeBounded(runCtx, ctx, ffprobePath, filePath, args, limits)
 }
 
@@ -1339,7 +1342,7 @@ func probeFirstVideoFramePackets(ctx context.Context, ffprobePath, filePath, str
 		"-select_streams", streamSpecifier,
 		"-show_frames",
 		"-show_entries", "frame=media_type,color_range:frame_side_data=side_data_type",
-		"-print_format", "json",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		filePath,
 	)
 	// As for the other ffprobe runs: a wrapper's child dies with it, and a
