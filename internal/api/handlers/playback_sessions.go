@@ -353,6 +353,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			s.started_at,
 			s.updated_at,
 			COALESCE(s.position_seconds, 0),
+			s.position_updated_at,
 			` + pausedColumn + `,
 			COALESCE(s.has_websocket, FALSE),
 			COALESCE(HOST(s.client_ip), ''),
