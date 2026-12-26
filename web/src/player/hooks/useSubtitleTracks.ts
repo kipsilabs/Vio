@@ -172,19 +172,6 @@ function toActiveSubtitleCue(
 }
 
 /**
- * A cue's visible text: formatting tags removed, then character references such
- * as `&amp;` and `&nbsp;` decoded, as WebVTT defines cue text.
- */
-function stripVTTTags(text: string): string {
-  const stripped = text.replace(/<[^>]+>/g, "");
-  if (!stripped.includes("&")) return stripped;
-  // A "<" left over is text, not the start of an element. Without <body>, the
-  // parser drops spaces and line breaks before the first word.
-  const html = `<body>${stripped.replaceAll("<", "&lt;")}`;
-  return new DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
-}
-
-/**
  * Add parsed cues to a TextTrack, applying the stream origin and user delay and
  * deduping against `seen`. Shared by the URL fetcher and the live-cue path.
  */
