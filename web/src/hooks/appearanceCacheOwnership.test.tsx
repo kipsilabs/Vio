@@ -15,11 +15,7 @@ vi.mock("@/hooks/useAuth", () => ({
   useOptionalAuth: () => mocks.useOptionalAuth(),
 }));
 
-vi.mock("@/hooks/queries/settingValues", async (importOriginal) => ({
-  // The real failure classification, which decides how a failed save settles.
-  isDefinitiveSettingMutationRejection: (
-    await importOriginal<typeof import("@/hooks/queries/settingValues")>()
-  ).isDefinitiveSettingMutationRejection,
+vi.mock("@/hooks/queries/settingValues", () => ({
   useEffectiveSettings: (options?: { keys?: readonly string[]; enabled?: boolean }) =>
     mocks.useEffectiveSettings(options),
   useSetSettingValue: () => ({ mutate: mocks.mutate, mutateAsync: mocks.mutate, isPending: false }),
@@ -96,14 +92,12 @@ function signedInAs(id: number, profileId = "p1"): void {
  */
 function effectiveAnswer(values: Record<string, { value: unknown; source?: string }>): {
   data: Record<string, { key: string; value: unknown; source: string }>;
-  fetchStatus: "idle";
 } {
   const data: Record<string, { key: string; value: unknown; source: string }> = {};
   for (const [key, entry] of Object.entries(values)) {
     data[key] = { key, value: entry.value, source: entry.source ?? "profile" };
   }
-  // A settled read, as the query reports once it has an answer.
-  return { data, fetchStatus: "idle" };
+  return { data };
 }
 
 function expectDefaults(captured: Captured): void {

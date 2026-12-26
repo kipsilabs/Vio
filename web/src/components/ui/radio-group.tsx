@@ -71,7 +71,7 @@ function RadioCardItem({
       <RadioDot />
       <span className="min-w-0 text-sm font-semibold wrap-anywhere">{label}</span>
       {hint ? (
-        <span className="text-muted-foreground col-start-2 text-[0.78125rem]">{hint}</span>
+        <span className="text-muted-foreground col-start-2 text-[12.5px]">{hint}</span>
       ) : null}
     </RadioGroupPrimitive.Item>
   );

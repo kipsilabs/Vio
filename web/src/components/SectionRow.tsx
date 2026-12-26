@@ -134,10 +134,6 @@ export default memo(function SectionRow({
   );
   const priorityCount = priority ? visibleCarouselSlideCount(slideSize) : 0;
   const sectionId = section.id;
-  // A Home row filtered to one library opens its cards there, as a library
-  // page does, so a detail page shows only that library's versions when
-  // catalog.scope_versions_to_library is on. The pin and See All stay Home's.
-  const cardLibraryId = libraryId ?? section.library_id;
   const handleNearEnd = useCallback(() => onNearEnd?.(sectionId), [onNearEnd, sectionId]);
 
   if (section.collections?.length) return <CollectionsRow section={section} />;
@@ -169,7 +165,7 @@ export default memo(function SectionRow({
             <ContinueWatchingRowCard
               key={item.content_id}
               sectionItem={item}
-              libraryId={cardLibraryId}
+              libraryId={libraryId}
               overlayPrefs={overlayPrefs}
               quickActionMode={quickActionMode}
               variant={slideSize === "wide" ? "wide" : "poster"}
@@ -181,7 +177,7 @@ export default memo(function SectionRow({
             <div key={`${item.content_id}-${index}`} className={cardWidthClasses} role="listitem">
               <SectionItemCard
                 item={item}
-                libraryId={cardLibraryId}
+                libraryId={libraryId}
                 overlayPrefs={overlayPrefs}
                 quickActionMode={quickActionMode}
                 priority={index < priorityCount}

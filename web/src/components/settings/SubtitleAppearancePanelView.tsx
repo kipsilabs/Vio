@@ -13,12 +13,6 @@ import {
   computeSubtitleStyles,
   type SubtitleAppearance,
 } from "@/lib/subtitleAppearance";
-import {
-  DEFAULT_SUBTITLE_BRIGHTNESS,
-  subtitleBrightnessFilter,
-  type SubtitleBrightness,
-  type SubtitleDynamicRange,
-} from "@/lib/subtitleBrightness";
 import { isImeComposing } from "@/lib/imeComposition";
 
 export interface SubtitleAppearancePanelViewProps {
@@ -32,17 +26,10 @@ export interface SubtitleAppearancePanelViewProps {
    * expected to feed the next value back via `value` (optimistic OK).
    */
   onChange: (patch: Partial<SubtitleAppearance>) => void;
-  brightnessSupported?: boolean;
-  brightness?: SubtitleBrightness;
-  brightnessDisabled?: boolean;
-  activeDynamicRange?: SubtitleDynamicRange;
-  onBrightnessChange?: (patch: Partial<SubtitleBrightness>) => void;
   /** Close affordance (Escape key + backdrop press + chrome × button). */
   onClose: () => void;
   /** Whether to render the footer reset action. */
   canReset?: boolean;
-  resetDisabled?: boolean;
-  loadFeedback?: ReactNode;
   /** Reset action — clears the override / restores the fallback style. */
   onReset?: () => void;
   /** Reset button label. Defaults to "Use fallback style". */
@@ -66,15 +53,8 @@ export function SubtitleAppearancePanelView({
   open,
   value,
   onChange,
-  brightnessSupported,
-  brightness = DEFAULT_SUBTITLE_BRIGHTNESS,
-  brightnessDisabled,
-  activeDynamicRange,
-  onBrightnessChange,
   onClose,
   canReset = true,
-  resetDisabled,
-  loadFeedback,
   onReset,
   resetLabel: resetLabelProp,
   eyebrow: eyebrowProp,
@@ -84,11 +64,6 @@ export function SubtitleAppearancePanelView({
   const resetLabel = resetLabelProp ?? t("web.settings.subtitlePanel.resetDefault");
   const eyebrow = eyebrowProp ?? t("web.settings.subtitlePanel.eyebrowDefault");
   const status = statusProp ?? t("web.settings.subtitlePanel.statusDefault");
-  const rangeLabels = {
-    sdr: t("web.settings.subtitlePanel.brightnessSdr"),
-    hdr: t("web.settings.subtitlePanel.brightnessHdr"),
-    dolbyVision: t("web.settings.subtitlePanel.brightnessDolbyVision"),
-  };
   const previewStyles = useMemo(() => computeSubtitleStyles(value), [value]);
 
   // Escape, a press outside the panel, and the × button all close through
@@ -135,7 +110,7 @@ export function SubtitleAppearancePanelView({
                 <div className="text-xs font-semibold tracking-[0.22em] text-white/65 uppercase">
                   {eyebrow}
                 </div>
-                <DialogPrimitive.Title className="text-[1.0625rem] font-semibold tracking-tight text-white">
+                <DialogPrimitive.Title className="text-[17px] font-semibold tracking-tight text-white">
                   {t("web.settings.subtitlePanel.title")}
                 </DialogPrimitive.Title>
               </div>
@@ -161,12 +136,7 @@ export function SubtitleAppearancePanelView({
               />
               <div
                 className="absolute inset-x-0 flex flex-col items-center gap-1 px-4 text-center"
-                style={{
-                  ...previewStyles.containerStyle,
-                  filter: brightnessSupported
-                    ? subtitleBrightnessFilter(brightness[activeDynamicRange ?? "sdr"])
-                    : undefined,
-                }}
+                style={previewStyles.containerStyle}
               >
                 <span
                   className="inline-block rounded px-3 py-1 leading-snug"
@@ -185,35 +155,6 @@ export function SubtitleAppearancePanelView({
 
             {/* Scrollable body */}
             <div className="overlay-scroll max-h-[52vh] space-y-6 overflow-y-auto px-5 py-5">
-              {loadFeedback}
-              {brightnessSupported && onBrightnessChange && (
-                <>
-                  <Section label={t("web.settings.subtitlePanel.brightness")}>
-                    {activeDynamicRange && (
-                      <span className="inline-block rounded-full bg-white/10 px-2.5 py-1 text-xs text-white">
-                        {t("web.settings.subtitlePanel.brightnessActiveRange", {
-                          range: rangeLabels[activeDynamicRange],
-                        })}
-                      </span>
-                    )}
-                    <p className="text-[0.8125rem] text-white/65">
-                      {t("web.settings.subtitlePanel.brightnessDescription")}
-                    </p>
-                    {(["sdr", "hdr", "dolbyVision"] as const).map((range) => (
-                      <Row key={range} label={rangeLabels[range]}>
-                        <PercentField
-                          ariaLabel={rangeLabels[range]}
-                          min={10}
-                          value={brightness[range]}
-                          disabled={brightnessDisabled}
-                          onChange={(next) => onBrightnessChange({ [range]: next })}
-                        />
-                      </Row>
-                    ))}
-                  </Section>
-                  <Divider />
-                </>
-              )}
               {/* Text */}
               <Section label={t("web.settings.subtitlePanel.text")}>
                 <Row label={t("web.settings.subtitlePanel.size")}>
@@ -305,8 +246,7 @@ export function SubtitleAppearancePanelView({
                 <button
                   type="button"
                   onClick={onReset}
-                  disabled={resetDisabled}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem] text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none disabled:pointer-events-none disabled:text-white/55"
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {resetLabel}
@@ -341,7 +281,7 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-      <div className="text-[0.8125rem] text-white/80 sm:w-24 sm:shrink-0">{label}</div>
+      <div className="text-[13px] text-white/80 sm:w-24 sm:shrink-0">{label}</div>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
@@ -376,7 +316,7 @@ function PillGroup<T extends string>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(option.value)}
-            className={`inline-flex items-center rounded-full px-3 py-1 text-[0.8125rem] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none ${
+            className={`inline-flex items-center rounded-full px-3 py-1 text-[13px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none ${
               active
                 ? "bg-white text-black"
                 : "bg-white/[0.06] text-white/75 hover:bg-white/10 hover:text-white"
@@ -437,13 +377,11 @@ function PercentField({
   value,
   onChange,
   min = 1,
-  disabled,
   ariaLabel,
 }: {
   value: number;
   onChange: (v: number) => void;
   min?: number;
-  disabled?: boolean;
   ariaLabel?: string;
 }) {
   const { draft, setDraft, commit } = usePercentDraft(value, min, onChange);
@@ -455,7 +393,6 @@ function PercentField({
         inputMode="numeric"
         min={min}
         max={100}
-        disabled={disabled}
         value={draft}
         aria-label={ariaLabel}
         onChange={(e) => setDraft(e.target.value)}
@@ -463,9 +400,9 @@ function PercentField({
         onKeyDown={(e) => {
           if (e.key === "Enter" && !isImeComposing(e)) e.currentTarget.blur();
         }}
-        className="w-14 [appearance:textfield] rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-end text-[0.8125rem] text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className="w-14 [appearance:textfield] rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-end text-[13px] text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
       />
-      <span className="text-[0.8125rem] text-white/60">{PERCENT_SIGN}</span>
+      <span className="text-[13px] text-white/60">{PERCENT_SIGN}</span>
     </div>
   );
 }

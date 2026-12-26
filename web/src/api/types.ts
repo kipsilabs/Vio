@@ -272,6 +272,12 @@ export interface Profile {
   max_playback_quality: string;
   created_at: string;
   updated_at: string;
+  sync_id?: string | null;
+  /**
+   * Custom tags whose titles the profile cannot see. Absent on a server that
+   * predates custom tags.
+   */
+  excluded_tags?: string[];
 }
 
 // History Import
@@ -372,6 +378,7 @@ export interface WebhookSyncProfileMapping {
   last_seen_at?: string;
   created_at?: string;
   updated_at?: string;
+  silo_profile_id?: string | null;
 }
 
 export interface WebhookSyncDiscoveredUser {
@@ -505,6 +512,7 @@ export interface CreateHistoryImportRunRequest {
   plex_base_urls?: string[];
   plex_token?: string;
   plex_account_token?: string;
+  emby_base_url?: string;
 }
 
 export interface CreateHistoryImportSourceRequest {
@@ -556,6 +564,8 @@ export interface CreateHistoryImportMappingRequest {
   external_user_name: string;
   vio_user_id: number;
   vio_profile_id: string;
+  silo_user_id: number;
+  silo_profile_id: string;
 }
 
 export interface UpdateHistoryImportMappingRequest {
@@ -915,6 +925,11 @@ export interface BrowseItem {
   // distinct volumes ("12 Volumes · 3 Chapters").
   manga_chapter_count?: number;
   manga_volume_count?: number;
+  /** "air_date" when the series labels episodes by date; see formatEpisodeLabel. */
+  episode_labels?: string;
+  /** An episode card's air date, sent when episode_labels is air_date. */
+  air_date?: string | null;
+  custom_overlays?: CustomOverlayCardEntry[];
 }
 
 export interface BrowseResponse {
@@ -1503,6 +1518,10 @@ export interface ItemDetail {
    * hand-built fixtures that predate the field still typecheck.
    */
   collections?: ItemCollection[];
+  /** A movie's or series' custom tags; sent only to metadata curators. */
+  custom_tags?: string[];
+  /** "air_date" when the series (or the series of this season or episode) labels episodes by date. */
+  episode_labels?: string;
 }
 
 export interface WatchDetail {
@@ -1538,6 +1557,10 @@ export interface WatchDetail {
   /** The item's backdrop (an episode's series backdrop), for loading screens. */
   backdrop_url?: string;
   backdrop_thumbhash?: string;
+  /** "air_date" when the episode's series labels episodes by date. */
+  episode_labels?: string;
+  /** The episode's air date, sent when episode_labels is air_date. */
+  air_date?: string | null;
 }
 
 // Episodes
@@ -1592,6 +1615,10 @@ export interface EpisodeListItem {
   machine_translated_fields?: string[];
   /** This profile's language when the episode's description is not in it yet. */
   pending_translation_language?: string;
+  /** The last episode number a multi-episode file's row plays (S01E02-E03 gives 3). */
+  episode_number_end?: number;
+  /** The later episodes a multi-episode row plays, listed here instead of as rows. */
+  spanned_episodes?: SpannedEpisode[];
 }
 
 export interface EpisodesResponse {
@@ -1850,6 +1877,8 @@ export interface LibraryCollection {
   row_count?: number;
   created_at: string;
   updated_at: string;
+  /** Each profile sees the collection without the titles it has watched. */
+  hide_watched?: boolean;
 }
 
 export type LibraryCollectionManagementMode = "manual" | "section" | "template_bundle";
@@ -1907,6 +1936,8 @@ export interface CreateLibraryCollectionRequest {
   management_source?: string;
   management_key?: string;
   sync_schedule?: string;
+  /** Each profile sees the collection without the titles it has watched (/api/v2 only). */
+  hide_watched?: boolean;
 }
 
 export interface UpdateLibraryCollectionRequest extends Partial<CreateLibraryCollectionRequest> {}
@@ -2377,6 +2408,7 @@ export interface MediaRequest {
   updated_at: string;
   approved_at?: string;
   completed_at?: string;
+  requested_by_app?: string;
 }
 
 export interface MediaRequestsListResponse {
@@ -2795,6 +2827,7 @@ export interface AccessGroup {
   member_count: number;
   created_at: string;
   updated_at: string;
+  conditional_live_streams: number;
 }
 
 export interface AccessGroupInput {
@@ -2814,6 +2847,7 @@ export interface AccessGroupInput {
   allowed_permissions?: string[] | null;
   requests_allowed?: boolean;
   is_default?: boolean;
+  conditional_live_streams?: number;
 }
 
 // Stored per-user policy overrides are nullable: null means the field is
@@ -2833,6 +2867,7 @@ export interface AdminUserEffectivePolicy {
   download_transcode_allowed: boolean;
   requests_allowed: boolean;
   permissions: string[];
+  conditional_live_streams: number;
 }
 
 // The built-in layer an ungrouped account resolves its unset policy fields to
@@ -2878,6 +2913,14 @@ export interface AdminUser {
   created_at: string;
   updated_at: string;
   last_active_at?: string;
+  conditional_live_streams: number | null;
+  reserved_live_streams: number;
+  live_stream_priority: number;
+  /**
+   * The server lets the account sign in with a local password now, by password
+   * sign-in's server-and-account-state rule: a sign-in link can be made for it.
+   */
+  local_password_allowed: boolean;
 }
 
 // Policy fields left undefined at create inherit from the access group.
@@ -2905,6 +2948,7 @@ export interface CreateUserRequest {
   download_allowed?: boolean;
   download_transcode_allowed?: boolean;
   requests_allowed?: boolean;
+  conditional_live_streams?: number;
 }
 
 // Policy fields are tri-state on update: absent leaves the stored value
@@ -2934,6 +2978,9 @@ export interface UpdateUserRequest {
   download_allowed?: boolean | null;
   download_transcode_allowed?: boolean | null;
   requests_allowed?: boolean | null;
+  conditional_live_streams?: number | null;
+  reserved_live_streams?: number;
+  live_stream_priority?: number;
 }
 
 export interface AdminStats {
@@ -3069,6 +3116,13 @@ export interface AdminSession {
   routing_egress?: string;
   routing_egress_node_id?: number;
   routing_egress_node_name?: string;
+  /** Number of the session's last lifecycle transition; absent before lifecycle numbers existed. */
+  lifecycle_seq?: number | null;
+  /** Where the client said the play came from: a TV channel or the library. */
+  origin?: "library" | "tv";
+  /** Path the current plan's media uses: `direct` is Silo Direct, not direct
+   * play. Absent when unknown. */
+  media_transport?: "regular" | "direct";
 }
 
 export interface OperationalLogEntry {
@@ -3297,6 +3351,18 @@ export interface NotificationReasonFlags {
   reason?: string;
   /** request.fulfilled sent to a profile that followed the title, not requested it. */
   follower?: boolean;
+  // issue.resolved / issue.dismissed / issue.reply: the report it is about.
+  // title, the season and episode, and note are present only while the
+  // recipient can still open the title.
+  activity_id?: string;
+  issue_id?: string;
+  report_id?: string;
+  category?: string;
+  target_kind?: string;
+  season_number?: number;
+  episode_number?: number;
+  episode_title?: string;
+  note?: string;
 }
 
 export interface AppNotification {
@@ -3593,6 +3659,58 @@ export interface AdminPlaybackHistoryItem {
   series_title: string;
   season_number: number | null;
   episode_number: number | null;
+  /** Where the play ended, not how long it was watched. */
+  end_position_seconds: number;
+  measured?: boolean;
+  start_position_seconds?: number | null;
+  paused_seconds?: number | null;
+  measured_since?: string | null;
+  measured_until?: string | null;
+  client_ip?: string | null;
+  device_id?: string | null;
+  device_platform?: string | null;
+  client_name?: string | null;
+  client_version?: string | null;
+  client_build?: string | null;
+  video_decision?: "direct" | "remux" | "transcode" | null;
+  audio_decision?: "direct" | "remux" | "transcode" | null;
+  end_reason?: "stopped" | "terminated" | "expired" | "aborted" | "replaced" | null;
+  subtitle?: AdminPlaybackHistorySubtitle | null;
+  target_video_codec?: string | null;
+  target_resolution?: string | null;
+  target_audio_codec?: string | null;
+  target_audio_channels?: number | null;
+  output_container?: string | null;
+  output_protocol?: string | null;
+  target_bitrate_kbps?: number | null;
+  transcode_hw_accel?: string | null;
+  tone_map_mode?: string | null;
+  adaptation_reasons?: string[];
+  reporting_node?: string | null;
+  stream_location?: "local" | "remote" | null;
+  /** `direct` is Silo Direct, not direct play. Absent when unknown. */
+  media_transport?: "regular" | "direct" | null;
+  compat_origin?: boolean | null;
+  is_jellyfin_client?: boolean;
+  /** Where the client said the play came from: a TV channel or the library. */
+  origin?: "library" | "tv";
+  routing_execution?: string | null;
+  routing_execution_node_id?: number | null;
+  routing_execution_node_name?: string | null;
+  routing_egress?: string | null;
+  routing_egress_node_id?: number | null;
+  routing_egress_node_name?: string | null;
+  route_facts_recorded?: boolean;
+  source_video_codec?: string | null;
+  source_resolution?: string | null;
+  source_audio_codec?: string | null;
+  source_audio_channels?: number | null;
+  source_container?: string | null;
+  source_bitrate_kbps?: number | null;
+  source_hdr?: boolean | null;
+  source_video_range_type?: string | null;
+  library_id?: number | null;
+  library_name?: string | null;
 }
 
 export interface AdminUserProfile {
@@ -3648,6 +3766,8 @@ export interface AdminDeviceSummary {
   profile_count: number;
   profiles: AdminDeviceProfileSummary[];
   last_updated: string;
+  client_version?: string;
+  client_build?: string;
 }
 
 export interface AdminDeviceDetail {
@@ -3673,6 +3793,8 @@ export interface AdminDeviceDetail {
     value: string;
     updated_at: string;
   }[];
+  client_version?: string;
+  client_build?: string;
 }
 
 export interface UnmatchedFile {
@@ -3718,6 +3840,12 @@ export interface Library {
   scan_warning_code?: string | null;
   scan_warning_message?: string | null;
   scan_warning_at?: string | null;
+  /** Make previews with FFmpeg for files without a usable sidecar; false imports sidecars only. Absent from servers without sidecar import. */
+  trickplay_generate?: boolean;
+  /** Send the library's subtitle text to the server's AI text provider for Watch Companion recaps. Absent from servers without recaps. */
+  dialogue_processing_enabled?: boolean;
+  /** tvdb, tmdb, or "" to follow the library's provider order for episodes. */
+  episode_order_provider?: string;
 }
 
 export interface LibraryMountCheckRoot {
@@ -3863,6 +3991,13 @@ export interface CreateLibraryRequest {
   trailer_kinds?: string[];
   /** Omitted on create means on. */
   realtime_monitoring?: boolean;
+  providers?: SetLibraryChainRequest;
+  /** Sent only when it changes, so a server without sidecar import never sees it. */
+  trickplay_generate?: boolean;
+  /** Sent only when it changes, so a server without recaps never sees it. */
+  dialogue_processing_enabled?: boolean;
+  /** Update only, and sent only when it changes: tvdb, tmdb, or "" for the provider order. */
+  episode_order_provider?: string;
 }
 
 /**
@@ -4555,6 +4690,12 @@ export interface NodeLastStats {
    * shape as the API's own build info. Absent on a node predating the field.
    */
   build?: NodeBuildInfo | null;
+  /**
+   * The node's last look at the folders its path mappings name. Absent
+   * without mappings, with source access through the API servers, and on a
+   * node predating the field.
+   */
+  path_mappings?: NodePathMappingsCheck | null;
 }
 
 /** A node's build identity as reported on its health response. */
@@ -4705,6 +4846,12 @@ export interface StreamNode {
    * read-only. Absent on servers that predate node declarations.
    */
   env_managed?: string[];
+  /**
+   * Where this transcode node reads library folders that it mounts at other
+   * paths than the server. Absent when it has none, on proxies and on older
+   * servers.
+   */
+  path_mappings?: NodePathMapping[];
 }
 
 /** How a transcode node reads source media. */
@@ -4721,6 +4868,8 @@ export interface CreateNodeRequest {
   max_bandwidth_kbps?: number;
   // Transcode nodes only, with the source_access node capability; absent is local.
   source_access?: NodeSourceAccess;
+  // Transcode nodes only, with the path_mappings node capability.
+  path_mappings?: NodePathMapping[];
 }
 
 export interface UpdateNodeRequest {
@@ -4744,6 +4893,8 @@ export interface UpdateNodeRequest {
   download_artifact_max_bytes_override?: number | null;
   // Transcode nodes only; applies to jobs the node starts after the change.
   source_access?: NodeSourceAccess;
+  // Transcode nodes only; replaces the list, and null or [] removes it.
+  path_mappings?: NodePathMapping[] | null;
 }
 
 export interface CheckNodeResponse {
@@ -4844,6 +4995,11 @@ export interface SectionItem {
   pending_translation_language?: string;
   /** Localized fields whose text was machine-translated by AI. */
   machine_translated_fields?: string[];
+  /** "air_date" when the series labels episodes by date; see formatEpisodeLabel. */
+  episode_labels?: string;
+  /** An episode card's air date, sent when episode_labels is air_date. */
+  air_date?: string | null;
+  custom_overlays?: CustomOverlayCardEntry[];
 }
 
 /**
@@ -4889,6 +5045,11 @@ export interface ResolvedSection extends SectionTitleKey {
    * (see homeRowLimit). Absent when false.
    */
   has_more?: boolean;
+  /**
+   * The one library the row's filter names. Home opens the row's cards in it,
+   * so their detail pages honor the "versions from all libraries" setting.
+   */
+  library_id?: number;
 }
 
 export interface SectionsResponse {

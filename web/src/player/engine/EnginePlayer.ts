@@ -116,15 +116,14 @@ export interface EnginePlayerOptions {
   /**
    * A read from the file received data: `request` has `bytes` in all, its
    * first at `first` and its latest at `last`, on the page's
-   * `performance.now()` clock. `spans` is the time it was receiving, one
-   * `[first, last]` per response, on the same clock.
+   * `performance.now()` clock.
    */
   onMediaData?: (
     request: number,
     bytes: number,
     first: number,
     last: number,
-    spans: [number, number][],
+    spans?: [number, number][],
   ) => void;
 }
 

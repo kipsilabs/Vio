@@ -1,10 +1,7 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useT } from "@/i18n";
-import {
-  reportOfflineSettingFailure,
-  toastSettingWriteError,
-} from "@/hooks/queries/settingWriteOffline";
 import { invalidateItemDetails } from "@/hooks/queries/trackPreferences";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
 import type { SubtitleInventoryItemV3 } from "../protocol-v3";
@@ -53,7 +50,7 @@ export function useTrackChoicePersistence({
         (err: unknown) => {
           // The viewer switched profile before it went out; it isn't theirs.
           if (err instanceof StaleTrackPreferenceWriteError) return;
-          toastSettingWriteError(err, t("web.player.tracks.saveAudioFailed"));
+          toast.error(err instanceof Error ? err.message : t("web.player.tracks.saveAudioFailed"));
         },
       );
     },
@@ -82,11 +79,8 @@ export function useTrackChoicePersistence({
         Promise.allSettled(
           requests.map((request) => sendSubtitleChoiceRequest(ownerConfig, request)),
         ),
-      ).catch((err: unknown) => {
-        // A pick made offline is refused unsent: say it wasn't saved, as a
-        // settings page does. Otherwise best effort; a write for a profile
-        // no longer active is dropped.
-        reportOfflineSettingFailure(err);
+      ).catch(() => {
+        // Best effort; a write for a profile no longer active is dropped.
       });
     },
     [config, enabled, seriesId, subtitleTracks],

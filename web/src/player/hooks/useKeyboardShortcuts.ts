@@ -17,6 +17,12 @@ export interface RemoteControls {
 }
 
 /**
+ * Arrow-key seek amount. Shorter than the on-screen ±buttons
+ * (`SKIP_BUTTON_SECONDS` in PlayerControls): arrows nudge, buttons jump.
+ */
+export const KEYBOARD_SKIP_SECONDS = 10;
+
+/**
  * Registers keyboard shortcuts for the video player.
  * Space/K = play/pause, F = fullscreen, M = mute, C = toggle captions,
  * P = picture-in-picture, ArrowLeft/Right = skip by the profile's intervals.
@@ -53,11 +59,9 @@ export function useKeyboardShortcuts(
       if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) {
         return;
       }
-      // An open player menu or panel owns the keyboard: Space and Enter choose
-      // the focused item instead of toggling playback. The touch sheet's close
-      // and backdrop buttons sit beside the menu element, so they carry
-      // data-player-menu.
-      if (target.closest?.('dialog, [role="menu"], [role="dialog"], [data-player-menu]')) return;
+      // An open player menu owns the keyboard: Space and Enter choose the
+      // focused item instead of toggling playback.
+      if (target.closest?.('[role="menu"]')) return;
 
       const video = videoRef.current;
       if (!video) return;
