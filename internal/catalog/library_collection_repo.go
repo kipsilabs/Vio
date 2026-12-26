@@ -1101,6 +1101,7 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	return err
 }
 
+//nolint:funlen,gocyclo // Single transaction: lock order and virtual membership reconciliation belong together.
 func (r *LibraryCollectionRepository) AcceptPreparedItemsWithCounts(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) (int, int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
