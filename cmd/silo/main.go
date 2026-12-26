@@ -1491,6 +1491,7 @@ func main() {
 	// startup completes.
 	var ipResolver *clientip.Resolver
 	var directConn *directconn.Service
+	var directCoordination *directconn.Coordination
 	// Assigned below when recommendations start; nil (a no-op) otherwise.
 	var settingsRecWorker *recommendations.Worker
 	// Assigned below with the marker plugin providers; nil without plugins.
@@ -3263,6 +3264,24 @@ func main() {
 		})
 
 		deps.DirectConnections = directConn
+		deps.DirectState = directConn
+		// The store stays off, and with it enrollment, when its client cannot be
+		// built: the direct gate already fails closed on the same Redis config.
+		if coordinationStore, closeCoordinationStore, storeErr := newDirectCoordinationStore(cfg.Redis, apiReplicaPresence.ID()); storeErr != nil {
+			slog.ErrorContext(appCtx, "direct connections: coordination store unavailable", "component", "directconn", "error", storeErr)
+		} else {
+			defer closeCoordinationStore()
+			directCoordination = newDirectCoordination(appCtx, deps.DB, userStoreProvider, directconn.CoordinationConfig{
+				Store: coordinationStore, AuthSecret: cfg.Auth.JWTSecret, Logger: slog.Default(),
+				Host: directConn, TLSPin: lanTLS.Pin(), ACKDecimation: tuningCfg.DirectACKDecimation, ReceiveWindowMiB: tuningCfg.DirectReceiveWindowMiB,
+			})
+		}
+		if directCoordination != nil {
+			deps.DirectCoordination = directCoordination
+			deps.DirectRevoker = directCoordination
+			// Attach before the first settings read starts the engine.
+			directConn.SetCoordination(directCoordination)
+		}
 		// Subscribe before the initial read: Subscribe returns once Redis
 		// confirms it, so a change another replica commits after that point
 		// reaches this service, and one committed before it is in the read.
@@ -4122,6 +4141,8 @@ func main() {
 			// their provider re-check runs on a schedule.
 			taskMgr.Register(tasks.NewRecheckExternalIdentitiesTask(deps.DB, deps.AuthProviderRecheck))
 		}
+		// Set when plugin tasks are wired.
+		requestPluginTaskSync := func() {}
 		if pluginInstallationStore != nil && pluginRuntimeConfigStore != nil && pluginService != nil {
 			pluginTasks := plugins.NewTaskRegistryWithTypedResolver(pluginInstallationStore, pluginRuntimeConfigStore, pluginService, taskMgr)
 			if err := pluginTasks.Sync(appCtx); err != nil {
@@ -4157,6 +4178,7 @@ func main() {
 		}
 
 		taskMgr.Start(appCtx)
+		requestPluginTaskSync()
 		defer taskMgr.Stop()
 		deps.TaskManager = taskMgr
 		if deps.Backups != nil {
@@ -4288,8 +4310,7 @@ func main() {
 	}); err != nil {
 		slog.Warn("subscribe session revocation failed", "error", err)
 	}
-	deps.OnUserSessionsRevoked = func(ctx context.Context, userID int) {
-		dropCompatSessions(userID)
+	announceSessionsRevoked := func(ctx context.Context, userID int) {
 		if err := eventBus.Publish(ctx, cache.ChannelAdmin, cache.Event{Type: cache.EventUserSessionsRevoked, Payload: strconv.Itoa(userID)}); err != nil {
 			slog.WarnContext(ctx, "publish session revocation failed", "user_id", userID, "error", err)
 		}
@@ -6276,3 +6297,81 @@ type absAccountStatusError struct {
 func (e absAccountStatusError) Error() string { return e.message }
 
 func (e absAccountStatusError) AdminStatus() (int, string) { return e.status, e.message }
+
+// newDirectCoordinationStore builds the coordination store on a Redis client that
+// honors context deadlines at the socket, as the engine's client does. Every
+// coordination read and write, and each read of the revocation sweep, is bounded
+// by a context deadline, which a plain client does not enforce: it holds a
+// stalled connection for the URL's read timeout, which may be unlimited. Without
+// a Redis URL the store is the in-process memory store. The returned function
+// closes the client.
+func newDirectCoordinationStore(cfg config.RedisConfig, fence string) (directconn.CoordinationStore, func(), error) {
+	client, err := cache.NewDeadlineRedisClientForRole(cfg, "api")
+	if err != nil {
+		return nil, nil, fmt.Errorf("build coordination Redis client: %w", err)
+	}
+	closeClient := func() {
+		if client != nil {
+			_ = cache.CloseRedisClient(client)
+		}
+	}
+	return directconn.NewCoordinationStore(client, fence), closeClient, nil
+}
+
+// profileExists reports whether a household profile of an account still exists.
+// A store that returns no profile and no error means the profile was deleted.
+func profileExists(users userstore.UserStoreProvider) func(ctx context.Context, userID int, profileID string) (bool, error) {
+	return func(ctx context.Context, userID int, profileID string) (bool, error) {
+		store, err := users.ForUser(ctx, userID)
+		if err != nil {
+			return false, fmt.Errorf("open user store: %w", err)
+		}
+		profile, err := store.GetProfile(ctx, profileID)
+		if err != nil {
+			return false, fmt.Errorf("get profile: %w", err)
+		}
+		return profile != nil, nil
+	}
+}
+
+// accountSessionsRevoked is the hook that runs after every login session of an
+// account ended. It drops the account's cached Jellyfin-compatible sessions,
+// withdraws every direct-connection entry the account holds (direct may be nil
+// when enrollment is unavailable), then announces the revocation to the other
+// replicas.
+func accountSessionsRevoked(dropCompat func(userID int), direct *directconn.Coordination, announce func(ctx context.Context, userID int)) func(ctx context.Context, userID int) {
+	return func(ctx context.Context, userID int) {
+		dropCompat(userID)
+		if direct != nil {
+			direct.RevokeAccount(ctx, userID)
+		}
+		announce(ctx, userID)
+	}
+}
+
+// accountOtherSessionsRevoked is the hook that runs after a password change
+// signed the account out of its other login sessions. It drops the same
+// compatible sessions and announces the same event as accountSessionsRevoked,
+// but withdraws every direct-connection entry except the one that the kept
+// session issued for the device it was opened from. keptDevice reads that device
+// ID; when it fails or returns "", the hook withdraws every entry, so a read
+// failure never leaves a signed-out device enrolled.
+func accountOtherSessionsRevoked(
+	dropCompat func(userID int),
+	direct *directconn.Coordination,
+	announce func(ctx context.Context, userID int),
+	keptDevice func(ctx context.Context, userID int, sessionID string) (string, error),
+) func(ctx context.Context, userID int, keptSessionID string) {
+	return func(ctx context.Context, userID int, keptSessionID string) {
+		dropCompat(userID)
+		if direct != nil {
+			device, err := keptDevice(ctx, userID, keptSessionID)
+			if err != nil {
+				slog.WarnContext(ctx, "direct connections: kept session device unreadable, withdrawing every entry", "component", "directconn", "user_id", userID, "error", err)
+				device = ""
+			}
+			direct.RevokeAccountExceptSession(ctx, userID, keptSessionID, device)
+		}
+		announce(ctx, userID)
+	}
+}

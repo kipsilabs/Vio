@@ -16,6 +16,8 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicevents "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/events"
 
+	"github.com/oklog/ulid/v2"
+
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/logredact"
@@ -265,6 +267,31 @@ func (d *EventDispatcher) Stop() {
 		default:
 			return
 		}
+	}
+}
+
+// ObservePublish takes an event this server published on the bus. It is a
+// cache.PublishObserver and never blocks the publisher.
+func (d *EventDispatcher) ObservePublish(channel string, event cache.Event) {
+	switch channel {
+	case cache.ChannelCatalog, cache.ChannelAdmin, cache.ChannelPlayback:
+	default:
+		return
+	}
+	if !d.mayHaveSubscribers(event.Type) {
+		return
+	}
+	d.offer(busEvent(event))
+}
+
+// busEvent is a bus event in the dispatcher's produced shape.
+func busEvent(event cache.Event) producedEvent {
+	return producedEvent{
+		id:   ulid.Make().String(),
+		name: event.Type,
+		payload: func() (*structpb.Struct, error) {
+			return decodeRawJSON(json.RawMessage(event.Payload)), nil
+		},
 	}
 }
 

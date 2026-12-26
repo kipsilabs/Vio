@@ -45,6 +45,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/demomode"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
+	"github.com/Silo-Server/silo-server/internal/directconn"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/historyimport"
@@ -208,11 +209,14 @@ type ArtworkDelivery struct {
 type Dependencies struct {
 	// WorkQueues tells this process's background workers when their durable
 	// queues hold work; nil leaves each to poll its own.
-	WorkQueues        *workpoll.Poller
-	DirectConnections apiv2.DirectConnectionsService
-	Issues            *issues.Service  // reported issues (nil without a database)
-	IssueTrackers     *issues.Trackers // issue tracker connections (nil without a database)
-	Config            *config.Config
+	WorkQueues         *workpoll.Poller
+	DirectConnections  apiv2.DirectConnectionsService
+	DirectCoordination apiv2.DirectCoordinationService
+	DirectRevoker      handlers.DirectRevoker
+	DirectState        directconn.DirectState
+	Issues             *issues.Service  // reported issues (nil without a database)
+	IssueTrackers      *issues.Trackers // issue tracker connections (nil without a database)
+	Config             *config.Config
 	// SubtitlePlaySync receives subtitles a player is served, so one never
 	// synced is aligned the first time it is played. The routes here connect
 	// it to the subtitle sync service; the Jellyfin routes share it. May be nil.
