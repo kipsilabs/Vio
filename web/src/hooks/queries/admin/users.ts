@@ -798,5 +798,3 @@ export function useResetAdminDeviceLearnedLimit() {
 export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
   return listAdminUsers(captureAdminUserAuthority(), signal);
 }
-
-export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users(), scope];

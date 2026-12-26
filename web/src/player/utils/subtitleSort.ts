@@ -356,7 +356,3 @@ function profileSubtitleFallback(profileLanguage: string | null | undefined): st
   if (normalize(profileLanguage) === "") return "en";
   return normalizeConcreteLanguage(profileLanguage);
 }
-
-function isOriginalLanguagePreference(normalized: string): boolean {
-  return normalized === ORIGINAL_LANGUAGE_SENTINEL || normalized === ORIGINAL_LANGUAGE_TAG;
-}

@@ -870,8 +870,3 @@ function formatDateTime(value: string) {
 function formatRelative(value: string) {
   return formatRelativeTime(value, { rounding: "floor" }) ?? value;
 }
-
-function historyRowLabel(row: AdminPlaybackHistoryItem, t: Translate): string {
-  const { title, detail } = historyRowTitle(row, t);
-  return detail ? `${title} · ${detail}` : title;
-}

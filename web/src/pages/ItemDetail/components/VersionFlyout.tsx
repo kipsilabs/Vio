@@ -82,23 +82,3 @@ interface VersionFlyoutItemsProps {
   versions: FileVersion[];
   onPlayVersion: (fileId: number) => void;
 }
-
-// ---------------------------------------------------------------------------
-// Exported helper functions (also used by tests)
-// ---------------------------------------------------------------------------
-
-export function buildQualitySummary(version: FileVersion): string {
-  const parts: string[] = [];
-
-  if (version.resolution) parts.push(version.resolution);
-  if (version.codec_video) parts.push(version.codec_video.toUpperCase());
-  const rangeLabel = videoRangeLabel(version);
-  if (rangeLabel) parts.push(rangeLabel);
-  if (version.codec_audio)
-    parts.push(mapAudioLabel(version.codec_audio, versionAudioAtmosEvidence(version)));
-  if (parts.length === 0 && version.container) {
-    parts.push(version.container.toUpperCase());
-  }
-
-  return parts.join(" · ");
-}

@@ -86,3 +86,13 @@ func runFFprobeBounded(ctx context.Context, parent context.Context, ffprobePath,
 	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, nil, ctx.Err())
 	return output.Bytes(), nil
 }
+
+func virtualSourceExpectsAudio(file *models.MediaFile) bool {
+	if file == nil {
+		return false
+	}
+	if strings.TrimSpace(file.CodecAudio) != "" {
+		return true
+	}
+	return len(file.AudioTracks) > 0
+}

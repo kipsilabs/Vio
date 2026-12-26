@@ -839,30 +839,3 @@ function SkipIcon({ direction, seconds }: { direction: "back" | "forward"; secon
     </span>
   );
 }
-
-function OverflowAction({
-  icon,
-  label,
-  active = false,
-  disabled = false,
-  onClick,
-}: {
-  icon: ReactNode;
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      role="menuitem"
-      type="button"
-      disabled={disabled}
-      className={`flex min-h-12 w-full items-center gap-3 px-5 py-3 text-left text-sm disabled:cursor-not-allowed disabled:opacity-40 ${active ? "bg-white/10 text-white" : "text-white/80"}`}
-      onClick={onClick}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-}

@@ -1244,5 +1244,3 @@ export default function App() {
 const AdminActivity = lazy(() => import("@/pages/AdminActivity"));
 
 const AdminVirtualLibrary = lazy(() => import("@/pages/AdminVirtualLibrary"));
-
-const importItemDetail = () => import("@/pages/ItemDetail/index");

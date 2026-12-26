@@ -2345,7 +2345,7 @@ func (s *Service) enrichRequest(ctx context.Context, id string) {
 			slog.WarnContext(ctx, "requests: deferred enrichment could not fill the request display fields", "component", "requests", "request_id", id, "err", err)
 		}
 	}
-	if _, err := s.store.SetRoutingFacts(ctx, id, s.routingFacts(ctx, detail)); err != nil {
+	if _, err := s.store.SetRoutingFacts(ctx, id, s.routingFacts(ctx, detail), seasonDetails(detail, req.Seasons)); err != nil {
 		slog.WarnContext(ctx, "requests: deferred enrichment could not store routing facts", "component", "requests", "request_id", id, "err", err)
 	}
 }
@@ -2806,11 +2806,11 @@ func (s *Service) ensureRoutingFacts(ctx context.Context, req *Request, routes [
 		}
 		return errors.New("could not read the title's details from TMDB to route it")
 	}
-	updated, err := s.store.SetRoutingFacts(ctx, req.ID, s.routingFacts(ctx, detail))
+	updated, err := s.store.SetRoutingFacts(ctx, req.ID, s.routingFacts(ctx, detail), seasonDetails(detail, req.Seasons))
 	if err != nil {
 		return err
 	}
-	req.RoutingFacts, req.IsAnime = updated.RoutingFacts, updated.IsAnime
+	req.RoutingFacts, req.IsAnime, req.SeasonDetails = updated.RoutingFacts, updated.IsAnime, updated.SeasonDetails
 	// Another API server may have stored its capture first, without what
 	// this one reads (a server not yet upgraded has no series status).
 	return s.recheckCapturedFacts(ctx, req, routes)
