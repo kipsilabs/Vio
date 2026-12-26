@@ -325,10 +325,14 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		source = "(SELECT * FROM playback_sessions_sync UNION ALL " + lifecycleOnlySessions + ")"
 	}
 	lifecycleColumns, lifecycleJoin, pausedColumn := "NULL::bigint", "", "COALESCE(s.is_paused, FALSE)"
+	positionUpdatedAtColumn := "s.position_updated_at"
 	if query.Lifecycle {
 		lifecycleColumns = "lc.seq"
 		lifecycleJoin = " LEFT JOIN playback_session_lifecycle lc ON lc.session_id::text = s.session_id"
 		pausedColumn = "CASE WHEN lc.state IN ('playing', 'paused') THEN lc.state = 'paused' ELSE COALESCE(s.is_paused, FALSE) END"
+		positionUpdatedAtColumn = `CASE WHEN lc.state IN ('playing', 'paused') AND (
+			(lc.state = 'paused') IS DISTINCT FROM COALESCE(s.is_paused, FALSE) OR s.position_updated_at < lc.updated_at)
+			THEN NULL ELSE s.position_updated_at END`
 	}
 	sql := `
 		SELECT ` + totalColumn + `,
@@ -353,7 +357,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			s.started_at,
 			s.updated_at,
 			COALESCE(s.position_seconds, 0),
-			s.position_updated_at,
+			` + positionUpdatedAtColumn + `,
 			` + pausedColumn + `,
 			COALESCE(s.has_websocket, FALSE),
 			COALESCE(HOST(s.client_ip), ''),
