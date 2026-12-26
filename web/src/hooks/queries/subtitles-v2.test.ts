@@ -56,3 +56,14 @@ it("saves an untagged item-page pick with no subtitle language", async () => {
     { language: "zh-cmn", signature: "zh-cmn", label: "Movie.zh-cmn.srt" },
   ]);
 });
+
+const selected = {
+  media_file_id: 42,
+  provider: "example",
+  subtitle_id: "opaque",
+  language: "en",
+  release_name: "Synthetic",
+  format: "srt",
+  score: 80,
+  hearing_impaired: false,
+};

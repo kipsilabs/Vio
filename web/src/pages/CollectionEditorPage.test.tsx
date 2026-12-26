@@ -215,3 +215,28 @@ describe("saving when the collection changed elsewhere", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/admin/collections"));
   });
 });
+
+/** The acting profile and the account's profiles, changeable mid-test. */
+const account = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    state: {
+      profile: { id: "p-owner", name: "Sam" } as { id: string; name: string } | null,
+      loading: false,
+      profiles: [{ id: "p-owner", name: "Sam" }],
+    },
+    set(next: Partial<typeof account.state>) {
+      account.state = { ...account.state, ...next };
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+const TOTORO = { content_id: "movie:totoro-1988", title: "My Neighbor Totoro", year: 1988 };
+
+/** What the viewer-scoped title search answers, per library ("all" without one). */
+let searchable: Record<string, Title[]>;

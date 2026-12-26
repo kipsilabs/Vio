@@ -13,8 +13,6 @@ import {
 } from "@/api/v2/adminBackupRestore";
 import { backupsRootKey } from "@/hooks/queries/admin/backups";
 import { adminKeys } from "@/hooks/queries/keys";
-import { useEffect } from "react";
-import { RestoreJob } from "@/api/v2/adminBackupRestore";
 
 /** How often a running restore is read again. */
 const RESTORE_POLL_MS = 2_000;

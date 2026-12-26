@@ -23,8 +23,6 @@ import {
   parseFieldTypes,
   type BuildSchemaValuesOptions,
 } from "./schemaFormUtils";
-import { SavedSecretsList } from "./SavedSecrets";
-import { withSavedSecrets } from "./schemaFormUtils";
 
 type PluginConfigValue = Record<string, unknown>;
 

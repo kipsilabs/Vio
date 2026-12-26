@@ -32,7 +32,6 @@ import {
 } from "@/lib/newPassword";
 import { InviteAppJoin } from "@/components/appKeys/InviteAppJoin";
 import { useT } from "@/i18n";
-import { useParams } from "react-router";
 
 /** How the invitee claims the invitation: through the Silo app or a password. */
 type JoinPath = "app" | "password";

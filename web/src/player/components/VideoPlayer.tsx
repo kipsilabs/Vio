@@ -190,60 +190,8 @@ import {
 } from "../bandwidth-probe";
 import { networkInformation, type NetworkInformationLike } from "../network-information";
 import { isRightToLeft } from "@/lib/direction";
-import { BUFFERING_QUALITY_COPY } from "../buffering-quality";
-import { matchSubtitleTrackAcrossVersions } from "../utils/subtitleSort";
-import { Play } from "lucide-react";
-import { NextEpisodeOverlay } from "./NextEpisodeOverlay";
-import { SEEK_RETRY_TARGET_UNAVAILABLE_REASON } from "../playback-errors";
 import { ActiveSubtitleCue } from "../hooks/useSubtitleTracks";
-import { useSubtitleFontPrefetch } from "../hooks/useSubtitleFontPrefetch";
-import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { SubtitleAppearance } from "@/lib/subtitleAppearance";
-import { useNextEpisode } from "../hooks/useNextEpisode";
-import { providerResultText } from "@/components/streaming/useProviderResultDisplay";
-import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
-import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
-import { resolveEffectiveVersion } from "../utils/resolveEffectiveVersion";
-import { isStaleGenerationError } from "../utils/startupGuard";
-import { MAX_FENCE_RECOVERY_ATTEMPTS } from "../utils/startupGuard";
-import { MAX_STALE_GENERATION_RECOVERIES } from "../utils/startupGuard";
-import { recoverFromStaleGeneration } from "../utils/startupGuard";
-import { createFencedPlaylistLoader } from "../utils/fencedPlaylist";
-import { createPlaylistGenerationGate } from "../utils/fencedPlaylist";
-import { generationTokenFromSegmentUrl } from "../utils/fencedPlaylist";
-import { createFencedFragmentLoader } from "../utils/fencedSegments";
-import { createSegmentFenceLedger } from "../utils/fencedSegments";
-import { DecodeErrorCarrier } from "../decode-failure";
-import { SegmentRetryBudget } from "../utils/segmentRetry";
-import { StartupSegmentBudget } from "../utils/segmentRetry";
-import { UNBUFFERED_FRAGMENT_LOADS } from "../utils/segmentRetry";
-import { UnbufferedFragmentLoads } from "../utils/segmentRetry";
-import { segmentRetryDelayMs } from "../utils/segmentRetry";
-import { StartupSegmentVerdict } from "../utils/segmentRetry";
-import { DeliveredNoFramesDeadline } from "../utils/deliveredNoFrames";
-import { DeliveredNoFramesExpiry } from "../utils/deliveredNoFrames";
-import { isTimeBuffered } from "../utils/bufferPolicy";
-import { buildWarmTransportRouteKey } from "../utils/warmTransport";
-import { resolveAutoplayMarker } from "../utils/watchPageMarkers";
-import { PlayerIndexerRelease } from "../types";
-import { PlayerVirtualRanking } from "../types";
-import { reloadStartSeconds } from "../utils/mediaTimeline";
-import { replacedTransportPlayheadSeconds } from "../utils/mediaTimeline";
-import { subtitleChangePositionSeconds } from "../utils/mediaTimeline";
-import { isSameSubtitleTrack } from "../utils/playableSubtitles";
-import { resolveAppliedSubtitleIndex } from "../utils/playableSubtitles";
-import { subtitleArtifactIdentity } from "../utils/playableSubtitles";
-import { subtitleSelectionAcknowledgesPending } from "../utils/playableSubtitles";
-import { subtitleTrackIdentityFromInfo } from "../utils/playableSubtitles";
-import { subtitleTrackIdentityKey } from "../utils/playableSubtitles";
-import { SubtitleTrackIdentity } from "../utils/playableSubtitles";
-import { versionSortableFromFile } from "@/lib/qualityRanking";
-import { audioLanguageLabels } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { buildQualitySummary } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { buildReleasePresentation } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { buildVersionDetailLine } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { profileLabelFromFilePath } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { subtitleLanguageLabels } from "@/pages/ItemDetail/components/versionFormatUtils";
 
 function pillKey(
   event: KeyboardEvent,
@@ -508,6 +456,57 @@ interface VideoPlayerProps {
   live?: PlayerLiveMode;
   /** The movie or episode playing, for Watch Companion; the companion is absent without it. */
   companionContentId?: string;
+
+  /**
+   * Fork-side transport contract. The merged WatchPage publishes these from
+   * the live session; the player wiring for the fork features that read them
+   * lands with the player restore, so the interface accepts them here in the
+   * meantime.
+   */
+  contentId?: string;
+  transportRevision?: number;
+  replayRevision?: number;
+  replanningQuality?: boolean;
+  pendingSwitchFileId?: number | null;
+  initialSubtitleError?: string | null;
+  activeVirtualUri?: string | null;
+  indexerReleases?: PlayerIndexerRelease[];
+  virtualRanking?: PlayerVirtualRanking;
+  autoFallback?: boolean;
+  onSelectAutoVersion?: () => void;
+  onRefreshVersions?: () => Promise<void>;
+  onCancelRefresh?: () => Promise<void> | void;
+  onSessionLost?: () => void;
+  onSessionGone?: () => void;
+  /**
+   * Starts a fresh session after the current one cannot continue. The argument
+   * is the viewer's live play intent at the click: the refusal card pauses the
+   * element to restore the pre-seek position, so that pause is not the intent
+   * the replacement should inherit.
+   */
+  onRestartPlayback?: (autoplayIntent?: boolean) => void;
+  onExpediteReconnect?: () => void;
+  profileLanguage?: string | null;
+  audioInventoryProvisional?: boolean;
+  subtitleInventoryProvisional?: boolean;
+  inventoryPending?: boolean;
+  inventoryFailed?: boolean;
+  onRetryInventory?: () => void;
+  onSourceCommitted?: (payload: PlaybackSourceCommittedPayload) => void;
+  onInventoryUpdated?: (payload: PlaybackInventoryUpdatedPayload) => void;
+  /**
+   * Whether the session judged that refused replan retryable: the server's own
+   * verdict on the terminal, or the client's fresh-start recovery for a refused
+   * seek. The error overlay offers Try again only then.
+   */
+  replanErrorRetryable?: boolean;
+  /**
+   * The session's machine-readable reason for `replanError`. A stalled replan
+   * (`replan_timeout`) armed no transport guard, so it is surfaced even though
+   * the previous plan's transport never reported a failure.
+   */
+  replanErrorReason?: string | null;
+  autoPlayNextPreview?: boolean;
 }
 
 const EXIT_PROGRESS_FLUSH_TIMEOUT_MS = 1_000;

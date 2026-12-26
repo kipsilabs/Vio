@@ -233,3 +233,12 @@ describe("AdminUserSignIn linking by subject", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
+
+function problem(type: string, status: number, detail = `raw ${type}`) {
+  return new V2ProblemError("op", {
+    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+    title: type,
+    status,
+    detail,
+  } as never);
+}

@@ -16,9 +16,6 @@ import {
 import { useDebounce } from "@/hooks/useDebounce";
 import { numberText, useT, type MessageKey } from "@/i18n";
 import { formatLocale } from "@/lib/appLocale";
-import { useAllowedServerCollections } from "@/hooks/queries/titleAllowances";
-import { useSetServerCollectionAllowance } from "@/hooks/queries/titleAllowances";
-import { useTitleAllowanceCapabilityQuery } from "@/hooks/queries/titleAllowances";
 
 const SEARCH_LIMIT = 10;
 const SEARCH_DEBOUNCE_MS = 250;

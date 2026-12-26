@@ -195,6 +195,11 @@ interface PresenterPipelines extends FramePipelines {
   externalPicture: GPUBindGroupLayout;
   copiedPicture: GPUBindGroupLayout;
   planePictures: GPUBindGroupLayout;
+
+  /** The render target format the pipelines draw into. */
+  format: GPUTextureFormat;
+  external: GPURenderPipeline;
+  copied: GPURenderPipeline;
 }
 
 /** The first compiler error, which says more than "the pipeline is invalid". */
@@ -487,7 +492,7 @@ const FRAME_CHECK_TOLERANCE = 6;
  */
 const FRAME_CHECK_MIN_SPREAD = 32;
 /** Frames drawn, by copy, before a check that saw too little is tried again. */
-const FRAME_CHECK_RETRY_FRAMES = 30;
+export const FRAME_CHECK_RETRY_FRAMES = 30;
 
 /**
  * Draws pictures with a compiled presenter into any render target: the
@@ -1021,7 +1026,7 @@ async function testPresenter(adapter: GPUAdapter): Promise<boolean | null> {
 }
 
 /** How long a lost device may take to come back before playback fails over. */
-const DEVICE_RECOVERY_TIMEOUT_MS = 4_000;
+export const DEVICE_RECOVERY_TIMEOUT_MS = 4_000;
 /** Device losses one session recovers from before failing over. */
 export const MAX_DEVICE_RECOVERIES = 2;
 

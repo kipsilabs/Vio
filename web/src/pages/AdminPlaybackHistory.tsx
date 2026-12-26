@@ -32,16 +32,12 @@ import { HistoryTableRow } from "./admin-history/HistoryTableRow";
 import { SessionDetailSheet } from "./admin-history/SessionDetailSheet";
 import { InsightKpiCard } from "./admin-insights/insightsShared";
 import { getAdaptationReasonByCode } from "./adminActivityReasons";
-import { useAdminPlaybackHistory } from "@/hooks/queries/admin/history";
-import { Badge } from "@/components/ui/badge";
-import { TableCell } from "@/components/ui/table";
 import { formatRelativeTime } from "@/lib/date";
 import { formatDateTime as formatPreferredDateTime } from "@/lib/datetime";
 import { AdminPlaybackHistoryItem } from "@/api/types";
 import { Translate } from "@/i18n";
 import { MessageKey } from "@/locales/keys";
 import { episodeCode } from "./admin-users/detail/format";
-import { formatDecisionLabel } from "./adminActivityPresentation";
 
 const ALL_VALUE = "all";
 const PAGE_SIZE_OPTIONS = ["25", "50", "100"] as const;
@@ -873,4 +869,9 @@ function formatDateTime(value: string) {
 
 function formatRelative(value: string) {
   return formatRelativeTime(value, { rounding: "floor" }) ?? value;
+}
+
+function historyRowLabel(row: AdminPlaybackHistoryItem, t: Translate): string {
+  const { title, detail } = historyRowTitle(row, t);
+  return detail ? `${title} · ${detail}` : title;
 }

@@ -58,8 +58,6 @@ import {
   parseCatalogSearchParams,
 } from "./catalogSearchParams";
 import type { CatalogSearchState } from "./catalogSearchParams";
-import { cn } from "@/lib/utils";
-import { numberText } from "@/i18n";
 
 function defaultCatalogTitle(t: Translate, source: string, searchQuery?: string) {
   if (source === "favorites") return t("web.catalog.page.favorites");

@@ -3856,3 +3856,65 @@ func availabilityValue(available bool) Availability {
 	}
 	return AvailabilityMissing
 }
+
+// deliveredSome reports whether any of the request's targets completed. An
+// approved request that delivered a quality is a retry resending the rest.
+func (s *Service) deliveredSome(ctx context.Context, requestID string) (bool, error) {
+	targets, err := s.store.ListTargets(ctx, requestID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(targets, isDeliveredTarget), nil
+}
+
+// downloadRetirable reports whether presence may close out a downloading
+// target t of req, whose targets are all, once it has gone without a status
+// change since cutoff; see retireStalledTargets.
+func downloadRetirable(req Request, t Target, all []Target, cutoff time.Time) bool {
+	if t.UpdatedAt.After(cutoff) || t.Download != nil {
+		return false
+	}
+	if req.MediaType != MediaTypeMovie && !isSeasonRequest(req) {
+		return false
+	}
+	for _, other := range all {
+		// A failed target fetched nothing, so the file is not its own. A
+		// quality no server could take is recorded as one (recordTargets).
+		// A target this backstop completed proved no file of its own either:
+		// presence closed it out on the title alone.
+		if other.Quality == t.Quality || other.Status == StatusFailed || other.ExternalStatus == ExternalStatusPresenceConfirmed {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isDeliveredTarget reports whether a fulfillment target completed.
+func isDeliveredTarget(t Target) bool {
+	return t.Status == StatusCompleted
+}
+
+// settleUnsendableRetry settles a claimed retry that no router can send when
+// every quality it still wants has arrived, as a submission with nothing left
+// to send does: failed tiers it no longer wants are dropped and its targets
+// decide its status. It returns nil while a wanted tier is missing or the
+// wanted qualities are unknown, and then keeps the failed targets, since
+// nothing is sent in their place.
+func (s *Service) settleUnsendableRetry(ctx context.Context, claimed Request, actor Viewer, fc *fulfillContext) (*Request, error) {
+	allowed, resolved := s.allowedQualities(ctx, claimed, fc.settings)
+	if !resolved {
+		return nil, nil
+	}
+	targets, err := s.store.ListTargets(ctx, claimed.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range allowed {
+		if !slices.ContainsFunc(targets, func(t Target) bool { return t.Quality == q && t.Status != StatusFailed }) {
+			return nil, nil
+		}
+	}
+	_, done, err := s.planSubmission(ctx, claimed, actor, allowed, true)
+	return done, err
+}

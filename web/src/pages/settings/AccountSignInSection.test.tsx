@@ -97,3 +97,82 @@ it("connects an OAuth provider after the local password, in this browser", async
     retryAuthentication: false,
   });
 });
+
+const auth = vi.hoisted(() => ({
+  providers: [] as Array<Record<string, unknown>>,
+  isImpersonating: false,
+}));
+
+const toastSuccess = vi.hoisted(() => vi.fn());
+
+const LDAP = {
+  id: "plugin:6:ldap",
+  installation_id: "6",
+  mode: "credentials",
+  display_name: "Directory",
+  default: false,
+};
+
+const TAILSCALE = {
+  id: "plugin:7:tailscale",
+  installation_id: "7",
+  mode: "network",
+  display_name: "Tailscale",
+  default: false,
+  network_identity: { display_name: "Alice Example", username: "alice@example.test" },
+};
+
+const IDENTITY = {
+  id: "4",
+  installation_id: "5",
+  provider_id: "plugin:5:oidc",
+  provider_name: "Company SSO",
+  username: "alice",
+  email: "alice@example.test",
+  display_name: "Alice",
+  linked_at: "2026-01-02T03:04:05.678Z",
+  last_sign_in_at: new Date(Date.now() - 3 * 3_600_000).toISOString() as string | null,
+  last_checked_at: new Date(Date.now() - 3_600_000).toISOString() as string | null,
+};
+
+let identities: Array<typeof IDENTITY>;
+
+let passwordAllowed: boolean;
+
+let failures: Record<string, unknown>;
+
+function problem(type: string, status: number, location?: string) {
+  return new V2ProblemError("op", {
+    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+    title: type,
+    status,
+    detail: `raw ${type}`,
+    ...(location ? { errors: [{ location, code: "invalid", detail: "x" }] } : {}),
+  } as never);
+}
+
+function Where() {
+  const location = useLocation();
+  return <p data-testid="where">{location.pathname + location.search}</p>;
+}
+
+async function submitDirectoryConnect() {
+  auth.providers = [LOCAL, LDAP];
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Connect Directory" }));
+  fireEvent.change(screen.getByLabelText("Silo password"), { target: { value: "local pw" } });
+  fireEvent.change(screen.getByLabelText("Directory username"), { target: { value: "alice" } });
+  fireEvent.change(screen.getByLabelText("Directory password"), { target: { value: "dir pw" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+}
+
+async function submitNetworkConnect() {
+  auth.providers = [LOCAL, TAILSCALE];
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Connect Tailscale" }));
+  expect(
+    screen.getByText(/Confirm your Silo password to connect Alice Example's Tailscale account/),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Silo password"), { target: { value: "local pw" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+}

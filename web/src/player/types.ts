@@ -49,6 +49,39 @@ export interface PlayerFileVersion {
   marker_segments?: PlayerMarkerSegment[];
   /** Seek-bar previews are published for this file. */
   trickplay_available?: boolean;
+
+  /**
+   * The catalog's on-disk path for this version. A virtual requested row is
+   * resolved by the server to a concrete candidate; the plan publishes that
+   * candidate's path as `effective_virtual_uri`, which menus match here.
+   */
+  file_path?: string;
+  /** Custom-format score the server ranked this candidate with; absent when
+   *  the version is unscored (a local file, or no ranking ran). */
+  format_score?: number;
+  /** Names of the enabled, non-rejecting custom formats the ranking matched
+   *  on this candidate, best score first. Absent when the row is unscored. */
+  matched_formats?: string[];
+  failed?: boolean;
+  /**
+   * The catalog's liveness verdict for this version, stamped from the server's
+   * `POST /api/v2/catalog/versions/check` result before the rows reach the player.
+   * Absent means unknown (no result yet); `false` means the server's last check
+   * could not resolve the row, which the version menu warns about. It is never
+   * derived from the client's own playback failures.
+   */
+  available?: boolean;
+  /** A recent server probe rejected the provider's bytes as a different
+   *  release than this row declares; the release itself is still available.
+   *  Stamped from the same versions/check answer as `available`. */
+  source_mismatch?: { served_bytes: number; declared_bytes: number };
+  release_name?: string;
+  /** Provider display label for a virtual candidate; the wire's release-name
+   *  fallback. Present on watch-detail rows even though it is not modelled. */
+  edition_raw?: string;
+  release_group?: string;
+  /** Per-version subtitle tracks */
+  subtitle_tracks?: PlayerVersionSubtitleTrack[];
 }
 
 export interface PlayerPlaybackVariantPart {
@@ -114,6 +147,17 @@ export interface PlayerAudioTrack {
   sample_rate?: number;
   bit_depth?: number;
   default?: boolean;
+
+  /**
+   * Absolute container stream index as ffprobe reported it, when the server
+   * publishes one. This is metadata, NOT the selection ordinal: the player
+   * selects audio by the track's position in the inventory. A synthesized
+   * virtual track carries no index.
+   */
+  index?: number;
+  /** Server-assigned identity (`file:<id>:audio:<ordinal>`), when published. */
+  track_id?: string;
+  languages?: string[];
 }
 
 /** Subtitle track information. */
@@ -157,6 +201,13 @@ export interface PlayerSubtitleInfo {
    * the `liveCues` source instead of fetching.
    */
   live?: boolean;
+
+  /**
+   * The inventory marks this stream as the file's default subtitle. Two
+   * same-language streams can differ only here, so the menu badges it instead
+   * of rendering identical rows.
+   */
+  default?: boolean;
 }
 
 export interface PlayerSubtitleTrackSignature {
@@ -264,6 +315,13 @@ export interface PlaybackExitState {
   /** The file that ended was one the viewer chose; its next part keeps the choice. */
   versionPinned?: boolean;
   destinationHref?: string;
+
+  /**
+   * The row the viewer chose for this playback. Persisted as the resume
+   * selection so a server-side substitution never becomes the new "chosen"
+   * version on the next mount. Falls back to `lastFileId` when absent.
+   */
+  selectedFileId?: number | null;
 }
 
 export type PlayerDisplayMode = "foreground" | "detached" | "postroll";
@@ -290,6 +348,15 @@ export interface PlayerPlaybackTransport {
   skipForward: () => void;
   seekTo: (seconds: number) => void;
   togglePictureInPicture: () => void | Promise<void>;
+
+  /**
+   * The plan's audio inventory and the live selection, for a host surface that
+   * is not the player itself: the minimised (background) bar offers the same
+   * audio selector the player does, so a viewer can change language without
+   * leaving the page. Absent while the player has no selectable inventory (a
+   * plan still probing, or a source with one track and no menu).
+   */
+  audio?: PlayerAudioTransport;
 }
 
 /**
@@ -482,6 +549,55 @@ export interface WatchPageProps {
   onReturnFromPostRoll?: () => void;
   /** Set when the player shows a tuned TV channel. */
   live?: PlayerLiveMode;
+
+  /**
+   * The liveness verdicts the parent already stamped onto `versions`, from
+   * `POST /api/v2/catalog/versions/check`. The watch detail does not carry them, so a
+   * fresh detail read (the realtime reconnect reconcile) has to re-apply the
+   * same map to keep the `available: false` / failed badges on the rows it
+   * replaces.
+   */
+  versionLiveness?: Map<
+    number,
+    {
+      available: boolean;
+      failed?: boolean;
+      sourceMismatch?: { servedBytes: number; declaredBytes: number };
+    }
+  >;
+  /**
+   * Releases that exist on the indexers but are not downloaded on the provider.
+   * Shown below the playable versions in the version menu; empty hides the UI.
+   */
+  indexerReleases?: PlayerIndexerRelease[];
+  /**
+   * The ranking the server applied to the version list, from the watch detail.
+   * Absent for local content, where the version menu keeps its `?profile=`
+   * label fallback.
+   */
+  virtualRanking?: PlayerVirtualRanking;
+  /** True when the initial `fileId` was explicitly chosen by the viewer; the
+   * server must not silently substitute another version. */
+  explicitFileSelection?: boolean;
+  /** When true, the server should force a re-link/re-query of the virtual file
+   *  on this start attempt. Only set when the viewer explicitly picks an
+   *  unavailable version. */
+  forceRelink?: boolean;
+  /** The viewer's profile subtitle language, used to rank auto-selection. */
+  profileLanguage?: string | null;
+  autoPlayNextPreview?: boolean;
+  /**
+   * Fires when the committed requested version changes during playback (a
+   * version switch or a server-resolved replacement). The host persists the
+   * viewer's request, because completion paths such as post-roll close and
+   * next-episode navigation do not pass through `onEnded`.
+   */
+  /**
+   * `explicit` says whether the viewer named the row, so the host can keep the
+   * device's remembered pick a pin rather than a hint. The player's own Auto
+   * entry reports the row it is playing as no longer pinned.
+   */
+  onRequestedVersionChange?: (fileId: number | null, explicit: boolean) => void;
 }
 
 /** A quality option shown in the player settings menu. */
@@ -491,6 +607,8 @@ export interface QualityOption {
   sublabel: string;
   resolution: string;
   bitrateKbps: number;
+
+  isOriginal?: boolean;
 }
 
 /** Context for series playback (episode navigation). */

@@ -210,6 +210,13 @@ export interface SubtitleAutoSelectOptions {
   /** Language of the audio track that plays; null or und when unknown. */
   audioLanguage: string | null;
   showForcedSubtitles: boolean;
+
+  /**
+   * The profile's audio language. It is a fallback only while the playing
+   * audio's language is unknown (`null` or `und`); when the audio language is
+   * known, the #3008 rule (subtitle language, never the profile) applies.
+   */
+  profileLanguage?: string | null;
 }
 
 function findForcedSubtitleIndex(
@@ -348,4 +355,8 @@ const ORIGINAL_LANGUAGE_TAG = "x-silo-original";
 function profileSubtitleFallback(profileLanguage: string | null | undefined): string | null {
   if (normalize(profileLanguage) === "") return "en";
   return normalizeConcreteLanguage(profileLanguage);
+}
+
+function isOriginalLanguagePreference(normalized: string): boolean {
+  return normalized === ORIGINAL_LANGUAGE_SENTINEL || normalized === ORIGINAL_LANGUAGE_TAG;
 }

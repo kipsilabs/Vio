@@ -24,7 +24,7 @@ import { formatDecimal } from "@/lib/numberFormat";
  * only doubtful once the checks stop, which at a 30s cadence this allows twenty
  * of before saying so.
  */
-const CAPABILITY_STALE_AFTER_MS = 10 * 60 * 1000;
+export const CAPABILITY_STALE_AFTER_MS = 10 * 60 * 1000;
 
 /** Verification state of the backend a node resolved to. */
 export type NodeGPUBackendState = "verified" | "failed" | "unverified" | "none";
@@ -893,9 +893,9 @@ const DASH = "—";
  * Fill percentage at which a mount is called out. A transcode scratch volume
  * that fills stops transcodes with no other warning, and the last few percent
  * of a volume disappear fast under a segment writer, so the threshold sits far
- * enough below full to leave an operator time to act.
+ * enough below full to leave an operator time to acexport t.
  */
-const DISK_FILL_WARNING_PCT = 85;
+export const DISK_FILL_WARNING_PCT = 85;
 
 /** One derived reading, ready to render in a table cell or a meter row. */
 export interface ResourceMetric {
@@ -1002,8 +1002,8 @@ export function describeNodeGPUBusy(node: StreamNode, now = Date.now()): Resourc
   return describeGPUBusy(node.last_stats?.gpu ?? []);
 }
 
-/** Derive the four host readings from one system sample. */
-function describeSystemStats(
+/** Derive the four host readings from one systexport em sample. */
+export function describeSystemStats(
   system: HostSystemStats,
   attribution?: ResourceAttribution | null,
 ): {

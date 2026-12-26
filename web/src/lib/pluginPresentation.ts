@@ -1,9 +1,6 @@
 import type { MessageKey } from "@/locales/keys";
 import type { PluginCapability, PluginInstallation, PluginPresentation } from "@/api/types";
 import { capabilityKind } from "@/lib/pluginCapabilities";
-import { englishText } from "@/i18n";
-import { t } from "@/i18n";
-import { capabilityEnglishLabel } from "@/lib/pluginCapabilities";
 
 export type PluginSourceKind = PluginInstallation["source_kind"];
 

@@ -312,3 +312,39 @@ describe("StorageSettings", () => {
     expect(form.setValue).not.toHaveBeenCalledWith("s3.public_access_key", "");
   });
 });
+
+const useCheckAdminSettingsConnectionMock = vi.fn();
+
+const cancelStorageTransitionMock = vi.fn();
+
+const storageTransitionCapabilitiesMock = vi.fn();
+
+const taskJobsMock = vi.fn();
+
+// Mirrors the server registry's restart prefixes: every artwork/s3 key restarts;
+// metadata.cache_images hot-reloads. Tests that need a
+// different registry override the mock.
+const restartKeysMock = vi.fn(() => ({
+  has: (key: string) => /^(artwork|s3)\./.test(key),
+}));
+
+const S3_SAVED = {
+  "artwork.storage_backend": "s3",
+  "s3.public_endpoint": "https://s3.example",
+  "s3.public_bucket": "new-artwork",
+};
+
+const S3_SAVED_ACCESS_KEY_EDIT: Staged = {
+  dirty: ["s3.public_access_key"],
+  persisted: S3_SAVED,
+  values: { ...S3_SAVED, "s3.public_access_key": "NEWKEY" },
+};
+
+const BUCKET_AND_UNRELATED_EDIT: Staged = {
+  dirty: ["s3.public_bucket", "server.log_level"],
+  values: {
+    "artwork.storage_backend": "s3",
+    "s3.public_bucket": "new-artwork",
+    "s3.public_url_auth": "presigned",
+  },
+};

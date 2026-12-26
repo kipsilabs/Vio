@@ -147,3 +147,47 @@ describe("ProvidersSettings", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+function markerProvider(overrides: Partial<MarkerProviderConfig> = {}): MarkerProviderConfig {
+  return {
+    provider: "plugin:6:introdb",
+    display_name: "TheIntroDB",
+    source_type: "plugin",
+    plugin_id: "silo.theintrodb",
+    plugin_installation_id: "6",
+    capability_id: "introdb",
+    is_submitter: true,
+    fetch_enabled: true,
+    fetch_priority: 10,
+    fetch_min_confidence: 0,
+    contribute_enabled: false,
+    contribute_auto_local: false,
+    contribute_min_confidence: 0.95,
+    default_contribute_enabled: false,
+    ...overrides,
+  };
+}
+
+let markerProviders: MarkerProviderConfig[] = [];
+
+let pluginInstallations: Partial<PluginInstallation>[] | undefined = [];
+
+let installationsError = false;
+
+const refetchInstallations = vi.fn();
+
+let sensitiveConfigured: string[] = ["mdblist.api_key"];
+
+let settingsValues: Record<string, string> = {};
+
+const setValueMock = vi.fn();
+
+const useSettingsFormMock = vi.fn((_options?: { keys: string[] }) =>
+  fakeSettingsForm(settingsValues, {
+    setValue: setValueMock,
+    sensitiveConfigured,
+    buildConnectionCheckRequest: vi.fn(() => ({ values: {}, dirty_keys: [] })),
+  }),
+);
+
+const reportUnsavedMock = vi.fn();

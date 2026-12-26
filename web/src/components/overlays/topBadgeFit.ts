@@ -12,12 +12,12 @@
 
 export const TOP_BADGE_COMPACT_PADDING_INLINE = 3;
 export const TOP_BADGE_COMPACT_ICON_GAP = 2;
-const TOP_BADGE_MIN_CONDENSE_SCALE = 0.8;
-const TOP_BADGE_MIN_RATING_SCALE = 0.5;
+export const TOP_BADGE_MIN_CONDENSE_SCALE = 0.8;
+export const TOP_BADGE_MIN_RATING_SCALE = 0.5;
 
 const FIT_EPSILON = 0.5;
 
-interface TopBadgeFitInput {
+export interface TopBadgeFitInput {
   availableWidth: number;
   borderX: number;
   normalPadX: number;

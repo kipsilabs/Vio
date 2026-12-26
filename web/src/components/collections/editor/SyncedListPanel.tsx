@@ -68,8 +68,6 @@ import { TMDBListURLField } from "../TMDBListURLField";
 import { LockedSourceSummary } from "./LockedSourceSummary";
 import { SyncFailedCallout, SyncStatusBlock } from "./SyncStatusBlock";
 import { useAppLanguage, useT } from "@/i18n";
-import { orderAfterLinkChange } from "@/lib/collections/synced";
-import { MDBListOrderField } from "../fields/MDBListOrderField";
 
 /** A link, not text: the same in every language. */
 const MDBLIST_LINK_PLACEHOLDER = "https://mdblist.com/lists/…";

@@ -189,3 +189,10 @@ describe("Profiles", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/");
   });
 });
+
+const libraries: UserLibrary[] = [{ id: 1, name: "Movies", type: "movies", sort_order: 0 }];
+
+const primaryLibraries: UserLibrary[] = [
+  ...libraries,
+  { id: 2, name: "Shows", type: "tvshows", sort_order: 1 },
+];

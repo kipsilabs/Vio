@@ -11,7 +11,6 @@ import {
 import type { CollectionLibrary } from "@/hooks/queries/useAllUserCollections";
 import { useT, type MessageKey } from "@/i18n";
 import type { CollectionFilter, CollectionLibraryFilter } from "./collectionSearch";
-import { ReactNode } from "react";
 
 /**
  * What the collection pickers of Add row share: the search box, the

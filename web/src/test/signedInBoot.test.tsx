@@ -365,3 +365,20 @@ describe("app boot request budget", () => {
     ).toHaveLength(0);
   });
 });
+
+function setTabVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** Hides the tab for `ms`, shows it again, and answers whatever that sent. */
+async function switchTabAway(server: FakeServer, ms: number) {
+  await act(async () => {
+    setTabVisibility("hidden");
+  });
+  await advanceClock(ms);
+  await act(async () => {
+    setTabVisibility("visible");
+  });
+  await releaseUntilQuiet(server);
+}

@@ -368,3 +368,55 @@ describe("useAudiobookPlayback", () => {
     });
   });
 });
+
+const realtimeOptions = vi.hoisted(() => ({
+  current: null as null | {
+    sessionId: string | null;
+    onCommand: (command: PlaybackRealtimeCommandEnvelope) => Promise<void> | void;
+  },
+}));
+
+const releasedMedia = vi.hoisted(() => vi.fn());
+
+const multiFile: AudiobookFile[] = [
+  {
+    id: 1,
+    path: "a.mp3",
+    duration_seconds: 300,
+    chapters: [{ index: 0, title: "One", source: "embedded", start_seconds: 0, end_seconds: 300 }],
+  },
+  {
+    id: 2,
+    path: "b.mp3",
+    duration_seconds: 300,
+    chapters: [{ index: 0, title: "Two", source: "embedded", start_seconds: 0, end_seconds: 300 }],
+  },
+];
+
+function realtimeCommand(
+  name: PlaybackRealtimeCommandEnvelope["name"],
+  payload?: Record<string, unknown>,
+): PlaybackRealtimeCommandEnvelope {
+  return {
+    type: "command",
+    command_id: `cmd-${name}`,
+    session_id: realtimeOptions.current?.sessionId ?? "session-1",
+    name,
+    payload,
+  };
+}
+
+/**
+ * The sequencing suite's replies: a stop settles through `onStop`, progress is
+ * applied, and everything else is accepted.
+ */
+function sequencedRoute(onStop: () => Promise<void> | void = () => {}) {
+  return async (url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      await onStop();
+      return stopReceipt();
+    }
+    if (url.includes("/progress")) return jsonResponse({ outcome: "applied" });
+    return new Response(null, { status: 202 });
+  };
+}

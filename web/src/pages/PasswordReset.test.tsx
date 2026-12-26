@@ -96,3 +96,12 @@ it("reports a committed reset whose sign-in failed without replaying it", async 
   expect(auth.completeLogin).not.toHaveBeenCalled();
   expect(completions()).toHaveLength(1);
 });
+
+const problem = (status: number, type = "failure", errors?: unknown[]) =>
+  problemResponse(status, type, { detail: "Failed.", errors });
+
+let lookup: () => Promise<Response>;
+
+let selfService: string;
+
+const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");

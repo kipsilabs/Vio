@@ -53,6 +53,10 @@ interface MarkerEditorProps {
   playbackVariants?: PlaybackVariant[];
   /** The version the editor starts on: the one the title page plays. */
   defaultFileId?: number;
+
+  /** The version file the item page is showing; when set, markers load and
+   * save on that file instead of the item's default. */
+  fileId?: number;
 }
 
 interface VersionOption {

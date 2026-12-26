@@ -10,15 +10,8 @@ import { useItemImages, useApplyItemImage, useUploadItemImage } from "@/hooks/qu
 import { numberText, useT, type MessageKey } from "@/i18n";
 
 import { cn } from "@/lib/utils";
-import { useEffect } from "react";
-import { useItemImageWritePending } from "@/hooks/queries/items";
-import { useItemMetadataResetPending } from "@/hooks/queries/items";
-import { useItemMetadataSavePending } from "@/hooks/queries/items";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { FloatingSaveBar } from "@/components/FloatingSaveBar";
-import { useReportUnsavedChanges } from "@/hooks/useUnsavedChanges";
 
-type ImageTab = "poster" | "backdrop" | "logo";
+export type ImageTab = "poster" | "backdrop" | "logo";
 
 const IMAGE_TABS: {
   key: ImageTab;
@@ -67,6 +60,22 @@ interface ImageSelectorTabProps {
   item: ItemDetail;
   enabled: boolean;
   onImageApplied?: () => void;
+
+  /**
+   * In the page (Metadata Manager) the grid can run long, so a chosen image is
+   * applied or dropped from the floating save bar instead of a button below it.
+   */
+  inline?: boolean;
+  /**
+   * When the host switches image slots (Artwork master-detail rail), hide the
+   * internal Posters/Backdrops/Logos tabs and keep providers + actions on one row.
+   */
+  controlledTab?: ImageTab;
+  /**
+   * Reports whether the user has an unapplied image selected so a host rail
+   * can confirm before switching slots or unmounting this picker.
+   */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export default function ImageSelectorTab({ item, enabled, onImageApplied }: ImageSelectorTabProps) {

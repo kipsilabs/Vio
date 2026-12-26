@@ -18,10 +18,6 @@ import { ProvisionalTrackBadge } from "./ProvisionalTrackBadge";
 import { DiscoveryRetryButton } from "./DiscoveryRetryButton";
 import { TrackBadge } from "./TrackBadge";
 import { useProvisionalInventoryExpiry } from "../hooks/useProvisionalInventoryExpiry";
-import { Check } from "lucide-react";
-import { titleOnlyNamesAudioFormat } from "@/lib/mediaFormat";
-import { useT } from "@/i18n";
-import { Translate } from "@/i18n";
 
 interface AudioTrackMenuProps {
   tracks: PlayerAudioTrack[];

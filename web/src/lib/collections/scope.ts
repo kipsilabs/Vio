@@ -70,9 +70,7 @@ import {
   type TMDBChart,
 } from "./tmdbSources";
 import { collectionKindOf, syncedSourceOf, type CollectionKind, type SyncedSource } from "./types";
-import { mdblistOrderOf } from "./synced";
 import { withMDBListOrder } from "./synced";
-import { MDBListFeedOrder } from "./synced";
 
 export type ScopeKind = "server" | "personal";
 export type ArtworkSlot = "poster" | "backdrop";
@@ -105,6 +103,16 @@ export interface ListDraft {
   schedule: string;
   /** The stored `source_config`, for sources the editor can't rebuild. */
   stored: Record<string, unknown>;
+
+  /** An MDBList list's order, kept apart from its link. */
+  mdblistOrder: MDBListFeedOrder;
+  /** The MDBList link as stored, sent back unchanged while neither link nor order changes. */
+  storedLink: string;
+  /**
+   * The stored source_url. Rows from older builds can name another list there
+   * than in their source config; sync falls back to it, so an unchanged save keeps it.
+   */
+  storedSourceUrl: string;
 }
 
 /** What an editor edits, independent of scope. */

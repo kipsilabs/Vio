@@ -28,7 +28,6 @@ import { cn } from "@/lib/utils";
 import { useT, type Translate } from "@/i18n";
 import { ReactNode } from "react";
 import { LineTitle } from "@/components/TitleLine";
-import { TitleLineParts } from "@/components/TitleLine";
 
 type SeasonSource = "tvdb" | "tmdb";
 

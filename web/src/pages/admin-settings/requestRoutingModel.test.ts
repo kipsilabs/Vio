@@ -62,3 +62,56 @@ describe("never-used rules", () => {
     ).toBe(true);
   });
 });
+
+function server(id: string, name: string, kind: "radarr" | "sonarr", extra = {}) {
+  return {
+    id,
+    name,
+    enabled: true,
+    base_url: "",
+    has_api_key: true,
+    installation_id: 1,
+    plugin_config: { service_kind: kind },
+    ...extra,
+  } as RequestIntegration;
+}
+
+const radarr = server("r1", "Radarr", "radarr");
+
+const radarr4k = server("r4", "Radarr 4K", "radarr");
+
+const sonarr = server("s1", "Sonarr", "sonarr");
+
+const sonarrAnime = server("s2", "Sonarr Anime", "sonarr", {
+  plugin_config: { service_kind: "sonarr", series_type: "standard" },
+});
+
+const servers = [radarr, radarr4k, sonarr, sonarrAnime];
+
+function route(extra: Partial<RequestRoute>): RequestRoute {
+  return {
+    id: "r",
+    media_type: "movie",
+    position: 0,
+    name: "Rule",
+    enabled: true,
+    is_fallback: false,
+    conditions: {},
+    hd: {},
+    uhd: {},
+    skip_uhd: false,
+    etag: '"r"',
+    ...extra,
+  };
+}
+
+const fallback = (hd?: string, uhd?: string, mediaType: "movie" | "series" = "movie") =>
+  route({
+    id: `fallback-${mediaType}`,
+    media_type: mediaType,
+    name: "Everything else",
+    is_fallback: true,
+    position: 1000,
+    hd: hd ? { integration_id: hd } : {},
+    uhd: uhd ? { integration_id: uhd } : {},
+  });

@@ -243,3 +243,59 @@ describe("EpisodeContent", () => {
     });
   });
 });
+
+const mocks = vi.hoisted(() => {
+  type Props = Record<string, unknown> | null;
+  return {
+    capturedActionBarProps: { value: null as Props },
+    capturedDetailHeroProps: { value: null as Props },
+    useSeasonDetail: vi.fn(),
+    useSeasonEpisodes: vi.fn(),
+    useAuth: vi.fn(),
+    useCurrentProfile: vi.fn(),
+    useRedetectItemMarkers: vi.fn(),
+    useRedetectEpisodeIntro: vi.fn(),
+    useAdminMarkerCapabilities: vi.fn(),
+    useLibraryCapabilities: vi.fn(),
+    useRefreshItemMetadata: vi.fn(),
+    useWatchedStateMutation: vi.fn(),
+    useRating: vi.fn(),
+    useSetRating: vi.fn(),
+    useDeleteRating: vi.fn(),
+    useOnViewTranslation: vi.fn(),
+    setRatingMutate: vi.fn(),
+    deleteRatingMutate: vi.fn(),
+    startPlayback: vi.fn(),
+  };
+});
+
+const spoilerPrefs = vi.hoisted(() => ({ hideImages: false, hideOverviews: false }));
+
+function renderEpisode() {
+  renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/item/episode-1"]}>
+        <EpisodeContent item={makeEpisodeItem()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function makeSeason(overrides: Partial<Season> = {}): Season {
+  return {
+    content_id: "season-1",
+    season_number: 1,
+    is_specials: false,
+    title: "Season 1",
+    overview: "",
+    air_date: null,
+    episode_count: 8,
+    poster_url: "",
+    poster_thumbhash: "",
+    ...overrides,
+  };
+}
+
+function countOccurrences(markup: string, fragment: string): number {
+  return markup.split(fragment).length - 1;
+}

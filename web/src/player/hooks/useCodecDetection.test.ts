@@ -100,3 +100,43 @@ it("does not claim native Firefox HDR on SDR from a positive decode-only answer"
   const { result } = renderHook(useCodecDetection);
   expect(result.current.hdrDetails.hdr10).toBe(false);
 });
+
+type DecodeAnswer = Pick<MediaCapabilitiesDecodingInfo, "supported" | "smooth" | "powerEfficient">;
+
+const DECODED: DecodeAnswer = { supported: true, smooth: true, powerEfficient: true };
+
+const NOT_DECODED: DecodeAnswer = { supported: false, smooth: false, powerEfficient: false };
+
+const SOFTWARE_STUTTER: DecodeAnswer = { supported: true, smooth: false, powerEfficient: false };
+
+const HARDWARE_NOT_SMOOTH: DecodeAnswer = { supported: true, smooth: false, powerEfficient: true };
+
+/**
+ * Answers decoder queries keyed by codec family and picture height, such as
+ * "vp09@2160"; anything not listed is not decoded.
+ */
+function stubDecoder(answers: Record<string, DecodeAnswer>) {
+  const decodingInfo = vi.fn((configuration: MediaDecodingConfiguration) => {
+    const video = configuration.video;
+    const codec = /codecs="(\w{4})/.exec(video?.contentType ?? "")?.[1];
+    return Promise.resolve(answers[`${codec}@${video?.height}`] ?? NOT_DECODED);
+  });
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  return decodingInfo;
+}
+
+/** The queries a decoder stub received, as "codec WIDTHxHEIGHT". */
+function queried(decodingInfo: { mock: { calls: MediaDecodingConfiguration[][] } }): string[] {
+  return decodingInfo.mock.calls.map(([configuration]) => {
+    const video = configuration?.video;
+    const codec = /codecs="([^"]+)"/.exec(video?.contentType ?? "")?.[1];
+    return `${codec} ${video?.width}x${video?.height}`;
+  });
+}
+
+const UHD_QUERIES = [
+  "avc1.640033 3840x2160",
+  "hvc1.1.6.L150.B0 3840x2160",
+  "vp09.00.51.08 3840x2160",
+  "av01.0.12M.08 3840x2160",
+];

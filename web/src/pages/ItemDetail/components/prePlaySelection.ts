@@ -21,8 +21,6 @@ import {
   buildVersionSubtitleInventory,
   type VersionSubtitleInventoryRow,
 } from "./versionSubtitleInventory";
-import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
-import { audioTrackIdentity } from "@/lib/mediaFormat";
 
 export interface PrePlaySubtitleCandidate extends VersionSubtitleInventoryRow {
   selection: PrePlaySubtitleSelection;

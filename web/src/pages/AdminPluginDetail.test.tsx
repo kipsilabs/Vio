@@ -98,3 +98,116 @@ describe("AdminPluginDetail", () => {
     expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
   });
 });
+
+type QueryState<T> = {
+  data?: T;
+  isLoading: boolean;
+  isSuccess: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: () => void;
+};
+
+let installationsQuery: QueryState<PluginInstallation[]> = query<PluginInstallation[]>([]);
+
+let catalogQuery: QueryState<PluginCatalogEntry[]> = query<PluginCatalogEntry[]>([]);
+
+const provisioningQuery: QueryState<PluginProvisionStatus[]> = query<PluginProvisionStatus[]>([]);
+
+const catalogOptions: Array<{ enabled?: boolean }> = [];
+
+const updateInstallationMock = vi.fn();
+
+let updateInstallationPending = false;
+
+const applyUpdateMock = vi.fn();
+
+const restartMock = vi.fn();
+
+let restartPending = false;
+
+const deleteMock = vi.fn();
+
+const installMock = vi.fn();
+
+const saveConfigMock = vi.fn();
+
+const saveAuthBindingMock = vi.fn();
+
+const saveTaskBindingMock = vi.fn();
+
+const navigateToPluginRouteMock = vi.fn();
+
+const capturedConfigForms: Array<Record<string, unknown>> = [];
+
+const capturedSelects: Array<Record<string, unknown>> = [];
+
+const capturedSwitches: Array<Record<string, unknown>> = [];
+
+function makeInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return {
+    id: 7,
+    repository_id: 1,
+    plugin_id: "silo.mdblist",
+    version: "0.1.0",
+    install_path: "/plugins/mdblist",
+    signature: { state: "unsigned" },
+    connection_check_supported: false,
+    enabled: true,
+    runtime: { resident: false, state: "stopped", restart_count: 0 },
+    source_kind: "silo",
+    repository_name: "Silo plugins",
+    updates_paused: false,
+    presentation: PRESENTATION,
+    capabilities: [{ type: "metadata_provider.v1", id: "mdblist", display_name: "MDBList" }],
+    global_config_schema: [
+      {
+        key: "account",
+        title: "MDBList Account",
+        description: "MDBList API key.",
+        json_schema: "{}",
+        required: true,
+      },
+    ],
+    user_config_schema: [],
+    routes: [],
+    assets: [],
+    global_configs: [],
+    auth_bindings: [],
+    task_bindings: [],
+    update_policy: "auto",
+    created_at: "2026-09-14T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeCatalogEntry(overrides: Partial<PluginCatalogEntry> = {}): PluginCatalogEntry {
+  return {
+    repository_id: 1,
+    plugin_id: "silo.manga-metadata",
+    version: "0.1.1",
+    archive_url: "https://example.com/manga",
+    source_kind: "silo",
+    repository_name: "Silo plugins",
+    presentation: { ...PRESENTATION, display_name: "Manga Metadata", setup_markdown: "" },
+    capabilities: [{ type: "metadata_provider.v1", id: "manga", display_name: "Manga" }],
+    global_config_schema: [
+      {
+        key: "dump_path",
+        title: "Dump storage path",
+        description: "Where the dump is stored.",
+        json_schema: "{}",
+        required: false,
+      },
+    ],
+    user_config_schema: [],
+    routes: [],
+    assets: [],
+    ...overrides,
+  };
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <p data-testid="location">{`${location.pathname}${location.search}`}</p>;
+}

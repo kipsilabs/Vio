@@ -71,3 +71,16 @@ describe("describeNodeDrain", () => {
     expect(describeNodeDrain(makeNode({ healthy: false, drain_state: "none" }))).toBeNull();
   });
 });
+
+const NOW = Date.parse("2026-08-26T12:00:00Z");
+
+const FULL_SAMPLE: HostSystemStats = {
+  cpu_pct: 42,
+  load1: 1.35,
+  cores: 8,
+  mem_used_mb: 12800,
+  mem_total_mb: 32000,
+  disks: [{ path: "/tmp/silo-transcode", used_gb: 435, total_gb: 500 }],
+  net_rx_bps: 12_400_000,
+  net_tx_bps: 3_100_000,
+};

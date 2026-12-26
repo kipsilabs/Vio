@@ -39,7 +39,7 @@ export function planSummariesSettled(): Promise<void> {
  * a page that is closing. A `plan_summary` is tracked until it is answered
  * (see planSummariesSettled).
  */
-function reportRouteEventV2(
+export function reportRouteEventV2(
   config: PlayerConfig,
   installationId: string,
   event: RouteEventV3,

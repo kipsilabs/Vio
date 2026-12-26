@@ -196,3 +196,33 @@ describe("AdminCollections List: rows that show a collection", () => {
     expect(v2Recorder.callsOf("DELETE /api/v2/admin/collections/{id}")).toHaveLength(0);
   });
 });
+
+function reveal(...titles: string[]) {
+  act(() => {
+    for (const title of titles) {
+      const row = rowOf(title);
+      for (const observer of observers) {
+        const target = [...observer.targets].find((node) => row.contains(node));
+        if (!target) continue;
+        observer.callback(
+          [{ isIntersecting: true, target } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      }
+    }
+  });
+}
+
+const location = () => screen.getByRole("status", { name: "Location" }).textContent;
+
+function problem(status: number, type: string) {
+  return async () => {
+    const { V2ProblemError } =
+      await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request");
+    throw new V2ProblemError("op", {
+      type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+      title: type,
+      status,
+    } as never);
+  };
+}

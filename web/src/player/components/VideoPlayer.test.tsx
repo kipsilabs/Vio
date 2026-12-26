@@ -2169,3 +2169,49 @@ describe("VideoPlayer on a tuned channel", () => {
     expect(getByRole("button", { name: "Exit" })).toBeInTheDocument();
   });
 });
+
+function planInvalidatedCommand(
+  payload: Record<string, unknown> = {
+    reason: "video_copy_unsafe",
+    plan_id: directPlan.plan_id,
+  },
+): PlaybackRealtimeCommandEnvelope {
+  return {
+    type: "command",
+    command_id: "cmd-invalidate-1",
+    session_id: "session-1",
+    name: "plan_invalidated",
+    deadline_ms: 8_000,
+    payload,
+  };
+}
+
+/**
+ * Records every write to the element's clock. jsdom has no media pipeline, so
+ * a seek never fires `seeking`; counting the writes is how a test sees the one
+ * seek a transport start issues.
+ */
+function countClockWrites(video: HTMLVideoElement): number[] {
+  const writes: number[] = [];
+  let current = video.currentTime;
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    get: () => current,
+    set: (next: number) => {
+      current = next;
+      writes.push(next);
+    },
+  });
+  return writes;
+}
+
+const reconnectingMessage = "Reconnecting to room. Controls are temporarily unavailable.";
+
+/** Makes jsdom's element report playback with data ahead of the playhead. */
+function markPlaying(video: HTMLVideoElement) {
+  Object.defineProperty(video, "paused", { configurable: true, value: false });
+  Object.defineProperty(video, "readyState", {
+    configurable: true,
+    value: HTMLMediaElement.HAVE_FUTURE_DATA,
+  });
+}

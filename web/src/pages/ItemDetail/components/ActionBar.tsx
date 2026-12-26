@@ -91,25 +91,9 @@ import { reportProblemVersions } from "./reportProblemVersions";
 import AudioTracksPopover from "./AudioTracksPopover";
 import SubtitlesPopover from "./SubtitlesPopover";
 import { isRightToLeft, readingArrowKey } from "@/lib/direction";
-import { Trash2 } from "lucide-react";
-import { TimerReset } from "lucide-react";
-import { useDeleteMediaItem } from "@/hooks/queries/items";
-import { usePreplayDiscovery } from "@/hooks/usePreplayDiscovery";
-import { useVersionListRefresh } from "@/hooks/useVersionListRefresh";
-import { awaitVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
-import { cancelVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
-import { catalogKeys } from "@/hooks/queries/keys";
-import { useRealtimeEvents } from "@/components/realtimeEventsContext";
-import { useWatchDetail } from "@/hooks/queries/items";
-import { mergePlaybackInventory } from "@/player/playbackInventoryMirror";
-import { usePlaybackInventoryMirror } from "@/player/playbackInventoryMirror";
-import { ItemDetail } from "@/api/types";
 import { WatchDetail } from "@/api/types";
-import { VersionRefreshRow } from "./VersionDropdown";
 import { ItemVersionSelection } from "./versionRankingUtils";
 import { sanitizeVersionLabel } from "./versionFormatUtils";
-import { PROVISIONAL_INVENTORY_POLL_MS } from "@/player/utils/inventoryProvenance";
-import { PROVISIONAL_INVENTORY_TIMEOUT_MS } from "@/player/utils/inventoryProvenance";
 
 // Keep hover feedback on the compositor. Repainting these controls while the detail backdrop is
 // animating can stall the main thread on image-heavy movie and series pages.
@@ -342,6 +326,25 @@ export interface ActionBarProps {
   preferredSubtitleTrackSignature?: PlayerSubtitleTrackSignature | null;
   subtitleMode?: SubtitleMode;
   showForcedSubtitles?: boolean;
+
+  /** Clears the resume position without marking the item watched. */
+  onResetProgress?: () => void;
+  /** Library item type for playback history links. */
+  historyType?: ItemDetail["type"];
+  /** The item has a virtual source, even when no version is currently playable. */
+  hasVirtualSource?: boolean;
+  /**
+   * Set when the page could not play the row it preferred (a row the refresh
+   * dropped, a failed row, or a row the provider is not serving right now) and
+   * plays another row instead. Play stays enabled; the notice names the row it
+   * had to skip so the version list is one click away.
+   */
+  versionFallback?: ItemVersionSelection["fallback"];
+  /** Fired when a version picker popover opens or closes (open=true on open). */
+  onVersionPickerOpenChange?: (open: boolean) => void;
+  /** True when the play target version was explicitly chosen by the viewer;
+   * the server must not silently substitute another version. */
+  explicitFileSelection?: boolean;
 }
 
 /**

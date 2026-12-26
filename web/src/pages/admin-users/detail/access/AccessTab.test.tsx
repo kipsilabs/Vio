@@ -392,3 +392,31 @@ describe("sources and inherited values", () => {
     expect(await save(ui, playback)).toEqual({ transcode_allowed: true, max_transcodes: 0 });
   });
 });
+
+/** A user in the Guests group, whose effective policy is the group's. */
+const GUEST: AdminUser = {
+  ...USER,
+  access_group_id: 5,
+  effective_policy: {
+    ...USER.effective_policy,
+    library_ids: [],
+    max_playback_quality: "1080p",
+    max_streams: 1,
+    transcode_allowed: false,
+    max_remote_stream_bitrate_kbps: 8000,
+    max_profiles: 2,
+    download_allowed: false,
+    requests_allowed: false,
+  },
+};
+
+async function pick(ui: Ui, scope: HTMLElement, combobox: string, option: string) {
+  await ui.click(within(scope).getByRole("combobox", { name: combobox }));
+  await ui.click(await screen.findByRole("option", { name: option }));
+}
+
+/** The value side of a row in a card: value, the value it replaces, and the tag. */
+function row(scope: HTMLElement, label: string): string {
+  const labelNode = within(scope).getByText(label, { selector: "div" });
+  return labelNode.closest("[class*='justify-between']")?.lastElementChild?.textContent ?? "";
+}

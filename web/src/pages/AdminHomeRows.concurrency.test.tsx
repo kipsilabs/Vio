@@ -193,3 +193,19 @@ describe("admin section captured snapshots", () => {
     expect(writes[0]!.args.query?.scope).toBe("home");
   });
 });
+
+let resetSupported: boolean;
+
+/** Makes the Movies page's restore fail with `error`, still recording the write. */
+function failMoviesRestore(error: Error) {
+  const implementation = mocks.request.getMockImplementation()!;
+  mocks.request.mockImplementation((operation: string, args: Args = {}) => {
+    if (operation === "PUT /api/v2/admin/sections/defaults" && args.query?.library_id === "7") {
+      writes.push({ operation, args });
+      return Promise.reject(error);
+    }
+    return implementation(operation, args);
+  });
+}
+
+const rowOrder = () => screen.getAllByRole("listitem").map((item) => item.dataset.rowId);

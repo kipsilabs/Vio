@@ -24,8 +24,6 @@ import { useShowTitleArt } from "@/hooks/useTitleArt";
 import { isAudiobookLibraryType, isEbookLibraryType } from "@/pages/libraryPageSearchParams";
 import { ITEM_CONTENT_IMPORTS } from "@/pages/itemDetailRoute";
 import { useT } from "@/i18n";
-import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
-import { SeriesNavigationState } from "./itemDetailLayout";
 
 // Each item type's view is its own chunk. Item links prefetch the one they
 // open (see prefetchItemDetail), so a first visit need not wait for the
@@ -40,6 +38,8 @@ const AudiobookDetailSkeleton = lazy(() => import("./AudiobookDetailSkeleton"));
 interface HomeItemTransitionShape {
   hidePoster: boolean;
   hasLogo: boolean;
+
+  compact: boolean;
 }
 
 const NEUTRAL_HOME_ITEM_TRANSITION_SHAPE: HomeItemTransitionShape = {

@@ -32,50 +32,18 @@ import {
   type RecencyBucket,
   type SavedView,
 } from "./adminDevices/fleet";
-import { DeviceConnections } from "@/components/admin/DeviceConnections";
 import { Children } from "react";
 import { isValidElement } from "react";
 import { useRef } from "react";
 import { ReactNode } from "react";
 import { Link } from "react-router";
-import { Activity } from "lucide-react";
-import { AlertTriangle } from "lucide-react";
-import { ArrowUpRight } from "lucide-react";
-import { ChevronRight } from "lucide-react";
-import { Clock } from "lucide-react";
-import { Sparkles } from "lucide-react";
-import { Subtitles } from "lucide-react";
-import { AdminDeviceSetting } from "@/hooks/queries/admin/users";
-import { useAdminDeviceDetail } from "@/hooks/queries/admin/users";
-import { useAdminDeviceOverrides } from "@/hooks/queries/admin/users";
-import { useAdminUserSettings } from "@/hooks/queries/admin/users";
-import { useDeleteAdminUserDeviceSetting } from "@/hooks/queries/admin/users";
-import { useDeleteAllAdminUserDeviceSettingsForDevice } from "@/hooks/queries/admin/users";
-import { useUpdateAdminUserDeviceSetting } from "@/hooks/queries/admin/users";
 import { AdminDeviceSummary } from "@/api/types";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { Dialog } from "@/components/ui/dialog";
-import { DialogContent } from "@/components/ui/dialog";
-import { DialogHeader } from "@/components/ui/dialog";
-import { DialogTitle } from "@/components/ui/dialog";
-import { DeviceProfileTabs } from "@/components/admin/deviceOverrides";
-import { deviceSettingKeysForPlatform } from "@/components/admin/deviceOverrides";
 import { PlatformTile } from "@/components/admin/deviceOverrides";
-import { UNKNOWN_PROFILE_ID } from "@/components/admin/deviceOverrides";
 import { formatRelative } from "@/components/admin/deviceOverrides";
-import { platformKindLabel } from "@/components/admin/deviceOverrides";
 import { platformLabel } from "@/components/admin/deviceOverrides";
-import { DeviceProfileTabEntry } from "@/components/admin/deviceOverrides";
-import { SETTING_KEYS } from "@/lib/settingsContract";
-import { AdminSubtitleAppearanceDialog } from "@/components/admin/AdminSubtitleAppearanceDialog";
 import { cn } from "@/lib/utils";
 import { numberText } from "@/i18n";
 import { MessageKey } from "@/i18n";
-import { Translate } from "@/i18n";
-import { formatDecimal } from "@/lib/numberFormat";
-import { joinList } from "@/lib/appLocale";
-import { formatDate } from "@/lib/datetime";
-import { useDateTimeFormat } from "@/hooks/useDateTimeFormat";
 
 export default function AdminDevices() {
   const { userId: userIdParam, deviceId: deviceIdParam } = useParams<{
@@ -1037,6 +1005,1044 @@ function ReadoutCell({
           {sub}
         </div>
       )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// types & constants
+// ─────────────────────────────────────────────────────────────────────
+
+type OverrideRange = "all" | "none" | "1-2" | "3-5" | "6+";
+
+type RecencyBucket = "all" | "<24h" | "<7d" | "<30d" | ">30d";
+
+type GroupBy = "user" | "platform" | "activity";
+
+type SavedView = "anomalies" | "recent" | "hdr" | "subtitle" | "dormant";
+
+// ─────────────────────────────────────────────────────────────────────
+// helpers
+// ─────────────────────────────────────────────────────────────────────
+
+function ageInDays(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return null;
+  return (Date.now() - t) / DAY_MS;
+}
+
+function bucketRecency(iso: string | undefined): Exclude<RecencyBucket, "all"> {
+  const d = ageInDays(iso);
+  if (d == null) return ">30d";
+  if (d < 1) return "<24h";
+  if (d < 7) return "<7d";
+  if (d < 30) return "<30d";
+  return ">30d";
+}
+
+function bucketOverrideCount(n: number): Exclude<OverrideRange, "all"> {
+  if (n === 0) return "none";
+  if (n <= 2) return "1-2";
+  if (n <= 5) return "3-5";
+  return "6+";
+}
+
+function detectAnomalies(
+  devices: AdminDeviceSummary[],
+  t: Translate,
+): Map<string, DeviceAnomalyReason> {
+  const flagged = new Map<string, DeviceAnomalyReason>();
+  if (devices.length === 0) return flagged;
+
+  const byPlatform = new Map<PlatformKind, number[]>();
+  devices.forEach((d) => {
+    const k = classifyPlatform(d.device_platform);
+    const arr = byPlatform.get(k) ?? [];
+    arr.push(d.override_count ?? 0);
+    byPlatform.set(k, arr);
+  });
+  const medianByPlatform = new Map<PlatformKind, number>();
+  byPlatform.forEach((arr, k) => {
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    medianByPlatform.set(k, sorted[mid] ?? 0);
+  });
+
+  devices.forEach((d) => {
+    const platform = classifyPlatform(d.device_platform);
+    const count = d.override_count ?? 0;
+    const median = medianByPlatform.get(platform) ?? 0;
+    const outlier = count >= 6 || (median > 0 && count >= median * 2 && count >= 4);
+    const days = ageInDays(d.last_updated);
+    const stale = (days ?? 0) > 30 && count > 0;
+
+    if (!outlier && !stale) return;
+
+    const platformText = platformKindLabel(platform).toLowerCase();
+    const summaryParts: string[] = [];
+    const detailParts: string[] = [];
+
+    if (outlier) {
+      const ratio = median > 0 ? Math.round((count / median) * 10) / 10 : null;
+      summaryParts.push(
+        ratio != null && ratio >= 1.2
+          ? t("web.admin.devices.anomaly.summaryRatio", {
+              count,
+              count_text: count,
+              ratio: formatDecimal(ratio, 1, 0),
+              platform: platformText,
+            })
+          : t("web.admin.devices.anomaly.summaryCount", { count, count_text: count }),
+      );
+      detailParts.push(
+        median > 0
+          ? t("web.admin.devices.anomaly.detailMedian", {
+              count,
+              count_text: count,
+              ratio: formatDecimal(ratio ?? 0, 1, 0),
+              platform: platformText,
+              median: formatDecimal(median, 2, 0),
+            })
+          : t("web.admin.devices.anomaly.detailTypical", {
+              count,
+              count_text: count,
+              platform: platformText,
+            }),
+      );
+    }
+
+    if (stale) {
+      const staleDaysFloor = Math.floor(days ?? 0);
+      summaryParts.push(t("web.admin.devices.anomaly.summaryStale", { days: staleDaysFloor }));
+      detailParts.push(
+        t("web.admin.devices.anomaly.detailStale", {
+          days: staleDaysFloor,
+          days_text: staleDaysFloor,
+        }),
+      );
+    }
+
+    const [summaryFirst = "", summarySecond] = summaryParts;
+    const [detailFirst = "", detailSecond] = detailParts;
+    flagged.set(d.device_id, {
+      outlier,
+      stale,
+      overrideCount: count,
+      platformMedian: median,
+      platform,
+      staleDays: stale && days != null ? Math.floor(days) : null,
+      summary: summarySecond
+        ? t("web.admin.devices.anomaly.summarySeparator", {
+            first: summaryFirst,
+            second: summarySecond,
+          })
+        : summaryFirst,
+      detail: detailSecond
+        ? t("web.admin.devices.anomaly.detailJoin", { first: detailFirst, second: detailSecond })
+        : detailFirst,
+    });
+  });
+  return flagged;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Fleet pulse strip — stats + density histogram + group-by toggle
+// ─────────────────────────────────────────────────────────────────────
+
+function FleetPulse({
+  totalUsers,
+  totalDevices,
+  totalProfiles,
+  totalOverrides,
+  anomalyCount,
+  devices,
+  groupBy,
+  onGroupByChange,
+}: {
+  totalUsers: number;
+  totalDevices: number;
+  totalProfiles: number;
+  totalOverrides: number;
+  anomalyCount: number;
+  devices: AdminDeviceSummary[];
+  groupBy: GroupBy;
+  onGroupByChange: (v: GroupBy) => void;
+}) {
+  const t = useT();
+  // sorted override counts for the histogram
+  const sortedCounts = useMemo(
+    () => [...devices].map((d) => d.override_count ?? 0).sort((a, b) => b - a),
+    [devices],
+  );
+  const maxCount = sortedCounts[0] ?? 0;
+
+  return (
+    <div className="surface-panel-subtle text-muted-foreground flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl px-4 py-3 text-[12px]">
+      <SeparatedRow wide separatorClassName="text-muted-foreground/30">
+        <Stat
+          label={t("web.admin.devices.stats.users", { count: totalUsers })}
+          value={totalUsers}
+        />
+        <Stat
+          label={t("web.admin.devices.stats.devices", { count: totalDevices })}
+          value={totalDevices}
+        />
+        <Stat
+          label={t("web.admin.devices.stats.profiles", { count: totalProfiles })}
+          value={totalProfiles}
+        />
+        <Stat
+          label={t("web.admin.devices.stats.overrides", { count: totalOverrides })}
+          value={totalOverrides}
+        />
+        {anomalyCount > 0 && (
+          <Stat
+            label={t("web.admin.devices.stats.anomalies", { count: anomalyCount })}
+            value={anomalyCount}
+            tone="destructive"
+          />
+        )}
+      </SeparatedRow>
+
+      <div className="text-muted-foreground/80 flex items-center gap-2 font-mono text-[10px] tracking-[0.06em] uppercase">
+        <span>{t("web.admin.devices.stats.density")}</span>
+        <Histogram counts={sortedCounts} max={maxCount} />
+      </div>
+
+      <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+        <span className="text-muted-foreground text-[10px] tracking-[0.08em] uppercase">
+          {t("web.admin.devices.groupBy.label")}
+        </span>
+        <SegmentedControl
+          label={t("web.admin.devices.groupBy.label")}
+          value={groupBy}
+          onChange={onGroupByChange}
+          options={[
+            { value: "user", label: t("web.admin.devices.groupBy.user") },
+            { value: "platform", label: t("web.admin.devices.groupBy.platform") },
+            { value: "activity", label: t("web.admin.devices.groupBy.activity") },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DeviceScopeControl({
+  overridesOnly,
+  totalDevices,
+  devicesWithOverrides,
+  onChange,
+}: {
+  overridesOnly: boolean;
+  totalDevices: number;
+  devicesWithOverrides: number;
+  onChange: (overridesOnly: boolean) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="border-border/70 bg-background/40 inline-flex overflow-hidden rounded-md border">
+      <button
+        type="button"
+        onClick={() => onChange(false)}
+        aria-pressed={!overridesOnly}
+        className={cn(
+          "inline-flex items-center gap-2 px-3.5 py-2 text-[13px] font-medium transition-colors",
+          segmentClass(!overridesOnly),
+        )}
+      >
+        <span>{t("web.admin.devices.scope.allDevices")}</span>
+        <span className="text-muted-foreground font-mono text-[11.5px] tabular-nums">
+          {numberText(totalDevices)}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange(true)}
+        aria-pressed={overridesOnly}
+        className={cn(
+          "border-border/60 inline-flex items-center gap-2 border-s px-3.5 py-2 text-[13px] font-medium transition-colors",
+          segmentClass(overridesOnly),
+        )}
+      >
+        <span>{t("web.admin.devices.scope.withOverrides")}</span>
+        <span className="text-muted-foreground font-mono text-[11.5px] tabular-nums">
+          {devicesWithOverrides}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Filter rail — saved views + facets
+// ─────────────────────────────────────────────────────────────────────
+
+function FilterRail({
+  activeView,
+  onViewChange,
+  savedViewCounts,
+  platforms,
+  onPlatformsChange,
+  platformCounts,
+  overrideRange,
+  onOverrideRangeChange,
+  overrideRangeCounts,
+  recency,
+  onRecencyChange,
+  recencyCounts,
+  hasAnyFilter,
+  onClearAll,
+}: {
+  activeView: SavedView | null;
+  onViewChange: (v: SavedView | null) => void;
+  savedViewCounts: Record<SavedView, number>;
+  platforms: Set<PlatformKind>;
+  onPlatformsChange: (next: Set<PlatformKind>) => void;
+  platformCounts: Map<PlatformKind, number>;
+  overrideRange: Set<Exclude<OverrideRange, "all">>;
+  onOverrideRangeChange: (next: Set<Exclude<OverrideRange, "all">>) => void;
+  overrideRangeCounts: Map<Exclude<OverrideRange, "all">, number>;
+  recency: Set<Exclude<RecencyBucket, "all">>;
+  onRecencyChange: (next: Set<Exclude<RecencyBucket, "all">>) => void;
+  recencyCounts: Map<Exclude<RecencyBucket, "all">, number>;
+  hasAnyFilter: boolean;
+  onClearAll: () => void;
+}) {
+  const t = useT();
+  const togglePlatform = (k: PlatformKind) => {
+    const next = new Set(platforms);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    onPlatformsChange(next);
+  };
+  const toggleRange = (b: Exclude<OverrideRange, "all">) => {
+    const next = new Set(overrideRange);
+    if (next.has(b)) next.delete(b);
+    else next.add(b);
+    onOverrideRangeChange(next);
+  };
+  const toggleRecency = (b: Exclude<RecencyBucket, "all">) => {
+    const next = new Set(recency);
+    if (next.has(b)) next.delete(b);
+    else next.add(b);
+    onRecencyChange(next);
+  };
+
+  // available platforms (only render facets that have at least one device)
+  const availablePlatforms = PLATFORM_ORDER.filter((k) => (platformCounts.get(k) ?? 0) > 0);
+
+  return (
+    <aside className="surface-panel hidden h-fit flex-col gap-5 overflow-hidden rounded-xl border-0 px-3 py-4 text-[12.5px] lg:flex">
+      <FilterGroup
+        label={t("web.admin.devices.filters.savedViews")}
+        action={
+          hasAnyFilter ? (
+            <button
+              type="button"
+              onClick={onClearAll}
+              className="text-muted-foreground hover:text-foreground italic transition-colors"
+            >
+              {t("web.admin.devices.filters.clear")}
+            </button>
+          ) : null
+        }
+      >
+        <SavedViewRow
+          icon={<AlertTriangle className="h-3.5 w-3.5" />}
+          label={t("web.admin.devices.filters.anomalies")}
+          count={savedViewCounts.anomalies}
+          active={activeView === "anomalies"}
+          tone="destructive"
+          onClick={() => onViewChange(activeView === "anomalies" ? null : "anomalies")}
+        />
+        <SavedViewRow
+          icon={<Clock className="h-3.5 w-3.5" />}
+          label={t("web.admin.devices.filters.recent")}
+          count={savedViewCounts.recent}
+          active={activeView === "recent"}
+          onClick={() => onViewChange(activeView === "recent" ? null : "recent")}
+        />
+        <SavedViewRow
+          icon={<Sparkles className="h-3.5 w-3.5" />}
+          label={t("web.admin.devices.filters.hdr")}
+          count={savedViewCounts.hdr}
+          active={activeView === "hdr"}
+          onClick={() => onViewChange(activeView === "hdr" ? null : "hdr")}
+        />
+        <SavedViewRow
+          icon={<Subtitles className="h-3.5 w-3.5" />}
+          label={t("web.admin.devices.filters.heavyCustomizers")}
+          count={savedViewCounts.subtitle}
+          active={activeView === "subtitle"}
+          onClick={() => onViewChange(activeView === "subtitle" ? null : "subtitle")}
+        />
+        <SavedViewRow
+          icon={<Activity className="h-3.5 w-3.5" />}
+          label={t("web.admin.devices.filters.dormant")}
+          count={savedViewCounts.dormant}
+          active={activeView === "dormant"}
+          onClick={() => onViewChange(activeView === "dormant" ? null : "dormant")}
+        />
+      </FilterGroup>
+
+      {availablePlatforms.length > 1 && (
+        <FilterGroup label={t("web.admin.devices.filters.platform")}>
+          {availablePlatforms.map((k) => (
+            <FacetCheckbox
+              key={k}
+              label={platformKindLabel(k)}
+              count={platformCounts.get(k) ?? 0}
+              checked={platforms.has(k)}
+              onToggle={() => togglePlatform(k)}
+            />
+          ))}
+        </FilterGroup>
+      )}
+
+      <FilterGroup label={t("web.admin.devices.filters.overrideCount")}>
+        {OVERRIDE_RANGES.map((b) => (
+          <FacetCheckbox
+            key={b}
+            label={b === "none" ? t("web.admin.devices.filters.overrideNone") : b}
+            count={overrideRangeCounts.get(b) ?? 0}
+            checked={overrideRange.has(b)}
+            onToggle={() => toggleRange(b)}
+          />
+        ))}
+      </FilterGroup>
+
+      <FilterGroup label={t("web.admin.devices.filters.lastSeen")}>
+        {RECENCY_BUCKETS.map((b) => (
+          <FacetCheckbox
+            key={b}
+            label={t(RECENCY_FILTER_LABELS[b])}
+            count={recencyCounts.get(b) ?? 0}
+            checked={recency.has(b)}
+            onToggle={() => toggleRecency(b)}
+          />
+        ))}
+      </FilterGroup>
+    </aside>
+  );
+}
+
+function buildGroups(
+  devices: AdminDeviceSummary[],
+  groupBy: GroupBy,
+  t: Translate,
+): DeviceGroupData[] {
+  type Entry = { key: string; label: string; href?: string; list: AdminDeviceSummary[] };
+  const byKey = new Map<string, Entry>();
+
+  const keyFor = (d: AdminDeviceSummary): { key: string; label: string; href?: string } => {
+    if (groupBy === "user") {
+      return {
+        key: `u:${d.user_id}`,
+        label:
+          d.username || d.email || t("web.admin.devices.group.userFallback", { id: d.user_id }),
+        href: `/admin/users/${d.user_id}`,
+      };
+    }
+    if (groupBy === "platform") {
+      const k = classifyPlatform(d.device_platform);
+      return { key: `p:${k}`, label: platformKindLabel(k) };
+    }
+    // activity
+    const b = bucketRecency(d.last_updated);
+    return { key: `a:${b}`, label: t(ACTIVITY_GROUP_LABELS[b]) };
+  };
+
+  devices.forEach((d) => {
+    const { key, label, href } = keyFor(d);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.list.push(d);
+    } else {
+      byKey.set(key, { key, label, href, list: [d] });
+    }
+  });
+
+  const all = Array.from(byKey.values()).map<DeviceGroupData>((entry) => {
+    const list = entry.list;
+    const overrides = list.reduce((s, d) => s + (d.override_count ?? 0), 0);
+    const profiles = list.reduce((s, d) => s + (d.profiles?.length ?? 0), 0);
+    const lastUpdated = list
+      .map((d) => d.last_updated)
+      .filter(Boolean)
+      .sort()
+      .pop();
+    return {
+      key: entry.key,
+      label: entry.label,
+      href: entry.href,
+      devices: list,
+      meta: { devices: list.length, profiles, overrides, lastUpdated },
+      anomalyCount: 0, // filled in by caller (it has the anomaly set)
+    };
+  });
+
+  // Stable, useful ordering per pivot; platform and activity groups sort by
+  // their key, so the order doesn't depend on the (translated) labels.
+  if (groupBy === "user") {
+    all.sort((a, b) => a.label.localeCompare(b.label));
+  } else {
+    const order = new Map<string, number>(
+      groupBy === "platform"
+        ? PLATFORM_ORDER.map((k, i) => [`p:${k}`, i])
+        : RECENCY_BUCKETS.map((b, i) => [`a:${b}`, i]),
+    );
+    all.sort((a, b) => (order.get(a.key) ?? 99) - (order.get(b.key) ?? 99));
+  }
+  return all;
+}
+
+function DeviceGroup({
+  group,
+  anomalies,
+  currentUserId,
+  currentDeviceId,
+  currentProfileId,
+  forceOpen,
+}: {
+  group: DeviceGroupData;
+  anomalies: Map<string, DeviceAnomalyReason>;
+  currentUserId: number;
+  currentDeviceId: string;
+  currentProfileId: string | null;
+  forceOpen: boolean;
+}) {
+  const t = useT();
+  const groupAnomalies = group.devices.filter((d) => anomalies.has(d.device_id)).length;
+  const containsActive = group.devices.some(
+    (d) => d.user_id === currentUserId && d.device_id === currentDeviceId,
+  );
+  // Default behavior: collapsed. We override to open when (a) the active
+  // device lives in this group, or (b) the parent told us to force open
+  // (search/filter active, or only one group). User clicks toggle this
+  // local state; whenever the external triggers change we resync, so a
+  // newly-applied filter expands everything as expected. We use the
+  // "adjusting state on prop change" pattern (rather than useEffect) to
+  // avoid cascading renders.
+  const externalOpen = forceOpen || containsActive;
+  const [open, setOpen] = useState(externalOpen);
+  const [prevExternal, setPrevExternal] = useState(externalOpen);
+  if (prevExternal !== externalOpen) {
+    setPrevExternal(externalOpen);
+    setOpen(externalOpen);
+  }
+
+  return (
+    <section>
+      <header className="bg-surface border-border/40 sticky top-0 z-10 flex items-baseline justify-between gap-2 border-b px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-controls={`device-group-${group.key}`}
+          className="text-foreground hover:text-foreground/80 group flex min-w-0 flex-1 items-center gap-1.5 text-start transition-colors"
+        >
+          <ChevronRight
+            className={cn(
+              "text-muted-foreground/70 group-hover:text-foreground h-3 w-3 shrink-0 transition-transform",
+              open && "rotate-90 rtl:-rotate-90",
+            )}
+          />
+          <span className="truncate text-[12.5px] font-semibold">{group.label}</span>
+        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {group.href && (
+            <Link
+              to={group.href}
+              onClick={(e) => e.stopPropagation()}
+              className="text-muted-foreground/70 hover:text-foreground inline-flex items-center transition-colors"
+              aria-label={t("web.admin.devices.group.open", { name: group.label })}
+            >
+              <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          )}
+          {groupAnomalies > 0 && (
+            <span className="text-destructive-label bg-destructive/10 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] tracking-[0.04em]">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              {groupAnomalies}
+            </span>
+          )}
+          <span className="text-muted-foreground font-mono text-[10.5px] tabular-nums">
+            {t("web.admin.devices.group.meta", {
+              devices: group.meta.devices,
+              profiles: group.meta.profiles,
+              overrides: group.meta.overrides,
+            })}
+          </span>
+        </div>
+      </header>
+      {open && (
+        <ul id={`device-group-${group.key}`} className="space-y-0.5 px-1.5 pb-1.5">
+          {group.devices.map((device) => (
+            <li key={`${device.user_id}:${device.device_id}`}>
+              <DeviceRow
+                device={device}
+                isAnomaly={anomalies.has(device.device_id)}
+                active={device.user_id === currentUserId && device.device_id === currentDeviceId}
+                activeProfileId={currentProfileId}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Detail panel — header with instrument readout + profile tabs
+// ─────────────────────────────────────────────────────────────────────
+
+function DeviceDetailPanel({
+  userId,
+  deviceId,
+  initialProfileId,
+  anomaly,
+  defaultShowAllSettings,
+}: {
+  userId: number;
+  deviceId: string;
+  initialProfileId: string | null;
+  /** Reason this device was flagged, or null if no anomaly. */
+  anomaly: DeviceAnomalyReason | null;
+  defaultShowAllSettings: boolean;
+}) {
+  const t = useT();
+  useDateTimeFormat();
+  const isAnomaly = anomaly !== null;
+  // The detail endpoint supplies registration metadata — device name, owner,
+  // which profiles have ever used it — which is not a setting and has no
+  // canonical equivalent. The overrides themselves come from the canonical
+  // values API, because the detail endpoint's `settings` array still reports
+  // the legacy device-settings table that nothing writes to any more.
+  const { data, isLoading } = useAdminDeviceDetail(userId, deviceId);
+  const {
+    data: overrides,
+    isLoading: overridesLoading,
+    isError: overridesError,
+  } = useAdminDeviceOverrides(userId, deviceId);
+  // The owner's stored values at every scope, so rows the device doesn't
+  // override can show what they inherit. Same cached list the overrides read.
+  const { data: storedSettings } = useAdminUserSettings(userId);
+  const updateSetting = useUpdateAdminUserDeviceSetting();
+  const deleteSetting = useDeleteAdminUserDeviceSetting();
+  const deleteProfileOverrides = useDeleteAllAdminUserDeviceSettingsForDevice();
+  const [settingToReset, setSettingToReset] = useState<AdminDeviceSetting | null>(null);
+  const [profileToReset, setProfileToReset] = useState<{ id: string; name: string } | null>(null);
+  // The editor target carries `isOverride` alongside the setting so the
+  // editor (raw JSON or the subtitle-appearance panel) can decide whether
+  // to surface a "Reset" affordance. The current setting always lives in
+  // `setting`, even for synthesized default rows from the manifest.
+  const [jsonEditor, setJsonEditor] = useState<{
+    setting: AdminDeviceSetting;
+    isOverride: boolean;
+  } | null>(null);
+  const [jsonValue, setJsonValue] = useState("");
+  const closeJsonEditor = () => {
+    setJsonEditor(null);
+    setJsonValue("");
+  };
+  // When on, the profile tabs render every device-scoped setting from the
+  // manifest — not just the ones currently overridden — so the admin can
+  // create overrides on settings that haven't been touched yet.
+  const [showAllSettings, setShowAllSettings] = useState(defaultShowAllSettings);
+  const [prevDefaultShowAllSettings, setPrevDefaultShowAllSettings] =
+    useState(defaultShowAllSettings);
+  if (prevDefaultShowAllSettings !== defaultShowAllSettings) {
+    setPrevDefaultShowAllSettings(defaultShowAllSettings);
+    setShowAllSettings(defaultShowAllSettings);
+  }
+
+  const profileTabs = useMemo<DeviceProfileTabEntry[]>(() => {
+    if (!data) return [];
+    const grouped = new Map<string, DeviceProfileTabEntry>();
+    // Registered profiles come first so a profile that has used the device but
+    // overridden nothing still gets a (possibly empty) tab.
+    for (const profile of data.profiles ?? []) {
+      const profileId = profile.profile_id || UNKNOWN_PROFILE_ID;
+      grouped.set(profileId, {
+        profileId,
+        profileName: profile.profile_name || profileId,
+        settings: [],
+      });
+    }
+    for (const setting of overrides) {
+      const profileId = setting.profile_id || UNKNOWN_PROFILE_ID;
+      const existing = grouped.get(profileId);
+      if (existing) {
+        existing.settings.push(setting);
+      } else {
+        grouped.set(profileId, {
+          profileId,
+          profileName: setting.profile_name || profileId,
+          settings: [setting],
+        });
+      }
+    }
+    return Array.from(grouped.values());
+  }, [data, overrides]);
+
+  if (isLoading || overridesLoading) {
+    return (
+      <div className="space-y-4 p-5">
+        <Skeleton className="h-16 w-full rounded-md" />
+        <Skeleton className="h-32 w-full rounded-md" />
+        <Skeleton className="h-32 w-full rounded-md" />
+      </div>
+    );
+  }
+
+  // Without the stored values every row would read as "app default" and
+  // edits would start from values the account may not have.
+  if (overridesError) {
+    return (
+      <div className="flex min-h-[320px] flex-col items-center justify-center gap-1 text-center">
+        <div className="text-foreground text-sm font-medium">
+          {t("web.admin.devices.detail.loadErrorTitle")}
+        </div>
+        <div className="text-muted-foreground max-w-xs text-xs">
+          {t("web.admin.devices.detail.loadErrorBody")}
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="flex min-h-[320px] flex-col items-center justify-center gap-1 text-center">
+        <div className="text-foreground text-sm font-medium">
+          {t("web.admin.devices.detail.notFoundTitle")}
+        </div>
+        <div className="text-muted-foreground max-w-xs text-xs">
+          {t("web.admin.devices.detail.notFoundBody")}
+        </div>
+      </div>
+    );
+  }
+
+  const kind = classifyPlatform(data.device_platform);
+  // Counted from the canonical rows rather than the endpoint's override_count,
+  // which is computed over the legacy table and would disagree with the rows
+  // rendered below.
+  const totalOverrides = overrides.length;
+  const forceAllSettings = totalOverrides === 0;
+  const effectiveShowAllSettings = forceAllSettings || showAllSettings;
+  const lastUpdate = overrides
+    .map((setting) => setting.updated_at)
+    .filter(Boolean)
+    .sort()
+    .pop();
+
+  return (
+    <div className="flex h-full flex-col">
+      <ConfirmDialog
+        open={settingToReset !== null}
+        onOpenChange={(open) => {
+          if (!open) setSettingToReset(null);
+        }}
+        title={t("web.admin.devices.resetSetting.title")}
+        description={t("web.admin.devices.resetSetting.description")}
+        confirmLabel={t("web.admin.devices.resetSetting.confirm")}
+        variant="destructive"
+        onConfirm={() => {
+          if (settingToReset) {
+            deleteSetting.mutate({
+              userId: data.user_id,
+              profileId: settingToReset.profile_id,
+              deviceId: settingToReset.device_id,
+              key: settingToReset.key,
+            });
+          }
+          setSettingToReset(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={profileToReset !== null}
+        onOpenChange={(open) => {
+          if (!open) setProfileToReset(null);
+        }}
+        title={
+          profileToReset
+            ? t("web.admin.devices.resetProfile.title", { name: profileToReset.name })
+            : t("web.admin.devices.resetProfile.titleFallback")
+        }
+        description={t("web.admin.devices.resetProfile.description")}
+        confirmLabel={t("web.admin.devices.resetProfile.confirm")}
+        variant="destructive"
+        onConfirm={() => {
+          if (profileToReset) {
+            deleteProfileOverrides.mutate({
+              userId: data.user_id,
+              profileId: profileToReset.id,
+              deviceId: data.device_id,
+              // There is no bulk canonical reset route; the mutation issues one
+              // delete per key, so it needs the keys that actually exist.
+              keys: overrides
+                .filter(
+                  (setting) => (setting.profile_id || UNKNOWN_PROFILE_ID) === profileToReset.id,
+                )
+                .map((setting) => setting.key),
+            });
+          }
+          setProfileToReset(null);
+        }}
+      />
+
+      {/*
+        Subtitle appearance gets the same rich panel that end users see in
+        the player — preview, pill groups, color swatches — so admin
+        overrides land in exactly the shape clients consume. Other JSON
+        settings fall through to the raw textarea editor below.
+      */}
+      {jsonEditor?.setting.key === SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE && (
+        <AdminSubtitleAppearanceDialog
+          setting={jsonEditor.setting}
+          isOverride={jsonEditor.isOverride}
+          onClose={closeJsonEditor}
+          onSave={(setting, value) =>
+            updateSetting.mutateAsync({
+              userId: data.user_id,
+              profileId: setting.profile_id,
+              deviceId: setting.device_id,
+              key: setting.key,
+              value,
+            })
+          }
+          onReset={(setting) =>
+            deleteSetting.mutate({
+              userId: data.user_id,
+              profileId: setting.profile_id,
+              deviceId: setting.device_id,
+              key: setting.key,
+            })
+          }
+        />
+      )}
+
+      <Dialog
+        open={
+          jsonEditor !== null &&
+          jsonEditor.setting.key !== SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE
+        }
+        onOpenChange={(open) => {
+          if (!open) closeJsonEditor();
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              {jsonEditor?.setting.key ?? t("web.admin.devices.jsonEditor.titleFallback")}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-muted-foreground text-[12.5px]">
+              {t("web.admin.devices.jsonEditor.help")}
+            </p>
+            <textarea
+              spellCheck={false}
+              className="border-input bg-background focus:border-foreground/40 min-h-[260px] w-full rounded-md border px-3 py-2 font-mono text-[13px] leading-relaxed transition-colors outline-none"
+              value={jsonValue}
+              onChange={(event) => setJsonValue(event.target.value)}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={closeJsonEditor}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (!jsonEditor) return;
+                  const target = jsonEditor.setting;
+                  updateSetting.mutate(
+                    {
+                      userId: data.user_id,
+                      profileId: target.profile_id,
+                      deviceId: target.device_id,
+                      key: target.key,
+                      value: jsonValue,
+                    },
+                    {
+                      onSuccess: () => closeJsonEditor(),
+                    },
+                  );
+                }}
+              >
+                {t("web.admin.devices.jsonEditor.save")}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <header className="border-border/60 flex flex-wrap items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
+        <div className="flex min-w-0 items-start gap-3">
+          <PlatformTile kind={kind} size="lg" />
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-foreground text-lg leading-tight font-semibold sm:text-xl">
+                {data.device_name || t("web.admin.devices.unnamedDevice")}
+              </h2>
+              {isAnomaly && (
+                <span className="text-destructive-label border-destructive/30 bg-destructive/10 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] tracking-[0.04em] uppercase">
+                  <AlertTriangle className="h-3 w-3" />
+                  {t("web.admin.devices.detail.anomalyBadge")}
+                </span>
+              )}
+            </div>
+            <SeparatedRow
+              separatorClassName="text-muted-foreground/40"
+              className="text-muted-foreground text-[12px]"
+            >
+              <span className="text-foreground/80 font-mono">{data.device_id}</span>
+              <span>{platformLabel(data.device_platform)}</span>
+              <Link
+                to={`/admin/users/${data.user_id}`}
+                className="text-foreground/85 hover:text-foreground inline-flex items-center gap-0.5 font-medium transition-colors"
+              >
+                {data.username}
+                <ArrowUpRight className="h-3 w-3" />
+              </Link>
+              <span>
+                {t("web.admin.devices.detail.updated", {
+                  time: formatRelative(data.last_updated),
+                })}
+              </span>
+            </SeparatedRow>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <SettingsScopeControl
+            showAllSettings={effectiveShowAllSettings}
+            totalSettings={
+              deviceSettingKeysForPlatform(
+                data.device_platform,
+                overrides.map((setting) => setting.key),
+              ).length
+            }
+            overrideCount={totalOverrides}
+            disabled={profileTabs.length === 0}
+            lockToAllSettings={forceAllSettings}
+            onChange={setShowAllSettings}
+          />
+          <Button variant="outline" size="sm" asChild>
+            <Link to={`/admin/users/${data.user_id}`}>
+              {t("web.admin.devices.detail.openUser")}
+              <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          </Button>
+        </div>
+      </header>
+
+      <DeviceConnections device={data} />
+
+      {/* instrument readout */}
+      <div className="border-border/60 grid grid-cols-2 gap-x-6 gap-y-3 border-b px-5 py-4 sm:grid-cols-4 sm:px-6">
+        <ReadoutCell
+          label={t("web.admin.devices.readout.overrides")}
+          value={numberText(totalOverrides)}
+          sub={t("web.admin.devices.readout.acrossProfiles", {
+            count: profileTabs.length,
+            count_text: profileTabs.length,
+          })}
+          tone="primary"
+        />
+        <ReadoutCell
+          label={t("web.admin.devices.readout.profilesTouched")}
+          value={joinList(profileTabs.slice(0, 2).map((p) => p.profileName)) || "—"}
+          sub={
+            profileTabs.length > 2
+              ? t("web.admin.devices.readout.moreProfiles", {
+                  count: profileTabs.length - 2,
+                })
+              : profileTabs.map((p) => numberText(p.settings.length)).join(" / ")
+          }
+        />
+        <ReadoutCell
+          label={t("web.admin.devices.readout.status")}
+          value={
+            isAnomaly
+              ? t("web.admin.devices.readout.statusAnomaly")
+              : t("web.admin.devices.readout.statusNormal")
+          }
+          sub={
+            anomaly
+              ? anomaly.summary
+              : t("web.admin.devices.readout.aligned", {
+                  platform: platformKindLabel(kind).toLowerCase(),
+                })
+          }
+          subTitle={anomaly?.detail}
+          tone={isAnomaly ? "destructive" : undefined}
+        />
+        <ReadoutCell
+          label={t("web.admin.devices.readout.lastUpdate")}
+          value={formatRelative(lastUpdate || data.last_updated)}
+          sub={lastUpdate ? formatDate(lastUpdate) : "—"}
+        />
+      </div>
+
+      {/*
+        flex-1 + min-h-0 lets the tabs component own its own scroll region.
+        DeviceProfileTabs pins the tab strip + profile metadata bar at the
+        top and scrolls only the override rows below — so the scrollbar
+        appears next to the rows, not next to the profiles strip.
+      */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {profileTabs.length === 0 ? (
+          <div className="px-5 py-5 sm:px-6">
+            <div className="border-border/60 rounded-md border border-dashed px-6 py-12 text-center">
+              <p className="text-foreground text-sm font-medium">
+                {t("web.admin.devices.detail.noProfilesTitle")}
+              </p>
+              <p className="text-muted-foreground mx-auto mt-1 max-w-sm text-xs leading-relaxed">
+                {t("web.admin.devices.detail.noProfilesBody")}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <DeviceProfileTabs
+            key={initialProfileId ?? "default"}
+            profiles={profileTabs}
+            initialProfileId={initialProfileId}
+            showAllSettings={effectiveShowAllSettings}
+            storedSettings={storedSettings}
+            device={{
+              userId: data.user_id,
+              deviceId: data.device_id,
+              deviceName: data.device_name,
+              devicePlatform: data.device_platform,
+            }}
+            deviceStaleDays={anomaly?.staleDays ?? null}
+            onResetProfile={(profileId, profileName) =>
+              setProfileToReset({ id: profileId, name: profileName })
+            }
+            onEditJson={(setting, isOverride) => {
+              setJsonEditor({ setting, isOverride });
+              setJsonValue(setting.value);
+            }}
+            onResetSetting={(setting) => setSettingToReset(setting)}
+            onChangeSetting={(setting, value) =>
+              updateSetting.mutate({
+                userId: data.user_id,
+                profileId: setting.profile_id,
+                deviceId: setting.device_id,
+                key: setting.key,
+                value,
+              })
+            }
+            updatePending={updateSetting.isPending}
+            resetPending={deleteProfileOverrides.isPending}
+          />
+        )}
+      </div>
     </div>
   );
 }

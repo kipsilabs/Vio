@@ -246,3 +246,8 @@ describe("useAdminHomeRows", () => {
     });
   });
 });
+
+let libraryRows: Row[];
+
+/** Lets a test hold one operation open until it resolves it. */
+let hold: { operation: string; release?: () => void } | null;

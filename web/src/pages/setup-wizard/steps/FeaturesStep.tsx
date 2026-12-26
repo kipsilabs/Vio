@@ -14,8 +14,6 @@ import { SettingField } from "@/pages/admin-settings/SettingField";
 
 import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSubmit, useStepSummary } from "../useStep";
-import { markerSources } from "@/pages/admin-settings/useMarkerSourceDraft";
-import { useMarkerSourceDraft } from "@/pages/admin-settings/useMarkerSourceDraft";
 
 const APPLE_PUSH_KEY = "notifications.apple_push_delivery_enabled";
 const ANDROID_PUSH_KEY = "notifications.android_push_delivery_enabled";

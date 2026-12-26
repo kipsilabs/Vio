@@ -10,7 +10,6 @@ import {
   sectionKeys,
   watchCompanionKeys,
 } from "./keys";
-import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
 
 const playbackSurfaceFilters: QueryFilters[] = [
   { queryKey: catalogKeys.all },

@@ -14,10 +14,6 @@ import {
   type StartRequestV3,
   type TrackIdentityV3,
 } from "./protocol-v3";
-import { FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 } from "./protocol-v3";
-import { FEATURE_DEFERRED_TRACK_INVENTORY_V3 } from "./protocol-v3";
-import { FEATURE_INVENTORY_UPDATED_V3 } from "./protocol-v3";
-import { FEATURE_SOURCE_COMMITTED_V3 } from "./protocol-v3";
 
 /** Contract bound on `position_seconds` and `start_position`. */
 const MAX_POSITION_SECONDS = 31_536_000;
@@ -108,6 +104,28 @@ export interface ReplanOptions {
    */
   storedSubtitleId?: number;
   failure?: FailureV3;
+
+  /**
+   * The viewer's current Auto intent. Present on every replan so the server's
+   * session flag matches the menu: a viewer who started on an explicit pick and
+   * later re-armed Auto would otherwise be pinned to that pick, and a
+   * dead-source recovery would refuse to rotate while the menu shows Auto.
+   */
+  autoFallback?: boolean;
+  /**
+   * The `reason` string of the `plan_invalidated` command this replan answers,
+   * verbatim. Set only by the default-audio reconciliation path in
+   * `invalidatePlan`; every other replan omits it, so the server can correlate
+   * this replan with the decision it is holding without a heuristic.
+   */
+  answersPlanInvalidation?: string;
+  /**
+   * Client-only: the viewer's play/pause intent for this replan, when the
+   * caller sampled it before the request. A seek replacement in particular is
+   * issued while the outgoing transport may be torn down, so the session must
+   * not re-read that transient pause. Never sent on the wire.
+   */
+  autoplayIntent?: boolean;
 }
 
 export interface StartRequestInput {
@@ -133,6 +151,23 @@ export interface StartRequestInput {
   learnedLimit?: "ignore" | "clear";
   clientCapabilities: ClientCodecCapabilitiesV3;
   clientPlaybackContext: ClientPlaybackContextV3;
+
+  /** File-bound subtitle identity carried into a replacement start, so a
+   * source transition keeps the selected language instead of falling back to
+   * the new plan's default. */
+  subtitleTrackID?: string | null;
+  /** File-bound audio track identity carried from the current plan into a
+   * replacement start (a version switch); remapped by family server-side. */
+  carriedAudioTrackID?: string | null;
+  /** How the requested file was chosen; `explicit` forbids silent server-side
+   * version substitution. Omitted means the server owns the choice. */
+  fileSelection?: "auto" | "explicit";
+  /** Concrete offered candidate this start is binding to. */
+  offeredVirtualURI?: string;
+  /** When true, the server should force a re-link/re-query of the virtual file
+   *  on this start attempt. Only sent when the viewer explicitly picks an
+   *  unavailable version. */
+  forceRelink?: boolean;
 }
 
 /**

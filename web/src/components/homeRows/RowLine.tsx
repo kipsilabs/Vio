@@ -15,8 +15,6 @@ import { useT } from "@/i18n";
 import { useHomeRowTitle } from "@/lib/sectionTitle";
 import { GROUP_ICONS } from "./rowIcons";
 import { RowOriginBadge } from "./RowOriginBadge";
-import { titleCount } from "@/lib/homeRows/describe";
-import { homeRowTitleKey } from "@/lib/sectionTitle";
 
 export interface RowLineProps extends Pick<
   ListRowProps,

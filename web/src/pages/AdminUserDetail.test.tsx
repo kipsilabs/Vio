@@ -263,3 +263,44 @@ describe("unsaved card changes", () => {
     expect(within(playback).getByRole("spinbutton", { name: "Total streams" })).toHaveValue(2);
   });
 });
+
+interface UpdateArg {
+  editor: { etag: string; user: { id: number } };
+  body: UpdateUserRequest;
+}
+
+let router: ReturnType<typeof createMemoryRouter>;
+
+const search = () => router.state.location.search;
+
+function menuItems(menu: HTMLElement) {
+  return within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent);
+}
+
+/** The value side of an Access & limits row. */
+function rowValue(label: string): string {
+  const node = screen.getByText(label, { selector: "div" });
+  return node.closest("[class*='justify-between']")?.lastElementChild?.textContent ?? "";
+}
+
+function userProblem(status: number) {
+  return new V2ProblemError("getAdminUser", {
+    type: `https://silo.example/problems/${status === 404 ? "not_found" : "internal_error"}`,
+    title: status === 404 ? "Not Found" : "Internal Server Error",
+    status,
+    detail: status === 404 ? "User not found" : "Users are unavailable",
+    instance: "/api/v2/admin/users/7",
+  });
+}
+
+function changedElsewhere() {
+  return new V2ProblemError("updateAdminUser", {
+    type: "https://silo.example/problems/precondition_failed",
+    title: "Changed",
+    status: 412,
+    detail: "Changed",
+    instance: "/api/v2/admin/users/7",
+  });
+}

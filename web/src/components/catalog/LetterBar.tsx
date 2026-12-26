@@ -5,7 +5,6 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { LETTER_BAR_LETTERS } from "./letterIndex";
-import { LetterBarColumns } from "./letterBarLayout";
 
 export interface LetterBarProps {
   /**
@@ -16,6 +15,13 @@ export interface LetterBarProps {
   /** The letter the top of the list is in, marked as the current one. */
   activeLetter?: string;
   onJump: (letter: CatalogLetter) => void;
+
+  /**
+   * One column, or two when the window is too short for 27 readable rows at
+   * the current text size (see `useLetterBarColumns`). The page reserves room
+   * for the wider rail from the same value.
+   */
+  columns: LetterBarColumns;
 }
 
 /**

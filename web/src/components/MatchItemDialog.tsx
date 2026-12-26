@@ -27,7 +27,6 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import { libraryIdsOfFiles } from "@/lib/itemLibraries";
 import { cn } from "@/lib/utils";
 import { formatDecimal } from "@/lib/numberFormat";
-import { itemTypeLabel } from "@/lib/itemTypeLabels";
 
 type MatchableItem = Pick<
   ItemDetail,

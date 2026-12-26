@@ -29,7 +29,7 @@ function isCanceledSubtitleRequest(err: unknown): boolean {
 const ACCEPTED_SUBTITLE_EXTENSIONS = ".srt,.vtt,.ass,.ssa,.sub";
 const ACCEPTED_SUBTITLE_EXTENSION_LIST = ["srt", "vtt", "ass", "ssa", "sub"] as const;
 
-interface SubtitleUploadInput {
+export interface SubtitleUploadInput {
   mediaFileId: number;
   file: File;
   language?: string;

@@ -43,7 +43,6 @@ import { SaveBar } from "@/components/SaveBar";
 import { FieldGroup } from "./FieldGroup";
 import { SettingField } from "./SettingField";
 import { cleanPath } from "./settingsPathDefaults";
-import { useT } from "@/i18n";
 import { Translate } from "@/i18n";
 
 type SettingsForm = ReturnType<typeof useSettingsForm>;

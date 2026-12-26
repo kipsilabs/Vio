@@ -14,7 +14,7 @@ export const WATCH_STATUS_GAP = 3;
 // Badges and watch-status indicators grow with text size up to this factor;
 // past it they would cover a small poster. Smaller-than-default text never
 // shrinks them.
-const WATCH_STATUS_MAX_TEXT_FACTOR = 1.35;
+export const WATCH_STATUS_MAX_TEXT_FACTOR = 1.35;
 export const TEXT_SCALE_FACTOR_CSS = `clamp(1, var(--ui-root-text-ratio, 1), ${WATCH_STATUS_MAX_TEXT_FACTOR})`;
 
 // container: container query units; legacy: CSS variables a ResizeObserver
@@ -93,9 +93,9 @@ function clampRounded(value: number, min: number, max: number): number {
 
 /**
  * Bounded watch-status sizing from final artwork dimensions, matching Apple's
- * handheld WatchStatusMetrics and Android handheld WatchStatusMetrics.
+ * handheld WatchStatusMetrics and Android handheld WatchStatusMetricexport s.
  */
-function watchStatusMetrics(
+export function watchStatusMetrics(
   artworkWidth: number,
   artworkHeight: number,
   variant: CardOverlayVariant,

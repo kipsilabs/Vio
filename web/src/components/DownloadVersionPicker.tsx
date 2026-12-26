@@ -14,36 +14,9 @@ import { formatFileSize } from "@/lib/mediaFormat";
 import { StaleApiRequestContextError } from "@/api/client";
 import { DownloadLimitError, launchDirectDownload } from "@/api/v2/directDownloads";
 import { buildQualitySummary, sortByResolution } from "@/pages/ItemDetail/components/VersionFlyout";
-import { useEffect } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
-import { TooltipContent } from "@/components/ui/tooltip";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { TooltipTrigger } from "@/components/ui/tooltip";
 import { DirectDownloadError } from "@/api/v2/directDownloads";
-import { isStaleFileError } from "@/api/v2/directDownloads";
-import { prepareDirectDownload } from "@/api/v2/directDownloads";
 import { PreparedDirectDownload } from "@/api/v2/directDownloads";
-import { BUFFERED_SAVE_TOO_LARGE_MESSAGE } from "@/api/v2/downloadPreparation";
-import { canSavePreparedDownload } from "@/api/v2/downloadPreparation";
-import { createPreparedDownload } from "@/api/v2/downloadPreparation";
-import { DownloadPreparationError } from "@/api/v2/downloadPreparation";
-import { downloadPreparationErrorMessage } from "@/api/v2/downloadPreparation";
-import { getPreparedDownload } from "@/api/v2/downloadPreparation";
-import { getPreparedDownloadFile } from "@/api/v2/downloadPreparation";
-import { isDownloadPreparing } from "@/api/v2/downloadPreparation";
-import { isDownloadRefused } from "@/api/v2/downloadPreparation";
-import { savePreparedDownload } from "@/api/v2/downloadPreparation";
-import { SaveCancelledError } from "@/api/v2/downloadPreparation";
-import { PreparedDownloadEntry } from "@/api/v2/downloadPreparation";
-import { PreparedDownloadQuality } from "@/api/v2/downloadPreparation";
-import { deleteDownloadEntry } from "@/api/v2/downloadRegistry";
-import { useDownloadCapability } from "@/hooks/queries/downloads";
 import { DownloadQualityOption } from "@/hooks/queries/downloads";
-import { isVersionUnavailable } from "@/pages/ItemDetail/components/versionAvailability";
-import { isVirtualFileVersion } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { buildDetailLine } from "@/pages/ItemDetail/components/VersionFlyout";
 
 interface DownloadVersionPickerProps {
   open: boolean;
@@ -53,6 +26,26 @@ interface DownloadVersionPickerProps {
   summaryBuilder?: (version: FileVersion) => string;
   /** The versions are one presentation's parts in play order; list them as given. */
   partsInOrder?: boolean;
+
+  /**
+   * The file_id the item page currently has selected or playing. Its row gets
+   * a visible "Playing" marker so the download choice matches what is on
+   * screen. Omit when the caller has no active version.
+   */
+  selectedFileId?: number | null;
+  /**
+   * Called when a preflight reports the chosen file_id is stale (no longer
+   * resolves). The caller re-fetches the item's versions, the same refresh a
+   * `versions_updated` event triggers.
+   */
+  onStaleVersion?: (fileId: number) => void;
+  /**
+   * Catalog identity the server needs to create a download for a provider-backed
+   * (virtual) version: the movie or series content id, plus the episode content
+   * id when these versions belong to an episode. Without it, virtual rows are
+   * not offered.
+   */
+  createTarget?: { contentId: string; episodeId?: string };
 }
 
 export default function DownloadVersionPicker({

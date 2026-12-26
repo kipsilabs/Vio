@@ -17,7 +17,6 @@ import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
 import { selectedStartVersion } from "./ItemDetail/components/versionRankingUtils";
 import { PlayerPlaybackVariant } from "@/player/types";
-import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
 
 export interface WatchRouteRequest {
   contentId: string;
@@ -53,6 +52,13 @@ export interface WatchRouteRequest {
    */
   returnTarget?: PlayerReturnTarget;
   requestKey: string;
+
+  /** True when `fileId` was explicitly chosen by the viewer on the media page. */
+  explicitFileSelection?: boolean;
+  /** When true, the server should force a re-link/re-query of the virtual file
+   *  on this start attempt. Only set when the viewer explicitly picks an
+   *  unavailable version. */
+  forceRelink?: boolean;
 }
 
 export interface WatchPlaybackStartInput {
@@ -72,6 +78,12 @@ export interface WatchPlaybackStartInput {
   versionPicked?: boolean;
   returnHref?: string;
   returnTarget?: PlayerReturnTarget;
+
+  explicitFileSelection?: boolean;
+  /** When true, the server should force a re-link/re-query of the virtual file
+   *  on this start attempt. Only set when the viewer explicitly picks an
+   *  unavailable version. */
+  forceRelink?: boolean;
 }
 
 function parseOptionalInt(value: string | null): number | undefined {

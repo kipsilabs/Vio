@@ -10,8 +10,6 @@
  */
 
 import type { PlayerConfig } from "../context/PlayerConfigContext";
-import { onlineManager } from "@tanstack/react-query";
-import { SettingWriteOfflineError } from "@/hooks/queries/settingWriteOffline";
 
 export type TrackPreferenceDimension = "audio" | "subtitle";
 

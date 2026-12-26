@@ -99,7 +99,7 @@ export interface RouteRuleDraft {
   skipUhd: boolean;
 }
 
-function ruleDraft(route: RequestRoute | null): RouteRuleDraft {
+export function ruleDraft(route: RequestRoute | null): RouteRuleDraft {
   return {
     name: route?.name ?? "",
     enabled: route?.enabled ?? true,
@@ -866,9 +866,9 @@ const OVERRIDABLE_CONTROLS = new Set(["SELECT", "MULTI_SELECT", "SWITCH"]);
  * The plugin fields a route can override on this server: the server's own
  * form minus the keys routing sets and the service kind, and minus fields the
  * form would not show for this server (Radarr's minimum availability on a
- * Sonarr server).
+ * Sonarr serverexport ).
  */
-function overrideFields(
+export function overrideFields(
   descriptor: PluginAdminForm | undefined,
   serverConfig: Record<string, unknown>,
 ): PluginAdminFormField[] {

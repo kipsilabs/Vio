@@ -7,9 +7,6 @@ import { t } from "@/i18n";
 import { appearanceCache, type StorageKey } from "@/utils/storage";
 
 import { isDefinitiveSettingMutationRejection } from "./settingValues";
-import { useEffect } from "react";
-import { useReducer } from "react";
-import { FetchStatus } from "@tanstack/react-query";
 
 /**
  * A setting write refused unsent because the browser was offline. Its message
@@ -97,6 +94,17 @@ interface ShownChange<T> {
    * Defaults to reportUnsavedSettingChange.
    */
   unsaved?: (error: unknown) => boolean;
+
+  /**
+   * Shows and caches what the server holds now. Called when the newest change
+   * failed in a way that may have stored it, once no save made through this
+   * hook is still pending (so after the settings re-read the failure
+   * triggers, and without putting back another preference that is still
+   * saving) and the settings read has last succeeded. That re-read can return
+   * what the caller already had, so its own sync from the stored value won't
+   * run.
+   */
+  reconcile?: () => void;
 }
 
 interface UnsettledPreference {
@@ -110,6 +118,13 @@ interface UnsettledPreference {
   stored: { value: unknown; change: number; cached: string | null };
   /** Whether the newest change failed and `stored` is shown in its place. */
   restored: boolean;
+
+  /**
+   * Whether a change a newer one replaced failed in a way that may have
+   * stored it. `stored` can then be older than what the server holds, so a
+   * restore also owes a reconcile.
+   */
+  replacedMayHaveSaved: boolean;
 }
 
 /**

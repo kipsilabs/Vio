@@ -31,6 +31,12 @@ export interface EngineSourceSpec {
   };
   /** The selected audio track, by ordinal among the file's audio tracks. */
   audio: { ordinal: number; codec: string; channels: number | null } | null;
+
+  /**
+   * The URL the parallel range reader stripes on. Absent means the engine
+   * reads `url` with the stock source.
+   */
+  parallelRangeUrl?: string;
 }
 
 /**

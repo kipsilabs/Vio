@@ -67,8 +67,6 @@ import { cn } from "@/lib/utils";
 import { useT, type MessageKey, type Translate } from "@/i18n";
 import { SharedCards, SortableCollectionCard } from "./Collections.cards";
 import { useMotionScrollBehavior } from "@/hooks/usePrefersReducedMotion";
-import { CollectionAllowMenu } from "@/components/profiles/useAllowCollectionDialog";
-import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
 
 /** Under this width New collection moves to a bar docked at the bottom. */
 const NARROW_QUERY = "(max-width: 1023px)";

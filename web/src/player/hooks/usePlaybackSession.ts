@@ -65,39 +65,20 @@ import type {
   PlayerSubtitleInfo,
   ResumeHints,
 } from "../types";
-import { inventoryPublicationTargets } from "../playbackInventoryMirror";
-import { publishPlaybackInventory } from "../playbackInventoryMirror";
-import { CONNECTION_LOST_ERROR } from "../playback-errors";
-import { isAdaptationUnavailableReason } from "../playback-errors";
-import { isDeadPlaybackSessionError } from "../playback-errors";
-import { PLAYBACK_SESSION_GONE_ERROR } from "../playback-errors";
-import { SEEK_RETRY_TARGET_UNAVAILABLE } from "../playback-errors";
-import { PlaybackPolicyErrorDescription } from "../playback-errors";
-import { isPlaybackSessionEndedError } from "../player-fetch";
-import { playerFetchResponse } from "../player-fetch";
-import { playerV2Origin } from "../player-v2";
 import { matchSubtitleTrackAcrossVersions } from "../utils/subtitleSort";
-import { resolveAppliedAudioIndex } from "../utils/audioTrackMatch";
 import { resolveAudioPickIdentity } from "../utils/audioTrackMatch";
 import { resolvePlanAudioIdentity } from "../utils/audioTrackMatch";
 import { buildPublishedSubtitleTracks } from "../utils/subtitleInventory";
 import { subtitleLanguageBase } from "../utils/subtitleInventory";
-import { isBitmapCodec } from "../utils/subtitleCodecs";
 import { subtitleDeliveryClass } from "../utils/subtitleCodecs";
 import { isInventoryProvisional } from "../utils/inventoryProvenance";
-import { isPlanSubtitleInventoryProvisional } from "../utils/inventoryProvenance";
-import { isConcretePlayableVersion } from "../utils/neutralVirtualVersion";
-import { normalizeSubtitleMode } from "../utils/subtitleMode";
-import { QUALITY_ORIGINAL_V3 } from "../protocol-v3";
 import { SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 } from "../protocol-v3";
 import { SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 } from "../protocol-v3";
 import { AudioTrackV3 } from "../protocol-v3";
 import { StartRequestV3 } from "../protocol-v3";
 import { TrackIdentityV3 } from "../protocol-v3";
-import { PLAN_INVALIDATED_DEFAULT_AUDIO_RECONCILIATION } from "../realtime-protocol";
 import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
 import { PlayerAudioTrack } from "../types";
-import { SubtitleMode } from "../types";
 
 interface PlaybackSessionState {
   /**
@@ -148,6 +129,95 @@ interface PlaybackSessionState {
   connectionError: string | null;
   /** Why the server ended the session, while `connectionStatus` is `ended`. */
   connectionEndReason?: PlaybackSessionEndReason | null;
+
+  /**
+   * The live inventory revision folded into the menus, from the adopted plan
+   * or a later `inventory_updated` push. A poll of the plan's `inventory_url`
+   * echoes it as an ETag; a 304 means the deferred probe has not landed yet.
+   */
+  inventoryRevision: string | null;
+  /**
+   * The plan's inventory URL for a deferred enumeration, echoed from
+   * `playback_plan.inventory_url`. Present exactly when the plan defers.
+   */
+  inventoryUrl: string | null;
+  /**
+   * True while the deferred enumeration is still outstanding: the menus show
+   * their loading state. Cleared by a verified or failed terminal outcome
+   * (push or poll); never cleared by a 304 or a failed fetch.
+   */
+  inventoryPending: boolean;
+  /**
+   * True when probe discovery terminally failed or timed out: menus show an
+   * error state instead of spinning forever. Cleared if a verified revision
+   * arrives later.
+   */
+  inventoryFailed: boolean;
+  transportRevision: number;
+  /**
+   * Bumped when a new playback session starts at the beginning. Consumers that
+   * remember transport-local state can discard it: the same URL and source
+   * generation can be reused for a replay from zero, where a remembered
+   * playhead is stale.
+   */
+  replayRevision: number;
+  /**
+   * The file path of the concrete candidate the server resolved a neutral
+   * `virtual://…` requested row to, when the effective source is virtual. Null
+   * for an ordinary file or an older plan that does not publish it. This is
+   * menu data only: adopting it must never reload the stream, so it does not
+   * touch `planRevision`/`transportRevision`.
+   */
+  effectiveVirtualUri: string | null;
+  /**
+   * The plan's authoritative audio inventory for the effective source, when
+   * the server publishes one. Consumers render the audio menu from this in
+   * preference to item metadata, which can be stale after a version fallback.
+   */
+  planAudioTracks: PlayerAudioTrack[];
+  /**
+   * True while the plan's audio inventory is still declared metadata (or a
+   * deferred/failed probe) rather than probe evidence. The audio menu reads it
+   * to say the list may not match the bytes yet. Cleared when the inventory
+   * poll folds in probed catalog tracks or a verified replan lands.
+   */
+  audioInventoryProvisional: boolean;
+  /**
+   * True while the plan's subtitle inventory is still declared metadata rather
+   * than probe evidence. Cleared when a verified replan publishes the real
+   * inventory; the poll's subtitle fill is a replan, so it resolves here too.
+   */
+  subtitleInventoryProvisional: boolean;
+  /**
+   * True only while the in-flight replan is a quality/output change. The
+   * quality menu's "…" label keys on this rather than on `replanning`, which
+   * is also set for track changes, seek reanchors and failure recovery.
+   */
+  replanningQuality: boolean;
+  /**
+   * The file the viewer most recently asked to switch to, while the switch is
+   * still in flight. Lets the version menu light the clicked entry as
+   * "Requested" optimistically, before the replacement plan lands.
+   */
+  pendingSwitchFileId: number | null;
+  /**
+   * Whether automatic version fallback is armed for this session. On by
+   * default for an auto start; the viewer can turn it off by picking an
+   * explicit version and back on through the version menu's Auto entry. It
+   * only authorizes a dead/unplayable source to move to another version, never
+   * a healthy mid-play switch.
+   */
+  autoFallback: boolean;
+  /** The server's retry verdict for the current error, false when unnamed. */
+  errorRetryable: boolean;
+  /** True while a viewer-initiated retry of a refused start is in flight. */
+  retrying: boolean;
+  /**
+   * A track pick that could not be reconciled to the current plan and was not
+   * silently discarded. `id` makes repeated identical messages observable to
+   * the toast layer; consumers dismiss it themselves.
+   */
+  trackSelectionNotice: { id: number; title: string; message: string } | null;
 }
 
 /**
@@ -255,6 +325,9 @@ type LoadSessionOutcome =
 interface PlaybackSessionErrorState {
   title: string;
   message: string;
+
+  reason?: string;
+  retryable?: boolean;
 }
 
 export interface UsePlaybackSessionResult extends PlaybackSessionState {
@@ -375,6 +448,135 @@ export interface UsePlaybackSessionResult extends PlaybackSessionState {
       keepalive?: boolean;
     },
   ) => void;
+
+  /**
+   * Arms automatic version fallback (the version menu's Auto entry). When the
+   * current source is already terminal, recovers immediately with an auto
+   * re-resolve; otherwise it only arms Auto for a later dead source. A healthy
+   * mid-play source is never switched.
+   */
+  selectAutoVersion: () => void;
+  /**
+   * Re-issues the start request for the file whose start was refused with a
+   * retryable terminal, forcing a fresh release relist. No-op while a retry is
+   * already in flight or once a plan is playing.
+   */
+  retryStart: () => void;
+  /**
+   * Runs the reconnect's next attempt immediately when a session-scoped call
+   * confirmed the session it is rebuilding is gone. No-op unless a reconnect
+   * is active with its backoff timer armed.
+   */
+  expediteReconnect: () => void;
+  /**
+   * Enters the lost state for a session the server no longer has when the
+   * reconnect cannot run (no played stream to reposition).
+   */
+  reportSessionLost: () => void;
+  /**
+   * Enters the session-gone state: a session-scoped call (a control-ticket
+   * mint, a stream/subtitle fetch, or a replan) proved the playback session no
+   * longer exists. The player stops using the dead session instead of
+   * retrying it, and offers `restartPlayback`.
+   */
+  markSessionGone: () => void;
+  /**
+   * Starts a fresh playback session at the current position after the old one
+   * was answered gone. This is a new start (the server re-plans from scratch),
+   * never a replan against the dead session.
+   *
+   * `autoplayIntent` carries the viewer's live play intent when they asked for
+   * the restart. The refusal card pauses the element to put the controls back
+   * on the pre-seek position, so reading the report it made at adoption time
+   * would start the retry paused. Without it, the last reported state stands.
+   */
+  restartPlayback: (autoplayIntent?: boolean) => void;
+  /**
+   * Folds a richer probed audio inventory read from the live catalog into the
+   * menu without touching the plan or the transport.
+   *
+   * A session that started before probe repair carries the synthesized
+   * inventory the server had then. Polling the catalog later can reveal the
+   * file's real tracks; this adopts them for rendering only. It never bumps
+   * `planRevision`/`transportRevision`, so the stream is not reloaded, and the
+   * plan stays the source of truth: for the file the plan already names, a
+   * request no richer than the current inventory is ignored. When `fileId`
+   * names a different file — a poll that resolved the effective virtual
+   * candidate while the plan still names the collapsed row — the inventory is
+   * for another target and replaces the menu wholesale, and `effectiveVirtualUri`
+   * re-keys the live identity so the version menu follows that candidate too.
+   */
+  applyAudioInventory: (
+    tracks: PlayerAudioTrack[],
+    fileId?: number | null,
+    effectiveVirtualUri?: string | null,
+  ) => void;
+  /**
+   * Adopts the effective version a transport just committed to, and that
+   * release's declared audio inventory, from the realtime `source_committed`
+   * event.
+   *
+   * A serve-layer rotation moves the live source without a plan rebuild, so
+   * nothing else updates `mediaFileId`/`effectiveVirtualUri`; this is what lets
+   * the version and audio menus follow the streamed release. A changed identity
+   * replaces the audio inventory wholesale — including with an empty list — so
+   * the previous release's tracks are never shown under the new one. The plan
+   * and its revisions are untouched, so the stream does not reload; the
+   * existing inventory poll upgrades the declared list to probe evidence.
+   */
+  applyCommittedSource: (
+    source: {
+      effectiveMediaFileId?: number | null;
+      effectiveVirtualUri?: string | null;
+      inventoryStatus?: string | null;
+    },
+    audioTracks: PlayerAudioTrack[],
+  ) => void;
+  /**
+   * The live deferred-inventory state for the adopted plan: the revision the
+   * menus were built from, the poll URL the plan promised, and whether the
+   * enumeration is still owed. The poll below reads it; pushes clear it.
+   */
+  inventoryRevision: string | null;
+  inventoryUrl: string | null;
+  inventoryPending: boolean;
+  inventoryFailed: boolean;
+  /**
+   * Marks deferred discovery exhausted after polling attempts or deadline
+   * time out, stopping the spinner and rendering an actionable failure state.
+   * Only a still-declared menu is marked; a confident inventory instead clears
+   * the pending flag, since no round is scheduled after exhaustion. A call that
+   * names another `sessionId`/`mediaFileId` than the live session is a stale
+   * timer and is ignored.
+   */
+  markInventoryExhausted: (expected?: {
+    sessionId?: string | null;
+    mediaFileId?: number | null;
+  }) => void;
+  /**
+   * Clears a terminal discovery-failure marker when a fresh poll round takes
+   * over, so the menus show "Discovering…" while a fallback is retrying rather
+   * than a terminal notice beside an active retry.
+   */
+  markInventoryRetrying: () => void;
+  /**
+   * Reads the session's live inventory from the plan's `inventory_url` with the
+   * folded revision as ETag. A 200 folds the verified (or failed) list through
+   * the same reducer the push path uses; a 304 leaves the loading state alone.
+   * Resolves true when the menus are no longer provisional.
+   */
+  pollInventory: () => Promise<boolean>;
+  /**
+   * Adopts a live inventory revision from the realtime `inventory_updated`
+   * event: the committed identity, its audio list, and the complete subtitle
+   * inventory in one fold.
+   *
+   * It obeys the same replacement-start guard as `applyCommittedSource` (a
+   * pending switch owns the menus), is status-aware so only verified data
+   * clears the provisional markers, and never bumps the plan or transport
+   * revisions, so the stream keeps playing.
+   */
+  applyInventoryUpdate: (payload: PlaybackInventoryUpdatedPayload) => boolean;
 }
 
 function subtitleSourceOf(source: string): PlayerSubtitleInfo["source"] {

@@ -47,16 +47,8 @@ import {
 } from "./PlayerControlsParts";
 import { useT } from "@/i18n";
 import { usePlayerEndTime } from "../hooks/usePlayerEndTime";
-import { Info } from "lucide-react";
-import { PictureInPicture2 } from "lucide-react";
 import { RotateCcw } from "lucide-react";
 import { RotateCw } from "lucide-react";
-import { Scaling } from "lucide-react";
-import { Tags } from "lucide-react";
-import { CircleButton } from "./CircleButton";
-import { PlayerIndexerRelease } from "../types";
-import { EffectiveRecipeV3 } from "../protocol-v3";
-import { SourceDescriptorV3 } from "../protocol-v3";
 
 interface PlayerControlsProps {
   /** The profile's rewind/fast-forward intervals, shown on the transport buttons. */
@@ -166,6 +158,40 @@ interface PlayerControlsProps {
   onSurfaceTap?: (event: MouseEvent<HTMLElement>) => void;
   /** The Watch Companion button; absent when the companion is not available. */
   companionButton?: ReactNode;
+
+  /** True while the server's subtitle inventory is declared, not probed. */
+  subtitleInventoryProvisional?: boolean;
+  /** True while deferred track enumeration is still running. */
+  inventoryPending?: boolean;
+  /** True when track discovery terminally failed or timed out. */
+  inventoryFailed?: boolean;
+  /**
+   * Re-runs track discovery for both menus after a stalled or failed
+   * provisional inventory. Absent means the menu only restarts its own
+   * discovery window.
+   */
+  onRetryInventory?: () => void;
+  /**
+   * True while a replace or replan is in flight and the on-screen track
+   * inventory still belongs to the outgoing plan. Keeps the audio and subtitle
+   * menus shut so a pick cannot be read off that stale inventory.
+   */
+  trackMenusLocked?: boolean;
+  /** True while the server's audio inventory is declared, not probed. */
+  audioInventoryProvisional?: boolean;
+  /** Fallback inputs for servers that do not publish `active_quality`. */
+  deliveredRecipe?: EffectiveRecipeV3;
+  playbackSource?: Pick<SourceDescriptorV3, "height" | "bitrate_kbps">;
+  /** Releases on the indexers that are not downloaded on the provider yet. */
+  indexerReleases?: PlayerIndexerRelease[];
+  /** The item id, so the menu can request an indexer release. */
+  contentId?: string;
+  /** Arms automatic version fallback from the version menu's Auto row. */
+  onSelectAutoVersion?: () => void;
+  /** Whether automatic version fallback is currently armed. */
+  autoFallback?: boolean;
+  onRefreshVersions?: () => Promise<void>;
+  onCancelRefresh?: () => Promise<void> | void;
 }
 
 /**
@@ -811,5 +837,32 @@ function SkipIcon({ direction, seconds }: { direction: "back" | "forward"; secon
         {seconds}
       </span>
     </span>
+  );
+}
+
+function OverflowAction({
+  icon,
+  label,
+  active = false,
+  disabled = false,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      role="menuitem"
+      type="button"
+      disabled={disabled}
+      className={`flex min-h-12 w-full items-center gap-3 px-5 py-3 text-left text-sm disabled:cursor-not-allowed disabled:opacity-40 ${active ? "bg-white/10 text-white" : "text-white/80"}`}
+      onClick={onClick}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
   );
 }

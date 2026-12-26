@@ -31,6 +31,8 @@ var (
 	// maxManifestBytes. Retrying the request or moving the transcode cannot
 	// help: answer a 400.
 	ErrManifestQueryTooLong = errors.New("playlist request query too long")
+	// ErrAdmissionDeciderTimeout reports that the optional policy hook exceeded its deadline.
+	ErrAdmissionDeciderTimeout = errors.New("admission decider timed out")
 	// ErrToneMapSourceValidationUnavailable reports that the executor could not
 	// freshly probe the source metadata needed to validate a tone-map recipe.
 	// The failure is transient: callers may retry after the source or probe

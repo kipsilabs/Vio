@@ -370,3 +370,5 @@ it.each([1, 2, 3])(
     expect(view.result.current.room).toEqual(generation > 2 ? delayed : attached);
   },
 );
+
+const AuthUpdates = createContext(0);

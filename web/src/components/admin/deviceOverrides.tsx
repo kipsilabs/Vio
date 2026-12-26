@@ -30,7 +30,6 @@ import { settingDescription, settingLabel } from "@/lib/settingsText";
 import { useT, type Translate } from "@/i18n";
 import type { PlatformKind } from "./devicePlatformLabels";
 import { getInitial } from "@/lib/text";
-import { deviceSettingKeysForRevision } from "@/lib/settingsDisplay";
 
 export { platformKindLabel, platformLabel, type PlatformKind } from "./devicePlatformLabels";
 
@@ -512,6 +511,9 @@ export interface DeviceProfileTabsProps {
   onChangeSetting: (setting: AdminDeviceSetting, value: string) => void;
   updatePending: boolean;
   resetPending?: boolean;
+
+  manifestRevision: number | undefined;
+  isEditPending: (setting: AdminDeviceSetting) => boolean;
 }
 
 interface RenderedRow {

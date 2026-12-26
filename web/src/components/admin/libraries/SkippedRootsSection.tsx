@@ -36,7 +36,6 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { numberText, useT } from "@/i18n";
 import { formatDateTime } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
-import { useWideTableLayout } from "@/components/admin/libraries/diagnosticsListState";
 
 type SkippedSortField = "root_path" | "library" | "reason" | "first_seen" | "last_seen";
 

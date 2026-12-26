@@ -10,7 +10,6 @@ import { useT, type Translate } from "@/i18n";
 import { episodeCode, formatDayTime, formatPlayMethod, watchedFraction } from "../format";
 import { userDetailTabSearch } from "../userDetailTabs";
 import { DetailCard, ListRow } from "../ui";
-import { playRowTitle } from "./playRowTitle";
 
 function playTitle(t: Translate, play: AdminUserPlay): string {
   if (play.series_title) {

@@ -127,3 +127,14 @@ it("blocks synchronous double submit and dismissal until delivery resolves", asy
   );
   expect(await screen.findByText(/share this link yourself/)).toBeInTheDocument();
 });
+
+const linkRow = {
+  id: "8",
+  email: "",
+  delivery: "link",
+  note: "For Sam",
+  role: "user",
+  status: "pending",
+  created_at: "2026-01-02T00:00:00Z",
+  expires_at: "2099-01-01T00:00:00Z",
+};

@@ -25,10 +25,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { usePasswordPolicy } from "@/hooks/queries/account";
-import { newPasswordPolicyProblem } from "@/lib/newPassword";
-import { newPasswordRuleHint } from "@/lib/newPassword";
-import { passwordErrorMessage } from "@/lib/newPassword";
 
 type ResetMethod = "email" | "link" | "password";
 

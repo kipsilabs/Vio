@@ -194,3 +194,5 @@ describe("resolveOriginalPlaybackRoute", () => {
     expect(route.source.parallelRangeUrl).toBe(want);
   });
 });
+
+const audioTracks = [{ codec: "aac" }, { codec: "truehd", default: true }];

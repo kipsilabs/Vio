@@ -30,8 +30,6 @@ import {
   hasFormatScore,
   serverRankingFromVersions,
 } from "@/pages/ItemDetail/components/versionFormatUtils";
-import { useT } from "@/i18n";
-import { PlaybackSpeedPicker } from "./PlaybackSpeedPicker";
 
 export interface VersionInfo {
   fileId: number;

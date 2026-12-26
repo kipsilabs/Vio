@@ -32,26 +32,9 @@ import { useT } from "@/i18n";
 import { PlayerFileVersion } from "../types";
 import { PlayerIndexerRelease } from "../types";
 import { PlayerPlaybackVariant } from "../types";
-import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
-import { SubtitleInventoryItemV3 } from "../protocol-v3";
-import { isAdaptationUnavailableReason } from "../playback-errors";
-import { hasSelectableSessionSubtitles } from "../utils/playableSubtitles";
-import { resolveSubtitleMenuTracks } from "../utils/playableSubtitles";
-import { isOverlayInventoryProvisional } from "../utils/inventoryProvenance";
-import { resolveVersionSubtitleTracks } from "../utils/subtitleInventory";
-import { buildSubtitleChoiceRequests } from "../utils/subtitleChoicePersistence";
-import { sendSubtitleChoiceRequest } from "../utils/subtitleChoicePersistence";
 import { resolveEffectiveVersion } from "../utils/resolveEffectiveVersion";
 import { EffectiveVersionIdentity } from "../utils/resolveEffectiveVersion";
-import { resolveVersionSubstitution } from "../utils/versionSubstitution";
-import { applyVersionAvailability } from "@/hooks/queries/versionLiveness";
 import { VersionLivenessVerdict } from "@/hooks/queries/versionLiveness";
-import { awaitVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
-import { cancelVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
-import { transientTrickplayError } from "@/hooks/queries/trickplay";
-import { useWatchTrickplay } from "@/hooks/queries/trickplay";
-import { useRealtimeEvents } from "@/components/realtimeEventsContext";
-import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
 
 /**
  * WatchPage is the top-level player component.
@@ -859,3 +842,109 @@ const EMPTY_INDEXER_RELEASES: PlayerIndexerRelease[] = [];
 const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
 
 const EMPTY_VERSION_LIVENESS = new Map<number, VersionLivenessVerdict>();
+
+function patchChapterThumbnail(
+  versions: PlayerFileVersion[],
+  fileId: number,
+  chapterIndex: number,
+  thumbnailUrl: string,
+  thumbnailThumbhash?: string,
+): PlayerFileVersion[] {
+  let changed = false;
+  const nextVersions = versions.map((version) => {
+    if (version.file_id !== fileId || !version.chapters?.length) {
+      return version;
+    }
+
+    let versionChanged = false;
+    const nextChapters = version.chapters.map((chapter) => {
+      if (chapter.index !== chapterIndex) {
+        return chapter;
+      }
+      if (
+        chapter.thumbnail_url === thumbnailUrl &&
+        chapter.thumbnail_thumbhash === thumbnailThumbhash
+      ) {
+        return chapter;
+      }
+      changed = true;
+      versionChanged = true;
+      return {
+        ...chapter,
+        thumbnail_url: thumbnailUrl,
+        thumbnail_thumbhash: thumbnailThumbhash,
+      };
+    });
+
+    return versionChanged ? { ...version, chapters: nextChapters } : version;
+  });
+
+  return changed ? nextVersions : versions;
+}
+
+function WatchPartyPlaybackGate(props: WatchPageProps) {
+  const config = usePlayerConfig();
+  const [status, setStatus] = useState<"checking" | "supported" | "unsupported" | "failed">(
+    "checking",
+  );
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    void playbackCapabilitiesV2(config)
+      .then(({ features }) => {
+        if (!cancelled) {
+          setStatus(
+            features.includes("watch_party_coordinator_v1") &&
+              features.includes("fixed_media_file_v1")
+              ? "supported"
+              : "unsupported",
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("failed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [config, attempt]);
+
+  if (status === "supported") return <WatchPagePlayer {...props} />;
+  return (
+    <div className="bg-background fixed inset-0 z-50 flex items-center justify-center px-6">
+      <div className="surface-panel-subtle flex max-w-md flex-col items-center gap-4 rounded-[1.8rem] px-8 py-8 text-center">
+        <p className="text-base font-semibold text-white">
+          {status === "checking" ? "Checking Watch Party support..." : "Watch Party unavailable"}
+        </p>
+        {status !== "checking" && (
+          <p className="text-sm text-white/60">
+            {status === "unsupported"
+              ? "This server needs an update to support Watch Party."
+              : "Unable to check Watch Party support. Please try again."}
+          </p>
+        )}
+        {status === "failed" && (
+          <button
+            type="button"
+            className="rounded-[0.95rem] bg-white/10 px-4 py-2 text-sm font-medium text-white"
+            onClick={() => {
+              setStatus("checking");
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Try Again
+          </button>
+        )}
+        <button
+          type="button"
+          className="rounded-[0.95rem] bg-white/10 px-4 py-2 text-sm font-medium text-white"
+          onClick={() => {
+            void props.onExit();
+          }}
+        >
+          Go Back
+        </button>
+      </div>
+    </div>
+  );
+}

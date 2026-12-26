@@ -46,7 +46,6 @@ import {
   preserveImpersonationAdminSession,
   type StoredImpersonationAdminSession,
 } from "@/lib/impersonationSession";
-import { saveStoredImpersonationAdminSession } from "@/lib/impersonationSession";
 
 /** One sign-in option the server offers, as the v2 listAuthProviders operation describes it. */
 export type AuthProviderOption = V2Result<"GET /api/v2/auth/providers">["items"][number];

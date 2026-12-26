@@ -230,6 +230,9 @@ interface SettingFieldProps {
   /** Direction of a `text` input. Pass `"ltr"` for a path, URL, or network address, which reads left to right in every language. */
   dir?: "ltr";
   className?: string;
+
+  /** `autocomplete` of a `text` input, e.g. `"off"` for a third-party account name. */
+  autoComplete?: string;
 }
 
 export function SettingField({

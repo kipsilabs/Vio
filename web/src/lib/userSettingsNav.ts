@@ -34,6 +34,9 @@ export interface UserSettingsNavItem {
   primaryOrAdmin?: boolean;
   /** Listed only while the server has requests turned on. */
   requiresRequests?: boolean;
+
+  /** Listed only while the profile can create API keys or still holds some. */
+  requiresApiKeys?: boolean;
 }
 
 export interface UserSettingsNavGroup {
@@ -53,6 +56,8 @@ interface UserSettingsNavSource {
   settings?: readonly MessageKey[];
   primaryOrAdmin?: boolean;
   requiresRequests?: boolean;
+
+  requiresApiKeys?: boolean;
 }
 
 interface UserSettingsNavGroupSource {
@@ -660,11 +665,22 @@ const USER_SETTINGS_GROUPS: UserSettingsNavGroupSource[] = [
   },
 ];
 
-interface UserSettingsNavAccess {
+export interface UserSettingsNavAccess {
   /** Admins and primary profiles manage the household's sign-in and profiles. */
   canManageProfiles: boolean;
   /** Whether the server has requests turned on. */
   requestsEnabled: boolean;
+
+  apiKeys: {
+    /**
+     * The server setting that lets every account and profile create keys on
+     * this page. Admins create other keys on the admin API Keys page, so an
+     * admin profile follows the same rule here.
+     */
+    userKeysEnabled: boolean;
+    /** Keys made before the setting was turned off keep working until revoked. */
+    holdsKeys: boolean;
+  };
 }
 
 /**

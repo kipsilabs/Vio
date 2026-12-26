@@ -32,8 +32,6 @@ import type { RowLinkCollection } from "@/lib/homeRows/rowLinks";
 import { cn } from "@/lib/utils";
 import { buildLibraryCollectionCatalogHref } from "@/pages/catalogSearchParams";
 import { useT } from "@/i18n";
-import { ShieldCheck } from "lucide-react";
-import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
 
 /** The collection hero's glass pills, the homepage hero's secondary button. */
 const HERO_PILL =

@@ -439,3 +439,166 @@ describe("SignInSettings confirming with what will be saved", () => {
     );
   });
 });
+
+function ldapInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return {
+    ...oidcInstallation(),
+    id: 6,
+    plugin_id: "silo.auth.ldap",
+    capabilities: [
+      {
+        type: "auth_provider.v1",
+        id: "ldap",
+        display_name: "LDAP",
+        metadata: { connection_test: true },
+        sign_in_mode: "credentials",
+      },
+    ],
+    presentation: { display_name: "LDAP Sign-in" },
+    global_config_schema: [
+      {
+        key: "directory",
+        title: "Directory",
+        json_schema: "{}",
+        required: false,
+        admin_form: { fields: [{ key: "url", label: "Directory URL", control: "TEXT" }] },
+      },
+    ],
+    global_configs: [],
+    auth_bindings: [
+      {
+        capability_id: "ldap",
+        enabled: false,
+        display_order: 1,
+        auto_provision: false,
+        default_login: false,
+        callback_url: "",
+        post_logout_redirect_url: "",
+        created_at: STAMP,
+        updated_at: STAMP,
+      },
+    ],
+    ...overrides,
+  } as unknown as PluginInstallation;
+}
+
+function admin(overrides: Partial<AdminUser>): AdminUser {
+  return {
+    id: 1,
+    username: "root",
+    role: "admin",
+    enabled: true,
+    password_login: true,
+    break_glass: false,
+    ...overrides,
+  } as AdminUser;
+}
+
+let capabilities: Record<string, unknown>;
+
+let failures: Record<string, unknown>;
+
+// Operations that answer only when the test resolves them.
+let held: Record<string, Promise<unknown>>;
+
+let testResult: unknown;
+
+// The server's restart registry, served to the page's useRestartKeys.
+let restartKeys: { keys: string[]; prefixes: string[] };
+
+function problem(type: string, status: number, detail = `raw ${type}`) {
+  return new V2ProblemError("op", {
+    type: `https://siloserver.org/docs/api/v2/problems/${type}`,
+    title: type,
+    status,
+    detail,
+  } as never);
+}
+
+const providerChoice = (name: RegExp) => screen.getByRole("button", { name });
+
+async function pick(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
+  await user.click(providerChoice(name));
+}
+
+/** An OpenID Connect install whose manifest lays its fields out in sections. */
+function sectionedOidc(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return oidcInstallation({
+    global_config_schema: [
+      {
+        key: "connection",
+        title: "Provider connection",
+        description: "Where the provider is.",
+        json_schema: "{}",
+        required: true,
+        admin_form: {
+          fields: [
+            { key: "issuer_url", label: "Issuer URL", control: "TEXT", required: true },
+            { key: "client_secret", label: "Client secret", control: "PASSWORD", secret: true },
+            { key: "provider_logout", label: "Sign out at the provider", control: "SWITCH" },
+          ],
+          sections: [
+            {
+              key: "client",
+              title: "Connect to the provider",
+              collapsible: false,
+              collapsed_default: false,
+              field_keys: ["issuer_url", "client_secret"],
+            },
+            {
+              key: "logout",
+              title: "Sign-out",
+              collapsible: true,
+              collapsed_default: true,
+              field_keys: ["provider_logout"],
+            },
+          ],
+        },
+      },
+      {
+        key: "access",
+        title: "Choose who can sign in",
+        json_schema: "{}",
+        required: false,
+        admin_form: {
+          fields: [{ key: "admin_groups", label: "Admin groups", control: "TEXTAREA" }],
+        },
+      },
+      {
+        key: "display_name",
+        title: "Button label",
+        json_schema: "{}",
+        required: false,
+        admin_form: {
+          fields: [
+            { key: "value", label: "Button label", control: "TEXT", placeholder: "Single sign-on" },
+          ],
+        },
+      },
+    ] as never,
+    ...overrides,
+  });
+}
+
+function tailscaleInstallation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
+  return {
+    ...oidcInstallation(),
+    id: 9,
+    plugin_id: "community.network-access.tailscale",
+    capabilities: [
+      { type: "network_access_provider.v1", id: "tailscale", display_name: "Tailscale" },
+      {
+        type: "auth_provider.v1",
+        id: "tailscale",
+        display_name: "Tailscale",
+        metadata: { display_name: "Tailscale" },
+        sign_in_mode: "network",
+      },
+    ],
+    presentation: { display_name: "Tailscale" },
+    global_config_schema: [],
+    global_configs: [],
+    auth_bindings: [],
+    ...overrides,
+  } as unknown as PluginInstallation;
+}

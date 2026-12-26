@@ -221,6 +221,9 @@ interface CommonOptions {
    * `API_READ_TIMEOUT_MS`, other requests to no limit.
    */
   timeoutMs?: number | false;
+
+  /** For a captured profile, defer deselection until its inline PIN prompt closes. */
+  pinPrompt?: AbortSignal;
 }
 
 export type V2RequestOptions<K extends V2OperationKey> = CommonOptions &

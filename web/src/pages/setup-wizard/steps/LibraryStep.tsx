@@ -16,7 +16,6 @@ import { useStepSummary } from "../useStep";
 import { useWizardContext } from "../WizardContext";
 import { MetadataProvidersSection } from "./MetadataProvidersSection";
 import { Fragment } from "react";
-import { useT } from "@/i18n";
 
 /**
  * Name, type, and folders for one library. Creating and editing share the

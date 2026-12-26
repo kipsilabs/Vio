@@ -47,3 +47,26 @@ describe("SecretField", () => {
     expect(onChange).not.toHaveBeenCalledWith("");
   });
 });
+
+/**
+ * Models a settings-form parent: `null` is an untouched field, `""` is the
+ * dirty empty value that a staged clear writes on save.
+ */
+function FormHarness() {
+  const [staged, setStaged] = useState<string | null>(null);
+  return (
+    <SecretField
+      label="Secret key"
+      value={staged ?? ""}
+      configured
+      onChange={setStaged}
+      onKeep={() => setStaged(null)}
+      onClear={() => setStaged("")}
+      cleared={staged === ""}
+    />
+  );
+}
+
+const CLEAR = { name: "Clear saved value" };
+
+const KEEP = { name: "Keep saved value" };

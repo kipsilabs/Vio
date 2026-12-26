@@ -23,8 +23,6 @@ import { SubtitlesStep } from "./setup-wizard/steps/SubtitlesStep";
 import { ConnectStep } from "./setup-wizard/steps/ConnectStep";
 import { FeaturesStep } from "./setup-wizard/steps/FeaturesStep";
 import { DoneStep } from "./setup-wizard/steps/DoneStep";
-import { useAdminMessages } from "@/i18n";
-import { useT } from "@/i18n";
 
 function StepContent({ step }: { step: WizardStepId }) {
   switch (step) {

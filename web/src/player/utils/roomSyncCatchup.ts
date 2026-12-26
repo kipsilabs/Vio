@@ -134,7 +134,7 @@ export function roomSeekAlreadyPending(
  * seeks to the room instead, only when the drift exceeds PAUSED_SEEK and the
  * element reaches the room position without a rebuild.
  */
-function roomLoopSeekDue(driftSeconds: number, targetLocallySeekable: boolean): boolean {
+export function roomLoopSeekDue(driftSeconds: number, targetLocallySeekable: boolean): boolean {
   return targetLocallySeekable && Math.abs(driftSeconds) > roomSyncPausedSeekSeconds;
 }
 

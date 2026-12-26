@@ -1,7 +1,6 @@
 import { compactHdrSuffix, prettyResolution } from "@/lib/mediaFormat";
 import { t } from "@/i18n";
 import type { OverlayData, OverlayDef, OverlayIconId } from "../types";
-import { OverlayId } from "../types";
 
 // Tech overlays — derived from the media file (codec, container, resolution,
 // audio properties). All data flows through OverlaySummary on the backend.

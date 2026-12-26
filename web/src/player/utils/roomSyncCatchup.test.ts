@@ -266,3 +266,11 @@ describe("room rebuild budget", () => {
     expect(roomReloadAllowed(budget, 200_000)).toBe(false);
   });
 });
+
+function seekableRanges(ranges: Array<[number, number]>): TimeRanges {
+  return {
+    length: ranges.length,
+    start: (index: number) => ranges[index]?.[0] ?? 0,
+    end: (index: number) => ranges[index]?.[1] ?? 0,
+  } as TimeRanges;
+}

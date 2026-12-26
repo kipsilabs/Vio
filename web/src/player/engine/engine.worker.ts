@@ -50,23 +50,15 @@ import { openReaderSource } from "./readerSource";
 import { redactStreamUrls, type EngineSourceSpec } from "./source";
 import { copyPlanes, planePool, RAW_PLANE_FORMATS } from "./planeCopy";
 import { videoStarts, type VideoStart } from "./videoStart";
-import { continuousAudioStart } from "./audioMix";
 import { defaultSpeakers } from "./audioMix";
-import { LinearResampler } from "./audioMix";
-import { mixMatrix } from "./audioMix";
-import { mixToInterleaved } from "./audioMix";
 import { SERVER_PCM_FORMATS } from "./audioMix";
 import { speakersFromMask } from "./audioMix";
 import { unpackPCM } from "./audioMix";
 import { PCMFormat } from "./audioMix";
-import { PreviousAudioFrame } from "./audioMix";
 import { FFmpegAudioCodec } from "./codecs";
 import { FFmpegAudioDecoder } from "./ffmpegAudioDecoder";
 import { loadFFmpegAudioDecoders } from "./ffmpegAudioDecoder";
 import { DecodedAudioFrame } from "./ffmpegAudioDecoder";
-import { hevcLengthSize } from "./hevc";
-import { stripDolbyVisionNalUnits } from "./hevc";
-import { EnginePlaneFrame } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -826,4 +818,86 @@ function pcmAudioDecoder(format: PCMFormat): AudioDecoderAdapter {
     },
     close() {},
   };
+}
+
+interface DecodedAudio {
+  planes: Float32Array[];
+  sampleRate: number;
+  speakers: number[];
+  timestamp: number;
+}
+
+interface AudioDecoderAdapter {
+  decode(packet: EncodedPacket): Promise<DecodedAudio[]>;
+  flush(): Promise<DecodedAudio[]>;
+  close(): void;
+}
+
+const planePool: ArrayBuffer[] = [];
+
+function toBytes(source: AllowSharedBufferSource): Uint8Array {
+  // SharedArrayBuffer is not even defined without cross-origin isolation, so
+  // only views and plain buffers are told apart.
+  return ArrayBuffer.isView(source)
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
+}
+
+const RAW_PLANE_FORMATS = /^I4(20|22|44)P1[02]$/;
+
+/**
+ * Copies a high-bit-depth software frame out as planes. GPU paths quantize an
+ * imported frame to 8 bits; HDR needs the 10-bit codes for clean gradients.
+ */
+async function copyPlanes(frame: VideoFrame): Promise<EnginePlaneFrame> {
+  const format = frame.format!;
+  const rect = frame.visibleRect!;
+  const bitDepth = format.endsWith("P12") ? 12 : 10;
+  const chromaWidth = format.startsWith("I444") ? rect.width : Math.ceil(rect.width / 2);
+  const chromaHeight = format.startsWith("I420") ? Math.ceil(rect.height / 2) : rect.height;
+  const lumaBytes = rect.width * rect.height * 2;
+  const chromaBytes = chromaWidth * chromaHeight * 2;
+  const buffer = planeBuffer(lumaBytes + chromaBytes * 2);
+  const offsets: [number, number, number] = [0, lumaBytes, lumaBytes + chromaBytes];
+  const strides: [number, number, number] = [rect.width * 2, chromaWidth * 2, chromaWidth * 2];
+  try {
+    await frame.copyTo(buffer, {
+      rect,
+      layout: [
+        { offset: offsets[0], stride: strides[0] },
+        { offset: offsets[1], stride: strides[1] },
+        { offset: offsets[2], stride: strides[2] },
+      ],
+    });
+  } catch (error) {
+    // The caller falls back to handing the frame over; keep the buffer for the next copy.
+    planePool.push(buffer);
+    throw error;
+  }
+  return {
+    timestamp: frame.timestamp / 1e6,
+    duration: (frame.duration ?? 0) / 1e6,
+    bitDepth,
+    width: rect.width,
+    height: rect.height,
+    chromaWidth,
+    chromaHeight,
+    buffer,
+    offsets,
+    strides,
+  };
+}
+
+async function createAudioDecoder(
+  run: number,
+  codec: string,
+  track: InputAudioTrack,
+): Promise<AudioDecoderAdapter> {
+  if (isFFmpegAudioCodec(codec)) return ffmpegAudioDecoder(codec, track);
+  const pcm = SERVER_PCM_FORMATS[codec];
+  if (pcm) return pcmAudioDecoder(pcm);
+  const config = await track.getDecoderConfig();
+  if (!config)
+    throw new EngineFailure(ENGINE_FAILURES.audioDecode, `No decoder configuration for ${codec}.`);
+  return webCodecsAudioDecoder(config, run);
 }

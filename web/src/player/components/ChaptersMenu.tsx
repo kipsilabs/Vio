@@ -5,7 +5,6 @@ import { formatTime } from "../utils/formatTime";
 import { PreviewImage } from "./PreviewImage";
 import { PlayerMenuSurface } from "./PlayerMenuSurface";
 import { useT } from "@/i18n";
-import { numberText } from "@/i18n";
 
 interface ChaptersMenuProps {
   chapters: PlayerChapter[];

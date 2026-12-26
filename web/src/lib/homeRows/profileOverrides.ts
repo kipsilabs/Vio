@@ -24,6 +24,14 @@ export interface SectionOverrideIds {
    * row counts as changed.
    */
   baseline?: SettingsSectionEntry[];
+
+  /**
+   * The ids of the rows this save lists (see `SaveOverridesRequest.listed_ids`).
+   * With it, a `removed` marker goes out only for a listed row: a saved marker
+   * for a row the editor never read stays as stored. Without it every removal
+   * the page holds is sent.
+   */
+  listed?: ReadonlySet<string>;
 }
 
 type ServerRowFields = Pick<SectionOverride, "title" | "featured" | "item_limit" | "config">;

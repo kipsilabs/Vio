@@ -2387,3 +2387,14 @@ it("keeps the prepared room session when the command releases the countdown", as
   });
   view.unmount();
 });
+
+const startBase = {
+  fileId: 42,
+  profileId: "profile-1",
+  playbackAttemptId: "attempt-0123456789",
+  qualityPreference: "auto",
+  position: 0,
+  forceStartPosition: false,
+  clientCapabilities: fixtureClientCapabilitiesV3(),
+  clientPlaybackContext: fixtureClientPlaybackContextV3(),
+};

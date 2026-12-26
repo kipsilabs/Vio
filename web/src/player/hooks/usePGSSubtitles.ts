@@ -63,6 +63,23 @@ export interface UsePGSSubtitlesOptions {
    */
   bottomInsetPx?: number;
   onLoadState?: (state: PGSLoadState) => void;
+
+  /**
+   * The server reported `subtitle_source_changed`: the plan's subtitle
+   * inventory is stale and the player must refresh it. The fetcher stops
+   * retrying; the caller replans, which rebuilds it.
+   */
+  onSourceChanged?: () => void;
+  /**
+   * Rebuild the parser and fetcher when the plan's subtitle source, cue set,
+   * transport, replay, or refresh generation changes. Any of these makes the
+   * timeline and the windows fetched against the old release wrong.
+   */
+  sourceGeneration?: number;
+  cueRevision?: number;
+  transportRevision?: number;
+  replayRevision?: number;
+  refreshRevision?: number;
 }
 
 /**

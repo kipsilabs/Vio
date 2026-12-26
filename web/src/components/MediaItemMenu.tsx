@@ -91,10 +91,6 @@ import {
   showsWatchedQuickAction,
   type CardQuickActionMode,
 } from "@/lib/cardQuickActions";
-import { lazy } from "react";
-import { Trash2 } from "lucide-react";
-import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
-import { useDeleteMediaItem } from "@/hooks/queries/items";
 
 // Edit Metadata and Match Item are curator tools, yet every media card carries
 // this menu, so the dialogs load on demand instead of with the launch bundle.
@@ -209,7 +205,7 @@ function isInProgressVideo(mediaType: MediaItemType, hasResumePosition: boolean)
   return (mediaType === "movie" || mediaType === "episode") && hasResumePosition;
 }
 
-function buildMediaItemMenuModel({
+export function buildMediaItemMenuModel({
   live,
   mediaType,
   userState,

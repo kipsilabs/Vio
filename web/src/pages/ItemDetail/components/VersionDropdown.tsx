@@ -40,8 +40,6 @@ import {
   useVersionVisibility,
   versionPlayabilityBadge,
 } from "./versionAvailability";
-import { useT } from "@/i18n";
-import { Translate } from "@/i18n";
 
 interface VersionDropdownProps {
   versions: FileVersion[];
@@ -73,6 +71,9 @@ interface VersionDropdownProps {
    * surface cannot cancel.
    */
   onCancelRefresh?: () => Promise<void> | void;
+
+  onSelectEdition?: (key: string) => void;
+  versionPicked?: boolean;
 }
 
 interface EditionOption {

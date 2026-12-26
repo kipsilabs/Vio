@@ -21,7 +21,6 @@ import {
 } from "./player-fetch";
 import { playerV2Origin } from "./player-v2";
 import { randomUUID } from "@/lib/uuid";
-import { t } from "@/i18n";
 
 export type ProgressSample = { position: number; is_paused: boolean };
 

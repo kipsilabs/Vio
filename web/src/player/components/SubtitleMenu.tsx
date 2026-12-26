@@ -32,12 +32,6 @@ import {
   syncProgressPercent,
   syncStatusLabel,
 } from "../utils/subtitleSync";
-import { createPortal } from "react-dom";
-import { dedupeSubtitleTracks } from "../utils/trackDedupe";
-import { ProvisionalTrackBadge } from "./ProvisionalTrackBadge";
-import { DiscoveryRetryButton } from "./DiscoveryRetryButton";
-import { TrackBadge } from "./TrackBadge";
-import { useProvisionalInventoryExpiry } from "../hooks/useProvisionalInventoryExpiry";
 
 interface SubtitleMenuProps {
   tracks: PlayerSubtitleInfo[];
@@ -56,6 +50,27 @@ interface SubtitleMenuProps {
   audioTracks?: PlayerAudioTrack[];
   /** Timing and sync state of the file's syncable tracks (stored and sidecar files). */
   subtitleSync?: SubtitleSync;
+
+  /**
+   * True while the session is replacing its plan or replanning, when the
+   * rendered inventory belongs to the outgoing plan. Keeps the menu shut so a
+   * pick cannot name a stale slot.
+   */
+  locked?: boolean;
+  /**
+   * True while the server's inventory is declared metadata rather than probe
+   * evidence, so the menu says so instead of presenting every row as final.
+   */
+  provisional?: boolean;
+  /** True while the deferred track enumeration is still running. */
+  pending?: boolean;
+  /** True when track discovery terminally failed or timed out. */
+  failed?: boolean;
+  /**
+   * Re-runs track discovery. Shown as a retry once the provisional window
+   * lapses or discovery fails, so a stuck menu is actionable.
+   */
+  onRetryDiscovery?: () => void;
 }
 
 const DELAY_STEP_MS = 100;

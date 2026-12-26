@@ -9,7 +9,6 @@ import type { WatchTogetherRoomSnapshot } from "@/lib/watchTogether";
 import type { ActivityEntry } from "../hooks/useActivityFeed";
 import { MemberAvatar } from "./MemberAvatar";
 import { memberKey, memberTints } from "./members";
-import { SheetTrigger } from "@/components/ui/sheet";
 
 function relativeTime(at: number, now: number, t: Translate) {
   const seconds = Math.max(0, Math.round((now - at) / 1000));

@@ -150,3 +150,10 @@ it("keeps a link ticket from starting in a session that replaced its issuer", as
   await expect(pending!).rejects.toBeInstanceOf(StaleApiRequestContextError);
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
+
+const DIRECTORY = {
+  installation_id: "6",
+  password: "shared-local-password",
+  username: "directory-alice",
+  directory_password: "directory-password",
+};

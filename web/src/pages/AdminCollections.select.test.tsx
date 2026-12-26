@@ -129,3 +129,63 @@ describe("AdminCollections Select collections", () => {
     for (const call of removes) expect(call.headers["If-Match"]).toBe(`"${call.path}#1"`);
   });
 });
+
+/** Starter pack jobs the page sees; `set` re-renders it as a job starts. */
+const applyJobs = vi.hoisted(() => {
+  let jobs: unknown[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    get: () => jobs,
+    set(next: unknown[]) {
+      jobs = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+});
+
+function stored(title: string, overrides: Partial<AdminCollection> = {}): AdminCollection {
+  return {
+    id: title.toLowerCase().replace(/\W+/g, "-"),
+    library_id: "1",
+    library_ids: ["1"],
+    slug: "",
+    title,
+    description: "",
+    collection_type: "manual",
+    visibility: "visible",
+    sort_order: 0,
+    group_id: null,
+    featured: false,
+    poster_url: "",
+    poster_is_collage: false,
+    backdrop_url: "",
+    source_url: "",
+    query_definition: {},
+    sort_config: {},
+    source_config: {},
+    management_mode: "manual",
+    management_source: "",
+    management_key: "",
+    last_sync_status: "",
+    last_sync_message: "",
+    item_count: 0,
+    home_row_count: 0,
+    row_count: 0,
+    created_at: "2026-01-02T03:04:05.000Z",
+    updated_at: "2026-01-02T03:04:05.000Z",
+    ...overrides,
+  };
+}
+
+function Where() {
+  const location = useLocation();
+  return <output aria-label="Location">{`${location.pathname}${location.search}`}</output>;
+}
+
+const location = () => screen.getByRole("status", { name: "Location" }).textContent;
+
+const pathsOf = (operation: string) => v2Recorder.callsOf(operation).map((call) => call.path);

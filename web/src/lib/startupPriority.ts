@@ -11,7 +11,7 @@ import { useSyncExternalStore } from "react";
  */
 
 /** How long a widget waits at most when nothing marks the content loaded. */
-const STARTUP_DEFER_FALLBACK_MS = 1500;
+export const STARTUP_DEFER_FALLBACK_MS = 1500;
 
 let loaded = false;
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined;

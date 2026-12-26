@@ -281,3 +281,5 @@ describe("useSubtitleSync", () => {
     expect(onTimingChanged).not.toHaveBeenCalled();
   });
 });
+
+const START = "POST /api/v2/subtitles/{media_file_id}/sync/{key}";

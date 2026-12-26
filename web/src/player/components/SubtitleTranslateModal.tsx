@@ -15,7 +15,6 @@ import {
 } from "./subtitleTranslateRequest";
 import { quotaPeriodWindowLabel } from "@/lib/quotaPeriods";
 import { useT, type MessageKey } from "@/i18n";
-import { PlayerModalDialog } from "./PlayerModalDialog";
 
 /** Glyph on the close button, which carries a translated label. */
 const CLOSE_GLYPH = "✕";

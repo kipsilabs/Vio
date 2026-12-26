@@ -345,6 +345,25 @@ export interface StartRequestV3 {
   bandwidth_cap_kbps?: number;
   client_capabilities: ClientCodecCapabilitiesV3;
   client_playback_context: ClientPlaybackContextV3;
+
+  /** Audio track identity carried from the current plan into a replacement
+   * start (a version switch); remapped by family onto the new file server-side. */
+  carried_audio_track_id?: string;
+  /**
+   * How the requested file was chosen. `explicit` means the viewer picked a
+   * specific version; the server must not silently substitute another one.
+   * `auto` (or omitted) lets the server adapt the file when the plan is
+   * terminal for a capability reason.
+   */
+  file_selection?: "auto" | "explicit";
+  /** Concrete candidate a previous inventory event offered under this row.
+   *  Set when the viewer picks a track from that offer, so the server binds
+   *  the same release rather than re-resolving an arbitrary one. */
+  offered_virtual_uri?: string;
+  /** When true, the server should force a re-link/re-query of the virtual file
+   *  on this start attempt. Only sent when the viewer explicitly picks an
+   *  unavailable version. */
+  force_relink?: boolean;
 }
 
 export interface TrackIdentityV3 {
@@ -387,6 +406,24 @@ export interface ReplanRequestV3 {
   failure?: FailureV3;
   client_capabilities: ClientCodecCapabilitiesV3;
   client_playback_context: ClientPlaybackContextV3;
+
+  /**
+   * Re-negotiates the session's version-fallback intent. Set when the viewer
+   * re-arms Auto mid-session so a later dead-source recovery rotates even
+   * though the session started on an explicit pick. Omitted leaves the
+   * start-time intent unchanged. Never authorizes a healthy mid-play switch.
+   */
+  auto_fallback?: boolean;
+  /**
+   * The `reason` of the `plan_invalidated` command this replan is answering,
+   * verbatim. Set only by a client that advertises
+   * {@link FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3} and only on the
+   * reconciliation replan, so the server can correlate the response with the
+   * decision it is still holding rather than infer it. Every other replan omits
+   * it: a claim of answering a withdrawal that never happened would be worse
+   * than silence.
+   */
+  answers_plan_invalidation?: string;
 }
 
 export interface RouteEventV3 {
@@ -618,6 +655,84 @@ export interface PlanV3 {
   effective_media_file_id: number;
   source: SourceDescriptorV3;
   subtitle_fidelity_policy: string;
+
+  /**
+   * The file path of the concrete candidate the server resolved a neutral
+   * `virtual://…` requested row to, when the effective source is virtual.
+   * Absent for an ordinary file, where `effective_media_file_id` already names
+   * the source. The collapsed id cannot be matched against catalog version
+   * rows, so clients use this path to adopt the version actually playing.
+   */
+  effective_virtual_uri?: string;
+  /**
+   * Opaque, non-secret revision of the resolved virtual source candidate. It
+   * changes when the server resolves a different candidate for the same virtual
+   * row and stays fixed while the same candidate is served. Clients key
+   * source-change recovery on it because `effective_media_file_id` is the
+   * requested catalog row and does not move on a rotation. Absent for a
+   * non-virtual source and for a virtual row resolved without a candidate.
+   */
+  virtual_source_revision?: string;
+  /**
+   * Authoritative per-track audio inventory of the effective source, mirroring
+   * the subtitle inventory. Clients should prefer it over item metadata: after
+   * a version fallback the effective file can differ from the requested
+   * catalog row, and only this list reflects the tracks the plan actually
+   * plays. Shape matches the catalog's file-version `audio_tracks`.
+   */
+  audio_tracks?: AudioTrackV3[];
+  /**
+   * Whether the plan's track inventory is "declared" (placeholder from
+   * candidate metadata, a deferred probe, or a failed one) or "verified"
+   * (probed by ffprobe). Derived from the served row's probe stamp alone, so a
+   * stale stamp can read "verified" for a plan that served declared metadata.
+   * Absent on older servers; absent is treated as confident.
+   */
+  inventory_status?: string;
+  /**
+   * The resolver's own provenance for a virtual source, qualifying
+   * `inventory_status`: "verified" (this resolve probed the served bytes),
+   * "declared" (provider metadata only), "pending" (a probe is deferred), or
+   * "failed" (a probe ran and failed, so declared metadata is served). Empty or
+   * absent for a non-virtual source. When present it is authoritative over the
+   * stamp-derived `inventory_status`.
+   */
+  inventory_provenance?: string;
+  /**
+   * True when the plan's audio and subtitle inventory is deliberately
+   * provisional: the first-byte URL was handed back with the minimal recipe
+   * and the full enumeration is still being probed. The menus must stay in
+   * their loading state until the follow-up `inventory_updated` push (or a
+   * poll of `inventory_url`) replaces the provisional list. Only set on plans
+   * whose client negotiated the deferred track-inventory lifecycle; never
+   * changes selection or the executable recipe.
+   */
+  tracks_pending?: boolean;
+  /**
+   * Relative URL the client polls (with ETag/If-None-Match) for the refreshed
+   * audio and subtitle inventory without replanning. Present exactly when the
+   * plan defers its enumeration.
+   */
+  inventory_url?: string;
+  /**
+   * The opaque inventory revision the plan was built from. A client that polls
+   * `inventory_url` echoes it as an ETag; a 304 means the deferred probe has
+   * not landed yet.
+   */
+  inventory_revision?: string;
+  /**
+   * The catalog row the client asked for when the effective release differs
+   * from it. Absent when the effective row is the requested one. It lets the
+   * player render an honest substitution notice without first diffing ids.
+   */
+  substituted_from_file_id?: number;
+  /**
+   * The machine-readable cause of a substitution, present only with
+   * `substituted_from_file_id`: a dead release, a provider listing failure, a
+   * transport failure, or a decode rejection. Unknown values are treated as a
+   * generic substitution.
+   */
+  substitution_reason?: string;
 }
 
 export interface TerminalV3 {

@@ -20,7 +20,6 @@ import {
   type ScalingMode,
 } from "./overlayScale";
 import { TOP_BADGE_COMPACT_ICON_GAP, TOP_BADGE_COMPACT_PADDING_INLINE } from "./topBadgeFit";
-import { OverlayDef } from "@/lib/overlays";
 
 // An uploaded image that replaces a whole badge is this many times the
 // height of the text badge it stands in for, so a logo reads as a logo.

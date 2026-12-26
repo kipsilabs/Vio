@@ -22,6 +22,12 @@ export interface BarListProps {
   formatValue?: (value: number) => string;
   emptyLabel?: string;
   className?: string;
+
+  /**
+   * Value of a full-width bar, for a fixed scale such as 100 for
+   * percentages. Without it the largest value in the list fills the track.
+   */
+  max?: number;
 }
 
 function defaultFormatValue(value: number): string {

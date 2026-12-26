@@ -1,5 +1,4 @@
 import type { PlayerSubtitleInfo } from "../types";
-import { SubtitleModeV3 } from "../protocol-v3";
 
 function hasPlayableUrl(track: PlayerSubtitleInfo): boolean {
   return track.url.trim().length > 0;

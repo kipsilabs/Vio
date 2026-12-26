@@ -41,27 +41,9 @@ import { toast } from "sonner";
 import { ResetButton } from "./ResetButton";
 import { SubtitleOffsetControl } from "./SubtitleOffsetControl";
 import { ReactNode } from "react";
-import { Minus } from "lucide-react";
-import { Plus } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { usePercentDraft } from "@/hooks/usePercentDraft";
-import { Select } from "@/components/ui/select";
-import { SelectContent } from "@/components/ui/select";
-import { SelectTrigger } from "@/components/ui/select";
-import { SelectValue } from "@/components/ui/select";
-import { SUBTITLE_SYNC_MAX_MS } from "@/hooks/queries/subtitleSync";
 import { numberText } from "@/i18n";
-import { optionsFor } from "@/lib/settingsDisplay";
-import { settingLabel } from "@/lib/settingsText";
-import { BACKGROUND_STYLE_OPTIONS } from "@/lib/subtitleAppearance";
-import { BG_COLOR_PALETTE } from "@/lib/subtitleAppearance";
-import { computeSubtitleStyles } from "@/lib/subtitleAppearance";
-import { FONT_COLOR_PALETTE } from "@/lib/subtitleAppearance";
-import { FONT_FAMILY_OPTIONS } from "@/lib/subtitleAppearance";
-import { FONT_SIZE_OPTIONS } from "@/lib/subtitleAppearance";
-import { POSITION_OPTIONS } from "@/lib/subtitleAppearance";
 import { isImeComposing } from "@/lib/imeComposition";
 
 /* Languages, subtitle behavior and subtitle appearance are profile preferences. */
@@ -550,4 +532,95 @@ const SUBTITLE_OFFSET_STEP_MS = 100;
 function formatSubtitleOffset(ms: number): string {
   if (ms === 0) return numberText(0);
   return `${ms > 0 ? "+" : "−"}${numberText(Math.abs(ms))}`;
+}
+
+function SettingRow({ label, description, labelForControl = true, children }: SettingRowProps) {
+  const controlId = useId();
+  const labelId = useId();
+  const descriptionId = useId();
+
+  return (
+    <div className="border-border/50 grid gap-3 border-t pt-4 first:border-t-0 first:pt-0 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+      <div className="min-w-0 space-y-0.5">
+        <Label
+          id={labelId}
+          htmlFor={labelForControl ? controlId : undefined}
+          className="text-sm font-medium"
+        >
+          {label}
+        </Label>
+        {description ? (
+          <p id={descriptionId} className="text-muted-foreground text-[13px] leading-relaxed">
+            {description}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex md:justify-end">
+        {children({ id: controlId, labelId, descriptionId })}
+      </div>
+    </div>
+  );
+}
+
+function SubtitleOffsetControl({
+  labelId,
+  descriptionId,
+  valueMs,
+  disabled,
+  onChange,
+}: {
+  labelId: string;
+  descriptionId: string;
+  valueMs: number;
+  disabled: boolean;
+  onChange: (ms: number) => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      aria-describedby={descriptionId}
+      className="flex items-center gap-1"
+    >
+      <Button
+        variant="outline"
+        size="icon"
+        aria-label={t("web.settings.subtitleAppearance.timing.earlier", {
+          ms: SUBTITLE_OFFSET_STEP_MS,
+        })}
+        disabled={disabled || valueMs <= -SUBTITLE_SYNC_MAX_MS}
+        onClick={() => onChange(valueMs - SUBTITLE_OFFSET_STEP_MS)}
+      >
+        <Minus className="h-4 w-4" />
+      </Button>
+      <output
+        aria-live="polite"
+        className="min-w-[5.5rem] text-center font-mono text-sm tabular-nums"
+      >
+        {t("web.settings.subtitleAppearance.timing.offsetValue", {
+          offset: formatSubtitleOffset(valueMs),
+        })}
+      </output>
+      <Button
+        variant="outline"
+        size="icon"
+        aria-label={t("web.settings.subtitleAppearance.timing.later", {
+          ms: SUBTITLE_OFFSET_STEP_MS,
+        })}
+        disabled={disabled || valueMs >= SUBTITLE_SYNC_MAX_MS}
+        onClick={() => onChange(valueMs + SUBTITLE_OFFSET_STEP_MS)}
+      >
+        <Plus className="h-4 w-4" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={disabled || valueMs === 0}
+        onClick={() => onChange(0)}
+      >
+        {t("web.settings.subtitleAppearance.timing.reset")}
+      </Button>
+    </div>
+  );
 }

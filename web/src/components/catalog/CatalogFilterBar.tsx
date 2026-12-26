@@ -21,7 +21,6 @@ import {
   querySortScopeForMediaScope,
   type QuerySortRelevanceScope,
 } from "@/lib/querySortOptions";
-import { Ref } from "react";
 
 interface CatalogFilterBarProps {
   state: GuidedFormState;
@@ -35,6 +34,9 @@ interface CatalogFilterBarProps {
   resultCountLoading?: boolean;
   sourceOrderLabel?: string;
   allowEpisodeMediaScope?: boolean;
+
+  /** The Filters button, so the sheet can return focus to it on close. */
+  filtersButtonRef?: Ref<HTMLButtonElement>;
 }
 
 export const CATALOG_SOURCE_ORDER_SORT_FIELD = "__source_order";

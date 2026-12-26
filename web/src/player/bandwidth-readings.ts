@@ -23,6 +23,13 @@ export interface KeptReading {
    * it is for the connection the server saw.
    */
   network?: string;
+
+  /**
+   * Playback could not sustain `kbps` on this connection. An observed limit
+   * lowers what a later start or replan plans for; it is not a measurement of
+   * its own.
+   */
+  observed?: boolean;
 }
 
 /**

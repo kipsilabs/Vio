@@ -16,7 +16,6 @@ import {
 import {
   DEFAULT_SOURCE_TEXT,
   defaultHint,
-  type PolicyDefaultSource,
 } from "@/components/policyDefaultText";
 import { StreamBitrateLimitInput } from "@/components/StreamBitrateLimitInput";
 import { Input } from "@/components/ui/input";
@@ -38,8 +37,6 @@ import {
 } from "@/lib/playback-quality";
 import { formatStreamBitrateLimit } from "@/lib/streamBitrateLimit";
 import { useT } from "@/i18n";
-import { MessageKey } from "@/i18n";
-import { Translate } from "@/i18n";
 
 // Per-user policy overrides. null = no override, so the field takes its
 // default (see PolicyDefaultSource); a concrete value is an explicit override
@@ -769,3 +766,49 @@ export function PolicyLimitFields({
 // account outside every group the no-group defaults, so their fields name that
 // source instead of a group.
 export type PolicyDefaultSource = "group" | "admin" | "server";
+
+const DEFAULT_SOURCE_TEXT: Record<
+  PolicyDefaultSource,
+  {
+    value: MessageKey;
+    unknown: MessageKey;
+    allLibraries: MessageKey;
+    limitHelp: MessageKey;
+    limitHelpMin: MessageKey;
+    quality: MessageKey;
+  }
+> = {
+  group: {
+    value: "web.profiles.userPolicy.groupValue",
+    unknown: "web.profiles.userPolicy.groupUnknown",
+    allLibraries: "web.profiles.userPolicy.groupAllLibraries",
+    limitHelp: "web.profiles.userPolicy.groupLimitHelp",
+    limitHelpMin: "web.profiles.userPolicy.groupLimitHelpMin",
+    quality: "web.profiles.userPolicy.groupQuality",
+  },
+  admin: {
+    value: "web.profiles.userPolicy.adminValue",
+    unknown: "web.profiles.userPolicy.adminDefault",
+    allLibraries: "web.profiles.userPolicy.adminDefault",
+    limitHelp: "web.profiles.userPolicy.adminLimitHelp",
+    limitHelpMin: "web.profiles.userPolicy.adminLimitHelpMin",
+    quality: "web.profiles.userPolicy.adminQuality",
+  },
+  server: {
+    value: "web.profiles.userPolicy.serverValue",
+    unknown: "web.profiles.userPolicy.serverDefault",
+    allLibraries: "web.profiles.userPolicy.serverDefault",
+    limitHelp: "web.profiles.userPolicy.serverLimitHelp",
+    limitHelpMin: "web.profiles.userPolicy.serverLimitHelpMin",
+    quality: "web.profiles.userPolicy.serverQuality",
+  },
+};
+
+function defaultHint(
+  t: Translate,
+  source: PolicyDefaultSource,
+  effectiveText: string | undefined,
+): string {
+  const text = DEFAULT_SOURCE_TEXT[source];
+  return effectiveText === undefined ? t(text.unknown) : t(text.value, { value: effectiveText });
+}

@@ -266,3 +266,13 @@ it("stops reconnecting after an administrator terminate but not after a stop", a
     unmount();
   }
 });
+
+function notFoundProblem() {
+  return new V2ProblemError("createPlaybackControlSocketTicket", {
+    type: "https://siloserver.org/docs/api/v2/problems/not_found",
+    title: "Not found",
+    status: 404,
+    detail: "Playback session not found.",
+    instance: "/api/v2/playback/sessions/session/control/ws-ticket",
+  });
+}

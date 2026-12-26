@@ -34,6 +34,9 @@ interface AllowCollectionDialogProps {
    * acting primary profile created. Otherwise its current titles are copied.
    */
   live: boolean;
+
+  /** Whether the collection is a personal collection (default) or a server collection. */
+  scope?: "personal" | "server";
 }
 
 /**

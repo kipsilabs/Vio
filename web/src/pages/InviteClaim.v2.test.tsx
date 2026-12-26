@@ -179,3 +179,6 @@ it("joins a link invitation through the Silo app without creating anything first
   expect(posts()).toHaveLength(0);
   expect(auth.completeLogin).not.toHaveBeenCalled();
 });
+
+const emailProblem = (type: string, status: number, errors?: unknown[]) =>
+  problemResponse(status, type, { errors });

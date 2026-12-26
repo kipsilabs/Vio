@@ -7,14 +7,9 @@ import {
   subtitlePlayheadSeconds,
   subtitleWindowUrl,
 } from "../utils/subtitleWindows";
-import { decodeVTTText } from "../utils/parseVTT";
 import { SubtitleCueAlign } from "../utils/parseVTT";
 import { SubtitleCueLine } from "../utils/parseVTT";
-import { subtitleRetryAfterMs } from "../utils/subtitleWindows";
-import { subtitleRetryDelayMs } from "../utils/subtitleWindows";
 import { subtitleWindowStartForPlayhead } from "../utils/subtitleWindows";
-import { isSubtitleSourceChanged } from "../utils/subtitleSourceChanged";
-import { isPlaybackSessionGoneResponse } from "../playback-errors";
 
 // Pull back this many seconds from the current position when starting
 // a fresh fetch, so a quick scrub back still lands inside the window.
@@ -34,6 +29,9 @@ interface SubtitleTrackCarryover {
   windowEnd: number;
   atEOF: boolean;
   hasFetched: boolean;
+
+  /** Source generation the carried cues were fetched under. */
+  sourceGeneration: number;
 }
 
 /**

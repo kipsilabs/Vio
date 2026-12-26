@@ -141,3 +141,25 @@ describe("useDashboardLayout account scoping", () => {
     });
   });
 });
+
+function serverNoLayout() {
+  mocks.query = { data: { etag: '"layout-1"', layout: null, updated_at: null }, isSuccess: true };
+}
+
+function readStored(userId?: number): { version: number; entries: DashboardLayoutEntry[] } {
+  const raw = window.localStorage.getItem(storageKey(userId));
+  if (raw === null) {
+    throw new Error("expected a persisted layout");
+  }
+  return JSON.parse(raw) as { version: number; entries: DashboardLayoutEntry[] };
+}
+
+// A widget joins the registry before it joins DEFAULT_LAYOUT — new widgets
+// ship hidden and are discovered through the Add-widget sheet — so expected
+// "hidden" sets are derived from the registry instead of hardcoded.
+function hiddenWidgetIds(...alsoRemoved: string[]): string[] {
+  const visible = new Set(
+    DEFAULT_LAYOUT.map((entry) => entry.id).filter((id) => !alsoRemoved.includes(id)),
+  );
+  return DASHBOARD_WIDGETS.filter((widget) => !visible.has(widget.id)).map((widget) => widget.id);
+}

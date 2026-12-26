@@ -92,6 +92,35 @@ interface MediaCarouselProps extends MediaCarouselTrackProps {
    * until they first render it, so a wrong one moves the rows below.
    */
   intrinsicHeight?: string;
+
+  loading?: boolean;
+  children: ReactNode;
+  skeletonCount?: number;
+  skeletonAspect?: string;
+  /**
+   * The slide to show, such as the item the page is about. The carousel jumps
+   * to it again whenever it changes, as when the page moves to another item.
+   */
+  startSlide?: number;
+  /**
+   * When true (default) the carousel applies its own page-edge horizontal
+   * padding, so it sits correctly on full-bleed pages (Home, Library). Set to
+   * false when embedding inside an already-padded container (e.g. a
+   * `page-shell` page) so the header and cards align to the parent's content
+   * box instead of picking up a second layer of padding.
+   */
+  edgePadding?: boolean;
+  /**
+   * Compact rows for dense hosts such as pickers and dialogs: a small
+   * uppercase eyebrow title, tighter header spacing, and no page-level gap.
+   */
+  compact?: boolean;
+  windowing?: MediaCarouselWindowing;
+  /**
+   * Called when the last slide comes within one viewport width of view, for a
+   * row that loads more of itself; it may fire again as the row scrolls.
+   */
+  onNearEnd?: () => void;
 }
 
 /**

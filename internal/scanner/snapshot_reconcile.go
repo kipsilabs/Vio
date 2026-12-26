@@ -511,3 +511,26 @@ var groupLocationSnapshot = newSnapshotTable("media_group_locations", "observed_
 		snapshotBoolColumn("is_primary", func(l *models.MediaGroupLocation) bool { return l.IsPrimary }),
 	},
 )
+
+// scannedRootSnapshot has no scope column: root snapshots are only upserted by
+// a scan. The healthy full-scan prune of unseen roots is DeleteMissingByFolder.
+var scannedRootSnapshot = newSnapshotTable("scanned_media_roots", "",
+	func(r *models.ScannedMediaRoot) string { return r.RootPath },
+	[]snapshotColumn[models.ScannedMediaRoot]{
+		snapshotTextColumn("root_path", func(r *models.ScannedMediaRoot) string { return r.RootPath }),
+	},
+	[]snapshotColumn[models.ScannedMediaRoot]{
+		snapshotTextColumn("state", func(r *models.ScannedMediaRoot) string { return r.State }),
+		snapshotTextColumn("inferred_type", func(r *models.ScannedMediaRoot) string { return r.InferredType }),
+		snapshotTextColumn("type_confidence", func(r *models.ScannedMediaRoot) string { return r.TypeConfidence }),
+		snapshotTextColumn("title", func(r *models.ScannedMediaRoot) string { return r.Title }),
+		snapshotIntColumn("year", func(r *models.ScannedMediaRoot) int { return r.Year }),
+		snapshotTextColumn("tmdb_id", func(r *models.ScannedMediaRoot) string { return r.TmdbID }),
+		snapshotTextColumn("imdb_id", func(r *models.ScannedMediaRoot) string { return r.ImdbID }),
+		snapshotTextColumn("tvdb_id", func(r *models.ScannedMediaRoot) string { return r.TvdbID }),
+		snapshotIntColumn("observed_file_count", func(r *models.ScannedMediaRoot) int { return r.ObservedFileCount }),
+		snapshotTextColumn("sample_file_path", func(r *models.ScannedMediaRoot) string { return r.SampleFilePath }),
+		snapshotJSONColumn("evidence_json", func(r *models.ScannedMediaRoot) []byte { return r.EvidenceJSON }),
+		snapshotTextColumn("override_source", func(r *models.ScannedMediaRoot) string { return r.OverrideSource }),
+	},
+)

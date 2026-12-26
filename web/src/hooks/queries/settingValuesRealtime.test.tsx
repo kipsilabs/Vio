@@ -96,3 +96,12 @@ describe("useSettingValuesRealtime", () => {
     },
   );
 });
+
+/** Seeds a resolved value the way a mounted screen's read would have. */
+function seedEffective(queryClient: QueryClient, value: string) {
+  const key = effectiveSettingsQueryKey({ keys: [SETTING_KEYS.UI_THEME] });
+  queryClient.setQueryData<EffectiveSettingsMap>(key, {
+    [SETTING_KEYS.UI_THEME]: { key: SETTING_KEYS.UI_THEME, value, source: "profile" },
+  });
+  return key;
+}

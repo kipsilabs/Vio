@@ -17,7 +17,6 @@ import type {
   WidgetId,
   WidgetRange,
 } from "./types";
-import { useDashboardLayoutWrites } from "@/hooks/queries/admin/dashboardLayout";
 
 /**
  * The unscoped key this cache used before layouts were scoped per account.
@@ -27,7 +26,7 @@ import { useDashboardLayoutWrites } from "@/hooks/queries/admin/dashboardLayout"
  * last to the account that logged in next. It is only ever deleted: its value
  * cannot be attributed to an account, so it is never adopted.
  */
-const LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY = "silo.admin-dashboard-layout.v1";
+export const LEGACY_DASHBOARD_LAYOUT_STORAGE_KEY = "silo.admin-dashboard-layout.v1";
 
 /** Where this account's cached arrangement lives in localStorage. */
 export function dashboardLayoutStorageKey(userId: number): string {

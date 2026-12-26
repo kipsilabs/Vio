@@ -3,7 +3,6 @@ import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
 import { parseSubtitleAppearance, type SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { SubtitleAppearancePanelView } from "@/components/settings/SubtitleAppearancePanelView";
 import type { AdminDeviceSetting } from "@/hooks/queries/admin/users";
-import { adminAuthorityScope } from "@/api/v2/adminAuthority";
 
 interface AdminSubtitleAppearanceDialogProps {
   /**
@@ -29,6 +28,13 @@ interface AdminSubtitleAppearanceDialogProps {
   onSave: (setting: AdminDeviceSetting, value: string) => Promise<unknown>;
   /** Remove the override on the device. Only invoked when `isOverride`. */
   onReset: (setting: AdminDeviceSetting) => void;
+
+  /**
+   * The stored value the device resolves to without its override (the
+   * profile's own, else the app default). Edits made after a reset build on
+   * it; without it they build on the app default.
+   */
+  inherited?: string;
 }
 
 /**

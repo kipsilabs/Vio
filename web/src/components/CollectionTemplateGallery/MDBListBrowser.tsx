@@ -31,17 +31,8 @@ import { cn } from "@/lib/utils";
 import { CollectionTemplateCard, PickRow } from "./CollectionTemplateCard";
 import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
-import { Lock } from "lucide-react";
-import { LineName } from "@/components/MetaLine";
 import { MetaLine } from "@/components/MetaLine";
-import { useMDBListAccountLists } from "@/hooks/queries/userCollectionImports";
 import { MDBListAccountList } from "@/hooks/queries/userCollectionImports";
-import { yourMdblistLists } from "@/lib/collections/copy";
-import { yourMdblistListsProfileHelp } from "@/lib/collections/copy";
-import { yourMdblistListsServerHelp } from "@/lib/collections/copy";
-import { isMdblistAccountPickId } from "@/lib/collections/synced";
-import { mdblistAccountPick } from "@/lib/collections/synced";
-import { mdblistAccountPickId } from "@/lib/collections/synced";
 
 const ALL = "all";
 

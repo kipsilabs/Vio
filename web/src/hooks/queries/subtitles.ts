@@ -36,7 +36,7 @@ interface DownloadSubtitleResponse {
   subtitle: DownloadedSubtitle;
 }
 
-async function fetchDownloadedSubtitles(
+export async function fetchDownloadedSubtitles(
   mediaFileId: number,
   options?: RequestInit,
 ): Promise<DownloadedSubtitle[]> {
