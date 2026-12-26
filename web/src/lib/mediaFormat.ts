@@ -266,3 +266,35 @@ export function formatSessionSubtitle(subtitle: {
     .filter(Boolean)
     .join(" · ");
 }
+
+export function audioTrackIdentity(
+  track: AudioTrackIdentitySource,
+  position: number,
+): AudioTrackIdentity {
+  const language = declaredLanguageLabel(
+    track.languages?.length ? track.languages : [track.language],
+  );
+  if (language) return { title: language, languageUndeclared: false, titleFromFormat: false };
+
+  const format = [audioTrackLabel(track), formatChannels(track.channels)].filter(Boolean).join(" ");
+  if (format) return { title: format, languageUndeclared: true, titleFromFormat: true };
+
+  return {
+    title: t("web.player.audioMenu.trackFallback", { number: position }),
+    languageUndeclared: true,
+    titleFromFormat: false,
+  };
+}
+
+export function stripReleaseSizeToken(releaseName: string): string {
+  if (!releaseName) return "";
+  return releaseName
+    .replace(RELEASE_SIZE_TOKEN, " ")
+    .replace(/\s*[·•|]\s*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function undeclaredLanguageHint(): string {
+  return `${t("web.detail.mediaInfo.row.language")}: ${t("web.detail.audio.unknown")}`;
+}

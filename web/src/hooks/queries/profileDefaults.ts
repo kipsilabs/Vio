@@ -88,3 +88,7 @@ export function useProfileDefaultWriter(effective: EffectiveSettingsMap | undefi
     isSaving: setValue.isPending || clearValue.isPending,
   };
 }
+
+export const DEVICE_SCOPE: SettingIdentity = { scope: "profile_device" };
+
+export const PROFILE_SCOPE: SettingIdentity = { scope: "profile" };

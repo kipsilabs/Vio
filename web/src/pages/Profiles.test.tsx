@@ -54,7 +54,6 @@ vi.mock("@/components/profiles/ProfilePinDialog", () => ({
 }));
 
 import Profiles from "./Profiles";
-import { UserLibrary } from "@/api/types";
 
 function makeProfile(overrides: Partial<Profile> = {}): Profile {
   return {

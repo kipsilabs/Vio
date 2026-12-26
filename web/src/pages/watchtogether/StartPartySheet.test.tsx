@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeItemDetail } from "@/pages/ItemDetail/itemDetail.test-support";
 import { useDetailWatchTogether } from "./DetailWatchTogether";
 import { StartPartySheet } from "./StartPartySheet";
-import { Season } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
   createRoom: vi.fn(async () => ({

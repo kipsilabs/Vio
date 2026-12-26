@@ -190,10 +190,6 @@ import {
 } from "../bandwidth-probe";
 import { networkInformation, type NetworkInformationLike } from "../network-information";
 import { isRightToLeft } from "@/lib/direction";
-import { PlayerIndexerRelease } from "../types";
-import { PlayerVirtualRanking } from "../types";
-import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
-import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
 
 function pillKey(
   event: KeyboardEvent,
@@ -458,57 +454,6 @@ interface VideoPlayerProps {
   live?: PlayerLiveMode;
   /** The movie or episode playing, for Watch Companion; the companion is absent without it. */
   companionContentId?: string;
-
-  /**
-   * Fork-side transport contract. The merged WatchPage publishes these from
-   * the live session; the player wiring for the fork features that read them
-   * lands with the player restore, so the interface accepts them here in the
-   * meantime.
-   */
-  contentId?: string;
-  transportRevision?: number;
-  replayRevision?: number;
-  replanningQuality?: boolean;
-  pendingSwitchFileId?: number | null;
-  initialSubtitleError?: string | null;
-  activeVirtualUri?: string | null;
-  indexerReleases?: PlayerIndexerRelease[];
-  virtualRanking?: PlayerVirtualRanking;
-  autoFallback?: boolean;
-  onSelectAutoVersion?: () => void;
-  onRefreshVersions?: () => Promise<void>;
-  onCancelRefresh?: () => Promise<void> | void;
-  onSessionLost?: () => void;
-  onSessionGone?: () => void;
-  /**
-   * Starts a fresh session after the current one cannot continue. The argument
-   * is the viewer's live play intent at the click: the refusal card pauses the
-   * element to restore the pre-seek position, so that pause is not the intent
-   * the replacement should inherit.
-   */
-  onRestartPlayback?: (autoplayIntent?: boolean) => void;
-  onExpediteReconnect?: () => void;
-  profileLanguage?: string | null;
-  audioInventoryProvisional?: boolean;
-  subtitleInventoryProvisional?: boolean;
-  inventoryPending?: boolean;
-  inventoryFailed?: boolean;
-  onRetryInventory?: () => void;
-  onSourceCommitted?: (payload: PlaybackSourceCommittedPayload) => void;
-  onInventoryUpdated?: (payload: PlaybackInventoryUpdatedPayload) => void;
-  /**
-   * Whether the session judged that refused replan retryable: the server's own
-   * verdict on the terminal, or the client's fresh-start recovery for a refused
-   * seek. The error overlay offers Try again only then.
-   */
-  replanErrorRetryable?: boolean;
-  /**
-   * The session's machine-readable reason for `replanError`. A stalled replan
-   * (`replan_timeout`) armed no transport guard, so it is surfaced even though
-   * the previous plan's transport never reported a failure.
-   */
-  replanErrorReason?: string | null;
-  autoPlayNextPreview?: boolean;
 }
 
 const EXIT_PROGRESS_FLUSH_TIMEOUT_MS = 1_000;
@@ -6839,5 +6784,3 @@ export function VideoPlayer({
     </div>
   );
 }
-
-export const PROGRESSIVE_REMUX_SEEK_NO_BYTES_MS = 15_000;

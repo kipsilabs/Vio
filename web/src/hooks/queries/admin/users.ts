@@ -55,7 +55,6 @@ import {
 } from "./mirroredSettings";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { AdminUser } from "@/api/types";
 
 const ADMIN_STALE_TIME = 30_000;
 
@@ -793,8 +792,4 @@ export function useResetAdminDeviceLearnedLimit() {
       }),
     onError: () => toast.error(t("web.admin.common.users.clearLearnedLimitFailed")),
   });
-}
-
-export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
-  return listAdminUsers(captureAdminUserAuthority(), signal);
 }

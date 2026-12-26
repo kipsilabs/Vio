@@ -651,3 +651,9 @@ export function isCatalogSearchLanding(state: ReturnType<typeof parseCatalogSear
     state.query_definition.groups.length === 0
   );
 }
+
+export function buildSaveAsSmartCollectionHref(state: CatalogSearchState): string {
+  const params = buildCatalogFilterSearchParams({ ...state, source: "query", q: undefined });
+  params.set("smart", "1");
+  return `/collections/new?${params.toString()}`;
+}

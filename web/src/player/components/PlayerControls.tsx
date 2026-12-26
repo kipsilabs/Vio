@@ -47,9 +47,6 @@ import {
 } from "./PlayerControlsParts";
 import { useT } from "@/i18n";
 import { usePlayerEndTime } from "../hooks/usePlayerEndTime";
-import { EffectiveRecipeV3 } from "../protocol-v3";
-import { SourceDescriptorV3 } from "../protocol-v3";
-import { PlayerIndexerRelease } from "../types";
 
 interface PlayerControlsProps {
   /** The profile's rewind/fast-forward intervals, shown on the transport buttons. */
@@ -159,40 +156,6 @@ interface PlayerControlsProps {
   onSurfaceTap?: (event: MouseEvent<HTMLElement>) => void;
   /** The Watch Companion button; absent when the companion is not available. */
   companionButton?: ReactNode;
-
-  /** True while the server's subtitle inventory is declared, not probed. */
-  subtitleInventoryProvisional?: boolean;
-  /** True while deferred track enumeration is still running. */
-  inventoryPending?: boolean;
-  /** True when track discovery terminally failed or timed out. */
-  inventoryFailed?: boolean;
-  /**
-   * Re-runs track discovery for both menus after a stalled or failed
-   * provisional inventory. Absent means the menu only restarts its own
-   * discovery window.
-   */
-  onRetryInventory?: () => void;
-  /**
-   * True while a replace or replan is in flight and the on-screen track
-   * inventory still belongs to the outgoing plan. Keeps the audio and subtitle
-   * menus shut so a pick cannot be read off that stale inventory.
-   */
-  trackMenusLocked?: boolean;
-  /** True while the server's audio inventory is declared, not probed. */
-  audioInventoryProvisional?: boolean;
-  /** Fallback inputs for servers that do not publish `active_quality`. */
-  deliveredRecipe?: EffectiveRecipeV3;
-  playbackSource?: Pick<SourceDescriptorV3, "height" | "bitrate_kbps">;
-  /** Releases on the indexers that are not downloaded on the provider yet. */
-  indexerReleases?: PlayerIndexerRelease[];
-  /** The item id, so the menu can request an indexer release. */
-  contentId?: string;
-  /** Arms automatic version fallback from the version menu's Auto row. */
-  onSelectAutoVersion?: () => void;
-  /** Whether automatic version fallback is currently armed. */
-  autoFallback?: boolean;
-  onRefreshVersions?: () => Promise<void>;
-  onCancelRefresh?: () => Promise<void> | void;
 }
 
 /**

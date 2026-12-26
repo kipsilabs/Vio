@@ -54,3 +54,14 @@ func SubtitleInventoryToken(tracks []models.SubtitleTrack) string {
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:8])
 }
+
+// CodecCarriesDolbyVisionV3 reports whether a video bitstream codec can carry
+// a Dolby Vision RPU.
+func CodecCarriesDolbyVisionV3(codec string) bool {
+	switch normalizeCodecV3(codec) {
+	case "h264", "mpeg2video", "mpeg2", "vp9", "vc1", "mpeg4":
+		return false
+	default:
+		return true
+	}
+}

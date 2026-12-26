@@ -320,25 +320,6 @@ export interface OnNowPlace {
   after: string | null;
 }
 
-const HOME_BANNER_PREFIX = "silo-home-banner:";
-
-/**
- * Whether a profile's Home showed a banner the last time it loaded in this
- * browser, so Home's first loading screen can reserve one only for profiles
- * that have it. A profile with no record gets no banner, as the default Home
- * layout has none.
- */
-export const homeBannerHint = {
-  get(profileId: string | null): boolean {
-    return profileId !== null && getRaw(`${HOME_BANNER_PREFIX}${profileId}`) === "1";
-  },
-  set(profileId: string | null, shown: boolean): void {
-    if (profileId === null) return;
-    if (shown) setRaw(`${HOME_BANNER_PREFIX}${profileId}`, "1");
-    else removeRaw(`${HOME_BANNER_PREFIX}${profileId}`);
-  },
-};
-
 /**
  * Where On Now rows with cards stood on a profile's Home the last time it
  * loaded in this browser, so Home can hold their places until it knows them

@@ -97,3 +97,24 @@ export function resumeVersionForPlan(
     ? requested
     : undefined;
 }
+
+export function reloadStartSeconds(
+  planStartSeconds: number,
+  replacedPlayheadSeconds: number | null,
+): number {
+  if (replacedPlayheadSeconds === null || !Number.isFinite(replacedPlayheadSeconds)) {
+    return planStartSeconds;
+  }
+  return replacedPlayheadSeconds > planStartSeconds ? replacedPlayheadSeconds : planStartSeconds;
+}
+
+export function replacedTransportPlayheadSeconds(
+  sameSession: boolean,
+  currentTimeSeconds: number,
+  timelineOffsetSeconds = 0,
+): number | null {
+  if (!sameSession || !Number.isFinite(currentTimeSeconds) || currentTimeSeconds <= 0) {
+    return null;
+  }
+  return toPlayerTime(currentTimeSeconds, timelineOffsetSeconds);
+}

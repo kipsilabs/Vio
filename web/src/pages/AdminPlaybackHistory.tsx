@@ -32,7 +32,6 @@ import { HistoryTableRow } from "./admin-history/HistoryTableRow";
 import { SessionDetailSheet } from "./admin-history/SessionDetailSheet";
 import { InsightKpiCard } from "./admin-insights/insightsShared";
 import { getAdaptationReasonByCode } from "./adminActivityReasons";
-import { MessageKey } from "@/locales/keys";
 
 const ALL_VALUE = "all";
 const PAGE_SIZE_OPTIONS = ["25", "50", "100"] as const;

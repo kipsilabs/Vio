@@ -3,8 +3,6 @@ import type { RequestRouteConditions } from "@/api/v2/adminRequests";
 
 import { conditionRows, rowsToConditions } from "./requestRoutingModel";
 import { conditionsCover } from "./requestRoutingWarnings";
-import { RequestIntegration } from "@/api/types";
-import { RequestRoute } from "@/api/v2/adminRequests";
 
 describe("condition rows", () => {
   it("round-trips includes, exclusions, years and a rating", () => {
@@ -64,16 +62,3 @@ describe("never-used rules", () => {
     ).toBe(true);
   });
 });
-
-function server(id: string, name: string, kind: "radarr" | "sonarr", extra = {}) {
-  return {
-    id,
-    name,
-    enabled: true,
-    base_url: "",
-    has_api_key: true,
-    installation_id: 1,
-    plugin_config: { service_kind: kind },
-    ...extra,
-  } as RequestIntegration;
-}

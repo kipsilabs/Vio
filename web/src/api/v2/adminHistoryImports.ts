@@ -202,7 +202,7 @@ export async function createAdminImportMapping(input: CreateHistoryImportMapping
   const body = {
     ...input,
     source_id: String(input.source_id),
-    vio_user_id: String(input.vio_user_id),
+    silo_user_id: String(input.silo_user_id),
   };
   const result = await v2("POST /api/v2/admin/history-imports/mappings", {
     body,

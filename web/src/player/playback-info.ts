@@ -516,11 +516,3 @@ function displayValue(value?: string): string {
 function isPositive(value?: number): value is number {
   return Number.isFinite(value) && value != null && value > 0;
 }
-
-const LADDER_CLASS_BOXES = [
-  { width: 854, height: 480 },
-  { width: 960, height: 540 },
-  { width: 1280, height: 720 },
-  { width: 1920, height: 1080 },
-  { width: 3840, height: 2160 },
-] as const;

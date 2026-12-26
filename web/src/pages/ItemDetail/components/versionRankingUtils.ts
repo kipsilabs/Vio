@@ -29,7 +29,7 @@ export function resolutionScore(res: string): number {
   return RESOLUTION_RANK[res.trim().toLowerCase()] ?? -1;
 }
 
-function audioScore(codec: string): number {
+export function audioScore(codec: string): number {
   const lower = codec.toLowerCase();
   for (const [key, score] of Object.entries(AUDIO_RANK)) {
     if (lower.includes(key)) return score;
@@ -283,4 +283,32 @@ export function selectedDownloadVersions(
       : selectDefaultVersion(part.versions, qualityPreference);
     return file ? [file] : [];
   });
+}
+
+/** The row Play will start, and why a different row than the preferred one. */
+export interface ItemVersionSelection {
+  version: FileVersion | null;
+  /**
+   * Set only when the page could not play the row it preferred. `skipped` is
+   * null when that row is no longer in the list at all; `selected` is the row
+   * Play will start, which equals `skipped` when no other row is playable.
+   */
+  fallback: {
+    reason: VersionFallbackReason;
+    skipped: FileVersion | null;
+    selected: FileVersion | null;
+  } | null;
+}
+
+export function sortPlaybackVariantsByEditionPreference(
+  playbackVariants: PlaybackVariant[],
+): PlaybackVariant[] {
+  return playbackVariants
+    .map((variant, index) => ({ variant, index }))
+    .sort(
+      (a, b) =>
+        playbackVariantEditionPreference(a.variant) - playbackVariantEditionPreference(b.variant) ||
+        a.index - b.index,
+    )
+    .map(({ variant }) => variant);
 }

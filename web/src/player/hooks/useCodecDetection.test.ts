@@ -100,5 +100,3 @@ it("does not claim native Firefox HDR on SDR from a positive decode-only answer"
   const { result } = renderHook(useCodecDetection);
   expect(result.current.hdrDetails.hdr10).toBe(false);
 });
-
-type DecodeAnswer = Pick<MediaCapabilitiesDecodingInfo, "supported" | "smooth" | "powerEfficient">;

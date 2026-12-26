@@ -6,7 +6,6 @@ import { useAudiobookPlayback, type AudiobookPlayback } from "./useAudiobookPlay
 import type { AudiobookFile } from "@/lib/audiobooks/types";
 import { resetCodecDetectionForTests } from "@/player/hooks/useCodecDetection";
 import { resetSessionMutations } from "@/player/session-mutations";
-import { PlaybackRealtimeCommandEnvelope } from "@/player/realtime-protocol";
 
 const reportBookProgress = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/queries/progress", () => ({

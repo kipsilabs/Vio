@@ -54,7 +54,6 @@ import { cn } from "@/lib/utils";
 
 import { ChoiceButtons } from "@/components/settings/ChoiceButtons";
 import { ResetButton } from "./ResetButton";
-import { CardOverlayPrefs } from "@/lib/overlays";
 
 type ShortcutChoice = "off" | EnabledCardQuickActionMode;
 
@@ -86,9 +85,6 @@ interface BadgeAdjustProps {
   images: readonly OverlayImage[];
   supportsStyles: boolean;
   onChange: (next: Partial<OverlayItemConfig>) => void;
-
-  overlayId: OverlayId;
-  prefs: CardOverlayPrefs;
 }
 
 /** Where one badge sits, its color, its icon, and its images, behind one button. */
@@ -239,13 +235,6 @@ function BadgeAdjust({
 interface BadgeRowProps extends BadgeAdjustProps {
   description?: string;
   hint?: string;
-
-  overlayId: OverlayId;
-  prefs: CardOverlayPrefs;
-  shortcutsOn: boolean;
-  images: readonly OverlayImage[];
-  supportsStyles: boolean;
-  onUpdate: (next: CardOverlayPrefs) => void;
 }
 
 function BadgeRow({ description, hint, ...adjust }: BadgeRowProps) {

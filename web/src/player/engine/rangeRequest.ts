@@ -7,7 +7,7 @@ import type { createMeteredFetch, MediaRun } from "./mediaFetch";
  * the fetch. `dispose()` ends the timer and the link to `signal`, and aborts the request's signal,
  * which frees a response that nobody read to its end. A deadline abort ends only this request.
  */
-function inactivitySignal(
+export function inactivitySignal(
   signal: AbortSignal,
   ms: number,
 ): { signal: AbortSignal; touch: () => void; dispose: () => void } {
@@ -34,7 +34,7 @@ function inactivitySignal(
  * `h2`, `h3`), or an empty string when it reports none: a cross-origin response says only when
  * its server sent `Timing-Allow-Origin`.
  */
-function responseProtocol(url: string | URL | Request): string {
+export function responseProtocol(url: string | URL | Request): string {
   const href = url instanceof Request ? url.url : String(url);
   const name = typeof location === "undefined" ? href : new URL(href, location.href).href;
   const entries = performance.getEntriesByName?.(name, "resource") as

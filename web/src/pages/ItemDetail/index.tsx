@@ -38,8 +38,6 @@ const AudiobookDetailSkeleton = lazy(() => import("./AudiobookDetailSkeleton"));
 interface HomeItemTransitionShape {
   hidePoster: boolean;
   hasLogo: boolean;
-
-  compact: boolean;
 }
 
 const NEUTRAL_HOME_ITEM_TRANSITION_SHAPE: HomeItemTransitionShape = {

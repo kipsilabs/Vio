@@ -7,8 +7,6 @@ import {
   subtitlePlayheadSeconds,
   subtitleWindowUrl,
 } from "../utils/subtitleWindows";
-import { SubtitleCueAlign } from "../utils/parseVTT";
-import { SubtitleCueLine } from "../utils/parseVTT";
 
 // Pull back this many seconds from the current position when starting
 // a fresh fetch, so a quick scrub back still lands inside the window.
@@ -28,9 +26,6 @@ interface SubtitleTrackCarryover {
   windowEnd: number;
   atEOF: boolean;
   hasFetched: boolean;
-
-  /** Source generation the carried cues were fetched under. */
-  sourceGeneration: number;
 }
 
 /**
@@ -479,14 +474,4 @@ export function useSubtitleTracks(
   }, [liveCues, activeIsLive, activeSubtitleIndex, liveTrackKey, videoRef]);
 
   return activeCueTexts;
-}
-
-/** A cue on screen, with the placement its source cue declared. */
-export interface ActiveSubtitleCue {
-  text: string;
-  align?: SubtitleCueAlign;
-  line?: SubtitleCueLine;
-  position?: number;
-  size?: number;
-  vertical?: "rl" | "lr";
 }
