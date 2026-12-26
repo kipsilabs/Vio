@@ -2043,3 +2043,4 @@
 ./internal/metadata TestRebindRetriesDeadlockWithEpisodeWriteDB
 ./internal/historyimport TestReimportWritesOnlyPlaysSiloLacks
 ./internal/backup TestPreviewComparesManyImagesDB
+./internal/storagetransition TestPreserveUploadsCopiesUploadedArtworkDB

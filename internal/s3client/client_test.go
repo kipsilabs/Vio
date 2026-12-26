@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -629,4 +630,90 @@ func TestClientRetriesProviderRateLimits(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A caller that finds its object stored skips the PUT, so the check waits for
+// the fence too: otherwise it could reuse an object a storage move left behind.
+func TestObjectMatchesWaitsForTheFence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var heads atomic.Int32
+		client := newMutationFenceTestClient(func(*http.Request) (*http.Response, error) {
+			heads.Add(1)
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
+		})
+		release, err := client.BeginMutationFence(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.ObjectMatches(t.Context(), client.Bucket(), "k.webp", []byte("image"))
+			done <- err
+		}()
+		synctest.Wait()
+		if got := heads.Load(); got != 0 {
+			t.Fatalf("ObjectMatches passed an active fence: %d requests", got)
+		}
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// PutObjectChecked runs its check after the fence's wait, not before it, so a
+// lock that died while the write queued stops it before the request is sent.
+func TestPutObjectCheckedRunsCheckAfterTheFence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var puts atomic.Int32
+		client := newMutationFenceTestClient(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPut {
+				puts.Add(1)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+		})
+		errLost := errors.New("lock lost")
+		var lost atomic.Bool
+		check := func(context.Context) error {
+			if lost.Load() {
+				return errLost
+			}
+			return nil
+		}
+		put := func() <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				done <- client.PutObjectChecked(t.Context(), client.Bucket(), "k.webp", []byte("image"), PutOptions{}, check)
+			}()
+			return done
+		}
+
+		release, err := client.BeginMutationFence(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := put()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("PutObjectChecked() passed an active fence: %v", err)
+		default:
+		}
+		lost.Store(true)
+		release()
+		if err := <-done; !errors.Is(err, errLost) {
+			t.Fatalf("PutObjectChecked() after the lock died = %v, want the check's error", err)
+		}
+		if got := puts.Load(); got != 0 {
+			t.Fatalf("%d PUT requests were sent after the check failed, want 0", got)
+		}
+
+		lost.Store(false)
+		if err := <-put(); err != nil {
+			t.Fatalf("PutObjectChecked() with a passing check = %v", err)
+		}
+		if got := puts.Load(); got != 1 {
+			t.Fatalf("%d PUT requests were sent, want 1", got)
+		}
+	})
 }
