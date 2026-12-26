@@ -368,6 +368,10 @@ export const CONNECTION_LOST_ERROR: PlaybackPolicyErrorDescription = {
     "Silo lost its connection to the server and couldn't reconnect. Check your connection, then try again to continue where you left off.",
 };
 
+export function connectionLostError(): PlaybackPolicyErrorDescription {
+  return CONNECTION_LOST_ERROR;
+}
+
 /**
  * Describes the transport-level failures the v3 endpoints still express as HTTP
  * status codes, which are the ones about the *request* rather than the plan.

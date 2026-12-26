@@ -22,7 +22,7 @@ export interface PlayerConfig {
    * `X-Silo-Device-Id` used for device-scoped playback settings, plus the
    * device name and platform the server records on the session.
    */
-  getDeviceHeaders: () => Record<string, string>;
+  getDeviceHeaders?: () => Record<string, string>;
   /** Optional async token refresh callback on 401 response. */
   refreshToken?: () => Promise<boolean>;
   /** Account/server generation; unchanged by automatic token rotation. */
@@ -36,7 +36,7 @@ export interface PlayerConfig {
   onSessionStopped?: () => void;
 
   /** Stable device identity used for device-scoped playback settings. */
-  getDeviceId: () => string;
+  getDeviceId?: () => string;
 }
 
 const PlayerConfigCtx = createContext<PlayerConfig | null>(null);

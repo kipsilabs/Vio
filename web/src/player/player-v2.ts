@@ -105,7 +105,7 @@ interface ProblemLike {
  * route literals already carry their "/api/v2/..." prefix. Older embedding
  * hosts may still provide the bridge base URL.
  */
-export function playerV2Origin(config: PlayerConfig): string {
+export function playerV2Origin(config: Pick<PlayerConfig, "apiBaseUrl">): string {
   return config.apiBaseUrl.replace(/\/api\/v[12]\/?$/, "");
 }
 
