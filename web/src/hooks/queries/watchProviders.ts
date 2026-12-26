@@ -505,3 +505,13 @@ export interface WatchProviderManualSyncResponse {
   run: WatchProviderSyncRun;
   retry_after_seconds: number;
 }
+
+/**
+ * A connection change can turn the personal collection editor's own MDBList
+ * lists on or off (`mdblist_account_lists`), and the capabilities never go
+ * stale on their own, so they are read again.
+ */
+function invalidateCollectionAccountLists(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: PERSONAL_SCOPE.keys.capabilities });
+  void queryClient.invalidateQueries({ queryKey: collectionKeys.mdblistAccountLists("personal") });
+}

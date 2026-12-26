@@ -1594,6 +1594,25 @@ function buildPlayChoiceDescription(
   return t("web.detail.actions.resumeDescription", { time: formattedResumeTime });
 }
 
+/**
+ * Whether the selected row's inventory is still waiting for the server's answer.
+ *
+ * A row the catalog already stamped (`probed_at`) needs no read, and a watch
+ * detail whose matching version carries the stamp has been answered. Anything
+ * else — no payload yet, or a payload still serving the row's declared listing —
+ * is worth re-reading while the selection window is open.
+ */
+function selectedInventoryPending(
+  watch: WatchDetail | undefined,
+  selectedVersion: FileVersion | null | undefined,
+): boolean {
+  const fileId = selectedVersion?.file_id;
+  if (fileId == null) return false;
+  if (selectedVersion?.probed_at) return false;
+  const row = watch?.versions?.find((version) => version.file_id === fileId);
+  return !row?.probed_at;
+}
+
 /** The row's own name: its release first, then the edition, then the resolution. */
 function versionDisplayLabel(version: FileVersion | null): string {
   if (!version) return "";
@@ -1602,4 +1621,37 @@ function versionDisplayLabel(version: FileVersion | null): string {
     version.resolution ||
     `Version ${version.file_id}`
   );
+}
+
+/**
+ * Why Play is not starting the row the page preferred. A skipped row never
+ * disables Play: the page selects the best available row instead, so the notice
+ * names what it skipped and what it plays, keeping the version list one click
+ * away.
+ */
+function versionFallbackMessage(fallback: NonNullable<ItemVersionSelection["fallback"]>): string {
+  const selected = versionDisplayLabel(fallback.selected);
+  const skipped = versionDisplayLabel(fallback.skipped);
+  if (fallback.reason === "unlisted") {
+    return selected
+      ? `The version you last played is no longer listed. Playing ${selected}.`
+      : "The version you last played is no longer listed. Pick a version to play.";
+  }
+  const unplayable = fallback.reason === "unplayable";
+  const sameSkippedAndSelected =
+    fallback.skipped && fallback.selected && fallback.skipped.file_id === fallback.selected.file_id;
+  if (sameSkippedAndSelected) {
+    if (unplayable) {
+      return `${skipped} cannot play on this device. Pick another version.`;
+    }
+    return fallback.reason === "failed"
+      ? `${skipped} is marked failed. Playing it retries the link.`
+      : `${skipped} is not available right now. Playing it retries the link.`;
+  }
+  if (unplayable) {
+    return `${skipped} cannot play on this device. Playing ${selected} instead.`;
+  }
+  return fallback.reason === "failed"
+    ? `${skipped} is marked failed. Playing ${selected} instead.`
+    : `${skipped} is not available right now. Playing ${selected} instead.`;
 }

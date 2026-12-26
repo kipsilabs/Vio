@@ -98,4 +98,18 @@ export async function deleteAdminCollectionRows(
   return { remaining: [] };
 }
 
+/** The collection changed after the delete was confirmed; no row was written. */
+class CollectionChangedError extends Error {}
+
 type CollectionSnapshot = Awaited<ReturnType<typeof fetchAdminCollectionSnapshot>>;
+
+/**
+ * Whether two reads of a collection show the same collection. Its image URLs
+ * are signed per read, so they are left out; the thumbhashes stand for the
+ * images.
+ */
+function sameCollection(a: CollectionSnapshot, b: CollectionSnapshot) {
+  const comparable = ({ collection }: CollectionSnapshot) =>
+    stableJson({ ...collection, poster_url: undefined, backdrop_url: undefined });
+  return comparable(a) === comparable(b);
+}

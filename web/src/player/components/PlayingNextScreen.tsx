@@ -619,3 +619,7 @@ function OnDeckCarousel({
     </div>
   );
 }
+
+const EM_DASH = "\u2014";
+
+const BULLET = "\u2022";

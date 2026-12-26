@@ -417,3 +417,7 @@ export default function ImageSelectorTab({ item, enabled, onImageApplied }: Imag
     </div>
   );
 }
+
+const ITEM_TABS = IMAGE_TABS.filter((tab) => tab.key !== "still");
+
+const EPISODE_TABS = IMAGE_TABS.filter((tab) => tab.key === "still");

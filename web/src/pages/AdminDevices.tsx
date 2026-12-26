@@ -459,6 +459,207 @@ export interface DeviceAnomalyReason {
   detail: string;
 }
 
+const DAY_MS = 86_400_000;
+
+const PLATFORM_ORDER: PlatformKind[] = ["tv", "mobile", "tablet", "desktop", "unknown"];
+
+const OVERRIDE_RANGES: Exclude<OverrideRange, "all">[] = ["none", "1-2", "3-5", "6+"];
+
+const RECENCY_BUCKETS: Exclude<RecencyBucket, "all">[] = ["<24h", "<7d", "<30d", ">30d"];
+
+const RECENCY_FILTER_LABELS: Record<Exclude<RecencyBucket, "all">, MessageKey> = {
+  "<24h": "web.admin.devices.filters.recency24h",
+  "<7d": "web.admin.devices.filters.recency7d",
+  "<30d": "web.admin.devices.filters.recency30d",
+  ">30d": "web.admin.devices.filters.recencyOlder",
+};
+
+const ACTIVITY_GROUP_LABELS: Record<Exclude<RecencyBucket, "all">, MessageKey> = {
+  "<24h": "web.admin.devices.group.last24h",
+  "<7d": "web.admin.devices.group.thisWeek",
+  "<30d": "web.admin.devices.group.thisMonth",
+  ">30d": "web.admin.devices.group.older",
+};
+
+function deviceKeyHints(device: AdminDeviceSummary): string {
+  // We don't have key info on the summary, so we approximate "HDR-related"
+  // and "Subtitle custom" using the override count + platform — good enough
+  // as a soft hint for saved-view filtering until we add a key facet to the
+  // summary endpoint.
+  return [device.device_platform, device.device_name].filter(Boolean).join(" ").toLowerCase();
+}
+
+function SettingsScopeControl({
+  showAllSettings,
+  totalSettings,
+  overrideCount,
+  disabled,
+  lockToAllSettings,
+  onChange,
+}: {
+  showAllSettings: boolean;
+  totalSettings: number;
+  overrideCount: number;
+  disabled: boolean;
+  lockToAllSettings: boolean;
+  onChange: (showAllSettings: boolean) => void;
+}) {
+  const t = useT();
+  const canShowOverrides = !disabled && !lockToAllSettings;
+
+  return (
+    <div
+      className={cn(
+        "border-border/70 bg-background/40 inline-flex overflow-hidden rounded-md border",
+        disabled && "opacity-40",
+      )}
+      title={
+        disabled
+          ? t("web.admin.devices.settingsScope.noProfile")
+          : lockToAllSettings
+            ? t("web.admin.devices.settingsScope.noOverrides")
+            : undefined
+      }
+    >
+      <button
+        type="button"
+        onClick={() => {
+          if (!disabled) onChange(true);
+        }}
+        disabled={disabled}
+        aria-pressed={showAllSettings}
+        className={cn(
+          "inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] transition-colors disabled:cursor-not-allowed",
+          segmentClass(showAllSettings),
+        )}
+      >
+        <span>{t("web.admin.devices.settingsScope.allSettings")}</span>
+        <span className="text-muted-foreground font-mono text-[10.5px] tabular-nums">
+          {numberText(totalSettings)}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          if (canShowOverrides) onChange(false);
+        }}
+        disabled={!canShowOverrides}
+        aria-pressed={!showAllSettings}
+        className={cn(
+          "border-border/60 inline-flex items-center gap-1.5 border-s px-2.5 py-1 text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          segmentClass(!showAllSettings),
+        )}
+      >
+        <span>{t("web.admin.devices.settingsScope.overrides")}</span>
+        <span className="text-muted-foreground font-mono text-[10.5px] tabular-nums">
+          {numberText(overrideCount)}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: "destructive" }) {
+  return (
+    <span className="inline-flex items-baseline gap-1.5">
+      <span
+        className={cn(
+          "font-medium tabular-nums",
+          tone === "destructive" ? "text-destructive" : "text-foreground",
+        )}
+      >
+        {value}
+      </span>
+      <span className="text-muted-foreground text-[10px] tracking-[0.08em] uppercase">{label}</span>
+    </span>
+  );
+}
+
+/**
+ * A wrapping row with a separator between its items. Each item carries the
+ * separator before it, and the row starts one separator slot outside a
+ * clipped box, so the separator that would lead a line is hidden and none
+ * ends one. The slot has a fixed width so the offset always matches it; a
+ * wider separator (the pseudo-locale's) is centred and clipped to the slot.
+ * The padding and matching negative margin on the clip box keep a focus ring
+ * at a line start visible. The admin user header lays out its meta line the
+ * same way.
+ */
+function SeparatedRow({
+  wide = false,
+  separatorClassName,
+  className,
+  children,
+}: {
+  /** A wider slot around each separator, for spaced-out stats. */
+  wide?: boolean;
+  separatorClassName: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  return (
+    <div className={cn("-mx-1 min-w-0 overflow-x-clip px-1", className)}>
+      <div className={cn("flex flex-wrap items-baseline gap-y-1", wide ? "-ms-9" : "-ms-5")}>
+        {Children.toArray(children).map((child, i) => (
+          <span
+            key={isValidElement(child) ? child.key : i}
+            className="inline-flex max-w-full min-w-0 items-baseline"
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "inline-flex shrink-0 justify-center overflow-hidden whitespace-nowrap",
+                wide ? "w-9" : "w-5",
+                separatorClassName,
+              )}
+            >
+              {t("web.admin.devices.separator")}
+            </span>
+            <span className="min-w-0 wrap-anywhere">{child}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Histogram({ counts, max }: { counts: number[]; max: number }) {
+  // 28 bars feels right for the "fleet at a glance" — if there are more
+  // devices we sample, fewer we just render what we have.
+  const SLOTS = 28;
+  const slots: number[] = useMemo(() => {
+    if (counts.length === 0) return Array.from({ length: SLOTS }, () => 0);
+    if (counts.length <= SLOTS) {
+      return [...counts, ...Array(SLOTS - counts.length).fill(0)];
+    }
+    const step = counts.length / SLOTS;
+    return Array.from({ length: SLOTS }, (_, i) => counts[Math.floor(i * step)] ?? 0);
+  }, [counts]);
+
+  const safeMax = Math.max(max, 1);
+  return (
+    <span className="flex h-6 items-end gap-[2px]" aria-hidden>
+      {slots.map((n, i) => {
+        const h = Math.max((n / safeMax) * 100, n > 0 ? 16 : 6);
+        const tone =
+          n === 0
+            ? "bg-border/60"
+            : n >= safeMax * 0.6
+              ? "bg-foreground/85"
+              : "bg-muted-foreground/70";
+        return (
+          <span
+            key={i}
+            className={cn("w-[3px] rounded-[1px] transition-colors", tone)}
+            style={{ height: `${h}%` }}
+          />
+        );
+      })}
+    </span>
+  );
+}
+
 /**
  * A segment of one of the page's segmented controls. The chosen one carries a
  * foreground bar along its bottom edge: a fill alone sits within 1.5:1 of its
@@ -471,6 +672,171 @@ function segmentClass(selected: boolean) {
     : "text-muted-foreground hover:bg-surface-hover/40 hover:text-foreground";
 }
 
+function SegmentedControl<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  /** The group's accessible name. */
+  label: string;
+  value: T;
+  onChange: (v: T) => void;
+  options: { value: T; label: string }[];
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="border-border/70 bg-background/40 inline-flex overflow-hidden rounded-md border"
+    >
+      {options.map((opt, i) => {
+        const active = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(opt.value)}
+            className={cn(
+              "px-2.5 py-1 text-[11.5px] transition-colors",
+              i > 0 && "border-border/60 border-s",
+              segmentClass(active),
+            )}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function FilterGroup({
+  label,
+  action,
+  children,
+}: {
+  label: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <div className="text-muted-foreground mb-2 flex items-center justify-between px-1 text-[10px] font-semibold tracking-[0.12em] uppercase">
+        <span>{label}</span>
+        {action}
+      </div>
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
+}
+
+function SavedViewRow({
+  icon,
+  label,
+  count,
+  active,
+  tone,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  count: number;
+  active: boolean;
+  tone?: "destructive";
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start transition-colors",
+        active
+          ? "bg-surface-hover/70 text-foreground"
+          : "text-muted-foreground hover:bg-surface-hover/40 hover:text-foreground",
+      )}
+    >
+      <span
+        className={cn(
+          "shrink-0 transition-colors",
+          tone === "destructive"
+            ? "text-destructive/85"
+            : active
+              ? "text-foreground/90"
+              : "text-muted-foreground/70 group-hover:text-foreground/80",
+        )}
+      >
+        {icon}
+      </span>
+      <span className="flex-1 truncate">{label}</span>
+      <span
+        className={cn(
+          "font-mono text-[10.5px] tabular-nums",
+          active ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {numberText(count)}
+      </span>
+    </button>
+  );
+}
+
+function FacetCheckbox({
+  label,
+  count,
+  checked,
+  onToggle,
+}: {
+  label: string;
+  count: number;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <label
+      className={cn(
+        "group flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 transition-colors",
+        checked
+          ? "bg-surface-hover/60 text-foreground"
+          : "text-muted-foreground hover:bg-surface-hover/30 hover:text-foreground",
+      )}
+    >
+      <span className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          className="border-input bg-background/60 checked:bg-foreground checked:border-foreground checked:text-background h-3 w-3 cursor-pointer appearance-none rounded-[3px] border transition-colors checked:bg-[image:url('data:image/svg+xml;utf8,<svg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2012%2012%22%20fill=%22none%22%20stroke=%22%23141417%22%20stroke-width=%222.4%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22><polyline%20points=%222.5,6.5%205,9%209.5,3.5%22/></svg>')] checked:bg-[length:9px_9px] checked:bg-center checked:bg-no-repeat"
+          checked={checked}
+          onChange={onToggle}
+        />
+        <span>{label}</span>
+      </span>
+      <span
+        className={cn(
+          "font-mono text-[10.5px] tabular-nums",
+          checked ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {numberText(count)}
+      </span>
+    </label>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Device list — grouped, with override gauge + anomaly indicator
+// ─────────────────────────────────────────────────────────────────────
+
+interface DeviceGroupData {
+  key: string;
+  label: string;
+  href?: string;
+  devices: AdminDeviceSummary[];
+  meta: { devices: number; profiles: number; overrides: number; lastUpdated?: string };
+  anomalyCount: number;
+}
+
 const POINTER_FOCUS_WINDOW_MS = 1000;
 
 /** Scrolls the device list so its group's sticky header no longer covers `row`. */
@@ -480,6 +846,92 @@ function revealRowUnderHeader(row: HTMLElement) {
   if (!header || !list) return;
   const overlap = header.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
   if (overlap > 0) list.scrollTop -= overlap;
+}
+
+function DeviceRow({
+  device,
+  isAnomaly,
+  active,
+  activeProfileId,
+}: {
+  device: AdminDeviceSummary;
+  isAnomaly: boolean;
+  active: boolean;
+  activeProfileId: string | null;
+}) {
+  const t = useT();
+  const lastPointerDown = useRef(Number.NEGATIVE_INFINITY);
+  const lastPointerUp = useRef(Number.NEGATIVE_INFINITY);
+  const kind = classifyPlatform(device.device_platform);
+  const profileSuffix = activeProfileId ? `?profile=${encodeURIComponent(activeProfileId)}` : "";
+  const href = `/admin/devices/${device.user_id}/${encodeURIComponent(device.device_id)}${profileSuffix}`;
+  const recency = bucketRecency(device.last_updated);
+
+  return (
+    <Link
+      to={href}
+      // The margin keeps a row that keyboard focus scrolls to clear of its
+      // group's sticky header. Firefox doesn't scroll a partly covered row on
+      // focus, and a larger minimum font can make the header taller than the
+      // margin, so move the row out from under the header here. Not for a
+      // pointer press: it focuses on mousedown (or on a tap), and moving the
+      // row then would land the release elsewhere and lose the click. Times,
+      // not a flag: a touch held longer than the window still focuses just
+      // after its release, and a press that never focuses (a right-click, a
+      // press on the focused row) ages out instead of blocking the keyboard.
+      onPointerDown={() => {
+        lastPointerDown.current = performance.now();
+      }}
+      onPointerUp={() => {
+        lastPointerUp.current = performance.now();
+      }}
+      onFocus={(e) => {
+        const now = performance.now();
+        if (
+          now - lastPointerDown.current < POINTER_FOCUS_WINDOW_MS ||
+          now - lastPointerUp.current < POINTER_FOCUS_WINDOW_MS
+        ) {
+          return;
+        }
+        revealRowUnderHeader(e.currentTarget);
+      }}
+      className={cn(
+        "group relative flex scroll-mt-10 items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors",
+        active ? "bg-surface-hover/70" : "hover:bg-surface-hover/40",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute start-0 top-1.5 bottom-1.5 w-[2px] rounded-e transition-opacity",
+          active ? "bg-foreground opacity-100" : "opacity-0",
+        )}
+      />
+      <PlatformTile kind={kind} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span dir="auto" className="text-foreground truncate text-[13px] font-medium">
+            {device.device_name || t("web.admin.devices.unnamedDevice")}
+          </span>
+          {isAnomaly && (
+            <span
+              className="bg-destructive/90 ring-destructive/20 h-1.5 w-1.5 shrink-0 rounded-full ring-2"
+              title={t("web.admin.devices.row.anomalyTitle")}
+              aria-label={t("web.admin.devices.row.anomalyAriaLabel")}
+            />
+          )}
+        </div>
+        <div className="text-muted-foreground/80 mt-0.5 flex items-center gap-1.5 truncate text-[11px]">
+          <span className="truncate">{platformLabel(device.device_platform)}</span>
+          <span className="text-muted-foreground/40">{t("web.admin.devices.separator")}</span>
+          <span className={cn("tabular-nums", recency === "<24h" && "text-success/80")}>
+            {formatRelative(device.last_updated)}
+          </span>
+        </div>
+      </div>
+      <OverrideGauge count={device.override_count ?? 0} active={active} />
+    </Link>
+  );
 }
 
 function OverrideGauge({ count, active }: { count: number; active: boolean }) {
@@ -507,6 +959,52 @@ function OverrideGauge({ count, active }: { count: number; active: boolean }) {
       >
         {numberText(count)}
       </span>
+    </div>
+  );
+}
+
+function ReadoutCell({
+  label,
+  value,
+  sub,
+  /**
+   * Optional override for the sub-line tooltip. When omitted, the sub text
+   * is used as the title — fine for short subs, but inadequate when the
+   * sub is a one-line summary that has a longer detail explanation behind
+   * it (e.g., the Status cell on an anomaly).
+   */
+  subTitle,
+  tone,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  subTitle?: string;
+  tone?: "primary" | "destructive";
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="text-muted-foreground text-[10px] font-semibold tracking-[0.12em] uppercase">
+        {label}
+      </div>
+      <div
+        className={cn(
+          "mt-1 truncate font-mono text-[14px]",
+          tone === "primary"
+            ? "text-foreground"
+            : tone === "destructive"
+              ? "text-destructive"
+              : "text-foreground/90",
+        )}
+        title={value}
+      >
+        {value}
+      </div>
+      {sub && (
+        <div className="text-muted-foreground mt-0.5 truncate text-[11px]" title={subTitle ?? sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }

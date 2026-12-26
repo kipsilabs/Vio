@@ -221,3 +221,16 @@ export function pluginMatchesSearch({
 
   return searchableText.includes(normalizedQuery);
 }
+
+function sourceLabelKey(tier: string): MessageKey {
+  switch (tier) {
+    case "silo":
+      return "web.admin.plugins.source.silo";
+    case "approved_community":
+      return "web.admin.plugins.source.approvedCommunity";
+    case "unverified":
+      return "web.admin.plugins.source.unverified";
+    default:
+      return "web.admin.plugins.source.external";
+  }
+}

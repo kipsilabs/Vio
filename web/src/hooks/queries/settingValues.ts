@@ -845,3 +845,30 @@ export function useSettingValuesRealtime() {
 
   useEventChannel("user_settings", handlers);
 }
+
+/**
+ * Whether a read resolves in the app's default context: the signed-in profile,
+ * this browser's device, and no library/series content context.
+ *
+ * Reads in this context all share one broad cache entry (`*` for the keys
+ * component) and one request. The shell mounts many small settings hooks — the
+ * theme, date/time, customization, overlay, seek and playback preferences — and
+ * each used to ask the effective endpoint for its own handful of keys, so a
+ * single page load fanned out into a dozen near-identical GETs. One batch for
+ * all remote keys in the default context costs one request and serves every one
+ * of them; each hook still selects only its own keys from the map.
+ *
+ * A named device, a named profile, or a content context resolves a genuinely
+ * different answer, so it keeps its own keyed entry and its own request.
+ */
+function usesDefaultResolveContext(options?: {
+  libraryIds?: readonly number[];
+  seriesIds?: readonly string[];
+  deviceId?: string;
+  profileId?: string;
+}) {
+  const { libraryIds, seriesIds, deviceId, profileId } = options ?? {};
+  if (libraryIds?.length || seriesIds?.length) return false;
+  if (deviceId) return false;
+  return (profileId ?? activeProfileId()) === activeProfileId();
+}

@@ -28,3 +28,7 @@ export function useCalendarWeek(weekStart: string, params: { filter: string; lib
     staleTime: 10 * 60 * 1000,
   });
 }
+
+function getViewerTimezone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}

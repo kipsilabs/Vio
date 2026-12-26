@@ -95,3 +95,10 @@ type VirtualRanking struct {
 }
 
 type VirtualRankingSource func(ctx context.Context, contentID string, files []*models.MediaFile) map[int]VirtualRanking
+
+// EnqueueSearchIndexUpsert queues the upsert event for a title the caller
+// writes. Pass the transaction that writes the catalog change, so the event
+// commits with it.
+func EnqueueSearchIndexUpsert(ctx context.Context, execer itemExecer, contentID string) error {
+	return NewSearchIndexEventRepository(nil).EnqueueUpsert(ctx, execer, contentID)
+}

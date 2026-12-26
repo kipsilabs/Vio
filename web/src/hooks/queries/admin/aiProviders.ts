@@ -129,3 +129,5 @@ export function useAIProviderCreatePending() {
 }
 
 const createProviderKey = [...providersKey, "create"] as const;
+
+const PROVIDER_CREATE_TIMEOUT_MS = 30_000;

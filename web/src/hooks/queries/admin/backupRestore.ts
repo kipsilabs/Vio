@@ -117,3 +117,11 @@ export function useCancelRestore() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: restoreRootKey() }),
   });
 }
+
+function restoreJobsKey() {
+  return [...restoreRootKey(), "jobs"] as const;
+}
+
+function restoreJobKey(jobId: string | null) {
+  return [...restoreRootKey(), "job", jobId] as const;
+}

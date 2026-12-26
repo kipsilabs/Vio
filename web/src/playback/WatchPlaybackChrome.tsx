@@ -1681,3 +1681,17 @@ function WatchPlaybackTitle({ title }: { title: string }) {
 }
 
 export const PREPARING_DEADLINE_MS = 20_000;
+
+/**
+ * A direct watch URL names no row of its own, so the session falls back to the
+ * plan's default when the device's stored pick has left the catalog. The item
+ * page already treats that as pick-again; send the viewer there instead of
+ * silently playing a version they did not choose.
+ */
+function RequestedVersionMissingRedirect({ href }: { href: string }) {
+  const navigate = useViewTransitionNavigate();
+  useEffect(() => {
+    navigate(href, { replace: true });
+  }, [href, navigate]);
+  return null;
+}

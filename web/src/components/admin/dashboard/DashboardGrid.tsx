@@ -753,3 +753,11 @@ export function DashboardGrid({
     </>
   );
 }
+
+/**
+ * The widget order and sizes, which together place every widget on the grid.
+ * A range or view change leaves it alone.
+ */
+function layoutGeometry(entries: DashboardLayout["entries"]): string {
+  return entries.map((entry) => `${entry.id}:${entry.span}:${entry.rows}`).join(",");
+}

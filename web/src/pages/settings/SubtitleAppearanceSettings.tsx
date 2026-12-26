@@ -436,3 +436,100 @@ interface ColorPaletteProps {
   labelId?: string;
   descriptionId?: string;
 }
+
+function ColorPalette({
+  colors,
+  selected,
+  onChange,
+  disabled,
+  labelId,
+  descriptionId,
+}: ColorPaletteProps) {
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      aria-describedby={descriptionId}
+      className={`flex flex-wrap gap-2 ${disabled ? "opacity-40" : ""}`}
+    >
+      {colors.map((color) => (
+        <button
+          key={color.hex}
+          type="button"
+          title={color.label}
+          aria-label={color.label}
+          onClick={() => onChange(color.hex)}
+          disabled={disabled}
+          className="h-7 w-7 rounded-full border-2 transition-transform hover:scale-110"
+          style={{
+            backgroundColor: color.hex,
+            borderColor: selected === color.hex ? "var(--primary)" : "transparent",
+            boxShadow:
+              color.hex === "#000000" ? "inset 0 0 0 1px rgba(255,255,255,0.2)" : undefined,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** A typed percentage value (1-100). A slider makes the low end — where a few
+ * percent is the difference between legible and invisible — fiddly to hit;
+ * typing the number directly doesn't have that problem. */
+function PercentInput({
+  value,
+  onChange,
+  min = 1,
+  disabled,
+  id,
+  descriptionId,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  disabled?: boolean;
+  id?: string;
+  descriptionId?: string;
+}) {
+  const t = useT();
+  const { draft, setDraft, commit } = usePercentDraft(value, min, onChange);
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        id={id}
+        aria-describedby={descriptionId}
+        type="number"
+        inputMode="numeric"
+        min={min}
+        max={100}
+        disabled={disabled}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !isImeComposing(e)) e.currentTarget.blur();
+        }}
+        className="w-20 [appearance:textfield] text-end [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+      />
+      <span className="text-muted-foreground text-sm">
+        {t("web.settings.subtitleAppearance.percentSign")}
+      </span>
+    </div>
+  );
+}
+
+interface SettingRowProps {
+  label: string;
+  description?: string;
+  labelForControl?: boolean;
+  children: (props: { id: string; labelId: string; descriptionId: string }) => ReactNode;
+}
+
+const SUBTITLE_OFFSET_STEP_MS = 100;
+
+/** The signed offset number ("+100", "−100", "0") the offset message wraps with its unit. */
+function formatSubtitleOffset(ms: number): string {
+  if (ms === 0) return numberText(0);
+  return `${ms > 0 ? "+" : "−"}${numberText(Math.abs(ms))}`;
+}

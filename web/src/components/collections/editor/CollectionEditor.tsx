@@ -952,3 +952,14 @@ export function CollectionEditor<Raw extends WireCollection>({
     </>
   );
 }
+
+/**
+ * Where a save that worked goes once it settles: Save and Create back to the
+ * list (`created`: the new collection's edit page instead, when Create left
+ * something unsaved), Save and continue on to its detour. `failuresBefore`:
+ * the Titles panel's failed writes when Save was pressed, so only one that
+ * fails while Save waits holds the page.
+ */
+type AfterSave =
+  | { to: "list"; created?: string; failuresBefore?: number }
+  | { to: "detour"; path: string };

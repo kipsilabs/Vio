@@ -123,3 +123,53 @@ export default function DownloadVersionPicker({
     </Dialog>
   );
 }
+
+const MAX_PREPARED_FILE_ATTEMPTS = 30;
+
+const PREPARED_FILE_RETRY_MS = 2000;
+
+interface PreparedSelection {
+  version: FileVersion;
+  download: PreparedDirectDownload;
+}
+
+interface PendingVirtualDownload {
+  id: string;
+  status: string;
+}
+
+/** Why the server refuses downloads for this account, or null when it permits them. */
+function capabilityDenialReason(
+  capability: { enabled: boolean; allowed: boolean } | undefined,
+): string | null {
+  if (!capability) return null;
+  if (!capability.enabled) return "Downloads are turned off on this server.";
+  if (!capability.allowed) return "Downloads are not allowed for this account.";
+  return null;
+}
+
+/** A concrete, user-actionable reason for a failed direct download attempt. */
+function downloadFailureMessage(error: unknown): string {
+  if (error instanceof DirectDownloadError) return error.message;
+  return "Download could not be started. Check your connection and try again.";
+}
+
+/** The ordered quality choices a virtual download may request. */
+function qualityOptions(
+  capability: { quality_options?: DownloadQualityOption[] } | undefined,
+): DownloadQualityOption[] {
+  const options = capability?.quality_options?.filter((option) => option.preset);
+  if (!options || options.length === 0) return [{ preset: "original" }];
+  return options;
+}
+
+/** A plain-language label for one quality preset: "Original quality" or "10 Mbps · up to 1080p". */
+function qualityLabel(option: DownloadQualityOption): string {
+  if (option.preset === "original") return "Original quality";
+  const rate = option.bitrate_kbps
+    ? `${option.bitrate_kbps >= 1000 ? option.bitrate_kbps / 1000 : option.bitrate_kbps} ${
+        option.bitrate_kbps >= 1000 ? "Mbps" : "Kbps"
+      }`
+    : option.preset;
+  return option.max_height ? `${rate} · up to ${option.max_height}p` : rate;
+}

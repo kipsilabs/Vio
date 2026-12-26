@@ -103,6 +103,8 @@ const importPersonDetail = () => import("@/pages/PersonDetail");
 const importCollections = () => import("@/pages/Collections");
 const importRecommendations = () => import("@/pages/Recommendations");
 const importWatchRoute = () => import("@/pages/WatchRoute");
+
+const AdminLayout = lazyWithExtraMessages(() => import("@/components/AdminLayout"));
 const AdminDownloadPreparationsRefresh = lazy(
   () => import("@/components/AdminDownloadPreparationsRefresh"),
 );
@@ -112,31 +114,56 @@ const Login = lazy(() => import("@/pages/Login"));
 const OAuthComplete = lazy(() => import("@/pages/OAuthComplete"));
 const ActivateDevice = lazy(() => import("@/pages/ActivateDevice"));
 const SetupWizard = lazyWithExtraMessages(() => import("@/pages/SetupWizard"));
+const Profiles = lazyWithExtraMessages(() => import("@/pages/Profiles"));
+const Catalog = lazyWithExtraMessages(importCatalog);
 const LibraryPage = lazyWithExtraMessages(importLibraryPage);
+const ItemDetail = lazyWithExtraMessages(importItemDetail);
 const EbookReader = lazyWithExtraMessages(() => import("@/pages/EbookReader"));
 const PersonDetail = lazyWithExtraMessages(importPersonDetail);
+const BoxSetPage = lazyWithExtraMessages(() => import("@/pages/BoxSetPage"));
 const Collections = lazyWithExtraMessages(importCollections);
 const CollectionEditorPage = lazyWithExtraMessages(() => import("@/pages/CollectionEditorPage"));
+const Notifications = lazyWithExtraMessages(() => import("@/pages/Notifications"));
 const DeviceSettings = lazyWithExtraMessages(() => import("@/pages/settings/DeviceSettings"));
 const PlaybackSettings = lazyWithExtraMessages(() => import("@/pages/settings/PlaybackSettings"));
 const NotificationsSettings = lazyWithExtraMessages(
   () => import("@/pages/settings/NotificationsSettings"),
 );
 const YourDataSettings = lazyWithExtraMessages(() => import("@/pages/settings/YourDataSettings"));
+const Requests = lazyWithExtraMessages(() => import("@/pages/Requests"));
+const RequestBrowse = lazyWithExtraMessages(() => import("@/pages/RequestBrowse"));
+const RequestDiscoverSection = lazyWithExtraMessages(
+  () => import("@/pages/RequestDiscoverSection"),
+);
+const TitleDetail = lazyWithExtraMessages(() => import("@/pages/TitleDetail"));
+const AdminDashboard = lazyWithExtraMessages(() => import("@/pages/AdminDashboard"));
+const AdminLogs = lazyWithExtraMessages(() => import("@/pages/AdminLogs"));
+const AdminDiagnostics = lazyWithExtraMessages(() => import("@/pages/AdminDiagnostics"));
 const AdminAccessGroups = lazyWithExtraMessages(() => import("@/pages/AdminAccessGroups"));
 const AdminUsers = lazyWithExtraMessages(() => import("@/pages/AdminUsers"));
 const AdminRequests = lazyWithExtraMessages(() => import("@/pages/AdminRequests"));
 const AdminIssues = lazyWithExtraMessages(() => import("@/pages/AdminIssues"));
+const Issues = lazyWithExtraMessages(() => import("@/pages/Issues"));
+const IssueDetail = lazyWithExtraMessages(() => import("@/pages/IssueDetail"));
 const AdminDevices = lazyWithExtraMessages(() => import("@/pages/AdminDevices"));
+const AdminLibraries = lazyWithExtraMessages(() => import("@/pages/AdminLibraries"));
 const AdminAutoscan = lazyWithExtraMessages(() => import("@/pages/AdminAutoscan"));
 const AdminAutoscanActivity = lazyWithExtraMessages(() => import("@/pages/AdminAutoscanActivity"));
+const AdminSettingsLayout = lazyWithExtraMessages(
+  () => import("@/pages/admin-settings/AdminSettingsLayout"),
+);
 const AdminNodes = lazyWithExtraMessages(() => import("@/pages/AdminNodes"));
 const AdminDownloads = lazyWithExtraMessages(() => import("@/pages/AdminDownloads"));
 const AdminHomeRows = lazyWithExtraMessages(() => import("@/pages/AdminHomeRows"));
 const AdminRequestDiscover = lazyWithExtraMessages(() => import("@/pages/AdminRequestDiscover"));
+const AdminCollections = lazyWithExtraMessages(() => import("@/pages/AdminCollections"));
 const AdminPlaybackHistory = lazyWithExtraMessages(() => import("@/pages/AdminPlaybackHistory"));
 const AdminInsights = lazyWithExtraMessages(() => import("@/pages/admin-insights/AdminInsights"));
 const AdminMarkerHistory = lazyWithExtraMessages(() => import("@/pages/AdminMarkerHistory"));
+const AdminMaintenance = lazyWithExtraMessages(() => import("@/pages/AdminMaintenance"));
+const AdminBackups = lazyWithExtraMessages(() => import("@/pages/AdminBackups"));
+const AdminBackupRestore = lazyWithExtraMessages(() => import("@/pages/AdminBackupRestore"));
+const AdminApiKeys = lazyWithExtraMessages(() => import("@/pages/AdminApiKeys"));
 const AdminSubtitles = lazyWithExtraMessages(() => import("@/pages/AdminSubtitles"));
 const AdminUserDetail = lazyWithExtraMessages(() => import("@/pages/AdminUserDetail"));
 const AdminTasks = lazyWithExtraMessages(() => import("@/pages/AdminTasks"));
@@ -144,6 +171,8 @@ const AdminTaskDetail = lazyWithExtraMessages(() => import("@/pages/AdminTaskDet
 const AdminPlugins = lazyWithExtraMessages(() => import("@/pages/AdminPlugins"));
 const AdminPluginDetail = lazyWithExtraMessages(() => import("@/pages/AdminPluginDetail"));
 const AdminHistoryImport = lazyWithExtraMessages(() => import("@/pages/AdminHistoryImport"));
+const AdminRecommendations = lazyWithExtraMessages(() => import("@/pages/AdminRecommendations"));
+const AdminTvChannels = lazyWithExtraMessages(() => import("@/pages/admin-tv/AdminTvChannels"));
 const AdminTvChannelEditor = lazyWithExtraMessages(
   () => import("@/pages/admin-tv/AdminTvChannelEditor"),
 );
@@ -161,7 +190,14 @@ const AdminTvSourceDetail = lazyWithExtraMessages(
 const AdminTvGuideSourceDetail = lazyWithExtraMessages(
   () => import("@/pages/admin-tv/live/AdminTvGuideSourceDetail"),
 );
+const AdminPolicyLayout = lazyWithExtraMessages(
+  () => import("@/pages/admin-policy/AdminPolicyLayout"),
+);
 const Recommendations = lazyWithExtraMessages(importRecommendations);
+const RecommendationsSection = lazyWithExtraMessages(
+  () => import("@/pages/RecommendationsSection"),
+);
+const Calendar = lazyWithExtraMessages(() => import("@/pages/Calendar"));
 const Signup = lazy(() => import("@/pages/Signup"));
 const InviteClaim = lazy(() => import("@/pages/InviteClaim"));
 const PasswordReset = lazy(() => import("@/pages/PasswordReset"));
@@ -169,6 +205,7 @@ const SignInLink = lazy(() => import("@/pages/SignInLink"));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ChoosePassword = lazy(() => import("@/pages/ChoosePassword"));
 const HouseholdSetup = lazyWithExtraMessages(() => import("@/pages/HouseholdSetup"));
+const TasteSeed = lazyWithExtraMessages(() => import("@/pages/TasteSeed"));
 const AccessibilitySettings = lazyWithExtraMessages(
   () => import("@/pages/settings/AccessibilitySettings"),
 );
@@ -202,10 +239,15 @@ const ConnectAppsSettings = lazyWithExtraMessages(
 const ApiKeysSettings = lazyWithExtraMessages(() => import("@/pages/settings/ApiKeysSettings"));
 const InterfaceSettings = lazyWithExtraMessages(() => import("@/pages/settings/InterfaceSettings"));
 const AccountSettings = lazyWithExtraMessages(() => import("@/pages/settings/AccountSettings"));
+const WatchPartyHub = lazyWithExtraMessages(() => import("@/pages/watchtogether/WatchPartyHub"));
 const WatchPartyInvite = lazyWithExtraMessages(
   () => import("@/pages/watchtogether/WatchPartyInvite"),
 );
+const WatchTogetherRoomPage = lazyWithExtraMessages(
+  () => import("@/pages/watchtogether/WatchTogetherRoomPage"),
+);
 const WatchRoute = lazyWithExtraMessages(importWatchRoute);
+const LiveTV = lazyWithExtraMessages(() => import("@/pages/tv/LiveTV"));
 const TVWatch = lazyWithExtraMessages(() => import("@/pages/tv/TVWatch"));
 
 /**
@@ -362,6 +404,65 @@ function RequirePrimaryOrAdmin({ children }: { children: ReactNode }) {
 }
 
 /**
+ * Guards a request page on the server's requests switch, and on the active
+ * profile not being blocked from requests. `allowBlockedProfile` keeps the
+ * hub open to a blocked profile, which may still list and cancel the
+ * requests it made before the block.
+ */
+function RequireRequestsEnabled({
+  children,
+  allowBlockedProfile = false,
+}: {
+  children: ReactNode;
+  allowBlockedProfile?: boolean;
+}) {
+  const t = useT();
+  const status = useRequestFeatureStatus();
+  const profileRequestsAllowed = useProfileRequestsAllowed() || allowBlockedProfile;
+  if (status.isLoading) {
+    return (
+      <div className="p-8" role="status" aria-live="polite">
+        <span className="sr-only">{t("web.common.shell.loadingRequestAvailability")}</span>
+        {t("web.ui.loading")}
+      </div>
+    );
+  }
+  if (status.data?.requests_enabled !== true || !profileRequestsAllowed) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
+}
+
+/**
+ * Guards the issue pages on reporting being on: turning it off takes the
+ * reporter side away entirely, and the server refuses its reads too. A status
+ * that failed to load is unknown, not off, so it offers a retry instead.
+ */
+function RequireIssuesEnabled({ children }: { children: ReactNode }) {
+  const t = useT();
+  const status = useIssueStatus();
+  if (status.isLoading) {
+    return (
+      <div className="p-8" role="status" aria-live="polite">
+        {t("web.ui.loading")}
+      </div>
+    );
+  }
+  if (status.isError && !status.data) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-8" role="alert">
+        <p className="text-sm">{loadErrorDescription(status.error)}</p>
+        <Button variant="outline" size="sm" onClick={() => void status.refetch()}>
+          {t("common.tryAgain")}
+        </Button>
+      </div>
+    );
+  }
+  if (!canReportIssues(status.data)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+/**
  * Puts this browser's push subscription on the current login once per sign-in
  * and profile, after the page's first content. A browser with no subscription
  * makes no request. Impersonation is skipped: its session is not the account
@@ -482,9 +583,52 @@ function AppChrome() {
   );
 }
 
+function LegacySearchRedirect() {
+  const [searchParams] = useSearchParams();
+  return <Navigate to={buildQueryCatalogHref(searchParams.get("q") ?? undefined)} replace />;
+}
+
+function LegacyBrowseRedirect() {
+  const [searchParams] = useSearchParams();
+  const href = buildLegacyBrowseCatalogHref(searchParams);
+
+  if (!href) {
+    return <Navigate to={buildQueryCatalogHref()} replace />;
+  }
+
+  return <Navigate to={href} replace />;
+}
+
 function LegacyWebhookSyncRedirect() {
   const { search } = useLocation();
   return <Navigate to={buildLegacyWebhookSyncRedirectTarget(search)} replace />;
+}
+
+function LegacyPersonalCatalogRedirect({
+  source,
+}: {
+  source: "favorites" | "watchlist" | "history";
+}) {
+  return <Navigate to={buildPersonalCatalogHref(source)} replace />;
+}
+
+function LegacyUserCollectionRedirect() {
+  const { id } = useParams<{ id: string }>();
+  const location = useLocation();
+
+  if (!id) {
+    return <Navigate to="/collections" replace />;
+  }
+
+  return (
+    <Navigate
+      to={buildUserCollectionCatalogHref(
+        id,
+        new URLSearchParams(location.search).get("title") ?? undefined,
+      )}
+      replace
+    />
+  );
 }
 
 // Re-renders the entire routed page tree when the date/time format
@@ -1092,3 +1236,7 @@ export default function App() {
 
   return <RouterProvider router={router} />;
 }
+
+const AdminActivity = lazy(() => import("@/pages/AdminActivity"));
+
+const AdminVirtualLibrary = lazy(() => import("@/pages/AdminVirtualLibrary"));

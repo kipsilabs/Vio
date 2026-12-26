@@ -549,3 +549,5 @@ export function buildWatchPageProps({
     watchTogetherRoomToken: request.roomToken ?? null,
   };
 }
+
+const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];

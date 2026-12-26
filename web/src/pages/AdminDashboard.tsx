@@ -379,3 +379,12 @@ function delay(ms: number) {
 }
 
 const dashboardRefreshOrders = new WeakMap<QueryClient, { started: number; applied: number }>();
+
+function dashboardRefreshOrder(queryClient: QueryClient) {
+  let order = dashboardRefreshOrders.get(queryClient);
+  if (!order) {
+    order = { started: 0, applied: 0 };
+    dashboardRefreshOrders.set(queryClient, order);
+  }
+  return order;
+}

@@ -338,3 +338,12 @@ export default function AdminSidebar({
     </aside>
   );
 }
+
+function preloadSettingsPages() {
+  void import("@/pages/admin-settings/AdminSettingsLayout");
+}
+
+function useSessionCount() {
+  const { data: sessions = [] } = useAdminSessions();
+  return sessions.length;
+}

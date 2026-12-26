@@ -1599,3 +1599,15 @@ function isDashboardQueryKey(queryKey: unknown) {
       queryKey[1] === "users")
   );
 }
+
+/**
+ * A row was stamped failed (or a refresh rewrote the item's versions). Its
+ * liveness verdict is cached for minutes, so the version menus hold the dead
+ * row until the check runs again.
+ */
+function isVersionsUpdatedEvent(message: EventsEventMessage) {
+  if (message.event !== "catalog.item.changed") return false;
+  const data = message.data;
+  if (!data || typeof data !== "object" || !("change" in data)) return false;
+  return (data as { change?: unknown }).change === "versions_updated";
+}

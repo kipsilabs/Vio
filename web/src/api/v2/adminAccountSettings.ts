@@ -117,3 +117,14 @@ export async function deleteAdminSettingValue(
   });
   current(authority);
 }
+
+function settingValueRow<
+  Row extends { scope: string; client_family?: string; library_id?: string },
+>(row: Row) {
+  return {
+    ...row,
+    scope: row.scope as AdminSettingIdentity["scope"],
+    client_family: row.client_family as AdminSettingIdentity["clientFamily"],
+    library_id: row.library_id === undefined ? undefined : numericLibraryID(row.library_id),
+  };
+}

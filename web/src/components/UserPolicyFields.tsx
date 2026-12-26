@@ -16,7 +16,6 @@ import {
 import {
   DEFAULT_SOURCE_TEXT,
   defaultHint,
-  type PolicyDefaultSource,
 } from "@/components/policyDefaultText";
 import { StreamBitrateLimitInput } from "@/components/StreamBitrateLimitInput";
 import { Input } from "@/components/ui/input";

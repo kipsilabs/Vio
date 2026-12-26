@@ -216,3 +216,16 @@ function LiveAllowanceRow({
     </li>
   );
 }
+
+function LiveServerRow({ profile, collectionId }: { profile: Profile; collectionId: string }) {
+  const allowed = useAllowedServerCollections(profile.id, true);
+  const setAllowance = useSetServerCollectionAllowance();
+  return (
+    <LiveAllowanceRow
+      profile={profile}
+      collectionId={collectionId}
+      allowed={allowed}
+      setAllowance={setAllowance}
+    />
+  );
+}

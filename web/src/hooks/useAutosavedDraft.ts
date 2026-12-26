@@ -121,4 +121,33 @@ export function useAutosavedDraft<T extends object>(initial: T) {
   return { value: view.value, saving: view.saving, edit, reset, discardQueued };
 }
 
+type SavePatch<T> = (patch: Partial<T>, next: T) => Promise<T>;
+
 const inFlight = new Map<string, unknown>();
+
+/** Runs one request; when it settles, runs whatever queued up meanwhile. */
+function run<T>(m: Machine<T>, sending: Partial<T>, request: () => Promise<void>) {
+  m.sending = sending;
+  if (m.key !== undefined) inFlight.set(m.key, m);
+  void request().finally(() => {
+    m.sending = null;
+    const { queued, queuedSave, queuedClear } = m;
+    // A clear goes first: it was asked for before any edit still queued.
+    if (queuedClear) {
+      m.queuedClear = null;
+      run(m, {}, queuedClear);
+    } else if (queued && queuedSave) {
+      m.queued = null;
+      m.queuedSave = null;
+      send(m, queued, queuedSave);
+    } else if (m.key !== undefined && inFlight.get(m.key) === m) {
+      inFlight.delete(m.key);
+    }
+    m.publish?.(m);
+  });
+}
+
+const viewOf = <T>(m: Machine<T>) => ({
+  value: { ...m.confirmed, ...m.sending, ...m.queued } as T,
+  saving: m.sending !== null,
+});
