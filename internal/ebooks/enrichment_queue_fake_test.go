@@ -118,3 +118,15 @@ func (f *fakeEnrichmentQueue) recordTransition(job EnrichmentJob) {
 	}
 	f.transitionedJobs[job.ContentID] = job
 }
+
+func newRunEnricher(queue *fakeEnrichmentQueue, workers int, items []enrichmentItemRow, enrich func(context.Context, enrichmentItemRow) (EnrichmentOutcome, error)) *Enricher {
+	return &Enricher{
+		queue:     queue,
+		batchSize: len(queue.jobs),
+		workers:   workers,
+		loadClaimedItemsFn: func(context.Context, []EnrichmentJob) ([]enrichmentItemRow, error) {
+			return items, nil
+		},
+		enrichClaimedItemFn: enrich,
+	}
+}

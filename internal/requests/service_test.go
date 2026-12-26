@@ -512,6 +512,7 @@ type fakeStore struct {
 	// trackActive makes CreateRequest record the new request as the title's
 	// open one, the way ListActiveByTMDB reads the repository.
 	trackActive bool
+	factsSet    map[string]RoutingFacts
 }
 
 type requestGroupProvider struct {
@@ -1388,10 +1389,11 @@ type fakeRouterProvider struct {
 	mu sync.Mutex
 
 	// Fulfill behavior.
-	fulfillErr   error
-	gotConns     []ResolvedRouterConnection
-	fulfillCalls int
-	fulfillLog   []fulfillCall
+	targetsOverride []RouterTarget
+	fulfillErr      error
+	gotConns        []ResolvedRouterConnection
+	fulfillCalls    int
+	fulfillLog      []fulfillCall
 
 	// seasonCapable marks the installations whose router declares
 	// supports_seasons; RouterFeatures answers from it.
@@ -1416,6 +1418,9 @@ func (f *fakeRouterProvider) Fulfill(_ context.Context, installationID int, _ st
 	f.fulfillCalls++
 	f.fulfillLog = append(f.fulfillLog, fulfillCall{installationID: installationID, qualities: slices.Clone(qualities), conns: slices.Clone(conns)})
 	f.gotConns = conns
+	if f.targetsOverride != nil {
+		return f.targetsOverride, f.fulfillMsg, nil
+	}
 	if f.fulfillErr != nil {
 		return nil, "", f.fulfillErr
 	}

@@ -683,6 +683,7 @@ func (v FileVersion) EffectiveMarkerSegments() []models.MarkerSegment {
 
 // PlaybackVariant is one logical watch choice, optionally spanning multiple ordered parts.
 type PlaybackVariant struct {
+	VirtualRanking       *VirtualRanking       `json:"virtual_ranking,omitempty"`
 	VariantID            string                `json:"variant_id"`
 	EditionRaw           string                `json:"edition_raw,omitempty"`
 	EditionKey           string                `json:"edition_key,omitempty"`
@@ -797,6 +798,7 @@ type SeasonUserData struct {
 
 // WatchDetail is the playback-oriented payload for /watch/{id}.
 type WatchDetail struct {
+	VirtualRanking                  *VirtualRanking   `json:"virtual_ranking,omitempty"`
 	ContentID                       string            `json:"content_id"`
 	Type                            string            `json:"type"`
 	Title                           string            `json:"title"`
@@ -941,14 +943,17 @@ func IsWatchTargetNotPlayable(err error) bool {
 
 // DetailService builds full item detail responses with presigned URLs.
 type DetailService struct {
-	itemRepo       *ItemRepository
-	episodeRepo    *EpisodeRepository
-	seasonRepo     *SeasonRepository
-	personRepo     *PersonRepository
-	itemLocRepo    *MediaItemLocalizationRepository
-	seasonLocRepo  *SeasonLocalizationRepository
-	episodeLocRepo *EpisodeLocalizationRepository
-	folderRepo     interface {
+	virtualRankingSource  VirtualRankingSource
+	virtualScoreSource    VirtualCandidateScoreSource
+	versionSourceMismatch VersionSourceMismatchSource
+	itemRepo              *ItemRepository
+	episodeRepo           *EpisodeRepository
+	seasonRepo            *SeasonRepository
+	personRepo            *PersonRepository
+	itemLocRepo           *MediaItemLocalizationRepository
+	seasonLocRepo         *SeasonLocalizationRepository
+	episodeLocRepo        *EpisodeLocalizationRepository
+	folderRepo            interface {
 		GetByID(ctx context.Context, id int) (*models.MediaFolder, error)
 	}
 	fileFetcher       FileVersionFetcher
@@ -4666,9 +4671,16 @@ func (s *DetailService) buildPlaybackInfo(
 	files []*models.MediaFile,
 	filter AccessFilter,
 	audioPreferenceContentID string,
-	item *models.MediaItem,
-	aliases EditionAliases,
+	args ...any,
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
+	var item *models.MediaItem
+	var aliases EditionAliases
+	if len(args) > 0 {
+		item, _ = args[0].(*models.MediaItem)
+	}
+	if len(args) > 1 {
+		aliases, _ = args[1].(EditionAliases)
+	}
 	// Resolve the request-invariant audio preferences once; a multi-track item
 	// would otherwise re-query the profile/preference rows for every file.
 	audio := s.newAudioPrefResolver(ctx, filter, audioPreferenceContentID)
