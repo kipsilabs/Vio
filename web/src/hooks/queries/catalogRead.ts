@@ -296,3 +296,80 @@ export function useCatalogSeasonEpisodes(
     enabled: !!seriesId && seasonNum >= 0,
   });
 }
+
+export async function fetchCatalogItemEpisodes(
+  id: string,
+  libraryId?: number,
+  options?: ReadOptions,
+): Promise<EpisodesResponse> {
+  const episodes = await v2("GET /api/v2/catalog/items/{id}/episodes", {
+    path: { id },
+    query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
+    signal: signalOf(options),
+  });
+  return { episodes: episodes.items.map(episodeFromV2) };
+}
+
+export async function fetchCatalogSeasonDetail(
+  seriesId: string,
+  seasonNum: number,
+  libraryId?: number,
+  options?: ReadOptions,
+): Promise<SeasonDetailResponse> {
+  const season = await v2("GET /api/v2/catalog/series/{id}/seasons/{num}", {
+    path: { id: seriesId, num: seasonNum },
+    query: { ...libraryQuery(libraryId), ...artworkQuery("detail") },
+    signal: signalOf(options),
+  });
+  return { season: seasonFromV2(season) };
+}
+
+export async function prefetchVirtualPlayback(
+  fileIds: number[],
+  options?: RequestInit,
+): Promise<void> {
+  await api("/playback/prefetch", {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
+    body: JSON.stringify({ file_ids: fileIds.slice(0, 2) }),
+  });
+}
+
+export function useCatalogItemVersions(id: string | undefined) {
+  return useQuery({
+    queryKey: catalogKeys.itemVersions(id!),
+    queryFn: ({ signal }) => fetchCatalogItemVersions(id!, { signal }),
+    enabled: !!id,
+  });
+}
+
+export function useCatalogItemEpisodes(id: string | undefined, libraryId?: number) {
+  return useQuery({
+    queryKey: catalogKeys.itemEpisodes(id!, libraryId),
+    queryFn: ({ signal }) => fetchCatalogItemEpisodes(id!, libraryId, { signal }),
+    enabled: !!id,
+  });
+}
+
+/** Warms an episode's detail query when the user shows intent to open it. */
+export function usePrefetchCatalogItemDetail(libraryId?: number) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (itemId: string) => prefetchCatalogItemDetail(queryClient, itemId, libraryId),
+    [queryClient, libraryId],
+  );
+}
+
+export function useCatalogSeasonDetail(
+  seriesId: string | undefined,
+  seasonNum: number,
+  libraryId?: number,
+) {
+  return useQuery({
+    queryKey: catalogKeys.seasonDetail(seriesId!, seasonNum, libraryId),
+    queryFn: ({ signal }) => fetchCatalogSeasonDetail(seriesId!, seasonNum, libraryId, { signal }),
+    select: (data) => data.season,
+    enabled: !!seriesId && seasonNum >= 0,
+  });
+}

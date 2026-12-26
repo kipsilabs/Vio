@@ -97,3 +97,10 @@ export function passwordErrorMessage(err: unknown, fallback: string): string {
   }
   return err instanceof Error ? err.message : fallback;
 }
+
+/** The reason a new password is outside the server's length limits, or null. */
+export function newPasswordLengthProblem(password: string): string | null {
+  if ([...password].length < 8) return t("web.auth.newPassword.tooShort");
+  if (new TextEncoder().encode(password).length > 72) return t("web.auth.newPassword.tooLong");
+  return null;
+}

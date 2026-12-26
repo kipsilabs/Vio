@@ -86,3 +86,12 @@ export function useSort<K extends string>(defaultField: K, defaultDir: SortDir =
 
   return { sortField, sortDir, toggle, setSortField, setSortDir };
 }
+
+/**
+ * Whether an admin page with a wide table shows it, from `xl` up (later at a
+ * larger text size), or shows cards. Tests have no matchMedia and get the
+ * tables.
+ */
+export function useWideTableLayout(): boolean {
+  return useMediaQuery(useTextScaledMinWidth(WIDE_TABLE_REM), true);
+}

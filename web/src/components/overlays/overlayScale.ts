@@ -191,3 +191,29 @@ export function setLegacyLength(
 ) {
   element.style.setProperty(variable, `${Number((pixels * scale).toFixed(4))}px`);
 }
+
+// Badges and watch-status indicators grow with text size up to this factor;
+// past it they would cover a small poster. Smaller-than-default text never
+// shrinks them.
+export const WATCH_STATUS_MAX_TEXT_FACTOR = 1.35;
+
+/**
+ * Bounded watch-status sizing from final artwork dimensions, matching Apple's
+ * handheld WatchStatusMetrics and Android handheld WatchStatusMetrics.
+ */
+export function watchStatusMetrics(
+  artworkWidth: number,
+  artworkHeight: number,
+  variant: CardOverlayVariant,
+  textFactor = 1,
+): WatchStatusMetrics {
+  const clampedText = Math.min(Math.max(textFactor, 1), WATCH_STATUS_MAX_TEXT_FACTOR);
+  const checkDiameter =
+    variant === "wide"
+      ? clampRounded(artworkHeight * 0.125, 18, 24) * clampedText
+      : clampRounded(artworkWidth * 0.11, 16, 20) * clampedText;
+  const countHeight = clampRounded(artworkWidth * 0.14, 20, 24) * clampedText;
+  const fontSize = clampRounded(artworkWidth * 0.085, 11, 13) * clampedText;
+  const inset = clampRounded(Math.min(artworkWidth, artworkHeight) * 0.045, 5, 9) * clampedText;
+  return { checkDiameter, countHeight, fontSize, inset };
+}

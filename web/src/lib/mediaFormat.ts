@@ -309,3 +309,42 @@ export function formatRuntimeMinutes(minutes: number): string {
     ? t("web.common.format.runtime.hoursMinutes", { hours: h, minutes: m })
     : t("web.common.format.runtime.minutes", { count: m, count_text: m });
 }
+
+/**
+ * Whether a track title only names its audio format, as a title FFprobe's
+ * codec name filled in does. A display shows the language instead. A title of
+ * numbers alone ("1", "2") is a real title. Each word is looked up on its own,
+ * so the check is linear in the title's length.
+ */
+export function titleOnlyNamesAudioFormat(title?: string): boolean {
+  let namesFormat = false;
+  for (const word of (title ?? "").toLowerCase().split(TITLE_SEPARATORS)) {
+    if (word === "") {
+      continue;
+    }
+    if (FORMAT_WORDS.has(word)) {
+      namesFormat = true;
+    } else if (!FORMAT_NUMBER.test(word)) {
+      return false;
+    }
+  }
+  return namesFormat;
+}
+
+/**
+ * A playback's subtitle as the admin views show it, such as "EN · SubRip ·
+ * VTT": language, source format, and the format the client receives.
+ */
+export function formatSessionSubtitle(subtitle: {
+  language?: string | null;
+  codec?: string | null;
+  format?: string | null;
+}): string {
+  return [
+    subtitle.language?.toUpperCase(),
+    subtitle.codec ? formatCodecLabel(subtitle.codec) : null,
+    subtitle.format ? subtitle.format.toUpperCase() : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}

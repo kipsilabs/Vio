@@ -299,3 +299,12 @@ export function useTheme(): ThemeContextValue {
   if (!ctx) throw new Error("useTheme must be used within ThemeProvider");
   return ctx;
 }
+
+/**
+ * The active text scale's factor (TEXT_SCALE_FACTOR), or 1 outside the
+ * provider, as in component tests.
+ */
+export function useTextScaleFactor(): number {
+  const ctx = useContext(ThemeContext);
+  return TEXT_SCALE_FACTOR[ctx?.textScale ?? "default"];
+}

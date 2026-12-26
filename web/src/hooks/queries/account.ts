@@ -196,3 +196,16 @@ export class LinkStartError extends Error {
     this.original = original;
   }
 }
+
+/** The server's rules for a new password; the default policy until it loads.
+ * Public, so the signup, setup and reset pages read it before sign-in. */
+export function usePasswordPolicy(enabled = true): PasswordPolicy {
+  const query = useQuery({
+    queryKey: accountKeys.passwordPolicy(),
+    enabled,
+    queryFn: () => v2("GET /api/v2/auth/password-policy"),
+    // An admin may have just tightened it.
+    refetchOnMount: "always",
+  });
+  return query.data ?? DEFAULT_PASSWORD_POLICY;
+}

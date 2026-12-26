@@ -107,3 +107,60 @@ export function resolveSeriesPrimaryAction(
     href,
   };
 }
+
+/**
+ * State a link carries inside one series. The next page uses it to keep the
+ * current artwork mounted while the selected item loads, instead of falling
+ * back to a skeleton between two episodes, seasons or the series itself.
+ */
+export interface SeriesNavigationState {
+  episodeSeriesId?: string;
+}
+
+export interface EpisodeNavigationState extends SeriesNavigationState {
+  parentSeasonHref?: string;
+  parentSeasonLabel?: string;
+}
+
+export function getSeasonDisplayTitle(season: Season): string {
+  if (season.is_specials || season.season_number === 0) {
+    return t("web.detail.seasons.specials");
+  }
+  return seasonDisplayName(season.season_number, season.title);
+}
+
+/**
+ * A season's name in the interface language: its own title, or the translated
+ * default when it has none or only the English default the server stores
+ * ("Season N", or "Specials" for season 0).
+ */
+export function seasonDisplayName(seasonNumber: number, title?: string): string {
+  const storedDefault = seasonNumber === 0 ? "Specials" : `Season ${seasonNumber}`;
+  if (title && title !== storedDefault) {
+    return title;
+  }
+  return seasonNumber === 0
+    ? t("web.detail.seasons.specials")
+    : t("web.detail.seasons.numbered", { season: seasonNumber });
+}
+
+export function formatEpisodeCount(count: number): string {
+  return t("web.detail.seasons.episodeCount", { count, count_text: count });
+}
+
+export function formatSeasonMeta(season: Season): string {
+  return formatEpisodeCount(season.episode_count);
+}
+
+export function resolveEpisodeSiblingSeason(
+  item: Pick<ItemDetail, "series_id" | "season_number">,
+): { seriesId: string; seasonNumber: number } | null {
+  if (!item.series_id || item.season_number == null) {
+    return null;
+  }
+
+  return {
+    seriesId: item.series_id,
+    seasonNumber: item.season_number,
+  };
+}

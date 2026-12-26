@@ -113,3 +113,28 @@ function sessionElapsed(value: string | null, now: number): number | null {
   const elapsed = Math.max(0, now - Date.parse(value));
   return Number.isFinite(elapsed) ? elapsed : null;
 }
+
+/**
+ * Whether the server sent another session reduced to its id, as it does for a
+ * caller limited to itself and for a demo visitor: nothing of its own, and the
+ * caller's own created_at and expires_at repeated because those have no null
+ * form. Judged from the item and the current session on the same page, so a
+ * full page never loses a real session's details.
+ */
+export function isReducedLoginSession(
+  session: SessionShape,
+  current: SessionShape | null,
+): boolean {
+  return (
+    !session.current &&
+    current !== null &&
+    session.id !== current.id &&
+    session.created_at === current.created_at &&
+    session.expires_at === current.expires_at &&
+    session.device_name === "" &&
+    session.ip_address === "" &&
+    !session.device_id &&
+    !session.device_platform &&
+    session.last_seen_at === null
+  );
+}
