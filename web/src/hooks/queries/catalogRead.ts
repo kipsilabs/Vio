@@ -350,16 +350,30 @@ export function usePrefetchCatalogItemDetail(libraryId?: number) {
  * The series already has the seasons. Only warm the row a pill will reveal.
  * Prefetches are no-ops while the cached data is fresh.
  */
-export function usePrefetchCatalogSeason(seriesId: string, libraryId?: number) {
+export function usePrefetchCatalogSeason(
+  seriesIdOrLibraryId?: string | number,
+  libraryId?: number,
+) {
   const queryClient = useQueryClient();
+  const seriesId = typeof seriesIdOrLibraryId === "string" ? seriesIdOrLibraryId : undefined;
+  const scopeLibraryId = seriesId ? libraryId : (seriesIdOrLibraryId as number | undefined);
   return useCallback(
-    (season: Season) =>
-      queryClient.prefetchQuery({
-        queryKey: catalogKeys.seasonEpisodes(seriesId, season.season_number, libraryId),
-        queryFn: ({ signal }) =>
-          fetchCatalogSeasonEpisodes(seriesId, season.season_number, libraryId, { signal }),
-      }),
-    [queryClient, seriesId, libraryId],
+    (target: Season | string) => {
+      if (typeof target === "string") {
+        return queryClient.prefetchQuery({
+          queryKey: catalogKeys.itemEpisodes(target, scopeLibraryId),
+          queryFn: ({ signal }) => fetchCatalogItemEpisodes(target, scopeLibraryId, { signal }),
+        });
+      }
+      if (seriesId) {
+        return queryClient.prefetchQuery({
+          queryKey: catalogKeys.seasonEpisodes(seriesId, target.season_number, scopeLibraryId),
+          queryFn: ({ signal }) =>
+            fetchCatalogSeasonEpisodes(seriesId, target.season_number, scopeLibraryId, { signal }),
+        });
+      }
+    },
+    [queryClient, seriesId, scopeLibraryId],
   );
 }
 

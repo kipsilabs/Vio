@@ -80,6 +80,45 @@ export function resolveLeafPrimaryAction(
   };
 }
 
+export function getSeasonDisplayTitle(season: Season): string {
+  if (season.is_specials || season.season_number === 0) {
+    return t("web.detail.seasons.specials");
+  }
+  return seasonDisplayName(season.season_number, season.title);
+}
+
+/**
+ * A season's name in the interface language: its own title, or the translated
+ * default when it has none or only the English default the server stores
+ * ("Season N", or "Specials" for season 0).
+ */
+export function seasonDisplayName(seasonNumber: number, title?: string): string {
+  const storedDefault = seasonNumber === 0 ? "Specials" : `Season ${seasonNumber}`;
+  if (title && title !== storedDefault) {
+    return title;
+  }
+  return seasonNumber === 0
+    ? t("web.detail.seasons.specials")
+    : t("web.detail.seasons.numbered", { season: seasonNumber });
+}
+
+export function formatEpisodeCount(count: number): string {
+  return t("web.detail.seasons.episodeCount", { count, count_text: count });
+}
+
+export function formatSeasonMeta(season: Season): string {
+  return formatEpisodeCount(season.episode_count);
+}
+
+export function resolveEpisodeSiblingSeason(
+  item: Pick<ItemDetail, "series_id" | "season_number">,
+): { seriesId: string; seasonNumber: number } | null {
+  if (!item.series_id || item.season_number == null) {
+    return null;
+  }
+  return { seriesId: item.series_id, seasonNumber: item.season_number };
+}
+
 /** Watched progress for a season card, e.g. "1 of 2 episodes". */
 export function formatSeasonProgress(season: Season, watchedCount: number): string {
   return t("web.detail.seasons.watchedProgress", {
