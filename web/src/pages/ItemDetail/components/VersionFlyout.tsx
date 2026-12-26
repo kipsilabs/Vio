@@ -5,7 +5,12 @@ import { Play } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { formatFileSize } from "@/lib/mediaFormat";
+import { mapAudioLabel } from "@/lib/mediaFormat";
+import { videoRangeLabel } from "@/lib/videoRange";
 import { useT } from "@/i18n";
+import { extractSourceHint } from "./versionFormatUtils";
+import { versionAudioAtmosEvidence } from "./versionFormatUtils";
 
 export { buildQualitySummary };
 
@@ -35,6 +40,22 @@ export function sortByResolution(versions: FileVersion[]): FileVersion[] {
 // ---------------------------------------------------------------------------
 // Exported helper functions (also used by tests)
 // ---------------------------------------------------------------------------
+
+export function buildQualitySummary(version: FileVersion): string {
+  const parts: string[] = [];
+
+  if (version.resolution) parts.push(version.resolution);
+  if (version.codec_video) parts.push(version.codec_video.toUpperCase());
+  const rangeLabel = videoRangeLabel(version);
+  if (rangeLabel) parts.push(rangeLabel);
+  if (version.codec_audio)
+    parts.push(mapAudioLabel(version.codec_audio, versionAudioAtmosEvidence(version)));
+  if (parts.length === 0 && version.container) {
+    parts.push(version.container.toUpperCase());
+  }
+
+  return parts.join(" · ");
+}
 
 export default function VersionFlyoutItems({ versions, onPlayVersion }: VersionFlyoutItemsProps) {
   const t = useT();

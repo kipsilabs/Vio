@@ -7,7 +7,12 @@ import type { components } from "@/api/v2/schema";
 import { v2, V2ProblemError } from "@/api/v2/request";
 import type { CollectionRow } from "@/lib/collections/rows";
 import type { PageRef } from "@/lib/homeRows/types";
+import { updateAdminSection } from "@/api/adminSections";
+import { collectionRefsOf } from "@/lib/homeRows/collectionList";
+import { libraryCollectionIdsOf } from "@/lib/homeRows/collectionList";
+import { withoutLibraryCollection } from "@/lib/homeRows/collectionList";
 import { fetchAdminCollectionSnapshot } from "@/api/adminCollections";
+import { holdsCollections } from "@/lib/sectionTypes";
 import { stableJson } from "@/lib/homeRows/stableJson";
 
 type AdminCollectionSection = components["schemas"]["AdminCollectionSection"];

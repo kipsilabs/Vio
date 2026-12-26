@@ -9,8 +9,10 @@ import { StaleApiRequestContextError } from "@/api/client";
 import { adminAuthorityScope } from "@/api/v2/adminAuthority";
 import { useSubtitleBrightnessSetting } from "@/hooks/queries/subtitleBrightness";
 import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
+import { useOptionalAuth } from "@/hooks/useAuth";
 import { useT } from "@/i18n";
 import { SubtitleBrightness } from "@/lib/subtitleBrightness";
+import { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 import { SubtitleSettingsLoadError } from "@/components/settings/SubtitleSettingsLoadError";
 
 interface SubtitleAppearancePanelProps {

@@ -7,6 +7,9 @@ import { t } from "@/i18n";
 import { appearanceCache, type StorageKey } from "@/utils/storage";
 
 import { isDefinitiveSettingMutationRejection } from "./settingValues";
+import { useEffect } from "react";
+import { useReducer } from "react";
+import { FetchStatus } from "@tanstack/react-query";
 
 /**
  * A setting write refused unsent because the browser was offline. Its message

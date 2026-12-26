@@ -15,6 +15,13 @@ import { ownerName } from "@/lib/collections/personalOwnership";
 import { SERVER_SCOPE } from "@/lib/collections/scope";
 import { cardGridClasses } from "@/lib/uiCustomization";
 import { useAppLanguage } from "@/i18n";
+import { useMemo } from "react";
+import { Collection } from "@/api/types";
+import { useCollections } from "@/hooks/queries/collections";
+import { CollectionAllowMenu } from "@/components/profiles/useAllowCollectionDialog";
+import { useAllowCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
+import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
+import { ServerCollectionTarget } from "@/components/profiles/useAllowCollectionDialog";
 
 interface LibraryCollectionsProps {
   libraryId: number;

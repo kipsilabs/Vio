@@ -22,6 +22,7 @@ import type { WatchTogetherRoomMember } from "@/lib/watchTogether";
 import { DotsLegend, EpisodeStateDots } from "./EpisodeStateDots";
 import { memberKey, memberTints } from "../members";
 import type { PickerCard } from "./PickerRow";
+import { codeNumber } from "@/i18n";
 
 export interface EpisodePick {
   episode: EpisodeListItem;

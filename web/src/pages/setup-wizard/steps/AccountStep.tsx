@@ -18,6 +18,7 @@ import {
 
 import { StepFrame, StepSkeleton } from "../StepFrame";
 import { useWizardContext } from "../WizardContext";
+import { newPasswordProblem } from "@/lib/newPassword";
 
 function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
   return (

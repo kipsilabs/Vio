@@ -19,6 +19,10 @@ import { useT, type MessageKey, type Translate } from "@/i18n";
 import { NotificationPoster } from "./NotificationPoster";
 import { SelectionBar } from "./SelectionBar";
 import { groupInbox, type InboxDay, type InboxEntry } from "./inboxGroups";
+import { isIssueNotification } from "@/lib/issueText";
+import { issueNoticeBody } from "@/lib/issueText";
+import { issueNoticeSubject } from "@/lib/issueText";
+import { issueReportHref } from "@/lib/issueText";
 
 const DAY_HEADINGS: Record<InboxDay, MessageKey> = {
   today: "web.notifications.inbox.dayToday",

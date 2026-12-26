@@ -32,9 +32,26 @@ import { useT } from "@/i18n";
 import { PlayerFileVersion } from "../types";
 import { PlayerIndexerRelease } from "../types";
 import { PlayerPlaybackVariant } from "../types";
+import { PlaybackSourceCommittedPayload } from "../realtime-protocol";
+import { SubtitleInventoryItemV3 } from "../protocol-v3";
+import { isAdaptationUnavailableReason } from "../playback-errors";
+import { hasSelectableSessionSubtitles } from "../utils/playableSubtitles";
+import { resolveSubtitleMenuTracks } from "../utils/playableSubtitles";
+import { isOverlayInventoryProvisional } from "../utils/inventoryProvenance";
+import { resolveVersionSubtitleTracks } from "../utils/subtitleInventory";
+import { buildSubtitleChoiceRequests } from "../utils/subtitleChoicePersistence";
+import { sendSubtitleChoiceRequest } from "../utils/subtitleChoicePersistence";
 import { resolveEffectiveVersion } from "../utils/resolveEffectiveVersion";
 import { EffectiveVersionIdentity } from "../utils/resolveEffectiveVersion";
+import { resolveVersionSubstitution } from "../utils/versionSubstitution";
+import { applyVersionAvailability } from "@/hooks/queries/versionLiveness";
 import { VersionLivenessVerdict } from "@/hooks/queries/versionLiveness";
+import { awaitVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { cancelVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { transientTrickplayError } from "@/hooks/queries/trickplay";
+import { useWatchTrickplay } from "@/hooks/queries/trickplay";
+import { useRealtimeEvents } from "@/components/realtimeEventsContext";
+import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
 
 /**
  * WatchPage is the top-level player component.

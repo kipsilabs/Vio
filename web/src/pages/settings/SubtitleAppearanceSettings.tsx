@@ -41,9 +41,27 @@ import { toast } from "sonner";
 import { ResetButton } from "./ResetButton";
 import { SubtitleOffsetControl } from "./SubtitleOffsetControl";
 import { ReactNode } from "react";
+import { Minus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { usePercentDraft } from "@/hooks/usePercentDraft";
+import { Select } from "@/components/ui/select";
+import { SelectContent } from "@/components/ui/select";
+import { SelectTrigger } from "@/components/ui/select";
+import { SelectValue } from "@/components/ui/select";
+import { SUBTITLE_SYNC_MAX_MS } from "@/hooks/queries/subtitleSync";
 import { numberText } from "@/i18n";
+import { optionsFor } from "@/lib/settingsDisplay";
+import { settingLabel } from "@/lib/settingsText";
+import { BACKGROUND_STYLE_OPTIONS } from "@/lib/subtitleAppearance";
+import { BG_COLOR_PALETTE } from "@/lib/subtitleAppearance";
+import { computeSubtitleStyles } from "@/lib/subtitleAppearance";
+import { FONT_COLOR_PALETTE } from "@/lib/subtitleAppearance";
+import { FONT_FAMILY_OPTIONS } from "@/lib/subtitleAppearance";
+import { FONT_SIZE_OPTIONS } from "@/lib/subtitleAppearance";
+import { POSITION_OPTIONS } from "@/lib/subtitleAppearance";
 import { isImeComposing } from "@/lib/imeComposition";
 
 /* Languages, subtitle behavior and subtitle appearance are profile preferences. */

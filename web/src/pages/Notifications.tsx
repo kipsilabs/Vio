@@ -22,6 +22,7 @@ import { NotifiedSeriesList } from "@/components/notifications/NotifiedSeriesLis
 import { useNotificationCapability } from "@/hooks/queries/notificationWebhooks";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
+import { Bell } from "lucide-react";
 
 function NotificationPreferencesPopover({
   open,

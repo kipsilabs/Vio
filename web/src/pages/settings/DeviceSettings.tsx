@@ -55,6 +55,10 @@ import { parseSubtitleAppearance, type SubtitleAppearance } from "@/lib/subtitle
 import { cn } from "@/lib/utils";
 
 import { DeviceNameEditor } from "./DeviceNameEditor";
+import { Input } from "@/components/ui/input";
+import { useRenameDevice } from "@/hooks/queries/devices";
+import { DeviceTarget } from "@/hooks/queries/devices";
+import { isImeComposing } from "@/lib/imeComposition";
 
 /**
  * "Your devices" — see and change how Silo behaves on each device you watch on.

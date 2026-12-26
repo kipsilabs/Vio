@@ -7,6 +7,9 @@ import { useUICustomization } from "@/hooks/useUICustomization";
 import { carouselCardWidthClasses } from "@/lib/uiCustomization";
 import CardPlayOverlay from "@/components/CardPlayOverlay";
 import { useT } from "@/i18n";
+import { useCallback } from "react";
+import { useEffect } from "react";
+import { isTerminalNotFoundError } from "@/hooks/queries/mediaSurfaceRefresh";
 
 const MAX_MORE_LIKE_THIS_ITEMS = 12;
 

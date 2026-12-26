@@ -51,6 +51,10 @@ import type {
 import { notificationKeys } from "./keys";
 import { toast } from "sonner";
 import { codeNumber, t } from "@/i18n";
+import { setManyNotificationSeriesMuted } from "@/api/v2/notifications";
+import { isIssueNotification } from "@/lib/issueText";
+import { issueNoticeBody } from "@/lib/issueText";
+import { issueNoticeSubject } from "@/lib/issueText";
 
 const NOTIFICATIONS_PAGE_SIZE = 25;
 

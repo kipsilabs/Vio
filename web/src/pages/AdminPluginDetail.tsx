@@ -76,6 +76,7 @@ import {
 import { pluginRouteHref } from "@/lib/pluginRouteHref";
 import { pluginStatus } from "@/lib/pluginStatus";
 import { cn } from "@/lib/utils";
+import { ShieldAlert } from "lucide-react";
 
 const UPDATE_POLICY_LABELS: Record<string, MessageKey> = {
   auto: "web.admin.plugins.detail.policyAuto",

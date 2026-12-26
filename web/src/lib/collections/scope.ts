@@ -70,7 +70,9 @@ import {
   type TMDBChart,
 } from "./tmdbSources";
 import { collectionKindOf, syncedSourceOf, type CollectionKind, type SyncedSource } from "./types";
+import { mdblistOrderOf } from "./synced";
 import { withMDBListOrder } from "./synced";
+import { MDBListFeedOrder } from "./synced";
 
 export type ScopeKind = "server" | "personal";
 export type ArtworkSlot = "poster" | "backdrop";

@@ -47,8 +47,16 @@ import {
 } from "./PlayerControlsParts";
 import { useT } from "@/i18n";
 import { usePlayerEndTime } from "../hooks/usePlayerEndTime";
+import { Info } from "lucide-react";
+import { PictureInPicture2 } from "lucide-react";
 import { RotateCcw } from "lucide-react";
 import { RotateCw } from "lucide-react";
+import { Scaling } from "lucide-react";
+import { Tags } from "lucide-react";
+import { CircleButton } from "./CircleButton";
+import { PlayerIndexerRelease } from "../types";
+import { EffectiveRecipeV3 } from "../protocol-v3";
+import { SourceDescriptorV3 } from "../protocol-v3";
 
 interface PlayerControlsProps {
   /** The profile's rewind/fast-forward intervals, shown on the transport buttons. */

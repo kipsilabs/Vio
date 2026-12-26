@@ -37,6 +37,9 @@ import {
   resolveSiloSignIn,
 } from "./connectApps";
 import { getInitial } from "@/lib/text";
+import { PathCode } from "@/components/PathText";
+import { PathText } from "@/components/PathText";
+import { usePublicServerURL } from "@/hooks/queries/serverConnections";
 
 type AppKind = "silo" | "jellyfin";
 

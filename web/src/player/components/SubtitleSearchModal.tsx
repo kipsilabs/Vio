@@ -10,6 +10,7 @@ import { canonicalLanguageWireValue } from "@/lib/languageNames";
 import type { StoredSubtitle } from "../utils/subtitleSync";
 import { formatLocale } from "@/lib/appLocale";
 import { useT } from "@/i18n";
+import { PlayerModalDialog } from "./PlayerModalDialog";
 
 /** Glyph on the close button, which carries a translated label. */
 const CLOSE_GLYPH = "✕";

@@ -91,9 +91,25 @@ import { reportProblemVersions } from "./reportProblemVersions";
 import AudioTracksPopover from "./AudioTracksPopover";
 import SubtitlesPopover from "./SubtitlesPopover";
 import { isRightToLeft, readingArrowKey } from "@/lib/direction";
+import { Trash2 } from "lucide-react";
+import { TimerReset } from "lucide-react";
+import { useDeleteMediaItem } from "@/hooks/queries/items";
+import { usePreplayDiscovery } from "@/hooks/usePreplayDiscovery";
+import { useVersionListRefresh } from "@/hooks/useVersionListRefresh";
+import { awaitVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { cancelVirtualCandidatesRefresh } from "@/api/v2/mediaCandidates";
+import { catalogKeys } from "@/hooks/queries/keys";
+import { useRealtimeEvents } from "@/components/realtimeEventsContext";
+import { useWatchDetail } from "@/hooks/queries/items";
+import { mergePlaybackInventory } from "@/player/playbackInventoryMirror";
+import { usePlaybackInventoryMirror } from "@/player/playbackInventoryMirror";
+import { ItemDetail } from "@/api/types";
 import { WatchDetail } from "@/api/types";
+import { VersionRefreshRow } from "./VersionDropdown";
 import { ItemVersionSelection } from "./versionRankingUtils";
 import { sanitizeVersionLabel } from "./versionFormatUtils";
+import { PROVISIONAL_INVENTORY_POLL_MS } from "@/player/utils/inventoryProvenance";
+import { PROVISIONAL_INVENTORY_TIMEOUT_MS } from "@/player/utils/inventoryProvenance";
 
 // Keep hover feedback on the compositor. Repainting these controls while the detail backdrop is
 // animating can stall the main thread on image-heavy movie and series pages.

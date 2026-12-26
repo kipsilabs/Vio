@@ -22,6 +22,8 @@ import type { RowCollections } from "@/lib/homeRows/types";
 import { cn } from "@/lib/utils";
 import { CollectionOptionBody, CollectionSearchBar } from "./collectionChooser";
 import { collectionEmptyText, collectionOptionMeta, useCollectionSearch } from "./collectionSearch";
+import { LineName } from "@/components/MetaLine";
+import { MetaLine } from "@/components/MetaLine";
 
 /**
  * Step 2 of a row of collections: the collections the row shows, in order,

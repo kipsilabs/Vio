@@ -13,6 +13,11 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AuthBackground } from "@/components/auth/AuthBackground";
 import { useT } from "@/i18n";
+import { usePasswordPolicy } from "@/hooks/queries/account";
+import { newPasswordFieldProblem } from "@/lib/newPassword";
+import { newPasswordHint } from "@/lib/newPassword";
+import { refusedPasswordMember } from "@/lib/newPassword";
+import { NewPasswordField } from "@/lib/newPassword";
 
 /**
  * The only screen a session holding a temporary password can use: the

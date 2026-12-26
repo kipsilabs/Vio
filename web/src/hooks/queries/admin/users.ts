@@ -56,6 +56,7 @@ import {
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { AdminUser } from "@/api/types";
+import { settingWriteOptions } from "../settingWriteOffline";
 
 const ADMIN_STALE_TIME = 30_000;
 
@@ -794,6 +795,8 @@ export function useResetAdminDeviceLearnedLimit() {
     onError: () => toast.error(t("web.admin.common.users.clearLearnedLimitFailed")),
   });
 }
+
+export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users(), scope];
 
 export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
   return listAdminUsers(captureAdminUserAuthority(), signal);

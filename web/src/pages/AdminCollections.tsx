@@ -126,6 +126,7 @@ import { updateCheckboxSelection } from "@/lib/checkboxSelection";
 import { cn } from "@/lib/utils";
 import { useT, type Translate } from "@/i18n";
 import { buildLibraryCollectionCatalogHref } from "./catalogSearchParams";
+import { useAllowServerCollectionDialog } from "@/components/profiles/useAllowCollectionDialog";
 
 /** Under this width More and New collection move to a bar docked at the bottom. */
 const NARROW_QUERY = "(max-width: 1023px)";

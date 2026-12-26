@@ -25,6 +25,7 @@ import { useLiveTvAttention } from "@/hooks/admin/useLiveTvAttention";
 import { useSettingsAttentionDismissals } from "@/hooks/admin/useSettingsAttentionDismissals";
 import { formatLocale } from "@/lib/appLocale";
 import { useT, type Translate } from "@/i18n";
+import { markAdminInsightsRefresh } from "@/hooks/queries/admin/insights";
 import { QueryClient } from "@tanstack/react-query";
 
 // Query prefixes the dashboard's stats/sessions/libraries/users refetch does

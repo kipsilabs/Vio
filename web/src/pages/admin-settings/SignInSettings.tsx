@@ -32,7 +32,11 @@ import { SettingField, SettingFieldStatus } from "./SettingField";
 import { NetworkSignInSection } from "./NetworkSignInSection";
 import { SignInProviderSlot } from "./SignInProviderSlot";
 import { useSignInProviderDrafts } from "./useSignInProviderDrafts";
+import { authCapabilityOf } from "@/lib/externalSignInAdmin";
+import { authProviderLabel } from "@/lib/externalSignInAdmin";
+import { LocalPasswordOffDialog } from "./LocalPasswordOffDialog";
 import { LocalPasswordOffContext } from "./LocalPasswordOffDialog";
+import { ProviderGroupMappingSection } from "./ProviderGroupMappingSection";
 
 export const LOCAL_LOGIN_KEY = "auth.local_password_login";
 export const EMAIL_MATCH_KEY = "auth.email_auto_match";

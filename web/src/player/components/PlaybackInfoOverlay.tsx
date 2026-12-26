@@ -5,6 +5,8 @@ import type { PlanV3 } from "../protocol-v3";
 import type { PlayerFileVersion } from "../types";
 import { useAppLanguage } from "@/i18n";
 import { PlaybackInfoPanel } from "./PlaybackInfoPanel";
+import { X } from "lucide-react";
+import { useT } from "@/i18n";
 
 interface PlaybackInfoOverlayProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;

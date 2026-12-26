@@ -7,6 +7,8 @@ import { useToggleSidebarPin } from "@/hooks/queries/sidebarPins";
 import { useT } from "@/i18n";
 import { formatLocale } from "@/lib/appLocale";
 import { buildCollectionCatalogHref } from "@/pages/catalogSearchParams";
+import { useClampCut } from "@/hooks/useClampCut";
+import { POSTER_CHIP_SIZE } from "@/components/collections/posterChip";
 
 // Shared poster card for the per-library Collections tab and every section of
 // the Collections page. Library (admin) collections get a sidebar-pin

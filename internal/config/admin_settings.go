@@ -23,6 +23,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
 	redisv9 "github.com/redis/go-redis/v9"
 )
 
@@ -376,20 +377,6 @@ const MarkersDetectionWorkersSettingKey = "markers.detection_workers"
 // ServerLANDiscoverySettingKey advertises the API server on the local network
 // (DNS-SD service _silo._tcp, internal/landiscovery) so clients can find it
 // without an address. The responder starts with the API listener, so a change
-// takes effect on restart.
-// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
-// address-only stream grant: a static video stream that carries no credential
-// is served as the owner of a live PlaybackInfo negotiation made from the same
-// client address. Anyone sharing that address (household or carrier NAT, a VPN
-// exit, a proxy that collapses clients to one address) who knows the item and
-// source IDs can then stream the file. The Jellyfin API reads it live on each
-// request that reaches that grant.
-const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
-
-// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
-// grant's value while the setting is unset. Every default of that setting
-// derives from this constant.
-const DefaultJellyfinCompatAddressStreamGrantEnabled = false
 
 // serverLogFormatSettingKey selects text or JSON console logs.
 const serverLogFormatSettingKey = "server.log_format"

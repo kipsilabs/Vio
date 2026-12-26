@@ -33,6 +33,7 @@ import {
 } from "@/lib/queryInvalidation";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
+import { sectionShowsWholeList } from "./homeRowLimit";
 import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
 
 interface InvalidateMediaSurfaceOptions {

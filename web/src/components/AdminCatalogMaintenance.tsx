@@ -54,6 +54,7 @@ import { formatDateTime } from "@/lib/datetime";
 import { toast } from "sonner";
 import type { ReactNode } from "react";
 import { numberText, useT, type Translate } from "@/i18n";
+import { AdminCatalogImportSource } from "@/components/AdminCatalogImportSource";
 
 // Example paths and URLs shown as placeholders; not translated. A path or URL reads left to
 // right in every language, so the fields that take one set dir="ltr".

@@ -19,6 +19,12 @@ import { formatDateTime } from "@/lib/datetime";
 import { formatFileSize } from "@/lib/mediaFormat";
 import { FieldGroup } from "@/pages/admin-settings/FieldGroup";
 import { SettingField } from "@/pages/admin-settings/SettingField";
+import { AddressListField } from "@/pages/admin-settings/AddressListField";
+import { ConnectedDevices } from "./direct-connections/ConnectedDevices";
+import { DirectConnectionsSummary } from "./direct-connections/DirectConnectionsSummary";
+import { EndpointCandidateGroups } from "./direct-connections/EndpointCandidateGroups";
+import { FeatureGroup } from "./direct-connections/HostDiagnostics";
+import { TuningAndListeners } from "./direct-connections/HostDiagnostics";
 
 /** The IP address of a `host:port` entry, with no port and no brackets. */
 function ipOnly(entry: string) {

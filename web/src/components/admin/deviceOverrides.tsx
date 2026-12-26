@@ -30,6 +30,7 @@ import { settingDescription, settingLabel } from "@/lib/settingsText";
 import { useT, type Translate } from "@/i18n";
 import type { PlatformKind } from "./devicePlatformLabels";
 import { getInitial } from "@/lib/text";
+import { deviceSettingKeysForRevision } from "@/lib/settingsDisplay";
 
 export { platformKindLabel, platformLabel, type PlatformKind } from "./devicePlatformLabels";
 

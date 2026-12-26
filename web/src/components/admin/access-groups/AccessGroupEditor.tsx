@@ -80,6 +80,7 @@ import { StreamBitrateLimitField, StreamLimitFields, ToggleRow } from "./AccessG
 import { AccessGroupMembers } from "./AccessGroupMembers";
 import { AccessGroupPermissionsSection } from "./AccessGroupPermissionsSection";
 import { AccessGroupSaveBar } from "./AccessGroupSaveBar";
+import { LimitField } from "./AccessGroupFields";
 
 // Tailwind's lg breakpoint: the editor's bottom button row from here up, the
 // pinned save bar below. Tests have no matchMedia and get the button row.

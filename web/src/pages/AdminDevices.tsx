@@ -32,18 +32,50 @@ import {
   type RecencyBucket,
   type SavedView,
 } from "./adminDevices/fleet";
+import { DeviceConnections } from "@/components/admin/DeviceConnections";
 import { Children } from "react";
 import { isValidElement } from "react";
 import { useRef } from "react";
 import { ReactNode } from "react";
 import { Link } from "react-router";
+import { Activity } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { Clock } from "lucide-react";
+import { Sparkles } from "lucide-react";
+import { Subtitles } from "lucide-react";
+import { AdminDeviceSetting } from "@/hooks/queries/admin/users";
+import { useAdminDeviceDetail } from "@/hooks/queries/admin/users";
+import { useAdminDeviceOverrides } from "@/hooks/queries/admin/users";
+import { useAdminUserSettings } from "@/hooks/queries/admin/users";
+import { useDeleteAdminUserDeviceSetting } from "@/hooks/queries/admin/users";
+import { useDeleteAllAdminUserDeviceSettingsForDevice } from "@/hooks/queries/admin/users";
+import { useUpdateAdminUserDeviceSetting } from "@/hooks/queries/admin/users";
 import { AdminDeviceSummary } from "@/api/types";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Dialog } from "@/components/ui/dialog";
+import { DialogContent } from "@/components/ui/dialog";
+import { DialogHeader } from "@/components/ui/dialog";
+import { DialogTitle } from "@/components/ui/dialog";
+import { DeviceProfileTabs } from "@/components/admin/deviceOverrides";
+import { deviceSettingKeysForPlatform } from "@/components/admin/deviceOverrides";
 import { PlatformTile } from "@/components/admin/deviceOverrides";
+import { UNKNOWN_PROFILE_ID } from "@/components/admin/deviceOverrides";
 import { formatRelative } from "@/components/admin/deviceOverrides";
+import { platformKindLabel } from "@/components/admin/deviceOverrides";
 import { platformLabel } from "@/components/admin/deviceOverrides";
+import { DeviceProfileTabEntry } from "@/components/admin/deviceOverrides";
+import { SETTING_KEYS } from "@/lib/settingsContract";
+import { AdminSubtitleAppearanceDialog } from "@/components/admin/AdminSubtitleAppearanceDialog";
 import { cn } from "@/lib/utils";
 import { numberText } from "@/i18n";
 import { MessageKey } from "@/i18n";
+import { Translate } from "@/i18n";
+import { formatDecimal } from "@/lib/numberFormat";
+import { joinList } from "@/lib/appLocale";
+import { formatDate } from "@/lib/datetime";
+import { useDateTimeFormat } from "@/hooks/useDateTimeFormat";
 
 export default function AdminDevices() {
   const { userId: userIdParam, deviceId: deviceIdParam } = useParams<{

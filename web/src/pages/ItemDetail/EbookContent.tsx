@@ -25,6 +25,7 @@ import { formatPageCount, metadataLine } from "./components/versionFormatUtils";
 import { getWatchedActionLabel } from "./watchedState";
 
 import "@/pages/audiobooks/audiobooks.css";
+import { buildFieldFilterHref } from "@/pages/catalogSearchParams";
 
 function authorNames(item: ItemDetail): string[] {
   const extensionAuthors = (item.ebook?.authors ?? [])

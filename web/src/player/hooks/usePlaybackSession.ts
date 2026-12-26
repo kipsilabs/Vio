@@ -65,20 +65,39 @@ import type {
   PlayerSubtitleInfo,
   ResumeHints,
 } from "../types";
+import { inventoryPublicationTargets } from "../playbackInventoryMirror";
+import { publishPlaybackInventory } from "../playbackInventoryMirror";
+import { CONNECTION_LOST_ERROR } from "../playback-errors";
+import { isAdaptationUnavailableReason } from "../playback-errors";
+import { isDeadPlaybackSessionError } from "../playback-errors";
+import { PLAYBACK_SESSION_GONE_ERROR } from "../playback-errors";
+import { SEEK_RETRY_TARGET_UNAVAILABLE } from "../playback-errors";
+import { PlaybackPolicyErrorDescription } from "../playback-errors";
+import { isPlaybackSessionEndedError } from "../player-fetch";
+import { playerFetchResponse } from "../player-fetch";
+import { playerV2Origin } from "../player-v2";
 import { matchSubtitleTrackAcrossVersions } from "../utils/subtitleSort";
+import { resolveAppliedAudioIndex } from "../utils/audioTrackMatch";
 import { resolveAudioPickIdentity } from "../utils/audioTrackMatch";
 import { resolvePlanAudioIdentity } from "../utils/audioTrackMatch";
 import { buildPublishedSubtitleTracks } from "../utils/subtitleInventory";
 import { subtitleLanguageBase } from "../utils/subtitleInventory";
+import { isBitmapCodec } from "../utils/subtitleCodecs";
 import { subtitleDeliveryClass } from "../utils/subtitleCodecs";
 import { isInventoryProvisional } from "../utils/inventoryProvenance";
+import { isPlanSubtitleInventoryProvisional } from "../utils/inventoryProvenance";
+import { isConcretePlayableVersion } from "../utils/neutralVirtualVersion";
+import { normalizeSubtitleMode } from "../utils/subtitleMode";
+import { QUALITY_ORIGINAL_V3 } from "../protocol-v3";
 import { SUBTITLE_REASON_INVENTORY_UNAVAILABLE_V3 } from "../protocol-v3";
 import { SUBTITLE_REASON_SELECTION_UNAVAILABLE_V3 } from "../protocol-v3";
 import { AudioTrackV3 } from "../protocol-v3";
 import { StartRequestV3 } from "../protocol-v3";
 import { TrackIdentityV3 } from "../protocol-v3";
+import { PLAN_INVALIDATED_DEFAULT_AUDIO_RECONCILIATION } from "../realtime-protocol";
 import { PlaybackInventoryUpdatedPayload } from "../realtime-protocol";
 import { PlayerAudioTrack } from "../types";
+import { SubtitleMode } from "../types";
 
 interface PlaybackSessionState {
   /**

@@ -35,6 +35,7 @@ import {
   tasteRound,
   type TasteRound,
 } from "./tasteSeedRound";
+import { useSyncExternalStore } from "react";
 
 const MIN_PICKS = 3;
 

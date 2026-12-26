@@ -114,6 +114,8 @@ import { SyncedListPanel, type SyncedListPanelProps } from "./SyncedListPanel";
 import { useAddedRowHighlight } from "./useAddedRowHighlight";
 import { WhereItShowsPanel, type HideConfirm } from "./WhereItShowsPanel";
 import { useAppLanguage, useT } from "@/i18n";
+import { joinList } from "@/lib/appLocale";
+import { TitleWrites } from "./ManualContentsPanel";
 
 const NO_TITLES: readonly string[] = [];
 /** The fields the live preview already reflects before they are saved. */

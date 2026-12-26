@@ -17,6 +17,7 @@ import type {
   WidgetId,
   WidgetRange,
 } from "./types";
+import { useDashboardLayoutWrites } from "@/hooks/queries/admin/dashboardLayout";
 
 /**
  * The unscoped key this cache used before layouts were scoped per account.

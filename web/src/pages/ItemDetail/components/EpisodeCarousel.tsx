@@ -28,6 +28,7 @@ import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import EpisodesTranslationAction from "./EpisodesTranslationAction";
 import { EpisodeCarouselSkeleton } from "./SectionSkeletons";
+import { useEffect } from "react";
 import { useRef } from "react";
 import { CalendarClock } from "lucide-react";
 import { Play } from "lucide-react";
@@ -38,7 +39,10 @@ import { SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { cn } from "@/lib/utils";
 import { EpisodeNavigationState } from "../itemDetailLayout";
+import { isUpcomingEpisode } from "@/hooks/queries/episodeRelease";
+import { useEpisodeReleaseCapability } from "@/hooks/queries/episodeRelease";
 import { CardQuickActionMode } from "@/lib/cardQuickActions";
+import { ScrollPreservingState } from "@/hooks/useScrollRestoration";
 
 interface Props {
   season: Season;

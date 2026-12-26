@@ -10,6 +10,13 @@ import { useItemImages, useApplyItemImage, useUploadItemImage } from "@/hooks/qu
 import { numberText, useT, type MessageKey } from "@/i18n";
 
 import { cn } from "@/lib/utils";
+import { useEffect } from "react";
+import { useItemImageWritePending } from "@/hooks/queries/items";
+import { useItemMetadataResetPending } from "@/hooks/queries/items";
+import { useItemMetadataSavePending } from "@/hooks/queries/items";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { FloatingSaveBar } from "@/components/FloatingSaveBar";
+import { useReportUnsavedChanges } from "@/hooks/useUnsavedChanges";
 
 type ImageTab = "poster" | "backdrop" | "logo";
 

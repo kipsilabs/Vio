@@ -19,6 +19,8 @@ import {
 
 import { StepFrame, StepSection, StepSkeleton } from "../StepFrame";
 import { useStepSubmit, useStepSummary } from "../useStep";
+import { useT } from "@/i18n";
+import { Translate } from "@/i18n";
 
 const KEYS = [
   "playback.transcode_enabled",

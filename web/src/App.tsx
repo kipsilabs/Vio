@@ -55,12 +55,14 @@ import { useSettingValuesRealtime } from "@/hooks/queries/settingValues";
 import Layout from "@/components/Layout";
 import { useRemoteBackKey } from "@/hooks/useRemoteBackKey";
 import { pageOpened } from "@/lib/spatialNavigation";
+import Home from "@/pages/Home";
 import { useRequestFeatureStatus } from "@/hooks/queries/useRequests";
 import { useIssueStatus } from "@/hooks/queries/issues";
 import { canReportIssues } from "@/api/v2/issues";
 import { Button } from "@/components/ui/button";
 import { loadErrorDescription } from "@/components/loadErrorDescription";
 import { useProfileRequestsAllowed } from "@/hooks/useCanRequest";
+import { OnboardingGate } from "@/components/onboarding/OnboardingGate";
 import {
   WatchPlaybackBar,
   WatchPlaybackHost,
@@ -73,7 +75,9 @@ import {
   buildQueryCatalogHref,
   buildUserCollectionCatalogHref,
 } from "@/pages/catalogSearchParams";
+import LegacyAdminActivityRedirect from "@/pages/LegacyAdminActivityRedirect";
 import LegacyAdminHomeRowsRedirect from "@/pages/LegacyAdminHomeRowsRedirect";
+import LegacyRequestDetailRedirect from "@/pages/LegacyRequestDetailRedirect";
 import { buildLegacyWebhookSyncRedirectTarget } from "@/lib/webhookSync";
 import {
   belongsToSomeoneElse,
@@ -90,11 +94,12 @@ import {
   type RouteChunkImport,
 } from "@/lib/routeChunkPrefetch";
 import { speculationAllowed } from "@/lib/intentPrefetch";
-import { LIVE_WATCH_PATH } from "@/lib/tv/paths";
+import { LIVE_PATH, LIVE_WATCH_PATH } from "@/lib/tv/paths";
 import { loadImageCapabilities } from "@/lib/artworkWidths";
 import { useCriticalContentLoaded } from "@/lib/startupPriority";
 import { importCatalog } from "@/pages/catalogRoute";
 import { ITEM_CONTENT_IMPORTS, importItemDetail } from "@/pages/itemDetailRoute";
+import { requestAdminMessages } from "@/i18n";
 
 // Hot routes keep their import factory in a named binding so the idle warm-up
 // below can pull the chunks before the user navigates. See HOT_ROUTE_CHUNKS.

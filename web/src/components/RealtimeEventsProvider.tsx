@@ -87,6 +87,8 @@ import {
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
+import { isTerminalItemDetailNotFound } from "@/hooks/queries/mediaSurfaceRefresh";
+import { scheduleVersionLivenessRefresh } from "@/hooks/queries/versionLiveness";
 
 interface JobWaiter {
   timeoutId: number;

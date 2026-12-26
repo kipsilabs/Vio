@@ -1,5 +1,6 @@
 import type { EpisodeListItem } from "@/api/types";
 import { useSeasonEpisodes } from "@/hooks/queries/episodes";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
 
 /**
  * The episodes playback picks from, for a list read under `libraryId`.

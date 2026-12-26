@@ -39,6 +39,7 @@ import type { LucideIcon } from "lucide-react";
 
 import type { SettingsSearchEntry, SettingsSearchItem } from "@/components/settings/settingsSearch";
 import { appIntl, englishText, t, type MessageKey } from "@/i18n";
+import { Flag } from "lucide-react";
 
 export interface AdminSettingsSearchItem extends SettingsSearchItem {
   id: string;

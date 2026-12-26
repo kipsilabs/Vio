@@ -39,6 +39,7 @@ import { buildQualitySummary } from "./VersionFlyout";
 import { formatLocale } from "@/lib/appLocale";
 import { useT } from "@/i18n";
 import { leadingGraphemes } from "@/lib/text";
+import { useDownloadedSubtitles } from "@/hooks/queries/subtitles";
 
 interface SubtitleSearchDialogProps {
   open: boolean;

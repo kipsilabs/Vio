@@ -14,6 +14,7 @@ import type { WatchTogetherRoomMember } from "@/lib/watchTogether";
 import { MemberAvatar } from "../MemberAvatar";
 import { memberKey, memberTints } from "../members";
 import type { PickerCard } from "./PickerRow";
+import { ClampedText } from "@/components/ClampedText";
 
 function stateLabel(state: MemberWatchState | undefined, t: Translate) {
   if (!state || state.state === "unseen") return t("web.watchTogether.movie.notSeen");

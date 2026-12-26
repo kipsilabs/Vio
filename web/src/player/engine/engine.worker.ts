@@ -50,15 +50,23 @@ import { openReaderSource } from "./readerSource";
 import { redactStreamUrls, type EngineSourceSpec } from "./source";
 import { copyPlanes, planePool, RAW_PLANE_FORMATS } from "./planeCopy";
 import { videoStarts, type VideoStart } from "./videoStart";
+import { continuousAudioStart } from "./audioMix";
 import { defaultSpeakers } from "./audioMix";
+import { LinearResampler } from "./audioMix";
+import { mixMatrix } from "./audioMix";
+import { mixToInterleaved } from "./audioMix";
 import { SERVER_PCM_FORMATS } from "./audioMix";
 import { speakersFromMask } from "./audioMix";
 import { unpackPCM } from "./audioMix";
 import { PCMFormat } from "./audioMix";
+import { PreviousAudioFrame } from "./audioMix";
 import { FFmpegAudioCodec } from "./codecs";
 import { FFmpegAudioDecoder } from "./ffmpegAudioDecoder";
 import { loadFFmpegAudioDecoders } from "./ffmpegAudioDecoder";
 import { DecodedAudioFrame } from "./ffmpegAudioDecoder";
+import { hevcLengthSize } from "./hevc";
+import { stripDolbyVisionNalUnits } from "./hevc";
+import { EnginePlaneFrame } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 

@@ -54,6 +54,8 @@ import { cn } from "@/lib/utils";
 
 import { ChoiceButtons } from "@/components/settings/ChoiceButtons";
 import { ResetButton } from "./ResetButton";
+import { CardOverlayPrefs } from "@/lib/overlays";
+import { OverlayId } from "@/lib/overlays";
 
 type ShortcutChoice = "off" | EnabledCardQuickActionMode;
 

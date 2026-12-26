@@ -6,6 +6,17 @@ import type { ItemDetail, Season } from "@/api/types";
 import type { ActionBarWatchTogether } from "@/pages/ItemDetail/components/ActionBar";
 import { useLiveRoomPresence, type LiveRoomPresence } from "./hooks/useLiveRoomPresence";
 import { StartPartySheet, type StartPartyTarget } from "./StartPartySheet";
+import { captureSuggestionDraft } from "@/api/v2/watchTogetherSuggestionCreate";
+import { createRoomSuggestion } from "@/api/v2/watchTogetherSuggestionCreate";
+import { selectRoomItem } from "@/api/v2/watchTogetherSelection";
+import { useCallback } from "react";
+import { toast } from "sonner";
+import { captureProfileRequestContext } from "@/api/client";
+import { isCapturedProfileAuthorityActive } from "@/api/client";
+import { StaleApiRequestContextError } from "@/api/client";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
+import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
+import { useT } from "@/i18n";
 
 interface DetailWatchTogetherOptions {
   item: ItemDetail;

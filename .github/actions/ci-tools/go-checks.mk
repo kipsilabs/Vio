@@ -34,7 +34,7 @@ contracts:
 # Go's test cache cannot see files a test's child process reads, so these
 # packages always rerun; the grep fails when a new test starts go, git, or node
 # outside them or the packages whose subprocess inputs are immutable.
-UNCACHED := internal/jellycompat internal/pluginhost internal/plugins scripts/ci/sizeratchet scripts/ci/migrationcheck
+UNCACHED := cmd/silo internal/jellycompat internal/pluginhost internal/plugins scripts/ci/sizeratchet scripts/ci/migrationcheck
 # subprocess-manifest: scripts/ci/subprocess-tests.json
 # deferred: no recorded occurrence; retain UNCACHED and the subprocess guard.
 IMMUTABLE := internal/contractspec internal/debugserver

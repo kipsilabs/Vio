@@ -31,6 +31,8 @@ import { RowDisclosure } from "./Disclosure";
 import { itemExplanation } from "./restoreExplanation";
 import { itemState, type ItemState } from "./restoreGroups";
 import { displayLabel, nameDir, toggleKeys } from "./restoreModel";
+import { REASON_SENTENCES } from "./restoreModel";
+import { PathText } from "@/components/PathText";
 
 /** Toggles item keys; stable for the page's life so memoized rows don't re-render. */
 export type ToggleKeys = (keys: string[], checked: boolean) => void;

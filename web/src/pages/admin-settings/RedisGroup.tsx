@@ -11,6 +11,8 @@ import { useT } from "@/i18n";
 import { FieldGroup } from "./FieldGroup";
 import { SettingField } from "./SettingField";
 import { REDIS_KEYS, keepSavedRedisUrl, stageRedisUrl } from "./redisDraft";
+import { stageRedisDb } from "./redisDraft";
+import { StagedRedisDb } from "./redisDraft";
 
 /**
  * How the page stages the connection URL. The page freezes both while a save

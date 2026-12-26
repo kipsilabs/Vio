@@ -9,6 +9,7 @@ import { formatJobProgress, jobStatusLabel } from "./adminCatalogMaintenanceForm
 import { PathText } from "@/components/PathText";
 import { formatDateTime } from "@/lib/datetime";
 import { numberText, useT, type MessageKey, type Translate } from "@/i18n";
+import { AdminCatalogImportSource } from "@/components/AdminCatalogImportSource";
 
 const JOB_TYPE_LABELS: Record<string, MessageKey> = {
   delete_library: "web.admin.common.jobHistory.jobType.deleteLibrary",
