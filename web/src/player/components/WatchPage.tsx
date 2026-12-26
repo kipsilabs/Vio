@@ -283,7 +283,7 @@ function WatchPagePlayer({
     playbackVersions,
     session.plan?.requested_media_file_id,
     activePlaybackVersion,
-    session.versionPinned(),
+    session.versionPinned?.() ?? false,
   );
   const trickplayAvailable = activePlaybackVersion?.trickplay_available === true;
   const {

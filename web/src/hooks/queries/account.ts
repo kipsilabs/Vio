@@ -18,6 +18,7 @@ export type AccountPasswordCapability = V2Result<"GET /api/v2/account/password/c
 
 export const accountKeys = {
   passwordCapability: () => ["account", "password-capability"] as const,
+  passwordPolicy: () => ["auth", "password-policy"] as const,
 };
 
 export function useAccountPasswordCapability() {
