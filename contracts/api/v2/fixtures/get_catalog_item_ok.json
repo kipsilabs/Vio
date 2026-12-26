@@ -17,6 +17,7 @@
   "genres": [
     "Crime"
   ],
+  "keywords": [],
   "status": "",
   "overlay_summary": {
     "resolution": "4K"
@@ -66,6 +67,14 @@
       "added_at": "2026-01-02T03:04:05.678Z",
       "effective_audio_track_index": 1,
       "effective_audio_language": "en"
+    }
+  ],
+  "collections": [
+    {
+      "id": "oscar-winners",
+      "title": "Oscar Winners",
+      "poster_url": "https://cdn.example.invalid/oscar-winners.jpg",
+      "item_count": 12
     }
   ],
   "rating_sources": [
