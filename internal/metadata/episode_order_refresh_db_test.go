@@ -1018,6 +1018,10 @@ func TestScheduledSeasonRefreshOfReorderedSeriesSettlesDB(t *testing.T) {
 	debts := NewRefreshDebtRepository(pool)
 	f.service.refreshDebtRepo = debts
 	series, tvdbID, _ := insertRenumberTestSeries(t, pool, 730_000_000, "Reordered show")
+	folder := insertTestFolder(t, pool, "series")
+	if _, err := pool.Exec(ctx, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, series, folder); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.providerIDs.ReplaceByContentID(ctx, series, map[string]string{"tvdb": tvdbID}); err != nil {
 		t.Fatal(err)
 	}
