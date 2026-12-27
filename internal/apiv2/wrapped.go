@@ -10,6 +10,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 )
 
+const wrappedCacheControl = "no-store"
+
 type WrappedService interface {
 	Available(context.Context, int) (bool, error)
 	Read(context.Context, handlers.PersonalListViewer, int, string) (handlers.WrappedReport, error)
@@ -197,7 +199,7 @@ func (reg *Registry) wrappedInvitation(server bool) func(context.Context, *Wrapp
 		if err != nil {
 			return nil, wrappedProblem(err)
 		}
-		return &WrappedInvitationOutput{CacheControl: "no-store", Body: WrappedInvitation{State: state}}, nil
+		return &WrappedInvitationOutput{CacheControl: wrappedCacheControl, Body: WrappedInvitation{State: state}}, nil
 	}
 }
 
@@ -244,5 +246,5 @@ func (reg *Registry) getWrapped(ctx context.Context, in *WrappedInput) (*Wrapped
 	for i, run := range r.Imports {
 		out.Imports[i] = WrappedImport{Source: run.Source, CompletedAt: NewInstant(run.CompletedAt)}
 	}
-	return &WrappedOutput{CacheControl: "no-store", Body: out}, nil
+	return &WrappedOutput{CacheControl: wrappedCacheControl, Body: out}, nil
 }

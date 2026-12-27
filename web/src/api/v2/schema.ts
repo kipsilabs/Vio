@@ -130329,7 +130329,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130340,7 +130340,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130394,7 +130394,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
           ETag?: string;
           [name: string]: unknown;
         };

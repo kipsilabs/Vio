@@ -289,13 +289,6 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 	}
 	report.PlaybackSessionLog += sessions
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE playback_start_refusals r SET media_item_id = p.to_id
-		FROM `+pairsCTE+` WHERE r.media_item_id = p.from_id
-	`, fromIDs, toIDs); err != nil {
-		return fmt.Errorf("reattribute: playback_start_refusals pairs: %w", err)
-	}
-
 	tag, err := tx.Exec(ctx, `
 		UPDATE user_downloads t SET media_item_id = p.to_id
 		FROM `+pairsCTE+` WHERE t.media_item_id = p.from_id

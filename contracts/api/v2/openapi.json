@@ -200932,12 +200932,6 @@
           "history"
         ],
         "x-silo-class": "profile_scoped",
-        "x-silo-origin-decisions": {
-          "granted_app": {
-            "verdict": "refused",
-            "reason": "refused by decision: reads the person's links to external accounts"
-          }
-        },
         "x-silo-service-backed": true
       }
     },
@@ -201001,7 +200995,7 @@
                 }
               },
               "ETag": {
-                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
                 "schema": {
                   "type": "string"
                 }
@@ -201012,7 +201006,7 @@
             "description": "The representation named by If-None-Match is current; no body.",
             "headers": {
               "ETag": {
-                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
                 "schema": {
                   "type": "string"
                 }
@@ -201080,7 +201074,7 @@
             "description": "Precondition Failed",
             "headers": {
               "ETag": {
-                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
                 "schema": {
                   "type": "string"
                 }
@@ -201137,17 +201131,8 @@
         "tags": [
           "history"
         ],
-        "x-silo-capability-for": [
-          "getWrapped"
-        ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
-        "x-silo-origin-decisions": {
-          "granted_app": {
-            "verdict": "allowed",
-            "reason": "a capability read: what the server offers this caller"
-          }
-        },
         "x-silo-service-backed": true
       }
     },
@@ -201339,12 +201324,6 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
-        "x-silo-origin-decisions": {
-          "granted_app": {
-            "verdict": "refused",
-            "reason": "refused by decision: the profile's own, but it changes what the person's other devices show"
-          }
-        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }

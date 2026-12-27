@@ -18,7 +18,7 @@ import (
 
 // A stop can resolve its file on either side of a catalog move. No session
 // has reached the retained log yet when the viewer removes the source.
-func TestWrappedLateStopDB(t *testing.T) {
+func TestWrappedLateStopDB(t *testing.T) { //nolint:funlen // DB contract fixture drives a concurrent catalog move and history stop.
 	ctx, pool, userID := lifecycleTestDB(t)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -125,7 +125,7 @@ func TestWrappedLateStopDB(t *testing.T) {
 	}
 }
 
-func TestWrappedProfileHistoryDB(t *testing.T) {
+func TestWrappedProfileHistoryDB(t *testing.T) { //nolint:funlen,gocyclo // one migrated fixture covers every Wrapped profile visibility rule and invitation path.
 	ctx := t.Context()
 	pool := insightsTestPool(t)
 	_, err := pool.Exec(ctx, `
@@ -306,8 +306,6 @@ func checkWrappedEpisodeLink(t *testing.T, svc *WrappedService) {
 	exec(`
 		CREATE TABLE user_watch_history (LIKE public.user_watch_history INCLUDING ALL);
 		CREATE TABLE user_watch_progress (LIKE public.user_watch_progress INCLUDING ALL);
-		CREATE TABLE watch_together_history (LIKE public.watch_together_history INCLUDING ALL);
-		CREATE TABLE watch_together_dismissals (LIKE public.watch_together_dismissals INCLUDING ALL);
 		INSERT INTO media_items (content_id, type, title) VALUES ('split', 'series', 'Split');
 		INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ('split', 1);
 		INSERT INTO media_files (id, content_id, media_folder_id, file_path)
@@ -342,7 +340,7 @@ func checkWrappedEpisodeLink(t *testing.T, svc *WrappedService) {
 
 // The recording crosses the spring clock change. The two full watches
 // overlap a duplicate stream and a resume, neither of which is a new watch.
-func checkWrappedHighlights(t *testing.T, svc *WrappedService) {
+func checkWrappedHighlights(t *testing.T, svc *WrappedService) { //nolint:gocyclo // one fixture covers all highlight facts through the Wrapped query.
 	t.Helper()
 	ctx := t.Context()
 	_, err := svc.Pool.Exec(ctx, `
