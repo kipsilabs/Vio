@@ -415,6 +415,12 @@ func (r *Reconciler) saveWatch(ctx context.Context, sessions []SessionSync) erro
 	// of starts, stale statistics can otherwise make the update scan v
 	// once for every live session. State is never null.
 	_, err = r.pool.Exec(ctx, `
+		WITH v AS MATERIALIZED (
+			SELECT lc.session_id, v.watch FROM playback_session_lifecycle lc
+			JOIN jsonb_to_recordset($1::jsonb) AS v(session_id uuid, watch jsonb) ON lc.session_id = v.session_id
+			WHERE lc.state <> 'stopped' AND lc.watch IS DISTINCT FROM v.watch
+			ORDER BY lc.session_id FOR UPDATE OF lc
+		)
 		UPDATE playback_session_lifecycle lc SET watch = v.watch
 		FROM v WHERE lc.session_id = v.session_id AND lc.state IS DISTINCT FROM 'stopped'
 		  AND lc.watch IS DISTINCT FROM v.watch
