@@ -98,6 +98,15 @@ declare `resources` including `stream` and `types` including `movie` /
    - Quality presets/profiles (`virtual_library.quality_preset`,
      `virtual_library.enable_quality_profiles`,
      `virtual_library.fallback_to_any_stream`) decide which candidate wins.
+   - Language preference: set a profile rule's language (for example `fr`)
+     to rank candidates by language before the remaining tie-breakers. The
+     ranking tiers are: preferred-language audio in a MULTi release, then
+     preferred-language audio alone, then preferred-language subtitles
+     (for example VOSTFR titles), then MULTi audio without the preferred
+     language, then everything else. French release markers (`VF`, `VFF`,
+     `TRUEFRENCH`, `VOSTFR`, `MULTi.FR`, `[FR+EN]` audio blocks) are
+     recognized from the release name, and the Vio recommended preset ships
+     matching French custom formats (MULTi > VF audio > VOSTFR subtitles).
 4. Verify on the **Admin → Virtual Library** page (`/admin/virtual-library`):
    if the movie/series targets don't exist yet, the **Virtual library
    setup** card offers one-click **Create Virtual Movies** / **Create
