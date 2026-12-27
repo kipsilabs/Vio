@@ -1905,6 +1905,8 @@
 ./internal/metadata TestDefaultOrderFallbackRequiresCompleteRefreshDB
 ./internal/metadata TestDefaultOrderRefreshUnlistsStaleSecondaryEpisodesDB
 ./internal/metadata TestDefaultOrderListingNeedsTheProvidersSeasonsDB
+./internal/metadata TestEpisodeRefreshQueuesSeasonForNewEpisodesDB
+./internal/metadata TestScheduledSeasonRefreshOfReorderedSeriesSettlesDB
 ./internal/metadata TestReorderedSeriesKeepsEpisodesWithoutItsProviderDB
 ./internal/metadata TestParkedPlaceholderKeepsItsFileNumbersDB
 ./internal/metadata TestCreatedEpisodeTakesItsFileInOneRefreshDB
