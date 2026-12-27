@@ -51,7 +51,7 @@ func TestBuildPrepareFileArgsWithoutPreparedTracksKeepsLegacyLayout(t *testing.T
 		InputPath: "/media/in.mkv", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
 		HWAccel: "none", AudioTrackIndex: -1, SubtitleTrackIndex: -1,
 	}, "/artifacts/out.mp4"), " ")
-	if !strings.Contains(joined, "-map 0:v:0 -map 0:a:0? -sn -dn") || !strings.Contains(joined, "-c:a copy") {
+	if !strings.Contains(joined, "-map 0:V:0 -map 0:a:0? -sn -dn") || !strings.Contains(joined, "-c:a copy") {
 		t.Fatalf("legacy prepared layout changed:\n%s", joined)
 	}
 }
