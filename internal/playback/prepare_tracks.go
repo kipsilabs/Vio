@@ -207,7 +207,7 @@ func PreparedSubtitleSidecarFormat(codec string) string {
 func appendPreparedTrackArgs(args []string, opts TranscodeOpts) []string {
 	plan := opts.PreparedTracks
 	if !opts.AudioOnly {
-		args = append(args, "-map", "0:v:0")
+		args = append(args, "-map", "0:V:0")
 	}
 	for _, track := range plan.Audio {
 		args = append(args, "-map", fmt.Sprintf("0:a:%d", track.SourceIndex))

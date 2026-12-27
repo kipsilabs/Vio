@@ -1758,6 +1758,9 @@ type UpdateItemMetadataRequest struct {
 	SeasonNumber     *int      `json:"season_number"`
 	EpisodeNumber    *int      `json:"episode_number"`
 	LockedFields     *[]int    `json:"locked_fields"`
+	// LockFields and UnlockFields add and remove single locks; only v2 sets them.
+	LockFields   []int `json:"-"`
+	UnlockFields []int `json:"-"`
 }
 
 // HandleUpdateItemMetadata handles PATCH /admin/items/{id}/metadata.

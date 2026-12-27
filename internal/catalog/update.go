@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -105,6 +106,32 @@ type MetadataUpdate struct {
 	StillPath          *string
 	StillSourcePath    *string
 	StillThumbhash     *string
+
+	// LockFields and UnlockFields add and remove single locks and leave the
+	// others as stored, so two editors can't undo each other's locks.
+	// LockedFields replaces the whole list; an update sets one form or the other.
+	LockFields   []int
+	UnlockFields []int
+}
+
+// changesLocks reports whether the update writes the lock list.
+func (u *MetadataUpdate) changesLocks() bool {
+	return u.LockedFields != nil || len(u.LockFields) > 0 || len(u.UnlockFields) > 0
+}
+
+// lockedFieldsClause returns the locked_fields assignment for the update and
+// args with its parameters appended. keep drops the locks the row can't honor.
+// Adding and removing locks reads the stored list in the UPDATE itself, so a
+// write that waited for another editor's sees the locks that one set.
+func (u *MetadataUpdate) lockedFieldsClause(args []any, keep func([]int) []int) (string, []any) {
+	if u.LockedFields != nil {
+		args = append(args, keep(*u.LockedFields))
+		return fmt.Sprintf("locked_fields = $%d", len(args)), args
+	}
+	args = append(args, keep(u.LockFields), append([]int{}, u.UnlockFields...))
+	return fmt.Sprintf(`locked_fields = ARRAY(
+		SELECT DISTINCT f FROM unnest(COALESCE(locked_fields, '{}'::integer[]) || $%d::integer[]) AS f
+		WHERE f <> ALL($%d::integer[]) ORDER BY f)`, len(args)-1, len(args)), args
 }
 
 // clears reports whether the update sets field to NULL.
@@ -211,6 +238,12 @@ const fieldNameLocked = 0
 func titleLockedForAdminUpdate(item *models.MediaItem, upd *MetadataUpdate) bool {
 	if upd.LockedFields != nil {
 		return slices.Contains(*upd.LockedFields, fieldNameLocked)
+	}
+	if slices.Contains(upd.LockFields, fieldNameLocked) {
+		return true
+	}
+	if slices.Contains(upd.UnlockFields, fieldNameLocked) {
+		return false
 	}
 	return slices.Contains(item.LockedFields, fieldNameLocked)
 }

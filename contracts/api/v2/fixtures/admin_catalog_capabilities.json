@@ -1,10 +1,11 @@
 {
-  "revision": "058ec3415bfd2d430bbc7bc5fcb423a5766e631e4fe440249a49e80d981a4637",
+  "revision": "c66d6c3a3edae5747b914df61032b81d9d353ce462868ee771260b7f8f52ce05",
   "state": "available",
   "allowed": true,
   "item_listing": true,
   "item_listing_max_content_ids": 200,
   "item_change_events": true,
   "item_match_hints": true,
-  "item_metadata": true
+  "item_metadata": true,
+  "lock_changes": true
 }

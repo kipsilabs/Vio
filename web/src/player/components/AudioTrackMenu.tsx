@@ -311,7 +311,9 @@ export function AudioTrackMenu({
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-sm font-medium">{descriptor.title}</span>
+                    <span dir="auto" className="truncate text-sm font-medium">
+                      {descriptor.title}
+                    </span>
                     {descriptor.hint && <span className="sr-only">{descriptor.hint}</span>}
                     {descriptor.codecLabel && <TrackBadge>{descriptor.codecLabel}</TrackBadge>}
                     {descriptor.channelsLabel && (

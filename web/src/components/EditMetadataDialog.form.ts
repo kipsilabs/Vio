@@ -1,4 +1,5 @@
 import type { ItemDetail } from "@/api/types";
+import type { UpdateItemMetadataRequest } from "@/hooks/queries/items";
 import type { MessageKey } from "@/i18n";
 
 // MetadataField enum values matching internal/metadata/types.go
@@ -119,4 +120,9 @@ export function initFormState(item: ItemDetail) {
     season_number: item.season_number ?? undefined,
     episode_number: item.episode_number ?? undefined,
   };
+}
+
+/** The request that sets or clears one lock and leaves the item's others alone. */
+export function lockChange(field: number, on: boolean): UpdateItemMetadataRequest {
+  return on ? { lock_fields: [field] } : { unlock_fields: [field] };
 }

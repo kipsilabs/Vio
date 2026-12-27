@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	catalogsvc "github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/policy"
 )
@@ -50,7 +52,9 @@ type AdminItemMetadataUpdate struct {
 	TvdbID           *string   `json:"tvdb_id,omitempty" nullable:"true"`
 	SeasonNumber     *int      `json:"season_number,omitempty" nullable:"true"`
 	EpisodeNumber    *int      `json:"episode_number,omitempty" nullable:"true"`
-	LockedFields     *[]int    `json:"locked_fields,omitempty" nullable:"true"`
+	LockedFields     *[]int    `json:"locked_fields,omitempty" nullable:"true" doc:"Replaces the whole lock list, including locks another editor set since it was read; lock_fields and unlock_fields change single locks"`
+	LockFields       []int     `json:"lock_fields,omitempty" nullable:"true" maxItems:"50" doc:"Locks to add; every other stored lock stays. Null or an empty array adds none. The request returns 422 if a non-empty array is sent with locked_fields, names a lock also in unlock_fields, or contains an unknown lock number. A season or episode ignores valid lock numbers it cannot hold; the request still returns 200 and stores nothing for them. getAdminCatalogCapabilities reports lock_changes when lock_fields and unlock_fields are accepted"`
+	UnlockFields     []int     `json:"unlock_fields,omitempty" nullable:"true" maxItems:"50" doc:"Locks to remove; every other stored lock stays. Null or an empty array removes none. A lock the item doesn't hold is ignored. A non-empty array answers 422 with locked_fields or for an unknown lock number"`
 }
 type AdminItemMetadataUpdateInput struct {
 	ID   string `path:"id" minLength:"1" maxLength:"512"`
@@ -136,6 +140,8 @@ const (
 // PostgreSQL would otherwise fail the write (release_date and air_date, a
 // 500) or store the value as given (first_air_date and last_air_date). Null
 // decodes to nil and clears the date.
+//
+// It also refuses lock changes lockChangeErrors finds fault with.
 func rejectMalformedMetadataDates(body AdminItemMetadataUpdate) *Problem {
 	var errs []ProblemError
 	for _, date := range []struct {
@@ -155,10 +161,33 @@ func rejectMalformedMetadataDates(body AdminItemMetadataUpdate) *Problem {
 			errs = append(errs, ProblemError{Location: locationBody + "." + date.member, Code: codeInvalid, Detail: "expected a calendar date, YYYY-MM-DD"})
 		}
 	}
+	errs = append(errs, lockChangeErrors(&body)...)
 	if len(errs) == 0 {
 		return nil
 	}
 	return NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").WithErrors(errs...)
+}
+
+// lockChangeErrors refuses lock changes that contradict each other or name no
+// field.
+func lockChangeErrors(body *AdminItemMetadataUpdate) []ProblemError {
+	var errs []ProblemError
+	for _, change := range []struct {
+		member string
+		fields []int
+	}{{"lock_fields", body.LockFields}, {"unlock_fields", body.UnlockFields}} {
+		location := locationBody + "." + change.member
+		if len(change.fields) > 0 && body.LockedFields != nil {
+			errs = append(errs, ProblemError{Location: location, Code: codeInvalid, Detail: "cannot be combined with locked_fields"})
+		}
+		if slices.ContainsFunc(change.fields, func(f int) bool { return !metadata.MetadataField(f).Valid() }) {
+			errs = append(errs, ProblemError{Location: location, Code: codeInvalid, Detail: "expected metadata field numbers"})
+		}
+	}
+	if slices.ContainsFunc(body.UnlockFields, func(f int) bool { return slices.Contains(body.LockFields, f) }) {
+		errs = append(errs, ProblemError{Location: locationBody + ".unlock_fields", Code: codeInvalid, Detail: "names a lock lock_fields adds"})
+	}
+	return errs
 }
 
 // clearedItemMetadataFields lists the clearable members the body sets to
