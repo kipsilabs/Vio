@@ -2061,3 +2061,7 @@
 ./internal/historyimport TestReimportWritesOnlyPlaysSiloLacks
 ./internal/backup TestPreviewComparesManyImagesDB
 ./internal/storagetransition TestPreserveUploadsCopiesUploadedArtworkDB
+
+# A private recap must exclude removed, restricted and other profiles’ viewing.
+./internal/api/handlers TestWrappedLateStopDB
+./internal/api/handlers TestWrappedProfileHistoryDB

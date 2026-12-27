@@ -45876,6 +45876,308 @@
       "pluralType": "cardinal"
     }
   ],
+  "web.admin.insights.people.kpi.activeProfiles": [
+    {
+      "type": 0,
+      "value": "सक्रिय प्रोफ़ाइलें"
+    }
+  ],
+  "web.admin.insights.wrapped.audience": [
+    {
+      "type": 0,
+      "value": "सबसे ज़्यादा प्ले वाली प्रोफ़ाइलें और उनके देखने का समय"
+    }
+  ],
+  "web.admin.insights.wrapped.busiest": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार हफ़्ते का सबसे व्यस्त दिन और घंटा"
+    }
+  ],
+  "web.admin.insights.wrapped.busiestNote": [
+    {
+      "type": 0,
+      "value": "इस टाइम स्लॉट में शुरू हुए सेशन में "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " देखा गया।"
+    }
+  ],
+  "web.admin.insights.wrapped.cardEpisodePlays": [
+    {
+      "type": 0,
+      "value": "एपिसोड प्ले"
+    }
+  ],
+  "web.admin.insights.wrapped.cardMoviePlays": [
+    {
+      "type": 0,
+      "value": "फ़िल्म प्ले"
+    }
+  ],
+  "web.admin.insights.wrapped.episodePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " एपिसोड प्ले"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " एपिसोड प्ले"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "इस सर्वर की सभी प्रोफ़ाइलों में साल भर की देखने की गतिविधि पर फिर से नज़र डालें।"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteTitle": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " Server Wrapped आ गया है"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "Server Wrapped देखें"
+    }
+  ],
+  "web.admin.insights.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "फ़िल्म और एपिसोड के प्ले"
+    }
+  ],
+  "web.admin.insights.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "दोबारा किए गए प्ले भी शामिल हैं, और जारी रखे गए प्लेबैक को एक ही प्ले गिना जाता है।"
+    }
+  ],
+  "web.admin.insights.wrapped.moviePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " फ़िल्म प्ले"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " फ़िल्म प्ले"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peak": [
+    {
+      "type": 0,
+      "value": "एक साथ अधिकतम स्ट्रीम"
+    }
+  ],
+  "web.admin.insights.wrapped.peakCoverage": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "सर्वर सैंपल वाला "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " UTC दिन। सैंपलिंग में कुछ पल के पीक छूट सकते हैं।"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "सर्वर सैंपल वाले "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " UTC दिन। सैंपलिंग में कुछ पल के पीक छूट सकते हैं।"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peakStreams": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "एक साथ "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " स्ट्रीम"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "एक साथ "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " स्ट्रीम"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.people": [
+    {
+      "type": 0,
+      "value": "Insights में सभी प्रोफ़ाइलें देखें"
+    }
+  ],
+  "web.admin.insights.wrapped.profiles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " सक्रिय प्रोफ़ाइल"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " सक्रिय प्रोफ़ाइलें"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.serverCoverage": [
+    {
+      "type": 0,
+      "value": "सर्वर के कुल आँकड़ों में दर्ज किए गए सभी सेशन गिने जाते हैं, उन आइटम के भी जो अब निजी इतिहास में नहीं हैं।"
+    }
+  ],
+  "web.admin.insights.wrapped.serverRhythm": [
+    {
+      "type": 0,
+      "value": "महीने के अनुसार देखने का समय"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTime": [
+    {
+      "type": 0,
+      "value": "सभी प्रोफ़ाइलों का देखने का समय"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTitle": [
+    {
+      "type": 0,
+      "value": "सर्वर Wrapped"
+    }
+  ],
+  "web.admin.insights.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार कैटलॉग की टॉप फ़िल्में"
+    }
+  ],
+  "web.admin.insights.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार कैटलॉग की टॉप सीरीज़"
+    }
+  ],
   "web.admin.libraries.activeWork.cancelRefresh": [
     {
       "type": 0,
@@ -147397,6 +147699,240 @@
       "value": "होस्ट"
     }
   ],
+  "web.wrapped.actor": [
+    {
+      "type": 0,
+      "value": "आपकी स्क्रीन पर सबसे ज़्यादा बार"
+    }
+  ],
+  "web.wrapped.actorTitles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "आपके देखे "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " टाइटल में मौजूद"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "आपके देखे "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " टाइटलों में मौजूद"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.cardDays": [
+    {
+      "type": 0,
+      "value": "देखने के दिन"
+    }
+  ],
+  "web.wrapped.cardError": [
+    {
+      "type": 0,
+      "value": "सारांश इमेज नहीं बनाई जा सकी।"
+    }
+  ],
+  "web.wrapped.cardPrivacy": [
+    {
+      "type": 0,
+      "value": "इसमें सिर्फ़ साल और सारांश के आँकड़े शामिल हैं, प्रोफ़ाइलों के नाम, टाइटल या देखने की तारीख़ें नहीं।"
+    }
+  ],
+  "web.wrapped.consecutive": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "लगातार "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " दिन"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "लगातार "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " दिन"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.coverage": [
+    {
+      "type": 0,
+      "value": "कुल आँकड़ों में सिर्फ़ दिखने वाली और दर्ज की गई फ़िल्मों और एपिसोड की स्ट्रीमिंग गिनी जाती है; इंपोर्ट और ऑफ़लाइन देखना इसमें शामिल नहीं है।"
+    }
+  ],
+  "web.wrapped.days": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "देखने का "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " दिन"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "देखने के "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " दिन"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.decade": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " का दशक"
+    }
+  ],
+  "web.wrapped.empty": [
+    {
+      "type": 0,
+      "value": "इस साल देखने का कुछ भी दर्ज नहीं है।"
+    }
+  ],
+  "web.wrapped.episodeRun": [
+    {
+      "type": 0,
+      "value": "एक दिन में एक ही सीरीज़ के सबसे ज़्यादा अलग-अलग एपिसोड"
+    }
+  ],
+  "web.wrapped.episodes": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " एपिसोड"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " एपिसोड"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.error": [
+    {
+      "type": 0,
+      "value": "Wrapped लोड नहीं हो सका।"
+    }
+  ],
+  "web.wrapped.estimated": [
+    {
+      "type": 0,
+      "value": "पुराने देखने के समय का कुछ हिस्सा अनुमानित है।"
+    }
+  ],
+  "web.wrapped.finale": [
+    {
+      "type": 0,
+      "value": "साल की झलक"
+    }
+  ],
+  "web.wrapped.first": [
+    {
+      "type": 0,
+      "value": "Silo पर पहली दर्ज स्ट्रीम"
+    }
+  ],
+  "web.wrapped.firstTitle": [
+    {
+      "type": 0,
+      "value": "साल का पहला टाइटल"
+    }
+  ],
   "web.wrapped.habits.heading": [
     {
       "type": 0,
@@ -147647,6 +148183,246 @@
     {
       "type": 0,
       "value": " आपका सबसे बड़ा दिन रहा।"
+    }
+  ],
+  "web.wrapped.imported": [
+    {
+      "type": 1,
+      "value": "provider"
+    },
+    {
+      "type": 0,
+      "value": " से इंपोर्ट किया गया पहला दर्ज इतिहास"
+    }
+  ],
+  "web.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "उन कहानियों को फिर से देखें जिनसे आपका साल भरा रहा, और जानें कि वे आपके बारे में क्या कहती हैं।"
+    }
+  ],
+  "web.wrapped.inviteLater": [
+    {
+      "type": 0,
+      "value": "शायद बाद में"
+    }
+  ],
+  "web.wrapped.inviteTitle": [
+    {
+      "type": 0,
+      "value": "आपका "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " Silo Wrapped आ गया है"
+    }
+  ],
+  "web.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "मेरा Wrapped देखें"
+    }
+  ],
+  "web.wrapped.latestTitle": [
+    {
+      "type": 0,
+      "value": "साल का सबसे हालिया टाइटल"
+    }
+  ],
+  "web.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "स्ट्रीम की गई अलग-अलग फ़िल्में और एपिसोड"
+    }
+  ],
+  "web.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "इस साल पूरा देखे जाने या कम से कम 30 सेकंड स्ट्रीम किए जाने पर हर आइटम एक बार गिना जाता है।"
+    }
+  ],
+  "web.wrapped.monthTotal": [
+    {
+      "type": 1,
+      "value": "month"
+    },
+    {
+      "type": 0,
+      "value": " में कुल "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    }
+  ],
+  "web.wrapped.monthWinner": [
+    {
+      "type": 0,
+      "value": "इस टाइटल पर बिताया गया समय: "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    }
+  ],
+  "web.wrapped.months": [
+    {
+      "type": 0,
+      "value": "हर महीने सबसे ज़्यादा देखा गया"
+    }
+  ],
+  "web.wrapped.movies": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " फ़िल्म"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " फ़िल्में"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.next": [
+    {
+      "type": 0,
+      "value": "अगला सीन"
+    }
+  ],
+  "web.wrapped.origins": [
+    {
+      "type": 0,
+      "value": "शुरुआत कहाँ से हुई"
+    }
+  ],
+  "web.wrapped.peakDay": [
+    {
+      "type": 0,
+      "value": "सबसे व्यस्त दिन "
+    },
+    {
+      "type": 1,
+      "value": "date"
+    },
+    {
+      "type": 0,
+      "value": " था, जब "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " देखा गया।"
+    }
+  ],
+  "web.wrapped.peakMonth": [
+    {
+      "type": 0,
+      "value": "सबसे व्यस्त महीना "
+    },
+    {
+      "type": 1,
+      "value": "month"
+    },
+    {
+      "type": 0,
+      "value": " था, जब "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " देखा गया।"
+    }
+  ],
+  "web.wrapped.previous": [
+    {
+      "type": 0,
+      "value": "पिछला सीन"
+    }
+  ],
+  "web.wrapped.replay": [
+    {
+      "type": 0,
+      "value": "फिर से चलाएँ"
+    }
+  ],
+  "web.wrapped.rewatch": [
+    {
+      "type": 0,
+      "value": "सबसे ज़्यादा बार दोबारा देखी गई फ़िल्म"
+    }
+  ],
+  "web.wrapped.rhythm": [
+    {
+      "type": 0,
+      "value": "आपका साल, महीने-दर-महीने"
+    }
+  ],
+  "web.wrapped.saveCard": [
+    {
+      "type": 0,
+      "value": "PNG सेव करें"
+    }
+  ],
+  "web.wrapped.shareCard": [
+    {
+      "type": 0,
+      "value": "इमेज शेयर करें"
+    }
+  ],
+  "web.wrapped.shareError": [
+    {
+      "type": 0,
+      "value": "सारांश इमेज शेयर नहीं की जा सकी। इसे डाउनलोड करने के लिए “PNG सेव करें” चुनें।"
+    }
+  ],
+  "web.wrapped.step": [
+    {
+      "type": 1,
+      "value": "total"
+    },
+    {
+      "type": 0,
+      "value": " में से सीन "
+    },
+    {
+      "type": 1,
+      "value": "current"
+    }
+  ],
+  "web.wrapped.streak": [
+    {
+      "type": 0,
+      "value": "देखने का सबसे लंबा सिलसिला"
     }
   ],
   "web.wrapped.streakTitle": [
@@ -148235,6 +149011,88 @@
     {
       "type": 0,
       "value": "जब पूरा सीज़न तैयार हो, तो उसे महीनों तक खींचने की कोई वजह आपको नहीं दिखती।"
+    }
+  ],
+  "web.wrapped.taste": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार आपकी पसंद"
+    }
+  ],
+  "web.wrapped.time": [
+    {
+      "type": 0,
+      "value": "देखने में बिताया गया आपका समय"
+    }
+  ],
+  "web.wrapped.title": [
+    {
+      "type": 0,
+      "value": "Silo Wrapped"
+    }
+  ],
+  "web.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार टॉप फ़िल्में"
+    }
+  ],
+  "web.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "देखने के समय के अनुसार टॉप सीरीज़"
+    }
+  ],
+  "web.wrapped.usualHour": [
+    {
+      "type": 0,
+      "value": "आपका सबसे आम शुरुआती समय "
+    },
+    {
+      "type": 1,
+      "value": "hour"
+    },
+    {
+      "type": 0,
+      "value": " था।"
+    }
+  ],
+  "web.wrapped.watches": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " अलग बार देखी गई"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " अलग-अलग बार देखी गई"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.year": [
+    {
+      "type": 0,
+      "value": "Wrapped का साल"
     }
   ]
 }

@@ -14868,7 +14868,7 @@
   "web.admin.backups.key.explanation": [
     {
       "type": 0,
-      "value": "تتطلب استعادة أي نسخة مفتاح SECRET_KEY الخاص بهذا الخادم. لا يعرض Silo المفتاح أبدًا ولا يحتفظ بنسخة منه في أي مكان آخر. إذا كان المفتاح موجودًا فقط في ملف ‎.env على هذا الخادم وتعطّل القرص، فلن يمكن استعادة هذه النسخ الاحتياطية، ولن يستطيع أحد استردادها."
+      "value": "تتطلب استعادة أي نسخة مفتاح SECRET_KEY الخاص بهذا الخادم. لا يعرض Silo المفتاح أبدًا ولا يحتفظ بنسخة منه في أي مكان آخر. إذا كان المفتاح موجودًا فقط في ملف \u200E.env على هذا الخادم وتعطّل القرص، فلن يمكن استعادة هذه النسخ الاحتياطية، ولن يستطيع أحد استردادها."
     }
   ],
   "web.admin.backups.key.heading": [
@@ -33226,7 +33226,7 @@
   "web.admin.common.connectionCheck.result.meilisearchRedirected": [
     {
       "type": 0,
-      "value": "أعاد Meilisearch توجيه الفحص إلى عنوان آخر. أدخل العنوان الذي يعيد التوجيه إليه، مثل عنوان URL الذي يبدأ بـ https://‎، ثم أدخل مفتاح API مرة أخرى."
+      "value": "أعاد Meilisearch توجيه الفحص إلى عنوان آخر. أدخل العنوان الذي يعيد التوجيه إليه، مثل عنوان URL الذي يبدأ بـ https://\u200E، ثم أدخل مفتاح API مرة أخرى."
     }
   ],
   "web.admin.common.connectionCheck.result.redisConnected": [
@@ -36090,7 +36090,7 @@
   "web.admin.common.libraryEditor.metadata.localMetadataDescription": [
     {
       "type": 0,
-      "value": "يقرأ ملفات ‎.nfo والصور الفنية المحفوظة بجوار الوسائط. يعمل أولًا في كل مستوى، لذا تتقدم قيمه على المزودين البعيدين؛ والحقول التي تقفلها أثناء تعديل عنصر تتقدم على كليهما."
+      "value": "يقرأ ملفات \u200E.nfo والصور الفنية المحفوظة بجوار الوسائط. يعمل أولًا في كل مستوى، لذا تتقدم قيمه على المزودين البعيدين؛ والحقول التي تقفلها أثناء تعديل عنصر تتقدم على كليهما."
     }
   ],
   "web.admin.common.libraryEditor.metadata.noProviders": [
@@ -67230,6 +67230,463 @@
       "pluralType": "cardinal"
     }
   ],
+  "web.admin.insights.people.kpi.activeProfiles": [
+    {
+      "type": 0,
+      "value": "الملفات الشخصية النشطة"
+    }
+  ],
+  "web.admin.insights.wrapped.audience": [
+    {
+      "type": 0,
+      "value": "أكثر الملفات الشخصية تشغيلًا، مع وقت المشاهدة"
+    }
+  ],
+  "web.admin.insights.wrapped.busiest": [
+    {
+      "type": 0,
+      "value": "يوم الأسبوع والساعة الأكثر ازدحامًا حسب وقت المشاهدة"
+    }
+  ],
+  "web.admin.insights.wrapped.busiestNote": [
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " من المشاهدة في الجلسات التي بدأت في هذه الفترة الزمنية."
+    }
+  ],
+  "web.admin.insights.wrapped.cardEpisodePlays": [
+    {
+      "type": 0,
+      "value": "مرات تشغيل الحلقات"
+    }
+  ],
+  "web.admin.insights.wrapped.cardMoviePlays": [
+    {
+      "type": 0,
+      "value": "مرات تشغيل الأفلام"
+    }
+  ],
+  "web.admin.insights.wrapped.episodePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا مرات تشغيل للحلقات"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مرة تشغيل واحدة للحلقات"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مرتا تشغيل للحلقات"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرات تشغيل للحلقات"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرة تشغيل للحلقات"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرة تشغيل للحلقات"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "استرجع نشاط المشاهدة خلال العام عبر جميع الملفات الشخصية على هذا الخادم."
+    }
+  ],
+  "web.admin.insights.wrapped.inviteTitle": [
+    {
+      "type": 0,
+      "value": "وصل Wrapped الخادم لعام "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "مشاهدة Wrapped الخادم"
+    }
+  ],
+  "web.admin.insights.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "مرات تشغيل الأفلام والحلقات"
+    }
+  ],
+  "web.admin.insights.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "تشمل مرات التشغيل المتكررة، مع احتساب الاستئناف ضمن مرة تشغيل واحدة."
+    }
+  ],
+  "web.admin.insights.wrapped.moviePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا مرات تشغيل للأفلام"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مرة تشغيل واحدة للأفلام"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مرتا تشغيل للأفلام"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرات تشغيل للأفلام"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرة تشغيل للأفلام"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مرة تشغيل للأفلام"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peak": [
+    {
+      "type": 0,
+      "value": "ذروة البث المتزامن"
+    }
+  ],
+  "web.admin.insights.wrapped.peakCoverage": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا أيام بتوقيت UTC فيها عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يوم واحد بتوقيت UTC فيه عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يومان بتوقيت UTC فيهما عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " أيام بتوقيت UTC فيها عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يومًا بتوقيت UTC فيها عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يوم بتوقيت UTC فيها عينات من الخادم. قد يفوّت أخذ العينات الذروات القصيرة."
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peakStreams": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا بث متزامن"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "بث متزامن واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "عمليتا بث متزامنتان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عمليات بث متزامنة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عملية بث متزامنة"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عملية بث متزامنة"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.people": [
+    {
+      "type": 0,
+      "value": "عرض جميع الملفات الشخصية في الإحصاءات"
+    }
+  ],
+  "web.admin.insights.wrapped.profiles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا ملفات شخصية نشطة"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "ملف شخصي نشط واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "ملفان شخصيان نشطان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ملفات شخصية نشطة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ملفًا شخصيًا نشطًا"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ملف شخصي نشط"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.serverCoverage": [
+    {
+      "type": 0,
+      "value": "تحتسب إجماليات الخادم كل الجلسات المسجّلة، بما فيها العناصر التي لم تعد في السجل الشخصي."
+    }
+  ],
+  "web.admin.insights.wrapped.serverRhythm": [
+    {
+      "type": 0,
+      "value": "وقت المشاهدة حسب الشهر"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTime": [
+    {
+      "type": 0,
+      "value": "وقت المشاهدة عبر جميع الملفات الشخصية"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTitle": [
+    {
+      "type": 0,
+      "value": "Wrapped الخادم"
+    }
+  ],
+  "web.admin.insights.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "أبرز أفلام الكتالوج حسب وقت المشاهدة"
+    }
+  ],
+  "web.admin.insights.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "أبرز مسلسلات الكتالوج حسب وقت المشاهدة"
+    }
+  ],
   "web.admin.libraries.activeWork.cancelRefresh": [
     {
       "type": 0,
@@ -88944,7 +89401,7 @@
   "web.admin.settings.libraryMetadata.ratings.description": [
     {
       "type": 0,
-      "value": "لا يوجد مفتاح لتقييمات IMDb وTMDB: يعرضها العنوان متى وفّرها مكون إضافي مدعوم للبيانات الوصفية أو ملف ‎.nfo الخاص بالعنوان. يمكن لمزودي البيانات الوصفية إضافة تقييمات أخرى؛ فعّل أحدها لعرض درجاته في صفحات العناوين في كل التطبيقات. تعرض صفحة العنوان ثلاثة تقييمات على الأكثر بهذا الترتيب، لذا لا يظهر التقييم المفعّل إلا حيث يسبقه أقل من ثلاثة تقييمات. تظهر درجات Rotten Tomatoes أيضًا في شارات الملصقات. راجع شروط التقييم قبل تفعيله: بعضها، مثل Rotten Tomatoes، يقيّد طريقة عرض الآخرين لدرجاته."
+      "value": "لا يوجد مفتاح لتقييمات IMDb وTMDB: يعرضها العنوان متى وفّرها مكون إضافي مدعوم للبيانات الوصفية أو ملف \u200E.nfo الخاص بالعنوان. يمكن لمزودي البيانات الوصفية إضافة تقييمات أخرى؛ فعّل أحدها لعرض درجاته في صفحات العناوين في كل التطبيقات. تعرض صفحة العنوان ثلاثة تقييمات على الأكثر بهذا الترتيب، لذا لا يظهر التقييم المفعّل إلا حيث يسبقه أقل من ثلاثة تقييمات. تظهر درجات Rotten Tomatoes أيضًا في شارات الملصقات. راجع شروط التقييم قبل تفعيله: بعضها، مثل Rotten Tomatoes، يقيّد طريقة عرض الآخرين لدرجاته."
     }
   ],
   "web.admin.settings.libraryMetadata.ratings.empty": [
@@ -91156,7 +91613,7 @@
     },
     {
       "type": 0,
-      "value": " وانسخه. اترك جميع Privileged Gateway Intents ‏(Presence وServer Members وMessage Content) "
+      "value": " وانسخه. اترك جميع Privileged Gateway Intents \u200F(Presence وServer Members وMessage Content) "
     },
     {
       "type": 8,
@@ -92114,7 +92571,7 @@
   "web.admin.settings.notifications.serverChannels.namePlaceholder": [
     {
       "type": 0,
-      "value": "المجتمع ‎#new-content"
+      "value": "المجتمع \u200E#new-content"
     }
   ],
   "web.admin.settings.notifications.serverChannels.noEvents": [
@@ -101379,7 +101836,7 @@
   "web.admin.settings.security.localNetwork.description": [
     {
       "type": 0,
-      "value": "يتيح لكل حساب استيراد السجل من خوادم Plex وEmby وJellyfin ومزامنته معها على عناوين الشبكة المحلية مثل ‎192.168.x.x أو localhost. يستطيع المسؤولون ذلك دائمًا."
+      "value": "يتيح لكل حساب استيراد السجل من خوادم Plex وEmby وJellyfin ومزامنته معها على عناوين الشبكة المحلية مثل \u200E192.168.x.x أو localhost. يستطيع المسؤولون ذلك دائمًا."
     }
   ],
   "web.admin.settings.security.localNetwork.group": [
@@ -106270,13 +106727,13 @@
   "web.admin.tasks.task.backfill_hdr10_plus.description": [
     {
       "type": 0,
-      "value": "يقرأ الإطار الأول من فيديو HDR الذي فُحص قبل أن يكتشف Silo تنسيق HDR10+‎، مرة واحدة لكل ملف، لكي تُصنَّف ملفات HDR10+‎ على أنها HDR10+‎ بدلًا من HDR10."
+      "value": "يقرأ الإطار الأول من فيديو HDR الذي فُحص قبل أن يكتشف Silo تنسيق HDR10+\u200E، مرة واحدة لكل ملف، لكي تُصنَّف ملفات HDR10+\u200E على أنها HDR10+\u200E بدلًا من HDR10."
     }
   ],
   "web.admin.tasks.task.backfill_hdr10_plus.name": [
     {
       "type": 0,
-      "value": "اكتشاف فيديو HDR10+‎"
+      "value": "اكتشاف فيديو HDR10+\u200E"
     }
   ],
   "web.admin.tasks.task.backfill_matroska_track_numbers.description": [
@@ -119011,7 +119468,7 @@
   "web.audiobooks.player.speedTitle": [
     {
       "type": 0,
-      "value": "سرعة التشغيل (shift+‎. / shift+‎,‎)"
+      "value": "سرعة التشغيل (shift+\u200E. / shift+\u200E,\u200E)"
     }
   ],
   "web.audiobooks.player.startFailed": [
@@ -130454,7 +130911,7 @@
   "web.collections.copy.mdblistLinkInvalid": [
     {
       "type": 0,
-      "value": "الصق رابط قائمة على mdblist.com، مثل https://mdblist.com/lists/…‎"
+      "value": "الصق رابط قائمة على mdblist.com، مثل https://mdblist.com/lists/…\u200E"
     }
   ],
   "web.collections.copy.mdblistSearchOffProfile": [
@@ -155654,7 +156111,7 @@
   "web.home.rows.seasonal.listInvalid": [
     {
       "type": 0,
-      "value": "استخدم رابط قائمة MDBList عامة (https://mdblist.com/lists/…‎)."
+      "value": "استخدم رابط قائمة MDBList عامة (https://mdblist.com/lists/…\u200E)."
     }
   ],
   "web.home.rows.seasonal.nameMissing": [
@@ -158730,7 +159187,7 @@
   "web.item.split.imdbPlaceholder": [
     {
       "type": 0,
-      "value": "معرّف IMDb ‏(tt…‎)"
+      "value": "معرّف IMDb \u200F(tt…\u200E)"
     }
   ],
   "web.item.split.loadingFiles": [
@@ -173651,7 +174108,7 @@
   "web.settings.connectApps.glance.needsPin": [
     {
       "type": 0,
-      "value": "يتطلب ‎#PIN"
+      "value": "يتطلب \u200E#PIN"
     }
   ],
   "web.settings.connectApps.glance.rename": [
@@ -173977,7 +174434,7 @@
   "web.settings.connectApps.troubleshooting.hashPasswordAnswer": [
     {
       "type": 0,
-      "value": "اكتبها كاملة وأضف ‎#PIN على أي حال. يقسم Silo عند آخر # فقط."
+      "value": "اكتبها كاملة وأضف \u200E#PIN على أي حال. يقسم Silo عند آخر # فقط."
     }
   ],
   "web.settings.connectApps.troubleshooting.hashPasswordQuestion": [
@@ -174005,7 +174462,7 @@
     },
     {
       "type": 0,
-      "value": "»، أو كان ملف شخصي واحد فقط بلا PIN. إضافة ‎#ProfileName تعمل دائمًا."
+      "value": "»، أو كان ملف شخصي واحد فقط بلا PIN. إضافة \u200E#ProfileName تعمل دائمًا."
     }
   ],
   "web.settings.connectApps.troubleshooting.noProfileQuestion": [
@@ -179665,7 +180122,7 @@
   "web.settings.overlays.badge.resolutionHdr.description": [
     {
       "type": 0,
-      "value": "شارة واحدة تجمع الدقة والنطاق الديناميكي (مثل «4K DV»، «4K HDR10+‎»، «1080p HDR»)"
+      "value": "شارة واحدة تجمع الدقة والنطاق الديناميكي (مثل «4K DV»، «4K HDR10+\u200E»، «1080p HDR»)"
     }
   ],
   "web.settings.overlays.badge.resolutionHdr.label": [
@@ -186250,7 +186707,7 @@
   "web.settings.yourData.import.fileHint": [
     {
       "type": 0,
-      "value": "ملف ‎.json من «تصدير بياناتي»، بحجم أقصاه "
+      "value": "ملف \u200E.json من «تصدير بياناتي»، بحجم أقصاه "
     },
     {
       "type": 1,
@@ -194579,6 +195036,368 @@
       "value": "المضيف"
     }
   ],
+  "web.wrapped.actor": [
+    {
+      "type": 0,
+      "value": "الأكثر ظهورًا على شاشتك"
+    }
+  ],
+  "web.wrapped.actorTitles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا ظهور في أي عنوان شاهدته"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "الظهور في عنوان واحد شاهدته"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "الظهور في عنوانين شاهدتهما"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 0,
+              "value": "الظهور في "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عناوين شاهدتها"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "الظهور في "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عنوانًا شاهدته"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "الظهور في "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " عنوان شاهدته"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.cardDays": [
+    {
+      "type": 0,
+      "value": "أيام المشاهدة"
+    }
+  ],
+  "web.wrapped.cardError": [
+    {
+      "type": 0,
+      "value": "تعذّر إنشاء صورة الملخص."
+    }
+  ],
+  "web.wrapped.cardPrivacy": [
+    {
+      "type": 0,
+      "value": "تتضمن السنة وأعداد الملخص فقط، دون أسماء الملفات الشخصية أو العناوين أو تواريخ المشاهدة."
+    }
+  ],
+  "web.wrapped.consecutive": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا أيام متتالية"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يوم واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يومان متتاليان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " أيام متتالية"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يومًا متتاليًا"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يوم متتالٍ"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.coverage": [
+    {
+      "type": 0,
+      "value": "تحتسب الإجماليات بث الأفلام والحلقات المرئي والمسجّل فقط، باستثناء عمليات الاستيراد والمشاهدة دون اتصال."
+    }
+  ],
+  "web.wrapped.days": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا أيام مشاهدة"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يوم مشاهدة واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "يوما مشاهدة"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " أيام مشاهدة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يومًا من المشاهدة"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " يوم مشاهدة"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.decade": [
+    {
+      "type": 0,
+      "value": "عقد "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.wrapped.empty": [
+    {
+      "type": 0,
+      "value": "لا مشاهدة مسجّلة لهذه السنة."
+    }
+  ],
+  "web.wrapped.episodeRun": [
+    {
+      "type": 0,
+      "value": "أكبر عدد من الحلقات المختلفة لمسلسل واحد في يوم"
+    }
+  ],
+  "web.wrapped.episodes": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا حلقات"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "حلقة واحدة"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "حلقتان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " حلقات"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " حلقة"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " حلقة"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.error": [
+    {
+      "type": 0,
+      "value": "تعذّر تحميل Wrapped."
+    }
+  ],
+  "web.wrapped.estimated": [
+    {
+      "type": 0,
+      "value": "بعض وقت المشاهدة الأقدم تقديري."
+    }
+  ],
+  "web.wrapped.finale": [
+    {
+      "type": 0,
+      "value": "حصاد العام"
+    }
+  ],
+  "web.wrapped.first": [
+    {
+      "type": 0,
+      "value": "أول بث مسجّل على Silo"
+    }
+  ],
+  "web.wrapped.firstTitle": [
+    {
+      "type": 0,
+      "value": "أول عنوان في السنة"
+    }
+  ],
   "web.wrapped.habits.heading": [
     {
       "type": 0,
@@ -195094,6 +195913,285 @@
     {
       "type": 0,
       "value": " على مدار العام."
+    }
+  ],
+  "web.wrapped.imported": [
+    {
+      "type": 0,
+      "value": "أول سجل مشاهدة مُستورد من "
+    },
+    {
+      "type": 1,
+      "value": "provider"
+    }
+  ],
+  "web.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "استعد القصص التي ملأت عامك، واكتشف ما تقوله عنك."
+    }
+  ],
+  "web.wrapped.inviteLater": [
+    {
+      "type": 0,
+      "value": "ربما لاحقًا"
+    }
+  ],
+  "web.wrapped.inviteTitle": [
+    {
+      "type": 0,
+      "value": "وصل Silo Wrapped الخاص بك لعام "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "مشاهدة Wrapped الخاص بي"
+    }
+  ],
+  "web.wrapped.latestTitle": [
+    {
+      "type": 0,
+      "value": "آخر عنوان في السنة"
+    }
+  ],
+  "web.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "الأفلام والحلقات الفريدة التي جرى بثها"
+    }
+  ],
+  "web.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "يُحتسب كل عنصر مرة واحدة عند إكماله أو بثه لمدة 30 ثانية على الأقل هذا العام."
+    }
+  ],
+  "web.wrapped.monthTotal": [
+    {
+      "type": 0,
+      "value": "الإجمالي في "
+    },
+    {
+      "type": 1,
+      "value": "month"
+    },
+    {
+      "type": 0,
+      "value": ": "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    }
+  ],
+  "web.wrapped.monthWinner": [
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " في مشاهدة هذا العنوان"
+    }
+  ],
+  "web.wrapped.months": [
+    {
+      "type": 0,
+      "value": "الأكثر مشاهدة كل شهر"
+    }
+  ],
+  "web.wrapped.movies": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا أفلام"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "فيلم واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "فيلمان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " أفلام"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " فيلمًا"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " فيلم"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.next": [
+    {
+      "type": 0,
+      "value": "المشهد التالي"
+    }
+  ],
+  "web.wrapped.origins": [
+    {
+      "type": 0,
+      "value": "البداية"
+    }
+  ],
+  "web.wrapped.peakDay": [
+    {
+      "type": 0,
+      "value": "كان "
+    },
+    {
+      "type": 1,
+      "value": "date"
+    },
+    {
+      "type": 0,
+      "value": " أكثر الأيام نشاطًا، بمشاهدة "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.peakMonth": [
+    {
+      "type": 0,
+      "value": "كان "
+    },
+    {
+      "type": 1,
+      "value": "month"
+    },
+    {
+      "type": 0,
+      "value": " أكثر الشهور نشاطًا، بمشاهدة "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.previous": [
+    {
+      "type": 0,
+      "value": "المشهد السابق"
+    }
+  ],
+  "web.wrapped.replay": [
+    {
+      "type": 0,
+      "value": "إعادة التشغيل"
+    }
+  ],
+  "web.wrapped.rewatch": [
+    {
+      "type": 0,
+      "value": "الفيلم الأكثر إعادة للمشاهدة"
+    }
+  ],
+  "web.wrapped.rhythm": [
+    {
+      "type": 0,
+      "value": "عامك شهرًا بشهر"
+    }
+  ],
+  "web.wrapped.saveCard": [
+    {
+      "type": 0,
+      "value": "حفظ بصيغة PNG"
+    }
+  ],
+  "web.wrapped.shareCard": [
+    {
+      "type": 0,
+      "value": "مشاركة الصورة"
+    }
+  ],
+  "web.wrapped.shareError": [
+    {
+      "type": 0,
+      "value": "تعذّرت مشاركة صورة الملخص. استخدم «حفظ بصيغة PNG» لتنزيلها."
+    }
+  ],
+  "web.wrapped.step": [
+    {
+      "type": 0,
+      "value": "المشهد "
+    },
+    {
+      "type": 1,
+      "value": "current"
+    },
+    {
+      "type": 0,
+      "value": " من "
+    },
+    {
+      "type": 1,
+      "value": "total"
+    }
+  ],
+  "web.wrapped.streak": [
+    {
+      "type": 0,
+      "value": "أطول فترة مشاهدة متواصلة"
     }
   ],
   "web.wrapped.streakTitle": [
@@ -196142,6 +197240,123 @@
     {
       "type": 0,
       "value": "حين يكون موسم كامل جاهزًا، لا ترى سببًا لتوزيعه على شهور."
+    }
+  ],
+  "web.wrapped.taste": [
+    {
+      "type": 0,
+      "value": "ذوقك حسب وقت المشاهدة"
+    }
+  ],
+  "web.wrapped.time": [
+    {
+      "type": 0,
+      "value": "الوقت الذي قضيته في المشاهدة"
+    }
+  ],
+  "web.wrapped.title": [
+    {
+      "type": 0,
+      "value": "Silo Wrapped"
+    }
+  ],
+  "web.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "أبرز الأفلام حسب وقت المشاهدة"
+    }
+  ],
+  "web.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "أبرز المسلسلات حسب وقت المشاهدة"
+    }
+  ],
+  "web.wrapped.usualHour": [
+    {
+      "type": 0,
+      "value": "أكثر ساعة بدأت فيها المشاهدة كانت "
+    },
+    {
+      "type": 1,
+      "value": "hour"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.watches": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا مشاهدات منفصلة"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مشاهدة منفصلة واحدة"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "مشاهدتان منفصلتان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مشاهدات منفصلة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مشاهدة منفصلة"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " مشاهدة منفصلة"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.year": [
+    {
+      "type": 0,
+      "value": "سنة Wrapped"
     }
   ]
 }

@@ -32,12 +32,6 @@ export function widgetRangeToInsightsRange(range: WidgetRange): Exclude<Insights
   switch (range) {
     case "month":
       return "30d";
-    case "quarter":
-      return "90d";
-    case "year":
-      return "1y";
-    case "all":
-      return "all";
     default:
       return "7d";
   }
@@ -50,12 +44,6 @@ export function insightsRangeToWidgetRange(range: InsightsRange): WidgetRange | 
       return "week";
     case "30d":
       return "month";
-    case "90d":
-      return "quarter";
-    case "1y":
-      return "year";
-    case "all":
-      return "all";
     default:
       return undefined;
   }

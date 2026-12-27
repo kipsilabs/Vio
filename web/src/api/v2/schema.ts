@@ -20057,8 +20057,6 @@ export interface components {
       breakdowns: boolean;
       /** @description Devices' client_versions and the Problems reads' sessions and refusals carry client_build, and the latter two client_version */
       client_build?: boolean;
-      /** @description True while the server records media sent outside a playback session: listAdminMediaTransfers is served, with its time window, account and at_playback_speed filters */
-      downloads?: boolean;
       /** @description True when this interactive login session can claim or dismiss the invitation for the active profile */
       invitations?: boolean;
       /** @description The Library read (getAdminInsightsLibrary) is served */

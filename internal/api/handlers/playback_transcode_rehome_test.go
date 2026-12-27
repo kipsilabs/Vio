@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -899,4 +900,13 @@ func TestRelayMovePreservesMandatoryAudio(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newKeyedPlaybackHandler is NewPlaybackHandler with a keyring that signs
+// every call to a node, as the router wires it. A test about signing sets its
+// own NodeKeys.
+func newKeyedPlaybackHandler(sessions SessionManagerInterface, opts ...FilePathResolver) *PlaybackHandler {
+	handler := NewPlaybackHandler(sessions, opts...)
+	handler.NodeKeys = nodeauthtest.SameKey("test-secret")
+	return handler
 }

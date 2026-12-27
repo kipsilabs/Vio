@@ -11064,13 +11064,13 @@
   "web.admin.autoscan.sourceDialog.delivery.pollDescription": [
     {
       "type": 0,
-      "value": "‏Silo בודק לפי לוח זמנים. עובד בלי לשנות שום דבר בצד השירות."
+      "value": "\u200FSilo בודק לפי לוח זמנים. עובד בלי לשנות שום דבר בצד השירות."
     }
   ],
   "web.admin.autoscan.sourceDialog.delivery.pollTitle": [
     {
       "type": 0,
-      "value": "‏Silo בודק את השירות"
+      "value": "\u200FSilo בודק את השירות"
     }
   ],
   "web.admin.autoscan.sourceDialog.delivery.webhookDescription": [
@@ -13116,7 +13116,7 @@
   "web.admin.backups.key.explanation": [
     {
       "type": 0,
-      "value": "שחזור גיבוי דורש את SECRET_KEY של השרת הזה. Silo אף פעם לא מציג את המפתח ולא שומר ממנו עותק בשום מקום אחר. אם המפתח קיים רק בקובץ ‎.env של השרת הזה והדיסק כושל, לא יהיה אפשר לשחזר את הגיבויים האלה, ואף אחד לא יוכל להציל אותם."
+      "value": "שחזור גיבוי דורש את SECRET_KEY של השרת הזה. Silo אף פעם לא מציג את המפתח ולא שומר ממנו עותק בשום מקום אחר. אם המפתח קיים רק בקובץ \u200E.env של השרת הזה והדיסק כושל, לא יהיה אפשר לשחזר את הגיבויים האלה, ואף אחד לא יוכל להציל אותם."
     }
   ],
   "web.admin.backups.key.heading": [
@@ -26376,7 +26376,7 @@
   "web.admin.common.connectionCheck.result.meilisearchRedirected": [
     {
       "type": 0,
-      "value": "שרת Meilisearch הפנה את הבדיקה לכתובת אחרת. יש להזין את הכתובת שאליה הוא מפנה, כמו כתובת ה-https://‎ שלו, ולהזין שוב את מפתח ה-API."
+      "value": "שרת Meilisearch הפנה את הבדיקה לכתובת אחרת. יש להזין את הכתובת שאליה הוא מפנה, כמו כתובת ה-https://\u200E שלו, ולהזין שוב את מפתח ה-API."
     }
   ],
   "web.admin.common.connectionCheck.result.redisConnected": [
@@ -28686,7 +28686,7 @@
   "web.admin.common.libraryEditor.metadata.localMetadataDescription": [
     {
       "type": 0,
-      "value": "קורא קובצי ‎.nfo ותמונות שנשמרו לצד המדיה שלך. רץ ראשון בכל רמה, ולכן הערכים שלו גוברים על ספקים מרוחקים; שדות שננעלו בעריכת פריט גוברים על שניהם."
+      "value": "קורא קובצי \u200E.nfo ותמונות שנשמרו לצד המדיה שלך. רץ ראשון בכל רמה, ולכן הערכים שלו גוברים על ספקים מרוחקים; שדות שננעלו בעריכת פריט גוברים על שניהם."
     }
   ],
   "web.admin.common.libraryEditor.metadata.noProviders": [
@@ -51126,6 +51126,333 @@
       "pluralType": "cardinal"
     }
   ],
+  "web.admin.insights.people.kpi.activeProfiles": [
+    {
+      "type": 0,
+      "value": "פרופילים פעילים"
+    }
+  ],
+  "web.admin.insights.wrapped.audience": [
+    {
+      "type": 0,
+      "value": "הפרופילים המובילים לפי הפעלות, עם זמן הצפייה"
+    }
+  ],
+  "web.admin.insights.wrapped.busiest": [
+    {
+      "type": 0,
+      "value": "היום בשבוע והשעה העמוסים ביותר לפי זמן צפייה"
+    }
+  ],
+  "web.admin.insights.wrapped.busiestNote": [
+    {
+      "type": 0,
+      "value": "זמן צפייה באורך "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " בסשנים שהתחילו בטווח השעות הזה."
+    }
+  ],
+  "web.admin.insights.wrapped.cardEpisodePlays": [
+    {
+      "type": 0,
+      "value": "הפעלות פרקים"
+    }
+  ],
+  "web.admin.insights.wrapped.cardMoviePlays": [
+    {
+      "type": 0,
+      "value": "הפעלות סרטים"
+    }
+  ],
+  "web.admin.insights.wrapped.episodePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הפעלה אחת של פרק"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הפעלות של פרקים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הפעלות של פרקים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "אפשר לחזור לפעילות הצפייה של השנה בכל הפרופילים בשרת הזה."
+    }
+  ],
+  "web.admin.insights.wrapped.inviteTitle": [
+    {
+      "type": 0,
+      "value": "ה-Server Wrapped לשנת "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " כבר כאן"
+    }
+  ],
+  "web.admin.insights.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "צפייה ב-Server Wrapped"
+    }
+  ],
+  "web.admin.insights.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "הפעלות של סרטים ופרקים"
+    }
+  ],
+  "web.admin.insights.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "כולל הפעלות חוזרות; השהיה והמשך נספרים כהפעלה אחת."
+    }
+  ],
+  "web.admin.insights.wrapped.moviePlays": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הפעלה אחת של סרט"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הפעלות של סרטים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הפעלות של סרטים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peak": [
+    {
+      "type": 0,
+      "value": "שיא הזרמות במקביל"
+    }
+  ],
+  "web.admin.insights.wrapped.peakCoverage": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יום אחד לפי UTC עם דגימות מהשרת. הדגימה עלולה לפספס שיאים קצרים."
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יומיים לפי UTC עם דגימות מהשרת. הדגימה עלולה לפספס שיאים קצרים."
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ימים לפי UTC עם דגימות מהשרת. הדגימה עלולה לפספס שיאים קצרים."
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.peakStreams": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הזרמה אחת במקביל"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הזרמות במקביל"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " הזרמות במקביל"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.people": [
+    {
+      "type": 0,
+      "value": "הצגת כל הפרופילים בתובנות"
+    }
+  ],
+  "web.admin.insights.wrapped.profiles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "פרופיל פעיל אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " פרופילים פעילים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " פרופילים פעילים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.insights.wrapped.serverCoverage": [
+    {
+      "type": 0,
+      "value": "הסיכומים של השרת כוללים את כל הסשנים שנרשמו, גם פריטים שכבר לא מופיעים בהיסטוריה האישית."
+    }
+  ],
+  "web.admin.insights.wrapped.serverRhythm": [
+    {
+      "type": 0,
+      "value": "זמן צפייה לפי חודש"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTime": [
+    {
+      "type": 0,
+      "value": "זמן צפייה בכל הפרופילים"
+    }
+  ],
+  "web.admin.insights.wrapped.serverTitle": [
+    {
+      "type": 0,
+      "value": "Wrapped של השרת"
+    }
+  ],
+  "web.admin.insights.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "הסרטים המובילים בקטלוג לפי זמן צפייה"
+    }
+  ],
+  "web.admin.insights.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "הסדרות המובילות בקטלוג לפי זמן צפייה"
+    }
+  ],
   "web.admin.libraries.activeWork.cancelRefresh": [
     {
       "type": 0,
@@ -69508,7 +69835,7 @@
   "web.admin.settings.libraryMetadata.ratings.description": [
     {
       "type": 0,
-      "value": "לציוני IMDb ו-TMDB אין מתג: הם מוצגים בפריט בכל פעם שתוסף מטא-נתונים נתמך או קובץ ה-‎.nfo של הפריט מספקים אותם. ספקי מטא-נתונים יכולים להוסיף דירוגים אחרים; אפשר להפעיל דירוג כדי להציג את הציונים שלו בדפי הפריטים בכל האפליקציות. דף פריט מציג עד שלושה דירוגים, בסדר הזה, כך שדירוג מופעל מוצג רק כשיש לפניו פחות משלושה דירוגים. ציוני Rotten Tomatoes מוצגים גם בתגים על הפוסטרים. יש לבדוק את התנאים של דירוג לפני הפעלתו: חלק מהם, כמו Rotten Tomatoes, מגבילים את האופן שבו אחרים רשאים להציג את הציונים שלהם."
+      "value": "לציוני IMDb ו-TMDB אין מתג: הם מוצגים בפריט בכל פעם שתוסף מטא-נתונים נתמך או קובץ ה-\u200E.nfo של הפריט מספקים אותם. ספקי מטא-נתונים יכולים להוסיף דירוגים אחרים; אפשר להפעיל דירוג כדי להציג את הציונים שלו בדפי הפריטים בכל האפליקציות. דף פריט מציג עד שלושה דירוגים, בסדר הזה, כך שדירוג מופעל מוצג רק כשיש לפניו פחות משלושה דירוגים. ציוני Rotten Tomatoes מוצגים גם בתגים על הפוסטרים. יש לבדוק את התנאים של דירוג לפני הפעלתו: חלק מהם, כמו Rotten Tomatoes, מגבילים את האופן שבו אחרים רשאים להציג את הציונים שלהם."
     }
   ],
   "web.admin.settings.libraryMetadata.ratings.empty": [
@@ -72546,7 +72873,7 @@
   "web.admin.settings.notifications.serverChannels.namePlaceholder": [
     {
       "type": 0,
-      "value": "קהילה ‎#new-content"
+      "value": "קהילה \u200E#new-content"
     }
   ],
   "web.admin.settings.notifications.serverChannels.noEvents": [
@@ -79765,13 +80092,13 @@
   "web.admin.settings.search.notifications.setting.androidPushFcm": [
     {
       "type": 0,
-      "value": "התראות Push ל-Android ‏(FCM)"
+      "value": "התראות Push ל-Android \u200F(FCM)"
     }
   ],
   "web.admin.settings.search.notifications.setting.applePushApns": [
     {
       "type": 0,
-      "value": "התראות Push של Apple ‏(APNs)"
+      "value": "התראות Push של Apple \u200F(APNs)"
     }
   ],
   "web.admin.settings.search.notifications.setting.artwork": [
@@ -81511,7 +81838,7 @@
   "web.admin.settings.security.localNetwork.description": [
     {
       "type": 0,
-      "value": "מאפשר לכל חשבון לייבא היסטוריה משרתי Plex, Emby ו-Jellyfin ולהסתנכרן איתם בכתובות של הרשת המקומית, כמו ‎192.168.x.x או localhost. למנהלים זה תמיד מותר."
+      "value": "מאפשר לכל חשבון לייבא היסטוריה משרתי Plex, Emby ו-Jellyfin ולהסתנכרן איתם בכתובות של הרשת המקומית, כמו \u200E192.168.x.x או localhost. למנהלים זה תמיד מותר."
     }
   ],
   "web.admin.settings.security.localNetwork.group": [
@@ -86072,13 +86399,13 @@
   "web.admin.tasks.task.backfill_hdr10_plus.description": [
     {
       "type": 0,
-      "value": "קריאת הפריים הראשון של סרטוני HDR שנסרקו לפני ש-Silo זיהה HDR10+‎, פעם אחת לכל קובץ, כדי שקובצי HDR10+‎ יסומנו HDR10+‎ ולא HDR10."
+      "value": "קריאת הפריים הראשון של סרטוני HDR שנסרקו לפני ש-Silo זיהה HDR10+\u200E, פעם אחת לכל קובץ, כדי שקובצי HDR10+\u200E יסומנו HDR10+\u200E ולא HDR10."
     }
   ],
   "web.admin.tasks.task.backfill_hdr10_plus.name": [
     {
       "type": 0,
-      "value": "זיהוי סרטוני HDR10+‎"
+      "value": "זיהוי סרטוני HDR10+\u200E"
     }
   ],
   "web.admin.tasks.task.backfill_matroska_track_numbers.description": [
@@ -96341,7 +96668,7 @@
   "web.audiobooks.player.speedTitle": [
     {
       "type": 0,
-      "value": "מהירות הפעלה (shift+‎. / shift+‎,‎)"
+      "value": "מהירות הפעלה (shift+\u200E. / shift+\u200E,\u200E)"
     }
   ],
   "web.audiobooks.player.startFailed": [
@@ -104455,7 +104782,7 @@
   "web.collections.copy.mdblistLinkInvalid": [
     {
       "type": 0,
-      "value": "יש להדביק קישור לרשימה ב-mdblist.com, למשל https://mdblist.com/lists/…‎"
+      "value": "יש להדביק קישור לרשימה ב-mdblist.com, למשל https://mdblist.com/lists/…\u200E"
     }
   ],
   "web.collections.copy.mdblistSearchOffProfile": [
@@ -125709,7 +126036,7 @@
   "web.home.rows.seasonal.listInvalid": [
     {
       "type": 0,
-      "value": "יש להשתמש בקישור לרשימה ציבורית ב-MDBList (https://mdblist.com/lists/…‎)."
+      "value": "יש להשתמש בקישור לרשימה ציבורית ב-MDBList (https://mdblist.com/lists/…\u200E)."
     }
   ],
   "web.home.rows.seasonal.nameMissing": [
@@ -128403,7 +128730,7 @@
   "web.item.split.imdbPlaceholder": [
     {
       "type": 0,
-      "value": "מזהה IMDb (tt…‎)"
+      "value": "מזהה IMDb (tt…\u200E)"
     }
   ],
   "web.item.split.loadingFiles": [
@@ -141024,7 +141351,7 @@
   "web.settings.connectApps.glance.needsPin": [
     {
       "type": 0,
-      "value": "נדרש ‎#PIN"
+      "value": "נדרש \u200E#PIN"
     }
   ],
   "web.settings.connectApps.glance.rename": [
@@ -141350,7 +141677,7 @@
   "web.settings.connectApps.troubleshooting.hashPasswordAnswer": [
     {
       "type": 0,
-      "value": "יש להקליד אותה במלואה ולצרף בכל זאת ‎#PIN. Silo מפצל רק לפי ה-# האחרון."
+      "value": "יש להקליד אותה במלואה ולצרף בכל זאת \u200E#PIN. Silo מפצל רק לפי ה-# האחרון."
     }
   ],
   "web.settings.connectApps.troubleshooting.hashPasswordQuestion": [
@@ -141378,7 +141705,7 @@
     },
     {
       "type": 0,
-      "value": "”, או אם בדיוק לפרופיל אחד אין PIN. הוספה של ‎#ProfileName תמיד עובדת."
+      "value": "”, או אם בדיוק לפרופיל אחד אין PIN. הוספה של \u200E#ProfileName תמיד עובדת."
     }
   ],
   "web.settings.connectApps.troubleshooting.noProfileQuestion": [
@@ -146292,7 +146619,7 @@
   "web.settings.overlays.badge.resolutionHdr.description": [
     {
       "type": 0,
-      "value": "תג אחד שמשלב רזולוציה וטווח דינמי (לדוגמה ”4K DV”, ”4K HDR10+‎”, ”1080p HDR”)"
+      "value": "תג אחד שמשלב רזולוציה וטווח דינמי (לדוגמה ”4K DV”, ”4K HDR10+\u200E”, ”1080p HDR”)"
     }
   ],
   "web.settings.overlays.badge.resolutionHdr.label": [
@@ -152126,7 +152453,7 @@
   "web.settings.yourData.import.fileHint": [
     {
       "type": 0,
-      "value": "קובץ ‎.json שנוצר באמצעות ”ייצוא הנתונים שלי”, עד "
+      "value": "קובץ \u200E.json שנוצר באמצעות ”ייצוא הנתונים שלי”, עד "
     },
     {
       "type": 1,
@@ -159066,6 +159393,250 @@
       "value": "המארח"
     }
   ],
+  "web.wrapped.actor": [
+    {
+      "type": 0,
+      "value": "הכי הרבה על המסך שלך"
+    }
+  ],
+  "web.wrapped.actorTitles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הופעה בכותר אחד שצפית בו"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הופעה ב-"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " כותרים שצפית בהם"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הופעה ב-"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " כותרים שצפית בהם"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.cardDays": [
+    {
+      "type": 0,
+      "value": "ימי צפייה"
+    }
+  ],
+  "web.wrapped.cardError": [
+    {
+      "type": 0,
+      "value": "לא ניתן היה ליצור את תמונת הסיכום."
+    }
+  ],
+  "web.wrapped.cardPrivacy": [
+    {
+      "type": 0,
+      "value": "התמונה כוללת רק את השנה ואת נתוני הסיכום, ללא שמות פרופילים, כותרים או תאריכי צפייה."
+    }
+  ],
+  "web.wrapped.consecutive": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יום אחד ברציפות"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יומיים ברציפות"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ימים ברציפות"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.coverage": [
+    {
+      "type": 0,
+      "value": "הסיכומים כוללים רק הזרמות גלויות שנרשמו של סרטים ופרקים, ללא היסטוריה מיובאת וללא צפייה לא מקוונת."
+    }
+  ],
+  "web.wrapped.days": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יום צפייה אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "יומיים של צפייה"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ימי צפייה"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.decade": [
+    {
+      "type": 0,
+      "value": "שנות ה-"
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.wrapped.empty": [
+    {
+      "type": 0,
+      "value": "אין צפייה שנרשמה בשנה הזו."
+    }
+  ],
+  "web.wrapped.episodeRun": [
+    {
+      "type": 0,
+      "value": "שיא פרקים שונים מסדרה אחת ביום אחד"
+    }
+  ],
+  "web.wrapped.episodes": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "פרק אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " פרקים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " פרקים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.error": [
+    {
+      "type": 0,
+      "value": "לא ניתן היה לטעון את Wrapped."
+    }
+  ],
+  "web.wrapped.estimated": [
+    {
+      "type": 0,
+      "value": "חלק מזמן הצפייה הישן יותר מבוסס על הערכה."
+    }
+  ],
+  "web.wrapped.finale": [
+    {
+      "type": 0,
+      "value": "סיכום השנה"
+    }
+  ],
+  "web.wrapped.first": [
+    {
+      "type": 0,
+      "value": "ההזרמה הראשונה שנרשמה ב-Silo"
+    }
+  ],
+  "web.wrapped.firstTitle": [
+    {
+      "type": 0,
+      "value": "הכותר הראשון של השנה"
+    }
+  ],
   "web.wrapped.habits.heading": [
     {
       "type": 0,
@@ -159380,6 +159951,262 @@
     {
       "type": 0,
       "value": " של צפייה לאורך השנה."
+    }
+  ],
+  "web.wrapped.imported": [
+    {
+      "type": 0,
+      "value": "ההיסטוריה הראשונה שנרשמה בייבוא מ-"
+    },
+    {
+      "type": 1,
+      "value": "provider"
+    }
+  ],
+  "web.wrapped.inviteDescription": [
+    {
+      "type": 0,
+      "value": "אפשר לחזור לסיפורים שמילאו את השנה שלך ולגלות מה הם מספרים עליך."
+    }
+  ],
+  "web.wrapped.inviteLater": [
+    {
+      "type": 0,
+      "value": "אולי מאוחר יותר"
+    }
+  ],
+  "web.wrapped.inviteTitle": [
+    {
+      "type": 0,
+      "value": "ה-Silo Wrapped שלך לשנת "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " כבר כאן"
+    }
+  ],
+  "web.wrapped.inviteWatch": [
+    {
+      "type": 0,
+      "value": "צפייה ב-Wrapped שלי"
+    }
+  ],
+  "web.wrapped.latestTitle": [
+    {
+      "type": 0,
+      "value": "הכותר האחרון של השנה"
+    }
+  ],
+  "web.wrapped.mix": [
+    {
+      "type": 0,
+      "value": "סרטים ופרקים ייחודיים שהוזרמו"
+    }
+  ],
+  "web.wrapped.mixNote": [
+    {
+      "type": 0,
+      "value": "כל פריט נספר פעם אחת אם הושלם או הוזרם במשך 30 שניות לפחות השנה."
+    }
+  ],
+  "web.wrapped.monthTotal": [
+    {
+      "type": 0,
+      "value": "סה״כ "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": " בחודש "
+    },
+    {
+      "type": 1,
+      "value": "month"
+    }
+  ],
+  "web.wrapped.monthWinner": [
+    {
+      "type": 0,
+      "value": "זמן שהוקדש לכותר הזה: "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    }
+  ],
+  "web.wrapped.months": [
+    {
+      "type": 0,
+      "value": "הנצפים ביותר בכל חודש"
+    }
+  ],
+  "web.wrapped.movies": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "סרט אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " סרטים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " סרטים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.next": [
+    {
+      "type": 0,
+      "value": "הסצנה הבאה"
+    }
+  ],
+  "web.wrapped.origins": [
+    {
+      "type": 0,
+      "value": "איפה הכול התחיל"
+    }
+  ],
+  "web.wrapped.peakDay": [
+    {
+      "type": 0,
+      "value": "היום העמוס ביותר: "
+    },
+    {
+      "type": 1,
+      "value": "date"
+    },
+    {
+      "type": 0,
+      "value": ", עם זמן צפייה של "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.peakMonth": [
+    {
+      "type": 0,
+      "value": "החודש העמוס ביותר: "
+    },
+    {
+      "type": 1,
+      "value": "month"
+    },
+    {
+      "type": 0,
+      "value": ", עם זמן צפייה של "
+    },
+    {
+      "type": 1,
+      "value": "duration"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.previous": [
+    {
+      "type": 0,
+      "value": "הסצנה הקודמת"
+    }
+  ],
+  "web.wrapped.replay": [
+    {
+      "type": 0,
+      "value": "הפעלה מחדש"
+    }
+  ],
+  "web.wrapped.rewatch": [
+    {
+      "type": 0,
+      "value": "הסרט שנצפה מחדש הכי הרבה פעמים"
+    }
+  ],
+  "web.wrapped.rhythm": [
+    {
+      "type": 0,
+      "value": "השנה שלך, חודש אחר חודש"
+    }
+  ],
+  "web.wrapped.saveCard": [
+    {
+      "type": 0,
+      "value": "שמירה כ-PNG"
+    }
+  ],
+  "web.wrapped.shareCard": [
+    {
+      "type": 0,
+      "value": "שיתוף תמונה"
+    }
+  ],
+  "web.wrapped.shareError": [
+    {
+      "type": 0,
+      "value": "לא ניתן היה לשתף את תמונת הסיכום. אפשר להוריד אותה באמצעות האפשרות ”שמירה כ-PNG”."
+    }
+  ],
+  "web.wrapped.step": [
+    {
+      "type": 0,
+      "value": "סצנה "
+    },
+    {
+      "type": 1,
+      "value": "current"
+    },
+    {
+      "type": 0,
+      "value": " מתוך "
+    },
+    {
+      "type": 1,
+      "value": "total"
+    }
+  ],
+  "web.wrapped.streak": [
+    {
+      "type": 0,
+      "value": "רצף הצפייה הארוך ביותר"
     }
   ],
   "web.wrapped.streakTitle": [
@@ -160058,6 +160885,96 @@
     {
       "type": 0,
       "value": "כשעונה שלמה מוכנה, אין סיבה למרוח אותה על פני חודשים."
+    }
+  ],
+  "web.wrapped.taste": [
+    {
+      "type": 0,
+      "value": "הטעם שלך לפי זמן צפייה"
+    }
+  ],
+  "web.wrapped.time": [
+    {
+      "type": 0,
+      "value": "הזמן שהקדשת לצפייה"
+    }
+  ],
+  "web.wrapped.title": [
+    {
+      "type": 0,
+      "value": "Silo Wrapped"
+    }
+  ],
+  "web.wrapped.topMovies": [
+    {
+      "type": 0,
+      "value": "הסרטים המובילים לפי זמן צפייה"
+    }
+  ],
+  "web.wrapped.topShows": [
+    {
+      "type": 0,
+      "value": "הסדרות המובילות לפי זמן צפייה"
+    }
+  ],
+  "web.wrapped.usualHour": [
+    {
+      "type": 0,
+      "value": "שעת ההתחלה הנפוצה ביותר שלך הייתה "
+    },
+    {
+      "type": 1,
+      "value": "hour"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.wrapped.watches": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "צפייה נפרדת אחת"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " צפיות נפרדות"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " צפיות נפרדות"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.wrapped.year": [
+    {
+      "type": 0,
+      "value": "השנה ב-Wrapped"
     }
   ]
 }

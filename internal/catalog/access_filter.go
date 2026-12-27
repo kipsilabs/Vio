@@ -343,6 +343,13 @@ func appendListedLibraryAccessConditions(keyColumn string, filter AccessFilter, 
 	appendLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
 }
 
+// ApplyListedLibraryAccessFilter is appendListedLibraryAccessConditions for
+// listings such as search: with no library restriction it still applies
+// InSomeLibraryWhere. Detail reads use appendDetailLibraryAccess.
+func ApplyListedLibraryAccessFilter(keyColumn string, filter AccessFilter, conditions *[]string, args *[]any, argIdx *int) {
+	appendListedLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
+}
+
 // ApplyLibraryAccessFilter appends the canonical item-level library allow/deny
 // predicates for keyColumn. It is exported for query builders outside the
 // catalog package that must enforce the same dual-membership invariant.

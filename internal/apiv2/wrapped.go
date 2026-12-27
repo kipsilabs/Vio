@@ -133,7 +133,7 @@ func registerWrapped(reg *Registry) {
 	const path = Prefix + "/history/wrapped"
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodGet, path+"/capabilities", "getWrappedCapabilities", "history", "Check whether this profile can open Silo Wrapped."),
-		Class:     ClassProfileScoped, ServiceBacked: true, Origins: grantedCapability,
+		Class:     ClassProfileScoped, ServiceBacked: true,
 	}, func(ctx context.Context, _ *CapabilityInput) (*WrappedCapabilitiesOutput, error) {
 		userID, _, p := viewerIdentity(ctx)
 		if p != nil {
@@ -153,19 +153,19 @@ func registerWrapped(reg *Registry) {
 		return &WrappedCapabilitiesOutput{Body: WrappedCapabilities{
 			Capability: Capability{State: state},
 			Invitations: state == StateAvailable && claimsFrom(ctx).IsOwnLoginSession() &&
-				reg.memberPermitted(ctx, "getWrappedCapabilities invitations") && demoAllows(ctx, reg.deps.DemoSettings),
+				!demoRestricted(ctx, reg.deps.DemoSettings),
 		}}, nil
 	})
 	// The report includes import milestones, so it follows the stricter
 	// origin policy of history-imports/runs even when a profile has none.
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodGet, path, "getWrapped", "history", "Read the active profile's year of streaming and recorded milestones."),
-		Class:     ClassProfileScoped, ServiceBacked: true, Origins: grantedRefusedExternalReads,
+		Class:     ClassProfileScoped, ServiceBacked: true,
 	}, reg.getWrapped)
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodPost, path+"/invitation", "updateWrappedInvitation", "history", "Claim or dismiss this profile's Silo Wrapped invitation."),
 		Class:     ClassProfileScoped, DemoRestricted: true, ServiceBacked: true,
-		Origins: grantedRefusedOtherDevicesShow, RetrySafety: RetrySafetyNonRetryable,
+		RetrySafety: RetrySafetyNonRetryable,
 	}, reg.wrappedInvitation(false))
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodPost, Prefix+"/admin/insights/wrapped/invitation", opAdminWrappedInvitation, "admin-observability", "Claim or dismiss the acting administrator's Server Wrapped invitation."),
@@ -178,7 +178,7 @@ func registerWrapped(reg *Registry) {
 func (reg *Registry) wrappedInvitation(server bool) func(context.Context, *WrappedInvitationInput) (*WrappedInvitationOutput, error) {
 	return func(ctx context.Context, in *WrappedInvitationInput) (*WrappedInvitationOutput, error) {
 		claims := claimsFrom(ctx)
-		if !claims.IsOwnLoginSession() || claims.IsGrantedApp() {
+		if !claims.IsOwnLoginSession() {
 			return nil, NewProblem(TypePermissionDenied, handlers.SessionNotAllowedDetail)
 		}
 		// ClassActingAdmin verifies a named profile but usually permits an

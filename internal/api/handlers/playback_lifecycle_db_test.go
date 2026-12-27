@@ -686,3 +686,17 @@ type failingEndAdminStore struct{ *PGPlaybackAdminStore }
 func (failingEndAdminStore) RecordEnd(context.Context, AdminPlaybackHistoryEntry, string) (LifecycleTransition, bool, error) {
 	return LifecycleTransition{}, false, errors.New("null value in column violates not-null constraint")
 }
+
+// overtakingStores runs before once, as the progress writer opens its store.
+type overtakingStores struct {
+	userstore.UserStoreProvider
+	before func()
+}
+
+func (s *overtakingStores) ForUser(ctx context.Context, userID int) (userstore.UserStore, error) {
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
+	}
+	return s.UserStoreProvider.ForUser(ctx, userID)
+}
