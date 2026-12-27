@@ -892,6 +892,8 @@ func TestRetrySafetyMismatchesFire(t *testing.T) {
 // mutation that is not listed here, the same rule guardedWithoutLegacyRow
 // applies to concurrency.
 var mutationWithoutLegacyRow = map[string]string{
+	"updateWrappedInvitation":                  "V2-only annual Silo Wrapped invitation claim or dismissal (v1 is frozen). The first claim or dismissal records the profile's edition year and closes the prompt; a replay cannot reopen or repeat the side effect.",
+	"updateAdminWrappedInvitation":             "V2-only annual Server Wrapped invitation claim or dismissal (v1 is frozen). The first claim or dismissal records the acting admin profile's edition year and closes the prompt; a replay cannot reopen or repeat the side effect.",
 	"reportPlaybackBandwidthProbe":             "V2-only connection speed observation; no v1 equivalent.",
 	"resetAdminDeviceLearnedLimit":             "V2-only device connection limit reset; no v1 equivalent.",
 	"resetPlaybackLearnedLimit":                "V2-only buffering-quality connection observation reset; no v1 equivalent.",

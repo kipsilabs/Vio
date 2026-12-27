@@ -438,6 +438,7 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 		"getAdminInsightsBandwidth", "getAdminInsightsTitles", "getAdminInsightsTitle",
 		"getAdminInsightsLibrary", "getAdminInsightsProblems", "getAdminInsightsProblemsPage",
 		"getAdminInsightsAI", "getAdminInsightsCapabilities",
+		"getWrapped", "getWrappedCapabilities", "updateWrappedInvitation", "updateAdminWrappedInvitation",
 	} {
 		profileToken[id] = true
 	}

@@ -1883,6 +1883,16 @@ func fileBitrateKbps(file *models.MediaFile) int {
 	return file.Bitrate
 }
 
+func effectiveMediaFileID(session *playback.Session) int {
+	if session == nil {
+		return 0
+	}
+	if session.MediaFileID > 0 {
+		return session.MediaFileID
+	}
+	return session.RequestedMediaFileID
+}
+
 func requestedMediaFileID(session *playback.Session) int {
 	if session == nil {
 		return 0
@@ -2361,24 +2371,25 @@ func (h *PlaybackHandler) buildAdminHistoryEntry(
 	}
 
 	entry := &AdminPlaybackHistoryEntry{
-		SessionID:       session.ID,
-		UserID:          session.UserID,
-		ProfileID:       session.ProfileID,
-		ProfileName:     profileName,
-		MediaItemID:     targetID,
-		MediaFileID:     requestedMediaFileID(session),
-		PlayMethod:      string(semanticPlayMethod(session)),
-		StartedAt:       session.StartedAt.UTC().Format(time.RFC3339Nano),
-		EndedAt:         time.Now().UTC().Format(time.RFC3339Nano),
-		WatchedSeconds:  session.Position,
-		DurationSeconds: durationPtr,
-		Completed:       completed,
-		ClientIP:        session.ClientIP,
-		Watch:           session.Watch,
-		DeviceID:        session.DeviceID,
-		DevicePlatform:  session.DevicePlatform,
-		ClientName:      session.ClientName,
-		ClientVersion:   session.ClientVersion,
+		SessionID:            session.ID,
+		UserID:               session.UserID,
+		ProfileID:            session.ProfileID,
+		ProfileName:          profileName,
+		MediaItemID:          targetID,
+		MediaFileID:          requestedMediaFileID(session),
+		EffectiveMediaFileID: effectiveMediaFileID(session),
+		PlayMethod:           string(semanticPlayMethod(session)),
+		StartedAt:            session.StartedAt.UTC().Format(time.RFC3339Nano),
+		EndedAt:              time.Now().UTC().Format(time.RFC3339Nano),
+		WatchedSeconds:       session.Position,
+		DurationSeconds:      durationPtr,
+		Completed:            completed,
+		ClientIP:             session.ClientIP,
+		Watch:                session.Watch,
+		DeviceID:             session.DeviceID,
+		DevicePlatform:       session.DevicePlatform,
+		ClientName:           session.ClientName,
+		ClientVersion:        session.ClientVersion,
 	}
 	// The decisions the live admin row showed for the transport the play
 	// ended on.
