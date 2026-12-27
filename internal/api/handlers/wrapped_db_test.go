@@ -132,6 +132,7 @@ func TestWrappedProfileHistoryDB(t *testing.T) { //nolint:funlen,gocyclo // one 
 		CREATE TABLE user_history_hidden_items (LIKE public.user_history_hidden_items INCLUDING ALL);
 		CREATE TABLE user_history_removed_files (LIKE public.user_history_removed_files INCLUDING ALL);
 		CREATE TABLE episode_libraries (LIKE public.episode_libraries INCLUDING ALL);
+		CREATE TABLE episode_aliases (LIKE public.episode_aliases INCLUDING ALL);
 		CREATE TABLE history_import_runs (LIKE public.history_import_runs INCLUDING ALL);
 		CREATE TABLE item_people (LIKE public.item_people INCLUDING ALL);
 		CREATE TABLE people (LIKE public.people INCLUDING ALL);

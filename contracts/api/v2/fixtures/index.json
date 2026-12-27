@@ -9497,7 +9497,7 @@
       "response_headers": {
         "Cache-Control": "private, no-cache",
         "Content-Type": "application/json",
-        "ETag": "W/\"68a65e258f9be1dbb5c49de6a58e72626db83435cd5d9362669d51c8c141a6f9\""
+        "ETag": "\"68a65e258f9be1dbb5c49de6a58e72626db83435cd5d9362669d51c8c141a6f9\""
       },
       "response_media_type": "application/json",
       "schema": "#/components/schemas/WrappedCapabilities",
