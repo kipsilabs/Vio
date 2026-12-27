@@ -343,49 +343,6 @@ function queueSortPreferenceWrite(
         );
       },
     });
-    void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
-    return true;
-  });
-  queue.tail = result;
-  return result;
-}
-
-/**
- * Runs a sort-preference write after the ones before it, then refreshes the
- * catalog. False when the write failed or the viewer switched profiles first.
- */
-function queueSortPreferenceWrite(
-  queryClient: QueryClient,
-  profileAuth: ProfileRequestContextSnapshot,
-  collectionId: string | undefined,
-  write: () => Promise<unknown>,
-): Promise<boolean> {
-  const queue = sortPreferenceWriteQueue(queryClient);
-  const result = queue.tail.then(async () => {
-    if (!isProfileRequestContextCurrent(profileAuth)) return false;
-    try {
-      await write();
-    } catch {
-      return false;
-    }
-    // The next visit resolves through the server, so drop cached catalog
-    // pages built against the previous effective sort. Skip it when the
-    // viewer has since switched profiles: those pages belong to someone
-    // else, and refetching them would cancel their in-flight first load.
-    if (!isCapturedProfileAuthorityActive(profileAuth)) return false;
-    // Invalidating joins a first load still in flight instead of restarting
-    // it, and one that left the sort to the server may have read the old one.
-    await queryClient.cancelQueries({
-      queryKey: catalogKeys.all,
-      predicate: ({ queryKey, state }) => {
-        const params = queryKey[2] as CatalogParams | undefined;
-        return (
-          state.data === undefined &&
-          params?.uses_source_order === true &&
-          params.collection_id === collectionId
-        );
-      },
-    });
     void queryClient.invalidateQueries({
       queryKey: catalogKeys.all,
       predicate: (query) => !isTerminalItemDetailNotFound(query),

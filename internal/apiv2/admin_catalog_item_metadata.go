@@ -161,7 +161,7 @@ func rejectMalformedMetadataDates(body AdminItemMetadataUpdate) *Problem {
 			errs = append(errs, ProblemError{Location: locationBody + "." + date.member, Code: codeInvalid, Detail: "expected a calendar date, YYYY-MM-DD"})
 		}
 	}
-	errs = append(errs, lockChangeErrors(body)...)
+	errs = append(errs, lockChangeErrors(&body)...)
 	if len(errs) == 0 {
 		return nil
 	}

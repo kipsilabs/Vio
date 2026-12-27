@@ -12,7 +12,7 @@ import {
 } from "@/lib/homeRows/describe";
 import type { HomeRow, PageRef, Surface } from "@/lib/homeRows/types";
 import { useT } from "@/i18n";
-import { useHomeRowTitle } from "@/lib/sectionTitle";
+import { homeRowTitleKey, useHomeRowTitle } from "@/lib/sectionTitle";
 import { GROUP_ICONS } from "./rowIcons";
 import { RowOriginBadge } from "./RowOriginBadge";
 

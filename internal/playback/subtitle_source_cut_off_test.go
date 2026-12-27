@@ -41,7 +41,7 @@ printf 'WEBVTT\n\n00:01.000 --> 00:02.000\nfirst cue\n'
 	return ffmpeg, runs
 }
 
-func countRuns(t *testing.T, runs string) int {
+func countCutoffRuns(t *testing.T, runs string) int {
 	t.Helper()
 	data, err := os.ReadFile(runs)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestServeExtractOfASourceTheDemuxerStoppedIn(t *testing.T) {
 			if _, cached := c.LookupWebVTT(source, 0); cached != tc.served {
 				t.Errorf("cached = %v, want %v", cached, tc.served)
 			}
-			if got := countRuns(t, runs); got != 1 {
+			if got := countCutoffRuns(t, runs); got != 1 {
 				t.Errorf("the source was demuxed %d times, want 1", got)
 			}
 			if tc.kept {
@@ -135,7 +135,7 @@ func TestWholeExtractsFailWhenTheSourceIsCutOff(t *testing.T) {
 	if data, err := c.ExtractTextTracks(t.Context(), source, want, []TextSubtitleTrack{want, {Ordinal: 1, Format: "srt"}}, batch, failSingle(t)); !errors.Is(err, errSourceCutOff) {
 		t.Errorf("text batch = %q, %v", data, err)
 	}
-	if got := countRuns(t, runs); got != 1 {
+	if got := countCutoffRuns(t, runs); got != 1 {
 		t.Errorf("the text batch demuxed the source %d times, want 1", got)
 	}
 
