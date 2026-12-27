@@ -8292,6 +8292,9 @@ export function VideoPlayer({
                       style={{
                         ...scaledCueStyle,
                         whiteSpace: "pre-line",
+                        // Each line takes its direction from its own text, so a Hebrew or
+                        // Arabic line keeps its full stop at its left end.
+                        unicodeBidi: "plaintext",
                         ...(cue.size !== undefined
                           ? { maxWidth: `${clampSubtitlePercent(cue.size, 1, 100)}%` }
                           : null),

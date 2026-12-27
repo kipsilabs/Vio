@@ -896,6 +896,10 @@
 ./internal/intromarkers TestMovieWithInvalidatedMarkersIsAnalyzedAgainPostgres
 # Stored marker payloads are packed, and both repository reads unpack them.
 ./internal/intromarkers TestRepositoryPacksStoredPayloadsPostgres
+# Upgrades pack existing marker analysis rows without changing their contents.
+./internal/intromarkers TestPackExistingMarkerAnalysisPostgres
+# Packing yields to scanner cleanup and preserves concurrent detector writes.
+./internal/intromarkers TestPackingYieldsToConcurrentWritersPostgres
 ./migrations TestTrackMarkerInvalidationBackfillPostgres
 
 # Login sessions record the device that signed in.
