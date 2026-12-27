@@ -16,7 +16,10 @@ import CatalogFiltersPanel from "@/components/catalog/CatalogFiltersPanel";
 import SaveFiltersAsSmartCollection from "@/components/catalog/SaveFiltersAsSmartCollection";
 import SearchScopeChips from "@/components/catalog/SearchScopeChips";
 import { useCatalogWindow } from "@/hooks/queries/catalog";
-import { useSetCollectionSortPreference } from "@/hooks/queries/collections";
+import {
+  useClearCollectionSortPreference,
+  useSetCollectionSortPreference,
+} from "@/hooks/queries/collections";
 import { querySortToSelectValue } from "@/lib/collectionSortConfig";
 import { useSearchScopeChips } from "@/hooks/useSearchMediaScope";
 import { useRemoveHistory } from "@/hooks/queries/history";
@@ -291,6 +294,21 @@ function CatalogResults({
       : null;
   const collectionAccess = useCollectionPageAccess(collectionTarget);
   const collectionHeader = useCollectionPageHeader(collectionUnavailable ? null : collectionTarget);
+  const clearCollectionSortPreference = useClearCollectionSortPreference();
+  // The sort leaves the URL first, as a picked one enters it, so a slow request
+  // can't change a page the viewer has since moved on from.
+  const returnToDefaultSort = (collection: CollectionPageTarget) => {
+    if (!state.uses_source_order) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("sort");
+      next.delete("order");
+      setSearchParams(next);
+    }
+    void clearCollectionSortPreference({
+      collection_kind: collection.scope === "server" ? "library" : "user",
+      collection_id: collection.id,
+    });
+  };
   const title = collectionUnavailable
     ? t("web.catalog.page.notFound")
     : (catalogQuery.data?.title ?? state.title ?? defaultCatalogTitle(t, state.source, state.q));
@@ -454,6 +472,14 @@ function CatalogResults({
                 setSearchParams(nextSearchParams);
               }
             }}
+            collectionDefaultSort={
+              collectionTarget && collectionHeader.status === "ready"
+                ? {
+                    field: collectionHeader.defaultSortField,
+                    onSelect: () => returnToDefaultSort(collectionTarget),
+                  }
+                : undefined
+            }
             allowLibrarySelection={!isCollectionSource}
             allowPersonalizedFilters={allowPersonalizedOverlayControls}
             allowPersonalizedSorts={

@@ -29,10 +29,11 @@ import { itemTypeLabel } from "@/lib/itemTypeLabels";
 import { formatDateTime as formatPreferredDateTime } from "@/lib/datetime";
 import { clampTaskProgress, formatTaskProgress } from "@/lib/taskProgress";
 import { useServerText, useT, type MessageKey, type Translate } from "@/i18n";
+import { taskErrorText } from "@/components/admin/taskErrorText";
 import { TASK_CATEGORY_LABELS, taskText } from "@/lib/taskText";
 import { TriggerFormRow } from "./AdminTaskTriggerForm";
 import { seasonDisplayName } from "./ItemDetail/itemDetailLayout";
-import { formatEpisodeCode } from "@/lib/episodeCardLabels";
+import { episodeOwnTitle, formatEpisodeCode } from "@/lib/episodeCardLabels";
 
 const EM_DASH = "—";
 
@@ -491,9 +492,7 @@ function HistoryRow({
   const errorText =
     failedSteps.length > 0
       ? t("web.admin.tasks.detail.history.failedSteps", { steps: joinList(failedSteps) })
-      : result.status === "failed"
-        ? t("web.admin.common.taskStatus.failedDetails")
-        : result.error_message || EM_DASH;
+      : (taskErrorText(t, result) ?? EM_DASH);
 
   return (
     <>
