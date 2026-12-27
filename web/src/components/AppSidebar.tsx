@@ -11,7 +11,7 @@ import {
   UNCATEGORIZED_APP_GROUP,
   type AppNavLink,
 } from "@/components/AppSidebar.logic";
-import { SiloBrand } from "@/components/SiloBrand";
+import { VioBrand } from "@/components/VioBrand";
 import { findLibraryType } from "@/components/admin/libraries/libraryTypes";
 import { useAuth } from "@/hooks/useAuth";
 import { useT } from "@/i18n";
@@ -560,13 +560,13 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
             aria-hidden={!showLabels}
             className={`sidebar-fade absolute start-5 ${showLabels ? "opacity-100" : "opacity-0"}`}
           >
-            <SiloBrand variant="wordmark" className="h-12 w-[112px]" />
+            <VioBrand variant="wordmark" className="h-12 w-[112px]" />
           </span>
           <span
             aria-hidden={showLabels}
             className={`sidebar-fade absolute start-3.5 ${showLabels ? "opacity-0" : "opacity-100"}`}
           >
-            <SiloBrand variant="mark" className="h-9 w-9" />
+            <VioBrand variant="mark" className="h-9 w-9" />
           </span>
         </ViewTransitionLink>
 

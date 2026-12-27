@@ -8,7 +8,7 @@ import {
   SideNavSubItem,
   SideNavTopic,
 } from "@/components/SideNav";
-import { SiloBrand } from "@/components/SiloBrand";
+import { VioBrand } from "@/components/VioBrand";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import {
   buildAdminNavSections,
@@ -205,7 +205,7 @@ export default function AdminSidebar({
           aria-label={t("web.admin.shell.sidebar.home")}
           className="focus-visible:ring-ring/50 inline-flex rounded-md transition-opacity hover:opacity-85 focus-visible:ring-[3px] focus-visible:outline-none"
         >
-          <SiloBrand className="h-12 w-[112px]" />
+          <VioBrand className="h-12 w-[112px]" />
         </Link>
       </div>
       {onSearch ? (

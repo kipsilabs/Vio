@@ -385,7 +385,7 @@ export default function WrappedStory({
     >
       <header>
         <strong>
-          <img src="/silo-mark-flat.svg" width="10" height="32" alt="" />
+          <img src="/vio-icon-1024.png" height="32" alt="" />
           {server?.title ?? t("web.wrapped.title")}
         </strong>
         <label>
