@@ -822,6 +822,29 @@ describe("VersionDropdown provider order", () => {
       "1080p",
     ]);
   });
+
+  it("sorts by the watch format score when the viewer picks score order", () => {
+    // Catalog rows carry no format score; the watch merge must land before
+    // ordering or an explicit score criteria silently degrades to
+    // resolution/size.
+    versionSortMock.criteria = [{ attribute: "score", direction: "desc" }];
+    const versions = [
+      makeVersion({ file_id: 2, resolution: "2160p", file_size: 300 }),
+      makeVersion({ file_id: 1, resolution: "720p", file_size: 100 }),
+    ];
+    watchDetailMock.current = {
+      virtual_ranking: { source: "default", criteria: [] },
+      versions: [
+        makeVersion({ file_id: 2, resolution: "2160p", format_score: 550 }),
+        makeVersion({ file_id: 1, resolution: "720p", format_score: 980 }),
+      ],
+    };
+    const dialog = openPicker(versions, { contentId: "movie-1" });
+    const rows = dialog
+      .getAllByRole("button")
+      .filter((button) => /H264/.test(button.textContent ?? ""));
+    expect(rows.map((row) => row.textContent?.match(/2160p|720p/)?.[0])).toEqual(["720p", "2160p"]);
+  });
 });
 
 it("preserves provider formatting and optionally enriches it without changing selection", () => {
