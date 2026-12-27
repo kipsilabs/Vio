@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/ai/reasoning"
+	"github.com/Silo-Server/silo-server/internal/cronspec"
 	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -23,7 +24,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
 	redisv9 "github.com/redis/go-redis/v9"
-	"github.com/robfig/cron/v3"
 )
 
 // Direct connection settings control the hidden self-check, not a running engine.
@@ -360,6 +360,10 @@ const (
 	// BackupEnabledSettingKey turns the nightly backup on. "Back up now" works
 	// either way.
 	BackupEnabledSettingKey = "backup.enabled"
+	// BackupBeforeUpgradeSettingKey takes a database backup before startup
+	// migrations. It is read before the new release's settings exist, from
+	// the rows the previous release left.
+	BackupBeforeUpgradeSettingKey = "backup.before_upgrade"
 	// BackupTimeSettingKey is the server-local HH:MM the nightly backup starts.
 	BackupTimeSettingKey = "backup.time"
 	// BackupKeepSettingKey is how many nightly and manual backups rotation
@@ -801,6 +805,7 @@ var adminSettingDefaults = map[string]string{
 	PlaybackBandwidthProbeMaxAgeDaysSettingKey: strconv.Itoa(DefaultBandwidthProbeMaxAgeDays),
 
 	BackupEnabledSettingKey:                  "true",
+	BackupBeforeUpgradeSettingKey:            "true",
 	BackupTimeSettingKey:                     DefaultBackupTime,
 	BackupKeepSettingKey:                     strconv.Itoa(DefaultBackupKeep),
 	BackupIncludeIntroFingerprintsSettingKey: "false",
@@ -972,7 +977,7 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		"virtual_library.single_stream_with_failover",
 		"virtual_library.fallback_to_any_stream",
 		AuthLocalPasswordLoginSettingKey, AuthEmailAutoMatchSettingKey, ServerLANDiscoverySettingKey,
-		BackupEnabledSettingKey, BackupIncludeIntroFingerprintsSettingKey, BackupIncludeSubtitlesSettingKey,
+		BackupEnabledSettingKey, BackupBeforeUpgradeSettingKey, BackupIncludeIntroFingerprintsSettingKey, BackupIncludeSubtitlesSettingKey,
 		BackupS3PathStyleSettingKey:
 		return normalizeAdminBool(key, value)
 
@@ -1281,7 +1286,7 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 
 	case "recommendations.embeddings_cron", "recommendations.taste_profiles_cron",
 		"recommendations.cowatch_cron", "recommendations.recommendations_cron":
-		if _, err := cron.ParseStandard(value); err != nil {
+		if _, err := cronspec.Standard.Parse(value); err != nil {
 			return "", fmt.Errorf("%s must be a valid five-field cron expression: %w", key, err)
 		}
 		return value, nil

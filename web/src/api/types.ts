@@ -541,8 +541,8 @@ export interface HistoryImportUserMapping {
   source_id: number;
   external_user_id: string;
   external_user_name: string;
-  vio_user_id: number;
-  vio_profile_id: string;
+  silo_user_id: number;
+  silo_profile_id: string;
   silo_username?: string;
   silo_profile_name?: string;
   last_imported_at?: string;
@@ -559,8 +559,9 @@ export interface CreateHistoryImportMappingRequest {
 }
 
 export interface UpdateHistoryImportMappingRequest {
-  vio_user_id?: number;
-  vio_profile_id?: string;
+  expected_profile_name?: string;
+  silo_user_id?: number;
+  silo_profile_id?: string;
 }
 
 export interface AdminHistoryImportBulkRunResult {
@@ -3004,6 +3005,8 @@ export interface AdminSession {
   started_at: string;
   updated_at: string;
   position_seconds: number;
+  /** When position_seconds was observed; absent when the server does not know. */
+  position_updated_at?: string;
   is_paused: boolean;
   has_playback_control?: boolean;
   client_ip?: string;

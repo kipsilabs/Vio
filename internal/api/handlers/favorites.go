@@ -35,6 +35,12 @@ type personalDataItemRepository interface {
 	EnsureAccessibleIDs(ctx context.Context, contentIDs []string, filter catalog.AccessFilter) (map[string]bool, error)
 }
 
+// listedIDsChecker is the listing form of EnsureAccessibleIDs: it also leaves
+// out an item in no library (catalog.ItemRepository.EnsureListedIDs).
+type listedIDsChecker interface {
+	EnsureListedIDs(ctx context.Context, contentIDs []string, filter catalog.AccessFilter) (map[string]bool, error)
+}
+
 type LocalListEventDispatcher interface {
 	HandleLocalListEvent(ctx context.Context, event watchsync.LocalListEvent) error
 }
@@ -600,9 +606,11 @@ func visibleListPage[E any](ctx context.Context, h *PersonalDataHandler, viewer 
 // for the viewer, by the rule resolveItemsByIDs applies: a catalog item the
 // access filter admits, or an episode whose parent series it admits.
 // Favorites and the watchlist can hold episodes (jellycompat clients
-// favorite them), and an episode card stands for the episode itself.
+// favorite them), and an episode card stands for the episode itself. As in
+// ListVisiblePersonalPage, the item or series must also be in a library, so
+// one the file removal grace holds is left out.
 func (h *PersonalDataHandler) listEntriesVisible(ctx context.Context, ids []string, filter catalog.AccessFilter) (map[string]bool, error) {
-	visible, err := h.itemRepo.EnsureAccessibleIDs(ctx, ids, filter)
+	visible, err := h.ensureListedIDs(ctx, ids, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -637,7 +645,7 @@ func (h *PersonalDataHandler) listEntriesVisible(ctx context.Context, ids []stri
 			seriesIDs = append(seriesIDs, ep.SeriesID)
 		}
 	}
-	seriesVisible, err := h.itemRepo.EnsureAccessibleIDs(ctx, seriesIDs, filter)
+	seriesVisible, err := h.ensureListedIDs(ctx, seriesIDs, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -647,6 +655,15 @@ func (h *PersonalDataHandler) listEntriesVisible(ctx context.Context, ids []stri
 		}
 	}
 	return visible, nil
+}
+
+// ensureListedIDs applies the item repository's listing check when it has
+// one, and its by-ID check otherwise (test doubles without a catalog).
+func (h *PersonalDataHandler) ensureListedIDs(ctx context.Context, ids []string, filter catalog.AccessFilter) (map[string]bool, error) {
+	if listed, ok := h.itemRepo.(listedIDsChecker); ok {
+		return listed.EnsureListedIDs(ctx, ids, filter)
+	}
+	return h.itemRepo.EnsureAccessibleIDs(ctx, ids, filter)
 }
 
 // VisibleItemIDs reports which of the given catalog items the viewer may see.
@@ -1218,7 +1235,7 @@ func resolveItemsByIDs(h *PersonalDataHandler, ctx context.Context, viewer Perso
 
 // resolveHistoryRemovalMediaItemIDs returns the media item IDs a target
 // hides and, for a series or season, its file-less episodes as candidates
-// (see seriesEpisodeIDs).
+// (see seriesHistoryIDs).
 func (h *PersonalDataHandler) resolveHistoryRemovalMediaItemIDs(
 	ctx context.Context,
 	target historyRemovalTargetRequest,
@@ -1252,7 +1269,7 @@ func (h *PersonalDataHandler) resolveHistoryRemovalMediaItemIDs(
 				// survives: hidden is not the same as unread.
 				return []string{item.ContentID}, nil, nil
 			case "series":
-				return h.seriesEpisodeIDs(ctx, item.ContentID)
+				return h.seriesHistoryIDs(ctx, item.ContentID)
 			}
 		case err != nil && !errors.Is(err, catalog.ErrItemNotFound):
 			return nil, nil, err
@@ -1267,7 +1284,7 @@ func (h *PersonalDataHandler) resolveHistoryRemovalMediaItemIDs(
 				return nil, nil, err
 			}
 			if scope == historyRemovalScopeShow {
-				return h.seriesEpisodeIDs(ctx, season.SeriesID)
+				return h.seriesHistoryIDs(ctx, season.SeriesID)
 			}
 			return h.seasonEpisodeIDs(ctx, season.ContentID)
 		case err != nil && !errors.Is(err, catalog.ErrSeasonNotFound):
@@ -1287,24 +1304,25 @@ func (h *PersonalDataHandler) resolveHistoryRemovalMediaItemIDs(
 		return nil, nil, err
 	}
 	if scope == historyRemovalScopeShow {
-		return h.seriesEpisodeIDs(ctx, episode.SeriesID)
+		return h.seriesHistoryIDs(ctx, episode.SeriesID)
 	}
 	return []string{episode.ContentID}, nil, nil
 }
 
-// seriesEpisodeIDs returns the series' episodes that have a library file,
-// and separately the ones that don't. History shows a watch of either kind
-// on the series card, so removal must reach both; RemoveHistory keeps only
-// the file-less episodes the profile has watched, since a long-running show
-// can have thousands of them.
-func (h *PersonalDataHandler) seriesEpisodeIDs(ctx context.Context, seriesID string) ([]string, []string, error) {
+// A split file can still be waiting for an episode link. Its plays and
+// file cutoff belong to the series itself until the episode is known.
+func (h *PersonalDataHandler) seriesHistoryIDs(ctx context.Context, seriesID string) ([]string, []string, error) {
 	if h.episodeRepo == nil {
 		return nil, nil, catalog.ErrItemNotFound
 	}
-	return h.episodeRepo.PartitionIDsBySeries(ctx, seriesID)
+	withFile, fileless, err := h.episodeRepo.PartitionIDsBySeries(ctx, seriesID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(withFile, seriesID), fileless, nil
 }
 
-// seasonEpisodeIDs is seriesEpisodeIDs for one season.
+// Unlinked files have no known season and stay outside a season-only removal.
 func (h *PersonalDataHandler) seasonEpisodeIDs(ctx context.Context, seasonID string) ([]string, []string, error) {
 	if h.episodeRepo == nil {
 		return nil, nil, catalog.ErrItemNotFound

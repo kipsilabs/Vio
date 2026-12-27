@@ -110,3 +110,34 @@ func Demuxers() []string {
 	slices.Sort(names)
 	return slices.Compact(names)
 }
+
+var (
+	admittedDemuxers = func() map[string]bool {
+		set := make(map[string]bool)
+		for _, name := range Demuxers() {
+			set[name] = true
+		}
+		return set
+	}()
+	formatWhitelist         = strings.Join(Demuxers(), ",")
+	localConcatEntryOptions = "option protocol_whitelist file\noption format_whitelist " + formatWhitelist + "\n"
+)
+
+// FormatWhitelist returns the comma-separated FFmpeg -format_whitelist value
+// covering every demuxer that may read a cataloged video or audio file.
+func FormatWhitelist() string { return formatWhitelist }
+
+// AdmitsFormat reports whether an FFmpeg/ffprobe format_name matches at least
+// one cataloged container demuxer.
+func AdmitsFormat(formatName string) bool {
+	for name := range strings.SplitSeq(formatName, ",") {
+		if admittedDemuxers[strings.TrimSpace(name)] {
+			return true
+		}
+	}
+	return false
+}
+
+// LocalConcatEntryOptions returns the ffconcat directives that hold a local
+// file entry to the file protocol and the cataloged container demuxers.
+func LocalConcatEntryOptions() string { return localConcatEntryOptions }

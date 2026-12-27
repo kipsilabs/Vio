@@ -463,8 +463,16 @@ func TestCatalogDateViewedStreamPlanDB(t *testing.T) {
 				t.Errorf("continuation %v: plan sorts: %s", after != nil, raw)
 			case node.Relation == "episodes" && !inSubPlan:
 				// PostgreSQL can omit the Subquery Scan when the page
-				// needs no outer filter. Check the actual lookup key.
-				fenced = strings.Contains(node.IndexCond, "plays.content_id")
+				// needs no outer filter, and can choose a Bitmap Heap Scan
+				// whose lookup key sits on the Bitmap Index Scan child. Check
+				// the actual lookup key on either shape.
+				cond := node.IndexCond
+				for _, child := range node.Plans {
+					if strings.Contains(child.IndexCond, "plays.content_id") {
+						cond = child.IndexCond
+					}
+				}
+				fenced = strings.Contains(cond, "plays.content_id")
 			case node.NodeType == "Merge Append":
 				for _, member := range node.Plans {
 					merged = append(merged, member.NodeType+" on "+member.Relation)

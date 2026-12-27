@@ -63,10 +63,10 @@ const (
 func buildFastProbeArgs(filePath string) []string {
 	return []string{
 		"-v", ffprobeErrorLevel,
-		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
-		"-show_chapters",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
+		ffprobeShowChaptersFlag,
 		probeSizeFlag, fastProbeSizeLimit,
 		probeAnalyzeDurationFlag, fastProbeAnalyzeDuration,
 		fastProbeFFlagsOption, fastProbeFlags,

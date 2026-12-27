@@ -66,7 +66,8 @@ type itemsQuery struct {
 	// Jellyfin browse filters served by catalog compat predicates.
 	nameLessThan            string
 	nameStartsWithOrGreater string
-	excludeIDs              []string // decoded content IDs from ExcludeItemIds
+	excludeIDs              []string // decoded content IDs from ExcludeItemIds, and the favorites when excludesFavorites
+	excludesFavorites       bool     // IsFavorite=false applies; set by HandleItems
 	studios                 []string // decoded studio names from StudioIds
 	officialRatings         []string
 	minCommunityRating      float64
@@ -227,14 +228,17 @@ func parseItemsQuery(r *http.Request, codec *ResourceIDCodec) itemsQuery {
 		result.subtitleLanguages = splitCommaValues(q.Values("SubtitleLanguages"))
 	}
 	result.hasRootFilter = hasAnyNonEmptyParam(q, jellyfinRootFilterParams)
-	result.isFavorite = hasFilter(q.Get("Filters"), "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
-	result.isResumable = hasFilter(q.Get("Filters"), "IsResumable")
-	result.isNotFolder = hasFilter(q.Get("Filters"), "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
+	// Jellyfin Web repeats Filters once per ticked filter; other clients join
+	// them into one comma-separated value. Both forms must mean the same.
+	filters := strings.Join(q.Values("Filters"), ",")
+	result.isFavorite = hasFilter(filters, "IsFavorite") || parseBool(q.Get("IsFavorite"), false)
+	result.isResumable = hasFilter(filters, "IsResumable")
+	result.isNotFolder = hasFilter(filters, "IsNotFolder") || strings.EqualFold(strings.TrimSpace(q.Get("IsFolder")), "false")
 
-	if hasFilter(q.Get("Filters"), "IsPlayed") {
+	if hasFilter(filters, "IsPlayed") {
 		result.isPlayed = new(true)
 	}
-	if hasFilter(q.Get("Filters"), "IsUnplayed") {
+	if hasFilter(filters, "IsUnplayed") {
 		result.isPlayed = new(false)
 	}
 	// IsPlayed filter.
@@ -910,7 +914,8 @@ func (q caseInsensitiveQuery) Values(key string) []string {
 // hasCompatBrowseFilters reports Jellyfin filters that only the catalog browse
 // path applies.
 func (q itemsQuery) hasCompatBrowseFilters() bool {
-	return q.nameLessThan != "" || q.nameStartsWithOrGreater != "" || len(q.excludeIDs) > 0 || len(q.studios) > 0 ||
+	return q.nameLessThan != "" || q.nameStartsWithOrGreater != "" || len(q.excludeIDs) > 0 || q.excludesFavorites || len(q.studios) > 0 ||
+
 		len(q.officialRatings) > 0 || q.minCommunityRating > 0 || q.minPremiereDate != "" || q.maxPremiereDate != ""
 }
 

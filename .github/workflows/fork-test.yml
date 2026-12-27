@@ -64,13 +64,13 @@ jobs:
       SILO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/silo_test?sslmode=disable
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: true
@@ -88,7 +88,7 @@ jobs:
           RUN_INPUT: ${{ inputs.run }}
           RACE_INPUT: ${{ inputs.race }}
         run: |
-          packages="${PACKAGES_INPUT//,/ }"
+          read -r -a packages <<< "${PACKAGES_INPUT//,/ }"
           args=(-count=1 -timeout=30m)
           if [[ "$RACE_INPUT" == "true" ]]; then
             args+=(-race)
@@ -96,7 +96,7 @@ jobs:
           if [[ -n "$RUN_INPUT" ]]; then
             args+=(-run "$RUN_INPUT")
           fi
-          go test "${args[@]}" $packages
+          go test "${args[@]}" "${packages[@]}"
 
       - name: Migrate test database
         if: ${{ inputs.postgres }}
@@ -111,13 +111,13 @@ jobs:
 
       - name: Set up pnpm
         if: ${{ inputs.web }}
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           package_json_file: web/package.json
 
       - name: Set up Node
         if: ${{ inputs.web }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "22"
           cache: pnpm
@@ -132,7 +132,7 @@ jobs:
 
       - name: Checkout plugin SDK
         if: ${{ inputs.sdk }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: Silo-Server/silo-plugin-sdk
           path: .silo-plugin-sdk

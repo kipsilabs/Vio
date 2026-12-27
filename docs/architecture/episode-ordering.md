@@ -22,7 +22,11 @@ season TVDB splits in two can stay one long season on TMDB, so TVDB's S2E10 is
 TMDB's S1E35, and merging by number stores both. Such a series still lists
 only the numbering of the provider that numbers it: the first remote episode
 provider of its Episodes chain, a plugin included, taken from the combined
-chain of its enabled libraries (`seriesDefaultStructureProvider`). After a
+chain of its enabled libraries (`seriesDefaultStructureChain`). A plugin that
+answered a full refresh with nothing but artwork (no seasons or episodes, or
+only numbers with posters and stills) numbers nothing, so the canonical write
+follows the next provider (`fallbackProvider`). A scoped refresh or a
+localization write never makes that switch. After a
 canonical write, `reconcileDefaultOrderListing` marks the rows that provider
 doesn't list `unlisted`, in each season it returned episodes for and, when its
 seasons call answered, in each season it doesn't have; a season refresh marks
@@ -196,6 +200,14 @@ Splitting files onto another series links them by file numbers too
 A bare number (`Show - 045`) is the 45th regular episode of the provider's
 default order once an admin chose the series' order; otherwise it is read only
 within season 1, where per-season and absolute numbering agree.
+
+An episode refresh writes only its own episode. When the provider that numbers
+the series lists an episode of that season with no row, it also queues a refresh
+of the season, which stores the whole list. A Reset to Provider never does. A
+recent, upcoming or undated episode a provider lists before its file arrives is stored
+with the metadata source `provider_awaiting_file`. Its file queues the season
+once more, so the list is read again while the show runs
+(`season_list_refresh.go`).
 
 A season or episode refresh of a series shown in another order than its
 providers' default refreshes the whole series: the per-target fetch asks

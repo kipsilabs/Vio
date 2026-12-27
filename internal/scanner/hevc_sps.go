@@ -91,7 +91,7 @@ func probeHEVCDecPicBuffering(ctx context.Context, ffprobePath, filePath string,
 	defer cancel()
 	args := append(append([]string{}, limits.inputOptions...),
 		"-v", "error",
-		"-print_format", "json",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		"-select_streams", strconv.Itoa(stream.Index),
 		"-show_entries", "stream=extradata",
 		"-show_data",

@@ -10,9 +10,8 @@ import (
 )
 
 var (
-	inferTitleYearRe       = regexp.MustCompile(`^(.+?)\s*\((\d{4})\)`)
-	inferWhitespaceTokenRe = regexp.MustCompile(`\s+`)
-	inferReleaseTokenRe    = regexp.MustCompile(`(?i)\b(?:remux|bluray|bdrip|brrip|web[ ._-]?dl|webrip|hdr|dv|2160p|1080p|720p|x264|x265|h\.?264|h\.?265|hevc|av1|aac|dts|truehd|atmos)\b`)
+	inferTitleYearRe    = regexp.MustCompile(`^(.+?)\s*\((\d{4})\)`)
+	inferReleaseTokenRe = regexp.MustCompile(`(?i)\b(?:remux|bluray|bdrip|brrip|web[ ._-]?dl|webrip|hdr|dv|2160p|1080p|720p|x264|x265|h\.?264|h\.?265|hevc|av1|aac|dts|truehd|atmos)\b`)
 	// Matches a well-formed tag ([tvdb-81189]), an unsubstituted Sonarr token
 	// ([tvdb-{TvdbId}]), or an empty token ({imdb-}). The id part is either a
 	// {...} placeholder or zero-or-more word chars.
@@ -122,23 +121,26 @@ func extractDisplayPathEvidence(filePath string, libraryType string, libraryRoot
 
 func extractPathEvidence(filePath string, libraryType string, libraryRoots ...string) RootAssignment {
 	cleanFilePath := filepath.Clean(filePath)
+	libraryRoot := deepestContainingLibraryRoot(cleanFilePath, libraryRoots)
+	libraryType = normalizeLibraryType(libraryType)
+	if libraryType == seriesContentType {
+		return seriesPathEvidence(cleanFilePath, libraryType, libraryRoot)
+	}
+
 	baseName := filepath.Base(cleanFilePath)
 	nameNoExt := strings.TrimSuffix(baseName, filepath.Ext(baseName))
 	parentDir := filepath.Dir(cleanFilePath)
 	parentBase := filepath.Base(parentDir)
-	libraryRoot := deepestContainingLibraryRoot(cleanFilePath, libraryRoots)
 	dirParts := directorySegmentsWithinRoot(cleanFilePath, libraryRoot)
-
-	seriesLibrary := normalizeInferLibraryType(libraryType) == seriesContentType
-	allowNumericSeason := seriesLibrary && (libraryRoot == "" || len(dirParts) > 1)
-	episode, hasEpisodePattern := parseEpisodeToken(nameNoExt, dirParts, libraryRoot != "", allowNumericSeason, seriesLibrary)
-	hasSeasonStructure, _ := detectSeasonStructure(dirParts, nameNoExt, episode.seriesTitle, hasEpisodePattern || seriesLibrary, libraryRoot != "")
+	episode, hasEpisodePattern := parseEpisodeToken(nameNoExt, dirParts, libraryRoot != "", false)
+	hasSeasonStructure, _ := detectSeasonStructure(dirParts, nameNoExt, episode.seriesTitle, hasEpisodePattern, libraryRoot != "")
 	parentTitle, parentYear, parentTrusted := parseInferFolderTitleYear(parentBase)
 	if parentDir == libraryRoot {
 		parentTitle, parentYear, parentTrusted = "", 0, false
 	}
 	fileStem := parseInferMovieStem(nameNoExt, parentTitle, parentYear)
-	hasMovieEvidence := parentDir != libraryRoot && detectInferMovieFolderEvidence(parentBase, nameNoExt, hasSeasonStructure)
+	hasMovieEvidence := parentDir != libraryRoot && detectParsedMovieFolderEvidence(parentBase, nameNoExt, hasSeasonStructure,
+		&parsedMovieFolder{title: parentTitle, year: parentYear, trusted: parentTrusted, fileStem: fileStem})
 	strongMovieContradiction := false
 	// A title inferred from an undated release is weaker evidence than a
 	// trusted movie folder. Only a dated filename can contradict its title.
@@ -148,52 +150,22 @@ func extractPathEvidence(filePath string, libraryType string, libraryRoots ...st
 	if !hasSeasonStructure && parentTrusted && hasEpisodePattern {
 		strongMovieContradiction = true
 	}
+	if libraryType == "" && (hasSeasonStructure || (hasEpisodePattern && !hasMovieEvidence)) {
+		return seriesPathEvidence(cleanFilePath, libraryType, libraryRoot)
+	}
 
-	inferredType := normalizeInferLibraryType(libraryType)
-	switch inferredType {
-	case "series":
-		inferredType = "series"
-	case "movie":
-		inferredType = "movie"
-	default:
-		switch {
-		case hasSeasonStructure:
-			inferredType = "series"
-		case hasMovieEvidence:
-			inferredType = "movie"
-		case hasEpisodePattern:
-			inferredType = "series"
-		default:
-			inferredType = "movie"
+	rootPath := deriveInferMovieRootPath(cleanFilePath, hasMovieEvidence || parentTrusted)
+	title, year := parentTitle, parentYear
+	if !parentTrusted {
+		title, year = fileStem.Title, fileStem.Year
+		if title == "" {
+			title, year = parseInferTitleYear(filepath.Base(rootPath))
 		}
 	}
-
-	var rootPath string
-	var seriesContext *PathContext
-	if inferredType == "series" {
-		seriesContext = ResolvePathContext(cleanFilePath, libraryType, libraryRoot)
-		rootPath = seriesContext.RootPath
-	} else {
-		rootPath = deriveInferMovieRootPath(cleanFilePath, hasMovieEvidence || parentTrusted)
-	}
-
-	title, year := parseInferTitleYear(filepath.Base(rootPath))
-	if inferredType == seriesContentType {
-		title, year = parseTitleYearCandidate(filepath.Base(rootPath))
-	}
-	if inferredType == "movie" && parentTrusted {
-		title = parentTitle
-		year = parentYear
-	} else if inferredType == "movie" && fileStem.Title != "" {
-		title = fileStem.Title
-		year = fileStem.Year
-	}
 	if title == "" || year == 0 {
-		fileTitle, fileYear := parseInferTitleYear(nameNoExt)
-		if inferredType == seriesContentType {
-			fileTitle, fileYear = parseTitleYearCandidate(nameNoExt)
-		} else if fileStem.Title != "" {
-			fileTitle, fileYear = fileStem.Title, fileStem.Year
+		fileTitle, fileYear := fileStem.Title, fileStem.Year
+		if fileTitle == "" {
+			fileTitle, fileYear = parseInferTitleYear(nameNoExt)
 		}
 		if title == "" {
 			title = fileTitle
@@ -202,19 +174,16 @@ func extractPathEvidence(filePath string, libraryType string, libraryRoots ...st
 			year = fileYear
 		}
 	}
-	if seriesContext != nil {
-		title, year = seriesContext.Title, seriesContext.Year
-	}
 
 	return RootAssignment{
 		FilePath:               cleanFilePath,
 		LibraryRootPath:        libraryRoot,
 		RootPath:               filepath.Clean(rootPath),
-		InferredType:           inferredType,
+		InferredType:           rootTypeMovie,
 		Title:                  title,
 		Year:                   year,
 		LegacyRootPath:         filepath.Clean(rootPath),
-		LegacyType:             inferredType,
+		LegacyType:             rootTypeMovie,
 		HasSeasonStructure:     hasSeasonStructure,
 		HasMovieEvidence:       hasMovieEvidence,
 		HasEpisodePattern:      hasEpisodePattern,
@@ -222,14 +191,23 @@ func extractPathEvidence(filePath string, libraryType string, libraryRoots ...st
 	}
 }
 
-func normalizeInferLibraryType(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "movie", "movies":
-		return "movie"
-	case "series", "tv", "show", "tvshows":
-		return "series"
-	default:
-		return ""
+// The series classifier already collects all three kinds of evidence. A
+// declared series library needn't parse the episode again as a movie first.
+func seriesPathEvidence(filePath, libraryType, libraryRoot string) RootAssignment {
+	ctx := resolvePathContext(filePath, libraryType, libraryRoot)
+	rootPath := filepath.Clean(ctx.RootPath)
+	return RootAssignment{
+		FilePath:           filePath,
+		LibraryRootPath:    libraryRoot,
+		RootPath:           rootPath,
+		InferredType:       seriesContentType,
+		Title:              ctx.Title,
+		Year:               ctx.Year,
+		LegacyRootPath:     rootPath,
+		LegacyType:         seriesContentType,
+		HasSeasonStructure: ctx.HasSeasonStructure,
+		HasMovieEvidence:   ctx.HasMovieFolderEvidence,
+		HasEpisodePattern:  ctx.HasEpisodePattern,
 	}
 }
 
@@ -268,6 +246,20 @@ func IsMisplacedSeriesFile(filePath string, libraryRoots ...string) bool {
 }
 
 func detectInferMovieFolderEvidence(parentBase string, nameNoExt string, hasSeasonStructure bool) bool {
+	return detectParsedMovieFolderEvidence(parentBase, nameNoExt, hasSeasonStructure, nil)
+}
+
+// parsedMovieFolder carries a caller's parseInferFolderTitleYear(parentBase)
+// result and the parseInferMovieStem of the file name under that folder, so
+// detectParsedMovieFolderEvidence does not parse both again.
+type parsedMovieFolder struct {
+	title    string
+	year     int
+	trusted  bool
+	fileStem inferMovieStem
+}
+
+func detectParsedMovieFolderEvidence(parentBase string, nameNoExt string, hasSeasonStructure bool, parsed *parsedMovieFolder) bool {
 	if hasSeasonStructure {
 		return false
 	}
@@ -286,11 +278,18 @@ func detectInferMovieFolderEvidence(parentBase string, nameNoExt string, hasSeas
 			return false
 		}
 	}
-	parentTitle, parentYear, trusted := parseInferFolderTitleYear(parentBase)
+	if parsed == nil {
+		parsed = &parsedMovieFolder{}
+		parsed.title, parsed.year, parsed.trusted = parseInferFolderTitleYear(parentBase)
+		if parsed.title != "" && (parsed.trusted || parsed.year != 0) {
+			parsed.fileStem = parseInferMovieStem(nameNoExt, parsed.title, parsed.year)
+		}
+	}
+	parentTitle, parentYear, trusted := parsed.title, parsed.year, parsed.trusted
 	if parentTitle == "" || (!trusted && parentYear == 0) {
 		return false
 	}
-	fileStem := parseInferMovieStem(nameNoExt, parentTitle, parentYear)
+	fileStem := parsed.fileStem
 	if fileStem.Title == "" {
 		return false
 	}
@@ -396,7 +395,7 @@ func sameInferRootIdentity(aTitle string, aYear int, bTitle string, bYear int) b
 
 func parseInferTitleYear(name string) (string, int) {
 	surface := stripInferProviderTags(name)
-	surface = inferWhitespaceTokenRe.ReplaceAllString(surface, " ")
+	surface = collapseRegexpSpace(surface)
 	surface = strings.TrimSpace(surface)
 	if surface == "" {
 		return "", 0
@@ -404,12 +403,8 @@ func parseInferTitleYear(name string) (string, int) {
 	if title, year, trusted := parseInferFolderTitleYear(surface); trusted {
 		return title, year
 	}
-	if match := inferTitleYearRe.FindStringSubmatch(surface); match != nil {
-		year := 0
-		for _, r := range match[2] {
-			year = year*10 + int(r-'0')
-		}
-		return strings.TrimSpace(match[1]), year
+	if loc, ok := matchTitleYear(surface, false); ok {
+		return strings.TrimSpace(surface[:loc.titleEnd]), loc.year(surface)
 	}
 	if stem := parseInferMovieStem(surface, "", 0); stem.Title != "" {
 		return stem.Title, stem.Year
@@ -418,5 +413,8 @@ func parseInferTitleYear(name string) (string, int) {
 }
 
 func stripInferProviderTags(name string) string {
+	if !strings.ContainsAny(name, "{[") || !containsFoldASCII(name, "db") {
+		return strings.TrimSpace(name)
+	}
 	return strings.TrimSpace(inferProviderTagRe.ReplaceAllString(name, " "))
 }

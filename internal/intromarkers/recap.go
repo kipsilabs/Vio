@@ -1,12 +1,9 @@
 package intromarkers
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"math"
-	"sort"
-	"strings"
+	"strconv"
 
 	"github.com/Silo-Server/silo-server/internal/markers"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -90,12 +87,14 @@ func (r recapChapter) correct(audio Segment) (Segment, bool) {
 	return audio, true
 }
 
-// seasonIntros consumes the group's inputs. Ignore the suspect chapter
-// list during alignment so that snapping cannot hide a displacement and
-// the chapter cannot place other files' intros.
-func (g candidateGroup) seasonIntros(inputs, manualInputs []fingerprintInput, cfg Config) map[int]Segment {
+// Ignore suspect chapters during alignment so they cannot move a match
+// or place another file's intro. The writer still needs the original
+// chapter evidence to detect a concurrent probe.
+func (g candidateGroup) seasonIntros(inputs, manualInputs []fingerprintInput, cfg Config, complete bool) map[int]Segment {
+	hidden := make(map[int][]models.MediaChapter)
 	for i := range inputs {
 		if inputs[i].Candidate.recap.prefix > 0 {
+			hidden[i] = inputs[i].Candidate.Chapters
 			inputs[i].Candidate.Chapters = nil
 		}
 	}
@@ -103,10 +102,22 @@ func (g candidateGroup) seasonIntros(inputs, manualInputs []fingerprintInput, cf
 	profile := introProfile(cfg)
 	anchors := append(chapterIntroAnchors(inputs, g.OpeningNamed, segments), manualIntroAnchors(manualInputs, profile)...)
 	placed := transferAnchorIntros(inputs, anchors, profile)
+	for i, chapters := range hidden {
+		inputs[i].Candidate.Chapters = chapters
+	}
 	for _, input := range inputs {
 		id, recap := input.Candidate.FileID, input.Candidate.recap
 		if recap.prefix == 0 {
-			if anchor, ok := placed[id]; ok {
+			// An anchor can repeat the displaced timing. Only a strong
+			// direct match can establish or revise a correction.
+			direct := segments[id]
+			if complete && input.canCorrectChapter(direct, g.OpeningNamed) {
+				direct.Algorithm = markers.ChromaprintDisplacedAlgorithm
+				if input.Candidate.correctsCopy() {
+					direct.Algorithm = markers.ChromaprintDisplacedCopyAlgorithm
+				}
+				segments[id] = direct
+			} else if anchor, ok := placed[id]; ok {
 				segments[id] = anchor
 			}
 		} else if corrected, ok := recap.correct(segments[id]); ok {
@@ -120,25 +131,38 @@ func (g candidateGroup) seasonIntros(inputs, manualInputs []fingerprintInput, cf
 
 // A provider refresh can change a pair without changing the file.
 // Revisit only groups with new evidence or a newly suspect chapter.
-func (g candidateGroup) introReviewSignature() string {
-	var parts []string
+func (g candidateGroup) introReviewSignature(corrected map[int]bool) string {
+	var parts signatureParts
+	add := func(label string, fileID int, seconds ...float64) {
+		buf := append(parts.buf, label...)
+		buf = strconv.AppendInt(buf, int64(fileID), 10)
+		for _, second := range seconds {
+			buf = append(buf, ':')
+			buf = appendSeconds(buf, second)
+		}
+		parts.buf = buf
+		parts.end()
+	}
 	for _, c := range g.Candidates {
 		if r := c.recap; r.prefix > 0 {
-			parts = append(parts, fmt.Sprintf("recap:%d:%.3f:%.3f:%.3f", c.FileID, r.prefix, r.chapter.Start, r.chapter.End))
+			add("recap:", c.FileID, r.prefix, r.chapter.Start, r.chapter.End)
+		} else if corrected[c.FileID] || c.holdsDisplacedCorrection() {
+			add("displaced:", c.FileID)
+		} else if chapterClassIntro(c) {
+			add("chapter:", c.FileID)
 		}
 		if c.providerIntro() {
-			parts = append(parts, fmt.Sprintf("%d:%.3f:%.3f", c.FileID, *c.IntroStart, *c.IntroEnd))
+			add("", c.FileID, *c.IntroStart, *c.IntroEnd)
 			for _, r := range c.ProviderIntros {
 				if r.Kind == models.MarkerSegmentIntro {
-					parts = append(parts, fmt.Sprintf("%d:%.3f:%.3f", c.FileID, r.StartSeconds, r.EndSeconds))
+					add("", c.FileID, r.StartSeconds, r.EndSeconds)
 				}
 			}
 		}
 	}
-	if len(parts) == 0 {
+	if len(parts.spans) == 0 {
 		return ""
 	}
-	sort.Strings(parts)
-	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	sum := parts.digest('|')
 	return ":review=" + hex.EncodeToString(sum[:8])
 }

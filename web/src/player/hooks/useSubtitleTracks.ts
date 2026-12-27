@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LtrAuthoredTrack } from "../utils/ltrAuthoredCues";
 import {
   decodeVTTText,
   parseVTT,
@@ -100,6 +101,7 @@ interface SubtitleTrackCarryover {
   url: string | null;
   cueRevision: number;
   cues: ParsedCue[];
+  authored: LtrAuthoredTrack;
   coverageStart: number;
   windowEnd: number;
   atEOF: boolean;
@@ -492,6 +494,7 @@ export function useSubtitleTracks(
     for (const cue of restored?.cues ?? []) {
       sourceCues.set(`${cue.start}|${cue.end}|${cue.text}`, cue);
     }
+    const authored = restored?.authored ?? new LtrAuthoredTrack();
     if (restored) {
       const origin = appliedOriginRef.current;
       const delaySec = appliedDelayMsRef.current / 1000;
@@ -599,9 +602,11 @@ export function useSubtitleTracks(
         return;
       }
       setActiveCues(
-        Array.from(active).map((cue) =>
-          toActiveSubtitleCue(cue as VTTCue, cuePlacementsRef.current),
-        ),
+        Array.from(active).map((cue) => {
+          const display = toActiveSubtitleCue(cue as VTTCue, cuePlacementsRef.current);
+          display.text = authored.layOut(display.text);
+          return display;
+        }),
       );
     }
 
@@ -641,6 +646,7 @@ export function useSubtitleTracks(
     function addParsedCues(newCues: ParsedCue[]) {
       if (newCues.length === 0) return;
       dropPlaceholders();
+      authored.observe(newCues, (text) => text);
       // Cue timestamps come from ffmpeg in source-PTS. For copy-mode HLS
       // the player timeline is rebased to start at `streamOriginSeconds`,
       // so subtract it. For regular transcodes origin is 0 and the
@@ -663,7 +669,8 @@ export function useSubtitleTracks(
         seenCueKeysRef.current,
         cuePlacementsRef.current,
       );
-      // Adding a cue over the playhead while paused does not fire `cuechange`.
+      // Adding a cue over the playhead while paused does not fire `cuechange`,
+      // and a newly LTR-authored track changes how active lines are laid out.
       refreshActiveCues();
     }
 
@@ -1098,6 +1105,7 @@ export function useSubtitleTracks(
           atEOF,
           hasFetched,
           sourceGeneration,
+          authored,
         };
       }
       clearCues();

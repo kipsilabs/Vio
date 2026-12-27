@@ -61,7 +61,7 @@ func TestMergeKeepsTheSourceEmbeddingPostgres(t *testing.T) {
 	embed("embedded-target", "model-a", "target text")
 
 	s := &MetadataService{dbPool: pool}
-	if err := s.rebindItemToExistingItem(ctx, prefix+"source", prefix+"bare-target", true); err != nil {
+	if err := s.rebindItemToExistingItem(ctx, prefix+"source", prefix+"bare-target"); err != nil {
 		t.Fatal(err)
 	}
 	if model, text, ok := embedding("bare-target"); !ok || model != "model-a" || text != "source text" {
@@ -71,7 +71,7 @@ func TestMergeKeepsTheSourceEmbeddingPostgres(t *testing.T) {
 		t.Fatal("the merged-away source still has an embedding")
 	}
 
-	if err := s.rebindItemToExistingItem(ctx, prefix+"other-source", prefix+"embedded-target", true); err != nil {
+	if err := s.rebindItemToExistingItem(ctx, prefix+"other-source", prefix+"embedded-target"); err != nil {
 		t.Fatal(err)
 	}
 	if _, text, ok := embedding("embedded-target"); !ok || text != "target text" {

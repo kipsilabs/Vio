@@ -534,7 +534,7 @@ func probeContainerBitrate(ctx context.Context, ffprobePath, filePath string) (c
 	defer cancel()
 	cmd := fspath.CommandContext(runCtx, ffprobePath,
 		"-v", "error",
-		"-print_format", "json",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		"-show_entries", "format=duration,size,bit_rate:stream=index,codec_type,extradata_size",
 		filePath)
 	cmd.WaitDelay = defaultProbeLimits.waitDelay

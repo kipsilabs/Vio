@@ -36,6 +36,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
+const (
+	compatItemTypeGenre = "Genre"
+	compatQueryTrue     = "true"
+)
+
 // ItemsHandler serves Jellyfin browse/search/item endpoints.
 type ItemsHandler struct {
 	storeProvider    userstore.UserStoreProvider
@@ -232,6 +237,16 @@ func (h *ItemsHandler) HandleItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if asksToExcludeFavorites(r) && query.canExcludeFavorites() {
+		favorites, err := h.favoriteIDs(r.Context(), session)
+		if err != nil {
+			writeCompatUpstreamError(w, err)
+			return
+		}
+		query.excludesFavorites = true
+		query.excludeIDs = append(query.excludeIDs, favorites...)
+	}
+
 	switch {
 	case len(query.specificIDs) > 0 || len(query.specificCollectionIDs) > 0 || idsRequestCollectionsView(r):
 		h.handleSpecificItems(w, r, session, query)
@@ -407,6 +422,15 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if genre, err := h.codec.DecodeStringID(EncodedIDGenre, rawID); err == nil {
+		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: compatItemTypeGenre, Name: genre}, "genres")
+		return
+	}
+	if studio, err := h.codec.DecodeStringID(EncodedIDStudio, rawID); err == nil {
+		h.handleNameItem(w, r, session, baseItemDTO{ID: rawID, Type: "Studio", Name: studio}, "studios")
+		return
+	}
+
 	contentID, err := decodeContentID(h.codec, rawID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
@@ -517,6 +541,32 @@ func (h *ItemsHandler) populateDetailSubtitles(ctx context.Context, detail *upst
 	if appendedAny {
 		dto.HasSubtitles = true
 	}
+}
+
+// handleNameItem answers a genre or studio ID. Jellyfin Web's genre and studio
+// pages request it before listing the titles. A name on no title the viewer can
+// see reads as unknown, as a person does. This counts titles because the genre
+// and studio lists are capped, so a name missing from them can still be visible.
+// Browse filters split names on "|", so a name containing one can't be checked,
+// or listed by its own page, and also reads as unknown.
+func (h *ItemsHandler) handleNameItem(w http.ResponseWriter, r *http.Request, session *Session, item baseItemDTO, browseParam string) {
+	if strings.Contains(item.Name, "|") {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return
+	}
+	titles, err := h.content.BrowseItems(r.Context(), session, url.Values{
+		browseParam: {item.Name}, "limit": {"1"}, "count_only": {compatQueryTrue},
+	})
+	if err != nil {
+		writeCompatUpstreamError(w, err)
+		return
+	}
+	if titles.Total == 0 {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return
+	}
+	item.ServerID = h.mapper.serverID
+	writeJSON(w, http.StatusOK, item)
 }
 
 // handlePersonItem serves GET /Items/{id} when the ID decodes as a person.
@@ -908,7 +958,7 @@ func (h *ItemsHandler) HandleMediaSegments(w http.ResponseWriter, r *http.Reques
 	}
 	requestedFileID := int(fileID)
 
-	detail, err := h.content.GetItemDetail(r.Context(), session, contentID, nil)
+	versions, err := h.content.GetItemVersions(r.Context(), session, contentID)
 	if err != nil {
 		slog.WarnContext(r.Context(), "jellycompat: media segments item lookup failed", "component", "jellycompat",
 			"content_id", contentID,
@@ -916,25 +966,21 @@ func (h *ItemsHandler) HandleMediaSegments(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, mediaSegmentsResultDTO{Items: []mediaSegmentDTO{}})
 		return
 	}
-	if detail == nil {
-		writeJSON(w, http.StatusOK, mediaSegmentsResultDTO{Items: []mediaSegmentDTO{}})
-		return
-	}
 	// Versions carry the same Intro/Credits/Recap/Preview that the native API
 	// surfaces; the default-playback version owns the segments shown to clients.
 	var version *catalog.FileVersion
 	if requestedFileID > 0 {
-		for i := range detail.Versions {
-			if detail.Versions[i].FileID == requestedFileID {
-				version = &detail.Versions[i]
+		for i := range versions {
+			if versions[i].FileID == requestedFileID {
+				version = &versions[i]
 				break
 			}
 		}
 	}
 	if requestedFileID == 0 {
-		for i := range detail.Versions {
-			if version == nil || (detail.Versions[i].FileID != 0 && version.FileID == 0) {
-				version = &detail.Versions[i]
+		for i := range versions {
+			if version == nil || (versions[i].FileID != 0 && version.FileID == 0) {
+				version = &versions[i]
 			}
 		}
 	}
@@ -1175,8 +1221,9 @@ type itemCountsDTO struct {
 }
 
 // HandleItemCounts serves GET /Items/Counts: how many movies, series, episodes
-// and box sets the caller can see, optionally only their favorites. Seasons are
-// left out of ItemCount, which Jellyfin otherwise sums over every item type.
+// and box sets the caller can see, optionally only their favorites or only the
+// rest. Seasons are left out of ItemCount, which Jellyfin otherwise sums over
+// every item type.
 func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) {
 	if h.content == nil {
 		writeError(w, 503, "Unavailable", "Catalog unavailable")
@@ -1192,16 +1239,25 @@ func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	isFavorite := parseBool(q.Get("isFavorite"), false)
+	var excluded []string
+	var err error
+	if asksToExcludeFavorites(r) {
+		if excluded, err = h.favoriteIDs(r.Context(), session); err != nil {
+			writeCompatUpstreamError(w, err)
+			return
+		}
+	}
 
 	count := func(itemType string) (int, error) {
 		params := url.Values{}
 		params.Set("type", itemType)
 		params.Set("limit", "1")
-		params.Set("count_only", "true")
+		params.Set("count_only", compatQueryTrue)
 		if isFavorite {
-			params.Set("compose_state", "true")
-			params.Set("is_favorite", "true")
+			params.Set("compose_state", compatQueryTrue)
+			params.Set("is_favorite", compatQueryTrue)
 		}
+		params.Set("exclude_content_ids", strings.Join(excluded, ","))
 		result, err := h.content.BrowseItems(r.Context(), session, params)
 		if err != nil {
 			return 0, err
@@ -1209,7 +1265,6 @@ func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) 
 		return result.Total, nil
 	}
 	var counts itemCountsDTO
-	var err error
 	if counts.MovieCount, err = count(compatMovieType); err != nil {
 		writeCompatUpstreamError(w, err)
 		return
@@ -1221,7 +1276,7 @@ func (h *ItemsHandler) HandleItemCounts(w http.ResponseWriter, r *http.Request) 
 	// Episodes live outside the media_items browse, so they are counted with
 	// the episode browse /Items uses for IncludeItemTypes=Episode.
 	if repo, ok := h.episodeRepo.(episodeBrowser); ok {
-		access, filters := h.episodeBrowseFilters(r.Context(), session, itemsQuery{isFavorite: isFavorite})
+		access, filters := h.episodeBrowseFilters(r.Context(), session, itemsQuery{isFavorite: isFavorite, excludeIDs: excluded})
 		_, total, err := h.browseEpisodes(r.Context(), session, repo, "", "", nil, "", filters, access, true)
 		if err != nil {
 			writeCompatUpstreamError(w, err)
@@ -1884,7 +1939,7 @@ func (h *ItemsHandler) HandleGenres(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, baseItemDTO{
 			ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-			Type:     "Genre",
+			Type:     compatItemTypeGenre,
 			Name:     genre,
 			ServerID: h.mapper.serverID,
 		})
@@ -1935,7 +1990,7 @@ func (h *ItemsHandler) HandleGenreByName(w http.ResponseWriter, r *http.Request)
 		if strings.EqualFold(strings.TrimSpace(genre), name) {
 			writeJSON(w, http.StatusOK, baseItemDTO{
 				ID:       h.codec.EncodeStringID(EncodedIDGenre, genre),
-				Type:     "Genre",
+				Type:     compatItemTypeGenre,
 				Name:     genre,
 				ServerID: h.mapper.serverID,
 			})
@@ -1986,6 +2041,9 @@ func (h *ItemsHandler) handleSeasonChildItems(w http.ResponseWriter, r *http.Req
 		writeCompatUpstreamError(w, err)
 		return
 	}
+	seasons = slices.DeleteFunc(seasons, func(season upstreamSeason) bool {
+		return slices.Contains(query.excludeIDs, season.ContentID)
+	})
 	h.writeSeasonItemsResponse(w, r, session, query.parentItemID, seasons, query, true)
 }
 
@@ -2588,7 +2646,7 @@ func (h *ItemsHandler) HandleNextUp(w http.ResponseWriter, r *http.Request) {
 
 	// Parse date cutoff
 	if rawCutoff := qp.Get("nextUpDateCutoff"); rawCutoff != "" {
-		if t, err := time.Parse(time.RFC3339, rawCutoff); err == nil {
+		if t, err := parseJellyfinDate(rawCutoff); err == nil {
 			q.DateCutoff = &t
 		}
 	}

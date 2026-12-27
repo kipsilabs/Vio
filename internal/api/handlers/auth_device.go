@@ -14,6 +14,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 )
 
+// SessionNotAllowedDetail answers a caller auth.ErrSessionNotAllowed
+// refuses: a session a device sign-in or another app opened, one with no
+// record of how it was opened, an API key or a remote-playback session.
+const SessionNotAllowedDetail = "This sign-in can't do that: use one of your own Silo apps, or sign in again another way."
+
 type deviceStartRequest struct {
 	DeviceName     string `json:"device_name"`
 	DevicePlatform string `json:"device_platform"`

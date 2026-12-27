@@ -260,14 +260,15 @@ type Candidate struct {
 	CodecAudio string
 	// VideoBitDepth is the probed bit depth of the first video stream, zero
 	// when unknown. Hardware decoding on VideoToolbox needs it.
-	VideoBitDepth          int
-	PresentationGroupKey   string
-	EditionKey             string
-	AudioLanguage          string
-	Chapters               []models.MediaChapter
-	ChaptersHash           string
-	SubtitleTracks         []models.SubtitleTrack
-	ExternalSubtitles      []models.ExternalSubtitle
+	VideoBitDepth        int
+	PresentationGroupKey string
+	EditionKey           string
+	AudioLanguage        string
+	Chapters             []models.MediaChapter
+	ChaptersHash         string
+	// SubtitleInventory lists the file's subtitles for InputSignature
+	// (subtitleInventory).
+	SubtitleInventory      string
 	IntroStart             *float64
 	IntroEnd               *float64
 	IntroMarkersSource     *string
@@ -292,8 +293,8 @@ type Candidate struct {
 	MarkersSource *string
 }
 
-// expectedFile preserves the file identity for writes and the observed
-// intro for replacements and withdrawals that race with another analysis.
+// expectedFile preserves the file identity, intro and chapter evidence an
+// analysis read before a concurrent scan or probe can change them.
 func (c Candidate) expectedFile() *models.MediaFile {
 	return &models.MediaFile{
 		ID:             c.FileID,
@@ -306,6 +307,7 @@ func (c Candidate) expectedFile() *models.MediaFile {
 		FileSize:       c.FileSize,
 		FileModifiedAt: c.FileModifiedAt,
 		Duration:       int(c.DurationSeconds),
+		Chapters:       c.Chapters,
 
 		IntroStart:             c.IntroStart,
 		IntroEnd:               c.IntroEnd,
@@ -328,7 +330,7 @@ func (c Candidate) AnalysisGroupKey() string {
 	if audio == "" {
 		audio = "und"
 	}
-	return strings.Join([]string{group, edition, audio}, "|")
+	return group + "|" + edition + "|" + audio
 }
 
 type Segment struct {
@@ -349,6 +351,9 @@ type MarkerPatch struct {
 	Confidence   float64
 	Algorithm    string
 	DetectedAt   time.Time
+
+	ReplaceScannerIntro bool
+	IntroCopySource     *models.MediaFile
 }
 
 // MarkerWithdrawal takes back a file's marker of one kind that local analysis
@@ -415,6 +420,12 @@ func (s SeasonState) settled(now time.Time) bool {
 	}
 }
 
+// standsFor reports whether s, which may be nil, is an analysis that still
+// stands at now for a group whose inputs have signature.
+func (s *SeasonState) standsFor(signature string, now time.Time) bool {
+	return s != nil && s.InputSignature == signature && s.settled(now)
+}
+
 const (
 	silenceAttemptNoImprovement = "no_improvement"
 	silenceAttemptFailed        = "failed"
@@ -451,6 +462,9 @@ func (a SilenceRefinementAttempt) sameInputs(other SilenceRefinementAttempt) boo
 }
 
 type RunSummary struct {
+	// failedSeasons are the seasons of the files addFileError noted.
+	failedSeasons map[string]struct{}
+
 	LibrariesScanned            int      `json:"libraries_scanned"`
 	FilesConsidered             int      `json:"files_considered"`
 	SeasonGroupsConsidered      int      `json:"season_groups_considered"`
@@ -474,6 +488,10 @@ type RunSummary struct {
 	// AnchorMarkersWritten counts the ChromaprintMarkersWritten that were
 	// placed from an anchor episode.
 	AnchorMarkersWritten int `json:"anchor_markers_written"`
+	// DisplacedChapterIntrosWithdrawn counts chapter intros cleared because the
+	// season's own comparison found that block at a different placement in the
+	// same file: the chapter list was authored for another cut of the episode.
+	DisplacedChapterIntrosWithdrawn int `json:"displaced_chapter_intros_withdrawn"`
 	// Credits counters. Credits season groups and tail fingerprints are
 	// counted apart from the intro groups and fingerprints above.
 	CreditsSeasonGroupsConsidered int `json:"credits_season_groups_considered"`
@@ -508,4 +526,14 @@ type RunSummary struct {
 	// leave the movies their share of the run's time limit; the rest wait
 	// for the next run.
 	EpisodeBudgetExhausted bool `json:"episode_budget_exhausted"`
+}
+
+// addFileError records an error that left work on c's file undone, so its
+// season has to be checked again by the next run.
+func (s *RunSummary) addFileError(c Candidate, err error) {
+	s.Errors = append(s.Errors, fmt.Sprintf("file %d: %v", c.FileID, err))
+	if s.failedSeasons == nil {
+		s.failedSeasons = map[string]struct{}{}
+	}
+	s.failedSeasons[c.SeasonID] = struct{}{}
 }

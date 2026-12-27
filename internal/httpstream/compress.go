@@ -14,11 +14,11 @@ import (
 )
 
 // defaultCompressibleTypes are the media types the compressor encodes when a
-// listener names none. HLS playlists and SRT/ASS subtitles are deliberately
-// absent: their handlers state Content-Length, and a ranged reader such as
-// AetherEngine on Apple platforms opens a length-less 200 as a non-seekable
-// stream. Playlists are gzipped by playback.WriteHLSManifest instead, which
-// holds the whole body and states its encoded length.
+// listener names none. HLS playlists are absent: playback.WriteHLSManifest
+// encodes them, holding the whole body to state its encoded length. SRT and
+// ASS subtitles are absent too: the API and proxy listeners add them, with
+// playback.KeepSubtitleLength keeping a subtitle the compressor can't hold
+// (see ExceedsHeldLength) identity-encoded with its length.
 var defaultCompressibleTypes = []string{
 	"text/html",
 	"text/css",
@@ -153,6 +153,15 @@ const minEncodedLength = 256
 // HTTP/1.0 client. A longer body, or one whose handler flushes, streams.
 const maxHeldLength = 8 << 20
 
+// ExceedsHeldLength reports whether h declares a Content-Length longer than
+// the compressor holds, so that, encoded, its body would go out without a
+// length. A skipResponse rule for a client that needs the length leaves such
+// a response identity-encoded.
+func ExceedsHeldLength(h http.Header) bool {
+	n, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64)
+	return err == nil && n > maxHeldLength
+}
+
 // maxPooledHeld is the largest held-body buffer kept for reuse, so a
 // rare large response does not pin its buffer for the small ones after it.
 const maxPooledHeld = 64 << 10
@@ -204,8 +213,9 @@ type compressWriter struct {
 
 func (w *compressWriter) WriteHeader(status int) {
 	// Informational statuses precede the final header and decide nothing;
-	// net/http would keep the first final status.
-	if w.decided || status < http.StatusOK {
+	// net/http would keep the first final status. It rejects a code over 999
+	// with a panic, which holding the response would put off.
+	if w.decided || status < http.StatusOK || status > 999 {
 		if !w.holding() {
 			w.ResponseWriter.WriteHeader(status)
 		}
@@ -454,26 +464,30 @@ func (w *compressWriter) release() {
 		return
 	}
 	if w.holding() {
-		h := w.Header()
-		for _, k := range abandonedFields {
-			h.Del(k)
-		}
-		for k := range h {
-			if strings.HasPrefix(k, http.TrailerPrefix) {
-				delete(h, k)
-			}
-		}
+		DropBodyFields(w.Header())
 	}
 	w.held, w.header = nil, nil
 	releaseHeldBody(b)
 }
 
-// abandonedFields are the header fields release removes from a held response
-// that a panic abandoned.
+// DropBodyFields removes from h the fields that describe a body a panic left
+// unsent, so a recoverer's 500 does not claim them.
+func DropBodyFields(h http.Header) {
+	for _, k := range abandonedFields {
+		h.Del(k)
+	}
+	for k := range h {
+		if strings.HasPrefix(k, http.TrailerPrefix) {
+			delete(h, k)
+		}
+	}
+}
+
+// abandonedFields are the header fields DropBodyFields removes.
 var abandonedFields = [...]string{
-	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language",
-	"Content-Length", "Content-Location", "Content-Type", "ETag", "Expires",
-	"Last-Modified", "Trailer",
+	"Accept-Ranges", "Cache-Control", "Content-Disposition", "Content-Encoding",
+	"Content-Language", "Content-Length", "Content-Location", "Content-Range",
+	"Content-Type", "ETag", "Expires", "Last-Modified", "Location", "Trailer",
 }
 
 // releaseHeldBody returns b to its pool. The pooled encoder still points at b

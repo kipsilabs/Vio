@@ -343,11 +343,44 @@ func appendListedLibraryAccessConditions(keyColumn string, filter AccessFilter, 
 	appendLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
 }
 
+// ApplyListedLibraryAccessFilter is appendListedLibraryAccessConditions for
+// listings such as search: with no library restriction it still applies
+// InSomeLibraryWhere. Detail reads use appendDetailLibraryAccess.
+func ApplyListedLibraryAccessFilter(keyColumn string, filter AccessFilter, conditions *[]string, args *[]any, argIdx *int) {
+	appendListedLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
+}
+
 // ApplyLibraryAccessFilter appends the canonical item-level library allow/deny
 // predicates for keyColumn. It is exported for query builders outside the
 // catalog package that must enforce the same dual-membership invariant.
 func ApplyLibraryAccessFilter(keyColumn string, filter AccessFilter, conditions *[]string, args *[]any, argIdx *int) {
 	appendLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
+}
+
+// ApplyEpisodeLibraryAccessFilter restricts an episode's own libraries. The
+// caller also checks its parent series and, when listing without an allowlist,
+// requires an episode_libraries row even for an unrestricted viewer.
+func ApplyEpisodeLibraryAccessFilter(
+	episodeIDExpr string,
+	filter AccessFilter,
+	conditions *[]string,
+	args *[]any,
+	argIdx *int,
+) {
+	if filter.AllowedLibraryIDs != nil {
+		*conditions = append(*conditions, fmt.Sprintf(
+			"EXISTS (SELECT 1 FROM episode_libraries allowed_el WHERE allowed_el.episode_id = %s AND allowed_el.media_folder_id = ANY($%d))",
+			episodeIDExpr, *argIdx))
+		*args = append(*args, filter.AllowedLibraryIDs)
+		*argIdx++
+	}
+	if len(filter.DisabledLibraryIDs) > 0 {
+		*conditions = append(*conditions, fmt.Sprintf(
+			"NOT EXISTS (SELECT 1 FROM episode_libraries disabled_el WHERE disabled_el.episode_id = %s AND disabled_el.media_folder_id = ANY($%d))",
+			episodeIDExpr, *argIdx))
+		*args = append(*args, filter.DisabledLibraryIDs)
+		*argIdx++
+	}
 }
 
 // episodeParentSeriesIDExpr resolves an episode row to its parent series for

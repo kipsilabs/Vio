@@ -71,6 +71,8 @@ const (
 	// RawBody is a huma.MultipartFormFiles[T]; the document hook registers
 	// the form under that name so the request schema is not anonymous.
 	metaFormSchema = "silo.form_schema"
+	// metaUntimed marks an operation the duration histogram leaves out.
+	metaUntimed = "silo.untimed"
 )
 
 // RetrySafety is the mutation retry-safety strategy an operation declares
@@ -178,6 +180,12 @@ type Operation struct {
 	// limiter. A gated class naming a bucket runs that budget in the
 	// limiter's slot instead (gates.go, rateLimiter).
 	RateLimitBucket string
+	// Untimed counts the operation but leaves it out of the duration histogram,
+	// because it lasts as long as the client takes or the server chooses to
+	// wait: a body the client reads at its own pace, such as media or a file of
+	// any size, or a long poll. RegisterRaw leaves out every WebSocket itself
+	// and keeps timing HEAD.
+	Untimed bool
 	// ServiceBacked marks a handler that depends on a wired service and so
 	// answers 503 dependency_unavailable when the wiring lacks it. Every
 	// gated class already implies 503 (a missing gate fails closed); the

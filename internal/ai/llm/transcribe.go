@@ -158,7 +158,7 @@ func (c *Client) Transcribe(ctx context.Context, req TranscribeRequest) (*Transc
 	defer cancel()
 
 	url := endpointURL(cfg.ASRBaseURL, "audio/transcriptions")
-	hint := asrLanguageHint(req.Language)
+	hint, _, _ := strings.Cut(lang.TranslationTag(req.Language), "-")
 
 	var result *Transcription
 	m := meter{providerID: cfg.ASRProviderID, model: cfg.ASRModel, feature: usage.FeatureTranscription}

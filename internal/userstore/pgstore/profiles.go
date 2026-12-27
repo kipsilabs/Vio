@@ -448,6 +448,7 @@ var profileCascadeTables = []string{
 	"user_watch_progress",
 	"user_watch_history",
 	"user_history_hidden_items",
+	"user_history_removed_files",
 	"user_home_item_dismissals",
 	"user_collection_sort_preferences",
 	"user_personal_collection_profiles",

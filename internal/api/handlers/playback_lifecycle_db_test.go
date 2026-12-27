@@ -14,6 +14,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/playback/planstore"
+	"github.com/Silo-Server/silo-server/internal/scanner"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
@@ -100,6 +101,56 @@ func TestPlaybackLifecycleTransitionsDB(t *testing.T) {
 	if late, ok := start(early, LifecycleFrontendNative); ok {
 		t.Fatalf("a start after the end was announced: %+v", late)
 	}
+
+	for timing, removeBeforeLookup := range map[string]bool{"before lookup": true, "after lookup": false} {
+		t.Run("sweep follows a moved fallback file/"+timing, func(t *testing.T) {
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			from, to := uuid.NewString(), uuid.NewString()
+			exec(`INSERT INTO media_items(content_id, type, title)
+				VALUES ($1, 'movie', 'Source'), ($2, 'movie', 'Destination')`, from, to)
+			t.Cleanup(func() {
+				_, _ = pool.Exec(context.Background(), `DELETE FROM media_items WHERE content_id IN ($1, $2)`, from, to)
+			})
+			requested, effective := lifecycleTestFile(t, ctx, pool), lifecycleTestFile(t, ctx, pool)
+			exec(`UPDATE media_files SET content_id = $1, file_size = 1, duration = 3600
+				WHERE id IN ($2, $3)`, from, requested, effective)
+			id := uuid.NewString()
+			if _, _, err := store.StartLifecycle(ctx, LifecycleStart{SessionID: id, Frontend: LifecycleFrontendNative,
+				UserID: account, ProfileID: "p-1", MediaFileID: effective, RequestedMediaFileID: requested, StartedAt: started}); err != nil {
+				t.Fatal(err)
+			}
+			// The requested file can disappear on either side of the sweep's
+			// lookup. A merge moves the surviving file before the history insert.
+			removeRequested := func() { exec(`DELETE FROM media_files WHERE id = $1`, requested) }
+			if removeBeforeLookup {
+				removeRequested()
+			}
+			h := newKeyedPlaybackHandler(playback.NewSessionManager(0, 0), scanner.NewFileRepository(pool))
+			h.AdminStore = store
+			h.PlanStoreV3 = planstore.NewPostgres(pool)
+			h.StoreProvider = &overtakingStores{UserStoreProvider: pgstore.NewPostgresProvider(pool), before: func() {
+				if !removeBeforeLookup {
+					removeRequested()
+				}
+				exec(`UPDATE media_files SET content_id = $1 WHERE id = $2`, to, effective)
+				exec(`DELETE FROM media_items WHERE content_id = $1`, from)
+			}}
+			h.endLifecycleFromFacts(ctx, id, PlaybackEndExpired)
+			var item string
+			var file int
+			if err := pool.QueryRow(ctx, `SELECT media_item_id, media_file_id FROM admin_playback_history WHERE session_id = $1`, id).Scan(&item, &file); err != nil {
+				t.Fatal(err)
+			}
+			if item != to || file != requested {
+				t.Fatalf("swept history = %s on file %d, want destination %s and requested file %d", item, file, to, requested)
+			}
+		})
+	}
 }
 
 // TestNativeSessionsListLifecycleDB pins the native list's lifecycle
@@ -118,9 +169,11 @@ func TestNativeSessionsListLifecycleDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	synced, ended, unheld := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	for _, id := range []string{synced, ended} {
-		if _, err := pool.Exec(ctx, `INSERT INTO playback_sessions_sync (session_id, user_id, profile_id, media_file_id, play_method, reporting_node, started_at, updated_at, last_sync_at, is_paused)
-			VALUES ($1, $2, 'p-1', $3, 'direct_play', 'node-1', NOW(), NOW(), NOW(), FALSE)`, id, account, file); err != nil {
+	resumed, cycled, steady := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	syncedPaused := map[string]bool{synced: false, ended: false, resumed: true, cycled: false, steady: false}
+	for id, paused := range syncedPaused {
+		if _, err := pool.Exec(ctx, `INSERT INTO playback_sessions_sync (session_id, user_id, profile_id, media_file_id, play_method, reporting_node, started_at, updated_at, last_sync_at, is_paused, position_updated_at)
+			VALUES ($1, $2, 'p-1', $3, 'direct_play', 'node-1', NOW(), NOW(), NOW(), $4, NOW() - interval '1 minute')`, id, account, file, paused); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,6 +195,13 @@ func TestNativeSessionsListLifecycleDB(t *testing.T) {
 	}
 	pausedSeq := lifecycle(synced, LifecyclePaused, map[string]any{})
 	lifecycle(ended, LifecycleStopped, map[string]any{})
+	lifecycle(resumed, LifecyclePlaying, map[string]any{})
+	lifecycle(cycled, LifecyclePlaying, map[string]any{})
+	lifecycle(steady, LifecyclePlaying, map[string]any{})
+	// The steady session's last transition predates its synced position.
+	if _, err := pool.Exec(ctx, `UPDATE playback_session_lifecycle SET updated_at = NOW() - interval '2 minutes' WHERE session_id = $1`, steady); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle(unheld, LifecyclePlaying, map[string]any{
 		"session_id": unheld, "user_id": account, "profile_id": "p-1", "media_file_id": file,
 		"play_method": "direct_play", "started_at": time.Now().UTC(), "client_name": "Silo Web",
@@ -165,6 +225,19 @@ func TestNativeSessionsListLifecycleDB(t *testing.T) {
 	}
 	if row, ok := got[synced]; !ok || !row.IsPaused || row.LifecycleSeq == nil || *row.LifecycleSeq != pausedSeq {
 		t.Errorf("synced row = %+v, want paused at %d", row, pausedSeq)
+	}
+	// Until the sync row catches up with a resume, its position time
+	// predates the pause, so the row must not offer one to extrapolate from.
+	if row := got[resumed]; row.IsPaused || row.PositionUpdatedAt != nil {
+		t.Errorf("resumed row = paused %v, position time %v; want playing with no position time", row.IsPaused, row.PositionUpdatedAt)
+	}
+	// A pause and a resume between two syncs leave both rows playing, but
+	// the position's time still predates them.
+	if row := got[cycled]; row.PositionUpdatedAt != nil {
+		t.Errorf("cycled row position time = %v, want none before its last transition", row.PositionUpdatedAt)
+	}
+	if row := got[steady]; row.PositionUpdatedAt == nil {
+		t.Error("a row whose sync and lifecycle agree lost its position time")
 	}
 	if _, ok := got[ended]; ok {
 		t.Error("a session the lifecycle says stopped is listed")
@@ -612,4 +685,18 @@ type failingEndAdminStore struct{ *PGPlaybackAdminStore }
 
 func (failingEndAdminStore) RecordEnd(context.Context, AdminPlaybackHistoryEntry, string) (LifecycleTransition, bool, error) {
 	return LifecycleTransition{}, false, errors.New("null value in column violates not-null constraint")
+}
+
+// overtakingStores runs before once, as the progress writer opens its store.
+type overtakingStores struct {
+	userstore.UserStoreProvider
+	before func()
+}
+
+func (s *overtakingStores) ForUser(ctx context.Context, userID int) (userstore.UserStore, error) {
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
+	}
+	return s.UserStoreProvider.ForUser(ctx, userID)
 }

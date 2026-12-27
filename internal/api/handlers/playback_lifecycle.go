@@ -163,7 +163,7 @@ func (s *PGPlaybackAdminStore) RecordEnd(ctx context.Context, entry AdminPlaybac
 	if s == nil || s.pool == nil {
 		return LifecycleTransition{}, false, nil
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return LifecycleTransition{}, false, fmt.Errorf("recording playback end: %w", err)
 	}
@@ -366,7 +366,11 @@ func (h *PlaybackHandler) publishLifecycle(ctx context.Context, t LifecycleTrans
 		// The row's own number can trail this transition (the sync row is
 		// older); the event says which transition it is.
 		view.Session.LifecycleSeq = &t.Seq
-		view.Session.IsPaused = t.State == LifecyclePaused
+		if paused := t.State == LifecyclePaused; paused != view.Session.IsPaused {
+			// The row's position predates this pause or resume.
+			view.Session.PositionUpdatedAt = nil
+			view.Session.IsPaused = paused
+		}
 	}
 	h.publishLifecycleView(ctx, view)
 }

@@ -26,7 +26,7 @@ Each backup is one folder at the destination:
 
 ```
 backups/<server-id>/<UTC time>-<kind>/
-  db.dump[.age]          pg_dump custom format, zstd level 3
+  db.dump[.age]          pg_dump custom format, zstd level 1
   restore-set.tar[.age]  sections for selective restore; not in before-upgrade backups
   blobs.tar[.age]        assets/<key> and operational/<key> entries; not in before-upgrade backups
   manifest.json          written last; never encrypted
@@ -195,7 +195,7 @@ path (every Silo that writes manifests signs them):
    `pg_export_snapshot()`. In the same transaction read the server and schema
    versions, the table inventory, and, except for `before-upgrade`, the
    referenced blob keys.
-3. Run `pg_dump --format=custom --compress=zstd:3 --snapshot=<id>` with
+3. Run `pg_dump --format=custom --compress=zstd:1 --snapshot=<id>` with
    `--exclude-table-data-and-children` for `activity_log`, `operational_logs`,
    `policy_decisions`, `catalog_search_index_events`, the short-lived
    secrets of [Credentials](#credentials) (login sessions and refresh
@@ -204,9 +204,13 @@ path (every Silo that writes manifests signs them):
    watch-provider, and history-import sign-in flows, Watch Together rooms),
    `backup_status` (its row describes the backup being taken),
    `backup_uploads`, `backup_upload_parts`, and `backup_upload_attempts`
-   (their parts are not in the backup), and, unless
-   `backup.include_intro_fingerprints`, `media_intro_fingerprints`. The schema
-   is always dumped. Leaving sign-in state out means a restore never brings
+   (their parts are not in the backup), `marker_season_checks` (its rows name
+   row versions of this database), and, unless
+   `backup.include_intro_fingerprints`, `media_intro_fingerprints` and
+   `marker_packing_cursor`. The schema is always dumped.
+   Restoring an opt-in backup keeps `marker_packing_cursor` progress counters
+   while clearing the source volume's disk guard and shared pause state.
+   Leaving sign-in state out means a restore never brings
    back a session or token revoked after the backup: after a full restore
    every client, Jellyfin-protocol ones included, signs in again. Long-lived
    credentials stay in the dump, and a restore replaces them (see
@@ -242,7 +246,7 @@ Blob keys come from the snapshot's references, never from listing the store:
 
 | Source | Store |
 |---|---|
-| Item, season, episode, and person artwork whose source is `upload://` (`metadata.UploadedArtworkColumns`) | assets |
+| Item, season, episode, and person artwork whose source is `upload://`, and posters uploaded for arranged seasons (`metadata.UploadedArtworkKeyQueries`) | assets |
 | Admin collection posters and backdrops, personal collection posters | assets |
 | Library posters (`media_folders.poster_path`) | assets |
 | Branding assets (`branding.*_ref` settings, `branding.AssetObjectKey`) | assets |
@@ -303,13 +307,20 @@ previous destination where they are: listing, rotation, deletion, previews,
 and downloads see only the current one, and the Backups page says so. Uploads
 always use the operational store, whatever the destination.
 
-An upload to either bucket is a multipart upload holding one part in memory.
-A backup sizes its parts from the previous complete backup at the
-destination: 8 MiB, or larger when that backup's largest object could need
-more than 9,000 of them at twice its size (S3 allows 10,000). With no
-complete earlier backup there (the first one, or the first after a
-destination change) parts are 64 MiB, about 640 GiB per object, which is
-then the most an upload holds in memory. Locations read
+An upload to either bucket is a multipart upload. A backup sizes its parts
+from the previous complete backup at the destination: 8 MiB, or larger when
+that backup's largest object could need more than 9,000 of them at twice its
+size (S3 allows 10,000). With no complete earlier backup there (the first
+one, or the first after a destination change) parts are 64 MiB, about
+640 GiB per object. A backup sends up to 8 parts at once, as many as keep
+its part buffers (the parts in flight plus two) within 256 MiB, so an
+endpoint's per-request latency does not set its pace: 8 at 8 MiB, 2 at
+64 MiB, one at a time above that. 256 MiB bounds the choice, not memory:
+an upload one part at a time still holds up to three parts, as it did
+before, so parts larger than about 85 MiB (a previous backup object over
+about 370 GiB) hold more than 256 MiB. When the bucket still rate limits a
+part after its retries, that part and the rest of the object go one at a
+time. A restore set upload's parts are written one part at a time. Locations read
 `s3://<bucket>/<key prefix>/backups/<server-id>/<id>/`, the address
 `silo backup restore --from` takes.
 
@@ -474,14 +485,19 @@ directly, never by acquiring the lock again.
 
 The `backup` task runs daily at `backup.time` (server local time) and on
 "Back up now". `ShouldRun` reads `backup.enabled`, so turning backups off stops
-only scheduled runs. The setting owns the time: each server points the task's
-trigger at it at startup and on every settings change, so an edit to the task
-schedule itself does not stick. Task history records each run with its id,
-status, size, duration, missing blobs, and what rotation removed.
+only scheduled runs. The setting owns the time: each server syncs the task's
+trigger with `backup.time` at startup, when it receives a settings event, and
+ten minutes after its last successful sync. The ten-minute sync covers missed
+events; without Redis there are no events at all, so that sync is what applies
+a new time, even on the server that saved it. An edit to the task's own
+schedule does not stick, because the next sync replaces it. Task history
+records each run with its id, status, size, duration, missing blobs, and what
+rotation removed.
 
 | Key | Default | Rule |
 |---|---|---|
 | `backup.enabled` | `true` | boolean |
+| `backup.before_upgrade` | `true` | boolean; read before migrations ([Before upgrades](#before-upgrades)) |
 | `backup.time` | `04:00` | 24-hour `HH:MM` |
 | `backup.keep` | `7` | 1–60 |
 | `backup.include_intro_fingerprints` | `false` | boolean |
@@ -610,9 +626,11 @@ previous release left:
   that is gone.
 - It reads the `server_settings` rows, with defaults for keys the old
   release never wrote: the first upgrade to a release with backups finds no
-  `backup.*` rows and backs up to the default destination. The one
-  setting it takes from the environment is `SILO_BACKUP_ENABLED`, over
-  `backup.enabled`. Blob storage comes
+  `backup.*` rows and backs up to the default destination, and the first
+  upgrade to a release with `backup.before_upgrade` finds no row for it and
+  takes the backup. The settings it takes from the environment are
+  `SILO_BACKUP_ENABLED` over `backup.enabled` and
+  `SILO_BACKUP_BEFORE_UPGRADE` over `backup.before_upgrade`. Blob storage comes
   from the stored settings, as at startup, opened without recording anything.
 - The core inventory checks each table with `to_regclass`, so tables the old
   schema lacks are recorded as absent. `pg_dump` excludes the same table data
@@ -635,8 +653,15 @@ lock still held through `Up`, when:
 - the effective `backup.enabled` is `false`: `SILO_BACKUP_ENABLED` when it is
   set, as it will be once startup stores it, otherwise the stored value. Every
   server that migrates reads that variable, `--migrate-only` included; the
-  other `SILO_BACKUP_*` variables wait for startup, so a lower
-  `SILO_BACKUP_KEEP` rotates nothing away before the migrations succeed;
+  other `SILO_BACKUP_*` variables except `SILO_BACKUP_BEFORE_UPGRADE` wait for
+  startup, so a lower `SILO_BACKUP_KEEP` rotates nothing away before the
+  migrations succeed;
+- the effective `backup.before_upgrade` is `false`, read the same way with
+  `SILO_BACKUP_BEFORE_UPGRADE`. It turns off only this backup, on every
+  upgrade until it is turned back on; nightly and manual backups still run.
+  It suits an install whose database is protected another way (filesystem
+  snapshots, managed point-in-time recovery). Without it, a failed migration
+  goes back to the last nightly or manual backup;
 - the user store is SQLite (backups refuse there, and the upgrade that imports
   it must not be blocked; the warning tells the admin to back up the database
   and the SQLite file themselves);
@@ -1095,8 +1120,11 @@ content id, whose blob key is the same on every server, as an upload does,
 with the lock of its slot. Branding assets write their blob and then their setting
 through the admin settings write path. Item artwork or a branding asset this
 server already shows as the backup has it is the same only when its files
-(the artwork's stored family, the branding blob) are in the assets store,
-checked with `Stat`, eight at a time. When any is missing it differs
+(the artwork's stored family, the branding blob) are in the assets store.
+Files are checked with `Stat`, eight at a time; a preview with 2,000 or more to
+check on an S3 store looks them up in the store's listing instead, 1,000 keys
+a request, and falls back to `Stat` where the listing fails, takes more than
+30 seconds, or leaves out a file `Stat` finds (`missingHere`). When any is missing it differs
 (`files_missing_here`), and restoring it writes the missing files back with
 the exclusive create every restore uses and changes nothing else; the next
 preview finds it the same. Library posters and collection images of a library
@@ -2346,7 +2374,11 @@ same second.
    locale) and `pg_restore --exit-on-error` into it.
 4. Verify it: schema version, applied migrations, and inventory match the
    manifest, no applied migration is one this binary does not carry, and the
-   restored settings record the storage location the live stores are. Then
+   restored settings record the storage location the live stores are. As at
+   startup ([Storage identity](blob-storage.md#storage-identity)), a local
+   artwork folder matches when the recorded and live paths resolve to the same
+   folder through links in parent folders, such as the omnibus image's
+   `/var/lib/silo`. A folder that is itself a link never matches. Then
    replace its credentials with the live ones ([Credentials](#credentials)),
    close it to connections, and end the command's sessions on it.
 5. Quiesce the live database: `ALLOW_CONNECTIONS false`. The carried

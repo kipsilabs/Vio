@@ -178,6 +178,7 @@ func evenFrameLabel(source SourceDescriptorV3) string {
 // the source's own. fits is false when even the smallest class is too large
 // for the decoder: the ladder does not go below it.
 func downloadLadderClass(source SourceDescriptorV3, decoder downloadDecoder, capKbps int, codec string, maxHeight int) (class int, fits bool) {
+	source.FrameRate = PlausibleFrameRate(source.FrameRate)
 	budget := capKbps
 	if decoder.maxBitrateKbps > 0 {
 		budget = min(budget, decoder.maxBitrateKbps)
@@ -227,6 +228,18 @@ var h264Levels = []h264Level{
 	{50, 22_080, 589_824, 168_750, 168_750},
 	{51, 36_864, 983_040, 300_000, 300_000},
 	{52, 36_864, 2_073_600, 300_000, 300_000},
+}
+
+// maxPlausibleFrameRate is the highest stored rate the planner believes.
+const maxPlausibleFrameRate = 240
+
+// PlausibleFrameRate returns frameRate, or 0 (unknown) when it cannot be a
+// video's rate.
+func PlausibleFrameRate(frameRate float64) float64 {
+	if frameRate > 0 && frameRate <= maxPlausibleFrameRate {
+		return frameRate
+	}
+	return 0
 }
 
 // h264LevelFor is the lowest H.264 level (as level_idc, 41 for 4.1) that

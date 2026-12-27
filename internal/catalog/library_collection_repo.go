@@ -156,8 +156,8 @@ const libraryCollectionColumns = libraryCollectionColumnsToCount + `(SELECT COUN
 	           WHERE lci.collection_id = lc.id
 	             AND EXISTS (SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id))` + libraryCollectionColumnsFromCount
 
-// A listing counts members for the whole list at once (see
-// listLibraryCollectionsSQL), so the columns come in two parts around the member count.
+// A listing counts the members of all its collections at once (see ListAll),
+// so the columns come in two parts around the member count.
 const (
 	libraryCollectionColumnsToCount = `lc.id, lc.library_id, lc.slug, lc.title, lc.description,
 	lc.collection_type, lc.visibility, COALESCE(scope_lcl.sort_order, lc.sort_order), scope_lcl.group_id, lc.featured, lc.poster_url,
@@ -590,60 +590,98 @@ func (r *LibraryCollectionRepository) ListByLibrary(ctx context.Context, library
 	return r.ListAll(ctx, &libraryID, opts)
 }
 
-func listLibraryCollectionsSQL(libraryID *int, opts ListLibraryCollectionsOptions) (string, []any) {
+// ListAll lists the collections, of one library when libraryID is set, each
+// with its member count. A second statement counts the members, given the
+// listed IDs, so that PostgreSQL can estimate how many members they hold from
+// its statistics. Counted inside the listing, it assumes collections of average
+// size, and starts parallel workers for counts that finish sooner without them.
+//
+// Both statements read one snapshot. A collection deleted between them would
+// otherwise count no members, and ViewerCollectionCounts would show a viewer
+// who may open none of them a collection it hides.
+func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *int, opts ListLibraryCollectionsOptions) ([]*models.LibraryCollection, error) {
 	var (
-		conditions []string
+		conditions = []string{libraryCollectionAllCondition}
 		args       []any
 		scopeJoin  = libraryCollectionScopeFallbackJoin
-		counted    = "lc.collection_type <> 'smart'"
 	)
 	if libraryID != nil {
 		scopeJoin = `JOIN library_collection_libraries scope_lcl
 			ON scope_lcl.collection_id = lc.id AND scope_lcl.library_id = $1`
-		counted += " AND lc.id IN (SELECT collection_id FROM library_collection_libraries WHERE library_id = $1)"
 		args = append(args, *libraryID)
 	}
 	if !opts.IncludeHidden {
 		conditions = append(conditions, "lc.visibility = 'visible'")
-		counted += " AND lc.visibility = 'visible'"
 	}
-	if len(conditions) == 0 {
-		conditions = append(conditions, "1 = 1")
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("beginning library collection listing: %w", err)
 	}
-
-	// One aggregate counts the members of every listed collection that shows
-	// its own count; a smart one shows its cached count. A subquery per
-	// collection looked each member up in media_item_libraries on its own, so
-	// the list cost an index search per member of every collection.
-	return fmt.Sprintf(`
-		WITH members AS MATERIALIZED (
-			SELECT lci.collection_id, COUNT(*) AS items
-			FROM library_collection_items lci
-			WHERE lci.collection_id IN (SELECT lc.id FROM library_collections lc WHERE %s)
-			  AND EXISTS (SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)
-			GROUP BY lci.collection_id
-		)
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT %s
 		FROM library_collections lc
 		%s
-		LEFT JOIN members ON members.collection_id = lc.id
 		WHERE %s
 		ORDER BY lc.featured DESC, COALESCE(scope_lcl.sort_order, lc.sort_order) ASC, lc.title ASC, lc.id ASC
-	`, counted, libraryCollectionColumnsToCount+"COALESCE(members.items, 0)"+libraryCollectionColumnsFromCount,
-		scopeJoin, strings.Join(conditions, " AND ")), args
-}
-
-func (r *LibraryCollectionRepository) ListAll(ctx context.Context, libraryID *int, opts ListLibraryCollectionsOptions) ([]*models.LibraryCollection, error) {
-	query, args := listLibraryCollectionsSQL(libraryID, opts)
-	// A cached statement's generic plan reads every library's members for a
-	// library with few of them.
-	rows, err := r.pool.Query(ctx, query, database.PlanPerRunArgs(r.pool, args)...)
+	`, libraryCollectionColumnsToCount+"0"+libraryCollectionColumnsFromCount, scopeJoin, strings.Join(conditions, " AND ")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing library collections: %w", err)
 	}
-	defer rows.Close()
+	collections, err := scanLibraryCollections(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.countListedMembers(ctx, tx, collections); err != nil {
+		return nil, err
+	}
+	return collections, nil
+}
 
-	return scanLibraryCollections(rows)
+// listedMemberCountsSQL counts, for each collection in $1, the members that
+// are still in a library. A collection without any has no row.
+const libraryCollectionAllCondition = "1 = 1"
+
+const listedMemberCountsSQL = `
+	SELECT lci.collection_id, COUNT(*)
+	FROM library_collection_items lci
+	WHERE lci.collection_id = ANY($1::text[])
+	  AND EXISTS (SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id)
+	GROUP BY lci.collection_id`
+
+// countListedMembers sets the member count of each listed collection. A smart
+// one keeps its cached count.
+func (r *LibraryCollectionRepository) countListedMembers(ctx context.Context, tx pgx.Tx, collections []*models.LibraryCollection) error {
+	stored := make(map[string]*models.LibraryCollection, len(collections))
+	ids := make([]string, 0, len(collections))
+	for _, c := range collections {
+		if !collectionUsesLiveQuery(c) {
+			stored[c.ID] = c
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// A cached statement's generic plan does not know which collections it counts.
+	rows, err := tx.Query(ctx, listedMemberCountsSQL, database.PlanPerRunArgs(r.pool, []any{ids})...)
+	if err != nil {
+		return fmt.Errorf("counting listed library collection members: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var members int
+		if err := rows.Scan(&id, &members); err != nil {
+			return fmt.Errorf("scanning listed library collection member count: %w", err)
+		}
+		stored[id].ItemCount = members
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("counting listed library collection members: %w", err)
+	}
+	return nil
 }
 
 // ListVisibleByIDs returns the visible collections among ids, in no
@@ -1059,9 +1097,15 @@ var ErrCollectionSyncConfigurationChanged = errors.New("collection configuration
 var acceptPreparedItemsPostLockHook func()
 
 func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) error {
+	_, _, err := r.AcceptPreparedItemsWithCounts(ctx, snapshot, members, prepared, items)
+	return err
+}
+
+//nolint:funlen,gocyclo // Single transaction: lock order and virtual membership reconciliation belong together.
+func (r *LibraryCollectionRepository) AcceptPreparedItemsWithCounts(ctx context.Context, snapshot *models.LibraryCollection, members []LibraryCollectionItemInput, prepared map[string]preparedCollectionItem, items *ItemRepository) (int, int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var valid bool
@@ -1070,17 +1114,17 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 		       AND library_id = $4 AND collection_type = $5
 		FROM library_collections WHERE id = $1 FOR UPDATE`, snapshot.ID, snapshot.SourceConfig, snapshot.SourceURL, snapshot.LibraryID, snapshot.CollectionType).Scan(&valid); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrLibraryCollectionNotFound
+			return 0, 0, ErrLibraryCollectionNotFound
 		}
-		return err
+		return 0, 0, err
 	}
 	rows, err := tx.Query(ctx, `SELECT library_id FROM library_collection_libraries WHERE collection_id=$1 ORDER BY library_id`, snapshot.ID)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	libraries, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	expected := slices.Clone(snapshot.LibraryIDs)
 	if len(expected) == 0 {
@@ -1091,11 +1135,11 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	}
 	slices.Sort(expected)
 	if !valid || !slices.Equal(expected, libraries) {
-		return ErrCollectionSyncConfigurationChanged
+		return 0, 0, ErrCollectionSyncConfigurationChanged
 	}
 	sourceKey := "collection:" + snapshot.ID
 	if err := captureCollectionVirtualItems(ctx, tx, sourceKey); err != nil {
-		return err
+		return 0, 0, err
 	}
 	desiredIDs := make([]string, 0, len(members))
 	for _, member := range members {
@@ -1111,11 +1155,11 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	// exhaust max_locks_per_transaction on a large collection re-sync.
 	rows, err = tx.Query(ctx, `SELECT content_id FROM affected_collection_virtual_items`)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	lockIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	for id := range prepared {
 		lockIDs = append(lockIDs, id)
@@ -1127,12 +1171,12 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 		// these exclusively, so alias sets observed below cannot change under us.
 		for _, id := range lockIDs {
 			if err := lockReleaseContentTx(ctx, tx, id, false); err != nil {
-				return err
+				return 0, 0, err
 			}
 		}
 		for _, id := range lockIDs {
 			if err := requestlock.LockItem(ctx, tx, id); err != nil {
-				return err
+				return 0, 0, err
 			}
 		}
 	}
@@ -1151,7 +1195,7 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 			continue
 		}
 		if candidate.item == nil || candidate.item.ContentID != id {
-			return errors.New("invalid prepared collection item")
+			return 0, 0, errors.New("invalid prepared collection item")
 		}
 		if _, err := items.ensureVirtualCollectionItemMaterializedTx(ctx, tx, snapshot.ID, candidate.item, libraries, candidate.variants, VirtualMaterializeOptions{accepting: true, releaseSnapshot: candidate.releaseSnapshot, preparedExplicitly: true, deferDebtWrite: true}); err != nil {
 			if errors.Is(err, ErrIncompatibleLibrary) {
@@ -1163,7 +1207,7 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 				skipped[id] = err.Error()
 				continue
 			}
-			return err
+			return 0, 0, err
 		}
 		debtContentIDs = append(debtContentIDs, id)
 	}
@@ -1192,11 +1236,19 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 	}
 	for _, id := range debtContentIDs {
 		if err := queueVirtualItemRefreshDebtTx(ctx, tx, id); err != nil {
-			return fmt.Errorf("queueing accepted item metadata refresh: %w", err)
+			return 0, 0, fmt.Errorf("queueing accepted item metadata refresh: %w", err)
 		}
 	}
+	previousRows, err := tx.Query(ctx, `SELECT media_item_id FROM library_collection_items WHERE collection_id=$1`, snapshot.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	previousIDs, err := pgx.CollectRows(previousRows, pgx.RowTo[string])
+	if err != nil {
+		return 0, 0, err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM library_collection_items WHERE collection_id=$1`, snapshot.ID); err != nil {
-		return err
+		return 0, 0, err
 	}
 	seen := make(map[string]bool, len(members))
 	for _, member := range members {
@@ -1204,23 +1256,42 @@ func (r *LibraryCollectionRepository) AcceptPreparedItems(ctx context.Context, s
 			continue
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO library_collection_items(collection_id,media_item_id,position,source_rank) VALUES($1,$2,$3,$4)`, snapshot.ID, member.MediaItemID, len(seen), member.SourceRank); err != nil {
-			return err
+			return 0, 0, err
 		}
 		seen[member.MediaItemID] = true
 	}
+	previousSet := make(map[string]struct{}, len(previousIDs))
+	for _, id := range previousIDs {
+		previousSet[id] = struct{}{}
+	}
+	addedCount := 0
+	for id := range seen {
+		if _, existed := previousSet[id]; !existed {
+			addedCount++
+		}
+	}
+	removedCount := 0
+	for id := range previousSet {
+		if !seen[id] {
+			removedCount++
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM virtual_media_source_claims claim WHERE source_key=$1 AND ($3 OR NOT (content_id=ANY($2::text[])) OR EXISTS (SELECT 1 FROM media_files physical WHERE physical.content_id=claim.content_id AND physical.container IS DISTINCT FROM 'virtual' AND physical.file_path NOT LIKE 'virtual://%'))`, sourceKey, desiredIDs, !sourceEnablesVirtualPlayback(snapshot.SourceConfig)); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := cleanupUnclaimedCollectionVirtualMedia(ctx, tx); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE library_collections SET updated_at=NOW() WHERE id=$1`, snapshot.ID); err != nil {
-		return err
+		return 0, 0, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, err
+	}
+	return addedCount, removedCount, nil
 }
 
 // ReplaceItems makes items the collection's membership. It writes only the

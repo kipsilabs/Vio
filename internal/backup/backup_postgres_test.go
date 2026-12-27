@@ -230,6 +230,7 @@ func TestBackupRestoreRoundTripDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed := seedRoundTrip(t, pool, settings, store)
+	seedPackingProgressCheckpoint(t, pool)
 
 	serverID := "round-trip-" + randomHex(t, 4)
 	svc := New(Options{
@@ -259,6 +260,7 @@ func TestBackupRestoreRoundTripDB(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		src := openTestSource(t, folder)
+		requirePackingCheckpointOmittedFromBackup(t, src)
 		into := createDatabase(t, pool, dsn)
 		blobsInto := t.TempDir()
 		if _, err := RestoreSeparate(ctx, src, loader, SeparateOptions{
@@ -811,6 +813,7 @@ func checkInterruptedWork(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn
 		VALUES ('meilisearch', 'silo_catalog_then', 1, now()) ON CONFLICT (provider) DO UPDATE SET active_index_uid = EXCLUDED.active_index_uid`); err != nil {
 		t.Fatal(err)
 	}
+	seedOrphanPackingCheckpoint(t, restored)
 	changed, err := loader.InterruptWork(ctx, into, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -822,6 +825,7 @@ func checkInterruptedWork(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn
 		}
 		return s
 	}
+	checkPackingCheckpointInterruptedWork(t, loader, restored, into, dsn)
 	var staged, indexes int
 	if err := restored.QueryRow(ctx, `SELECT count(*) FROM server_settings WHERE key = $1`, config.StorageTransitionTargetKey).Scan(&staged); err != nil {
 		t.Fatal(err)

@@ -426,6 +426,9 @@ type PlaybackHandler struct {
 	// and stageCompatStop.
 	compatScrobbleLocks compatScrobbleLocks
 	compatMoves         singleflight.Group
+	// compatLocalStarts marks an in-flight local transcode start so overlapping
+	// manifest readers can wait for its result.
+	compatLocalStarts sync.Map
 }
 
 func (h *PlaybackHandler) serverBitrateCap(ctx context.Context, session *Session) (int, error) {

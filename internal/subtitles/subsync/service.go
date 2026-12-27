@@ -743,20 +743,46 @@ func (s *Service) align(ctx context.Context, r *run) (Outcome, error) {
 	}
 	windows, plan, executedOn, err := s.speech(ctx, file, subj.language, job.Trigger == TriggerAuto, decoded)
 	outcome := Outcome{ExecutedOn: executedOn}
-	if err != nil {
+	unreadable := failureOf(err) == FailureNoAudio
+	if err != nil && !unreadable {
 		return outcome, err
 	}
-	r.report(ctx, PhaseMatching, matchingStart)
-	alignment, err := Align(windows, cues)
-	if errors.Is(err, ErrNoSpeech) {
+	runtime := time.Duration(plan.Runtime * float64(time.Second))
+	var alignment Alignment
+	var alignErr error
+	if !unreadable {
+		r.report(ctx, PhaseMatching, matchingStart)
+		alignment, alignErr = Align(windows, cues)
+	}
+	if unreadable || errors.Is(alignErr, ErrNoSpeech) ||
+		(alignErr == nil && Decide(alignment, subj.timing, runtime) == StatusNoMatch) {
+		// The planned stream may be a dub the subtitle does not follow, or
+		// one the file itself can't decode; before reporting no_match or
+		// no_audio, listen to the file's other streams.
+		other, otherErr := s.alignOtherStreams(ctx, r, file, plan, cues, decoded)
+		if otherErr != nil {
+			outcome.ExecutedOn = other.executedOn
+			return outcome, otherErr
+		}
+		if unreadable && !other.heard {
+			return outcome, err
+		}
+		// Take a stream that matched or, when the planned one can't be
+		// decoded, the first one heard.
+		if unreadable || other.matched {
+			alignment, alignErr = other.alignment, other.alignErr
+			outcome.ExecutedOn = other.executedOn
+		}
+	}
+	if errors.Is(alignErr, ErrNoSpeech) {
 		outcome.Status = string(StatusNoMatch)
 		outcome.Confidence = new(0.0)
 		return outcome, nil
 	}
-	if err != nil {
-		return outcome, err
+	if alignErr != nil {
+		return outcome, alignErr
 	}
-	outcome.Status = string(Decide(alignment, subj.timing, time.Duration(plan.Runtime*float64(time.Second))))
+	outcome.Status = string(Decide(alignment, subj.timing, runtime))
 	outcome.Confidence = &alignment.Confidence
 	outcome.Result = &alignment.Timing
 	return outcome, nil
@@ -801,6 +827,11 @@ func (s *Service) speech(ctx context.Context, file *models.MediaFile, language s
 	if err != nil {
 		return nil, plan, "", fmt.Errorf("%w: %w", errNoUsableAudio, err)
 	}
+	return s.speechForPlan(ctx, file, plan, background, decoded)
+}
+
+// speechForPlan returns the speech levels of one planned stream, as speech does.
+func (s *Service) speechForPlan(ctx context.Context, file *models.MediaFile, plan speechPlan, background bool, decoded func(done, total int)) ([]mediasample.SpeechLevels, speechPlan, string, error) {
 	plans := []speechPlan{plan}
 	if plan.CenterChannel {
 		downmix := plan

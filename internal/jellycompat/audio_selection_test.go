@@ -673,6 +673,50 @@ func TestRestartCompatAudioSelectionTreatsPublishedRemoteAsSuccess(t *testing.T)
 	}
 }
 
+// The playlist lists an encoded stream's segment 62 at 124 seconds. A switch at
+// 125.5 must start FFmpeg there, or segment 62 holds media from 125.5.
+func TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary(t *testing.T) {
+	version := testCompatVersion()
+	source := testCompatSource(NewResourceIDCodec(), version)
+	source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks))
+	inputPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(inputPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
+			"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode},
+		}},
+		fileResolver: testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: inputPath}},
+		TranscodeDir: t.TempDir(),
+		FFmpegPath:   writeCompatTestFFmpeg(t),
+		HWAccel:      playback.HWAccelNone,
+		tm:           playback.NewTranscodeManager(),
+	}
+	transcodeSession, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transcodeSession.Close() })
+
+	playSession, _ := store.Get("play-1")
+	source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 1)
+	restarted, err := handler.restartCompatTranscodeForAudioSelection(t.Context(), playSession, source, 125.5)
+	if err != nil || !restarted {
+		t.Fatalf("audio restart = %t, %v; want restarted", restarted, err)
+	}
+	if opts := transcodeSession.Opts(); opts.AudioTrackIndex != 1 || opts.SeekSeconds != 124 || opts.StartSegmentNumber != 62 {
+		t.Fatalf("restart = track %d, seek %v, segment %d; want track 1, seek 124, segment 62",
+			opts.AudioTrackIndex, opts.SeekSeconds, opts.StartSegmentNumber)
+	}
+}
+
 func TestPersistTranscodeRecipeCompensatesCacheMutationOnDurableFailure(t *testing.T) {
 	oldRecipe := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
 		SessionID: "upstream-1", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",

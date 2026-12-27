@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Silo-Server/silo-server/internal/access"
+	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/contentid"
 	"github.com/Silo-Server/silo-server/internal/logredact"
@@ -822,4 +823,22 @@ func StartPurgeRevisionPoller(ctx context.Context, pool *pgxpool.Pool, interval 
 			}
 		}
 	}()
+}
+
+// ObserveCatalogPublishes makes a local scan completion refresh Recently Added
+// without Redis, where the event bus delivers no published event to subscribers.
+// With Redis the subscriber already receives the completion, so observing it too
+// would schedule a second refresh at the end of the coalescing window.
+func ObserveCatalogPublishes(bus *cache.ObservedEventBus) {
+	if bus == nil {
+		return
+	}
+	if _, localOnly := bus.EventBus.(*cache.NoopEventBus); !localOnly {
+		return
+	}
+	bus.ObservePublishes(func(channel string, event cache.Event) {
+		if channel == cache.ChannelCatalog && event.Type == cache.EventScanComplete {
+			InvalidateResolvedListCache()
+		}
+	})
 }

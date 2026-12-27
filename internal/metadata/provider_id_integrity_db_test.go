@@ -288,7 +288,7 @@ func TestRebindWaitsForItemEditPostgres(t *testing.T) {
 		t.Fatalf("lock item: %v", err)
 	}
 	rebound := make(chan error, 1)
-	go func() { rebound <- identifyMoveService(pool).rebindItemOnto(ctx, source, target, false, false) }()
+	go func() { rebound <- identifyMoveService(pool).rebindItemOnto(ctx, source, target, false) }()
 	// Before the rebind locked the skeleton, it waited at its final delete.
 	waitForMediaItemLockWait(t, pool, rebound)
 	// syncEditedProviderIDTx's delete of the edited provider's row.

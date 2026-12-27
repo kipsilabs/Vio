@@ -161,14 +161,20 @@ func (r *ItemRefreshResolver) Resolve(ctx context.Context, contentID string) (*I
 }
 
 func (r *ItemRefreshResolver) ResolveWithMode(ctx context.Context, contentID string, mode ItemRefreshMode) (*ItemRefreshRequest, error) {
-	return r.resolve(ctx, contentID, 0, normalizeItemRefreshMode(mode))
+	return r.ResolveScope(ctx, contentID, 0, mode)
 }
 
 func (r *ItemRefreshResolver) ResolveForLibrary(ctx context.Context, contentID string, libraryID int) (*ItemRefreshRequest, error) {
 	if libraryID <= 0 {
 		return nil, fmt.Errorf("library_id is required")
 	}
-	return r.resolve(ctx, contentID, libraryID, ItemRefreshModeQuick)
+	return r.ResolveScope(ctx, contentID, libraryID, ItemRefreshModeQuick)
+}
+
+// ResolveScope restricts every refresh mode to the requested library. Zero
+// keeps the catalog-wide choice when the caller has no library context.
+func (r *ItemRefreshResolver) ResolveScope(ctx context.Context, contentID string, libraryID int, mode ItemRefreshMode) (*ItemRefreshRequest, error) {
+	return r.resolve(ctx, contentID, libraryID, normalizeItemRefreshMode(mode))
 }
 
 func (r *ItemRefreshResolver) resolve(ctx context.Context, contentID string, libraryID int, mode ItemRefreshMode) (*ItemRefreshRequest, error) {
@@ -449,6 +455,8 @@ type ItemRefreshExecutor struct {
 	// itemStatuses lets a complete refresh wait out a series match that
 	// another worker is still running; see SetItemStatusReader.
 	itemStatuses itemRefreshItemStatusReader
+	// seriesRoots wakes a complete refresh's series roots; see wakeSeriesRoots.
+	seriesRoots itemRefreshSeriesRootWaker
 }
 
 // A complete refresh resolves the rebuilt item from the files its scope links
@@ -590,6 +598,7 @@ func (e *ItemRefreshExecutor) Execute(ctx context.Context, req ItemRefreshReques
 		if err := e.prepareCompleteRefresh(ctx, folder, req); err != nil {
 			return nil, fmt.Errorf("prepare complete refresh: %w", err)
 		}
+		e.wakeSeriesRoots(ctx, req)
 	}
 
 	if progress != nil {

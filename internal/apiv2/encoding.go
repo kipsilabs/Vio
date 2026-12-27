@@ -23,7 +23,10 @@ import (
 // The response also forbids intermediary transformations, which could otherwise
 // compress the identity body and weaken the validator before a client sees it.
 func IdentityEncoded(r *http.Request, h http.Header) bool {
-	if !strings.HasPrefix(r.URL.Path, Prefix+"/") || h.Get(etagField) == "" {
+	if !strings.HasPrefix(r.URL.Path, Prefix+"/") {
+		return false
+	}
+	if etag := strings.TrimSpace(h.Get(etagField)); etag == "" || strings.HasPrefix(etag, "W/") {
 		return false
 	}
 	// Some proxy gzip filters ignore no-transform but leave an explicit

@@ -772,12 +772,17 @@ func (s *LibraryCollectionService) prepareVirtualAcceptanceMembers(
 }
 
 func (s *LibraryCollectionService) acceptCollectionItems(ctx context.Context, collection *models.LibraryCollection, matched []LibraryCollectionItemInput) ([]LibraryCollectionItemInput, []string, error) {
+	accepted, warnings, _, _, err := s.acceptCollectionItemsWithCounts(ctx, collection, matched)
+	return accepted, warnings, err
+}
+
+func (s *LibraryCollectionService) acceptCollectionItemsWithCounts(ctx context.Context, collection *models.LibraryCollection, matched []LibraryCollectionItemInput) ([]LibraryCollectionItemInput, []string, int, int, error) {
 	tracker, _ := ctx.Value(collectionVirtualCreationTrackerKey{}).(*collectionVirtualCreationTracker)
 	if tracker == nil {
-		return nil, nil, errors.New("collection sync preparation is missing")
+		return nil, nil, 0, 0, errors.New("collection sync preparation is missing")
 	}
 	if tracker.err != nil {
-		return nil, nil, tracker.err
+		return nil, nil, 0, 0, tracker.err
 	}
 	var (
 		prepared           = make(map[string]preparedCollectionItem, len(matched))
@@ -788,26 +793,28 @@ func (s *LibraryCollectionService) acceptCollectionItems(ctx context.Context, co
 	if collection != nil && sourceEnablesVirtualPlayback(collection.SourceConfig) {
 		accepted, prepared, acceptanceWarnings, err = s.prepareVirtualAcceptanceMembers(ctx, collection, matched, tracker)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, 0, err
 		}
 	}
 	if len(accepted) == 0 && len(matched) > 0 {
-		return nil, nil, ErrProviderUnavailable
+		return nil, nil, 0, 0, ErrProviderUnavailable
 	}
 	for i := range accepted {
 		accepted[i].Position = i
 	}
+	added, removed := 0, 0
 	if collection != nil && s.collections != nil {
-		if err := s.collections.AcceptPreparedItems(ctx, collection, accepted, prepared, s.items); err != nil {
+		added, removed, err = s.collections.AcceptPreparedItemsWithCounts(ctx, collection, accepted, prepared, s.items)
+		if err != nil {
 			slog.WarnContext(ctx, "collection sync accept failed", "component", "catalog",
 				"collection_id", collection.ID, "error", err)
-			return nil, nil, err
+			return nil, nil, 0, 0, err
 		}
 	}
 	for id := range prepared {
 		s.queueVirtualMetadataRefresh(id)
 	}
-	return accepted, acceptanceWarnings, nil
+	return accepted, acceptanceWarnings, added, removed, nil
 }
 
 func (s *LibraryCollectionService) configuredVirtualVariants(ctx context.Context, virtualURI, mediaType string) ([]VirtualPlaybackVariant, error) {
@@ -1615,7 +1622,7 @@ func (s *LibraryCollectionService) syncMDBListCollection(ctx context.Context, co
 		}
 	}
 
-	acceptedItems, acceptanceWarnings, err := s.acceptCollectionItems(ctx, collection, matchedItems)
+	acceptedItems, acceptanceWarnings, added, removed, err := s.acceptCollectionItemsWithCounts(ctx, collection, matchedItems)
 	if err != nil {
 		return nil, err
 	}
@@ -1645,8 +1652,8 @@ func (s *LibraryCollectionService) syncMDBListCollection(ctx context.Context, co
 		CollectionID:   collection.ID,
 		Status:         status,
 		Message:        message,
-		ItemsAdded:     len(matchedItems),
-		ItemsRemoved:   0,
+		ItemsAdded:     added,
+		ItemsRemoved:   removed,
 		ItemsMatched:   len(matchedItems),
 		ItemsUnmatched: scannedEntries - len(matchedItems),
 		Warnings:       warningsJSON,
@@ -1996,7 +2003,7 @@ type tmdbEntrySyncTally struct {
 // recordTMDBEntrySync stores a TMDB sync's members and its run record out of
 // total fetched entries.
 func (s *LibraryCollectionService) recordTMDBEntrySync(ctx context.Context, collection *models.LibraryCollection, tally tmdbEntrySyncTally, total int, startedAt time.Time, opts SyncCollectionOptions) (*models.LibraryCollectionSyncRun, error) {
-	accepted, acceptanceWarnings, err := s.acceptCollectionItems(ctx, collection, tally.matched)
+	accepted, acceptanceWarnings, added, removed, err := s.acceptCollectionItemsWithCounts(ctx, collection, tally.matched)
 	if err != nil {
 		return nil, err
 	}
@@ -2023,8 +2030,8 @@ func (s *LibraryCollectionService) recordTMDBEntrySync(ctx context.Context, coll
 		CollectionID:   collection.ID,
 		Status:         status,
 		Message:        message,
-		ItemsAdded:     len(tally.matched),
-		ItemsRemoved:   0,
+		ItemsAdded:     added,
+		ItemsRemoved:   removed,
 		ItemsMatched:   len(tally.matched),
 		ItemsUnmatched: tally.unmatched,
 		Warnings:       warningsJSON,

@@ -616,11 +616,11 @@ type fakeImageFolderRepo struct {
 	folder *models.MediaFolder
 }
 
-func (r fakeImageFolderRepo) GetByID(_ context.Context, id int) (*models.MediaFolder, error) {
+func (r fakeImageFolderRepo) GetPosterPath(_ context.Context, id int) (string, error) {
 	if r.folder != nil && r.folder.ID == id {
-		return r.folder, nil
+		return r.folder.PosterPath, nil
 	}
-	return nil, catalog.ErrFolderNotFound
+	return "", catalog.ErrFolderNotFound
 }
 
 type fakeLibraryPosterPresigner struct {
@@ -926,5 +926,30 @@ func TestHandleItemImageInfosListsAdvertisedArtwork(t *testing.T) {
 	h.HandleItemImageInfos(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown id status = %d, want 404", rec.Code)
+	}
+}
+
+type failingImageFolderRepo struct{ err error }
+
+func (r failingImageFolderRepo) GetPosterPath(context.Context, int) (string, error) { return "", r.err }
+
+// A database failure reading a library poster returns a server error instead of
+// looking like a missing library, even without a valid image tag.
+func TestLibraryImagePosterLookupFailureIsServerError(t *testing.T) {
+	codec := NewResourceIDCodec()
+	routeID := codec.EncodeIntID(EncodedIDLibrary, 7)
+	h := &ImagesHandler{
+		codec:        codec,
+		images:       NewImageCache(time.Hour, time.Now),
+		folderRepo:   failingImageFolderRepo{err: errors.New("database unavailable")},
+		posterSigner: fakeLibraryPosterPresigner{url: "https://example.test/poster.jpg"},
+		imageTags:    newImageTagSigner("secret"),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/Items/"+routeID+"/Images/Primary?tag=stale", nil)
+	req = withImageRouteParams(req, routeID, "Primary")
+	rec := httptest.NewRecorder()
+	h.HandleItemImage(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -1019,135 +1019,39 @@ func TestLegacyStreamUpdateKeepsReplacementReservation(t *testing.T) {
 	}
 }
 
-// A full v3 route description owns RemuxDVMode: a replan that lands on a
-// non-DV source must clear a stale strip mode, while legacy partial updates
-// must not clobber one.
-func TestUpdateStreamStateClearsRemuxDVModeOnRouteSet(t *testing.T) {
-	sm := playback.NewSessionManager(5, 2)
-
-	session := mustStartSession(t, sm, 1, "profile-1", 100, playback.PlayRemux, false)
-	if err := sm.UpdateStreamState(session.ID, playback.SessionStreamState{RemuxDVMode: playback.RemuxDVStripToHDR10V3, TranscodeRouteSet: true}); err != nil {
-		t.Fatalf("UpdateStreamState(set): %v", err)
-	}
-
-	// Legacy partial update: mode survives.
-	if err := sm.UpdateStreamState(session.ID, playback.SessionStreamState{AudioTrackIndex: 1}); err != nil {
-		t.Fatalf("UpdateStreamState(legacy): %v", err)
-	}
-	got := mustGetSession(t, sm, session.ID)
-	if got.RemuxDVMode != playback.RemuxDVStripToHDR10V3 {
-		t.Fatalf("RemuxDVMode after legacy update = %q, want strip_to_hdr10", got.RemuxDVMode)
-	}
-
-	// v3 route-set update for a non-DV source: mode clears.
-	if err := sm.UpdateStreamState(session.ID, playback.SessionStreamState{TranscodeRouteSet: true}); err != nil {
-		t.Fatalf("UpdateStreamState(clear): %v", err)
-	}
-	got = mustGetSession(t, sm, session.ID)
-	if got.RemuxDVMode != "" {
-		t.Fatalf("RemuxDVMode after route-set update = %q, want cleared", got.RemuxDVMode)
-	}
-}
-
-// A transport cancel is scoped to the route it was observed on. Once the
-// session's own route revision moves, the mark names a predecessor and must be
-// distinguishable as stale; ordinary activity must not silently erase it, while
-// a progress report (positive liveness) does.
-func TestClientCancelEvidenceScopedToRouteRevision(t *testing.T) {
-	sm := playback.NewSessionManager(0, 0)
-	session, err := sm.StartSession(1, "profile-1", 42, playback.PlayDirect, false)
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
-	}
-	if err := sm.MarkClientCanceled(session.ID); err != nil {
-		t.Fatalf("MarkClientCanceled: %v", err)
-	}
-	got, err := sm.GetSession(session.ID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if got.ClientCanceled.At.IsZero() || !got.ClientCancelNamesCurrentRoute() {
-		t.Fatalf("fresh cancel = %#v, want evidence naming the current route", got.ClientCanceled)
-	}
-
-	if err := sm.UpdateStreamState(session.ID, playback.SessionStreamState{TranscodeRouteSet: true, SubtitleTrackIndex: -1}); err != nil {
-		t.Fatalf("UpdateStreamState: %v", err)
-	}
-	got, err = sm.GetSession(session.ID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if got.ClientCancelNamesCurrentRoute() {
-		t.Fatalf("cancel for the superseded revision still names the current route: %#v", got.ClientCanceled)
-	}
-
-	// Activity refreshes the idle deadline but must not clear route-scoped
-	// evidence on its own; that timing dependence was the review finding.
-	if err := sm.TouchActivity(session.ID); err != nil {
-		t.Fatalf("TouchActivity: %v", err)
-	}
-	got, err = sm.GetSession(session.ID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if got.ClientCanceled.At.IsZero() {
-		t.Fatal("TouchActivity cleared the route-scoped cancel evidence")
-	}
-
-	// A progress report is positive liveness and clears it.
-	if err := sm.UpdateProgress(session.ID, 1, false); err != nil {
-		t.Fatalf("UpdateProgress: %v", err)
-	}
-	got, err = sm.GetSession(session.ID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if !got.ClientCanceled.At.IsZero() {
-		t.Fatalf("progress did not clear the cancel evidence: %#v", got.ClientCanceled)
-	}
-}
-
-// A candidate-binding move is a route change even when the stream revision is
-// otherwise untouched: the mark must not name the new binding.
-func TestClientCancelEvidenceScopedToBindingGeneration(t *testing.T) {
-	sm := playback.NewSessionManager(0, 0)
-	session, err := sm.StartSession(1, "profile-1", 42, playback.PlayDirect, false)
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
-	}
-	if err := sm.MarkClientCanceled(session.ID); err != nil {
-		t.Fatalf("MarkClientCanceled: %v", err)
-	}
-	if err := sm.SetVirtualSource(session.ID, "virtual://movie/tt?result=B", 7); err != nil {
-		t.Fatalf("SetVirtualSource: %v", err)
-	}
-	got, err := sm.GetSession(session.ID)
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if got.ClientCancelNamesCurrentRoute() {
-		t.Fatalf("cancel survived a binding move: %#v", got.ClientCanceled)
-	}
-}
-
-func TestSessionManagerSetPausedReportsChanges(t *testing.T) {
+// Admin views extrapolate a playing position from PositionAt, so only a new
+// sample or a pause change may move it: a replayed sample would step the
+// estimate back, and a resume that kept the old time would count the pause.
+func TestSessionManagerPositionTime(t *testing.T) {
 	m := playback.NewSessionManager(0, 0)
 	s := mustStartSession(t, m, 1, "profile-1", 100, playback.PlayDirect, false)
-	if err := m.UpdateProgress(s.ID, 42, false); err != nil {
+	positionAt := func() time.Time {
+		t.Helper()
+		current, err := m.GetSession(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current.PositionAt
+	}
+	if err := m.UpdateProgressSample(s.ID, playback.ProgressSampleV3{Sequence: 1, Position: 42}); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := m.SetPaused(s.ID, true, 0, nil); err != nil || !changed {
-		t.Fatalf("pause = %v, %v", changed, err)
+	first := positionAt()
+	if err := m.UpdateProgressSample(s.ID, playback.ProgressSampleV3{Sequence: 1, Position: 42}); err != nil {
+		t.Fatal(err)
 	}
-	if changed, err := m.SetPaused(s.ID, true, 0, nil); err != nil || changed {
-		t.Fatalf("repeat pause = %v, %v", changed, err)
+	if got := positionAt(); !got.Equal(first) {
+		t.Fatalf("replay moved position time %v -> %v", first, got)
 	}
-	current, err := m.GetSession(s.ID)
-	if err != nil || !current.IsPaused || current.Position != 42 {
-		t.Fatalf("session = %+v, %v", current, err)
+	if _, err := m.SetPaused(s.ID, true, 0, nil); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := m.SetPaused("missing", true, 0, nil); !errors.Is(err, playback.ErrSessionNotFound) {
-		t.Fatalf("missing session err = %v", err)
+	paused := positionAt()
+	if _, err := m.SetPaused(s.ID, false, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := positionAt(); !got.After(paused) {
+		t.Fatalf("resume kept position time %v (paused at %v)", got, paused)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
@@ -267,4 +268,46 @@ func TestListHistoryDeniesWithoutProfile(t *testing.T) {
 	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/history", "", nil), TypeAuthenticationRequired)
 	off := newTestHandler(t, pilotDeps(nil, nil))
 	requireProblem(t, do(t, off, http.MethodGet, "/api/v2/history", "", with(bearer(memberToken), "X-Profile-Id", "p-owner")), TypeDependencyUnavailable)
+}
+
+type fakeWrapped struct{}
+
+func (fakeWrapped) Available(context.Context, int) (bool, error) { return true, nil }
+
+func (fakeWrapped) Read(_ context.Context, viewer handlers.PersonalListViewer, year int, tz string) (handlers.WrappedReport, error) {
+	if viewer.ProfileID != "p-owner" || viewer.UserID == 0 {
+		return handlers.WrappedReport{}, handlers.ErrWrappedUnavailable
+	}
+	first := time.Date(2025, 12, 24, 18, 0, 0, 0, time.UTC)
+	movie := handlers.WrappedTitle{Title: "Glass Harbor", Kind: "movie", Year: 1996, WatchSeconds: 10800}
+	series := handlers.WrappedTitle{Title: "North Relay", Kind: "series", Year: 2025, WatchSeconds: 7200, Episodes: 3}
+	start, end := movie, series
+	start.Day, end.Day = "2026-01-02", "2026-02-04"
+	january, february := movie, series
+	january.Month, february.Month = 1, 2
+	rewatch := movie
+	rewatch.Watches = 2
+	return handlers.WrappedReport{
+		Year: year, TZ: tz, WatchSeconds: 18000, Movies: 1, Episodes: 3, ActiveDays: 3,
+		BusiestDay: "2026-02-04", BusiestDaySeconds: 7200, Months: []float64{10800, 7200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		FirstWatchedAt: &first, Imports: []handlers.WrappedImport{{Source: "plex", CompletedAt: first.Add(-time.Hour)}},
+		FirstTitle: &start, LatestTitle: &end, EpisodeRun: &end, Rewatch: &rewatch,
+		TopMovies: []handlers.WrappedTitle{movie}, TopSeries: []handlers.WrappedTitle{series},
+		MonthlyWinners: []handlers.WrappedTitle{january, february},
+		Actor:          "Mira Vale", ActorTitles: 2, Genre: "Drama", Decade: 1990,
+		LongestStreak: 2, StreakStart: start.Day, UsualHour: new(0),
+	}, nil
+}
+
+func (fakeWrapped) Invitation(_ context.Context, viewer handlers.PersonalListViewer, year int, tz, action string, server bool) (string, error) {
+	if year != 2026 || tz != "UTC" {
+		return "", handlers.ErrInvalidInsightsQuery
+	}
+	if server && viewer.UserID == 2 && viewer.ProfileID == "p-primary" && action == "dismiss" {
+		return "hidden", nil
+	}
+	if !server && viewer.UserID == 1 && viewer.ProfileID == "p-owner" && action == "claim" {
+		return "prompt", nil
+	}
+	return "", handlers.ErrWrappedUnavailable
 }

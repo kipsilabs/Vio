@@ -190,17 +190,17 @@ func TestFrameCountsBoundsTargets(t *testing.T) {
 				el(matroska.IDTag, el(matroska.IDTargets, uintEl(matroska.IDTagTrackUID, 0), uintEl(matroska.IDTagTrackUID, 2)), statistic("2")),
 				el(matroska.IDTag, statistic("-1"), el(matroska.IDTargets, uintEl(matroska.IDTagTrackUID, 1))),
 			}, nil)
-			counts := map[uint64]int64{1: -1, 2: -1, 3: -1}
+			counts := map[uint64]frameCount{1: {count: -1}, 2: {count: -1}, 3: {count: -1}}
 			runtime.GC()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			parseFrameCounts(tags, counts)
+			parseFrameCounts(tags, "", counts)
 			runtime.ReadMemStats(&after)
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
 				t.Errorf("parsing %d bytes of targets allocated %d bytes for three indexed tracks", len(targets), allocated)
 			}
-			if len(counts) != 3 || counts[1] != 0 || counts[2] != 2 || counts[3] != -1 {
-				t.Errorf("frame counts: %d UIDs, known counts [%d %d %d]; want only the indexed UIDs with [0 2 -1]", len(counts), counts[1], counts[2], counts[3])
+			if len(counts) != 3 || counts[1].count != 0 || counts[2].count != 2 || counts[3].count != -1 {
+				t.Errorf("frame counts: %d UIDs, known counts [%d %d %d]; want only the indexed UIDs with [0 2 -1]", len(counts), counts[1].count, counts[2].count, counts[3].count)
 			}
 		})
 	}
@@ -672,7 +672,7 @@ func TestPacketReadsBoundAbandonedWork(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					done := make(chan error, 1)
 					go func() {
-						_, err := runPacketRead(ctx, key, func() (*Result, error) {
+						_, err := runPacketRead(ctx, key, func(func(*Result, error, time.Duration)) (*Result, error) {
 							_, err := runJobs(ctx, 2, 2, func(int) bool {
 								started.Add(1)
 								<-release
@@ -701,13 +701,13 @@ func TestPacketReadsBoundAbandonedWork(t *testing.T) {
 				}
 				unblock()
 				synctest.Wait()
-				if _, err := runPacketRead(t.Context(), key, func() (*Result, error) { return &Result{}, nil }); err != nil {
+				if _, err := runPacketRead(t.Context(), key, func(func(*Result, error, time.Duration)) (*Result, error) { return &Result{}, nil }); err != nil {
 					t.Fatalf("read after blocked workers exit: %v", err)
 				}
-				if _, err := runPacketRead(t.Context(), key, func() (*Result, error) { panic("bad packet") }); err == nil {
+				if _, err := runPacketRead(t.Context(), key, func(func(*Result, error, time.Duration)) (*Result, error) { panic("bad packet") }); err == nil {
 					t.Fatal("packet read panic did not fail the caller")
 				}
-				if _, err := runPacketRead(t.Context(), key, func() (*Result, error) { return &Result{}, nil }); err != nil {
+				if _, err := runPacketRead(t.Context(), key, func(func(*Result, error, time.Duration)) (*Result, error) { return &Result{}, nil }); err != nil {
 					t.Fatalf("read after a panic: %v", err)
 				}
 			})

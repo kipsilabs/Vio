@@ -23,39 +23,40 @@ import (
 // method for the active stream; component-level behavior is exposed separately
 // via video_decision and audio_decision.
 type playbackSessionRow struct {
-	SessionID            string    `json:"session_id"`
-	UserID               int       `json:"user_id"`
-	Username             string    `json:"username"`
-	ProfileID            string    `json:"profile_id"`
-	ProfileName          string    `json:"profile_name,omitempty"`
-	MediaFileID          int       `json:"media_file_id"`
-	RequestedMediaFileID int       `json:"requested_media_file_id"`
-	ContentID            string    `json:"content_id,omitempty"`
-	MediaTitle           string    `json:"media_title"`
-	MediaType            string    `json:"media_type"`
-	SeriesName           string    `json:"series_name,omitempty"`
-	EpisodeName          string    `json:"episode_name,omitempty"`
-	SeasonNumber         *int      `json:"season_number,omitempty"`
-	EpisodeNumber        *int      `json:"episode_number,omitempty"`
-	PosterURL            string    `json:"poster_url,omitempty"`
-	PlayMethod           string    `json:"play_method"`
-	ReportingNode        string    `json:"reporting_node"`
-	NodeDisplayName      string    `json:"node_display_name,omitempty"`
-	FileDuration         *int      `json:"file_duration"`
-	StartedAt            time.Time `json:"started_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
-	PositionSeconds      float64   `json:"position_seconds"`
-	IsPaused             bool      `json:"is_paused"`
-	HasPlaybackControl   bool      `json:"has_playback_control"`
-	ClientIP             string    `json:"client_ip,omitempty"`
-	StreamLocation       string    `json:"-"`
-	ClientName           string    `json:"client_name,omitempty"`
-	ClientVersion        string    `json:"client_version,omitempty"`
-	ClientBuild          string    `json:"client_build,omitempty"`
-	ClientChannel        string    `json:"client_channel,omitempty"`
-	ClientLabel          string    `json:"client_label,omitempty"`
-	ClientLabelFull      string    `json:"client_label_full,omitempty"`
-	ClientUserAgent      string    `json:"client_user_agent,omitempty"`
+	SessionID            string     `json:"session_id"`
+	UserID               int        `json:"user_id"`
+	Username             string     `json:"username"`
+	ProfileID            string     `json:"profile_id"`
+	ProfileName          string     `json:"profile_name,omitempty"`
+	MediaFileID          int        `json:"media_file_id"`
+	RequestedMediaFileID int        `json:"requested_media_file_id"`
+	ContentID            string     `json:"content_id,omitempty"`
+	MediaTitle           string     `json:"media_title"`
+	MediaType            string     `json:"media_type"`
+	SeriesName           string     `json:"series_name,omitempty"`
+	EpisodeName          string     `json:"episode_name,omitempty"`
+	SeasonNumber         *int       `json:"season_number,omitempty"`
+	EpisodeNumber        *int       `json:"episode_number,omitempty"`
+	PosterURL            string     `json:"poster_url,omitempty"`
+	PlayMethod           string     `json:"play_method"`
+	ReportingNode        string     `json:"reporting_node"`
+	NodeDisplayName      string     `json:"node_display_name,omitempty"`
+	FileDuration         *int       `json:"file_duration"`
+	StartedAt            time.Time  `json:"started_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	PositionSeconds      float64    `json:"position_seconds"`
+	PositionUpdatedAt    *time.Time `json:"-"`
+	IsPaused             bool       `json:"is_paused"`
+	HasPlaybackControl   bool       `json:"has_playback_control"`
+	ClientIP             string     `json:"client_ip,omitempty"`
+	StreamLocation       string     `json:"-"`
+	ClientName           string     `json:"client_name,omitempty"`
+	ClientVersion        string     `json:"client_version,omitempty"`
+	ClientBuild          string     `json:"client_build,omitempty"`
+	ClientChannel        string     `json:"client_channel,omitempty"`
+	ClientLabel          string     `json:"client_label,omitempty"`
+	ClientLabelFull      string     `json:"client_label_full,omitempty"`
+	ClientUserAgent      string     `json:"client_user_agent,omitempty"`
 	// DeviceID and DevicePlatform are native-only: the frozen v1 projection
 	// does not carry them.
 	DeviceID       string `json:"-"`
@@ -221,6 +222,7 @@ const lifecycleOnlySessions = `
 		'updated_at', a.updated_at,
 		'last_sync_at', a.updated_at,
 		'is_paused', lc.state = 'paused',
+		'position_updated_at', NULL,
 		'position_seconds', COALESCE((a.last_sample->>'position')::double precision, (lc.start_facts->>'position_seconds')::double precision, 0)))).*
 	FROM playback_session_lifecycle lc
 	JOIN playback_v3_attempts a ON a.session_id = lc.session_id AND a.stopped_at IS NULL AND a.expires_at > NOW()
@@ -323,10 +325,14 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		source = "(SELECT * FROM playback_sessions_sync UNION ALL " + lifecycleOnlySessions + ")"
 	}
 	lifecycleColumns, lifecycleJoin, pausedColumn := "NULL::bigint", "", "COALESCE(s.is_paused, FALSE)"
+	positionUpdatedAtColumn := "s.position_updated_at"
 	if query.Lifecycle {
 		lifecycleColumns = "lc.seq"
 		lifecycleJoin = " LEFT JOIN playback_session_lifecycle lc ON lc.session_id::text = s.session_id"
 		pausedColumn = "CASE WHEN lc.state IN ('playing', 'paused') THEN lc.state = 'paused' ELSE COALESCE(s.is_paused, FALSE) END"
+		positionUpdatedAtColumn = `CASE WHEN lc.state IN ('playing', 'paused') AND (
+			(lc.state = 'paused') IS DISTINCT FROM COALESCE(s.is_paused, FALSE) OR s.position_updated_at < lc.updated_at)
+			THEN NULL ELSE s.position_updated_at END`
 	}
 	sql := `
 		SELECT ` + totalColumn + `,
@@ -351,6 +357,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			s.started_at,
 			s.updated_at,
 			COALESCE(s.position_seconds, 0),
+			` + positionUpdatedAtColumn + `,
 			` + pausedColumn + `,
 			COALESCE(s.has_websocket, FALSE),
 			COALESCE(HOST(s.client_ip), ''),
@@ -462,7 +469,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 			&s.MediaTitle, &s.MediaType, &s.SeriesName, &s.EpisodeName, &s.SeasonNumber, &s.EpisodeNumber,
 			&posterPath,
 			&s.PlayMethod, &s.ReportingNode, &s.NodeDisplayName, &s.FileDuration, &s.StartedAt, &s.UpdatedAt,
-			&s.PositionSeconds, &s.IsPaused, &s.HasPlaybackControl, &s.ClientIP, &s.ClientName, &s.ClientVersion,
+			&s.PositionSeconds, &s.PositionUpdatedAt, &s.IsPaused, &s.HasPlaybackControl, &s.ClientIP, &s.ClientName, &s.ClientVersion,
 			&s.ClientBuild, &s.ClientChannel,
 			&s.ClientUserAgent, &s.AudioTrackIndex, &s.TranscodeAudio, &streamBitrateKbps,
 			&s.TranscodeNodeURL, &s.TargetResolution, &s.TargetVideoCodec, &s.TargetAudioCodec,

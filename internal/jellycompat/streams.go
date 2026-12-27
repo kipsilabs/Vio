@@ -2,6 +2,7 @@ package jellycompat
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -2172,30 +2173,27 @@ type jellyfinSubtitleTrackEvent struct {
 	EndPositionTicks   int64  `json:"EndPositionTicks"`
 }
 
-func writeJellyfinJSONSubtitleResponse(w http.ResponseWriter, data []byte) error {
-	cues, err := subtitles.ParseCues(data)
-	if err != nil {
-		return err
+// jellyfinJSONSubtitle encodes WebVTT cues as Jellyfin's JSON subtitle
+// document (TrackEvents).
+func jellyfinJSONSubtitle(data []byte) ([]byte, error) {
+	events := []jellyfinSubtitleTrackEvent{}
+	if bytes.Contains(data, []byte(" --> ")) {
+		cues, err := subtitles.ParseCues(data)
+		if err != nil {
+			return nil, err
+		}
+		for i, cue := range cues {
+			events = append(events, jellyfinSubtitleTrackEvent{
+				ID:                 strconv.Itoa(i + 1),
+				Text:               strings.Join(cue.Lines, "\n"),
+				StartPositionTicks: int64(cue.Start / (100 * time.Nanosecond)),
+				EndPositionTicks:   int64(cue.End / (100 * time.Nanosecond)),
+			})
+		}
 	}
-	events := make([]jellyfinSubtitleTrackEvent, 0, len(cues))
-	for i, cue := range cues {
-		events = append(events, jellyfinSubtitleTrackEvent{
-			ID:                 strconv.Itoa(i + 1),
-			Text:               strings.Join(cue.Lines, "\n"),
-			StartPositionTicks: int64(cue.Start / (100 * time.Nanosecond)),
-			EndPositionTicks:   int64(cue.End / (100 * time.Nanosecond)),
-		})
-	}
-	payload, err := json.Marshal(struct {
+	return json.Marshal(struct {
 		TrackEvents []jellyfinSubtitleTrackEvent `json:"TrackEvents"`
 	}{TrackEvents: events})
-	if err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, err = w.Write(payload)
-	return err
 }
 
 // HandleSessionPlaying handles POST /Sessions/Playing.
@@ -3394,6 +3392,20 @@ func (h *PlaybackHandler) ensureTranscodeManifestWithToneMapMode(
 		return nil, err
 	}
 
+	// Registration lets Stop and concurrent readers find a process that
+	// startup may still replace. Wait for the one that wins: a player whose
+	// first request timed out gives up after a few quick refusals.
+	if h.waitForCompatLocalStart(ctx, playSession.UpstreamSessionID) {
+		transcodeSession = h.tm.GetTranscodeSession(playSession.UpstreamSessionID)
+		if transcodeSession == nil || !compatTranscodeSessionUsesToneMapMode(transcodeSession, requiredToneMapMode) ||
+			!compatLiveTranscodeMatchesAudioSource(transcodeSession, source) {
+			return nil, playback.ErrManifestNotReady
+		}
+	}
+	if _, starting := h.compatLocalStarts.Load(playSession.UpstreamSessionID); starting {
+		return nil, playback.ErrManifestNotReady
+	}
+
 	// Encoded video uses a synthetic VOD manifest when its segment count stays
 	// bounded. Copy video must expose FFmpeg's real keyframe-aligned durations;
 	// longer encoded media also uses the bounded real playlist.
@@ -3410,6 +3422,28 @@ func (h *PlaybackHandler) ensureTranscodeManifestWithToneMapMode(
 }
 
 var compatManifestStartupTimeout = playback.ManifestStartupTimeout
+
+// waitForCompatLocalStart waits for another request's local start to finish,
+// for as long as that start may take or until ctx ends. It reports whether
+// there was one to wait for.
+func (h *PlaybackHandler) waitForCompatLocalStart(ctx context.Context, upstreamSessionID string) bool {
+	value, starting := h.compatLocalStarts.Load(upstreamSessionID)
+	if !starting {
+		return false
+	}
+	done, ok := value.(chan struct{})
+	if !ok {
+		return false
+	}
+	timeout := time.NewTimer(time.Duration(playback.MaxAutoTranscodeStartupStages) * compatManifestStartupTimeout)
+	defer timeout.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-timeout.C:
+	}
+	return true
+}
 
 func compatTranscodeSessionUsesToneMapMode(session *playback.TranscodeSession, required tonemap.Mode) bool {
 	return required == "" || (session != nil && session.Opts().ToneMapMode == required)
@@ -3629,6 +3663,14 @@ func (h *PlaybackHandler) ensureTranscodeSessionWithToneMapMode(
 		unlock()
 		return nil, err
 	}
+	// Mark the start before registration. Keep the same marker across
+	// retries and leave a superseding start's marker alone.
+	started := make(chan struct{})
+	h.compatLocalStarts.Store(upstreamSessionID, started)
+	defer func() {
+		h.compatLocalStarts.CompareAndDelete(upstreamSessionID, started)
+		close(started)
+	}()
 	if !h.tm.RegisterTranscodeSession(upstreamSessionID, transcodeSession) {
 		unlock()
 		return nil, context.Canceled
@@ -4152,6 +4194,14 @@ func (h *PlaybackHandler) restartCompatTranscodeForAudioSelection(
 	audioTrackIndex, ok := compatAudioOrdinal(source)
 	if !ok {
 		return false, nil
+	}
+
+	// Segment N of an encoded stream starts at exactly N segment lengths, so
+	// FFmpeg starts there, not at the position within it. Copied video keeps
+	// the position: its segments start at the source's keyframes.
+	if !compatHLSCopiesVideo(source) {
+		segmentDuration := float64(h.compatSegmentDuration())
+		positionSeconds = math.Floor(positionSeconds/segmentDuration) * segmentDuration
 	}
 
 	if transcodeSession := h.tm.GetTranscodeSession(playSession.UpstreamSessionID); transcodeSession != nil {

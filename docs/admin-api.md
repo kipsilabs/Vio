@@ -1294,7 +1294,7 @@ one, with its `sampled_at` and `stale` as for any other sample.
 | Field | Type | Meaning |
 |---|---|---|
 | `available` | bool | This host can be sampled. False on a non-Linux host, before the first sample lands, or when no sampler is running; `sampled_at` and `system` are then absent and `gpu` is an empty array. Clients must not read it as zero utilization. |
-| `sampled_at` | instant | When the sample was taken, which gives its age. Omitted when there is none. |
+| `sampled_at` | instant | When the sample was taken, which gives its age. Omitted when there is none. On WSL2, NVIDIA readings come from a long-running `nvidia-smi` process, so they can be older than `sampled_at` by up to two sampling intervals (under 10 seconds at the normal five-second pace). |
 | `stale` | bool | True when no sample exists or its age exceeds three sampling intervals. |
 | `system` | object | Same shape as `last_stats.system` above. `system.disks` is an array, including when empty. |
 | `gpu` | object[] | Same shape as `last_stats.gpu` above, and always an array. Missing GPU measurements are omitted, while a measured zero remains zero. |
@@ -2405,7 +2405,11 @@ window. The implementation and its edge cases are documented in
   whether Insights and its long-term per-node egress archive are configured (`available`,
   `node_egress_daily`), the Titles reads (`titles`), the `profile_id` filter
   (`profile_filter`), the Library read (`library`), the breakdown fields listed below
-  (`breakdowns`), and the AI usage read (`ai_usage`).
+  (`breakdowns`), app builds in those breakdowns and in the Problems reads (`client_build`),
+  the AI usage read (`ai_usage`), the Problems read (`problems`), the paginated Problems
+  read (`problems_page`), and the [media transfers](#administrator-media-transfers) read
+  with window and `at_playback_speed` filters (`downloads`).
+- `POST /api/v2/admin/insights/wrapped/invitation` (`updateAdminWrappedInvitation`) manages the separate annual Server Wrapped invitation when `getAdminInsightsCapabilities` sets `invitations` to true, requiring an acting administrator’s interactive own login session and verified primary `X-Profile-Id` (refusing API keys, impersonation, and granted-app sessions), with window, state, and eligibility rules documented in [Seasonal invitations](history-api.md#seasonal-invitations).
 - `GET /api/v2/admin/insights/activity` (`getAdminInsightsActivity`) accepts optional
   `library_id`, `user_id` and `profile_id` filters and returns window totals (`plays`,
   `sessions`, completion and play-method counts over plays), auto-bucketed local-timezone
@@ -2512,8 +2516,9 @@ demo restriction; reads do not.
 configuration, durable administrative runs, the 200-mapping bulk limit, and
 `played_lookback` with its `max_lookback_hours` bound.
 
-Read a source or mapping by ID before editing it. The response contains its canonical
-configuration and a strong `ETag`. Send that exact tag in `If-Match` on source,
+Read a source or mapping by ID to get its configuration and strong `ETag`. Mapping
+list items also include the same tag in `etag`, so clients can edit the displayed
+version directly. Send that exact tag in `If-Match` on source,
 mapping, or token updates and deletes. Missing preconditions return 428; stale
 versions return 412 with the current tag. Reload explicitly before retrying an edit.
 Token replacement advances the source version without exposing the saved token.
@@ -2521,7 +2526,27 @@ Legacy credential-bearing source URLs are redacted and marked `needs_reconfigura
 review and save a safe address before using the source again.
 Changing a credential-bearing source address or system ID also requires a replacement
 token or an explicit empty-string clear. Source and mapping deletes, including token
-clear, return 204. Mapping labels and import timestamps are not canonical editor fields.
+clear, return 204. Import timestamps do not affect the editor tag.
+
+Mapping lists, details and write responses include the destination account and
+profile names (`silo_username` and `silo_profile_name`) when available. Renaming
+either changes the tag without changing the IDs or redirecting a queued import.
+Updates and deletes check both names and the mapping revision under the same
+transaction locks as the write. If another transaction holds the account or
+profile for a conflicting change, edits, deletes and single starts return 409.
+Bulk starts report a failed outcome for that mapping. Review the destination
+again before retrying.
+
+The web editor requires both `guarded_runs` and `guarded_profile_edits`.
+Servers that advertise only `guarded_runs` can display the destination and
+check it at import time. Web hides the profile editor on those servers.
+
+The editor changes only the profile within the mapped account. It sends
+the selected profile ID and the name the admin saw in `expected_profile_name`.
+The server checks that name under the same lock as the write. If the selected
+profile disappeared or changed names, the edit returns 412 and the mapping
+stays unchanged. Reload the mapping and profiles before selecting again.
+Clients that omit this field retain the existing ID check.
 
 Lists return `items` and `page`; follow the opaque `next_cursor`. Limits default to 50
 and cannot exceed 200. Mapping and run lists optionally filter by `source_id`; without
@@ -2534,6 +2559,21 @@ and run timestamps are UTC instants.
 The web history-import page displays mapping loads and failures explicitly. A
 failed list request is not an empty mapping set: the page offers a retry and
 withholds mapping controls until the list succeeds.
+
+When `guarded_runs` is available, the web app sends the displayed mapping tags
+in `mapping_etags` on both run endpoints. Send one strong tag for a single run
+or up to 200 tags for a bulk run. The server checks each destination under lock
+before queuing it. A changed destination returns 409 for a single run. Bulk
+reports `failed` for changed or newly added mappings and continues with the
+others. Refresh the list and review the destinations before retrying.
+Clients that omit `mapping_etags` continue to start the latest mapping versions.
+On older servers without `guarded_runs`, the web app shows the account and
+keeps the original run controls. It does not show or edit a destination profile
+on the mapping row.
+
+Editing a mapping does not redirect an active run. The old run still
+occupies the mapping's single run slot until it finishes or cancellation
+completes. Review the corrected destination and start the new run then.
 
 Starting a mapping run returns 202 only after durable dispatch intent is stored. Poll
 its `Location`, respecting `Retry-After`, until `terminal` is true. Polling supports
@@ -2738,6 +2778,24 @@ platform; an Audiobookshelf play carries neither. A session rebuilt after a
 restart from the server's recovery card keeps its device; one rebuilt from a
 stream token comes back without it, as it does without its client name. The
 fields are absent when the client declared none.
+
+With `position_updated_at: true` in the capabilities, detailed rows may carry
+`position_updated_at`: when the server observed `position_seconds`, or when the
+pause state last changed. A row's position is only as fresh as the player's last
+report (about every 10 seconds) plus the live sync interval (15 seconds), so a
+client that shows a moving position extrapolates between reads: while
+`is_paused` is false, the player is near `position_seconds` plus the time since
+`position_updated_at`. The web admin caps that at 60 seconds past the
+observation and at the file's duration, so a stalled or vanished player stops
+advancing. The field is absent when the server has no observation time: for a
+session listed from its lifecycle row, and for a row whose position was observed
+before the session's last pause or resume, which the live sync has not caught up
+with yet. A client then shows `position_seconds` as is. A client
+that applies a `session.paused` or `session.resumed` event to a row it already
+holds takes the position and `position_updated_at` from the event's `session`
+when the event has a time. Otherwise it drops `position_updated_at` until its
+next read, stopping a pause at the position it had extrapolated to; keeping the
+row's time would count the pause as playback.
 
 With `lifecycle_events: true` in the capabilities, the admin sessions channel
 announces session starts, pauses, resumes and ends

@@ -80,6 +80,11 @@ func newIntroAnchor(input fingerprintInput, bounds Segment) (introAnchor, bool) 
 func chapterIntroAnchors(inputs []fingerprintInput, openingNamed bool, compared map[int]Segment) []introAnchor {
 	var anchors []introAnchor
 	for _, input := range inputs {
+		// A partial comparison may miss the theme that disproved this
+		// chapter. Keep it out until a new probe restores a chapter.
+		if input.Candidate.holdsDisplacedCorrection() {
+			continue
+		}
 		segment, ok := DetectChapterIntro(input.Candidate.Chapters, openingNamed)
 		if !ok {
 			continue
@@ -99,8 +104,8 @@ func chapterIntroAnchors(inputs []fingerprintInput, openingNamed bool, compared 
 // off the same way by more than anchorDisplacedSeconds and by about the same
 // amount. Audio the season shares has the chapter's length there but starts
 // and ends elsewhere, as when the chapters were authored for another cut of
-// the episode. This alone rules out using the chapter as an anchor.
-// Correcting the file itself also requires evidence of a recap offset.
+// the episode. The displacement rules out using the chapter as an anchor.
+// Replacing the file's marker requires additional evidence.
 func displacedChapter(chapter, shared Segment) bool {
 	start, end := shared.Start-chapter.Start, shared.End-chapter.End
 	return math.Abs(start) > anchorDisplacedSeconds && math.Abs(end) > anchorDisplacedSeconds &&
@@ -149,8 +154,8 @@ func (c Candidate) holdsAnchorIntro() bool {
 // alignment is the one whose runs together match the most, weighted by
 // quality, so a single longer run elsewhere, such as a cue the episode
 // repeats, does not hide an intro that matches in several parts.
-func (a introAnchor) locate(target fingerprintInput) (Segment, float64, bool) {
-	runs := comparePairRefined(a.template, target.Points, anchorMinimumRunSeconds, anchorMaximumRunSeconds)
+func (a introAnchor) locate(target fingerprintInput, matcher *pairMatcher) (Segment, float64, bool) {
+	runs := matcher.compare(a.template, target.Points, nil, nil, anchorMinimumRunSeconds, anchorMaximumRunSeconds)
 	type alignment struct{ offset, length, score float64 }
 	byShift := map[int]alignment{}
 	for _, run := range runs {
@@ -206,6 +211,7 @@ func transferAnchorIntros(inputs []fingerprintInput, anchors []introAnchor, prof
 	}
 	transferred := map[int]Segment{}
 	nearest := slices.Clone(anchors)
+	var matcher pairMatcher
 	for _, target := range inputs {
 		if _, isAnchor := anchorFiles[target.Candidate.FileID]; isAnchor {
 			continue
@@ -222,7 +228,7 @@ func transferAnchorIntros(inputs []fingerprintInput, anchors []introAnchor, prof
 			if attempt == anchorMaximumAttempts || len(placements) == anchorMaximumEpisodes {
 				break
 			}
-			segment, share, ok := anchor.locate(target)
+			segment, share, ok := anchor.locate(target, &matcher)
 			if !ok || share < anchorMinimumMatchShare || !validAdjustedSegment(segment, profile) {
 				continue
 			}

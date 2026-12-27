@@ -98,8 +98,8 @@ func (f *sidecarFinder) findBackdropHits(contentType string, searchDirs, mediaFi
 	return hits
 }
 
-// extraFanart returns up to limit visible, usable images in dir's extrafanart
-// folder, sorted by name ignoring case. It stops checking files once it has limit, so a
+// extraFanart returns up to limit visible, usable images in dir's extrafanart folder,
+// sorted by name ignoring case. It stops checking files once it has limit, so a
 // large folder on a network share is not checked file by file.
 func (f *sidecarFinder) extraFanart(dir string, limit int) []string {
 	if limit <= 0 {

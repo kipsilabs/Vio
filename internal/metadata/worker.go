@@ -406,6 +406,9 @@ func (w *MatchWorker) buildProcessRequestForGroup(ctx context.Context, represent
 		HintSource:                "scanner",
 		AlternateIdentities:       queuedMatchIdentityAlternates(representative, skeleton, libraryRoots...),
 	}
+	if skeleton.Type == matchContentTypeMovie {
+		hints.DurationSeconds = movieFileDuration(representative)
+	}
 
 	return ProcessRequest{
 		ContentID: skeleton.ContentID,
@@ -1539,6 +1542,20 @@ func (w *MatchWorker) processSeriesRoot(ctx context.Context, job models.SeriesRo
 		)
 	}
 
+	if skeleton.IsNew && skeleton.ItemStatus == string(MatchOutcomeMatched) {
+		// The queue does not retry a root whose item is matched. Link its
+		// episodes now, so a match cut short below cannot leave numbered ones
+		// missing. A file named only by date waits for the next refresh.
+		if err := w.service.ensureSeriesEpisodeLinks(ctx, skeleton.ContentID); err != nil {
+			slog.WarnContext(ctx, "metadata: failed to link episodes before matching a new series root", "component", "metadata",
+				"content_id", skeleton.ContentID,
+				"folder_id", job.MediaFolderID,
+				"observed_root_path", job.ObservedRootPath,
+				"error", err,
+			)
+		}
+	}
+
 	needsInitialMatch := skeleton.IsNew || job.RerunRequested
 	if !needsInitialMatch && strings.TrimSpace(skeleton.ContentID) != "" && w.service.itemRepo != nil {
 		item, loadErr := w.service.itemRepo.GetByID(ctx, skeleton.ContentID)
@@ -1738,6 +1755,9 @@ func matchFailureFromDecision(decision *MatchDecision) MatchFailure {
 			message = "no provider candidates returned"
 		case MatchOutcomeCandidateRejected:
 			message = "provider candidates did not meet the automatic match threshold"
+			if decision.Rejection == MatchRejectionRuntimeMismatch {
+				message = "the movie runtime differs from the video file duration"
+			}
 		case MatchOutcomeTrustedIDConflict:
 			message = "provider candidates conflicted with a trusted external ID"
 		case MatchOutcomeTrustedIDTypeMismatch:

@@ -101,7 +101,7 @@ type imageExtraRepository interface {
 }
 
 type imageFolderRepository interface {
-	GetByID(ctx context.Context, id int) (*models.MediaFolder, error)
+	GetPosterPath(ctx context.Context, id int) (string, error)
 }
 
 // NewImagesHandler creates a Jellyfin-compatible image route handler.
@@ -180,14 +180,18 @@ func (h *ImagesHandler) HandleItemImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if tag != "" {
-		if libraryID, err := h.codec.DecodeIntID(EncodedIDLibrary, routeID); err == nil {
-			if imageURL, ok := h.resolveLibraryImageURLFromTag(r.Context(), routeID, int(libraryID), imageType, tag); ok {
-				h.images.RememberSizedUntil(routeID, imageType, imageURL.URL, imageSize, imageURL.ExpiresAt)
-				h.serveImageURL(w, r, imageURL.URL)
-				return
-			}
+	if session == nil {
+		if token, ok := ExtractToken(r); ok {
+			session, _, _ = resolveCompatToken(r.Context(), h.sessions, h.keyAuth, token)
 		}
+	}
+	if libraryID, err := h.codec.DecodeIntID(EncodedIDLibrary, routeID); err == nil {
+		if h.serveLibraryImage(w, r, session, routeID, int(libraryID), imageType, tag, imageSize) {
+			return
+		}
+	}
+
+	if tag != "" {
 		if imageURL, ok := h.images.LookupTag(tag); ok {
 			h.serveImageURL(w, r, imageURL)
 			return
@@ -197,12 +201,6 @@ func (h *ImagesHandler) HandleItemImage(w http.ResponseWriter, r *http.Request) 
 	} else if imageURL, ok := h.images.LookupSized(routeID, compatImageCacheType(imageType, backdropIndex), "", imageSize); ok {
 		h.serveImageURL(w, r, imageURL)
 		return
-	}
-
-	if session == nil {
-		if token, ok := ExtractToken(r); ok {
-			session, _, _ = resolveCompatToken(r.Context(), h.sessions, h.keyAuth, token)
-		}
 	}
 
 	contentID, err := decodeContentID(h.codec, routeID)
@@ -678,26 +676,53 @@ func (h *ImagesHandler) serveGeneratedPoster(w http.ResponseWriter, caption stri
 	_, _ = w.Write(pngBytes)
 }
 
-func (h *ImagesHandler) resolveLibraryImageURLFromTag(ctx context.Context, routeID string, libraryID int, imageType, tag string) (catalog.ResolvedImageURL, bool) {
-	if imageType != "Primary" || h.folderRepo == nil || h.posterSigner == nil {
-		return catalog.ResolvedImageURL{}, false
+// serveLibraryImage serves a library's poster. A tag that names the library's
+// current poster authorizes the request on its own. A stale or missing tag
+// gets the current poster only from a session that sees the library, as list
+// responses show it. Failed poster reads return an upstream error before the
+// handler checks the tag or session. It reports whether it handled the request.
+func (h *ImagesHandler) serveLibraryImage(w http.ResponseWriter, r *http.Request, session *Session, routeID string, libraryID int, imageType, tag, imageSize string) bool {
+	if imageType != compatImagePrimary || h.folderRepo == nil || h.posterSigner == nil {
+		return false
 	}
-	folder, err := h.folderRepo.GetByID(ctx, libraryID)
-	if err != nil {
-		return catalog.ResolvedImageURL{}, false
+	poster, err := h.folderRepo.GetPosterPath(r.Context(), libraryID)
+	if err != nil && !errors.Is(err, catalog.ErrFolderNotFound) {
+		writeCompatUpstreamError(w, err)
+		return true
 	}
-	if folder.PosterPath == "" || !h.imageTags.Equal(
-		imageTagSeed(routeID, "Primary", compatCardImageSize, folder.PosterPath, "", time.Time{}),
+	matched := poster != "" && tag != "" && h.imageTags != nil && h.imageTags.Equal(
+		imageTagSeed(routeID, compatImagePrimary, compatCardImageSize, poster, "", time.Time{}),
 		"",
 		tag,
-	) {
-		return catalog.ResolvedImageURL{}, false
+	)
+	if !matched {
+		if session == nil || h.content == nil {
+			writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+			return true
+		}
+		visible, err := visibleLibraryIDSet(r.Context(), h.content, session)
+		if err != nil {
+			writeCompatUpstreamError(w, err)
+			return true
+		}
+		if _, ok := visible[libraryID]; !ok {
+			writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+			return true
+		}
 	}
-	imageURL := h.presignLibraryPosterURL(ctx, folder.PosterPath)
-	if imageURL == "" {
-		return catalog.ResolvedImageURL{}, false
+	// Checked after access, so a failed access check answers the same whether
+	// or not the library exists.
+	if poster == "" {
+		writeError(w, http.StatusNotFound, "NotFound", "Item not found")
+		return true
 	}
-	return catalog.ResolvedImageURL{URL: imageURL}, true
+	if imageURL := h.presignLibraryPosterURL(r.Context(), poster); imageURL != "" {
+		h.images.RememberSizedUntil(routeID, imageType, imageURL, imageSize, nil)
+		h.serveImageURL(w, r, imageURL)
+		return true
+	}
+	writeError(w, http.StatusNotFound, "NotFound", "Image not found")
+	return true
 }
 
 func (h *ImagesHandler) presignLibraryPosterURL(ctx context.Context, posterPath string) string {

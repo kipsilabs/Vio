@@ -25,6 +25,7 @@ import { useRequestFeatureStatus } from "@/hooks/queries/useRequests";
 import { useWatchlistTitles } from "@/hooks/queries/watchlistTitles";
 import WatchlistTabs, { WatchlistTabPanel } from "@/components/watchlist/WatchlistTabs";
 import WatchlistTitlesTab from "@/components/watchlist/WatchlistTitlesTab";
+import { WrappedLauncher } from "@/components/wrapped/WrappedLauncher";
 import {
   parseWatchlistTab,
   WATCHLIST_NOT_IN_LIBRARY_TAB,
@@ -371,20 +372,23 @@ function CatalogResults({
             {subtitle ? <p className="page-subtitle text-sm sm:text-base">{subtitle}</p> : null}
           </div>
           {/* The rule sets the count apart, so the column goes when the count does. */}
-          {showResultCount ? (
+          {isHistorySource || showExactResultCount ? (
             <div className="flex flex-col items-start gap-3 sm:items-end">
-              <div className="items-baseline gap-3 sm:flex">
-                <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
-                <div className="text-end tabular-nums" role="status" aria-live="polite">
-                  <span className="hidden text-3xl font-extralight tracking-tight sm:inline">
-                    {numberText(totalItems)}
-                  </span>
-                  <span className="text-muted-foreground ms-1.5 hidden text-xs font-medium tracking-widest uppercase sm:inline">
-                    {resultNoun}
-                  </span>
-                  <span className="text-muted-foreground text-xs sm:hidden">{resultCount}</span>
+              {isHistorySource ? <WrappedLauncher /> : null}
+              {showExactResultCount ? (
+                <div className="items-baseline gap-3 sm:flex">
+                  <div className="hidden h-8 w-px bg-current opacity-15 sm:block" />
+                  <div className="text-end tabular-nums" role="status" aria-live="polite">
+                    <span className="hidden text-3xl font-extralight tracking-tight sm:inline">
+                      {numberText(totalItems)}
+                    </span>
+                    <span className="text-muted-foreground ms-1.5 hidden text-xs font-medium tracking-widest uppercase sm:inline">
+                      {resultNoun}
+                    </span>
+                    <span className="text-muted-foreground text-xs sm:hidden">{resultCount}</span>
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </div>
           ) : null}
         </header>

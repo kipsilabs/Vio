@@ -1567,7 +1567,7 @@ func TestRefreshSeriesEpisodeMetadataStateUsesActionableDebt(t *testing.T) {
 		}
 	})
 
-	t.Run("terminal recent TBD debt wakes when the recent window closes", func(t *testing.T) {
+	t.Run("terminal recent TBD debt wakes at its next provisional check", func(t *testing.T) {
 		h := newTestHarness()
 		ctx := context.Background()
 		episodes := newFakeEpisodeRepo()
@@ -1603,14 +1603,15 @@ func TestRefreshSeriesEpisodeMetadataStateUsesActionableDebt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetTarget recent TBD debt: %v", err)
 		}
-		want := aired.Add(EpisodeRecentStillWindow + time.Minute)
+		want := aired.Add(11 * 24 * time.Hour)
 		if !debt.NextRefreshAt.Equal(want) {
-			t.Fatalf("next refresh = %v, want %v (window close, not the %v terminal delay)", debt.NextRefreshAt, want, refreshDebtTerminalDelay)
+			t.Fatalf("next refresh = %v, want %v (next provisional check, not the %v terminal delay)", debt.NextRefreshAt, want, refreshDebtTerminalDelay)
 		}
+		windowClose := aired.Add(EpisodeRecentStillWindow + time.Minute)
 		if EpisodeHasActionableMetadataDebt(&models.Episode{
 			Title: "TBD", StillPath: "s3://still.jpg", AirDate: &aired, TmdbID: "3812334", MetadataSource: "provider",
-		}, want) {
-			t.Fatal("recent TBD episode still owes debt when the debt row wakes")
+		}, windowClose) {
+			t.Fatal("recent TBD episode still owes debt when the recent window closes")
 		}
 	})
 }

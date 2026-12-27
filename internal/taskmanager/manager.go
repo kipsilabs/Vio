@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/logthrottle"
 	"github.com/Silo-Server/silo-server/internal/pace"
 )
 
@@ -39,6 +40,7 @@ type TaskManager struct {
 	triggerFactory TriggerFactory
 	quietMode      bool
 	logger         *slog.Logger
+	failureLogs    *logthrottle.Throttle[taskFailure]
 	observers      []Observer
 	libraryTypes   LibraryTypesFunc
 	firingClaims   FiringClaims
@@ -72,6 +74,7 @@ func New(triggerRepo TriggerRepository, historyRepo ExecutionRepository, trigger
 		historyRepo:          historyRepo,
 		triggerFactory:       triggerFactory,
 		logger:               logger,
+		failureLogs:          logthrottle.New[taskFailure](failureLogInterval),
 		tracker:              tracker,
 		leaseRenewInterval:   defaultRunLeaseRenewInterval,
 		leaseStaleAfter:      defaultRunLeaseStaleAfter,
@@ -678,11 +681,6 @@ func (m *TaskManager) executeAndRecord(w *taskWorker, execCtx context.Context, c
 	stopRenewing := m.renewRunLease(writeCtx, key, leaseID)
 	result := *w.executeReserved(execCtx, cancel)
 	stopRenewing()
-
-	if result.Status == ExecutionStatusFailed && m.shuttingDown() {
-		// Shutdown canceled the run; the task didn't fail on its own.
-		result.ErrorMessage = InterruptedExecutionMessage
-	}
 	m.recordRun(writeCtx, leaseID, result)
 }
 

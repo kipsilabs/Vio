@@ -959,14 +959,7 @@ func (s *Scanner) scanPaths(
 	}
 	pruneUnseen := len(walkFailures) == 0 && !anyPathWithinRoots(protectedRoots, reconcileRoots)
 
-	if err := s.reconcileScannedRoots(
-		ctx,
-		folder.ID,
-		reconcileRoots,
-		rootInference.Snapshots,
-		pruneUnseen,
-		allowEmptyRootGuard,
-	); err != nil {
+	if err := s.reconcileScannedRoots(ctx, folder.ID, reconcileRoots[0], rootInference.Snapshots); err != nil {
 		return nil, fmt.Errorf("reconciling scanned roots: %w", err)
 	}
 
@@ -1100,8 +1093,11 @@ func (s *Scanner) scanPaths(
 	}
 
 	// Group pruning follows the same rule as snapshot pruning above.
-	if err := s.reconcileScannedGroups(ctx, folder.ID, allowEmptyRootGuard, reconcileRoots,
-		!allowEmptyRootGuard && pruneUnseen, groupInference); err != nil {
+	pruneScope := ""
+	if pruneUnseen {
+		pruneScope = reconcileRoots[0]
+	}
+	if err := s.reconcileScannedGroups(ctx, folder.ID, reconcileRoots[0], pruneScope, groupInference); err != nil {
 		return nil, fmt.Errorf("reconciling scanned groups: %w", err)
 	}
 
@@ -1557,6 +1553,25 @@ func (s *Scanner) scanFolderByRoots(
 		}
 	}
 
+	// Configured roots include offline and protected paths. Only snapshots
+	// outside that full set belong to paths removed from the library. Each sweep
+	// also checks that the library paths are still the ones this scan loaded.
+	if s.groupSnapshotRepo != nil {
+		if err := s.groupSnapshotRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
+			return nil, fmt.Errorf("pruning scanned groups outside configured roots for folder %d: %w", folder.ID, err)
+		}
+	}
+	if s.locationRepo != nil {
+		if err := s.locationRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
+			return nil, fmt.Errorf("pruning observed locations outside configured roots for folder %d: %w", folder.ID, err)
+		}
+	}
+	if s.groupLocationRepo != nil {
+		if err := s.groupLocationRepo.DeleteOutsideRoots(ctx, folder.ID, roots, folder.Paths); err != nil {
+			return nil, fmt.Errorf("pruning group locations outside configured roots for folder %d: %w", folder.ID, err)
+		}
+	}
+
 	if s.seriesQueueSyncer != nil {
 		reportProgress(ctx, ProgressUpdate{
 			Phase:        "queue_sync",
@@ -1615,7 +1630,7 @@ func (s *Scanner) scanFolderByRoots(
 // probeScanRoots checks reachability and emptiness in one bounded batch.
 // Only a reachable, empty directory with cataloged files suggests a lost mount.
 func (s *Scanner) probeScanRoots(ctx context.Context, folderID int, configuredRoots []string) ([]string, []string, error) {
-	configuredProbes := rootcheck.ProbeManyWithTimeout(ctx, configuredRoots, rootcheck.DefaultProbeTimeout)
+	configuredProbes := rootcheck.ProbeRoots(ctx, configuredRoots)
 	unreachableRoots := make([]string, 0)
 	emptyRoots := make([]string, 0)
 	for i, root := range configuredRoots {
@@ -1650,7 +1665,7 @@ func (s *Scanner) probeScanRoots(ctx context.Context, folderID int, configuredRo
 // into the protected "unreachable" path instead of stalling the scanner.
 func probeUnreachableRoots(ctx context.Context, folderID int, roots []string) []string {
 	var unreachable []string
-	probes := rootcheck.ProbeManyWithTimeout(ctx, roots, rootcheck.DefaultProbeTimeout)
+	probes := rootcheck.ProbeRoots(ctx, roots)
 	for i, root := range roots {
 		if probe := probes[i]; !probe.Reachable {
 			logUnreachableRoot(ctx, folderID, root, probe)
@@ -1694,7 +1709,9 @@ func removePath(paths []string, path string) []string {
 // bind-mount source) — a reachability probe cannot tell it apart from an
 // intentionally emptied root, so destructive cleanup under these roots is
 // deferred until the operator confirms or the files return. A root that
-// still has directory entries keeps the historical purge path.
+// still has directory entries keeps the historical purge path. A root that
+// fails this probe after the caller found it reachable is returned too: it
+// dropped between the two probes, which is an outage like any other.
 func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configuredRoots, unreachableRoots []string) ([]string, error) {
 	if s == nil || s.fileRepo == nil {
 		return nil, nil
@@ -1703,18 +1720,29 @@ func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configure
 	for _, root := range unreachableRoots {
 		unreachableSet[root] = true
 	}
-	emptyRoots := make([]string, 0, len(configuredRoots))
-	probes := rootcheck.ProbeManyWithTimeout(ctx, configuredRoots, rootcheck.DefaultProbeTimeout)
-	for i, root := range configuredRoots {
-		if unreachableSet[root] {
-			continue
+	// Probe only roots the caller found reachable. A root whose listing hangs
+	// is still in flight, so probing it again would wait out the listing
+	// bound a second time for a result nobody reads.
+	roots := make([]string, 0, len(configuredRoots))
+	for _, root := range configuredRoots {
+		if !unreachableSet[root] {
+			roots = append(roots, root)
 		}
-		if probe := probes[i]; probe.Reachable && probe.Empty {
+	}
+	emptyRoots := make([]string, 0, len(roots))
+	var dropped []string
+	probes := rootcheck.ProbeRoots(ctx, roots)
+	for i, root := range roots {
+		switch probe := probes[i]; {
+		case !probe.Reachable:
+			logUnreachableRoot(ctx, folderID, root, probe)
+			dropped = append(dropped, root)
+		case probe.Empty:
 			emptyRoots = append(emptyRoots, root)
 		}
 	}
 	if len(emptyRoots) == 0 {
-		return nil, nil
+		return dropped, nil
 	}
 	// Any cataloged row under an empty-but-reachable root makes it suspect,
 	// not just a root whose rows are already all missing. Requiring the
@@ -1732,7 +1760,7 @@ func (s *Scanner) suspectEmptyRoots(ctx context.Context, folderID int, configure
 			"roots", suspect,
 		)
 	}
-	return suspect, nil
+	return append(suspect, dropped...), nil
 }
 
 // protectedConfiguredRoots probes the folder's configured root paths
@@ -1818,7 +1846,7 @@ func (s *Scanner) scanScope(
 	// Extras count as seen (so reconciliation keeps their rows) but are
 	// partitioned out of identity inference and match processing.
 	unseenExisting := unseenScanPresence(existing, filePaths)
-	existingCount := len(existing)
+	existingCount := existing.count
 	primaryPaths, extraCandidates := partitionExtraPaths(filePaths, folder.Type, folder.Paths, walkRoots)
 	run, err := s.newScopeRun(ctx, folder, reconcileRoots, len(filePaths))
 	if err != nil {
@@ -1896,17 +1924,14 @@ func (s *Scanner) applyScopedScan(
 	pruneUnseen := len(scope.walkFailures) == 0 &&
 		len(scope.walkRoots) > 0 &&
 		!anyPathWithinRoots(protectedRoots, scope.reconcileRoots)
-	if err := s.reconcileScannedRoots(
-		ctx,
-		folder.ID,
-		scope.reconcileRoots,
-		scope.rootInference.Snapshots,
-		pruneUnseen,
-		false,
-	); err != nil {
+	if err := s.reconcileScannedRoots(ctx, folder.ID, "", scope.rootInference.Snapshots); err != nil {
 		return fmt.Errorf("reconciling scanned roots for scope %q: %w", scope.reconcileRoots[0], err)
 	}
-	if err := s.reconcileScannedGroups(ctx, folder.ID, false, scope.reconcileRoots, pruneUnseen, scope.groupInference); err != nil {
+	pruneScope := ""
+	if pruneUnseen {
+		pruneScope = scope.reconcileRoots[0]
+	}
+	if err := s.reconcileScannedGroups(ctx, folder.ID, "", pruneScope, scope.groupInference); err != nil {
 		return fmt.Errorf("reconciling scanned groups for scope %q: %w", scope.reconcileRoots[0], err)
 	}
 
@@ -2890,18 +2915,11 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.
 		// Nothing was cataloged, so no root or group is recorded for the path.
 		return s.reconcileRetiredNoVideoFile(ctx, folder, cleanFile, existingByPath[filePath])
 	}
-	if err := s.reconcileScannedRoots(
-		ctx,
-		folder.ID,
-		nil,
-		rootInference.Snapshots,
-		true,
-		false,
-	); err != nil {
+	if err := s.reconcileScannedRoots(ctx, folder.ID, "", rootInference.Snapshots); err != nil {
 		return fmt.Errorf("reconciling scanned root for file: %w", err)
 	}
 	scopePath := filepath.Dir(filePath)
-	if err := s.reconcileScannedGroups(ctx, folder.ID, false, []string{scopePath}, false, groupInference); err != nil {
+	if err := s.reconcileScannedGroups(ctx, folder.ID, "", "", groupInference); err != nil {
 		return fmt.Errorf("reconciling scanned groups for file: %w", err)
 	}
 	if err := s.syncPresentFileState(ctx, folder.ID, filePath); err != nil {
@@ -4030,156 +4048,75 @@ func (s *Scanner) enqueueMetadataWork(ctx context.Context, folder *models.MediaF
 	return nil
 }
 
+// reconcileScannedGroups makes the stored group snapshots match what this scan
+// inferred, one Reconcile per table. A non-empty writeScope limits the write to
+// the rows at or under it; empty writes every row the scan inferred. A non-empty
+// pruneScope also deletes the stored rows at or under it that the scan did not
+// see. Callers pass an empty pruneScope when the walk could not read part of the
+// tree: the observed set is then a lower bound, and pruning against it drops
+// snapshots for media that is still there.
+// A subtree scan passes its scope as writeScope, whether or not its walk was
+// complete: it infers a group above the scope from the walked files only, and
+// writing that row would replace its file count with a partial one. Full and
+// single file scans pass none, as reconcileScannedRoots does. A single-file scan
+// infers from that file alone, so it still writes one file's counts over its
+// group and location; the next full scan writes the full counts back.
 func (s *Scanner) reconcileScannedGroups(
 	ctx context.Context,
 	folderID int,
-	fullFolderScan bool,
-	scopeRoots []string,
-	deleteMissingInScope bool,
+	writeScope string,
+	pruneScope string,
 	groups groupInferenceResult,
 ) error {
 	if s == nil {
 		return nil
 	}
+	scanned, locations, groupLocations := groups.ScannedGroups, groups.Locations, groups.GroupLocations
+	if writeScope != "" {
+		scanned = rowsWithinScope(scanned, writeScope, scannedGroupSnapshot.scopePath)
+		locations = rowsWithinScope(locations, writeScope, observedLocationSnapshot.scopePath)
+		groupLocations = rowsWithinScope(groupLocations, writeScope, groupLocationSnapshot.scopePath)
+	}
 	if s.groupSnapshotRepo != nil {
-		if fullFolderScan {
-			if err := s.groupSnapshotRepo.ReplaceForFolder(ctx, folderID, groups.ScannedGroups); err != nil {
-				return err
-			}
-		} else if deleteMissingInScope {
-			for _, scope := range scopeRoots {
-				if err := s.groupSnapshotRepo.ReplaceInScope(ctx, folderID, scope, filterScannedGroupsByScope(groups.ScannedGroups, scope)); err != nil {
-					return err
-				}
-			}
-		} else {
-			if err := s.groupSnapshotRepo.UpsertMany(ctx, groups.ScannedGroups); err != nil {
-				return err
-			}
+		if err := s.groupSnapshotRepo.Reconcile(ctx, folderID, scanned, pruneScope); err != nil {
+			return err
 		}
 	}
 	if s.locationRepo != nil {
-		if fullFolderScan {
-			if err := s.locationRepo.ReplaceForFolder(ctx, folderID, groups.Locations); err != nil {
-				return err
-			}
-		} else if deleteMissingInScope {
-			for _, scope := range scopeRoots {
-				if err := s.locationRepo.ReplaceInScope(ctx, folderID, scope, filterObservedLocationsByScope(groups.Locations, scope)); err != nil {
-					return err
-				}
-			}
-		} else {
-			if err := s.locationRepo.UpsertMany(ctx, groups.Locations); err != nil {
-				return err
-			}
+		if err := s.locationRepo.Reconcile(ctx, folderID, locations, pruneScope); err != nil {
+			return err
 		}
 	}
 	if s.groupLocationRepo != nil {
-		if fullFolderScan {
-			if err := s.groupLocationRepo.ReplaceForFolder(ctx, folderID, groups.GroupLocations); err != nil {
-				return err
-			}
-		} else if deleteMissingInScope {
-			for _, scope := range scopeRoots {
-				if err := s.groupLocationRepo.ReplaceInScope(ctx, folderID, scope, filterGroupLocationsByScope(groups.GroupLocations, scope)); err != nil {
-					return err
-				}
-			}
-		} else {
-			if err := s.groupLocationRepo.UpsertMany(ctx, groups.GroupLocations); err != nil {
-				return err
-			}
+		if err := s.groupLocationRepo.Reconcile(ctx, folderID, groupLocations, pruneScope); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func filterScannedGroupsByScope(groups []models.ScannedMediaGroup, scopePath string) []models.ScannedMediaGroup {
-	filtered := make([]models.ScannedMediaGroup, 0, len(groups))
-	for _, group := range groups {
-		if pathWithinAnyRoot(group.SampleObservedRootPath, []string{scopePath}) {
-			filtered = append(filtered, group)
-		}
-	}
-	return filtered
-}
-
-func filterObservedLocationsByScope(locations []models.ObservedMediaLocation, scopePath string) []models.ObservedMediaLocation {
-	filtered := make([]models.ObservedMediaLocation, 0, len(locations))
-	for _, location := range locations {
-		if pathWithinAnyRoot(location.ObservedRootPath, []string{scopePath}) {
-			filtered = append(filtered, location)
-		}
-	}
-	return filtered
-}
-
-func filterGroupLocationsByScope(locations []models.MediaGroupLocation, scopePath string) []models.MediaGroupLocation {
-	filtered := make([]models.MediaGroupLocation, 0, len(locations))
-	for _, location := range locations {
-		if pathWithinAnyRoot(location.ObservedRootPath, []string{scopePath}) {
-			filtered = append(filtered, location)
-		}
-	}
-	return filtered
-}
-
-// reconcileScannedRoots upserts the root snapshots this scan observed and,
-// when pruneUnseen is set, deletes the snapshots that it did not.
-// When isFullScan is true, unobserved snapshots across the entire folder are pruned.
-// Otherwise, only snapshots under the scoped roots are pruned.
-// Callers must pass pruneUnseen=false when the walk could not read part of the
-// tree: the observed set is then a lower bound, and pruning against it drops
-// snapshots for media that is still there.
+// reconcileScannedRoots writes the root snapshots this scan observed that differ
+// from the stored ones. It never deletes: the one root prune is the healthy
+// full-scan DeleteMissingByFolder. A non-empty scope limits the write to the
+// roots at or under it. Every subtree scan passes its scope, whether or not its
+// walk was complete: it infers the root above the scope from the walked files
+// only, and writing that row would replace its file count with a partial one.
+// A full library scan walked every file of each root it infers, including one
+// promoted above the configured library folder, and a single file scan writes
+// only its own root, so both pass no scope.
 func (s *Scanner) reconcileScannedRoots(
 	ctx context.Context,
 	folderID int,
-	scopeRoots []string,
+	scope string,
 	roots []models.ScannedMediaRoot,
-	pruneUnseen bool,
-	isFullScan bool,
 ) error {
 	if s == nil || s.rootSnapshotRepo == nil {
 		return nil
 	}
-
-	if err := s.rootSnapshotRepo.UpsertMany(ctx, roots); err != nil {
-		return err
+	if scope != "" {
+		roots = rowsWithinScope(roots, scope, scannedRootSnapshot.scopePath)
 	}
-
-	if !pruneUnseen {
-		return nil
-	}
-
-	if isFullScan {
-		seenAllRoots := make([]string, 0, len(roots))
-		for _, root := range roots {
-			seenAllRoots = append(seenAllRoots, root.RootPath)
-		}
-		return s.rootSnapshotRepo.DeleteMissingByFolder(ctx, folderID, seenAllRoots)
-	}
-
-	seenByScope := make(map[string][]string, len(scopeRoots))
-	for _, scope := range scopeRoots {
-		seenByScope[scope] = []string{}
-	}
-
-	for _, root := range roots {
-		for scope := range seenByScope {
-			if pathWithinAnyRoot(root.RootPath, []string{scope}) {
-				seenByScope[scope] = append(seenByScope[scope], root.RootPath)
-			}
-		}
-	}
-
-	for scope, seenRoots := range seenByScope {
-		if err := s.rootSnapshotRepo.DeleteMissingInScope(ctx, folderID, scope, seenRoots); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return s.rootSnapshotRepo.Reconcile(ctx, folderID, roots)
 }
 
 func (s *Scanner) loadRootOverrides(

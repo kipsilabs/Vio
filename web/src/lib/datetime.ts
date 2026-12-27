@@ -142,6 +142,40 @@ function pad2(value: number): string {
  *   YYYY-MM-DD preference always renders ISO digits since it has no
  *   month-name form.
  */
+/** Whether this browser can show times in `zone`. */
+export function isUsableTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ZONE_READ_MS = 1_000;
+let deviceZone: { name?: string; readAtMs: number } = { readAtMs: -Infinity };
+
+/**
+ * The IANA zone this device is set to. Undefined when the browser reports
+ * none, or a name it does not take back ("Etc/Unknown"). It can change while
+ * the app is open. Asking builds a formatter, so it is asked at most once a
+ * second.
+ */
+function reportedTimeZone(): string | undefined {
+  const nowMs = Date.now();
+  if (Math.abs(nowMs - deviceZone.readAtMs) >= ZONE_READ_MS) {
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    const name = timeZone && isUsableTimeZone(timeZone) ? timeZone : undefined;
+    deviceZone = { name, readAtMs: nowMs };
+  }
+  return deviceZone.name;
+}
+
+/** The IANA zone this device is set to, `UTC` when the browser names none. */
+export function deviceTimeZone(): string {
+  return reportedTimeZone() ?? "UTC";
+}
+
 export function formatDate(
   value: Date | string | number,
   style: "numeric" | "medium" = "numeric",

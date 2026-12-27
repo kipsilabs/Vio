@@ -52,6 +52,7 @@ func TestReturningShowsPlansEachProfileDB(t *testing.T) {
 			sql string
 			arg any
 		}{
+			{`DELETE FROM episode_availability WHERE series_id LIKE $1`, prefix + "%"},
 			{`DELETE FROM users WHERE id = $1`, userID},
 			{`DELETE FROM media_items WHERE content_id LIKE $1`, prefix + "%"},
 			{`DELETE FROM media_folders WHERE id = $1`, library},
@@ -71,6 +72,8 @@ func TestReturningShowsPlansEachProfileDB(t *testing.T) {
 		exec(`INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, id, library)
 		exec(`INSERT INTO episodes (content_id, series_id, season_number, episode_number, title, created_at)
 			SELECT $1 || '-' || n, $1, n, 1, 'Episode', NOW() - CASE n WHEN 1 THEN INTERVAL '1 year' ELSE INTERVAL '1 day' END FROM generate_series(1, 2) n`, id)
+		exec(`INSERT INTO episode_availability (library_id, episode_id, series_id, season_number, episode_number, episode_key, available_at, released_at)
+			SELECT $2, content_id, series_id, season_number, episode_number, season_number * 1000000 + episode_number, created_at, created_at FROM episodes WHERE series_id = $1`, id, library)
 		exec(`INSERT INTO media_files (media_folder_id, file_path, episode_id) SELECT $2, '/' || content_id, content_id FROM episodes WHERE series_id = $1`, id, library)
 		exec(`INSERT INTO user_watch_history (id, user_id, profile_id, media_item_id, completed)
 			SELECT content_id, $2, $3, content_id, true FROM episodes WHERE series_id = $1 AND (season_number = 1 OR $1 LIKE '%caught-up')`, id, userID, profile)

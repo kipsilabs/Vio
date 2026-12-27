@@ -30,12 +30,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Observability for the v2 listener. Every v2 request is counted, timed and
-// logged once, here, with labels that are stable across releases and bounded
-// in cardinality: the operation ID (never the raw path), the method folded
-// into the fixed standard set, the status class, the problem type
-// identifier, the credential class, and a fixed client family. The listener-wide request logger and metrics middleware skip the /api/v2/
-// subtree so a v2 request is not recorded twice with two label vocabularies.
+// Observability for the v2 listener. Every v2 request is counted and logged
+// once, here, and timed unless its operation is untimed (metaUntimed), with
+// labels that are stable across releases and bounded in cardinality: the
+// operation ID (never the raw path), the method folded into the fixed standard
+// set, the status class, the problem type identifier, the credential class, and
+// a fixed client family. The listener-wide request logger and metrics
+// middleware skip the /api/v2/ subtree so a v2 request is not recorded twice
+// with two label vocabularies.
 //
 // Nothing here logs a URL, a query string, a header value other than the
 // clamped client identity, or a body. The request ID is the correlation
@@ -83,7 +85,7 @@ var (
 
 	requestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "streamapp_apiv2_request_duration_seconds",
-		Help:    "Native API v2 request duration in seconds by operation.",
+		Help:    "Native API v2 request duration in seconds by operation. Media, file download, long poll and WebSocket operations are counted but not timed.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{labelAPIMajor, labelOperationID, labelMethod})
 
@@ -116,6 +118,8 @@ type observation struct {
 	errorCode   string
 	authClass   string
 	userID      *int
+	// untimed keeps the request out of requestDuration (metaUntimed).
+	untimed bool
 	// operationError is the application error a handler returned, captured
 	// before Huma converts it to a problem envelope. It is what the request log
 	// reports, so a 500 names its underlying cause under the same request_id
@@ -408,6 +412,7 @@ func observeOperation(ctx huma.Context, next func(huma.Context)) {
 		op := ctx.Operation()
 		o.operationID = op.OperationID
 		o.pathPattern = op.Path
+		o.untimed, _ = op.Metadata[metaUntimed].(bool)
 		if class, _ := op.Metadata[metaClass].(Class); class == ClassPublic {
 			o.authClass = authClassPublic
 		}

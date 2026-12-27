@@ -2036,9 +2036,7 @@ html[data-navigation-direction]::view-transition-new(main-content) {
     justify-content: center;
     gap: 1.5rem;
     --marquee-pad-x: 1rem;
-    /* The A–Z rail is fixed at the page end, so the header keeps its width
-       free at the end, the same 3.5rem the library grid reserves beside it. */
-    padding: 0.9rem calc(var(--marquee-pad-x) + 3.5rem) 0.9rem var(--marquee-pad-x);
+    padding: 0.9rem var(--marquee-pad-x);
     border-bottom: 1px solid transparent;
     background: color-mix(in srgb, var(--background) 82%, transparent);
     -webkit-backdrop-filter: blur(18px) saturate(1.15);
@@ -2086,6 +2084,12 @@ html[data-navigation-direction]::view-transition-new(main-content) {
       --marquee-pad-x: 3rem;
       padding: 1.1rem var(--marquee-pad-x);
     }
+  }
+  /* The two-column A–Z rail (LetterBar) starts high enough to reach the tab
+     strip, so the header keeps the rail's width free at its end, the same
+     3.5rem the library grid reserves beside it. */
+  .library-marquee-header:has(~ * [data-letter-bar-columns="2"]) {
+    padding-inline-end: calc(var(--marquee-pad-x) + 3.5rem);
   }
 
   /* Small-caps tracked eyebrow label used above hero content

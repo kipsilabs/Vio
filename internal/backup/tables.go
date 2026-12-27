@@ -31,9 +31,9 @@ import "strings"
 var liveTables = []string{"policy_documents", "policy_document_versions"}
 
 // loggedTables are the logs and queues whose rows the dump leaves out:
-// large, rebuildable, or disposable. media_intro_fingerprints is left out
+// large, rebuildable, or disposable. Fingerprints and their packing cursor are left out
 // unless backup.include_intro_fingerprints (excludedTableData).
-var loggedTables = []string{"activity_log", "operational_logs", "policy_decisions", "catalog_search_index_events", tableIntroFingerprints,
+var loggedTables = []string{"activity_log", "operational_logs", "policy_decisions", "catalog_search_index_events", tableIntroFingerprints, tableMarkerPackingCursor,
 	// Upload sessions: their parts live outside the backup.
 	"backup_uploads", "backup_upload_parts", "backup_upload_attempts",
 	// Leases of task runs in progress, the backup's own among them: a
@@ -44,9 +44,16 @@ var loggedTables = []string{"activity_log", "operational_logs", "policy_decision
 	tablePluginProvisionStatus, "plugin_provision_placement",
 	// Plugin builds for other platforms: a server fetches its own again
 	// from the catalog.
-	"plugin_platform_archives"}
+	"plugin_platform_archives",
+	// Seasons the marker run may skip, by row version: a restore writes every
+	// row again, so they would describe rows that no longer exist.
+	"marker_season_checks",
+}
 
-const tableIntroFingerprints = "media_intro_fingerprints"
+const (
+	tableIntroFingerprints   = "media_intro_fingerprints"
+	tableMarkerPackingCursor = "marker_packing_cursor"
+)
 
 // restoredDataTables are the server's data: the library, catalog,
 // metadata, accounts and profiles with their data, and configuration.
@@ -76,7 +83,7 @@ var restoredDataTables = strings.Fields(`
 	series_custom_season_uploads series_custom_seasons series_episode_orders server_settings skipped_media_roots
 	stale_media_ids task_schedules task_triggers tmdb_movie_collections user_audio_preferences
 	user_collection_sort_preferences user_device_profiles user_device_settings user_devices user_downloads
-	user_dropped_series user_favorites user_history_hidden_items user_home_item_dismissals
+	user_dropped_series user_favorites user_history_hidden_items user_history_removed_files user_home_item_dismissals
 	user_library_playback_preferences user_login_identifiers user_not_interested
 	user_personal_collection_items user_personal_collection_profiles user_personal_collections
 	user_profile_allowed_libraries user_profile_onboarding profile_title_allowances profile_collection_allowances profile_server_collection_allowances user_ratings
