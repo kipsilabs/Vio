@@ -787,6 +787,64 @@ describe("VersionDropdown provider order", () => {
       "1080p",
     ]);
   });
+
+  it("keeps the watch order under the default criteria instead of re-sorting by size", () => {
+    // Live shape: the server sends its full default criteria, and the
+    // catalog rows carry no format score. Re-sorting them client-side would
+    // drop to resolution/size and bury the server's top pick; with no
+    // viewer override the watch order must survive verbatim.
+    const versions = [
+      makeVersion({ file_id: 2, resolution: "2160p", file_size: 300 }),
+      makeVersion({ file_id: 3, resolution: "1080p", file_size: 200 }),
+      makeVersion({ file_id: 1, resolution: "720p", file_size: 100 }),
+    ];
+    watchDetailMock.current = {
+      virtual_ranking: {
+        source: "default",
+        criteria: [
+          { attribute: "confirmed", direction: "asc" },
+          { attribute: "score", direction: "desc" },
+          { attribute: "language", direction: "asc" },
+          { attribute: "resolution", direction: "desc" },
+          { attribute: "source", direction: "asc" },
+          { attribute: "size", direction: "desc" },
+        ],
+      },
+      versions: [versions[2], versions[0], versions[1]],
+    };
+    const dialog = openPicker(versions, { contentId: "movie-1" });
+    const rows = dialog
+      .getAllByRole("button")
+      .filter((button) => /H264/.test(button.textContent ?? ""));
+    expect(rows.map((row) => row.textContent?.match(/2160p|1080p|720p/)?.[0])).toEqual([
+      "720p",
+      "2160p",
+      "1080p",
+    ]);
+  });
+
+  it("sorts by the watch format score when the viewer picks score order", () => {
+    // Catalog rows carry no format score; the watch merge must land before
+    // ordering or an explicit score criteria silently degrades to
+    // resolution/size.
+    versionSortMock.criteria = [{ attribute: "score", direction: "desc" }];
+    const versions = [
+      makeVersion({ file_id: 2, resolution: "2160p", file_size: 300 }),
+      makeVersion({ file_id: 1, resolution: "720p", file_size: 100 }),
+    ];
+    watchDetailMock.current = {
+      virtual_ranking: { source: "default", criteria: [] },
+      versions: [
+        makeVersion({ file_id: 2, resolution: "2160p", format_score: 550 }),
+        makeVersion({ file_id: 1, resolution: "720p", format_score: 980 }),
+      ],
+    };
+    const dialog = openPicker(versions, { contentId: "movie-1" });
+    const rows = dialog
+      .getAllByRole("button")
+      .filter((button) => /H264/.test(button.textContent ?? ""));
+    expect(rows.map((row) => row.textContent?.match(/2160p|720p/)?.[0])).toEqual(["720p", "2160p"]);
+  });
 });
 
 it("preserves provider formatting and optionally enriches it without changing selection", () => {
