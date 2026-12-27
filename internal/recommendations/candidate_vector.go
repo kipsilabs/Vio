@@ -5,8 +5,6 @@ import (
 	"errors"
 	"math"
 	"sync"
-
-	"github.com/x448/float16"
 )
 
 // candidateVector keeps binary halfvec results at their wire precision. The
@@ -70,10 +68,33 @@ func decodeCandidateVector(src []byte) (candidateVector, error) {
 var halfValues = sync.OnceValue(func() *[1 << 16]float64 {
 	var values [1 << 16]float64
 	for i := range values {
-		values[i] = float64(float16.Frombits(uint16(i)).Float32())
+		values[i] = float64(halfToFloat32(uint16(i)))
 	}
 	return &values
 })
+
+// halfToFloat32 converts an IEEE 754 binary16 value to float32 without
+// pulling the half-precision codec into the server's direct module list.
+func halfToFloat32(h uint16) float32 {
+	sign := uint32(h>>15) << 31
+	exp := int((h >> 10) & 0x1f)
+	frac := uint32(h & 0x3ff)
+	switch exp {
+	case 0:
+		if frac == 0 {
+			return math.Float32frombits(sign)
+		}
+		exp = 1
+		for frac&0x400 == 0 {
+			frac <<= 1
+			exp--
+		}
+		frac &= 0x3ff
+	case 0x1f:
+		return math.Float32frombits(sign | 0xff<<23 | frac<<13)
+	}
+	return math.Float32frombits(sign | uint32(exp-15+127)<<23 | frac<<13)
+}
 
 func (v candidateVector) prefixNorm(n int) float64 {
 	var sum float64
